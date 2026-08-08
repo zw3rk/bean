@@ -210,6 +210,18 @@ public final class ChainDbChainReader implements ChainReader {
         .or(() -> Optional.of(Point.ORIGIN));
   }
 
+  @Override
+  public boolean servesCursor(Point cursor) {
+    if (cursor.isOrigin()) {
+      // A strict snapshot/front-pruned reader refuses origin in findIntersect/nextHeader and must
+      // report the same fact here. Otherwise ChainSync mistakes the unservable origin for our tip,
+      // sends AwaitReply, and parks forever waiting for a successor it can never serve.
+      return relayBackfill || chainDb.holdsGenesis();
+    }
+    // Includes the opportunistic just-forged block before it reaches ChainDB.
+    return block(cursor).isPresent();
+  }
+
   /**
    * Event-driven: blocks on the ChainDB's tip-change signal rather than polling, so a forged block
    * is rolled forward to a parked peer the instant {@code addBlock} adopts it (zero poll latency).

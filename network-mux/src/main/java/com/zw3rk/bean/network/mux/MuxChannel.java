@@ -140,6 +140,18 @@ public final class MuxChannel {
     return responder;
   }
 
+  /**
+   * The {@link Mux} this channel is multiplexed on. Every mini-protocol on one connection shares
+   * one bearer, so there is no way to end just this channel without leaving the others silently
+   * unanswered (this class has no peer-visible "this protocol is done" signal — {@link
+   * #closeChannel} is called only by the mux tearing itself down); a mini-protocol responder that
+   * hits a genuine protocol violation must therefore close the whole {@link Mux} to make the fault
+   * observable to the remote peer at all (see {@code LocalStateQueryServer}).
+   */
+  public Mux mux() {
+    return mux;
+  }
+
   /** Whether the channel is still open (the bearer has not torn down) — for blocking-wait loops. */
   public boolean isOpen() {
     lock.lock();

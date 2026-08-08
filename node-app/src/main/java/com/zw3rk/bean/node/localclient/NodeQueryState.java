@@ -63,6 +63,17 @@ public interface NodeQueryState {
   }
 
   /**
+   * The <em>entire</em> UTxO ({@code GetUTxOWhole}) — bare {@code cardano-cli query utxo} with no
+   * {@code --address}/{@code --tx-in} filter — or {@code null} for an empty map. Same map shape as
+   * {@link #utxoByAddressCbor}/{@link #utxoByTxInCbor}; {@code null} by default since dumping the
+   * whole UTxO needs a full-enumeration source most {@link NodeQueryState} implementations do not
+   * yet expose (upstream flags this query "only suitable for debug/testing" too).
+   */
+  default byte[] utxoWholeCbor() {
+    return null;
+  }
+
+  /**
    * The {@code GetFilteredDelegationsAndRewardAccounts} result ({@code [delegations,
    * rewardAccounts]} CBOR) for the queried stake credentials, or {@code null} to answer
    * <em>empty</em> — i.e. none of them are registered. Empty is correct for a fresh registration
@@ -171,6 +182,21 @@ public interface NodeQueryState {
    * proposals first, then post-snapshot ones), not a snapshot-only subset.
    */
   default byte[] proposalsCbor(byte[] govActionIdSetCbor) {
+    return null;
+  }
+
+  /**
+   * The {@code ocertCounters} field of {@code GetCBOR(DebugChainDepState)}'s {@code PraosState} —
+   * {@code map<bytes28, uint64>} keyed by the issuer's cold-key hash (cardano-ledger's {@code
+   * KeyHash 'BlockIssuer} — the SAME {@code Blake2b-224(issuer cold vkey)} identity {@link
+   * com.zw3rk.bean.network.protocols.chainsync.BlockHeader#issuerVkeyHash} already computes)
+   * to the highest operational-certificate issue number bean's adopted chain has recorded for that
+   * pool, or {@code null} for the empty map (a fresh/unsynced node, or a follow mode that does not
+   * yet track this — see {@code SettledNonceCheckpointer}). {@code cardano-cli query
+   * kes-period-info} looks its own pool's cold-key hash up in this map to tell a
+   * stale/rotated/skipped KES key from a current one.
+   */
+  default byte[] ocertCountersCbor() {
     return null;
   }
 }

@@ -197,6 +197,59 @@ final class StakingQueryCodecTest {
     assertArrayEquals(hex("a0"), StakingQueryCodec.encodeDeposits(new LinkedHashMap<>()));
   }
 
+  // ---- GetCBOR(DebugChainDepState)'s ocertCounters field --------------------------------------
+
+  @Test
+  void ocertCountersEmptyIsEmptyMap() {
+    assertArrayEquals(hex("a0"), StakingQueryCodec.encodeOcertCounters(new LinkedHashMap<>()));
+  }
+
+  @Test
+  void ocertCountersSortsAscendingByIssuerHashRegardlessOfInsertionOrder() {
+    // Two issuers, inserted out of order; cardano-ledger's Data.Map iterates ascending by KeyHash
+    // (unsigned lexicographic byte order) — the encoder must sort, not preserve insertion order.
+    Map<String, Long> counters = new LinkedHashMap<>();
+    counters.put(java.util.HexFormat.of().formatHex(h28(0x02)), 5L); // inserted first
+    counters.put(java.util.HexFormat.of().formatHex(h28(0x01)), 3L); // sorts first
+    byte[] out = StakingQueryCodec.encodeOcertCounters(counters);
+    String issuer01 = "581c" + "01".repeat(28);
+    String issuer02 = "581c" + "02".repeat(28);
+    // {issuer01: 3, issuer02: 5}
+    assertArrayEquals(hex("a2" + issuer01 + "03" + issuer02 + "05"), out);
+  }
+
+  @Test
+  void ocertCountersAt23EntriesUsesDefiniteMap() {
+    Map<String, Long> counters = new LinkedHashMap<>();
+    for (int i = 0; i < 23; i++) {
+      counters.put(java.util.HexFormat.of().formatHex(h28(i)), (long) i);
+    }
+    byte[] out = StakingQueryCodec.encodeOcertCounters(counters);
+    CborReader r = new CborReader(MemorySegment.ofArray(out));
+    assertEquals(23, r.readMapHeader());
+  }
+
+  @Test
+  void ocertCountersOver23EntriesUsesDefiniteMapForPraosVersionZero() {
+    // Regression: PraosState is encoded under serialisation version 0. cardano-ledger's Map
+    // decoder at that version accepts only a definite map, even though generic encodeMap switches
+    // to an indefinite map above 23 entries at version >= 2. A real mainnet counter map crosses
+    // this boundary; the old 0xbf encoding made cardano-cli fail with "expected map len".
+    Map<String, Long> counters = new LinkedHashMap<>();
+    for (int i = 0; i < 24; i++) {
+      counters.put(java.util.HexFormat.of().formatHex(h28(i)), (long) i);
+    }
+    byte[] out = StakingQueryCodec.encodeOcertCounters(counters);
+    assertEquals((byte) 0xb8, out[0], "two-byte definite map header");
+    assertEquals((byte) 0x18, out[1], "24 map entries");
+    CborReader r = new CborReader(MemorySegment.ofArray(out));
+    assertEquals(24, r.readMapHeader());
+    for (int entries = 0; entries < 24; entries++) {
+      assertEquals(28, r.readByteString().byteSize());
+      r.readUInt();
+    }
+  }
+
   // ---- I3: StakePoolParams (tag 17) + PoolState (tag 19)
   // -----------------------------------------
 

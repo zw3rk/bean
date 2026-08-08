@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.relay;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.protocols.ChainReader;
@@ -81,6 +82,9 @@ final class ChainDbChainReaderTest {
       assertTrue(
           reader.findIntersect(List.of(Point.ORIGIN)).isEmpty(),
           "a non-genesis-rooted store must report IntersectNotFound for an origin-only offer");
+      assertFalse(
+          reader.servesCursor(Point.ORIGIN),
+          "the same strict reader must not park ChainSync forever at an unservable origin");
     }
   }
 
@@ -106,6 +110,7 @@ final class ChainDbChainReaderTest {
       ChainDbChainReader backfill = new ChainDbChainReader(db, true);
       Optional<Point> origin = backfill.findIntersect(List.of(Point.ORIGIN));
       assertTrue(origin.isPresent() && origin.get().isOrigin(), "backfill accepts an origin sync");
+      assertTrue(backfill.servesCursor(Point.ORIGIN), "backfill can advance an origin cursor");
 
       Optional<ChainReader.ServedHeader> first = backfill.nextHeader(Point.ORIGIN);
       assertTrue(first.isPresent(), "backfill serves a block-after-origin");

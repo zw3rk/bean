@@ -22,6 +22,7 @@ import com.zw3rk.bean.consensus.utxo.SnapshotUtxoView;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Tip;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.Supplier;
 
@@ -63,6 +64,13 @@ public final class ChainNodeQueryState implements NodeQueryState {
   // LedgerState — the same read path the producer uses for leader-election σ — so a query thread
   // reads a consistent snapshot while the follow thread folds blocks.
   private volatile Supplier<LedgerState> ledgerStateSource;
+
+  // A read handle onto the real, live per-issuer op-cert counters (the multi-peer follow's
+  // SettledNonceCheckpointer on the from-genesis path, seeded at η₀ and advanced by every settled
+  // header since) — the source for GetCBOR(DebugChainDepState)'s ocertCounters field (`query
+  // kes-period-info` / `query leadership-schedule`). Mirrors SnapshotNodeQueryState's field; null
+  // until bound (then the query answers the empty map, as an unsynced node does).
+  private volatile Supplier<Map<String, Long>> ocertCountersSource;
 
   // The network id (0 testnet / 1 mainnet) that fixes the reward-account address header in the
   // GetStakePoolParams reply. Defaults to testnet (magic-164 is a testnet); FullNodeMain sets it
@@ -139,5 +147,22 @@ public final class ChainNodeQueryState implements NodeQueryState {
   @Override
   public byte[] poolParamsCbor(byte[] poolIdSetCbor) {
     return LedgerStakeQueries.poolParams(ledger(), poolIdSetCbor, networkId);
+  }
+
+  /**
+   * Bind the read handle onto the real, live per-issuer op-cert counters (the multi-peer follow's
+   * {@code SettledNonceCheckpointer}), enabling {@code GetCBOR(DebugChainDepState)}'s {@code
+   * ocertCounters} field. Called once from {@code FullNodeMain#followMultiPeer}; a {@code null}
+   * source leaves the query answering the empty map (a fresh/unsynced node, or a follow mode not
+   * yet wired to a counter source). Mirrors {@link SnapshotNodeQueryState#bindOcertCounters}.
+   */
+  public void bindOcertCounters(Supplier<Map<String, Long>> source) {
+    this.ocertCountersSource = source;
+  }
+
+  @Override
+  public byte[] ocertCountersCbor() {
+    Supplier<Map<String, Long>> src = ocertCountersSource;
+    return src == null ? null : StakingQueryCodec.encodeOcertCounters(src.get());
   }
 }

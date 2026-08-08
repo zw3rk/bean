@@ -163,6 +163,101 @@ snapshot would supply real pparams + UTxO.
 
 Implement **on demand**, not the whole query GADT.
 
+### `kes-period-info` fix (mainnet KES rotation, 2026-08) — the wire protocol bug, then two version-skew bugs
+
+**The report:** `cardano-cli query kes-period-info --mainnet --op-cert-file …` against bean's live
+mainnet socket failed with `DecoderFailure … ServerHasAgency (SingQuerying) (DeserialiseFailure 2
+"codecLocalStateQuery (SingQuerying) unexpected key (2, 2)")`.
+
+**Root cause 1 (the actual defect, general): a wire-protocol violation, not a missing query.**
+`LocalStateQueryServer` answered a query it couldn't serve with `MsgFailure` (`[2, code]`) — but
+`MsgFailure` is only a legal reply to `MsgAcquire`/`MsgReAcquire` in the pinned
+`Ouroboros.Network.Protocol.LocalStateQuery` state machine; after `MsgQuery` the peer is in
+`SingQuerying`, where the only legal reply is `MsgResult`. `[2, 2]` there is exactly the
+`unexpected key (2, 2)` cardano-cli hit. This mechanism (added for I0, "an unserved query must not
+hang the client") was reused for every unimplemented query, so *any* query bean doesn't yet serve
+corrupted the wire the same way — and, separately, it could hang the client anyway once fixed
+naively: a real N2C connection shares one mux across all its mini-protocols with no per-protocol
+"I'm done" signal, so ending only the failing responder's loop leaves siblings the client never
+drives (the common case) unanswered forever. Fixed: an unserved query now closes the **whole**
+connection (`MuxChannel#mux()`), matching how a genuine decode failure would behave upstream — see
+`LocalStateQueryServer`'s class javadoc.
+
+**What was actually missing:** `kes-period-info` needs `GetGenesisConfig` (`[1,11]`, for
+`slotsPerKESPeriod`/`maxKESEvolutions`/`systemStart` — genesis-only, never on-chain-updatable) and
+`GetCBOR(DebugChainDepState)` (`[2,9,[13]]`, for the per-pool op-cert-counter chain state), neither
+served before. Both are now implemented in `LocalStateQueryDispatcher` (`genesisConfig` /
+`protocolState`), live-verified against a real `cardano-cli 10.15.1` (see below) — plus
+`GetEpochNo` (`[1,1]`) and `GetUTxOWhole` (`[1,7]`), two more gaps found while mapping
+`leadership-schedule` / bare `query utxo`.
+
+**Two version-skew bugs the live test caught that reasoning-from-source alone did not:**
+
+1. `sgProtocolParams` is **not** the current era's PParams. `ShelleyGenesis.sgProtocolParams ::
+   PParams (ShelleyEra c)` is hard-typed to the *original* Shelley pparams record regardless of the
+   chain's current era — it is the genesis file's frozen snapshot, not a live value. Embedding
+   bean's live Conway pparams there decodes fine standalone (proven separately by `query
+   protocol-parameters` working) but throws `Expected tag`/`expected list len or indef` once
+   nested, because Shelley's own `a0`/`rho`/`tau`/`d` are **unconditionally** CBOR tag-30
+   (`BoundedRatio`'s own `EncCBOR`, no ambient-version check) and its `protocolVersion` is a nested
+   `[major, minor]` pair (the *flat*, two-term form only backs the pre-node-10.5
+   `LegacyShelleyGenesis`/`LegacyPParams` shim, which this query doesn't reach at bean's negotiated
+   `ShelleyNodeToClientVersion >= 13`) — a different shape from Conway's own version-gated
+   encoding. See `LocalStateQueryDispatcher#shelleyGenesisPParams`.
+2. `GetCBOR`'s wrapped result is real CBOR-in-CBOR (tag 24) — `Ouroboros.Network.Block`'s `instance
+   Serialise (Serialised a)` is `[encodeTag 24, encodeBytes bs]`. Bean's existing `GetPoolState`/
+   `GetStakeSnapshots` handlers wrap bare (no tag) and are independently live-verified correct that
+   way, so the two GetCBOR-wrapped queries are **not** byte-identical in their outer framing —
+   `DebugChainDepState` needed the tag added, `GetPoolState`/`GetStakeSnapshots` were left as-is.
+
+**Verification:** live-reproduced the original failure against node-1's real mainnet socket
+(`ssh node`, read-only), then iteratively fixed and re-verified against a **locally-run** bean
+instance (network magic pinned to mainnet, so `GetGenesisConfig` answers mainnet's real genesis
+constants) reached from node-1 over an SSH reverse tunnel, driven by the **same real `cardano-cli
+10.15.1`** node-1 uses — never deployed to node-1 itself. Each of the two version-skew bugs above
+surfaced as a *different* live decoder error at a different byte offset, confirming they were
+real, distinct defects, not one bug manifesting twice. The final live run's failure moved entirely
+into `ChainSync` (`getLocalChainTip`, a separate, already-production-proven mechanism the verify
+harness stubbed too simply) — i.e. every `LocalStateQuery` step `kes-period-info` needs decoded
+successfully. Byte-exact golden tests pin all four new queries in
+`LocalStateQueryDispatcherTest` (mainnet/preprod/preview genesis constants verified against the
+networks' real, public `shelley-genesis.json`).
+
+**Follow-up (2026-08-05, `fix/n2c-ocert-counters-exposure`): the residual gap below was wrong —
+it was an exposure gap, not a tracking gap.** `PeerHeaderValidator`/`HeaderMonitor` already
+maintain the real per-issuer op-cert counters for CONS-5, seeded from the snapshot's own
+`PraosState.ocertCounters` (`SnapshotLoader.loadOcertCounters`) and advanced by every subsequent
+header; the multi-peer follow's `SettledNonceCheckpointer` folds exactly this map for the SETTLED
+chain. `LocalStateQueryDispatcher#protocolState` was simply never wired to read it. Fixed: a new
+`NodeQueryState#ocertCountersCbor` seam, bound in `FullNodeMain#followMultiPeer` from
+`SettledNonceCheckpointer::opcertCountersSnapshot` (both `SnapshotNodeQueryState` and
+`ChainNodeQueryState`, whichever is live). The key-identity question (does bean's per-peer
+`issuerHex` — `Blake2b-224(issuer cold vkey)`, `BlockHeader#issuerVkeyHash` — match upstream's
+`KeyHash 'BlockIssuer`?) is source-verified: `ADDRHASH StandardCrypto = Blake2b_224`
+(cardano-ledger-core `Crypto.hs`) and `hashKey (VKey vk) = KeyHash $ hashVerKeyDSIGN vk` where
+`hashVerKeyDSIGN = hashWith rawSerialiseVerKeyDSIGN` (cardano-crypto-class `DSIGN/Class.hs`) — the
+same Blake2b-224 of the same raw cold-vkey bytes, byte-for-byte; cardano-cli's own consumer
+(`opCertOnDiskAndStateCounters`, `EraBased/Query/Run.hs`) confirms it by looking the op-cert's
+`stakePoolVKey` up in `Consensus.getOpCertCounters`'s map the same way. Live-verified: a real
+`cardano-cli 10.15.1` decoding `query protocol-state` against a locally-run bean instance reported
+a freshly-generated throwaway pool's real counter in `oCertCounters`, not the empty map (see
+`KesPeriodInfoLiveCliIT`). A genuinely unsynced node (no counter source bound — the single-peer
+`HeaderMonitor` path is not yet wired) still correctly answers the empty map, so `kes-period-info`
+still reads "No blocks minted so far" there — that remains the true state for that node, not a
+misreport. The KES interval/expiry — the command's primary, safety-relevant output — comes
+entirely from `GetGenesisConfig` + the chain tip and was never affected either way.
+
+**Map of other `cardano-cli query` commands against bean (live, mainnet, read-only):**
+
+| command | status |
+|---|---|
+| `tip`, `protocol-parameters`, `stake-pools` | ✅ already worked |
+| `stake-snapshot`, `pool-params`, `pool-state` | ✅ already worked (unaffected by this fix) |
+| `utxo --address` / `--tx-in` | ✅ already worked |
+| `utxo` (bare / `--whole-utxo`, `GetUTxOWhole`) | ❌ hit the same wire-corruption bug → ✅ fixed (`NodeQueryState.utxoWholeCbor`, defaults empty) |
+| `kes-period-info` | ❌ the reported bug → ✅ fixed |
+| `leadership-schedule` | ❌ **still incomplete**: needs `GetEpochNo` (now served) + `GetProtocolState` (now served) + `GetCBOR(GetPoolDistr)` (`--current`) or `GetCBOR(DebugEpochState)` (`--next`, a full `NewEpochState` snapshot) — neither of the last two is implemented; out of scope for this pass |
+
 ## LocalChainSync (5) / LocalTxMonitor (9) — M4.4
 
 **LocalTxMonitor (9) done + live** (`localtxmonitor/*`, served by `NodeToClientServer` via

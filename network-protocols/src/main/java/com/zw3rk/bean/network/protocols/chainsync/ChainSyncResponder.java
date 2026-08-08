@@ -63,13 +63,29 @@ public final class ChainSyncResponder {
   private final MuxChannel channel;
   private final ChainReader reader;
   private final RollForwardPayload payload;
+  private final boolean answerInitialTipProbe;
   private final String peer; // the connection label, for attributing a violation
   private final ProtocolViolationLog violations;
   private Point cursor = Point.ORIGIN;
   private boolean rollbackPending;
+  private boolean firstRequest = true;
 
   public ChainSyncResponder(MuxChannel channel, ChainReader reader, RollForwardPayload payload) {
-    this(channel, reader, payload, "?", ProtocolViolationLog.shared());
+    this(channel, reader, payload, false, "?", ProtocolViolationLog.shared());
+  }
+
+  /**
+   * As above, optionally answering an initial, intersection-free tip probe on a non-archival
+   * reader with a rollback to the current tip. This is only for LocalChainSync: cardano-api's
+   * {@code getLocalChainTip} sends {@code MsgRequestNext} immediately, while an untrusted N2N peer
+   * must still intersect explicitly before a non-genesis anchor can be trusted.
+   */
+  public ChainSyncResponder(
+      MuxChannel channel,
+      ChainReader reader,
+      RollForwardPayload payload,
+      boolean answerInitialTipProbe) {
+    this(channel, reader, payload, answerInitialTipProbe, "?", ProtocolViolationLog.shared());
   }
 
   /**
@@ -83,9 +99,20 @@ public final class ChainSyncResponder {
       RollForwardPayload payload,
       String peer,
       ProtocolViolationLog violations) {
+    this(channel, reader, payload, false, peer, violations);
+  }
+
+  private ChainSyncResponder(
+      MuxChannel channel,
+      ChainReader reader,
+      RollForwardPayload payload,
+      boolean answerInitialTipProbe,
+      String peer,
+      ProtocolViolationLog violations) {
     this.channel = channel;
     this.reader = reader;
     this.payload = payload;
+    this.answerInitialTipProbe = answerInitialTipProbe;
     this.peer = peer;
     this.violations = violations;
   }
@@ -123,6 +150,7 @@ public final class ChainSyncResponder {
   }
 
   private void handleIntersect(ChainSyncRequest.FindIntersect find) {
+    firstRequest = false;
     Point intersection = owner(() -> reader.findIntersect(find.points())).orElse(null);
     if (intersection == null) {
       channel.send(ChainSync.intersectNotFound(owner(reader::tip)));
@@ -139,6 +167,8 @@ public final class ChainSyncResponder {
    * offer — so parking would wedge it forever; ending collapses the mux and forces a reconnect).
    */
   private boolean handleNext() {
+    boolean initialTipProbe = firstRequest;
+    firstRequest = false;
     // Consumer observability (#48): record the peer's poll cadence on every RequestNext, before we
     // answer — covers the rollback request below (which serves no header) too. A no-op by default.
     owner(reader::onRequestNext);
@@ -166,6 +196,17 @@ public final class ChainSyncResponder {
       // re-anchored past). A ChainSync client never re-intersects mid-stream, so parking on an
       // un-serveable cursor wedges it forever. End instead — the mux collapse forces a reconnect.
       if (!owner(() -> reader.servesCursor(cursor))) {
+        if (initialTipProbe && answerInitialTipProbe && cursor.isOrigin()) {
+          // cardano-api's getLocalChainTip intentionally skips FindIntersect and accepts either a
+          // RollForward or RollBackward solely to read the response's Tip. A strict,
+          // snapshot-bootstrapped N2C reader cannot honestly stream the snapshot base as an origin
+          // successor; position this local tip-only client at the real tip instead of ending the
+          // responder (which previously left cardano-cli parked forever).
+          var tip = owner(reader::tip);
+          cursor = tip.point();
+          channel.send(ChainSync.rollBackward(cursor, tip));
+          return true;
+        }
         owner(() -> reader.onUnserveableCursor(cursor));
         return false;
       }

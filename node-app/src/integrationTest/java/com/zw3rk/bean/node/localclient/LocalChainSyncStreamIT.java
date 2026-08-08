@@ -243,6 +243,68 @@ final class LocalChainSyncStreamIT {
   }
 
   /**
+   * Regression: cardano-api's {@code getLocalChainTip} sends {@code MsgRequestNext} immediately,
+   * without first finding an intersection. A snapshot-bootstrapped node cannot stream from origin;
+   * it must still answer this tip probe instead of parking forever at an unservable cursor.
+   */
+  @Test
+  @Timeout(60)
+  void initialTipProbeOnNonArchivalReaderRollsBackToCurrentTip() throws IOException {
+    Point current = Point.at(900, new byte[] {9});
+    ChainReader nonArchival =
+        new ChainReader() {
+          @Override
+          public Tip tip() {
+            return new Tip(current, 9);
+          }
+
+          @Override
+          public Optional<Point> findIntersect(List<Point> points) {
+            return Optional.empty();
+          }
+
+          @Override
+          public Optional<ServedHeader> nextHeader(Point cursor) {
+            return Optional.empty();
+          }
+
+          @Override
+          public Optional<byte[]> block(Point point) {
+            return Optional.empty();
+          }
+
+          @Override
+          public boolean servesCursor(Point cursor) {
+            return !cursor.isOrigin() && cursor.equals(current);
+          }
+        };
+
+    MuxChannel ch = connectLocalChainSync(nonArchival);
+    ch.send(ChainSync.requestNext());
+    ChainSyncMessage.RollBackward reply =
+        assertInstanceOf(ChainSyncMessage.RollBackward.class, recv(ch));
+    assertEquals(current, reply.point(), "tip-only probe is positioned at the current tip");
+    assertEquals(current, reply.tip().point(), "the response reports that same current tip");
+  }
+
+  /** Archival control: an initial request still streams the genuine origin successor. */
+  @Test
+  @Timeout(60)
+  void initialRequestOnGenesisReaderStillRollsForward() throws IOException {
+    byte[] block = realConwayBlock();
+    Point first = Point.at(100, new byte[] {1});
+    MutableChain archival = new MutableChain();
+    archival.append(first, block);
+
+    MuxChannel ch = connectLocalChainSync(archival);
+    ch.send(ChainSync.requestNext());
+    ChainSyncMessage.RollForward reply =
+        assertInstanceOf(ChainSyncMessage.RollForward.class, recv(ch));
+    assertArrayEquals(wrapped(block), reply.header());
+    assertEquals(first, reply.tip().point());
+  }
+
+  /**
    * Negative: a {@code MsgFindIntersect} with a point not on our chain answers {@code
    * MsgIntersectNotFound} with the current tip — and the connection survives, so a follow-up
    * intersect at origin then succeeds.

@@ -248,6 +248,33 @@ final class StakingQueryCodec {
     w.writeArrayHeader(2).writeUInt(c.isScript() ? 1 : 0).writeBytes(c.hash());
   }
 
+  /**
+   * {@code GetCBOR(DebugChainDepState)}'s {@code ocertCounters} field — {@code map<bytes28, uint64>}
+   * keyed by the issuer's cold-key hash ({@code KeyHash 'BlockIssuer}), hex-encoded (the form
+   * {@code PeerHeaderValidator}/{@code HeaderMonitor}/{@code SettledNonceCheckpointer} already carry
+   * it in). Sorted ascending by key — for these fixed-length (56 hex char / 28 byte) keys, {@code
+   * String}'s natural order is exactly the unsigned lexicographic byte order (cardano-ledger's
+   * canonical {@code Data.Map} iteration): every hex digit before position N determines the
+   * comparison before position N+1 is examined, matching a byte-by-byte compare one nibble at a
+   * time, and {@code '0'..'9' < 'a'..'f'} in ASCII preserves nibble value order.
+   *
+   * <p>The map header is always definite-length. {@code PraosState} uses consensus serialisation
+   * version 0, whose {@code Map} decoder calls {@code decodeMapLen} and rejects an indefinite map.
+   * This differs from ledger-era maps encoded at version 2+, where cardano-ledger permits the
+   * variable-length form above 23 entries.
+   */
+  static byte[] encodeOcertCounters(Map<String, Long> counters) {
+    List<Map.Entry<String, Long>> entries = new ArrayList<>(counters.entrySet());
+    entries.sort(Map.Entry.comparingByKey());
+    CborWriter w = new CborWriter();
+    w.writeMapHeader(entries.size());
+    java.util.HexFormat hex = java.util.HexFormat.of();
+    for (Map.Entry<String, Long> e : entries) {
+      w.writeBytes(hex.parseHex(e.getKey())).writeUInt(e.getValue());
+    }
+    return w.toByteArray();
+  }
+
   // ---- I3: StakePoolParams (tag 17) + PoolState (tag 19, GetCBOR)
   // --------------------------------
 

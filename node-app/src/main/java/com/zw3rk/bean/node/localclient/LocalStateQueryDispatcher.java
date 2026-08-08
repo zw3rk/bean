@@ -129,15 +129,17 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   /**
    * {@code QueryIfCurrent}: {@code [2, eraIndex, innerEraQuery]} — an era-specific (Conway) query.
    * The inner Shelley query is {@code [2, 6, addrs]} GetUTxOByAddress / {@code [2, 15, txins]}
-   * GetUTxOByTxIn / {@code [2, 10, creds]} GetFilteredDelegationsAndRewardAccounts / {@code [1,
-   * 16]} GetStakePools / {@code [2, 22, creds]} GetStakeDelegDeposits / {@code [2, 17, poolIds]}
-   * GetStakePoolParams / {@code [1, 37]} GetStakeDistribution2 / {@code [2, 28, creds]}
-   * GetFilteredVoteDelegatees / {@code [2, 31, gids]} GetProposals / {@code [2, 9, inner]} GetCBOR
-   * (wrapping {@code GetPoolState} 19 / {@code GetStakeSnapshots} 20) / {@code [1, 3]}
-   * GetCurrentPParams. Results carry the current-era success envelope {@code [1, result]}
-   * (encodeEitherMismatch Right with the HardFork enabled). Conway (index 6) and Dijkstra (index 7)
-   * are served — Dijkstra reuses the Conway query surface (#99); any other era is rejected (a clear
-   * failure, not a wrong answer).
+   * GetUTxOByTxIn / {@code [1, 7]} GetUTxOWhole / {@code [2, 10, creds]}
+   * GetFilteredDelegationsAndRewardAccounts / {@code [1, 16]} GetStakePools / {@code [2, 22,
+   * creds]} GetStakeDelegDeposits / {@code [2, 17, poolIds]} GetStakePoolParams / {@code [1, 37]}
+   * GetStakeDistribution2 / {@code [2, 28, creds]} GetFilteredVoteDelegatees / {@code [2, 31,
+   * gids]} GetProposals / {@code [2, 9, inner]} GetCBOR (wrapping {@code GetPoolState} 19 / {@code
+   * GetStakeSnapshots} 20 / {@code DebugChainDepState} 13) / {@code [1, 3]} GetCurrentPParams /
+   * {@code [1, 1]} GetEpochNo / {@code [1, 11]} GetGenesisConfig. Results carry the current-era
+   * success envelope {@code [1, result]} (encodeEitherMismatch Right with the HardFork enabled).
+   * Conway (index 6) and Dijkstra (index 7) are served — Dijkstra reuses the Conway query surface
+   * (#99); any other era is rejected (a clear failure — the server ends the connection, per {@code
+   * LocalStateQueryServer}'s class javadoc — not a wrong answer).
    */
   private byte[] queryIfCurrent(CborReader r) {
     r.readArrayHeader(); // [eraIndex, innerEraQuery]  (encodeNS)
@@ -148,7 +150,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     // currentEra defaults to Conway, yet a Dijkstra-aware cardano-cli wraps the same query in the
     // era-7 envelope; we accept it regardless of the tracked tip era. We also keep accepting the
     // live tip era explicitly, so a future era the tip reports is served as it lands. Any other era
-    // is rejected — a clear failure (the server turns it into MsgFailure), not a wrong answer.
+    // is rejected — a clear failure (the server ends the connection), not a wrong answer.
     if (eraIndex != CONWAY_ERA_INDEX
         && eraIndex != DIJKSTRA_ERA_INDEX
         && eraIndex != currentEra.get().telescopeIndex()) {
@@ -164,6 +166,18 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     byte[] result =
         switch ((int) tag) {
           case 3 -> protocolParameters(); // GetCurrentPParams
+          // GetEpochNo (no arg) — the current epoch (bare EpochNo, a uint). `query
+          // leadership-schedule` fires this after era/pparams/protocol-state/era-history.
+          case 1 -> epochNo();
+          // GetUTxOWhole (no arg, tag 7) — the *entire* UTxO, e.g. bare `cardano-cli query utxo`
+          // with no --address/--tx-in filter. Same map shape as the filtered forms below; an
+          // unfunded / no-ledger node (or one that does not expose a whole-UTxO source) answers
+          // empty, same as the filtered queries.
+          case 7 -> utxoOrEmpty(state.utxoWholeCbor());
+          // GetGenesisConfig (no arg) — the network's genesis constants (systemStart, k, KES
+          // period/evolutions, …). `query kes-period-info` fires this to compute the operational
+          // certificate's KES interval/expiry independently of any loaded ledger state.
+          case 11 -> genesisConfig();
           // GetUTxOByAddress / GetUTxOByTxIn: the node's UTxO at the queried addresses/inputs (a
           // synced node), else an empty map — what an unfunded / no-ledger node holds.
           case 6 -> utxoOrEmpty(state.utxoByAddressCbor(arg));
@@ -304,6 +318,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     return switch ((int) tag) {
       case 19 -> poolStateOrEmpty(state.poolStateCbor(arg));
       case 20 -> stakeSnapshotsOrEmpty(state.stakeSnapshotsCbor(arg));
+      // DebugChainDepState — `query kes-period-info` / `query leadership-schedule` fire this
+      // (`queryProtocolState`) to read the operational-certificate issue-number counter the chain
+      // has recorded per pool (`Consensus.getOpCertCounters`). See #protocolState for the scope of
+      // what bean serves here today.
+      case 13 -> protocolState();
       default ->
           throw new UnsupportedOperationException("unsupported GetCBOR-wrapped query tag " + tag);
     };
@@ -353,6 +372,230 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   private byte[] protocolParameters() {
     byte[] real = state.protocolParametersCbor();
     return real != null ? real : ConwayProtocolParams.pparams();
+  }
+
+  /** {@code EpochNo} (bare uint) — the epoch of the current tip, or {@code 0} at genesis. */
+  private byte[] epochNo() {
+    long slot = state.tip().map(t -> t.point().slotNo()).orElse(0L);
+    long epoch = EpochSchedule.forMagic(networkMagic).epochOf(slot);
+    return new CborWriter().writeUInt(epoch).toByteArray();
+  }
+
+  /**
+   * Shelley genesis constants shared by every Cardano network ({@code
+   * GenesisConfigConstants} holds the ones that vary — {@code securityParam}, {@code networkId},
+   * {@code genDelegs}).
+   */
+  private static final long SLOTS_PER_KES_PERIOD = 129_600;
+
+  private static final long MAX_KES_EVOLUTIONS = 62;
+  private static final long SLOT_LENGTH_MICROS = 1_000_000; // 1s, as a NominalDiffTimeMicro
+  private static final long UPDATE_QUORUM = 5;
+  private static final long MAX_LOVELACE_SUPPLY = 45_000_000_000_000_000L;
+
+  /**
+   * {@code GetGenesisConfig} result — {@code CompactGenesis}, a newtype-derived {@code
+   * ToCBOR}/{@code FromCBOR} wrapper around {@code Cardano.Ledger.Shelley.Genesis.ShelleyGenesis}
+   * itself (source-verified: {@code Ouroboros.Consensus.Shelley.Ledger.Config}'s {@code newtype
+   * CompactGenesis = CompactGenesis { getCompactGenesis :: ShelleyGenesis } deriving newtype
+   * (ToCBOR, FromCBOR)} — bean's negotiated {@code ShelleyNodeToClientVersion} is {@code >=13}, the
+   * same threshold {@code GetCurrentPParams} already crosses to use its own current/direct form
+   * rather than the pre-node-10.5 {@code LegacyShelleyGenesis} shim; {@code
+   * Ouroboros.Consensus.Shelley.Ledger.Query.currentPParamsEnDecoding} /{@code
+   * genesisConfigEnDecoding} both branch on that exact version). {@code cardano-cli query
+   * kes-period-info} fires this (via {@code queryGenesisParameters}) to read {@code
+   * slotsPerKESPeriod}/{@code maxKESEvolutions}/{@code systemStart} — the genesis-only constants
+   * (never on-chain-updatable) it needs to compute the operational certificate's KES
+   * interval/expiry; {@code cardano-api}'s {@code fromShelleyGenesis} discards every other field
+   * immediately after decoding, so only the CBOR <em>shape</em> of those fields matters, not their
+   * content (except {@code sgProtocolParams}, which must still decode as a well-typed {@code
+   * PParams ShelleyEra} — see below).
+   *
+   * <pre>
+   *   [ systemStart, networkMagic, networkId, activeSlotsCoeff, securityParam, epochLength,
+   *     slotsPerKESPeriod, maxKESEvolutions, slotLength, updateQuorum, maxLovelaceSupply,
+   *     protocolParams, genDelegs, initialFunds, staking ]
+   * </pre>
+   *
+   * <p>This is the <em>same 15-field shape</em> {@code LegacyShelleyGenesis} has (only the
+   * embedded {@code sgProtocolParams} sub-encoding differs by version — see below); {@code
+   * systemStart} reuses {@link #systemStart}'s {@code [year, dayOfYear, ps]} encoding verbatim
+   * (the same genesis instant {@code GetSystemStart} answers). {@code activeSlotsCoeff} is a plain
+   * {@code [1, 20]} pair, no CBOR tag: {@code ShelleyGenesis}'s own {@code ToCBOR} pins its whole
+   * encoding to {@code shelleyProtVer} ({@code natVersion@2}), below the {@code natVersion@9}
+   * threshold {@code encodeRatio} needs to emit the tag. {@code genDelegs} is the network's real
+   * federated genesis delegates ({@link GenesisConfigConstants}), sorted ascending by key hash to
+   * match {@code Data.Map}'s canonical iteration. {@code initialFunds}/{@code staking} are the
+   * empty forms — verified empty on mainnet, preprod <em>and</em> preview's real genesis files.
+   *
+   * <p><b>{@code sgProtocolParams} is NOT the current era's PParams — it is genesis-frozen and
+   * always Shelley-shaped</b> (this was a real bug, caught live: {@code
+   * ShelleyGenesis.sgProtocolParams :: !(PParams (ShelleyEra c))} is hard-typed to the ORIGINAL
+   * Shelley pparams record regardless of the chain's current era — embedding bean's live
+   * Conway/Dijkstra pparams here, as a first attempt did, decodes fine standalone but throws a
+   * decoder "Expected tag" once nested here, because Shelley's {@code a0}/{@code rho}/{@code tau}/
+   * {@code d} are unconditionally tag-30 while Conway's own rationals go through a
+   * version-gated encoder — the two pparams shapes are laid out differently). {@link
+   * #shelleyGenesisPParams}
+   * writes the genesis-time Shelley constants directly, source-verified against
+   * {@code Cardano.Ledger.Shelley.Genesis.ShelleyGenesis}'s embedded {@code ShelleyPParams} field
+   * order and against mainnet/preprod/preview's real {@code shelley-genesis.json}
+   * {@code protocolParams} blocks (identical on all three save {@code protocolVersion.major}).
+   */
+  private byte[] genesisConfig() {
+    GenesisConfigConstants.Network net = GenesisConfigConstants.forMagic(networkMagic);
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(15);
+    w.writeEncoded(systemStart());
+    w.writeUInt(networkMagic);
+    w.writeUInt(net.networkId());
+    w.writeArrayHeader(2).writeUInt(1).writeUInt(20); // activeSlotsCoeff = 1/20 (no CBOR tag)
+    w.writeUInt(net.securityParam());
+    w.writeUInt(EpochSchedule.forMagic(networkMagic).shelleyEpochLength());
+    w.writeUInt(SLOTS_PER_KES_PERIOD);
+    w.writeUInt(MAX_KES_EVOLUTIONS);
+    w.writeUInt(SLOT_LENGTH_MICROS);
+    w.writeUInt(UPDATE_QUORUM);
+    w.writeUInt(MAX_LOVELACE_SUPPLY);
+    shelleyGenesisPParams(w, net.sgProtocolParamsMajor());
+    writeGenDelegs(w, net.genDelegs());
+    w.writeMapHeader(0); // initialFunds = {}
+    w.writeArrayHeader(2).writeMapHeader(0).writeMapHeader(0); // staking = [pools={}, stake={}]
+    return w.toByteArray();
+  }
+
+  /**
+   * {@code sgProtocolParams}: the genesis-frozen, always-Shelley-shaped 17-field {@code PParams
+   * ShelleyEra}, positionally {@code [minFeeA, minFeeB, maxBBSize, maxTxSize, maxBHSize,
+   * keyDeposit, poolDeposit, eMax, nOpt, a0, rho, tau, d, extraEntropy, protocolVersion,
+   * minUTxOValue, minPoolCost]}. Live-verified against a real {@code cardano-cli 10.15.1} (two
+   * wrong attempts along the way, both caught by the decisive test — see {@code
+   * lode/research/ouroboros-network/node-to-client.md} — not by reasoning alone):
+   *
+   * <ul>
+   *   <li>{@code a0}/{@code rho}/{@code tau}/{@code d} are CBOR tag-30 {@code [num, den]} pairs —
+   *       <b>unconditionally</b>: each is a {@code BoundedRatio} newtype ({@code UnitInterval} et
+   *       al.) whose own {@code EncCBOR} instance is {@code encCBOR (BoundedRatio u) =
+   *       encodeRatioWithTag encCBOR u} (cardano-ledger-core {@code BaseTypes.hs}) — always
+   *       tagged, with no ambient-version check at all. This differs from {@code activeSlotsCoeff}
+   *       above, which first unwraps to a bare {@code Rational} via {@code unboundRational} and
+   *       only then hits the GENERIC, version-gated {@code EncCBOR Rational = encodeRatio}
+   *       (untagged below {@code natVersion@9}) — the first attempt applied that reasoning here
+   *       too and got the live decoder's "Expected tag".
+   *   <li>{@code protocolVersion} is ONE nested {@code [major, minor]} field (hence 17 fields, not
+   *       18): {@code ShelleyGenesis}'s own (non-{@code Legacy}) {@code ToCBOR}/{@code FromCBOR} —
+   *       which {@code CompactGenesis} derives via {@code deriving newtype}, and which is what
+   *       {@code genesisConfigEnDecoding} actually selects at bean's negotiated {@code
+   *       ShelleyNodeToClientVersion >= 13} (the same threshold {@code GetCurrentPParams} already
+   *       crosses) — decodes {@code sgProtocolParams} with the plain generic {@code EncCBOR
+   *       (PParams ShelleyEra)}, not the {@code LegacyPParams} shim. That shim's flat, two-term
+   *       {@code pvMajor}/{@code pvMinor} backs only {@code LegacyShelleyGenesis} — a wholly
+   *       different, older wire structure this query never reaches at bean's version. The second
+   *       attempt assumed the flat form (reasoning from the wrong sibling type) and got "expected
+   *       list len or indef" at exactly this field.
+   * </ul>
+   *
+   * <p>Values are the real genesis-time Shelley pparams (identical on mainnet/preprod/preview
+   * except {@code pvMajor}): minFeeA 44, minFeeB 155381, maxBBSize 65536, maxTxSize 16384,
+   * maxBHSize 1100, keyDeposit 2_000_000, poolDeposit 500_000_000, eMax 18, nOpt 150, a0 3/10, rho
+   * 3/1000, tau 2/10, d 1/1, extraEntropy NeutralNonce, minUTxOValue 1_000_000, minPoolCost
+   * 340_000_000.
+   */
+  private static void shelleyGenesisPParams(CborWriter w, int protocolVersionMajor) {
+    w.writeArrayHeader(17);
+    w.writeUInt(44); // minFeeA
+    w.writeUInt(155_381); // minFeeB
+    w.writeUInt(65_536); // maxBBSize
+    w.writeUInt(16_384); // maxTxSize
+    w.writeUInt(1_100); // maxBHSize
+    w.writeUInt(2_000_000); // keyDeposit
+    w.writeUInt(500_000_000); // poolDeposit
+    w.writeUInt(18); // eMax
+    w.writeUInt(150); // nOpt
+    boundedRatio(w, 3, 10); // a0 = 3/10
+    boundedRatio(w, 3, 1_000); // rho = 3/1000
+    boundedRatio(w, 2, 10); // tau = 2/10
+    boundedRatio(w, 1, 1); // d (decentralisation) = 1/1
+    w.writeArrayHeader(1).writeUInt(0); // extraEntropy = NeutralNonce
+    w.writeArrayHeader(2).writeUInt(protocolVersionMajor).writeUInt(0); // protocolVersion [maj,min]
+    w.writeUInt(1_000_000); // minUTxOValue
+    w.writeUInt(340_000_000); // minPoolCost
+  }
+
+  /**
+   * A {@code BoundedRatio} field ({@code UnitInterval}/{@code NonNegativeInterval}/{@code
+   * PositiveUnitInterval}) — CBOR tag 30 {@code [num, den]}, always (see {@link
+   * #shelleyGenesisPParams}).
+   */
+  private static void boundedRatio(CborWriter w, long num, long den) {
+    w.writeTag(30).writeArrayHeader(2).writeUInt(num).writeUInt(den);
+  }
+
+  /** {@code sgGenDelegs}: {@code map<bytes28, [delegateKeyHash(28), vrfKeyHash(32)]>}. */
+  private static void writeGenDelegs(
+      CborWriter w, java.util.List<GenesisConfigConstants.GenDelegate> genDelegs) {
+    java.util.List<GenesisConfigConstants.GenDelegate> sorted =
+        new java.util.ArrayList<>(genDelegs);
+    sorted.sort((a, b) -> java.util.Arrays.compareUnsigned(a.genesisKeyHash(), b.genesisKeyHash()));
+    w.writeMapHeader(sorted.size());
+    for (GenesisConfigConstants.GenDelegate gd : sorted) {
+      w.writeBytes(gd.genesisKeyHash());
+      w.writeArrayHeader(2).writeBytes(gd.delegateKeyHash()).writeBytes(gd.vrfKeyHash());
+    }
+  }
+
+  /**
+   * {@code GetCBOR}-wrapped {@code DebugChainDepState} result — the consensus {@code PraosState}
+   * (Conway and Dijkstra both run Praos, never TPraos), {@code Codec.Serialise}'s generic-derived
+   * versioned wire form (source-verified: {@code Ouroboros.Consensus.Protocol.Praos}'s {@code
+   * Serialise PraosState} instance): {@code [0, [lastSlot, ocertCounters, evolvingNonce,
+   * candidateNonce, epochNonce, previousEpochNonce, labNonce, lastEpochBlockNonce]]} — the leading
+   * {@code 0} is {@code Util.Versioned}'s format version, not part of {@code PraosState} itself.
+   * The whole thing is wrapped as CBOR-in-CBOR (tag 24) — live-verified: {@code GetCBOR}'s own
+   * result type is {@code Serialised x}, and {@code Ouroboros.Network.Block}'s {@code instance
+   * Serialise (Serialised a)} is {@code [encodeTag 24, encodeBytes bs]}, unlike bean's existing
+   * {@code GetPoolState}/{@code GetStakeSnapshots} handlers ({@link #poolStateOrEmpty}/{@link
+   * #stakeSnapshotsOrEmpty}), which wrap bare (no tag) and are separately live-verified correct
+   * that way — the two GetCBOR-wrapped queries are not byte-identical in their outer framing, so do
+   * not generalise one to the other. {@code cardano-cli query kes-period-info} / {@code query
+   * leadership-schedule} fire this ({@code queryProtocolState}) to read {@code ocertCounters} —
+   * the per-pool operational-certificate issue-number counter the chain has recorded — and compare
+   * it against the counter in the operator's on-disk (possibly freshly-rotated) certificate.
+   *
+   * <p><b>{@code ocertCounters} is real, sourced from {@link NodeQueryState#ocertCountersCbor}.</b>
+   * This was believed to be a tracking gap ("bean does not yet track, per pool, the op-cert counter
+   * its adopted blocks carried") until checked against the source: bean already tracks exactly this
+   * — {@code PeerHeaderValidator}/{@code HeaderMonitor} maintain it for CONS-5 (the opcert-counter
+   * rule {@code m ≤ n ≤ m+1}), seeded from the snapshot's own real {@code PraosState.ocertCounters}
+   * ({@code SnapshotLoader.loadOcertCounters}) and advanced by every subsequent header. It was only
+   * ever an <em>exposure</em> gap: the multi-peer follow's {@code SettledNonceCheckpointer} already
+   * folds the SETTLED (never-rolled-back) chain's counters into exactly the map cardano-ledger's
+   * {@code Consensus.getOpCertCounters} would report, just never wired to this reply — see {@code
+   * FullNodeMain#followMultiPeer}'s {@code bindOcertCounters} call. A node with no such source bound
+   * (a stub, or the single-peer {@code HeaderMonitor} path, not yet wired) answers the empty map, so
+   * {@code kes-period-info} reads "No blocks minted so far" there — correct for a genuinely unsynced
+   * node, misleading only where a real source exists and isn't bound. Everything else {@code
+   * kes-period-info} reports (the KES interval/expiry — its primary, safety-relevant output) comes
+   * from {@link #genesisConfig} + the chain tip and is unaffected: {@code lastSlot}/the nonces are
+   * similarly unused placeholders (Origin / NeutralNonce) that {@code
+   * fromConsensusQueryResultShelleyBased} never reads for this query.
+   */
+  private byte[] protocolState() {
+    CborWriter inner = new CborWriter();
+    inner.writeArrayHeader(2).writeUInt(0); // Util.Versioned wrapper, format version 0
+    inner.writeArrayHeader(8); // PraosState's 8 fields
+    inner.writeArrayHeader(1).writeUInt(0); // praosStateLastSlot = WithOrigin Origin
+    inner.writeEncoded(ocertCountersOrEmpty()); // praosStateOCertCounters
+    for (int i = 0; i < 6; i++) {
+      inner.writeArrayHeader(1).writeUInt(0); // the 6 Nonce fields = NeutralNonce
+    }
+    return new CborWriter().writeCborInCbor(inner.toByteArray()).toByteArray();
+  }
+
+  /** {@code ocertCounters} — the state's real per-issuer op-cert counters, or the empty map. */
+  private byte[] ocertCountersOrEmpty() {
+    byte[] c = state.ocertCountersCbor();
+    return c != null ? c : new CborWriter().writeMapHeader(0).toByteArray();
   }
 
   /**

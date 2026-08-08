@@ -180,7 +180,13 @@ final class NodeToClientSessionTest {
 
   @Test
   @Timeout(20)
-  void queryFailureIsTypedAndReleasesTheSessionForTheNextQuery() throws Exception {
+  void queryFailureIsTypedAndClosesTheSessionForFurtherQueries() throws Exception {
+    // A query the peer cannot serve has no legal MsgFailure reply (that message is only valid from
+    // MsgAcquire/MsgReAcquire — see LocalStateQueryServer's class javadoc); the peer can only end
+    // the LocalStateQuery mini-protocol, which tears down the whole N2C connection (every
+    // mini-protocol shares one mux). So a query-stage failure is typed (QUERY_ENDED_WITHOUT_RESULT,
+    // not a wire code — no MsgFailure was received) AND leaves the session unusable, unlike an
+    // acquire-stage failure (a real MsgFailure, which does not end the connection).
     try (TestNode node = TestNode.serving(tempDir.resolve("query.socket"), MAGIC);
         NodeToClientSession session = NodeToClientSession.connect(node.socketPath(), MAGIC)) {
       NodeToClientSession.QueryResult.Failure failed =
@@ -188,12 +194,11 @@ final class NodeToClientSessionTest {
               NodeToClientSession.QueryResult.Failure.class,
               session.query(new byte[] {(byte) 0xf6}));
       assertEquals(NodeToClientSession.QueryStage.QUERY, failed.stage());
-      assertEquals(2, failed.code());
+      assertEquals(NodeToClientSession.QUERY_ENDED_WITHOUT_RESULT, failed.code());
+      assertTrue(session.isClosed(), "an unserved query closes the whole session, not just LSQ");
 
       byte[] next = new CborWriter().writeUInt(7).toByteArray();
-      NodeToClientSession.QueryResult.Success succeeded =
-          assertInstanceOf(NodeToClientSession.QueryResult.Success.class, session.query(next));
-      assertArrayEquals(next, succeeded.resultCbor());
+      assertThrows(IllegalStateException.class, () -> session.query(next));
     }
   }
 
