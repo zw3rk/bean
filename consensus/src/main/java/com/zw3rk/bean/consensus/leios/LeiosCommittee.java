@@ -110,6 +110,61 @@ public final class LeiosCommittee {
    */
   public static LeiosCommittee select(
       Collection<PoolStake> distribution, long sigmaNum, long sigmaDen) {
+    return select(distribution, sigmaNum, sigmaDen, SEAT_ORDER);
+  }
+
+  /**
+   * Which direction {@code voter_id}s run in — the seat order the whole network must agree on.
+   *
+   * <ul>
+   *   <li><b>ASCENDING</b> — relative stake ascending, ties by ascending unsigned pool id. The
+   *       pre-#1010 rule, mirroring upstream's {@code sortOn voterWeight} over a pool-id-ordered
+   *       map. <b>This is what live Musashi runs today</b> and is the compiled default.
+   *   <li><b>DESCENDING</b> — relative stake descending, same tie-break. ouroboros-leios#1010
+   *       replaces {@code mkCommitteeEveryoneVotes} with {@code selectCommitteeByStake}, which is
+   *       {@code sortOn (Down . snd)} and takes the shortest prefix reaching σ_c; the resulting
+   *       list order <em>is</em> the seat order. Ties keep pool-id-ascending because upstream's
+   *       {@code sortOn} is stable over {@code Map.elems} (key order).
+   * </ul>
+   *
+   * <p><b>Why this is a flag and not a straight swap.</b> Seat order is consensus-shared: bean's
+   * {@code voter_id} names a pool positionally, so if bean and its peers disagree on the direction,
+   * every vote resolves to the wrong key and <em>nothing verifies in either direction</em> — the
+   * failure bean already hit once (see the class doc's zero-stake-pool incident). #1010's four PRs
+   * are OPEN and unmerged as of 2026-08-08, so flipping unconditionally would break voting against
+   * the network as it runs today. Flip this only in lockstep with the testnet's rollout.
+   *
+   * <p>Selected by {@code -Dcardano.bean.leios.seat.order=ascending|descending}; unset / blank /
+   * unrecognised ⇒ {@link #ASCENDING}.
+   */
+  public enum SeatOrder {
+    ASCENDING,
+    DESCENDING;
+
+    /** Parse the system property; anything unrecognised is the safe, current-network default. */
+    public static SeatOrder parse(String raw) {
+      if (raw == null || raw.isBlank()) {
+        return ASCENDING;
+      }
+      return switch (raw.trim().toLowerCase(java.util.Locale.ROOT)) {
+        case "descending", "desc", "1010" -> DESCENDING;
+        default -> ASCENDING;
+      };
+    }
+  }
+
+  /** The process-wide {@link SeatOrder}, resolved once at class load. */
+  private static final SeatOrder SEAT_ORDER =
+      SeatOrder.parse(System.getProperty("cardano.bean.leios.seat.order"));
+
+  /** The {@link SeatOrder} this process will use — for start-up logging and diagnostics. */
+  public static SeatOrder configuredSeatOrder() {
+    return SEAT_ORDER;
+  }
+
+  /** As {@link #select(Collection, long, long)} with an explicit seat order (the test seam). */
+  public static LeiosCommittee select(
+      Collection<PoolStake> distribution, long sigmaNum, long sigmaDen, SeatOrder seatOrder) {
     if (sigmaDen <= 0 || sigmaNum <= 0 || sigmaNum > sigmaDen) {
       throw new IllegalArgumentException(
           "committee coverage σ_c must be in (0,1], got " + sigmaNum + "/" + sigmaDen);
@@ -165,8 +220,13 @@ public final class LeiosCommittee {
     // per-pool denominator, so sorting on the total can seat pools in an order the network does not
     // share. This pins the RULE to upstream's; it is not by itself a fix for any observed
     // divergence.
+    // #1010: DESCENDING reverses only the stake key — the pool-id tie-break stays ASCENDING, because
+    // upstream's sort is stable over Map.elems (pool-id key order), so equal-stake pools keep that
+    // order in both directions.
+    Comparator<PoolStake> byRelativeStake =
+        Comparator.comparing((PoolStake p) -> p, PoolStake::compareRelativeStake);
     selected.sort(
-        Comparator.comparing((PoolStake p) -> p, PoolStake::compareRelativeStake)
+        (seatOrder == SeatOrder.DESCENDING ? byRelativeStake.reversed() : byRelativeStake)
             .thenComparing(PoolStake::poolId, Arrays::compareUnsigned));
     List<Member> committee = new ArrayList<>(selected.size());
     for (PoolStake p : selected) {
