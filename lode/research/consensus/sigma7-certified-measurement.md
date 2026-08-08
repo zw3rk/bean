@@ -12,10 +12,13 @@ SPDX-License-Identifier: Apache-2.0
 # σ-7, measured against a certified oracle
 
 **Status.** σ-7 is measured, per pool, against an independent multi-signature-certified ground
-truth — no header corpus, no canonicality assumption, no leader election in the path. The
-**seed-vs-fold question is settled: the seed is bit-exact; the defect enters during the fold.** One
-adjacent defect found and **fixed**; the dominant mechanism is localised to per-credential UTxO
-stake but its exact code path is **not yet proven** — §8 names the measurement that proves it.
+truth — no header corpus, no canonicality assumption, no leader election in the path. **§12 runs the
+offline replay §8 called for, and it refutes "the defect enters during the fold": over a
+proven-exact seed and node-1's own chain bytes the block fold reproduces the certified mark to
+1.3 × 10⁻⁹.** The trigger is at the **seed**, one level below where §5 looked:
+`SnapshotUtxoLsm.forEachLiveOutput` emits an output **twice** when it is live in both the snapshot
+tables and the overlay, and §11.1's non-idempotent `produce` makes that permanent (§13). One
+adjacent defect found and **fixed** (§6).
 
 This supersedes the operational claims of [sigma7-rca](sigma7-rca.md). Its §2 resolution of the
 category error (which epoch's σ) stands and is independently re-confirmed here. Everything it
@@ -24,7 +27,10 @@ derived from a header corpus is replaced.
 Companion tests:
 `node-app/src/test/java/com/zw3rk/bean/node/regression/Regression_156_sigma7_selffrozen_vs_certified_distribution.java`,
 `…/Regression_156_sigma7_seed_vs_snapshot_incremental_stake.java`,
-`ledger-conway/src/test/java/com/zw3rk/bean/ledger/conway/regression/Regression_156_snapshot_frozen_pool_set_keeps_sigma.java`.
+`node-app/src/test/java/com/zw3rk/bean/node/Regression_156_sigma7_fold_replay_to_first_mark.java` (§12),
+`consensus/src/test/java/com/zw3rk/bean/consensus/utxo/regression/Regression_156_sigma7_seed_double_visits_overlay_over_base.java` (§13),
+`ledger-conway/src/test/java/com/zw3rk/bean/ledger/conway/regression/Regression_156_sigma7_produce_not_idempotent.java`,
+`…/Regression_156_snapshot_frozen_pool_set_keeps_sigma.java`.
 
 Run: `nix develop -c gradle :node-app:sigma7Measurement -Dbean.evidence.dir=$HOME/bean-156-evidence`.
 
@@ -153,9 +159,17 @@ in the **per-credential stake**, and it clusters near a factor of two:
 
 ## 5. Seed vs fold — **settled: the seed is exact**
 
-`Regression_156_sigma7_seed_vs_snapshot_incremental_stake`, over a read-only copy of the Mithril
-snapshot directory node-1 actually bootstrapped from (`--snapshot …/ledger/192838212/`, **not** the
-192842902 the prior evidence dir carried):
+> **CORRECTED by §12.** This section's parenthetical — "the snapshot node-1 actually bootstrapped
+> from is 192838212, **not** 192842902" — is **refuted on chain bytes**. The oldest block node-1's
+> own `ImmutableDb` retains is slot **192 842 928**, and its `prev_hash` is the chain-point hash of
+> the **192842902** snapshot, not of 192838212. A snapshot boot starts the follow at the snapshot's
+> own point, so the run that built that chain store bootstrapped at 192842902. The bit-exactness
+> below is unaffected — §12 re-measures it on 192842902 and gets the same result (2 521 799
+> credentials, 0 divergences) — but "which snapshot" was wrong, and the ~330-block window §9 and §8
+> derive from it is really ~93 blocks.
+
+`Regression_156_sigma7_seed_vs_snapshot_incremental_stake`, over a read-only copy of a Mithril
+snapshot directory from node-1's own `db/ledger/`:
 
 ```
 [seed] boot-192838212: 11097755 live outputs seeded | bean credentials=2521787 Σ=34412978166877841
@@ -245,13 +259,14 @@ Three things fall out, all **PROVEN**:
 
 | Open question | Status | The measurement |
 |---|---|---|
-| Which fold path double-counts | **mechanism PROVEN (§11), trigger UNPROVEN** | Offline replay: seed at 192 838 212 (proven exact), fold the ImmutableDb to the 192 844 800 boundary (~330 blocks), freeze, diff against `CSD(643)`. The first mark already carries +30.5e12 (§9), so the responsible transaction is inside those ~330 blocks and is bisectable. Needs the segments **below** 192 842 928, which the current evidence dir does not carry. On preprod the window is the epoch-303→304 boundary in one continuous run. |
-| Per-credential attribution of the ~2× | INFERRED | The same replay, comparing per credential rather than per pool. |
+| Which fold path double-counts | **ANSWERED — none. §12 refutes the fold; §13 names the trigger at the seed** | The replay ran (§12): a proven-exact seed plus 93 of node-1's own blocks across the boundary freezes a mark **+27 447 284 lovelace (+1.3 × 10⁻⁹)** from `CSD(643)`, against σ-7's +30.5e12 (+0.143 %) at the same mark. Zero duplicate produces on that path. The trigger is `SnapshotUtxoLsm.forEachLiveOutput`'s missing dedup between its snapshot pass and its overlay pass (§13) — a **seed** defect that §5's measurement and this replay both miss, because both seed over a freshly created, empty overlay. |
+| Per-credential attribution of the ~2× | **mechanism attributed (§13), per-credential list still UNMEASURED** | The doubled set is exactly the overlay's live entries at bootstrap. Naming them needs node-1's own `db/utxo` overlay, which the evidence set does not carry — an rsync of it, plus the snapshot it was opened against, closes this. |
+| The +27 447 284 residual at the first mark | **NEW, open** | Six orders of magnitude below σ-7 and not consensus-relevant on its own (a false-reject needs ~10⁻³), but non-zero and one-signed: 935 of 2845 pools, all bean-high. At that freeze `ΣutxoStake=20 600 847 291 853 636`, `Σrewards=768 479 391 797 929`; the boundary reward update moved the reward half by +6.195e12 while the 93 blocks moved the UTxO half by +5.7e10, so the residual is 4.4 × 10⁻⁶ of the reward update. **INFERRED** to be the boundary reward computation, not the UTxO fold; proving it needs a per-half oracle (cardano-node `query stake-snapshot` at that boundary, or a reward-update differential). |
 | Whether `StakeConsistencyCheck` would have caught it | **UNMEASURABLE today** | It re-derives from the live UTxO through the *same* produce path (`StakeConsistencyCheck.java:97`, its own javadoc), so it catches maintenance drift — which is exactly this class — but only if enabled. `-Dcardano.bean.stake.check=true` is NOT set on node-1. Enabling it requires a restart (owner-gated). |
 | The σ-fold census on node-1 | **UNMEASURABLE — the zero is vacuous** | node-1 runs the 2026-07-19 bundle (`io.iohk.…` package, deploy tag `deploy/zw3rk-mainnet/20260719T164020Z`); `SigmaFoldCensus` landed 2026-08-03 (`9bde0da38`) and **no deployed jar contains the class**. The census line therefore cannot appear, and its absence proves nothing. What *is* measurable: the deployed build's own unconditional `System.err.println("ledger-state: skipping tx whose body failed to decode: …")` has **0 occurrences since the 2026-08-02 restart**, and stderr is journald-captured (`StandardError=syslog`; the JVM's own stderr `Picked up JAVA_TOOL_OPTIONS` banner is present). So no *decode-failure* skip is in the follow path — but that is a different, weaker statement than a clean census. |
 | The census reporting itself (on master) | **PROVEN unconditional** | `ProducerWiring.startSigmaDriftMonitor` is called unconditionally and prints `census.statusLine()` — non-null even when clean — on every 30th 10 s tick and immediately on any change. `FullNodeMain`'s `mem-report` additionally prints `alarmLine()` (null while clean). So on a current build the zero would be meaningful. |
 | preprod per-pool σ | not run | preprod's producer has no `-Dcardano.bean.ledger.checkpoint`, so no `ledger-checkpoint` exists to read offline; only the totals above are available. Enabling it needs a restart (owner-gated). |
-| The registered-∧-delegated filter | **PROVEN present, 18 % of Δ** | `freezeLiveSnapshot` iterates the delegation map alone; cardano-ledger drops non-registered credentials first (`State/Stake.hs`, `Map.dropMissing`). Measured on the checkpoint: **860 delegated-but-unregistered credentials carrying 11 986 228 865 576 lovelace**, 18 % of Δtotal. Not fixed here. **The one-line `registeredStake.contains` fix named in the first revision of this row is NOT safe on its own — see §11.2**: bean's own registration set is incomplete, so the filter would also drop genuinely registered stake. |
+| The registered-∧-delegated filter | **PROVEN present on the checkpoint (18 % of Δ), but PROVEN ABSENT at the bootstrap and at the first mark** | `freezeLiveSnapshot` iterates the delegation map alone; cardano-ledger drops non-registered credentials first (`State/Stake.hs`, `Map.dropMissing`). Measured on the checkpoint: **860 delegated-but-unregistered credentials carrying 11 986 228 865 576 lovelace**, 18 % of Δtotal. §12 measures the same quantity at the bootstrap and at the first self-frozen mark: **0 of 1 347 133, carrying 0 lovelace.** So those 860 are *accumulated by the fold's own cert handling over later epochs*, not inherited from the seed — a distinct, smaller defect from σ-7, and not the σ-7 trigger. Still not fixed, and **the one-line `registeredStake.contains` fix is still NOT safe on its own — see §11.2**. |
 
 ## 9. The error's time profile (from node-1's own `[freeze-diag]`)
 
@@ -303,10 +318,11 @@ This also explains the ratio band. A wholesale double-seed would give exactly 2.
 doubled). `Regression_156_sigma7_produce_not_idempotent` pins all three: the clean control, the
 permanent residue, and a 19-of-20 duplication reproducing 1.95×.
 
-**Still open:** *what* double-produces on the live path. The mechanism is necessary for §4's
-observation but does not by itself prove the live fold performs a duplicate produce — that remains
-the §8 replay. The mechanism-level fix (make `produce` idempotent by ref) is sound regardless of
-trigger, but is consensus-critical and owner-gated.
+~~**Still open:** *what* double-produces on the live path.~~ **ANSWERED by §13**: not the fold —
+`SnapshotUtxoLsm.forEachLiveOutput` emits the same output twice at **seed** time when it is live in
+both the snapshot tables and the overlay. §12 separately shows the block fold performs no duplicate
+produce at all over node-1's own blocks. The mechanism-level fix (make `produce` idempotent by ref)
+is sound regardless of trigger, but is consensus-critical and owner-gated.
 
 ### 11.2 Correction — the registration filter must not land alone
 
@@ -338,6 +354,110 @@ resulting indistinguishability.
 **Checked and refuted along the way:** that Conway's combined register+delegate certs might fail to
 register. Tags 11 and 13 both emit a `StakeRegistration` *and* a `PoolDelegation`, in that order
 (`StakeDelegationCerts` §`decodeCertificates`). Not a contributor.
+
+## 12. The offline fold replay — **the fold is exact; σ-7 is not fold drift** (task #33)
+
+`Regression_156_sigma7_fold_replay_to_first_mark`, the measurement §8 row 1 named. Seed through the
+**production** factory (`FullNodeMain.buildLedgerStateTracker` → `SnapshotLedgerStateFactory.build`),
+fold node-1's own settled blocks out of a read-only copy of its `ImmutableDb` through the production
+`LedgerStateTracker.applyBlock` (valid txs *and* phase-2-invalid collateral), cross the boundary so
+`freezeLiveSnapshot` fires, diff the frozen mark against `CSD(643)`.
+
+**Contiguity is proven, not assumed.** The replay picks its seed by chain linkage: the snapshot whose
+own chain-point hash equals the `prev_hash` of the store's oldest retained block. Only 192842902
+satisfies that, so only 192842902 can be folded without silently skipping real chain blocks — and a
+skipped block loses its consumes as well as its produces, which would fabricate drift. The
+192838212 seed the prior revision assumed is **not** the parent of node-1's chain store (§5's
+correction note).
+
+```
+[replay-probe] immutable: blocks=82834 firstSlot=192842928 tipSlot=194544836
+[replay-probe] seed 192838212: oldest stored block 192842928 is its direct successor: no
+[replay-probe] seed 192842902: oldest stored block 192842928 is its direct successor: YES — GAP-FREE
+
+[replay control-1] seeded credentials=2521799 (snapshot 2521799), divergences=0 netΔ=+0
+[replay control-2] ZERO blocks folded: Σutxo=20600789961147498 Σreward=762284343740208
+                   total=21363074304887706 | certified 21369326656204281 | Δ=-6252351316575 (-0.0293%)
+[replay control-2] ZERO blocks H2: delegated-but-not-registered=0 carrying 0
+[freeze-diag] mark for epoch 644: delegations=1347133 ΣutxoStake=20600847291853636
+                   Σrewards=768479391797929 total=21369326683651565
+[replay] folded 93 block(s) over (192842902, 192845645]; epoch 644; duplicate produces=0
+[replay] mark: pools=2845 creds=1347133 total=21369326683651565
+                   | certified CSD(643) total=21369326656204281 | Δ=+27447284 (+0.0000%)
+[replay] H2: 0 of 1347133 frozen credentials delegated but NOT in registeredStake
+[replay] per pool: 935 of 2845 differ, Σ|Δ|=27447284
+```
+
+**PROVEN:**
+
+1. **The fold is exact to 1.3 × 10⁻⁹.** node-1's live `[freeze-diag]` for this very mark is
+   +30 528 106 240 399 (+0.143 %, §9). The same seed and the same blocks, replayed offline, give
+   **+27 447 284** — six orders of magnitude smaller. σ-7 is **not** produced by
+   `applyTransaction` / `applyInvalidTransactionCollateral` / `freezeLiveSnapshot` over a correct
+   seed. §5's conclusion "the seed is exact, so σ-7 is fold drift" does not follow: both halves of
+   that disjunction were tested with a *fresh* overlay, and the live seed is not that (§13).
+2. **The control is not vacuous.** The zero-block Δ is **−6 252 351 316 575** and the 93 blocks
+   move it to +2.7e7 — the fold *closes* a 0.03 % gap rather than opening one. A harness that did
+   nothing, or double-folded, could not produce that.
+3. **H1's trigger does not fire.** Every output ref the 93 blocks produce is checked against the
+   live incremental-stake index *before* the block is applied: **0 duplicates**.
+4. **H2 contributes nothing here.** 0 delegated-but-unregistered credentials at the bootstrap and
+   0 at the freeze, of 1 347 133 — so §8's 860 are accumulated later by the fold, not seeded.
+
+**Open, and new:** the +27 447 284 residual (§8's new row). One-signed over 935 pools, 4.4 × 10⁻⁶ of
+the boundary reward update; **INFERRED** reward-side, not attributed.
+
+## 13. The trigger, named — `forEachLiveOutput` visits an output twice (task #33)
+
+`Regression_156_sigma7_seed_double_visits_overlay_over_base`, at the source level, no evidence dir
+needed. `SnapshotUtxoLsm.forEachLiveOutput` — the iteration `SnapshotLedgerStateFactory.build`'s
+`snapshotUtxo.forEachLiveOutput(ls::seedUtxo)` drives — makes **two independent passes with no dedup
+between them**:
+
+1. the snapshot pass (`scanTable` over `tables`, or `base.forEach` on the snapshot-less net) emits
+   every base entry, skipping it **only** when the overlay or the volatile net holds a `Tombstone`.
+   An overlay `Present` does **not** suppress it;
+2. `overlay.scanLive` then emits every live overlay entry **unconditionally**.
+
+An outRef `Present` in both is emitted **twice**, and §11.1 makes that permanent: `byCredential.merge`
+adds twice, `index.put` overwrites, so `consume` — driven by `index.remove` — subtracts once. The
+credential keeps `+coin` in `ssTotalActiveStake` for the whole run and in every mark frozen from it.
+
+**Reachable, and reached by an ordinary restart.** The state "live in both" is *a restart onto a
+newer snapshot*: the overlay carries `Present` entries for outputs created after snapshot A, and
+snapshot B — taken later — already contains those same outputs in its own tables.
+`OverlayResumePolicy.decide` returns `FRESH_FOLD_FROM_SNAPSHOT` whenever the overlay is **not ahead**
+of the base, and `FullNodeMain`'s handler for that case resets the overlay only when
+`resume.slot() > basePoint.slot()` — so an overlay *behind* a newer snapshot is neither reset nor
+deduped. The third test replays exactly that sequence end-to-end (run 1 folds a block into the
+overlay and persists; run 2 reopens it against a later snapshot that also holds the created output)
+and shows the ledger seed handing that credential **2×** its stake.
+
+**Why this and not something else.** It reproduces σ-7's whole signature at once:
+
+| σ-7 observation | this trigger |
+|---|---|
+| present already at the first self-frozen mark (§9) | it is a **seed**-time residue |
+| permanent, constant across three marks 432 000 slots apart (§4) | §11.1: `consume` can subtract only once |
+| **partial** per credential — 1.935–1.969, not 2.000 (§4) | only the outputs the overlay happened to hold are doubled |
+| in the **UTxO** half, not the reward half (§7) | it is a UTxO-iteration defect |
+| invisible to §5's seed test and to §12's replay | both seed over a **freshly created, empty** overlay |
+
+**Not yet established:** the lovelace magnitude on node-1. That needs node-1's own `db/utxo` overlay
+plus the snapshot it was opened against — neither is in the evidence set. Until then the mechanism
+is proven and the arithmetic is not.
+
+**Teeth.** The two `(−)` tests were re-run with a one-line dedup applied to `forEachLiveOutput`'s
+overlay pass (`if (base != null && base.get(...).isPresent()) return;`): both **fail** (visit count
+2 → 1) while the `(+)` control still passes. So they are sensitive to exactly the line blamed, and
+the fix location is confirmed. The experiment was reverted; **no production code is changed here.**
+
+**The fix is consensus-critical and owner-gated.** Three candidate layers, cheapest first:
+reset an overlay that is *behind* the base (a `FullNodeMain` predicate change); dedup pass 2 against
+pass 1 in `forEachLiveOutput`; make `IncrementalStake.produce` idempotent by ref (§11.1). The first
+two are narrow; the third is defence in depth and is the one that also closes any future duplicate
+source. All three change what a producer seeds, so none should land without owner sign-off and a
+re-run of §12 plus the certified per-pool measurement.
 
 ## Cross-refs
 

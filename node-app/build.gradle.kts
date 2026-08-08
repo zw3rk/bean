@@ -148,7 +148,16 @@ tasks.register<Test>("sigma7Measurement") {
     jvmArgs("--enable-native-access=ALL-UNNAMED", "-XX:+UseG1GC")
     useJUnitPlatform()
     filter { includeTestsMatching("*Regression_156_sigma7_*") }
-    System.getProperty("bean.evidence.dir")?.let { systemProperty("bean.evidence.dir", it) }
+    // Forward the evidence pointer plus the production freeze diagnostics, so the offline fold
+    // replay can print the SAME [freeze-diag] ΣutxoStake/Σrewards split the live producer does —
+    // the only way to attribute a residual Δ to the UTxO half or the reward half. All read via
+    // Boolean.getBoolean at class-init, so they must be set on the forked test JVM, not the daemon.
+    listOf(
+            "bean.evidence.dir",
+            "bean.sigma7.seed",
+            "cardano.bean.header.diag",
+            "cardano.bean.freeze.perpool")
+        .forEach { p -> System.getProperty(p)?.let { systemProperty(p, it) } }
     testLogging {
         showStandardStreams = true
         events("passed", "failed", "skipped")
