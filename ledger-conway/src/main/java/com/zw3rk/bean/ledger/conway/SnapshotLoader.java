@@ -1279,16 +1279,39 @@ public final class SnapshotLoader {
     return new Credential(tag == 1, r.readByteString().toArray(ValueLayout.JAVA_BYTE));
   }
 
-  /** Read one {@code poolId => IndividualPoolStake} map entry. */
+  /**
+   * Read one {@code poolId => IndividualPoolStake} map entry.
+   *
+   * <p><b>Forward compatible by construction.</b> {@code IndividualPoolStake} is
+   * {@code [relativeStake, totalStake, vrf]} today, but cardano-ledger's Leios work adds a 4th
+   * field {@code individualPoolStakeBls :: StrictMaybe LeiosKey} (encoder switches to {@code
+   * encodeListLen 4}; see ouroboros-leios#1010 / cardano-ledger#5988). Read the declared length and
+   * <b>drain whatever we do not model</b>: without it the extra item is left on the stream, the
+   * next map entry misreads, and the whole {@code nesPd} decode corrupts silently — a
+   * consensus-critical σ input. Same idiom as {@link #readPoolParams} (which already drains its
+   * optional tail); the trailing fields carry no data bean uses today.
+   *
+   * <p>Handles the indefinite-length encoding too ({@code readArrayHeader} returns a negative
+   * length), in which case the drain runs to the break marker.
+   */
   private static PoolDistribution.PoolStake readPoolStake(CborReader r) {
     byte[] poolId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-    r.readArrayHeader(); // IndividualPoolStake = [relativeStake, totalStake, vrf]
+    long len = r.readArrayHeader(); // [relativeStake, totalStake, vrf, (bls)?]
     r.readTag(); // 30 (Rational)
     r.readArrayHeader(); // [numerator, denominator]
     long numerator = r.readUInt();
     long denominator = r.readUInt();
     long totalStake = r.readUInt();
     byte[] vrf = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    if (len < 0) {
+      while (!r.tryReadBreak()) {
+        r.skipValue();
+      }
+    } else {
+      for (long i = 3; i < len; i++) {
+        r.skipValue();
+      }
+    }
     return new PoolDistribution.PoolStake(poolId, vrf, numerator, denominator, totalStake);
   }
 
