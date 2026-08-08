@@ -245,13 +245,13 @@ Three things fall out, all **PROVEN**:
 
 | Open question | Status | The measurement |
 |---|---|---|
-| Which fold path double-counts | **UNPROVEN** | Offline replay: seed at 192 838 212 (proven exact), fold the ImmutableDb to the 192 844 800 boundary (~330 blocks), freeze, diff against `CSD(643)`. The first mark already carries +30.5e12 (§9), so the responsible transaction is inside those ~330 blocks and is bisectable. Needs the segments **below** 192 842 928, which the current evidence dir does not carry. On preprod the window is the epoch-303→304 boundary in one continuous run. |
+| Which fold path double-counts | **mechanism PROVEN (§11), trigger UNPROVEN** | Offline replay: seed at 192 838 212 (proven exact), fold the ImmutableDb to the 192 844 800 boundary (~330 blocks), freeze, diff against `CSD(643)`. The first mark already carries +30.5e12 (§9), so the responsible transaction is inside those ~330 blocks and is bisectable. Needs the segments **below** 192 842 928, which the current evidence dir does not carry. On preprod the window is the epoch-303→304 boundary in one continuous run. |
 | Per-credential attribution of the ~2× | INFERRED | The same replay, comparing per credential rather than per pool. |
 | Whether `StakeConsistencyCheck` would have caught it | **UNMEASURABLE today** | It re-derives from the live UTxO through the *same* produce path (`StakeConsistencyCheck.java:97`, its own javadoc), so it catches maintenance drift — which is exactly this class — but only if enabled. `-Dcardano.bean.stake.check=true` is NOT set on node-1. Enabling it requires a restart (owner-gated). |
 | The σ-fold census on node-1 | **UNMEASURABLE — the zero is vacuous** | node-1 runs the 2026-07-19 bundle (`io.iohk.…` package, deploy tag `deploy/zw3rk-mainnet/20260719T164020Z`); `SigmaFoldCensus` landed 2026-08-03 (`9bde0da38`) and **no deployed jar contains the class**. The census line therefore cannot appear, and its absence proves nothing. What *is* measurable: the deployed build's own unconditional `System.err.println("ledger-state: skipping tx whose body failed to decode: …")` has **0 occurrences since the 2026-08-02 restart**, and stderr is journald-captured (`StandardError=syslog`; the JVM's own stderr `Picked up JAVA_TOOL_OPTIONS` banner is present). So no *decode-failure* skip is in the follow path — but that is a different, weaker statement than a clean census. |
 | The census reporting itself (on master) | **PROVEN unconditional** | `ProducerWiring.startSigmaDriftMonitor` is called unconditionally and prints `census.statusLine()` — non-null even when clean — on every 30th 10 s tick and immediately on any change. `FullNodeMain`'s `mem-report` additionally prints `alarmLine()` (null while clean). So on a current build the zero would be meaningful. |
 | preprod per-pool σ | not run | preprod's producer has no `-Dcardano.bean.ledger.checkpoint`, so no `ledger-checkpoint` exists to read offline; only the totals above are available. Enabling it needs a restart (owner-gated). |
-| The registered-∧-delegated filter | **PROVEN present, 18 % of Δ** | `freezeLiveSnapshot` iterates the delegation map alone; cardano-ledger drops non-registered credentials first (`State/Stake.hs`, `Map.dropMissing`). Measured on the checkpoint: **860 delegated-but-unregistered credentials carrying 11 986 228 865 576 lovelace**, 18 % of Δtotal. Not fixed here — the fix is one `registeredStake.contains` in the freeze loop, but it must be landed with its own ± tests and a from-genesis check, not bolted onto this measurement. |
+| The registered-∧-delegated filter | **PROVEN present, 18 % of Δ** | `freezeLiveSnapshot` iterates the delegation map alone; cardano-ledger drops non-registered credentials first (`State/Stake.hs`, `Map.dropMissing`). Measured on the checkpoint: **860 delegated-but-unregistered credentials carrying 11 986 228 865 576 lovelace**, 18 % of Δtotal. Not fixed here. **The one-line `registeredStake.contains` fix named in the first revision of this row is NOT safe on its own — see §11.2**: bean's own registration set is incomplete, so the filter would also drop genuinely registered stake. |
 
 ## 9. The error's time profile (from node-1's own `[freeze-diag]`)
 
@@ -275,6 +275,69 @@ unmeetable while σ-7 stands — the same evidence predicts one false reject per
 blocks. The kill-switch must stay on. Gate 2 can be evaluated **offline in minutes** against any
 node's `ledger-checkpoint` plus the certified artifact for the epoch, with no header corpus and no
 three-epoch MONITOR soak.
+
+## 11. Attribution at the source level (task #33)
+
+Both findings below are read off bean's own source and pinned by executable tests in
+`ledger-conway/src/test/java/com/zw3rk/bean/ledger/conway/regression/`. Neither needs the
+evidence dir. They refine §4 and §8; they do not disturb the certified measurements above.
+
+### 11.1 The ~2× mechanism, named — `produce` is not idempotent by output ref
+
+§4 inferred "a produce/consume asymmetry in the fold double-counts specific outputs". It is these
+two lines of `IncrementalStake.produce`:
+
+```java
+byCredential.merge(stakeCred, coin, Long::sum);   // ALWAYS adds
+index.put(outRef, new StakeRef(stakeCred, coin)); // OVERWRITES — one entry per ref
+```
+
+`consume` is driven by `index.remove(outRef)`, so it can only ever subtract **once**. Producing the
+same `outRef` twice therefore adds `coin` twice and gives back `coin` once: the credential keeps
+`+coin` for the rest of the fold, and every later `freezeLiveSnapshot` carries it into
+`ssTotalActiveStake`. The residue is **permanent, not transient** — that is what makes a single
+duplicated output survive into σ epochs later.
+
+This also explains the ratio band. A wholesale double-seed would give exactly 2.000; §4 observed
+1.935–1.969, which is the signature of *partial* duplication (only some of a credential's outputs
+doubled). `Regression_156_sigma7_produce_not_idempotent` pins all three: the clean control, the
+permanent residue, and a 19-of-20 duplication reproducing 1.95×.
+
+**Still open:** *what* double-produces on the live path. The mechanism is necessary for §4's
+observation but does not by itself prove the live fold performs a duplicate produce — that remains
+the §8 replay. The mechanism-level fix (make `produce` idempotent by ref) is sound regardless of
+trigger, but is consensus-critical and owner-gated.
+
+### 11.2 Correction — the registration filter must not land alone
+
+§8's row proposed "one `registeredStake.contains` in the freeze loop". **That is unsafe as stated.**
+
+`LedgerState.seedDelegations` derives the registration set from the delegation map's key set — its
+own javadoc says "Each seeded credential is also a registered staker". So a credential that was
+**registered before the bootstrap snapshot but not yet delegated** never enters `registeredStake`,
+even though the snapshot's DState accounts map — which `SnapshotLoader.loadAccounts` already
+decodes — lists it. When that credential later submits a plain tag-2 delegation cert, bean records
+the delegation and still believes it unregistered.
+
+Consequence: **"delegated ∧ ¬registered" in bean is not evidence of "unregistered on chain."** It is
+also produced by bean's own incomplete seed. Gating the freeze on `isRegistered` without first
+fixing the seed would drop genuinely registered, genuinely delegated stake out of
+`ssTotalActiveStake` — an error in the opposite direction on the same consensus-critical
+denominator, and one that would *lower* other pools' σ further.
+
+Required order:
+
+1. seed `registeredStake` from `SnapshotLoader.loadAccounts().keySet()` (the full account set,
+   not the delegating subset);
+2. *then* add the registration filter to `freezeLiveSnapshot`;
+3. re-measure the 860 against the certified artifact — only then is the 18 % attributable.
+
+`Regression_156_sigma7_bootstrap_registration_set_incomplete` pins the seed asymmetry and the
+resulting indistinguishability.
+
+**Checked and refuted along the way:** that Conway's combined register+delegate certs might fail to
+register. Tags 11 and 13 both emit a `StakeRegistration` *and* a `PoolDelegation`, in that order
+(`StakeDelegationCerts` §`decodeCertificates`). Not a contributor.
 
 ## Cross-refs
 
