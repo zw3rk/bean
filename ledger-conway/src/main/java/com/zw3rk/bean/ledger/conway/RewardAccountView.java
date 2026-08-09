@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import java.util.Collection;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * A read-only view of the live <b>reward-account</b> (upstream: <em>accounts</em>) state — the facts
@@ -60,6 +61,29 @@ public interface RewardAccountView {
   long accountsVersion();
 
   /**
+   * The account facts the withdrawal drain rule reads, and the only thing it is allowed to read.
+   *
+   * <p>Two things implement it: a frozen {@link Accounts} snapshot, and an {@link Overlay} over one.
+   * The rule is written against this interface precisely so it cannot tell them apart — a
+   * single-transaction admission judges against the snapshot, a multi-transaction pass against the
+   * overlay, and the verdict logic is the same code in both cases (#204).
+   */
+  interface AccountFacts {
+
+    /** Whether these facts can answer for {@code credential} at all — see {@link Accounts#covers}. */
+    boolean covers(Credential credential);
+
+    /** Whether {@code credential} is a registered account — the rule's membership test. */
+    boolean isRegistered(Credential credential);
+
+    /** The account's balance; {@code 0} when absent. Meaningful only once {@link #isRegistered}. */
+    long balanceOf(Credential credential);
+
+    /** The transition version of the underlying snapshot — see {@link Accounts#version()}. */
+    long version();
+  }
+
+  /**
    * An atomic snapshot of the requested reward accounts.
    *
    * <p>{@code registeredBalances} carries one entry per <b>registered</b> credential mapped to its
@@ -67,14 +91,29 @@ public interface RewardAccountView {
    * is a different thing from being registered with a zero balance, and the distinction is exactly
    * what the drain rule turns on: a 0-lovelace withdrawal from a registered empty account is valid,
    * while any withdrawal from an unregistered account is a missing-account failure.
+   *
+   * <p>{@code queried} records which credentials this snapshot actually resolved, so "absent because
+   * unregistered" stays distinguishable from "absent because never asked about". Without it, reusing
+   * one snapshot across a whole pass would silently answer <em>unregistered</em> for any credential
+   * the pass forgot to include in its union — a wrong rejection dressed up as a rule verdict. {@link
+   * #covers} makes that a detectable programming error instead.
    */
-  record Accounts(Map<Credential, Long> registeredBalances, long version) {
+  record Accounts(Set<Credential> queried, Map<Credential, Long> registeredBalances, long version)
+      implements AccountFacts {
 
     public Accounts {
+      queried = Set.copyOf(queried);
       registeredBalances = Map.copyOf(registeredBalances);
     }
 
+    /** Whether this snapshot resolved {@code credential} at all — see the {@code queried} note. */
+    @Override
+    public boolean covers(Credential credential) {
+      return queried.contains(credential);
+    }
+
     /** Whether {@code credential} was a registered account at the snapshot instant. */
+    @Override
     public boolean isRegistered(Credential credential) {
       return registeredBalances.containsKey(credential);
     }
@@ -83,8 +122,121 @@ public interface RewardAccountView {
      * The account's balance at the snapshot instant; {@code 0} when absent. Only meaningful once
      * {@link #isRegistered} has confirmed the account exists.
      */
+    @Override
     public long balanceOf(Credential credential) {
       return registeredBalances.getOrDefault(credential, 0L);
+    }
+  }
+
+  /**
+   * The account state a multi-transaction <b>pass</b> validates against: an immutable {@link
+   * Accounts} snapshot plus the effects of the transactions the pass has already accepted.
+   *
+   * <p>A snapshot alone is not enough, and assuming otherwise is a way to build an invalid block.
+   * Two transactions can each withdraw the same funded account; judged independently against one
+   * frozen snapshot both look like complete drains, so both are admitted and packed — but the first
+   * empties the account, and the second's non-zero withdrawal is then an {@code
+   * IncompleteWithdrawals} failure that invalidates the whole block. The snapshot supplies
+   * <em>atomicity</em> (no followed block is seen half-applied); this overlay supplies
+   * <em>sequencing</em> (transaction N+1 sees what transaction N did). Both are required.
+   *
+   * <p>Only the state the drain rule reads is modelled: a validated withdrawal empties its account,
+   * and registration/de-registration change whether an account exists at all — which is the rule's
+   * membership test. Rewards are credited at epoch boundaries, never by a transaction, so nothing in
+   * a pass can raise a balance.
+   *
+   * <p>Mutable and <b>not</b> thread-safe: it belongs to one pass on one thread, over an immutable
+   * base that was resolved atomically. Its {@link #version} stays the base snapshot's, since that is
+   * what the pass must record as the ledger instant it judged against (#204).
+   */
+  final class Overlay implements AccountFacts {
+
+    private final Accounts base;
+    private final Map<Credential, Long> balances = new java.util.HashMap<>();
+    private final Set<Credential> registered = new java.util.HashSet<>();
+    private final Set<Credential> deregistered = new java.util.HashSet<>();
+
+    public Overlay(Accounts base) {
+      this.base = java.util.Objects.requireNonNull(base, "base");
+    }
+
+    /** The base snapshot's version — the instant the pass must record. */
+    @Override
+    public long version() {
+      return base.version();
+    }
+
+    /** Whether this overlay can answer for {@code credential} — see {@link Accounts#covers}. */
+    @Override
+    public boolean covers(Credential credential) {
+      return base.covers(credential)
+          || registered.contains(credential)
+          || deregistered.contains(credential);
+    }
+
+    /** Whether {@code credential} is a registered account given the pass so far. */
+    @Override
+    public boolean isRegistered(Credential credential) {
+      if (registered.contains(credential)) {
+        return true;
+      }
+      if (deregistered.contains(credential)) {
+        return false;
+      }
+      return base.isRegistered(credential);
+    }
+
+    /** The account's balance given the pass so far. */
+    @Override
+    public long balanceOf(Credential credential) {
+      Long overridden = balances.get(credential);
+      return overridden != null ? overridden : base.balanceOf(credential);
+    }
+
+    /**
+     * Fold {@code tx}'s reward/registration effects in, after it has validated. Call this for every
+     * transaction the pass accepts, in order, so the next one is judged against the state it will
+     * actually meet on-chain.
+     *
+     * <p>Certificates are applied <em>after</em> the transaction, never during it: upstream runs the
+     * withdrawal rule ahead of DELEGS, so a transaction that registers a credential and withdraws
+     * from it in one go is judged against the pre-transaction (unregistered) state.
+     */
+    public void applyValidated(Transaction tx) {
+      for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
+        Credential c = Addresses.rewardAccountCredential(w.rewardAccount());
+        if (c != null) {
+          balances.put(c, 0L); // upstream drainAccounts: a valid withdrawal empties the account
+        }
+      }
+      for (Cert cert : tx.certificates().certs()) {
+        switch (cert) {
+          case Cert.RegStaking reg -> register(reg.stake());
+          case Cert.RegDeleg reg -> register(reg.stake());
+          case Cert.UnRegStaking unreg -> deregister(unreg.stake());
+          default -> {
+            // Pool, DRep, committee and MIR certificates do not change reward-account membership.
+          }
+        }
+      }
+    }
+
+    private void register(Credential c) {
+      if (c == null) {
+        return;
+      }
+      registered.add(c);
+      deregistered.remove(c);
+      balances.put(c, 0L); // a freshly registered account starts empty
+    }
+
+    private void deregister(Credential c) {
+      if (c == null) {
+        return;
+      }
+      deregistered.add(c);
+      registered.remove(c);
+      balances.remove(c);
     }
   }
 }

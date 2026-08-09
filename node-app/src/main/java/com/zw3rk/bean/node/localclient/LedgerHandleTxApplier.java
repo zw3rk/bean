@@ -20,6 +20,7 @@ import com.zw3rk.bean.consensus.leios.LeiosEbApplicator;
 import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
@@ -67,7 +68,10 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
 
   private final long slot;
   private final ProtocolParams pparams; // null ⇒ skip fee/size/min-UTxO rules (bare validation)
-  private final int networkId; // -1 ⇒ skip the network-id rules
+  private final int networkId;
+
+  /** live reward-account state for the withdrawal drain rule; null => fails closed (#204). */
+  private RewardAccountView rewardAccounts; // -1 ⇒ skip the network-id rules
 
   /**
    * Validate against the handle view alone (UTXO inputs-exist, UTXOW witnessing, value
@@ -92,6 +96,11 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     this.networkId = networkId;
   }
 
+  /** Wire the live reward-account state the withdrawal drain rule needs (#204). */
+  public void setRewardAccounts(RewardAccountView rewardAccounts) {
+    this.rewardAccounts = rewardAccounts;
+  }
+
   /**
    * Decode, phase-1-validate against {@code state}, and (only on success) return the extended
    * handle. On a validation failure the {@code ValidationException} propagates and {@code state} is
@@ -104,6 +113,9 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // (2) Validate first — throws on any phase-1 failure, BEFORE the handle is touched.
     DijkstraLedgerValidator validator =
         new DijkstraLedgerValidator(viewOf(state), pparams, networkId);
+    // #204: without live account state the withdrawal drain rule cannot run, and the validator
+    // refuses withdrawal-bearing transactions rather than applying one whose withdrawal is short.
+    validator.setRewardAccounts(rewardAccounts);
     validator.validate(decoded);
 
     // (3) Success: extend the handle with this tx's forward diff (a standalone Dijkstra tx is

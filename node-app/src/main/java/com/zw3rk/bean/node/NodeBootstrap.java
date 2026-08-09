@@ -200,12 +200,6 @@ final class NodeBootstrap {
     // selected fork to `utxo` via adoptHandle), not `utxo` itself — so the volatile UTxO window is
     // driven through the multi-fork ledger. Falls back to `utxo` for the non-SnapshotUtxoLsm paths.
     sinks.add(utxoSink != null ? utxoSink : utxo);
-    // Keep the shared mempool consistent with adopted blocks (drop confirmed/now-invalid txs).
-    // Ordered right after the UTxO sink so its revalidate sees this block's spends — without it the
-    // mempool accumulates already-on-chain txs and the forge produces invalid (orphaned) blocks.
-    if (mempool != null) {
-      sinks.add(new MempoolPruneBlockSink(mempool, ebClosure, parentAnnouncement));
-    }
     if (governance != null) {
       sinks.add(governance);
     }
@@ -217,6 +211,19 @@ final class NodeBootstrap {
     }
     if (ledgerState != null) {
       sinks.add(ledgerState);
+    }
+    // Keep the shared mempool consistent with adopted blocks (drop confirmed/now-invalid txs).
+    // Ordered AFTER both the UTxO sink and the ledger-state tracker, because revalidation reads
+    // both: this block's spends decide which held inputs still resolve, and the block's reward and
+    // registration changes decide which held withdrawals still drain their accounts (#204). Pruning
+    // between them revalidates against a half-applied block — post-UTxO but pre-account — so a
+    // withdrawal invalidated by this very block is judged against the previous block's balances and
+    // retained. That is the shape of the incident: a held withdrawal survives the block that
+    // invalidates it and is forged into one every stock node rejects. The same argument holds in
+    // reverse for a rollback, where the tracker must have restored the balances before the mempool
+    // decides what to re-admit.
+    if (mempool != null) {
+      sinks.add(new MempoolPruneBlockSink(mempool, ebClosure, parentAnnouncement));
     }
     // HE-B1: the recurring-RATIFY monitor LAST — it reads the live governance/ledger state the
     // sinks above advance, so ordering it after them gives it this block's folded state. Monitor-

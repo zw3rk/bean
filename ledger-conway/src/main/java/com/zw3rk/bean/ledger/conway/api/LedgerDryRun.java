@@ -17,19 +17,23 @@
 package com.zw3rk.bean.ledger.conway.api;
 
 import com.zw3rk.bean.cbor.StrictCborReader;
+import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.OverlayUtxoMap;
 import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import java.lang.foreign.MemorySegment;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -143,6 +147,35 @@ public final class LedgerDryRun {
   }
 
   /**
+   * Facade-owned reward-account resolution for the withdrawal drain rule (#204): a withdrawal must
+   * name a registered account and withdraw that account's <b>entire</b> current balance.
+   *
+   * <p><b>One call, whole union.</b> The transaction's distinct reward accounts are handed over
+   * together and answered together. A per-account callback would let the account state move between
+   * two of a transaction's withdrawals, so the rule would judge one against the pre-change state and
+   * another against the post-change state — a torn view, and a verdict describing no real ledger
+   * instant. Resolving the batch atomically is the caller's obligation, and it is the whole reason
+   * this is not a {@code Function<byte[], OptionalLong>}.
+   *
+   * @see RewardAccountView#lookup
+   */
+  public interface RewardAccountResolver {
+
+    /**
+     * Balances for {@code rewardAccounts}, <b>positionally aligned</b> with it: element {@code i}
+     * is the balance of {@code rewardAccounts.get(i)} in lovelace, or {@link OptionalLong#empty()}
+     * if that account is not registered.
+     *
+     * <p>An unregistered account is a different thing from a registered account holding zero, and
+     * the rule turns on the distinction: a 0-lovelace withdrawal from a registered empty account is
+     * valid, while any withdrawal from an unregistered account is a missing-account failure.
+     *
+     * <p>Must return exactly one element per input account, resolved at a single instant.
+     */
+    List<OptionalLong> resolve(List<byte[]> rewardAccounts);
+  }
+
+  /**
    * Facade-owned slot-to-POSIX clock.
    *
    * <p>The four values define the same two-segment clock Cardano uses: Byron slots before {@code
@@ -186,13 +219,40 @@ public final class LedgerDryRun {
       int networkId,
       SlotClock slotClock,
       OptionalLong validationSlot,
-      ValidationMode mode) {
+      ValidationMode mode,
+      RewardAccountResolver rewardAccounts) {
     public Request {
       transactionCbor = Objects.requireNonNull(transactionCbor, "transactionCbor").clone();
       Objects.requireNonNull(inputResolver, "inputResolver");
       protocolParamsCbor = protocolParamsCbor == null ? null : protocolParamsCbor.clone();
       Objects.requireNonNull(validationSlot, "validationSlot");
       Objects.requireNonNull(mode, "mode");
+    }
+
+    /**
+     * As the canonical constructor with no reward-account state (#204). A transaction carrying a
+     * withdrawal cannot be decided without it — the drain rule compares the declared amount against
+     * the account's live balance — so such a transaction is <b>rejected</b> rather than reported as
+     * valid on the strength of a rule that could not run. Supply {@code rewardAccounts} to dry-run
+     * withdrawal-bearing transactions; transactions without withdrawals are unaffected.
+     */
+    public Request(
+        byte[] transactionCbor,
+        InputResolver inputResolver,
+        byte[] protocolParamsCbor,
+        int networkId,
+        SlotClock slotClock,
+        OptionalLong validationSlot,
+        ValidationMode mode) {
+      this(
+          transactionCbor,
+          inputResolver,
+          protocolParamsCbor,
+          networkId,
+          slotClock,
+          validationSlot,
+          mode,
+          null);
     }
 
     @Override
@@ -314,6 +374,9 @@ public final class LedgerDryRun {
       OverlayUtxoMap quarantine = new OverlayUtxoMap(preSpend);
       LedgerValidator validator =
           new LedgerValidator(quarantine, protocolParams, request.networkId, slotTime);
+      // #204: the withdrawal drain rule needs live account balances. Absent (the default), the
+      // validator fails closed on withdrawal-bearing transactions — see Request's convenience ctor.
+      validator.setRewardAccounts(adapt(request.rewardAccounts, transaction));
       try {
         request.validationSlot.ifPresent(
             slot -> validator.requireValidityInterval(transaction, slot));
@@ -418,6 +481,93 @@ public final class LedgerDryRun {
     }
     requireSingleCborItem(protocolParamsCbor, "protocol parameters");
     return SnapshotLoader.protocolParamsFromArray(protocolParamsCbor);
+  }
+
+  /**
+   * Adapt a facade {@link RewardAccountResolver} into the internal {@link RewardAccountView} by
+   * resolving {@code tx}'s distinct reward accounts in <b>one</b> batched call (#204).
+   *
+   * <p>The batch is taken here, once, before any rule runs, and the resulting snapshot answers every
+   * lookup for this dry-run. That is what makes a multi-withdrawal transaction's verdict describe a
+   * single ledger instant; calling back per withdrawal would let the state move mid-transaction.
+   * Returns {@code null} when no resolver was supplied, which leaves the validator failing closed on
+   * withdrawal-bearing transactions.
+   */
+  private static RewardAccountView adapt(RewardAccountResolver resolver, Transaction tx) {
+    if (resolver == null) {
+      return null;
+    }
+    // Our private copies. The resolver never sees these arrays — it gets its own deep clones — so
+    // nothing it does to what it was handed can change the account → credential mapping derived
+    // from them below. {@code List.copyOf} would not be enough: it copies the list, not the arrays.
+    List<byte[]> accounts = new ArrayList<>();
+    Set<String> seen = new HashSet<>();
+    for (Transaction.Withdrawal withdrawal : tx.withdrawalEntries()) {
+      byte[] account = withdrawal.rewardAccount();
+      if (seen.add(HexFormat.of().formatHex(account))) {
+        accounts.add(account.clone());
+      }
+    }
+    List<byte[]> handedToResolver = new ArrayList<>(accounts.size());
+    for (byte[] account : accounts) {
+      handedToResolver.add(account.clone());
+    }
+    List<OptionalLong> balances =
+        accounts.isEmpty() ? List.of() : resolver.resolve(List.copyOf(handedToResolver));
+    if (balances == null || balances.size() != accounts.size()) {
+      throw new IllegalArgumentException(
+          "RewardAccountResolver must return exactly one balance per account: asked for "
+              + accounts.size()
+              + ", got "
+              + (balances == null ? "null" : balances.size()));
+    }
+    Set<Credential> queried = new java.util.LinkedHashSet<>();
+    Map<Credential, Long> registered = new HashMap<>();
+    Map<Credential, OptionalLong> answeredFor = new HashMap<>();
+    for (int i = 0; i < accounts.size(); i++) {
+      OptionalLong balance = balances.get(i);
+      if (balance == null) {
+        // A null is not "unregistered" — that is OptionalLong.empty(). Guessing which one was meant
+        // would turn a resolver bug into a silent missing-account or incomplete-withdrawal verdict.
+        throw new IllegalArgumentException(
+            "RewardAccountResolver returned a null balance at index "
+                + i
+                + "; use OptionalLong.empty() for an unregistered account");
+      }
+      Credential credential = Addresses.rewardAccountCredential(accounts.get(i));
+      if (credential == null) {
+        continue; // malformed reward account: the rule reports it, there is nothing to resolve
+      }
+      // Distinct reward addresses can share one staking credential — the mainnet and testnet forms
+      // of the same key hash differ only in the header byte. They therefore name the SAME account,
+      // and two different balances for it is a contradiction, not something to resolve by picking.
+      OptionalLong previous = answeredFor.putIfAbsent(credential, balance);
+      if (previous != null && !previous.equals(balance)) {
+        throw new IllegalArgumentException(
+            "RewardAccountResolver gave conflicting balances for two reward addresses sharing one"
+                + " staking credential: "
+                + previous
+                + " vs "
+                + balance);
+      }
+      queried.add(credential);
+      if (balance.isPresent()) {
+        registered.put(credential, balance.getAsLong());
+      }
+    }
+    RewardAccountView.Accounts snapshot =
+        new RewardAccountView.Accounts(queried, registered, 0L);
+    return new RewardAccountView() {
+      @Override
+      public RewardAccountView.Accounts lookup(java.util.Collection<Credential> credentials) {
+        return snapshot; // already the whole union for this transaction — see the class note
+      }
+
+      @Override
+      public long accountsVersion() {
+        return 0L; // a dry-run is a single point-in-time question; there is no pass to invalidate
+      }
+    };
   }
 
   private static SlotTime adapt(SlotClock clock) {

@@ -32,6 +32,7 @@ import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
@@ -248,6 +249,30 @@ final class ProducerWiring {
   static BlockPacker.Packed<Mempool.Tx> packMempoolSnapshotForForge(
       List<Mempool.Tx> snapshot, BlockPacker.Limits limits, long extraBodyBytes) {
     return BlockPacker.pack(snapshot, tx -> tx.toRawTx().orElse(null), limits, extraBodyBytes);
+  }
+
+  /**
+   * Pack the body, then re-judge the packed <b>subset</b> before it is signed — see {@link
+   * Mempool#retainForgeable} for what can go wrong and why the held set's own invariants do not
+   * carry over to a subset of it.
+   *
+   * <p>The surviving set is re-packed so {@code rawTxs}/{@code bodySize}/exec-units describe what
+   * will actually be signed. A subset of a set that already fit cannot exceed a limit, so that
+   * second pass drops nothing further.
+   */
+  static BlockPacker.Packed<Mempool.Tx> packForForgeRechecked(
+      List<Mempool.Tx> snapshot,
+      BlockPacker.Limits limits,
+      long extraBodyBytes,
+      RewardAccountView rewardAccounts) {
+    BlockPacker.Packed<Mempool.Tx> packed =
+        packMempoolSnapshotForForge(snapshot, limits, extraBodyBytes);
+    List<Mempool.Tx> forgeable =
+        Mempool.retainForgeable(snapshot, packed.selected(), rewardAccounts);
+    if (forgeable.size() == packed.selected().size()) {
+      return packed;
+    }
+    return packMempoolSnapshotForForge(forgeable, limits, extraBodyBytes);
   }
 
   static List<Mempool.Tx> forgeableMempoolSnapshot(
@@ -1369,11 +1394,12 @@ final class ProducerWiring {
               }
               BlockPacker.Limits limits = liveBlockPackingLimits.get();
               BlockPacker.Packed<Mempool.Tx> packed =
-                  packMempoolSnapshotForForge(
+                  packForForgeRechecked(
                       snapshot,
                       limits,
                       extraBodyBytesForForge(
-                          protocolMajorForForge.getAsInt(), leiosCertSource, slot));
+                          protocolMajorForForge.getAsInt(), leiosCertSource, slot),
+                      mempool == null ? null : mempool.rewardAccountsView());
               capturedEbOverflow.set(ebOverflowShare(snapshot, packed.selected()));
               System.out.printf(
                   "🌿 forge tick slot=%d armed=%b mempool=%d packed=%d/%d body=%dB ebOverflow=%d%n",

@@ -1459,13 +1459,18 @@ public final class LedgerState implements RewardAccountView {
 
   @Override
   public Accounts lookup(java.util.Collection<Credential> credentials) {
+    java.util.Set<Credential> queried = new java.util.LinkedHashSet<>();
     Map<Credential, Long> resolved = new HashMap<>();
     for (Credential c : credentials) {
-      if (c != null && registeredStake.contains(c)) {
+      if (c == null) {
+        continue; // a malformed reward account has no credential to resolve; the rule reports it
+      }
+      queried.add(c);
+      if (registeredStake.contains(c)) {
         resolved.put(c, rewardBalances.getOrDefault(c, 0L));
       }
     }
-    return new Accounts(resolved, accountsVersion);
+    return new Accounts(queried, resolved, accountsVersion);
   }
 
   @Override

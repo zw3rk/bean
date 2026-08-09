@@ -976,14 +976,19 @@ final class LedgerValidatorTest {
     return new RewardAccountView() {
       @Override
       public Accounts lookup(java.util.Collection<Credential> credentials) {
+        java.util.Set<Credential> queried = new java.util.LinkedHashSet<>();
         Map<Credential, Long> resolved = new HashMap<>();
         for (Credential c : credentials) {
+          if (c == null) {
+            continue;
+          }
+          queried.add(c);
           Long b = balances.get(c);
           if (b != null) {
             resolved.put(c, b);
           }
         }
-        return new Accounts(resolved, 1L);
+        return new Accounts(queried, resolved, 1L);
       }
 
       @Override

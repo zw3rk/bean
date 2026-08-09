@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.OverlayUtxoMap;
 import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
@@ -111,6 +112,9 @@ public final class BlockValidator {
   // txInfoValidRange (the legacy behaviour; correct shape, wrong unit).
   private SlotTime slotTime;
 
+  /** live reward-account state for the withdrawal drain rule; null => fails closed (#204). */
+  private RewardAccountView rewardAccounts;
+
   /** Monitor mode (log divergences, never block adoption). */
   public BlockValidator(
       Map<Transaction.Input, UtxoEntry> liveView, ProtocolParams pparams, int networkId) {
@@ -190,6 +194,23 @@ public final class BlockValidator {
   }
 
   /**
+   * Wire the live reward-account state (the {@code LedgerStateTracker}) so the withdrawal drain rule
+   * (#204) can be checked on followed blocks. Unlike the sources above this does <b>not</b>
+   * fail-open: {@code LedgerValidator} refuses a withdrawal-bearing transaction it cannot check, so
+   * leaving this unset turns every such transaction into a reported divergence.
+   *
+   * <p>The tracker only advances once the block is applied, so it supplies the <em>pre-block</em>
+   * account state — which is the correct base, but not on its own a correct per-transaction view.
+   * {@link #divergences} therefore layers a {@link RewardAccountView.Overlay} over it for the block,
+   * so a second transaction withdrawing from an account an earlier one in the same block drained
+   * sees it empty. Without that, its (necessarily 0-lovelace) withdrawal reads as incomplete: a
+   * false divergence in monitor mode, and a false rejection under phase-1 ENFORCE (#204).
+   */
+  public void setRewardAccounts(RewardAccountView rewardAccounts) {
+    this.rewardAccounts = rewardAccounts;
+  }
+
+  /**
    * The phase-1 divergences in {@code body} as applied at {@code slot}: each entry is a transaction
    * the network included but bean's phase-1 would reject (txid + reason). Empty means bean agrees.
    * Does not mutate the live view.
@@ -206,6 +227,13 @@ public final class BlockValidator {
     LedgerValidator validator =
         new LedgerValidator(
             new OverlayUtxoMap(liveView), pparams, networkId, govResolver, slotTime);
+    validator.setRewardAccounts(rewardAccounts); // #204 — see setRewardAccounts
+    // #204: one reward-account instant for the whole block, overlaid so each transaction is judged
+    // against what the earlier ones in this block did. The validator folds a transaction's drains
+    // and registrations in as it accepts it, so a transaction bean rejects contributes nothing —
+    // which can cascade a genuine divergence onto a later dependent transaction, exactly as the UTxO
+    // side already cascades when a rejected transaction produces no outputs.
+    validator.beginAccountsPass(body.transactions().stream().map(bt -> bt.tx()).toList());
     validator.beginBlock();
     // T2: verify every transaction's vkey witnesses in ONE parallel batch up front. Witness
     // verification is pure (a signature over the txid), independent of the sequential UTxO

@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.dijkstra;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
@@ -154,6 +155,9 @@ public final class DijkstraLedgerValidator {
   private final ProtocolParams pparams; // null => skip the fee/size/min-UTxO checks
   private final int networkId; // -1 => skip the network-id checks
 
+  /** live reward-account state for the Conway withdrawal drain rule; null => fails closed (#204). */
+  private RewardAccountView rewardAccounts;
+
   /** Validate against {@code view} alone (no fee/size/network rules — the bare test path). */
   public DijkstraLedgerValidator(UtxoView view) {
     this(view, null, -1);
@@ -172,6 +176,15 @@ public final class DijkstraLedgerValidator {
     this.view = view;
     this.pparams = pparams;
     this.networkId = networkId;
+  }
+
+  /**
+   * Wire the live reward-account state the Conway withdrawal drain rule needs (#204). Optional in
+   * the same sense as {@link LedgerValidator#setRewardAccounts}: leaving it unset does not skip the
+   * rule, it makes withdrawal-bearing transactions fail closed.
+   */
+  public void setRewardAccounts(RewardAccountView rewardAccounts) {
+    this.rewardAccounts = rewardAccounts;
   }
 
   /**
@@ -197,7 +210,12 @@ public final class DijkstraLedgerValidator {
     // exact.
     if (body.subTransactions().isEmpty()) {
       Map<Transaction.Input, UtxoEntry> resolved = resolveInputs(conway);
-      new LedgerValidator(resolved, pparams, networkId).applyTransaction(conway, witnessSet);
+      LedgerValidator conwayValidator = new LedgerValidator(resolved, pparams, networkId);
+      // #204: Dijkstra reuses Conway's rule set verbatim, including the withdrawal drain rule, so it
+      // needs the same live account state. Absent, the validator fails closed on a withdrawal-
+      // bearing transaction rather than admitting one whose withdrawal may be short.
+      conwayValidator.setRewardAccounts(rewardAccounts);
+      conwayValidator.applyTransaction(conway, witnessSet);
       return;
     }
 

@@ -1199,6 +1199,27 @@ public final class FullNodeMain {
       // LedgerState — is re-reported every 30s instead of scrolling away.
       sigmaFoldReport.set(ledgerStateTracker);
 
+      // #204: publish the live reward/registration state to everything that decides withdrawals.
+      // The tracker — not the raw LedgerState — is the production boundary: LedgerState is
+      // explicitly unsynchronized and confinement is the caller's job, while the mempool is driven
+      // by many protocol threads; the tracker resolves a whole batch under its own monitor.
+      //
+      // This wiring is what keeps the drain rule's fail-closed posture from costing liveness: the
+      // validator refuses any withdrawal-bearing transaction it cannot check, so an unwired node
+      // would reject legitimate reward withdrawals at admission (and flag them on followed blocks).
+      // A null tracker is therefore reported loudly rather than passed over in silence.
+      if (ledgerStateTracker != null) {
+        mempool.setRewardAccounts(ledgerStateTracker);
+        if (blockValidator != null) {
+          blockValidator.setRewardAccounts(ledgerStateTracker);
+        }
+      } else {
+        System.err.println(
+            "⚠ no live ledger-state tracker: the withdrawal drain rule (#204) cannot be checked, so"
+                + " withdrawal-bearing transactions will be REFUSED at mempool admission and"
+                + " reported as divergences on followed blocks");
+      }
+
       // #157 WP-D: arm the INDEPENDENT settled-frontier σ+gov checkpointer (mirrors #78's
       // SettledNonceCheckpointer for η). It owns its OWN σ+gov trackers — seeded identically to the
       // live ones (restore-on-TRUST / snapshot-seed) but NOT shared (the live pair runs at the

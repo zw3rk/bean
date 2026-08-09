@@ -19,9 +19,11 @@ package com.zw3rk.bean.ledger.conway;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -100,6 +102,9 @@ public final class LedgerValidator {
 
   /** live reward-account state for the withdrawal drain rule; null => rule not enforceable (#204). */
   private RewardAccountView rewardAccounts;
+
+  /** pass-scoped overlay pinned by {@link #pinAccounts}; null => resolve per transaction (#204). */
+  private RewardAccountView.Overlay pinnedAccounts;
 
   // B11 (LED-5): phase-2 is MONITOR-ONLY on the followed block path (§M5). For a followed block the
   // chain's is_valid flag is authoritative for the state transition; bean's own phase-2 verdict
@@ -226,6 +231,88 @@ public final class LedgerValidator {
   }
 
   /**
+   * Pin one {@link RewardAccountView.Overlay} for a multi-transaction <b>pass</b> — mempool
+   * revalidation, a rebuild, block validation, or forge packing — so every transaction in that pass
+   * is judged against one instant <em>plus the effects of the transactions the pass already
+   * accepted</em>. Pass {@code null} to unpin, which callers must do in a {@code finally} so a later
+   * single-transaction admission resolves fresh state again.
+   *
+   * <p>A pass needs both halves. <b>Atomicity</b>: resolving per transaction lets a followed block
+   * land mid-pass, so transaction A is judged at version N and B at N+1, and the caller then records
+   * one version as though everything had been checked at it — the stale verdict for A survives, and
+   * the next pass sees an unchanged version and never re-checks. <b>Sequencing</b>: two transactions
+   * can each withdraw the same funded account, and judged independently against one frozen snapshot
+   * both look like complete drains — so both are admitted and packed, the first empties the account,
+   * and the second's withdrawal is an {@code IncompleteWithdrawals} failure that invalidates the
+   * whole block. The overlay's base supplies the first, its accumulated effects the second.
+   *
+   * <p>Those effects are folded in <b>by this validator</b>, on the successful-apply path — callers
+   * do not have to remember to do it. See {@link #recordAccountEffects}.
+   *
+   * <p>The base snapshot must cover every account the pass can touch — {@link
+   * RewardAccountView.Accounts#covers} turns an incomplete union into a loud failure rather than a
+   * silent wrong rejection (#204).
+   */
+  void pinAccounts(RewardAccountView.Overlay pinnedAccounts) {
+    this.pinnedAccounts = pinnedAccounts;
+  }
+
+  /**
+   * Open a multi-transaction account pass over {@code txs}, resolving every reward account any of
+   * them withdraws from in one batch against the wired {@link RewardAccountView} and pinning an
+   * overlay over the result. Each transaction this validator then accepts folds its own drains and
+   * registrations in, so transaction N+1 is judged against what N did.
+   *
+   * <p>This is the seam for a pass driver <em>outside</em> this package — block validation, forge
+   * packing. It builds the credential union itself rather than taking one, so a caller cannot
+   * assemble an incomplete union and have an account it forgot come back as a bogus "unregistered"
+   * verdict. A no-op when no view is wired (the rule then fails closed per transaction, as always)
+   * or when nothing in {@code txs} withdraws.
+   *
+   * <p>Pair with {@link #endAccountsPass()} when the validator outlives the pass (#204).
+   */
+  public void beginAccountsPass(Collection<Transaction> txs) {
+    if (rewardAccounts == null) {
+      pinnedAccounts = null;
+      return;
+    }
+    Set<Credential> union = new LinkedHashSet<>();
+    for (Transaction tx : txs) {
+      for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
+        Credential credential = Addresses.rewardAccountCredential(w.rewardAccount());
+        if (credential != null) {
+          union.add(credential); // a malformed account is a rule verdict, not something to resolve
+        }
+      }
+    }
+    pinnedAccounts =
+        union.isEmpty() ? null : new RewardAccountView.Overlay(rewardAccounts.lookup(union));
+  }
+
+  /** Close the pass opened by {@link #beginAccountsPass}, so later work resolves fresh state. */
+  public void endAccountsPass() {
+    pinnedAccounts = null;
+  }
+
+  /**
+   * Fold a just-applied transaction's reward-account effects into the pinned pass overlay, so the
+   * next transaction in the pass is judged against the state it will actually meet on-chain. A no-op
+   * outside a pass (nothing pinned), and outside a pass there is nothing to sequence — each
+   * admission resolves live state for itself.
+   *
+   * <p>Called from the <b>apply</b> paths only, after every rule has passed, so a rejected
+   * transaction leaves no trace in the overlay. Deliberately invoked here rather than by the pass
+   * driver: making the caller remember to fold effects in is the same "a construction site forgot to
+   * wire it" bypass class this issue already had to close once for {@link #setRewardAccounts}, and
+   * the cost of forgetting is a self-invalidated block (#204).
+   */
+  private void recordAccountEffects(Transaction tx) {
+    if (pinnedAccounts != null) {
+      pinnedAccounts.applyValidated(tx);
+    }
+  }
+
+  /**
    * B11 (LED-5): the number of followed block transactions whose bean phase-2 verdict disagreed
    * with the chain's {@code is_valid} flag. This is a <b>monitor-only</b> signal (§M5) — such a
    * disagreement never changes which inputs are spent (the chain flag is authoritative); it only
@@ -311,6 +398,9 @@ public final class LedgerValidator {
     requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
     requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
     spendAndProduce(tx);
+    // #204: only the chain-VALID branch reaches here — a chain-invalid tx returned above via
+    // applyInvalid, and consumes collateral only, so it drains no account and registers nothing.
+    recordAccountEffects(tx);
   }
 
   /** M5: Evaluate phase-2 Plutus scripts (validRange in POSIX when {@code slotTime} is wired). */
@@ -912,6 +1002,9 @@ public final class LedgerValidator {
     requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
     requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
     spendAndProduce(tx);
+    // #204: the tx is now accepted, so a pass judging later transactions must see its drains and
+    // registrations — otherwise two held txs both "drain" the same account and the block is invalid.
+    recordAccountEffects(tx);
   }
 
   /**
@@ -1317,6 +1410,11 @@ public final class LedgerValidator {
     if (withdrawals.isEmpty()) {
       return; // nothing to check — the overwhelmingly common case, and never needs the view
     }
+    if (pinnedAccounts != null) {
+      // Inside a pass: judge against the pass's single instant, never a fresh mid-pass resolution.
+      requireWithdrawalsDrainAccounts(tx, pinnedAccounts);
+      return;
+    }
     if (rewardAccounts == null) {
       throw new ValidationException(
           "withdrawal present but no reward-account state is wired, so the drain rule cannot be"
@@ -1334,18 +1432,24 @@ public final class LedgerValidator {
   }
 
   /**
-   * As {@link #requireWithdrawalsDrainAccounts(Transaction)}, but judged against an {@code accounts}
-   * snapshot the caller already took.
+   * As {@link #requireWithdrawalsDrainAccounts(Transaction)}, but judged against {@code accounts}
+   * facts the caller already holds — a frozen {@link RewardAccountView.Accounts} snapshot, or a
+   * {@link RewardAccountView.Overlay} carrying a pass's accumulated effects.
    *
-   * <p>This overload exists so a <b>whole revalidation or forge-packing pass</b> can share a single
-   * snapshot. Taking one snapshot per transaction is not sufficient at pass scope: a pass could
-   * validate transaction A against version N, have a followed block advance the state to N+1
-   * mid-pass, validate B against N+1, and then record N+1 as "the version everything was checked
-   * at" — silently relabelling A's stale verdict as current, and letting the next pass conclude
-   * nothing changed. The caller must therefore take one snapshot, judge every relevant transaction
-   * against it, and record exactly {@link RewardAccountView.Accounts#version()} (#204).
+   * <p>This overload exists so a <b>whole revalidation, block-validation or forge-packing pass</b>
+   * can share one base snapshot. Taking a snapshot per transaction is not sufficient at pass scope:
+   * a pass could validate transaction A against version N, have a followed block advance the state
+   * to N+1 mid-pass, validate B against N+1, and then record N+1 as "the version everything was
+   * checked at" — silently relabelling A's stale verdict as current, and letting the next pass
+   * conclude nothing changed. The caller must therefore take one snapshot, judge every relevant
+   * transaction against it, and record exactly {@link RewardAccountView.Accounts#version()}.
+   *
+   * <p>Static because the verdict is a pure function of the transaction and the account facts: it
+   * reads no validator state, which is what lets the forge-packing recheck reuse it without
+   * standing up a UTxO-bearing validator (#204).
    */
-  void requireWithdrawalsDrainAccounts(Transaction tx, RewardAccountView.Accounts accounts) {
+  static void requireWithdrawalsDrainAccounts(
+      Transaction tx, RewardAccountView.AccountFacts accounts) {
     List<Transaction.Withdrawal> withdrawals = tx.withdrawalEntries();
     if (withdrawals.isEmpty()) {
       return;
@@ -1355,7 +1459,22 @@ public final class LedgerValidator {
     for (Transaction.Withdrawal w : withdrawals) {
       byte[] account = w.rewardAccount();
       Credential credential = Addresses.rewardAccountCredential(account);
-      if (credential == null || !accounts.isRegistered(credential)) {
+      if (credential == null) {
+        // Not a well-formed reward account, so there is no credential to resolve — upstream's
+        // missing-account case, and never something the snapshot could have covered.
+        missing.add(new ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry(account, w.coin()));
+        continue;
+      }
+      if (!accounts.covers(credential)) {
+        // The caller built a pass snapshot that omits an account this transaction withdraws from.
+        // Treating "absent" as "unregistered" here would reject a perfectly valid withdrawal and
+        // dress the bug up as a rule verdict, so surface it as the caller bug it is.
+        throw new IllegalStateException(
+            "reward-account snapshot does not cover an account withdrawn from by tx "
+                + id(tx)
+                + " — the caller's credential union is incomplete");
+      }
+      if (!accounts.isRegistered(credential)) {
         missing.add(new ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry(account, w.coin()));
         continue;
       }
