@@ -53,10 +53,17 @@ public interface RewardAccountView {
   Accounts lookup(Collection<Credential> credentials);
 
   /**
-   * The current transition version — see {@link Accounts#version()}. Cheap change detection for
-   * callers deciding whether previously-computed withdrawal verdicts can still be trusted; the
-   * authoritative value for a given decision is the one carried by the {@link Accounts} snapshot it
-   * was computed from.
+   * The current transition version — see {@link Accounts#version()}. Diagnostic: it names the
+   * ledger instant a snapshot was taken at, so a recorded verdict can say what it was judged
+   * against.
+   *
+   * <p><b>Not a revalidation gate.</b> Deciding "the version has not moved, so held withdrawal
+   * verdicts still hold" is unsound, because the held set is account state too: a held transaction
+   * that registered or drained an account can be dropped by expiry, a spent input or eviction with
+   * this version untouched, and a dependent held transaction would keep a verdict that is now
+   * wrong. Passes re-check withdrawal-bearing transactions unconditionally instead; the
+   * authoritative value for any one decision is the version carried by the {@link Accounts}
+   * snapshot it was computed from (#204).
    */
   long accountsVersion();
 
@@ -146,8 +153,9 @@ public interface RewardAccountView {
    * a pass can raise a balance.
    *
    * <p>Mutable and <b>not</b> thread-safe: it belongs to one pass on one thread, over an immutable
-   * base that was resolved atomically. Its {@link #version} stays the base snapshot's, since that is
-   * what the pass must record as the ledger instant it judged against (#204).
+   * base that was resolved atomically. Its {@link #version} stays the base snapshot's: the overlay's
+   * own accumulated effects are not ledger transitions, so the version continues to identify the
+   * chain instant the pass is judging against (#204).
    */
   final class Overlay implements AccountFacts {
 
@@ -160,7 +168,7 @@ public interface RewardAccountView {
       this.base = java.util.Objects.requireNonNull(base, "base");
     }
 
-    /** The base snapshot's version — the instant the pass must record. */
+    /** The base snapshot's version — the chain instant this pass is judging against. */
     @Override
     public long version() {
       return base.version();

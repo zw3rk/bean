@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.cbor.CborException;
+import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.node.localclient.LedgerHandleTxApplier;
@@ -47,9 +48,19 @@ import java.util.function.Supplier;
  * so an intra-EB chained tx sees its predecessor's outputs (the same {@link
  * com.zw3rk.bean.consensus.leios.LeiosEbApplicator#applyEb} sequential-apply the D5
  * equivalence gate pins). Each transaction is decoded and phase-1-validated (UTXO inputs-exist →
- * the double-spend check, UTXOW witnessing, value conservation); the fork is thrown away — the gate
- * only <b>decides</b>, it never publishes state (the existing byte-exact fold does the folding on a
- * FOLD verdict, so a valid EB folds byte-identically to the pre-M9.2 path).
+ * the double-spend check, UTXOW witnessing, value conservation, and the withdrawal drain rule); the
+ * fork is thrown away — the gate only <b>decides</b>, it never publishes state (the existing
+ * byte-exact fold does the folding on a FOLD verdict, so a valid EB folds byte-identically to the
+ * pre-M9.2 path).
+ *
+ * <p><b>Reward accounts are threaded like the UTxO handle</b> (#204). The closure is a sequence, so
+ * the gate opens one account pass over it: a single atomic resolution of every account the closure
+ * withdraws from, plus an overlay accumulating each applied transaction's drains and registrations.
+ * Resolving live state per transaction would let two closure transactions each "fully drain" the
+ * same balance and fold state the network rejects. This makes the injected {@link
+ * RewardAccountView} load-bearing for <em>liveness</em> as well: the validator fails closed on a
+ * withdrawal it cannot check, so an unwired gate routes every withdrawal-bearing certified EB to
+ * BODY_ONLY/PARK.
  *
  * <h2>Verdict</h2>
  *
@@ -114,6 +125,20 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
   private final Mode mode;
 
   /**
+   * Live reward-account state for the Conway withdrawal drain rule (#204), or {@code null}.
+   *
+   * <p>Not optional in production. The validator this gate drives <b>fails closed</b> on a
+   * withdrawal-bearing transaction when no account state is wired — so leaving this null does not
+   * mean "skip the rule". Whenever the gate is actually validating (a live base exists), any
+   * closure carrying a <em>decodable</em> withdrawal-bearing transaction is then judged invalid and
+   * routed to BODY_ONLY (MONITOR) or PARK (ENFORCE). Closures the gate does not validate are
+   * unaffected: with no live base it defers to FOLD, and undecodable entries are skipped. Null is
+   * for tests over withdrawal-free closures, and for no-tracker configurations where there is no
+   * account state to give.
+   */
+  private final RewardAccountView rewardAccounts;
+
+  /**
    * EB hash (hex) → the announce slot at which this EB's closure was validated <b>FOLD</b>, so the
    * sibling σ sink routes identically without re-validating against a state the UTxO fold has
    * already advanced.
@@ -139,8 +164,19 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    * @param mode MONITOR (shipped default) or ENFORCE (owner-gated).
    */
   public LeiosEbValidatingGate(Supplier<LedgerHandle> liveBase, Mode mode) {
+    this(liveBase, mode, null);
+  }
+
+  /**
+   * As above, with the live reward-account state the withdrawal drain rule needs (#204) — the
+   * production form. Pass the node's {@code LedgerStateTracker}; see {@link #rewardAccounts} for
+   * what a null costs.
+   */
+  public LeiosEbValidatingGate(
+      Supplier<LedgerHandle> liveBase, Mode mode, RewardAccountView rewardAccounts) {
     this.liveBase = liveBase;
     this.mode = mode;
+    this.rewardAccounts = rewardAccounts;
   }
 
   public Mode mode() {
@@ -187,6 +223,26 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
     // stamped at the EB's anchoring slot but the fork is thrown away — only the accept/reject
     // matters.
     LedgerHandleTxApplier applier = new LedgerHandleTxApplier(announceSlot);
+    // #204: the closure is a sequence, so reward accounts are threaded through it exactly as the
+    // UTxO handle is — ONE atomic resolution of every account the closure withdraws from, plus an
+    // overlay carrying each applied transaction's drains and registrations forward. Resolving live
+    // state per transaction would let two closure transactions both "fully drain" the same account.
+    applier.setRewardAccounts(rewardAccounts);
+    applier.beginAccountsPass(closure);
+    try {
+      return foldClosure(applier, base, announceSlot, ebHash, closure);
+    } finally {
+      applier.endAccountsPass();
+    }
+  }
+
+  /** The closure fold itself — see {@link #computeVerdict}, which owns the account pass around it. */
+  private EbFoldingBlockSink.Verdict foldClosure(
+      LedgerHandleTxApplier applier,
+      LedgerHandle base,
+      long announceSlot,
+      byte[] ebHash,
+      List<byte[]> closure) {
     LedgerHandle work = base;
     for (int index = 0; index < closure.size(); index++) {
       byte[] txBytes = closure.get(index);

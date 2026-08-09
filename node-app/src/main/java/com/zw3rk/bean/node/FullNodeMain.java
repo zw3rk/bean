@@ -2185,7 +2185,11 @@ public final class FullNodeMain {
                   ? LeiosEbValidatingGate.Mode.ENFORCE
                   : LeiosEbValidatingGate.Mode.MONITOR;
           MultiForkUtxoSink liveForkSink = multiForkSink;
-          ebGate = new LeiosEbValidatingGate(liveForkSink::selectedHandle, ebMode);
+          // #204: the gate's validator fails closed on a withdrawal it cannot check, so the live
+          // reward-account state is load-bearing for LIVENESS here, not just for correctness —
+          // without it every certified EB carrying a withdrawal would be judged invalid.
+          ebGate =
+              new LeiosEbValidatingGate(liveForkSink::selectedHandle, ebMode, ledgerStateTracker);
           parkFallback = new LeiosParkFallbackTracker();
           System.out.printf(
               "🔐 Leios EB Gate B (phase-1 EB-tx validation, M9.2 P2): %s%n",
@@ -3905,48 +3909,75 @@ public final class FullNodeMain {
     }
     com.zw3rk.bean.ledger.conway.LedgerPoint trackerPoint =
         tracker == null ? null : tracker.appliedPoint().orElse(null);
-    var tip = chainDb.tip();
-    if (tip.isEmpty()) {
-      // Empty on every side ⇒ the empty chain. Derived state that has folded something the store
-      // does not have is a disagreement, so that stays fail-closed.
-      if (trackerPoint == null && utxoPoint == null) {
-        mempool.publishRevalidatedAt(Mempool.ORIGIN);
-        System.out.println("🌿 mempool readiness seeded at ORIGIN (empty chain)");
-      } else {
-        System.err.println(
-            "⚠ mempool readiness NOT seeded: the chain store is empty but derived state is at"
-                + " ledger="
-                + trackerPoint
-                + " utxo="
-                + utxoPoint
-                + " — forging stays gated until the first followed block (#204)");
-      }
-      return;
-    }
-    var startupTip = tip.get();
     com.zw3rk.bean.ledger.conway.LedgerPoint tipPoint =
-        new com.zw3rk.bean.ledger.conway.LedgerPoint(startupTip.slotNo(), startupTip.hash());
-    // Agreement is judged on component PRESENCE, not on point nullity. A wired component reporting
-    // no point has folded nothing, which on a non-empty chain is the strongest possible
-    // disagreement — treating it as "absent, therefore agrees" would arm the forge on exactly the
-    // stale state this gate exists to catch.
-    boolean trackerAgrees = tracker == null || tipPoint.equals(trackerPoint);
-    boolean utxoAgrees = !utxoPresent || tipPoint.equals(utxoPoint);
-    boolean anyPresent = tracker != null || utxoPresent;
-    if (anyPresent && trackerAgrees && utxoAgrees) {
-      mempool.publishRevalidatedAt(tipPoint);
+        chainDb
+            .tip()
+            .map(
+                b ->
+                    new com.zw3rk.bean.ledger.conway.LedgerPoint(b.slotNo(), b.hash()))
+            .orElse(null);
+
+    com.zw3rk.bean.ledger.conway.LedgerPoint seed =
+        startupReadinessSeed(tipPoint, tracker != null, trackerPoint, utxoPresent, utxoPoint);
+    if (seed != null) {
+      mempool.publishRevalidatedAt(seed);
       System.out.println(
-          "🌿 mempool readiness seeded at " + tipPoint + " (chain == ledger state == utxo)");
+          "🌿 mempool readiness seeded at "
+              + (Mempool.ORIGIN.equals(seed) ? "ORIGIN (empty chain)" : seed)
+              + " — verified startup reconciliation (ledger="
+              + (tracker == null ? "absent" : String.valueOf(trackerPoint))
+              + " utxo="
+              + (utxoPresent ? String.valueOf(utxoPoint) : "absent")
+              + ")");
     } else {
       System.err.println(
           "⚠ mempool readiness NOT seeded: chain tip "
-              + tipPoint
+              + (tipPoint == null ? "EMPTY" : tipPoint)
               + " but derived state at ledger="
               + trackerPoint
               + " utxo="
               + utxoPoint
               + " — forging stays gated until the first followed block reconciles them (#204)");
     }
+  }
+
+  /**
+   * The point the forge may be armed at during startup, or {@code null} to stay gated — the whole
+   * readiness-seed decision as a pure function, so every branch is testable without a chain store
+   * (#204). {@link #seedMempoolReadiness} only gathers the inputs, logs, and publishes this.
+   *
+   * <ul>
+   *   <li><b>Empty chain</b> ({@code chainTip == null}) → {@link Mempool#ORIGIN}, but only when
+   *       every <em>present</em> derived component is also empty. Derived state that has folded
+   *       something the chain store does not have is a disagreement, not a fresh node. ORIGIN
+   *       rather than {@code null} because the gate reads {@code null} as "unknown" and would keep
+   *       a genesis producer gated forever.
+   *   <li><b>Non-empty chain</b> → the tip, but only when every present component reports exactly
+   *       that point (slot <em>and</em> hash), and at least one is present.
+   * </ul>
+   *
+   * <p>Agreement is judged on component <b>presence</b>, never on point nullity. A wired component
+   * reporting no point has folded nothing, which on a non-empty chain is the strongest possible
+   * disagreement — reading it as "absent, therefore it agrees" would arm the forge on exactly the
+   * stale state this gate exists to catch. A partial {@code ResumeUtxoReplay} is the concrete case:
+   * it can leave the tracker at the tip while the live UTxO lags. Requiring at least one present
+   * component stops a tip being "corroborated" by nothing at all.
+   */
+  static com.zw3rk.bean.ledger.conway.LedgerPoint startupReadinessSeed(
+      com.zw3rk.bean.ledger.conway.LedgerPoint chainTip,
+      boolean trackerPresent,
+      com.zw3rk.bean.ledger.conway.LedgerPoint trackerPoint,
+      boolean utxoPresent,
+      com.zw3rk.bean.ledger.conway.LedgerPoint utxoPoint) {
+    if (chainTip == null) {
+      boolean trackerEmpty = !trackerPresent || trackerPoint == null;
+      boolean utxoEmpty = !utxoPresent || utxoPoint == null;
+      return trackerEmpty && utxoEmpty ? Mempool.ORIGIN : null;
+    }
+    boolean trackerAgrees = !trackerPresent || chainTip.equals(trackerPoint);
+    boolean utxoAgrees = !utxoPresent || chainTip.equals(utxoPoint);
+    boolean anyPresent = trackerPresent || utxoPresent;
+    return anyPresent && trackerAgrees && utxoAgrees ? chainTip : null;
   }
 
   private static LeiosParams devnetLeiosParams() {

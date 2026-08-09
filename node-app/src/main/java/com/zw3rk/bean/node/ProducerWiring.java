@@ -265,6 +265,25 @@ final class ProducerWiring {
    *
    * <p>The cost of a mismatch is a skipped slot, not an invalid block. That is the right trade: an
    * invalid block loses the slot too, and additionally publishes a fault to every peer.
+   *
+   * <h2>Known liveness cost: bean's own forged blocks</h2>
+   *
+   * <p>Following a <em>peer's</em> block clears readiness within the sink fan-out, so a mismatch
+   * there lasts microseconds. A <b>self-forge does not</b>. {@code ForgeLoop} advances the chain
+   * store with the block it just made, but {@code ProducerWiring}'s {@code onForged} only drains the
+   * confirmed transactions from the mempool — it does not apply the block to the UTxO, reward or
+   * prune sinks, so {@code revalidatedAt} still names the parent. A self-forged RB reaches the sinks
+   * only when the follow loop heals onto it at the next adoption (see the WP14 note on {@code
+   * onForged}). Until then this gate skips any further led slot.
+   *
+   * <p>That is deliberate and it is the safe direction — the derived state genuinely does describe
+   * the parent, so a body built now could be invalid — but it is a real cost, not a transient
+   * artefact: bean loses a led slot that falls between its own forge and the heal. Closing it needs
+   * <b>local self-adoption</b> (applying the self-forged block through the same sinks a followed
+   * block goes through) so the derived state and the published point advance together. Publishing
+   * the forged point from {@code onForged} without that would be unsound: it would assert a
+   * reconciliation that never happened, which is precisely the class of bug this gate exists to
+   * prevent.
    */
   static ForgeLoop.ForgeableGate composeMempoolReadiness(
       ForgeLoop.ForgeableGate inner, Mempool mempool) {
@@ -300,7 +319,9 @@ final class ProducerWiring {
                 + " but the forge would build on "
                 + selected
                 + " — building from state that predates the selected tip forges an invalid block"
-                + " (#204). Logged once; the condition is transient by construction.");
+                + " (#204). Logged once until readiness recovers. Following a peer's block clears"
+                + " this within the sink fan-out; after bean forges its OWN block it clears only"
+                + " when that block reaches the sinks (see composeMempoolReadiness).");
       }
       return ForgeLoop.Verdict.skip();
     };

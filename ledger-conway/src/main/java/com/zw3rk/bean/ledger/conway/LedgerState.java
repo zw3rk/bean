@@ -176,9 +176,15 @@ public final class LedgerState implements RewardAccountView {
   private final Map<Credential, Long> rewardBalances = new HashMap<>();
 
   /**
-   * Monotone version of the reward/registration state — see {@link #bumpAccountsVersion()}. Read by
-   * mempool revalidation via {@link RewardAccountView#accountsVersion()} to decide whether held
-   * withdrawal-bearing transactions must be re-checked (#204).
+   * Monotone version of the reward/registration state — see {@link #bumpAccountsVersion()}. Stamped
+   * onto every {@link Accounts} snapshot so a recorded verdict names the ledger instant it was
+   * computed at.
+   *
+   * <p>It is <b>not</b> a gate on revalidation, and using it as one was a defect: the held set is
+   * itself account state, so a held transaction that registers or drains an account can be dropped
+   * (expiry, a spent input, eviction) while this version never moves — leaving a dependent held
+   * transaction judged against an overlay that no longer reflects reality. Withdrawal-bearing
+   * transactions are therefore re-checked unconditionally (#204).
    */
   private long accountsVersion;
 
@@ -694,17 +700,19 @@ public final class LedgerState implements RewardAccountView {
    * lambda, so that the counter also advances when a reorg (or an aborted block frame) rewinds the
    * state.
    *
-   * <p>Bumping on the reverse transition is <b>required for soundness</b>, not a nicety. The counter
-   * is consumed as "unchanged version ⇒ unchanged state ⇒ previously-computed withdrawal verdicts
-   * still hold". If undo did not bump, this interleaving would break that implication: a block
-   * credits an account so a held over-withdrawal becomes exactly-draining; revalidation runs, sees
-   * the new version, and <em>keeps</em> the transaction; the block is then rolled back, restoring the
-   * lower balance while the version stays put — and the next pass, seeing an unchanged version, skips
-   * the re-check and retains a transaction that is invalid again (#204). Counting transitions rather
-   * than tracking a monotone high-water mark closes that window.
+   * <p>Bumping on the reverse transition matters because the counter's job is <b>provenance</b>: it
+   * names the ledger instant a snapshot was taken at, so two verdicts can be told apart. A rollback
+   * genuinely produces a new instant — the balances afterwards are not the balances before the block
+   * — and leaving the version untouched would let a post-rollback snapshot claim the identity of a
+   * pre-rollback one, in diagnostics and in any future consumer.
    *
-   * <p>Never make this decrement: matching a value it previously held would resurrect exactly the
-   * stale-verdict problem above.
+   * <p>It is <b>not</b> a revalidation gate, and must never become one: the held set is account
+   * state too, so a held transaction can be dropped with this counter untouched, invalidating a
+   * dependent held transaction. Withdrawal-bearing transactions are re-checked unconditionally
+   * (#204).
+   *
+   * <p>Never make this decrement: matching a value it previously held would make two genuinely
+   * different states indistinguishable.
    */
   private void bumpAccountsVersion() {
     accountsVersion++;

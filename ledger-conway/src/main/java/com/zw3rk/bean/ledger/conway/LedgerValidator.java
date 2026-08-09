@@ -238,9 +238,9 @@ public final class LedgerValidator {
    * single-transaction admission resolves fresh state again.
    *
    * <p>A pass needs both halves. <b>Atomicity</b>: resolving per transaction lets a followed block
-   * land mid-pass, so transaction A is judged at version N and B at N+1, and the caller then records
-   * one version as though everything had been checked at it — the stale verdict for A survives, and
-   * the next pass sees an unchanged version and never re-checks. <b>Sequencing</b>: two transactions
+   * land mid-pass, so transaction A is judged at version N and B at N+1 — the pass then describes no
+   * single ledger instant, and its verdicts cannot all be true of the state it is about to build a
+   * block against. <b>Sequencing</b>: two transactions
    * can each withdraw the same funded account, and judged independently against one frozen snapshot
    * both look like complete drains — so both are admitted and packed, the first empties the account,
    * and the second's withdrawal is an {@code IncompleteWithdrawals} failure that invalidates the
@@ -252,29 +252,33 @@ public final class LedgerValidator {
    * <p>The base snapshot must cover every account the pass can touch — {@link
    * RewardAccountView.Accounts#covers} turns an incomplete union into a loud failure rather than a
    * silent wrong rejection (#204).
+   *
+   * <p>Public because a pass is not always driven by <em>one</em> validator. Where each transaction
+   * needs its own resolved-input map — the Dijkstra/Leios EB closure fold — the validator is
+   * necessarily per transaction while the overlay must still be shared, so the driver builds the
+   * overlay once with {@link #openAccountsPass} and pins that same instance into each. Building the
+   * union by hand instead is a caller bug that {@code covers} reports loudly, never a silent verdict.
    */
-  void pinAccounts(RewardAccountView.Overlay pinnedAccounts) {
+  public void pinAccounts(RewardAccountView.Overlay pinnedAccounts) {
     this.pinnedAccounts = pinnedAccounts;
   }
 
   /**
-   * Open a multi-transaction account pass over {@code txs}, resolving every reward account any of
-   * them withdraws from in one batch against the wired {@link RewardAccountView} and pinning an
-   * overlay over the result. Each transaction this validator then accepts folds its own drains and
-   * registrations in, so transaction N+1 is judged against what N did.
+   * Resolve the reward accounts every transaction in {@code txs} withdraws from, in <b>one</b> batch
+   * against {@code view}, and return a fresh pass overlay over the result — or {@code null} when
+   * there is no view wired or nothing withdraws (both leave the per-transaction fail-closed path in
+   * charge).
    *
-   * <p>This is the seam for a pass driver <em>outside</em> this package — block validation, forge
-   * packing. It builds the credential union itself rather than taking one, so a caller cannot
-   * assemble an incomplete union and have an account it forgot come back as a bogus "unregistered"
-   * verdict. A no-op when no view is wired (the rule then fails closed per transaction, as always)
-   * or when nothing in {@code txs} withdraws.
-   *
-   * <p>Pair with {@link #endAccountsPass()} when the validator outlives the pass (#204).
+   * <p>This is the union builder, factored out so that a driver whose validators are necessarily
+   * per-transaction can still share one instant and one accumulated overlay across the whole pass.
+   * It is the only supported way to obtain the argument to {@link #pinAccounts}: assembling a union
+   * by hand risks omitting an account, which {@code covers} then reports as a caller bug rather than
+   * silently answering "unregistered" and rejecting a valid withdrawal (#204).
    */
-  public void beginAccountsPass(Collection<Transaction> txs) {
-    if (rewardAccounts == null) {
-      pinnedAccounts = null;
-      return;
+  public static RewardAccountView.Overlay openAccountsPass(
+      RewardAccountView view, Collection<Transaction> txs) {
+    if (view == null) {
+      return null;
     }
     Set<Credential> union = new LinkedHashSet<>();
     for (Transaction tx : txs) {
@@ -285,8 +289,30 @@ public final class LedgerValidator {
         }
       }
     }
-    pinnedAccounts =
-        union.isEmpty() ? null : new RewardAccountView.Overlay(rewardAccounts.lookup(union));
+    return union.isEmpty() ? null : new RewardAccountView.Overlay(view.lookup(union));
+  }
+
+  /**
+   * Open a multi-transaction account pass over {@code txs}, resolving every reward account any of
+   * them withdraws from in one batch against the wired {@link RewardAccountView} and pinning an
+   * overlay over the result. Each transaction this validator then accepts folds its own drains and
+   * registrations in, so transaction N+1 is judged against what N did.
+   *
+   * <p>This is the seam for a pass driver <em>outside</em> this package whose pass runs on <b>one</b>
+   * validator — block validation, forge packing. It builds the credential union itself via {@link
+   * #openAccountsPass} rather than taking one, so a caller cannot assemble an incomplete union and
+   * have an account it forgot come back as a bogus "unregistered" verdict. A no-op when no view is
+   * wired (the rule then fails closed per transaction, as always) or when nothing in {@code txs}
+   * withdraws.
+   *
+   * <p>Where a pass instead needs a validator <em>per</em> transaction — the Leios EB closure fold,
+   * whose transactions each need their own resolved-input map — call {@link #openAccountsPass}
+   * directly and {@link #pinAccounts} the one resulting overlay into each validator.
+   *
+   * <p>Pair with {@link #endAccountsPass()} when the validator outlives the pass (#204).
+   */
+  public void beginAccountsPass(Collection<Transaction> txs) {
+    pinnedAccounts = openAccountsPass(rewardAccounts, txs);
   }
 
   /** Close the pass opened by {@link #beginAccountsPass}, so later work resolves fresh state. */
@@ -1365,18 +1391,6 @@ public final class LedgerValidator {
   }
 
   /**
-   * ADA value conservation: {@code Σ input coin + withdrawals + cert refunds == Σ output coin + fee
-   * + cert deposits + donation}.
-   *
-   * <p>Conway reg/unreg/DRep certificates carry an <em>explicit</em> deposit coin, so they are
-   * always accounted. Stake key registration/deregistration move the {@code keyDeposit} protocol
-   * parameter (deterministic for a valid tx); they are accounted when PParams are available, else
-   * the tx is skipped. Pool registration only charges {@code poolDeposit} on the first registration
-   * (a re-registration charges nothing), which depends on the registered-pool set: with a live
-   * {@link CertState} wired ({@link #setCertState}, HE-B4) the first-vs-re-registration is known
-   * and the deposit accounted; without it a pool-registration tx is excluded (the carve-out).
-   */
-  /**
    * The withdrawal drain rule (#204) — upstream {@code testIncompleteAndMissingWithdrawals} /
    * {@code withdrawalsThatDoNotDrainAccounts}. Every withdrawal must name a <b>registered</b> reward
    * account and must withdraw that account's <b>entire</b> current balance.
@@ -1439,10 +1453,10 @@ public final class LedgerValidator {
    * <p>This overload exists so a <b>whole revalidation, block-validation or forge-packing pass</b>
    * can share one base snapshot. Taking a snapshot per transaction is not sufficient at pass scope:
    * a pass could validate transaction A against version N, have a followed block advance the state
-   * to N+1 mid-pass, validate B against N+1, and then record N+1 as "the version everything was
-   * checked at" — silently relabelling A's stale verdict as current, and letting the next pass
-   * conclude nothing changed. The caller must therefore take one snapshot, judge every relevant
-   * transaction against it, and record exactly {@link RewardAccountView.Accounts#version()}.
+   * to N+1 mid-pass, and validate B against N+1 — so the pass's verdicts describe two different
+   * ledger states and cannot all hold of the block it is deciding. The caller must therefore take
+   * one snapshot and judge every relevant transaction against it; {@link
+   * RewardAccountView.Accounts#version()} then identifies the single instant that was.
    *
    * <p>Static because the verdict is a pure function of the transaction and the account facts: it
    * reads no validator state, which is what lets the forge-packing recheck reuse it without
@@ -1506,6 +1520,18 @@ public final class LedgerValidator {
     }
   }
 
+  /**
+   * ADA value conservation: {@code Σ input coin + withdrawals + cert refunds == Σ output coin + fee
+   * + cert deposits + donation}.
+   *
+   * <p>Conway reg/unreg/DRep certificates carry an <em>explicit</em> deposit coin, so they are
+   * always accounted. Stake key registration/deregistration move the {@code keyDeposit} protocol
+   * parameter (deterministic for a valid tx); they are accounted when PParams are available, else
+   * the tx is skipped. Pool registration only charges {@code poolDeposit} on the first registration
+   * (a re-registration charges nothing), which depends on the registered-pool set: with a live
+   * {@link CertState} wired ({@link #setCertState}, HE-B4) the first-vs-re-registration is known
+   * and the deposit accounted; without it a pool-registration tx is excluded (the carve-out).
+   */
   private void requireValueConservation(Transaction tx) {
     requireAssetConservation(tx); // native assets are independent of ADA deposits
     Certificates certs = tx.certificates();

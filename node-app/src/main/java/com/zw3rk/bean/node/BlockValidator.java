@@ -234,6 +234,18 @@ public final class BlockValidator {
     // which can cascade a genuine divergence onto a later dependent transaction, exactly as the UTxO
     // side already cascades when a rejected transaction produces no outputs.
     validator.beginAccountsPass(body.transactions().stream().map(bt -> bt.tx()).toList());
+    try {
+      return divergencesInAccountsPass(validator, body, slot);
+    } finally {
+      // This validator is method-local, so nothing outlives the pass today; pairing the bracket
+      // anyway keeps that a property of the code rather than of who happens to call it.
+      validator.endAccountsPass();
+    }
+  }
+
+  /** The per-transaction divergence loop, inside the block's reward-account pass. */
+  private List<String> divergencesInAccountsPass(
+      LedgerValidator validator, ConwayBlockBody body, long slot) {
     validator.beginBlock();
     // T2: verify every transaction's vkey witnesses in ONE parallel batch up front. Witness
     // verification is pure (a signature over the txid), independent of the sequential UTxO

@@ -218,10 +218,16 @@ final class NodeBootstrap {
     // registration changes decide which held withdrawals still drain their accounts (#204). Pruning
     // between them revalidates against a half-applied block — post-UTxO but pre-account — so a
     // withdrawal invalidated by this very block is judged against the previous block's balances and
-    // retained. That is the shape of the incident: a held withdrawal survives the block that
-    // invalidates it and is forged into one every stock node rejects. The same argument holds in
-    // reverse for a rollback, where the tracker must have restored the balances before the mempool
-    // decides what to re-admit.
+    // retained. The same argument holds in reverse for a rollback, where the tracker must have
+    // restored the balances before the mempool decides what to re-admit.
+    //
+    // NOTE on #204's actual cause, so this ordering is not mistaken for the fix: the mainnet
+    // incident was a transaction admitted ~17s before the epoch 648 boundary, correctly draining
+    // its reward account AT THAT MOMENT. The epoch-boundary reward credit then changed the balance,
+    // and the transaction stayed held for ~14h15m and was eventually forged into block 13782439,
+    // which every stock node rejected. What was missing was the drain rule and its unconditional
+    // re-check on revalidation — not sink ordering. This ordering, and the forge readiness gate,
+    // are secondary hardening against the same class reaching the forge by a different route.
     if (mempool != null) {
       sinks.add(new MempoolPruneBlockSink(mempool, ebClosure, parentAnnouncement));
     }

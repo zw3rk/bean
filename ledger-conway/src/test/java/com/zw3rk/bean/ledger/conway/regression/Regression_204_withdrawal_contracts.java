@@ -316,15 +316,16 @@ class Regression_204_withdrawal_contracts {
         heldAfter.get(0).transaction().txId(),
         "and it is the SAME transaction — a rejection must be state-preserving");
 
-    // Prove the WORKING OVERLAY was restored too, not just the held map: with the view healthy
-    // again, the same candidate must now be admissible against the original overlay. If the
-    // rejected attempt had left the scratch overlay (already carrying `second`'s spend) installed,
-    // this second attempt would fail to resolve its input.
+    // With the view healthy again the mempool still works normally: `second` withdraws 0 from an
+    // account holding FUNDED, so it is rejected on the DRAIN RULE.
+    //
+    // Note what this does NOT prove. A retry under capacity pressure builds a FRESH scratch from
+    // validationBase before validating, so it reaches this same verdict whether or not `working`
+    // was restored — the rejection reason cannot discriminate. Restoration of the working overlay
+    // is pinned decisively, via the package-private resolvesInWorking seam, by
+    // Regression_204_eviction_rollback_restores_working; this test covers the held map only.
     view.throwNext = false;
-    assertInstanceOf(
-        Mempool.Rejected.class,
-        mempool.admit(second),
-        "still rejected — but on the DRAIN RULE against the restored overlay, not a lost input");
+    assertInstanceOf(Mempool.Rejected.class, mempool.admit(second), "the rule still runs after");
     assertEquals(1, mempool.size(), "and the held set is still the untouched original");
   }
 
@@ -496,6 +497,62 @@ class Regression_204_withdrawal_contracts {
         OptionalLong.empty(),
         LedgerDryRun.ValidationMode.PHASE_ONE,
         resolver);
+  }
+
+  /**
+   * A {@link LedgerDryRun.Request} whose single input actually RESOLVES — to a bootstrap-address
+   * TxOut, which carries no payment credential and so needs no vkey witness. Without this the dry
+   * run stops at {@code UNRESOLVED_INPUT} long before the withdrawal rule, and any assertion about
+   * the rule's inputs is vacuous.
+   */
+  private static LedgerDryRun.Request dryRunWithFundedInput(
+      byte[] standaloneTx, LedgerDryRun.RewardAccountResolver resolver) {
+    byte[] bootstrap = new byte[29];
+    bootstrap[0] = (byte) 0x80; // Byron/bootstrap header bit ⇒ no payment credential ⇒ no witness
+    byte[] txOut =
+        new com.zw3rk.bean.cbor.CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(bootstrap)
+            .writeUInt(1)
+            .writeUInt(INPUT_COIN)
+            .toByteArray();
+    return new LedgerDryRun.Request(
+        standaloneTx,
+        ref -> java.util.Optional.of(txOut),
+        null,
+        -1,
+        null,
+        OptionalLong.empty(),
+        LedgerDryRun.ValidationMode.PHASE_ONE,
+        resolver);
+  }
+
+  @Test
+  @DisplayName("a resolver scribbling on its argument cannot alter the credential mapping")
+  void dryRunResolverCannotMutateTheAccountsItIsHanded() {
+    // The account is withdrawn in full (0 from a registered, empty account), so with a correct
+    // defensive copy this dry run reaches the drain rule and PASSES it.
+    RecordingResolver hostile =
+        new RecordingResolver(List.of(OptionalLong.of(0L)), /* mutateInput= */ true);
+
+    // Signed by the staking key the withdrawal names — a withdrawal needs that witness, so an
+    // unsigned body would stop at UTXOW and never reach the rule.
+    LedgerDryRun.Outcome outcome =
+        LedgerDryRun.validate(dryRunWithFundedInput(signedWithdrawal(0x07, 0L), hostile));
+
+    assertTrue(
+        hostile.calls.get(0).get(0)[0] == 0x00,
+        "precondition: the resolver really did zero the array it was handed");
+    assertTrue(
+        outcome.accepted(),
+        "the facade derives credentials from ITS OWN copies, so scribbling on the handed-out"
+            + " arrays changes nothing. Handing over the live arrays instead makes the account"
+            + " unparseable, the snapshot then fails to cover the withdrawal, and this becomes"
+            + " INTERNAL_ERROR — outcome was: "
+            + outcome.rejection()
+            + " / "
+            + outcome.reason());
   }
 
   @Test

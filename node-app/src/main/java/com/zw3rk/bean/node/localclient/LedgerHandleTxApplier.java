@@ -16,16 +16,21 @@
  */
 package com.zw3rk.bean.node.localclient;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.consensus.leios.LeiosEbApplicator;
 import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
+import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
 import com.zw3rk.bean.storage.LedgerHandle;
 import com.zw3rk.bean.storage.UtxoLookup;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Binds the generic Leios EB applicator's seam — {@link LeiosEbApplicator.TxApplier
@@ -73,6 +78,9 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
   /** live reward-account state for the withdrawal drain rule; null => fails closed (#204). */
   private RewardAccountView rewardAccounts;
 
+  /** shared overlay while a {@link #beginAccountsPass} pass is open; null => per-tx (#204). */
+  private RewardAccountView.Overlay accountsPass;
+
   /**
    * Validate against the handle view alone (UTXO inputs-exist, UTXOW witnessing, value
    * conservation) — no fee/size/network rules. Layers are stamped at {@code slot}.
@@ -102,6 +110,53 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
   }
 
   /**
+   * Open a reward-account <b>pass</b> over {@code closure} — one atomic resolution of every account
+   * any of these transactions withdraws from, plus an overlay that accumulates their effects as they
+   * apply (#204).
+   *
+   * <p>An EB's closure is a <em>sequence</em>, not a set: {@link #apply} threads a growing {@link
+   * LedgerHandle} through it so a chained transaction sees its predecessor's outputs. Reward
+   * accounts must be threaded the same way. Without this, each transaction would resolve the live
+   * account state afresh, two closure transactions withdrawing the same account would each see the
+   * original balance, and both would pass the drain rule — while on-chain the first empties the
+   * account and the second is an {@code IncompleteWithdrawals} failure for the whole EB. The
+   * snapshot supplies atomicity, the overlay sequencing; both are required.
+   *
+   * <p>Entries that do not decode as standalone Dijkstra transactions contribute nothing to the
+   * union: {@link #apply} <em>throws</em> the same decode class on them, and the caller driving the
+   * closure ({@code LeiosEbValidatingGate}) catches that and skips the entry, so such an entry never
+   * withdraws anything. A no-op when no view is wired: the rule then fails closed per transaction,
+   * as always.
+   *
+   * <p>Pair with {@link #endAccountsPass()} in a {@code finally}.
+   */
+  public void beginAccountsPass(List<byte[]> closure) {
+    if (rewardAccounts == null) {
+      accountsPass = null;
+      return;
+    }
+    List<Transaction> projected = new ArrayList<>(closure.size());
+    for (byte[] txBytes : closure) {
+      try {
+        projected.add(
+            DijkstraLedgerValidator.conwayProjection(DijkstraTx.decodeTransaction(txBytes)));
+      } catch (CborException
+          | IllegalStateException
+          | IllegalArgumentException
+          | IndexOutOfBoundsException undecodable) {
+        // Not a standalone Dijkstra transaction — the exact set apply() skips, so it withdraws
+        // nothing and belongs in no union. Any other throwable propagates, as it does there.
+      }
+    }
+    accountsPass = LedgerValidator.openAccountsPass(rewardAccounts, projected);
+  }
+
+  /** Close the pass opened by {@link #beginAccountsPass}, so later work resolves fresh state. */
+  public void endAccountsPass() {
+    accountsPass = null;
+  }
+
+  /**
    * Decode, phase-1-validate against {@code state}, and (only on success) return the extended
    * handle. On a validation failure the {@code ValidationException} propagates and {@code state} is
    * returned to no one — the caller keeps its original, unadvanced reference (no partial apply).
@@ -115,7 +170,13 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
         new DijkstraLedgerValidator(viewOf(state), pparams, networkId);
     // #204: without live account state the withdrawal drain rule cannot run, and the validator
     // refuses withdrawal-bearing transactions rather than applying one whose withdrawal is short.
-    validator.setRewardAccounts(rewardAccounts);
+    // Inside a pass the shared overlay is pinned instead, so this transaction is judged against the
+    // pass's instant plus the effects of the closure transactions already applied.
+    if (accountsPass != null) {
+      validator.pinAccounts(accountsPass);
+    } else {
+      validator.setRewardAccounts(rewardAccounts);
+    }
     validator.validate(decoded);
 
     // (3) Success: extend the handle with this tx's forward diff (a standalone Dijkstra tx is

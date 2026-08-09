@@ -158,6 +158,9 @@ public final class DijkstraLedgerValidator {
   /** live reward-account state for the Conway withdrawal drain rule; null => fails closed (#204). */
   private RewardAccountView rewardAccounts;
 
+  /** pass-scoped overlay pinned by {@link #pinAccounts}; null => resolve per transaction (#204). */
+  private RewardAccountView.Overlay pinnedAccounts;
+
   /** Validate against {@code view} alone (no fee/size/network rules — the bare test path). */
   public DijkstraLedgerValidator(UtxoView view) {
     this(view, null, -1);
@@ -188,6 +191,33 @@ public final class DijkstraLedgerValidator {
   }
 
   /**
+   * Pin a shared {@link RewardAccountView.Overlay} for a multi-transaction pass — the Leios EB
+   * closure fold, whose transactions are applied in order against a growing UTxO handle and must
+   * therefore see each other's reward-account effects too (#204).
+   *
+   * <p>Each closure transaction needs its own resolved-input map, so this validator is necessarily
+   * per transaction; the overlay is what carries the pass. Build it once with {@link
+   * LedgerValidator#openAccountsPass} over the whole closure and pin that same instance into every
+   * validator in the pass. Takes precedence over {@link #setRewardAccounts}, which resolves a fresh
+   * instant per transaction and so cannot sequence.
+   */
+  public void pinAccounts(RewardAccountView.Overlay pinnedAccounts) {
+    this.pinnedAccounts = pinnedAccounts;
+  }
+
+  /**
+   * The Conway projection of {@code decoded} — the embedded transaction with its Dijkstra guards
+   * folded in as witness obligations, exactly as {@link #validate} judges it.
+   *
+   * <p>Exposed so a pass driver can build its reward-account credential union ({@link
+   * LedgerValidator#openAccountsPass}) over a closure it holds only as bytes, without duplicating
+   * the guard-folding projection and risking a union that disagrees with what validation reads.
+   */
+  public static Transaction conwayProjection(DijkstraTx.DecodedTransaction decoded) {
+    return withGuards(decoded.body());
+  }
+
+  /**
    * Validate a decoded Dijkstra transaction's Conway-shaped phase-1 rules against the view. Throws
    * {@link ValidationException} on the first failure (UTXO / UTXOW / conservation / fee / network /
    * governance) and returns normally when the transaction is phase-1 valid. Rejects a transaction
@@ -213,13 +243,35 @@ public final class DijkstraLedgerValidator {
       LedgerValidator conwayValidator = new LedgerValidator(resolved, pparams, networkId);
       // #204: Dijkstra reuses Conway's rule set verbatim, including the withdrawal drain rule, so it
       // needs the same live account state. Absent, the validator fails closed on a withdrawal-
-      // bearing transaction rather than admitting one whose withdrawal may be short.
-      conwayValidator.setRewardAccounts(rewardAccounts);
+      // bearing transaction rather than admitting one whose withdrawal may be short. Inside a pass
+      // the pinned overlay wins: it carries the pass's single instant PLUS the drains and
+      // registrations of the closure transactions already applied, which a fresh per-transaction
+      // resolution cannot (two closure transactions would each see the original balance and both
+      // look like complete drains).
+      if (pinnedAccounts != null) {
+        conwayValidator.pinAccounts(pinnedAccounts);
+      } else {
+        conwayValidator.setRewardAccounts(rewardAccounts);
+      }
       conwayValidator.applyTransaction(conway, witnessSet);
       return;
     }
 
     validateWithSubTransactions(decoded, conway, witnessSet);
+  }
+
+  /**
+   * #204: refuse a withdrawal on the sub-transaction path, where the drain rule cannot yet be
+   * evaluated. See the call site for why this is a refusal rather than a silent skip.
+   */
+  private static void requireNoUncheckedWithdrawals(Transaction tx, String level) {
+    if (!tx.withdrawalEntries().isEmpty()) {
+      throw new ValidationException(
+          "withdrawal on a Dijkstra "
+              + level
+              + " with sub-transactions: the drain rule's parent/sub ordering is not implemented,"
+              + " so this cannot be validated and is refused rather than admitted unchecked (#204)");
+    }
   }
 
   /**
@@ -247,20 +299,6 @@ public final class DijkstraLedgerValidator {
    * read-only throughout — this validator only decides; applying the aggregate UTxO change is the
    * cross-module D-series increment.
    */
-  /**
-   * #204: refuse a withdrawal on the sub-transaction path, where the drain rule cannot yet be
-   * evaluated. See the call site for why this is a refusal rather than a silent skip.
-   */
-  private static void requireNoUncheckedWithdrawals(Transaction tx, String level) {
-    if (!tx.withdrawalEntries().isEmpty()) {
-      throw new ValidationException(
-          "withdrawal on a Dijkstra "
-              + level
-              + " with sub-transactions: the drain rule's parent/sub ordering is not implemented,"
-              + " so this cannot be validated and is refused rather than admitted unchecked (#204)");
-    }
-  }
-
   private void validateWithSubTransactions(
       DijkstraTx.DecodedTransaction decoded, Transaction parentConway, WitnessSet parentWits) {
     DijkstraTransaction parent = decoded.body();

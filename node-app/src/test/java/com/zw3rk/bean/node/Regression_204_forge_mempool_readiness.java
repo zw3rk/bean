@@ -207,6 +207,42 @@ final class Regression_204_forge_mempool_readiness {
         "readiness only ever subtracts forgeability; it never grants it");
   }
 
+  /**
+   * The known liveness cost, pinned so it stays a decision rather than a surprise.
+   *
+   * <p>After bean forges, {@code ForgeLoop} advances the chain store but {@code
+   * ProducerWiring.onForged} only drains the confirmed transactions — it does not apply the block
+   * through the UTxO/reward/prune sinks, so {@code revalidatedAt} still names the parent and this
+   * gate skips the next led slot until the follow loop heals onto bean's own block.
+   *
+   * <p>This is the safe direction (the derived state really does describe the parent), but it is a
+   * real cost. Closing it requires local self-adoption; publishing the forged point from {@code
+   * onForged} would assert a reconciliation that never happened.
+   */
+  @Test
+  @DisplayName("(−) after a SELF-forge the next led slot is skipped until the block reaches the sinks")
+  void selfForgedTipIsNotReadyUntilItReachesTheSinks() {
+    Mempool mempool = armed();
+    StoredBlock parent = block(800, 8_000, 0xE1);
+    StoredBlock ourFreshBlock = block(801, 8_001, 0xE2);
+
+    // State right after a self-forge: the mempool was last reconciled at the PARENT (onForged does
+    // not publish), while the chain store — and so the next gate verdict — already carries ours.
+    mempool.publishRevalidatedAt(pointOf(parent));
+
+    assertFalse(
+        gate(mempool).decide(8_002, Optional.of(ourFreshBlock)).forge(),
+        "bean's own just-forged block has not been applied to the derived-state sinks, so the"
+            + " next led slot is skipped — a known liveness cost of the exact-tip gate, not a bug"
+            + " to be papered over by publishing the forged point");
+
+    // And it recovers exactly when the block actually reaches the sinks (the reorg heal).
+    mempool.publishRevalidatedAt(pointOf(ourFreshBlock));
+    assertTrue(
+        gate(mempool).decide(8_003, Optional.of(ourFreshBlock)).forge(),
+        "once the self-forged block is applied, forging resumes");
+  }
+
   @Test
   @DisplayName("an unarmed (relaxed) mempool is not gated — it has no derived state to be stale")
   void relaxedMempoolIsNotSubjectToTheReadinessGate() {

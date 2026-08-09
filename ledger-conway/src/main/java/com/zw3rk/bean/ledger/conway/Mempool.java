@@ -775,7 +775,7 @@ public final class Mempool {
 
   /**
    * The wired reward-account view, read <b>lock-free</b>. The forge's pre-signing drain recheck
-   * ({@link #retainDrainingWithdrawals}) needs it, and the forge build-read must never take this
+   * ({@link #retainForgeable}) needs it, and the forge build-read must never take this
    * monitor (T22 — see {@link #forgeSnapshot()}); the field is {@code volatile} and written once
    * during wiring, so this read is safe without it. Null until wired.
    */
@@ -846,8 +846,11 @@ public final class Mempool {
    * exact block being extended. A mismatch <b>skips the led slot</b> rather than forging, because
    * the check sits in the forgeable gate — the only place that knows which tip was selected, and it
    * runs before the body is drawn. Skipping costs the slot; forging from stale state costs the slot
-   * too <em>and</em> publishes an invalid block to every peer. The condition is transient by
-   * construction: it lasts only as long as the sink fan-out.
+   * too <em>and</em> publishes an invalid block to every peer. For a <em>followed</em> block the
+   * mismatch lasts only as long as the sink fan-out. After bean's own forge it can last until that
+   * block reaches those same sinks, so a consecutive led slot may be skipped; closing that distinct
+   * liveness cost requires local self-adoption, not publishing an unearned readiness point (see the
+   * producer gate's documentation).
    *
    * <p>Slot <em>and</em> hash must match. Two blocks can occupy one slot on competing forks, and
    * reconciliation against the loser says nothing about the winner.
@@ -2001,8 +2004,8 @@ public final class Mempool {
     // account effects of the transactions still held. The held set is replayed (not re-validated),
     // exactly as its UTxO deltas were above; a candidate that withdraws from an account a held tx
     // already drains must see it empty, or re-admitting it would build an invalid block. This pass
-    // deliberately does NOT record revalidatedAtAccountsVersion: it re-checks the buffer, not the
-    // held set, so the next revalidate() must still re-examine held withdrawals.
+    // re-checks the buffer, not the held set; the rollback sink's following revalidate() therefore
+    // still re-examines every held withdrawal unconditionally before it publishes readiness.
     List<Tx> candidates = new ArrayList<>(drainedAtTip.size());
     for (Drained d : drainedAtTip.values()) {
       if (d.confirmingSlot() > rolledBackToSlot) {
