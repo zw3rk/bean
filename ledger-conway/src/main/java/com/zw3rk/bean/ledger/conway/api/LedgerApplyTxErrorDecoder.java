@@ -244,6 +244,44 @@ public final class LedgerApplyTxErrorDecoder {
     }
   }
 
+  /** A withdrawal naming a reward account that is not registered (#204). */
+  public record WithdrawalsMissingAccounts(List<Entry> withdrawals) implements Failure {
+    public WithdrawalsMissingAccounts {
+      withdrawals = List.copyOf(withdrawals);
+    }
+
+    /** The reward account and the coin the transaction declared for it. */
+    public record Entry(byte[] rewardAccount, long declared) {
+      public Entry {
+        rewardAccount = rewardAccount.clone();
+      }
+
+      @Override
+      public byte[] rewardAccount() {
+        return rewardAccount.clone();
+      }
+    }
+  }
+
+  /** A withdrawal that does not drain its reward account exactly (#204). */
+  public record IncompleteWithdrawals(List<Mismatch> withdrawals) implements Failure {
+    public IncompleteWithdrawals {
+      withdrawals = List.copyOf(withdrawals);
+    }
+
+    /** {@code supplied} is the declared withdrawal, {@code expected} the account's balance. */
+    public record Mismatch(byte[] rewardAccount, long supplied, long expected) {
+      public Mismatch {
+        rewardAccount = rewardAccount.clone();
+      }
+
+      @Override
+      public byte[] rewardAccount() {
+        return rewardAccount.clone();
+      }
+    }
+  }
+
   public record WithdrawalsNotDelegatedToDRep(List<byte[]> stakeKeyHashes) implements Failure {
     public WithdrawalsNotDelegatedToDRep {
       stakeKeyHashes = copyBytes(stakeKeyHashes);
@@ -659,6 +697,21 @@ public final class LedgerApplyTxErrorDecoder {
           new BabbageNonDisjointRefInputs(inputs(f.inputs()));
       case ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep f ->
           new WithdrawalsNotDelegatedToDRep(f.stakeKeyHashes());
+      case ConwayApplyTxErr.WithdrawalsMissingAccounts f ->
+          new WithdrawalsMissingAccounts(
+              f.withdrawals().stream()
+                  .map(
+                      e ->
+                          new WithdrawalsMissingAccounts.Entry(e.rewardAccount(), e.declared()))
+                  .toList());
+      case ConwayApplyTxErr.IncompleteWithdrawals f ->
+          new IncompleteWithdrawals(
+              f.withdrawals().stream()
+                  .map(
+                      m ->
+                          new IncompleteWithdrawals.Mismatch(
+                              m.rewardAccount(), m.supplied(), m.expected()))
+                  .toList());
       case ConwayApplyTxErr.ConflictingCommitteeUpdate f ->
           new ConflictingCommitteeUpdate(
               f.members().stream().map(LedgerApplyTxErrorDecoder::cred).toList());

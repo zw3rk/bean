@@ -73,7 +73,7 @@ import java.util.Set;
  * #beginBlock}/{@link #commitBlock}/{@link #rollbackTo}), as {@link LedgerDb} keeps a diff history
  * for the UTxO. A reorg restores the state bit-for-bit before the new chain re-applies forward.
  */
-public final class LedgerState {
+public final class LedgerState implements RewardAccountView {
 
   private static final HexFormat HEX = HexFormat.of();
 
@@ -174,6 +174,13 @@ public final class LedgerState {
 
   /** each staking credential's reward balance (the non-UTxO half of its active stake). */
   private final Map<Credential, Long> rewardBalances = new HashMap<>();
+
+  /**
+   * Monotone version of the reward/registration state — see {@link #bumpAccountsVersion()}. Read by
+   * mempool revalidation via {@link RewardAccountView#accountsVersion()} to decide whether held
+   * withdrawal-bearing transactions must be re-checked (#204).
+   */
+  private long accountsVersion;
 
   /** blocks each pool made in the current epoch ({@code nesBcur}); pool id (hex) → count. */
   private final Map<String, Long> blocksThisEpoch = new HashMap<>();
@@ -380,16 +387,26 @@ public final class LedgerState {
     if (registeredStake.contains(c)) {
       return;
     }
-    recordUndo(() -> registeredStake.remove(c));
+    recordUndo(
+        () -> {
+          registeredStake.remove(c);
+          bumpAccountsVersion();
+        });
     registeredStake.add(c);
+    bumpAccountsVersion(); // registration is the withdrawal-rule membership test
   }
 
   private void removeRegistered(Credential c) {
     if (!registeredStake.contains(c)) {
       return;
     }
-    recordUndo(() -> registeredStake.add(c));
+    recordUndo(
+        () -> {
+          registeredStake.add(c);
+          bumpAccountsVersion();
+        });
     registeredStake.remove(c);
+    bumpAccountsVersion(); // a de-registered account makes any held withdrawal on it "missing"
   }
 
   /** Record {@code c}'s actual registration deposit (recording the prior value for undo). */
@@ -665,8 +682,32 @@ public final class LedgerState {
           } else {
             rewardBalances.put(c, prior);
           }
+          bumpAccountsVersion(); // the REVERSE transition changes the visible state too
         });
     rewardBalances.merge(c, delta, Long::sum);
+    bumpAccountsVersion();
+  }
+
+  /**
+   * Advance {@link #accountsVersion()} — a <b>transition counter</b> over the reward/registration
+   * state. Every mutation must call this on the forward transition <em>and</em> from its undo
+   * lambda, so that the counter also advances when a reorg (or an aborted block frame) rewinds the
+   * state.
+   *
+   * <p>Bumping on the reverse transition is <b>required for soundness</b>, not a nicety. The counter
+   * is consumed as "unchanged version ⇒ unchanged state ⇒ previously-computed withdrawal verdicts
+   * still hold". If undo did not bump, this interleaving would break that implication: a block
+   * credits an account so a held over-withdrawal becomes exactly-draining; revalidation runs, sees
+   * the new version, and <em>keeps</em> the transaction; the block is then rolled back, restoring the
+   * lower balance while the version stays put — and the next pass, seeing an unchanged version, skips
+   * the re-check and retains a transaction that is invalid again (#204). Counting transitions rather
+   * than tracking a monotone high-water mark closes that window.
+   *
+   * <p>Never make this decrement: matching a value it previously held would resurrect exactly the
+   * stale-verdict problem above.
+   */
+  private void bumpAccountsVersion() {
+    accountsVersion++;
   }
 
   /**
@@ -1169,6 +1210,7 @@ public final class LedgerState {
    */
   public void seedRewards(Map<Credential, Long> balances) {
     rewardBalances.putAll(balances);
+    bumpAccountsVersion();
   }
 
   /**
@@ -1260,6 +1302,7 @@ public final class LedgerState {
   public void seedDelegations(Map<Credential, byte[]> delegationsByCredential) {
     delegations.putAll(delegationsByCredential);
     registeredStake.addAll(delegationsByCredential.keySet());
+    bumpAccountsVersion();
   }
 
   /**
@@ -1399,6 +1442,27 @@ public final class LedgerState {
   /** The reward balance of {@code stakeCredential} (the non-UTxO half of its active stake). */
   public long rewardBalanceOf(Credential stakeCredential) {
     return rewardBalances.getOrDefault(stakeCredential, 0L);
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // RewardAccountView — the live "accounts" resolver the withdrawal rule validates against (#204).
+  // Backed by the same journaled registeredStake / rewardBalances the rest of this class maintains,
+  // so a reorg that rewinds those maps rewinds what the validator sees, with no extra bookkeeping.
+  // ---------------------------------------------------------------------------------------------
+
+  @Override
+  public boolean isAccountRegistered(Credential stakeCredential) {
+    return isRegistered(stakeCredential);
+  }
+
+  @Override
+  public long rewardBalance(Credential stakeCredential) {
+    return rewardBalanceOf(stakeCredential);
+  }
+
+  @Override
+  public long accountsVersion() {
+    return accountsVersion;
   }
 
   /**
@@ -1907,6 +1971,7 @@ public final class LedgerState {
             .orElse(null);
     rewardBalances.clear();
     rewardBalances.putAll(snap.rewardBalances());
+    bumpAccountsVersion();
     pots = snap.pots().orElse(null);
     rewardParams = snap.rewardParams().orElse(null);
     poolParams.clear();

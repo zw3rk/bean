@@ -64,6 +64,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.BabbageOutputTooSmall,
         ConwayApplyTxErr.BabbageNonDisjointRefInputs,
         ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep,
+        ConwayApplyTxErr.WithdrawalsMissingAccounts,
+        ConwayApplyTxErr.IncompleteWithdrawals,
         ConwayApplyTxErr.ConflictingCommitteeUpdate,
         ConwayApplyTxErr.DRepAlreadyRegistered,
         ConwayApplyTxErr.DRepNotRegistered,
@@ -292,6 +294,65 @@ public sealed interface ConwayApplyTxErr
   record ValueNotConserved(
       long consumedCoin, MultiAsset consumed, long producedCoin, MultiAsset produced)
       implements ConwayApplyTxErr {}
+
+  /**
+   * {@code ConwayWithdrawalsMissingAccounts} (LEDGER Sum 8) — the transaction withdraws from a
+   * reward account that does not exist: the staking credential is not registered (or the account
+   * address is on the wrong network). Upstream {@code withdrawalsThatDoNotDrainAccounts} classifies
+   * a withdrawal this way when {@code lookupAccountState} returns {@code Nothing}, i.e. registration
+   * — <b>not</b> a non-zero balance — is the membership test.
+   *
+   * <p>Carries the offending withdrawals as {@code (29-byte rewardAccount, declared coin)} pairs,
+   * mirroring upstream's {@code Withdrawals} map argument.
+   */
+  record WithdrawalsMissingAccounts(List<Entry> withdrawals) implements ConwayApplyTxErr {
+    public WithdrawalsMissingAccounts {
+      withdrawals = List.copyOf(withdrawals);
+    }
+
+    /** One missing-account withdrawal: the reward account and the coin the transaction declared. */
+    public record Entry(byte[] rewardAccount, long declared) {
+      public Entry {
+        rewardAccount = rewardAccount.clone();
+      }
+
+      @Override
+      public byte[] rewardAccount() {
+        return rewardAccount.clone();
+      }
+    }
+  }
+
+  /**
+   * {@code ConwayIncompleteWithdrawals} (LEDGER Sum 9) — the transaction withdraws an amount that is
+   * not the reward account's <em>entire</em> balance. Cardano requires a withdrawal to drain the
+   * account exactly; upstream reports each offender as a {@code Mismatch RelEQ Coin} whose supplied
+   * side is the declared withdrawal and whose expected side is the account's actual balance.
+   *
+   * <p>Note this can become true for an already-admitted transaction: any later credit to the named
+   * account (most commonly the epoch-boundary reward payout) raises the balance the withdrawal must
+   * match, so the verdict is a function of live state rather than of the transaction alone (#204).
+   */
+  record IncompleteWithdrawals(List<Mismatch> withdrawals) implements ConwayApplyTxErr {
+    public IncompleteWithdrawals {
+      withdrawals = List.copyOf(withdrawals);
+    }
+
+    /**
+     * One incomplete withdrawal. Field order follows upstream {@code Mismatch}: {@code supplied} is
+     * what the transaction declared, {@code expected} is the account's actual balance.
+     */
+    public record Mismatch(byte[] rewardAccount, long supplied, long expected) {
+      public Mismatch {
+        rewardAccount = rewardAccount.clone();
+      }
+
+      @Override
+      public byte[] rewardAccount() {
+        return rewardAccount.clone();
+      }
+    }
+  }
 
   /**
    * {@code CollateralContainsNonADA} (UTXO Sum 15) — a collateral input holds non-ada assets (only

@@ -228,6 +228,28 @@ public final class HardForkApplyTxErrCodec {
       if (ledgerTag == 4) { // ConwayWdrlNotDelegatedToDRep [4, NonEmpty KeyHash] (plain list)
         return Optional.of(new ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep(readPlainList(r)));
       }
+      if (ledgerTag == 8) { // ConwayWithdrawalsMissingAccounts [8, {account => coin}]
+        long n = r.readMapHeader();
+        List<ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry> entries = new ArrayList<>();
+        for (long i = 0; i < n; i++) {
+          byte[] account = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          entries.add(
+              new ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry(account, r.readUInt()));
+        }
+        return Optional.of(new ConwayApplyTxErr.WithdrawalsMissingAccounts(entries));
+      }
+      if (ledgerTag == 9) { // ConwayIncompleteWithdrawals [9, {account => [supplied, expected]}]
+        long n = r.readMapHeader();
+        List<ConwayApplyTxErr.IncompleteWithdrawals.Mismatch> entries = new ArrayList<>();
+        for (long i = 0; i < n; i++) {
+          byte[] account = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          r.readArrayHeader(); // Mismatch as a value = [supplied, expected]
+          long supplied = r.readUInt();
+          entries.add(
+              new ConwayApplyTxErr.IncompleteWithdrawals.Mismatch(account, supplied, r.readUInt()));
+        }
+        return Optional.of(new ConwayApplyTxErr.IncompleteWithdrawals(entries));
+      }
       if (ledgerTag
           == 6) { // ConwayTxRefScriptsSizeTooBig [6, measured, max] (ToGroup Mismatch Int)
         long measured = r.readUInt();
@@ -846,6 +868,36 @@ public final class HardForkApplyTxErrCodec {
         w.writeArrayHeader(2).writeUInt(1);
         w.writeArrayHeader(2).writeUInt(3);
         w.writeArrayHeader(3).writeUInt(2).writeUInt(did.provided()).writeUInt(did.expected());
+      }
+      case ConwayApplyTxErr.WithdrawalsMissingAccounts wm -> {
+        // ConwayLedgerPredFailure.ConwayWithdrawalsMissingAccounts (LEDGER Sum 8) !> To w, where
+        // w :: Withdrawals = newtype over Map AccountAddress Coin deriving newtype EncCBOR — i.e. a
+        // plain CBOR map {29-byte account => coin}. Keys sorted for canonical map ordering.
+        w.writeArrayHeader(2).writeUInt(8);
+        List<ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry> entries =
+            wm.withdrawals().stream()
+                .sorted((a, b) -> Arrays.compareUnsigned(a.rewardAccount(), b.rewardAccount()))
+                .toList();
+        w.writeMapHeader(entries.size());
+        for (ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry e : entries) {
+          w.writeBytes(e.rewardAccount()).writeUInt(e.declared());
+        }
+      }
+      case ConwayApplyTxErr.IncompleteWithdrawals iw -> {
+        // ConwayLedgerPredFailure.ConwayIncompleteWithdrawals (LEDGER Sum 9) !> To w, where
+        // w :: Map AccountAddress (Mismatch RelEQ Coin). Mismatch encoded as a VALUE (To, not
+        // ToGroup) is `Rec Mismatch !> To supplied !> To expected` => the 2-element array
+        // [supplied, expected]. Keys sorted for canonical map ordering.
+        w.writeArrayHeader(2).writeUInt(9);
+        List<ConwayApplyTxErr.IncompleteWithdrawals.Mismatch> entries =
+            iw.withdrawals().stream()
+                .sorted((a, b) -> Arrays.compareUnsigned(a.rewardAccount(), b.rewardAccount()))
+                .toList();
+        w.writeMapHeader(entries.size());
+        for (ConwayApplyTxErr.IncompleteWithdrawals.Mismatch m : entries) {
+          w.writeBytes(m.rewardAccount());
+          w.writeArrayHeader(2).writeUInt(m.supplied()).writeUInt(m.expected());
+        }
       }
       case ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep wd -> {
         // ConwayLedgerPredFailure.ConwayWdrlNotDelegatedToDRep(4) [4, NonEmpty KeyHash] (plain

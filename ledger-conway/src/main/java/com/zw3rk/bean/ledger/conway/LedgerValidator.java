@@ -98,6 +98,9 @@ public final class LedgerValidator {
   // so this is safe to ship before the CertState seed (B2.6) + the cardano-node cross-check land.
   private CertState certState;
 
+  /** live reward-account state for the withdrawal drain rule; null => rule not enforceable (#204). */
+  private RewardAccountView rewardAccounts;
+
   // B11 (LED-5): phase-2 is MONITOR-ONLY on the followed block path (§M5). For a followed block the
   // chain's is_valid flag is authoritative for the state transition; bean's own phase-2 verdict
   // must
@@ -204,6 +207,25 @@ public final class LedgerValidator {
   }
 
   /**
+   * Wire the live reward-account state (#204) so the withdrawal drain rule
+   * ({@code testIncompleteAndMissingWithdrawals}) can be enforced: every withdrawal must name a
+   * registered account and must withdraw that account's <em>entire</em> current balance.
+   *
+   * <p>This is <b>not</b> an opt-in switch for the rule: {@link #requireWithdrawalsDrainAccounts}
+   * fails closed on its own, rejecting any transaction that carries a withdrawal while no view is
+   * wired. Callers therefore cannot bypass the rule by forgetting to wire it — the worst a missing
+   * view can do is refuse withdrawal-bearing transactions. Withdrawal-free transactions (the vast
+   * majority of fixtures) never consult it, which is why this stays optional rather than becoming a
+   * required constructor argument on all six constructors.
+   *
+   * <p>Must be wired once, before the validator is used. Sharing one validator across threads while
+   * re-pointing this is unsupported, exactly as for {@link #setCertState}.
+   */
+  public void setRewardAccounts(RewardAccountView rewardAccounts) {
+    this.rewardAccounts = rewardAccounts;
+  }
+
+  /**
    * B11 (LED-5): the number of followed block transactions whose bean phase-2 verdict disagreed
    * with the chain's {@code is_valid} flag. This is a <b>monitor-only</b> signal (§M5) — such a
    * disagreement never changes which inputs are spent (the chain flag is authoritative); it only
@@ -278,6 +300,10 @@ public final class LedgerValidator {
     requireWitnesses(tx, blockTx.witnessSet(), tx.inputs());
     requireScriptWitnessesPresent(tx, blockTx.witnessSet(), tx.inputs()); // TX-10 (missing)
     requireNoExtraneousScriptWitnesses(tx, blockTx.witnessSet(), tx.inputs()); // TX-10 (extraneous)
+    // #204: upstream runs the withdrawal drain rule BEFORE DELEGS/UTXOW, so it sees pre-tx account
+    // balances. Ahead of conservation here for the same reason — and because conservation adds the
+    // tx-DECLARED withdrawal to both sides and so can never detect a short withdrawal itself.
+    requireWithdrawalsDrainAccounts(tx);
     requireValueConservation(tx);
     requireMinUtxo(tx);
     requireNetwork(tx);
@@ -866,6 +892,9 @@ public final class LedgerValidator {
     requireWitnesses(tx, witnessSet, tx.inputs());
     requireScriptWitnessesPresent(tx, witnessSet, tx.inputs()); // TX-10 (missing)
     requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extraneous)
+    // #204: the drain rule binds at admission too — a withdrawal that does not empty its account is
+    // rejected by the node, so bean must not admit (and then diffuse or forge) one.
+    requireWithdrawalsDrainAccounts(tx);
     requireValueConservation(tx);
     // TX-MINUTXO: the min-UTxO rule binds on the mempool admission path too, not only on the block
     // path — the node rejects a below-min output (OutputTooSmallUTxO) at admission, so bean must
@@ -1254,6 +1283,84 @@ public final class LedgerValidator {
    * {@link CertState} wired ({@link #setCertState}, HE-B4) the first-vs-re-registration is known
    * and the deposit accounted; without it a pool-registration tx is excluded (the carve-out).
    */
+  /**
+   * The withdrawal drain rule (#204) — upstream {@code testIncompleteAndMissingWithdrawals} /
+   * {@code withdrawalsThatDoNotDrainAccounts}. Every withdrawal must name a <b>registered</b> reward
+   * account and must withdraw that account's <b>entire</b> current balance.
+   *
+   * <p>Classification follows upstream exactly:
+   *
+   * <ul>
+   *   <li>the account is not registered (its credential is absent, or the account address is not a
+   *       well-formed reward account) → {@code WithdrawalsMissingAccounts};
+   *   <li>the declared coin differs from the account's live balance → {@code IncompleteWithdrawals}
+   *       carrying {@code Mismatch(supplied, expected)};
+   *   <li>otherwise the withdrawal drains the account and is accepted — including a 0-lovelace
+   *       withdrawal from a registered account whose balance is 0, since <em>registration</em>, not
+   *       a non-zero balance, is the membership test.
+   * </ul>
+   *
+   * <p>Both failures are reported in one pass so a multi-withdrawal transaction names every offender,
+   * matching upstream's two non-empty maps.
+   *
+   * <p><b>Fails closed.</b> A transaction carrying any withdrawal while no {@link RewardAccountView}
+   * is wired is rejected rather than admitted unchecked: an unenforceable rule must never degrade
+   * into a silently-skipped one, which is the defect class this rule exists to close. Transactions
+   * without withdrawals are unaffected and never consult the view.
+   *
+   * <p>Ordering: upstream runs this <em>before</em> DELEGS and UTXOW, so the balances compared
+   * against are the pre-transaction ones — this transaction's own certificates have not been applied.
+   * Calling it ahead of {@link #requireValueConservation} preserves that.
+   */
+  private void requireWithdrawalsDrainAccounts(Transaction tx) {
+    List<Transaction.Withdrawal> withdrawals = tx.withdrawalEntries();
+    if (withdrawals.isEmpty()) {
+      return; // nothing to check — the overwhelmingly common case, and never needs the view
+    }
+    if (rewardAccounts == null) {
+      throw new ValidationException(
+          "withdrawal present but no reward-account state is wired, so the drain rule cannot be"
+              + " enforced — refusing to validate tx "
+              + id(tx)
+              + " unchecked");
+    }
+    List<ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry> missing = new ArrayList<>();
+    List<ConwayApplyTxErr.IncompleteWithdrawals.Mismatch> incomplete = new ArrayList<>();
+    for (Transaction.Withdrawal w : withdrawals) {
+      byte[] account = w.rewardAccount();
+      Credential credential = Addresses.rewardAccountCredential(account);
+      if (credential == null || !rewardAccounts.isAccountRegistered(credential)) {
+        missing.add(new ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry(account, w.coin()));
+        continue;
+      }
+      long balance = rewardAccounts.rewardBalance(credential);
+      if (w.coin() != balance) {
+        incomplete.add(
+            new ConwayApplyTxErr.IncompleteWithdrawals.Mismatch(account, w.coin(), balance));
+      }
+    }
+    if (!missing.isEmpty()) {
+      throw new ValidationException(
+          "withdrawal from "
+              + missing.size()
+              + " unregistered reward account(s) (WithdrawalsMissingAccounts) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.WithdrawalsMissingAccounts(missing));
+    }
+    if (!incomplete.isEmpty()) {
+      ConwayApplyTxErr.IncompleteWithdrawals.Mismatch first = incomplete.get(0);
+      throw new ValidationException(
+          "withdrawal does not drain its reward account (IncompleteWithdrawals): declared "
+              + first.supplied()
+              + " but the account holds "
+              + first.expected()
+              + (incomplete.size() > 1 ? " (+" + (incomplete.size() - 1) + " more)" : "")
+              + " in tx "
+              + id(tx),
+          new ConwayApplyTxErr.IncompleteWithdrawals(incomplete));
+    }
+  }
+
   private void requireValueConservation(Transaction tx) {
     requireAssetConservation(tx); // native assets are independent of ADA deposits
     Certificates certs = tx.certificates();
