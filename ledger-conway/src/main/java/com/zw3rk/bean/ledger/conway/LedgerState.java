@@ -1448,16 +1448,24 @@ public final class LedgerState implements RewardAccountView {
   // RewardAccountView — the live "accounts" resolver the withdrawal rule validates against (#204).
   // Backed by the same journaled registeredStake / rewardBalances the rest of this class maintains,
   // so a reorg that rewinds those maps rewinds what the validator sees, with no extra bookkeeping.
+  //
+  // THREADING: these are plain reads of this class's mutable maps and carry its confinement
+  // contract — they are atomic only with respect to a caller that holds the same exclusive access
+  // as the writer. Production must NOT hand a raw LedgerState to the multi-threaded mempool; the
+  // node wires LedgerStateTracker, which implements the same interface and resolves the batch under
+  // its own monitor. Direct use here is for genuinely confined callers (the tracker itself, and
+  // single-threaded fixtures).
   // ---------------------------------------------------------------------------------------------
 
   @Override
-  public boolean isAccountRegistered(Credential stakeCredential) {
-    return isRegistered(stakeCredential);
-  }
-
-  @Override
-  public long rewardBalance(Credential stakeCredential) {
-    return rewardBalanceOf(stakeCredential);
+  public Accounts lookup(java.util.Collection<Credential> credentials) {
+    Map<Credential, Long> resolved = new HashMap<>();
+    for (Credential c : credentials) {
+      if (c != null && registeredStake.contains(c)) {
+        resolved.put(c, rewardBalances.getOrDefault(c, 0L));
+      }
+    }
+    return new Accounts(resolved, accountsVersion);
   }
 
   @Override

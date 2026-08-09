@@ -16,22 +16,25 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import java.util.Collection;
+import java.util.Map;
+
 /**
- * A read-only view of the live <b>reward-account</b> (upstream: <em>accounts</em>) state — the two
- * facts the withdrawal rule needs about a staking credential.
+ * A read-only view of the live <b>reward-account</b> (upstream: <em>accounts</em>) state — the facts
+ * the withdrawal drain rule needs about a transaction's staking credentials (#204).
  *
- * <p>This is the resolver cardano-ledger calls {@code lookupAccountState}: {@link
- * #isAccountRegistered} answers whether the account exists at all, and {@link #rewardBalance}
- * answers what it currently holds. Both are needed and neither substitutes for the other —
- * registration, <em>not</em> a non-zero balance, is the membership test, so a registered account
- * whose balance is 0 is a legitimate target for a 0-lovelace withdrawal while an unregistered one is
- * not a legitimate target for any withdrawal. (bean's {@code rewardBalances} map only holds non-zero
- * entries, so {@code containsKey} would wrongly report a registered, fully-withdrawn account as
- * missing.)
+ * <p>This is the resolver cardano-ledger calls {@code lookupAccountState}, but taken for <b>all</b>
+ * of a transaction's withdrawals at once. That is deliberate: a transaction may withdraw from
+ * several accounts, and the rule's verdict must be computed against a single consistent instant. A
+ * per-credential getter would let a followed block land between two lookups and yield a torn view —
+ * half the accounts pre-block, half post-block — so the interface exposes only the batch form.
  *
- * <p>{@link LedgerState} implements this directly over its live {@code registeredStake} +
- * {@code rewardBalances}, which are already journaled for reorg undo — so a view backed by the
- * ledger state is rollback-safe with no additional bookkeeping.
+ * <p><b>Threading.</b> {@link LedgerState} is explicitly <em>not</em> synchronized ("confinement and
+ * locking are the caller's responsibility"), while the mempool is driven by many protocol threads.
+ * The production implementation is therefore the owner of the ledger state — {@code
+ * LedgerStateTracker}, whose methods are all {@code synchronized} — which resolves the whole batch
+ * under one acquisition of its monitor. Implementing this directly on a raw {@link LedgerState} is
+ * sound only where that state is genuinely confined (tests, single-threaded fixtures).
  *
  * @see LedgerValidator#setRewardAccounts(RewardAccountView)
  * @see <a
@@ -40,27 +43,48 @@ package com.zw3rk.bean.ledger.conway;
 public interface RewardAccountView {
 
   /**
-   * Whether {@code stakeCredential} is a currently <b>registered</b> staking credential. Upstream:
-   * {@code lookupAccountState credential accounts} returning {@code Just}.
-   */
-  boolean isAccountRegistered(Credential stakeCredential);
-
-  /**
-   * The account's current reward balance in lovelace, or {@code 0} when it holds nothing. Only
-   * meaningful when {@link #isAccountRegistered} is {@code true}.
-   */
-  long rewardBalance(Credential stakeCredential);
-
-  /**
-   * A monotone version of the reward/registration state as a whole. It changes whenever <em>any</em>
-   * account's balance or registration changes — a withdrawal, a (de)registration, a MIR, a
-   * deposit refund, or the epoch-boundary reward credit.
+   * Resolve every credential in {@code credentials} against one consistent instant of the account
+   * state.
    *
-   * <p>A held transaction's withdrawal verdict is a function of this state, so an unchanged version
-   * means every previously-computed withdrawal verdict is still valid and revalidation may skip the
-   * re-check; a changed version means withdrawal-bearing transactions must be re-validated. This is
-   * what makes state-aware mempool revalidation cheap in the common case (no reward-state change ⇒
-   * no work) without ever being unsound (any change ⇒ full re-check).
+   * <p>Implementations must take the whole batch atomically with respect to block application and
+   * rollback — no followed block may be observed as applied for one credential and not another.
+   */
+  Accounts lookup(Collection<Credential> credentials);
+
+  /**
+   * The current transition version — see {@link Accounts#version()}. Cheap change detection for
+   * callers deciding whether previously-computed withdrawal verdicts can still be trusted; the
+   * authoritative value for a given decision is the one carried by the {@link Accounts} snapshot it
+   * was computed from.
    */
   long accountsVersion();
+
+  /**
+   * An atomic snapshot of the requested reward accounts.
+   *
+   * <p>{@code registeredBalances} carries one entry per <b>registered</b> credential mapped to its
+   * balance in lovelace. A credential that is <em>absent from the map</em> is not registered — which
+   * is a different thing from being registered with a zero balance, and the distinction is exactly
+   * what the drain rule turns on: a 0-lovelace withdrawal from a registered empty account is valid,
+   * while any withdrawal from an unregistered account is a missing-account failure.
+   */
+  record Accounts(Map<Credential, Long> registeredBalances, long version) {
+
+    public Accounts {
+      registeredBalances = Map.copyOf(registeredBalances);
+    }
+
+    /** Whether {@code credential} was a registered account at the snapshot instant. */
+    public boolean isRegistered(Credential credential) {
+      return registeredBalances.containsKey(credential);
+    }
+
+    /**
+     * The account's balance at the snapshot instant; {@code 0} when absent. Only meaningful once
+     * {@link #isRegistered} has confirmed the account exists.
+     */
+    public long balanceOf(Credential credential) {
+      return registeredBalances.getOrDefault(credential, 0L);
+    }
+  }
 }

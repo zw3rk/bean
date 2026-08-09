@@ -1312,7 +1312,7 @@ public final class LedgerValidator {
    * against are the pre-transaction ones — this transaction's own certificates have not been applied.
    * Calling it ahead of {@link #requireValueConservation} preserves that.
    */
-  private void requireWithdrawalsDrainAccounts(Transaction tx) {
+  void requireWithdrawalsDrainAccounts(Transaction tx) {
     List<Transaction.Withdrawal> withdrawals = tx.withdrawalEntries();
     if (withdrawals.isEmpty()) {
       return; // nothing to check — the overwhelmingly common case, and never needs the view
@@ -1324,16 +1324,42 @@ public final class LedgerValidator {
               + id(tx)
               + " unchecked");
     }
+    // ONE atomic resolution for every account this tx touches: a multi-withdrawal transaction must
+    // be judged against a single instant, or a block landing mid-check yields a torn view.
+    List<Credential> credentials = new ArrayList<>(withdrawals.size());
+    for (Transaction.Withdrawal w : withdrawals) {
+      credentials.add(Addresses.rewardAccountCredential(w.rewardAccount()));
+    }
+    requireWithdrawalsDrainAccounts(tx, rewardAccounts.lookup(credentials));
+  }
+
+  /**
+   * As {@link #requireWithdrawalsDrainAccounts(Transaction)}, but judged against an {@code accounts}
+   * snapshot the caller already took.
+   *
+   * <p>This overload exists so a <b>whole revalidation or forge-packing pass</b> can share a single
+   * snapshot. Taking one snapshot per transaction is not sufficient at pass scope: a pass could
+   * validate transaction A against version N, have a followed block advance the state to N+1
+   * mid-pass, validate B against N+1, and then record N+1 as "the version everything was checked
+   * at" — silently relabelling A's stale verdict as current, and letting the next pass conclude
+   * nothing changed. The caller must therefore take one snapshot, judge every relevant transaction
+   * against it, and record exactly {@link RewardAccountView.Accounts#version()} (#204).
+   */
+  void requireWithdrawalsDrainAccounts(Transaction tx, RewardAccountView.Accounts accounts) {
+    List<Transaction.Withdrawal> withdrawals = tx.withdrawalEntries();
+    if (withdrawals.isEmpty()) {
+      return;
+    }
     List<ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry> missing = new ArrayList<>();
     List<ConwayApplyTxErr.IncompleteWithdrawals.Mismatch> incomplete = new ArrayList<>();
     for (Transaction.Withdrawal w : withdrawals) {
       byte[] account = w.rewardAccount();
       Credential credential = Addresses.rewardAccountCredential(account);
-      if (credential == null || !rewardAccounts.isAccountRegistered(credential)) {
+      if (credential == null || !accounts.isRegistered(credential)) {
         missing.add(new ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry(account, w.coin()));
         continue;
       }
-      long balance = rewardAccounts.rewardBalance(credential);
+      long balance = accounts.balanceOf(credential);
       if (w.coin() != balance) {
         incomplete.add(
             new ConwayApplyTxErr.IncompleteWithdrawals.Mismatch(account, w.coin(), balance));

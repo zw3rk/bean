@@ -957,9 +957,40 @@ final class LedgerValidatorTest {
             List.of(new WitnessSet.VkeyWitness(vkey, Ed25519.sign(SEED, txId))),
             List.of(new WitnessSet.NativeScriptWitness(scriptHash, rscript)));
     LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_000_000));
+    // #204: a fixture that validates a withdrawal must supply the account state it is judged
+    // against — the withdrawal rule fails closed rather than silently skipping. This account is
+    // registered with a 0 balance, which the 0-lovelace withdrawal above drains exactly.
+    validator.setRewardAccounts(
+        registeredAccounts(Map.of(Addresses.rewardAccountCredential(rewardAccount), 0L)));
     validator.applyBlockTransaction(
         new ConwayBlockBody.BlockTransaction(tx, filled(50, 0), ws, filled(20, 0), null, true));
     assertFalse(validator.contains(spent), "satisfied reward-account script: tx applied");
+  }
+
+  /**
+   * A fixed {@link RewardAccountView} over {@code balances}: every listed credential is registered
+   * with that balance, anything else is unregistered. Version is constant — these fixtures do not
+   * exercise state transitions (see Regression_204 for those).
+   */
+  private static RewardAccountView registeredAccounts(Map<Credential, Long> balances) {
+    return new RewardAccountView() {
+      @Override
+      public Accounts lookup(java.util.Collection<Credential> credentials) {
+        Map<Credential, Long> resolved = new HashMap<>();
+        for (Credential c : credentials) {
+          Long b = balances.get(c);
+          if (b != null) {
+            resolved.put(c, b);
+          }
+        }
+        return new Accounts(resolved, 1L);
+      }
+
+      @Override
+      public long accountsVersion() {
+        return 1L;
+      }
+    };
   }
 
   // ---- TX-10: missing script witnesses (MissingScriptWitnessesUTXOW) -------

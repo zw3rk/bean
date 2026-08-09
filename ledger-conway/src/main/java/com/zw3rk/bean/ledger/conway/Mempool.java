@@ -306,6 +306,20 @@ public final class Mempool {
 
   private ProtocolParams pparams; // null => skip fee/size/min-UTxO checks
   private int networkId;
+
+  /**
+   * Live reward-account state for the withdrawal drain rule (#204), handed to every validator this
+   * mempool builds. Wired once by the node; when absent, {@link LedgerValidator} fails closed and
+   * refuses withdrawal-bearing transactions rather than admitting them unchecked.
+   */
+  private RewardAccountView rewardAccounts;
+
+  /**
+   * The {@link #rewardAccounts} version observed at the last full revalidation, so a change to any
+   * reward balance or registration forces held withdrawal-bearing transactions to be re-checked.
+   * {@link Long#MIN_VALUE} until the first pass. See {@link #withdrawalStateChanged()}.
+   */
+  private long revalidatedAtAccountsVersion = Long.MIN_VALUE;
   // Phase-2: the network's slot→POSIX SlotTime so validRange is built in POSIX (not raw slots),
   // matching the node — else a time-locked tx falsely fails phase-2 and is wrongly rejected. Null
   // when not wired (relaxed mode / tests). See setFullValidation.
@@ -665,10 +679,7 @@ public final class Mempool {
     // overlay; the base is never written). The base may be an off-heap, decode-on-demand view of
     // the snapshot UTxO, so the resident set does not scale with the UTxO size.
     this.working = new OverlayUtxoMap(tipUtxo);
-    this.validator =
-        pparams == null
-            ? new LedgerValidator(working)
-            : new LedgerValidator(working, pparams, networkId, slotTime);
+    this.validator = newValidator(working, pparams);
     // Block-level diff recording is not needed — individual transactions are each
     // validated via applyTransaction (which doesn't use beginBlock/endBlock).
     this.fullValidation = true;
@@ -717,10 +728,7 @@ public final class Mempool {
     }
     this.pparams = updated;
     updateForgeSafe(); // T22: pparams -> null would drop forge-safety; keep the gate in step
-    this.validator =
-        updated == null
-            ? new LedgerValidator(working)
-            : new LedgerValidator(working, updated, networkId, slotTime);
+    this.validator = newValidator(working, updated);
     // PERF-8: the parameter-dependent rules may now differ from what the held txs were admitted
     // under; force the next revalidate onto the full-rebuild path so they are re-checked.
     this.pparamsChangedSinceRebuild = true;
@@ -738,6 +746,77 @@ public final class Mempool {
    */
   public synchronized void setAdmissionMode(AdmissionMode mode) {
     this.admissionMode = Objects.requireNonNull(mode, "mode");
+  }
+
+  /**
+   * Wire the live reward-account state (#204) used to enforce the withdrawal drain rule at admission
+   * and on every revalidation pass. A node that admits withdrawal-bearing transactions <b>must</b>
+   * call this: without it {@link LedgerValidator} fails closed and refuses them, so the failure mode
+   * of forgetting is a refusal, never an unchecked admission.
+   *
+   * <p>Also arms {@link #withdrawalStateChanged()} — the signal that makes revalidation state-aware.
+   */
+  public synchronized void setRewardAccounts(RewardAccountView rewardAccounts) {
+    this.rewardAccounts = rewardAccounts;
+    // Force the next revalidation onto the re-checking path: the accounts we validate against have
+    // just been (re)pointed, so no previously-computed withdrawal verdict can be assumed to hold.
+    this.revalidatedAtAccountsVersion = Long.MIN_VALUE;
+  }
+
+  /**
+   * Build a validator over {@code utxoView} with the mempool's current posture, <b>always</b> wiring
+   * the reward-account view. Every validator this class constructs goes through here so the
+   * withdrawal drain rule cannot be skipped by a construction site that forgot to wire it (#204).
+   */
+  private LedgerValidator newValidator(
+      Map<Transaction.Input, UtxoEntry> utxoView, ProtocolParams params) {
+    LedgerValidator v =
+        params == null
+            ? new LedgerValidator(utxoView)
+            : new LedgerValidator(utxoView, params, networkId, slotTime);
+    v.setRewardAccounts(rewardAccounts);
+    return v;
+  }
+
+  /**
+   * Whether the reward/registration state has moved since the last pass that re-checked withdrawals
+   * — the state-aware revalidation trigger (#204).
+   *
+   * <p>{@link RewardAccountView#accountsVersion()} counts <em>transitions</em>, advancing on both
+   * the forward mutation and the undo that rewinds it, so an unchanged value genuinely implies an
+   * unchanged view and therefore that every previously-computed withdrawal verdict still holds.
+   * Returns {@code true} when no view is wired, so the conservative path is taken by default.
+   */
+  private boolean withdrawalStateChanged() {
+    if (rewardAccounts == null) {
+      return true;
+    }
+    return rewardAccounts.accountsVersion() != revalidatedAtAccountsVersion;
+  }
+
+  /**
+   * One {@link RewardAccountView.Accounts} snapshot covering the union of every reward account named
+   * by any currently-held transaction — the snapshot a whole revalidation pass judges against, or
+   * {@code null} when no view is wired or nothing holds a withdrawal.
+   *
+   * <p>Pass-level rather than per-transaction by necessity: a pass that snapshotted per transaction
+   * could straddle a followed block, judging early transactions against the old state and later ones
+   * against the new, and would then record the final version as though everything had been checked
+   * at it. Recording exactly {@link RewardAccountView.Accounts#version()} of this one snapshot keeps
+   * the recorded version an honest description of what was actually validated, so any state change —
+   * before, during, or after the pass — leaves a version the next pass will notice (#204).
+   */
+  private RewardAccountView.Accounts snapshotHeldWithdrawalAccounts() {
+    if (rewardAccounts == null) {
+      return null;
+    }
+    Set<Credential> union = new LinkedHashSet<>();
+    for (Tx tx : accepted.values()) {
+      for (Transaction.Withdrawal w : tx.transaction().withdrawalEntries()) {
+        union.add(Addresses.rewardAccountCredential(w.rewardAccount()));
+      }
+    }
+    return union.isEmpty() ? null : rewardAccounts.lookup(union);
   }
 
   /**
@@ -1039,10 +1118,7 @@ public final class Mempool {
     Map<Transaction.Input, UtxoEntry> savedWorking = this.working;
     LedgerValidator savedValidator = this.validator;
     this.working = scratch;
-    this.validator =
-        pparams == null
-            ? new LedgerValidator(scratch)
-            : new LedgerValidator(scratch, pparams, networkId, slotTime);
+    this.validator = newValidator(scratch, pparams);
     Optional<Reject> reject;
     try {
       reject = validate(tx); // applies the candidate's delta to `scratch` on success
@@ -1416,7 +1492,10 @@ public final class Mempool {
    *   <li>whether each input still resolves against the (now block-updated) live base plus the
    *       outputs of still-held mempool ancestors — an input the block spent, or an ancestor that
    *       was itself dropped, means {@code BadInputsUTxO}; and
-   *   <li>whether the advanced slot still falls inside the tx's validity interval (TX-4).
+   *   <li>whether the advanced slot still falls inside the tx's validity interval (TX-4); and
+   *   <li>for a tx carrying withdrawals, whether it still drains its reward accounts exactly — but
+   *       only when the reward/registration state actually moved ({@link #withdrawalStateChanged()},
+   *       #204).
    * </ol>
    *
    * <p><b>Why the other rules need not re-run — byte-identical to the full rebuild.</b> Every held
@@ -1426,13 +1505,22 @@ public final class Mempool {
    * and the <em>immutable</em> resolved-input entries. An adopted block never mutates an existing
    * UTxO entry in place — it only removes spent inputs and adds new outputs — so any input that
    * still resolves resolves to the identical entry, and every one of those rules yields the
-   * identical verdict it did at admission. Only input-availability and the validity interval can
-   * flip, and both are re-checked here. Thus a tx survives here iff it would survive the full
-   * rebuild, and the survivors keep their arrival order (the overlay is replayed in that order, so
-   * a chained descendant resolves against a kept ancestor and cascades out with a dropped one) —
-   * the accept/reject outcome is preserved exactly. (A pparams change is the one thing that can
-   * flip a parameter-dependent rule; the no-arg {@link #revalidate()} routes around this path in
-   * that case.)
+   * identical verdict it did at admission.
+   *
+   * <p><b>The withdrawal rule is the exception, and used to be missed here.</b> This comment
+   * previously claimed input-availability and the validity interval were the <em>only</em> things an
+   * adopted block could flip. That was false: the withdrawal drain rule is a function of live
+   * reward-account state, not of the transaction bytes, so a block (or an epoch boundary) that
+   * credits, drains, or de-registers an account flips the verdict of a held withdrawal-bearing tx
+   * without touching any of its inputs. Left un-rechecked, such a tx stayed in the mempool and was
+   * eventually forged into a block every stock node rejects (#204). It is now re-checked above,
+   * gated on the accounts version so the common no-reward-change block still costs nothing.
+   *
+   * <p>Thus a tx survives here iff it would survive the full rebuild, and the survivors keep their
+   * arrival order (the overlay is replayed in that order, so a chained descendant resolves against a
+   * kept ancestor and cascades out with a dropped one) — the accept/reject outcome is preserved
+   * exactly. (A pparams change is the one thing that can flip a parameter-dependent rule; the no-arg
+   * {@link #revalidate()} routes around this path in that case.)
    */
   private void revalidateIncremental() {
     revalidationPasses++; // instrumentation: one O(mempool) overlay rebuild + scan
@@ -1440,18 +1528,23 @@ public final class Mempool {
     // Fresh overlay over the live base (already carrying this block's spends/produces) and a
     // matching validator — exactly the reset setTip() performs, but WITHOUT clearing the held set.
     this.working = new OverlayUtxoMap(validationBase);
-    this.validator =
-        pparams == null
-            ? new LedgerValidator(working)
-            : new LedgerValidator(working, pparams, networkId, slotTime);
+    this.validator = newValidator(working, pparams);
     // Single pass in arrival order. A LinkedHashMap.values() iterator can't structurally remove a
     // keyed entry, so collect the ids to drop and apply the removals after the pass.
     List<String> toDrop = new ArrayList<>();
     int kept = 0;
+    // #204: ONE snapshot for the whole pass (see snapshotHeldWithdrawalAccounts). Taken only when
+    // the accounts version moved, so a block that touches no reward account costs nothing here.
+    // versionAtPassStart is read BEFORE the pass so a change landing mid-pass can never be recorded
+    // as covered by it.
+    long versionAtPassStart = rewardAccounts == null ? Long.MIN_VALUE : rewardAccounts.accountsVersion();
+    RewardAccountView.Accounts accountsForPass =
+        withdrawalStateChanged() ? snapshotHeldWithdrawalAccounts() : null;
+    boolean noHeldWithdrawals = accountsForPass == null;
     for (Map.Entry<String, Tx> entry : accepted.entrySet()) {
       String idHex = entry.getKey();
       Tx tx = entry.getValue();
-      String dropReason = incrementalDropReason(tx, now);
+      String dropReason = incrementalDropReason(tx, now, accountsForPass);
       if (dropReason == null) {
         // Still valid: replay its UTXO delta onto the progressive overlay so a chained descendant
         // resolves against it (mirrors applyTransaction's spendAndProduce), and so the working view
@@ -1472,6 +1565,19 @@ public final class Mempool {
         admittedAtSlot.remove(idHex);
         bytes -= removed.size();
       }
+    }
+    // #204: record EXACTLY the version the pass judged against — the snapshot's own, never a fresh
+    // read. A fresh read here could pick up a change that landed mid-pass and so claim coverage the
+    // pass never had; recording the snapshot's version leaves any such change visible to the next
+    // pass. When nothing held a withdrawal there was nothing to judge, so adopt the version current
+    // at the start of the pass.
+    if (accountsForPass != null) {
+      revalidatedAtAccountsVersion = accountsForPass.version();
+    } else if (rewardAccounts != null && noHeldWithdrawals) {
+      // Nothing held a withdrawal, so there was no verdict for a reward change to invalidate: the
+      // version observed at the start of the pass is honestly "covered". Read at the start, never
+      // now, so a change that landed mid-pass is not silently absorbed.
+      revalidatedAtAccountsVersion = versionAtPassStart;
     }
     if (TRACE && (kept > 0 || !toDrop.isEmpty())) {
       trace(
@@ -1494,10 +1600,22 @@ public final class Mempool {
    * {@link #working} overlay, so a descendant of a dropped ancestor sees the ancestor's output
    * missing and cascades out.
    */
-  private String incrementalDropReason(Tx tx, long now) {
+  private String incrementalDropReason(
+      Tx tx, long now, RewardAccountView.Accounts accountsForPass) {
     // TTL/age backstop (#135) — the same predicate the full rebuild applies.
     if (isStale(tx, admittedAtSlot, now)) {
       return "stale (age > " + maxAgeSlots + " slots)";
+    }
+    // #204: the withdrawal drain rule is a function of live reward state, not of the tx bytes, so a
+    // block or epoch boundary that credits/drains/de-registers an account flips a held tx's verdict
+    // without touching any input. Re-checked against the pass-wide snapshot (null => the accounts
+    // version did not move, so every previously-computed verdict still holds).
+    if (accountsForPass != null && !tx.transaction().withdrawalEntries().isEmpty()) {
+      try {
+        validator.requireWithdrawalsDrainAccounts(tx.transaction(), accountsForPass);
+      } catch (ValidationException nolongerDrains) {
+        return nolongerDrains.getMessage();
+      }
     }
     // BadInputsUTxO: an input the block spent (or a dropped mempool ancestor produced) is gone.
     for (Transaction.Input input : tx.transaction().inputs()) {
@@ -1569,10 +1687,7 @@ public final class Mempool {
     }
     revalidationPasses++; // instrumentation: a second O(mempool) rebuild (Fix B collapses this)
     this.working = new OverlayUtxoMap(validationBase);
-    this.validator =
-        pparams == null
-            ? new LedgerValidator(working)
-            : new LedgerValidator(working, pparams, networkId, slotTime);
+    this.validator = newValidator(working, pparams);
     for (Tx tx : accepted.values()) {
       applyDeltaTo(working, tx.transaction());
     }
@@ -1701,10 +1816,7 @@ public final class Mempool {
     // ancestors — the same overlay setup revalidateIncremental performs.
     this.working =
         new OverlayUtxoMap(fullValidation && validationBase != null ? validationBase : Map.of());
-    this.validator =
-        pparams == null
-            ? new LedgerValidator(working)
-            : new LedgerValidator(working, pparams, networkId, slotTime);
+    this.validator = newValidator(working, pparams);
     for (Tx held : accepted.values()) {
       applyDelta(held.transaction());
     }
@@ -2284,10 +2396,7 @@ public final class Mempool {
     // Overlay over the tip rather than copying it — the validator mutates the overlay, the base
     // (possibly an off-heap view) is never written. See setFullValidation.
     this.working = new OverlayUtxoMap(tipUtxo);
-    this.validator =
-        pparams == null
-            ? new LedgerValidator(working)
-            : new LedgerValidator(working, pparams, networkId, slotTime);
+    this.validator = newValidator(working, pparams);
     // Individual transactions are validated via applyTransaction which does not use the
     // block-diff recorder, so beginBlock/endBlock are unnecessary for the setTip path.
     int before = this.accepted.size();

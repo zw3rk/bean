@@ -191,8 +191,8 @@ class Regression_204_incomplete_withdrawal_drain {
   @DisplayName("(+) a 0 withdrawal from a REGISTERED 0-balance account is valid (registration is the test)")
   void zeroWithdrawalFromRegisteredEmptyAccountIsValid() {
     LedgerState ls = stateWith(0xCC, 0L); // registered, balance 0
-    assertEquals(0L, ls.rewardBalance(key(0xCC)));
-    assertTrue(ls.isAccountRegistered(key(0xCC)));
+    assertEquals(0L, ls.rewardBalanceOf(key(0xCC)));
+    assertTrue(ls.isRegistered(key(0xCC)));
     assertDoesNotThrow(
         () -> validatorOver(ls).applyTransaction(withdrawTx(rewardAccount(0xCC), 0L), new WitnessSet(List.of())),
         "0 == 0 drains the account; a registered empty account is a legitimate target");
@@ -227,7 +227,7 @@ class Regression_204_incomplete_withdrawal_drain {
     // A confirmed transaction drains the account (bean's applyTransaction zeroes it, as upstream
     // drainAccounts does), so the held one now declares more than the account holds.
     ls.applyTransaction(withdrawTx(rewardAccount(0xEE), DRAINED_AT_BUILD));
-    assertEquals(0L, ls.rewardBalance(key(0xEE)), "account drained");
+    assertEquals(0L, ls.rewardBalanceOf(key(0xEE)), "account drained");
 
     ValidationException e =
         assertThrows(
@@ -256,13 +256,13 @@ class Regression_204_incomplete_withdrawal_drain {
     ls.applyTransaction(withdrawTx(rewardAccount(0xF1), DRAINED_AT_BUILD)); // drains it
     long afterForward = ls.accountsVersion();
     assertNotEquals(atStart, afterForward, "a reward-balance change must advance the version");
-    assertEquals(0L, ls.rewardBalance(key(0xF1)), "drained");
+    assertEquals(0L, ls.rewardBalanceOf(key(0xF1)), "drained");
 
     // The reorg restores the balance. If the version did NOT move here, a revalidation pass that
     // had already observed `afterForward` would conclude "unchanged state" and retain a
     // transaction whose validity has just flipped back — the exact stale-verdict window.
     ls.rollbackTo(new LedgerPoint(0L, new byte[32]));
-    assertEquals(DRAINED_AT_BUILD, ls.rewardBalance(key(0xF1)), "balance restored by the reorg");
+    assertEquals(DRAINED_AT_BUILD, ls.rewardBalanceOf(key(0xF1)), "balance restored by the reorg");
     assertNotEquals(
         afterForward,
         ls.accountsVersion(),

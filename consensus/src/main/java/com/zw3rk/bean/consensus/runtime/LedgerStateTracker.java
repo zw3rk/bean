@@ -62,7 +62,10 @@ import java.util.function.LongFunction;
  * inverse log, enabled on the live path). The state is restored bit-for-bit before the new chain
  * re-applies forward — the prerequisite for serving leadership validation across a reorg.
  */
-public final class LedgerStateTracker implements BlockSink, PoolDistributionSource {
+public final class LedgerStateTracker
+    implements BlockSink,
+        PoolDistributionSource,
+        com.zw3rk.bean.ledger.conway.RewardAccountView {
 
   /** The Praos security parameter k — the maximum rollback depth the undo log must cover. */
   private static final int SECURITY_PARAM_K = 2160;
@@ -599,6 +602,28 @@ public final class LedgerStateTracker implements BlockSink, PoolDistributionSour
   /** The live cert/stake/pool state as of the last applied block. */
   public synchronized LedgerState ledgerState() {
     return ledgerState;
+  }
+
+  /**
+   * The reward-account resolver for the withdrawal drain rule (#204) — <b>this</b> is the production
+   * boundary the mempool and forge wire, never the raw {@link LedgerState}.
+   *
+   * <p>{@link LedgerState} is explicitly not synchronized and carries a confinement contract, while
+   * the mempool is driven by many protocol threads. Resolving the whole batch here, under the same
+   * monitor that {@link #applyBlock} and {@link #rollbackTo} hold, gives the validator a view that
+   * is atomic with respect to block application and reorg: for a transaction withdrawing from
+   * several accounts, no followed block can be observed as applied for one account and not another.
+   */
+  @Override
+  public synchronized com.zw3rk.bean.ledger.conway.RewardAccountView.Accounts lookup(
+      java.util.Collection<com.zw3rk.bean.ledger.conway.Credential> credentials) {
+    return ledgerState.lookup(credentials);
+  }
+
+  /** The account-state transition version, read under the tracker's monitor (#204). */
+  @Override
+  public synchronized long accountsVersion() {
+    return ledgerState.accountsVersion();
   }
 
   /** σ-drift instrumentation (#35): live active stake delegated to {@code poolIdHex} right now. */
