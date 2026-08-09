@@ -86,6 +86,13 @@ public final class MempoolPruneBlockSink implements BlockSink {
   private final List<byte[]> pendingIds = new ArrayList<>();
   private long pendingMaxSlot = Long.MIN_VALUE;
 
+  /**
+   * #204: the last block applied inside the open batch — the point the held set will describe once
+   * {@link #endReorgBatch()} flushes. Held here rather than published per block because until that
+   * flush the mempool has been reconciled with <em>no</em> point in the chunk.
+   */
+  private LedgerPoint pendingTip;
+
   public MempoolPruneBlockSink(Mempool mempool) {
     this(mempool, null, null);
   }
@@ -216,6 +223,11 @@ public final class MempoolPruneBlockSink implements BlockSink {
         mempool.setCurrentSlot(point.slot());
         pendingIds.addAll(ids);
         pendingMaxSlot = Math.max(pendingMaxSlot, point.slot());
+        // The held set now lags every block in this chunk, so it reflects NO block until the flush.
+        // Publishing anything here would tell the forge it may build on a tip the mempool has not
+        // been reconciled with — the readiness invariant (#204).
+        mempool.publishRevalidatedAt(null);
+        pendingTip = point;
       } else {
         // Immediate (per-block) prune — settled replay, single-peer forward apply, or any direct
         // apply outside a batch. Advance the clock, drop the txs this block confirmed, then
@@ -227,9 +239,16 @@ public final class MempoolPruneBlockSink implements BlockSink {
         // of
         // remove()'s rebuild followed by revalidate()'s second rebuild.
         mempool.pruneConfirmed(ids, point.slot());
+        // Reconciliation for this block is complete: the held set, its UTxO overlay and its
+        // reward-account verdicts all describe the chain as of `point`. Only now may the forge
+        // build a body to extend it (#204).
+        mempool.publishRevalidatedAt(point);
       }
     } catch (RuntimeException e) {
       System.err.println("mempool-prune: skipping block whose body failed to decode: " + e);
+      // Reconciliation did not complete, so the held set describes no known tip. Fail closed: the
+      // forge must not build on a block whose effects never reached the mempool.
+      mempool.publishRevalidatedAt(null);
     }
   }
 
@@ -300,6 +319,16 @@ public final class MempoolPruneBlockSink implements BlockSink {
     batching = true;
     pendingIds.clear();
     pendingMaxSlot = Long.MIN_VALUE;
+    // Carry the currently-reconciled point INTO the bracket before withdrawing it publicly. A
+    // reorg's heal rollback runs outside the bracket and reconciles the held set at the common
+    // ancestor; the bracket then opens and, on a pure-rollback reorg, closes with no block applied.
+    // Clearing this to null instead would republish "unknown" at close and leave the producer
+    // permanently unable to forge. An in-batch rollback or an applied block overwrites it with the
+    // fresher point (#204).
+    pendingTip = mempool.revalidatedAt();
+    // From here until the flush the held set may trail the chain. Withdraw the forge's readiness
+    // signal for the whole bracket rather than letting it name a tip the batch is moving off.
+    mempool.publishRevalidatedAt(null);
   }
 
   /**
@@ -318,15 +347,25 @@ public final class MempoolPruneBlockSink implements BlockSink {
     batching = false;
     List<byte[]> ids = List.copyOf(pendingIds);
     long slot = pendingMaxSlot;
+    LedgerPoint tip = pendingTip;
     pendingIds.clear();
     pendingMaxSlot = Long.MIN_VALUE;
+    pendingTip = null;
     if (slot == Long.MIN_VALUE) {
-      return; // no block applied in this batch — nothing to prune
+      // No block applied — a pure-rollback reorg. The rollback inside the bracket DID reconcile the
+      // held set, with the common ancestor; publishing it now re-arms the forge. Returning without
+      // publishing would leave readiness withdrawn forever (beginReorgBatch cleared it, and only an
+      // applied block would ever restore it), silently stopping the producer from forging at all.
+      mempool.publishRevalidatedAt(tip); // null when the rollback did not complete: still fail-closed
+      return;
     }
     try {
       mempool.pruneConfirmed(ids, slot);
+      // The chunk is now fully folded into the held set: re-arm the forge against its last block.
+      mempool.publishRevalidatedAt(tip);
     } catch (RuntimeException e) {
       System.err.println("mempool-prune: batched flush skipped: " + e);
+      mempool.publishRevalidatedAt(null); // reconciliation failed — stay fail-closed
     }
   }
 
@@ -340,6 +379,10 @@ public final class MempoolPruneBlockSink implements BlockSink {
     // per-block failure path's rollbackTo must leave the finally's endReorgBatch to reset the flag.
     pendingIds.clear();
     pendingMaxSlot = Long.MIN_VALUE;
+    pendingTip = null;
+    // The held set is mid-rewind and describes neither the old tip nor the new one until the
+    // re-admit + revalidate below complete; withhold the forge's readiness signal meanwhile (#204).
+    mempool.publishRevalidatedAt(null);
     // Inputs the rolled-back blocks spent are live again; re-check the mempool against the restored
     // UTxO so now-valid transactions are kept. The UTxO sink rolls back first (it precedes this
     // sink in the composite), so revalidate sees the restored state.
@@ -351,6 +394,15 @@ public final class MempoolPruneBlockSink implements BlockSink {
       // held set against the (already restored by the UTxO sink) live base.
       mempool.reAdmitDrainedAbove(point.slot());
       mempool.revalidate();
+      // Rewound and re-checked: the held set now describes the chain as of the rollback point.
+      // Outside a batch, publish immediately. Inside one, only RECORD it — readiness must stay
+      // withdrawn for the whole bracket, but endReorgBatch needs the point so a bracket that
+      // applies no block (a pure-rollback reorg) still re-arms the forge at the ancestor.
+      if (batching) {
+        pendingTip = point;
+      } else {
+        mempool.publishRevalidatedAt(point);
+      }
     } catch (RuntimeException e) {
       System.err.println("mempool-prune: rollback revalidate skipped: " + e);
     }

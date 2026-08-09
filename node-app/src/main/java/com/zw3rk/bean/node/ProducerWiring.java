@@ -27,6 +27,7 @@ import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Enact;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
@@ -244,6 +245,65 @@ final class ProducerWiring {
       }
     }
     return overflow;
+  }
+
+  /**
+   * #204: wrap {@code inner} so a led slot is forged only when the mempool has been reconciled with
+   * the exact tip the gate chose to build on.
+   *
+   * <p>{@code NodeFollower.persistFollowedBlock} links a followed block into the chain store before
+   * applying the ledger sinks, so the gate can legitimately select a tip whose spends and reward
+   * changes the mempool has not seen yet — and the body built from that held set is invalid on the
+   * very tip it extends. {@link Mempool#revalidatedAtMatches} is the readiness signal; the gate is
+   * where it belongs, because this is the one place that knows which tip was actually selected.
+   *
+   * <p><b>Checked unconditionally while the mempool is armed</b>, never conditioned on the snapshot
+   * looking empty at gate time. The body is drawn lazily, after the gate — an admission landing in
+   * between would turn an observed-empty pool into a body built from stale state, so sampling
+   * emptiness here would be a TOCTOU with a wrong answer. An unarmed mempool forges empty bodies by
+   * construction ({@link #forgeableMempoolSnapshot}) and has no state to be stale.
+   *
+   * <p>The cost of a mismatch is a skipped slot, not an invalid block. That is the right trade: an
+   * invalid block loses the slot too, and additionally publishes a fault to every peer.
+   */
+  static ForgeLoop.ForgeableGate composeMempoolReadiness(
+      ForgeLoop.ForgeableGate inner, Mempool mempool) {
+    if (mempool == null) {
+      return inner;
+    }
+    java.util.concurrent.atomic.AtomicBoolean warned =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    return (slot, tip) -> {
+      // The inner gate is optional — with the partition veto off and no caught-up gate wired there
+      // may be none at all, and "no gate" means forge on the tip that was read.
+      ForgeLoop.Verdict verdict =
+          inner == null ? ForgeLoop.Verdict.forgeOn(tip) : inner.decide(slot, tip);
+      if (!verdict.forge() || !mempool.isFullValidationEnabled()) {
+        return verdict;
+      }
+      // An absent tip is the empty chain, not an unknown one: Mempool.ORIGIN says so explicitly, so
+      // a genesis producer stays forgeable while a genuinely unreconciled mempool (null) does not.
+      LedgerPoint selected =
+          verdict.tip().map(t -> new LedgerPoint(t.slotNo(), t.hash())).orElse(Mempool.ORIGIN);
+      if (mempool.revalidatedAtMatches(selected)) {
+        // Recovered: re-arm the log latch so a later, distinct stall is reported rather than
+        // swallowed because an unrelated one happened hours ago.
+        warned.set(false);
+        return verdict;
+      }
+      if (warned.compareAndSet(false, true)) {
+        System.err.println(
+            "⚒️  skipping led slot "
+                + slot
+                + ": the mempool was last reconciled at "
+                + mempool.revalidatedAt()
+                + " but the forge would build on "
+                + selected
+                + " — building from state that predates the selected tip forges an invalid block"
+                + " (#204). Logged once; the condition is transient by construction.");
+      }
+      return ForgeLoop.Verdict.skip();
+    };
   }
 
   static BlockPacker.Packed<Mempool.Tx> packMempoolSnapshotForForge(
@@ -1200,7 +1260,8 @@ final class ProducerWiring {
     System.out.println(
         partitionVetoConfigEcho(partitionVetoMode, resolvedConfirmFires, vetoDensity));
     ForgeLoop.ForgeableGate forgeableGate =
-        composePartitionVeto(composedGate, partitionVetoMode, partitionState);
+        composeMempoolReadiness(
+            composePartitionVeto(composedGate, partitionVetoMode, partitionState), mempool);
     // #104 forge-thread consolidation: build each pool's forge state in the loop, then drive ALL of
     // them from ONE shared platform thread (ProducerService.runConsolidated) — instead of one
     // busy-spinning platform thread per pool. With 20 pools × 2 producers = 40 threads contending

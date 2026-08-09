@@ -79,6 +79,21 @@ public final class LedgerStateTracker
   private final long maxSupply;
   private LedgerPoint currentPoint;
 
+  /**
+   * The chain point this tracker's reward and registration state has actually been folded to, or
+   * {@code null} before the first successful apply.
+   *
+   * <p>Exposed so a caller can establish that the reward-account state, the UTxO and the chain store
+   * genuinely agree on one point before treating derived state as reconciled — the forge's
+   * mempool-readiness seed needs that, and taking the chain tip alone would name a point the
+   * accounts have not reached (#204). {@code synchronized} like every other accessor here: the
+   * follow thread advances {@code currentPoint} under this same monitor.
+   */
+  @Override
+  public synchronized Optional<LedgerPoint> appliedPoint() {
+    return Optional.ofNullable(currentPoint);
+  }
+
   // #31: epoch → the GovActionIds ratified-and-enacted entering that epoch, whose deposits must be
   // returned to their return accounts (the enact counterpart of the expiry return done in
   // LedgerState.tickEpoch). Default empty — the shipped monitor-only behaviour; FullNodeMain wires

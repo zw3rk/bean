@@ -784,6 +784,83 @@ public final class Mempool {
   }
 
   /**
+   * The chain point this mempool's held set and derived overlays have been fully reconciled with, or
+   * {@code null} when they reflect no known point. Published lock-free for the forge's readiness
+   * gate — see {@link #revalidatedAtMatches}.
+   *
+   * <p>{@code volatile}, and every publication happens <b>after</b> the corresponding {@code
+   * refreshForgeSnapshot()} that republishes {@link #cachedSnapshot}. That ordering is the point:
+   * the volatile write gives a forge thread that reads a matching point a happens-before edge onto
+   * the snapshot it will actually pack, so it cannot observe a fresh readiness signal alongside a
+   * stale tx list.
+   */
+  private volatile LedgerPoint revalidatedAtPoint;
+
+  /**
+   * The readiness point meaning "reconciled with the empty chain" — an explicit value, because
+   * {@code null} already means <em>unknown</em>, which is fail-closed. A genesis producer whose
+   * chain store holds no block has nothing to be stale against, so it is ready by definition;
+   * conflating that with "we do not know" would stop such a node forging its first block forever.
+   * Slot {@code -1} precedes every real slot and the empty hash matches no block.
+   */
+  public static final LedgerPoint ORIGIN = new LedgerPoint(-1L, new byte[0]);
+
+  /**
+   * Record that the held set and its overlays have been fully reconciled with {@code point}. Called
+   * by the adopt path <b>after</b> its prune/revalidate completes, and with {@code null} the moment
+   * reconciliation starts to lag (a reorg batch in flight, a mid-rewind rollback, a failed fold), so
+   * the window is closed from both ends.
+   */
+  public void publishRevalidatedAt(LedgerPoint point) {
+    // Copy on publication. LedgerPoint clones its hash at CONSTRUCTION, but its hash() accessor
+    // hands back the internal array — so retaining the caller's instance would leave the forge's
+    // readiness signal steerable through that array long after it was published.
+    this.revalidatedAtPoint = point == null ? null : new LedgerPoint(point.slot(), point.hash());
+  }
+
+  /**
+   * The point this mempool was last fully reconciled with, or {@code null}. A defensive copy, for
+   * the same reason: a diagnostic reader must not be able to retarget the readiness signal.
+   */
+  public LedgerPoint revalidatedAt() {
+    LedgerPoint at = revalidatedAtPoint;
+    return at == null ? null : new LedgerPoint(at.slot(), at.hash());
+  }
+
+  /**
+   * Whether the held set has been reconciled with exactly {@code point} — the forge's pre-sign
+   * readiness check.
+   *
+   * <p><b>The window this closes.</b> {@code NodeFollower.persistFollowedBlock} links a followed
+   * block into the chain store <em>first</em> and applies the ledger sinks after, so there is an
+   * interval in which the chain tip is the new block while the UTxO, reward-account and mempool
+   * state all still describe its parent. A forge tick landing in that interval selects the new tip
+   * as its parent and builds a body from a held set reconciled only against the parent: inputs the
+   * new block spent are still believed unspent, and withdrawals it invalidated are still believed to
+   * drain. The block is signed and appended onto the very tip that contradicts it — and the append
+   * succeeds, because the chain store already holds that parent. A second, narrower window sits
+   * between the UTxO sink and the mempool prune.
+   *
+   * <p>Both end at the same instant — when the prune sink, which runs last, finishes and publishes.
+   * So one comparison covers both: build a body only when the held set was reconciled against the
+   * exact block being extended. A mismatch <b>skips the led slot</b> rather than forging, because
+   * the check sits in the forgeable gate — the only place that knows which tip was selected, and it
+   * runs before the body is drawn. Skipping costs the slot; forging from stale state costs the slot
+   * too <em>and</em> publishes an invalid block to every peer. The condition is transient by
+   * construction: it lasts only as long as the sink fan-out.
+   *
+   * <p>Slot <em>and</em> hash must match. Two blocks can occupy one slot on competing forks, and
+   * reconciliation against the loser says nothing about the winner.
+   *
+   * <p>Lock-free: one {@code volatile} read, no monitor, so it cannot starve behind a validating
+   * writer (T22 — see {@link #forgeSnapshot()}). A {@code null} on either side is never ready.
+   */
+  public boolean revalidatedAtMatches(LedgerPoint point) {
+    LedgerPoint reconciledAt = revalidatedAtPoint; // single volatile read
+    return reconciledAt != null && point != null && reconciledAt.equals(point);
+  }
+
+  /**
    * Build a validator over {@code utxoView} with the mempool's current posture, <b>always</b> wiring
    * the reward-account view. Every validator this class constructs goes through here so the
    * withdrawal drain rule cannot be skipped by a construction site that forgot to wire it (#204).

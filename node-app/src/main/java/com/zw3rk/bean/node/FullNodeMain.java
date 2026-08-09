@@ -1220,6 +1220,11 @@ public final class FullNodeMain {
                 + " reported as divergences on followed blocks");
       }
 
+      // #204: the forge's mempool-readiness point is deliberately NOT seeded here. The boot replay
+      // below has not run yet, so the chain tip at this instant is exactly the stale-derived-state
+      // situation the gate exists to catch. It is seeded after every replay path completes — see
+      // seedMempoolReadiness.
+
       // #157 WP-D: arm the INDEPENDENT settled-frontier σ+gov checkpointer (mirrors #78's
       // SettledNonceCheckpointer for η). It owns its OWN σ+gov trackers — seeded identically to the
       // live ones (restore-on-TRUST / snapshot-seed) but NOT shared (the live pair runs at the
@@ -3029,6 +3034,16 @@ public final class FullNodeMain {
         ResumeUtxoReplay.rebuild(chainDb, foldedUtxoSink, lsmResume.currentPoint());
       }
 
+      // #204: every replay path above has now finished, so this is the first instant at which the
+      // chain store and the derived state can legitimately agree. Seed the forge's mempool-readiness
+      // point — but only from a point they demonstrably SHARE.
+      seedMempoolReadiness(
+          mempool,
+          chainDb,
+          ledgerStateTracker,
+          snapshotUtxo != null,
+          snapshotUtxo == null ? null : snapshotUtxo.currentPoint());
+
       // The follow loop blocks the main thread until shutdown; the N2C server + tx-diffusion run on
       // virtual threads. The shared mempool links a client submit to N2N diffusion. With a snapshot
       // we catch up from its chain point rather than re-syncing the whole chain from genesis.
@@ -3856,6 +3871,82 @@ public final class FullNodeMain {
             + " maxTxSize %d, maxBlockBodySize %d) over the live UTxO view%n",
         pparams.minFeeA(), pparams.minFeeB(), pparams.maxTxSize(), pparams.maxBlockBodySize());
     return true;
+  }
+
+  /**
+   * #204: seed the forge's mempool-readiness point, after every boot replay path has completed.
+   *
+   * <p>The gate refuses to forge on a tip the mempool has not been reconciled with, so without a
+   * seed a freshly-started producer would forge nothing — not even an empty block — until its first
+   * followed block. But seeding from the chain tip alone would be worse than not seeding: during
+   * boot the chain store legitimately leads the derived state, which is precisely the stale-state
+   * situation the gate exists to catch, and naming that tip would assert a reconciliation that never
+   * happened.
+   *
+   * <p>So publish only a point the chain store and <b>every</b> piece of derived state
+   * demonstrably share. Checking the reward-account tracker alone is not enough: a partial or
+   * failed {@code ResumeUtxoReplay} can leave the tracker at the tip while the live UTxO trails it,
+   * and arming on that seeds the forge with a UTxO view that predates the tip it will build on.
+   * Each present point must equal the tip exactly, slot and hash. An absent tracker is not a
+   * disagreement — withdrawal admission fails closed without one, so UTxO agreement alone still
+   * safely arms withdrawal-free forging. An empty store with nothing folded anywhere is the empty
+   * chain: a real, verified point ({@link Mempool#ORIGIN}), not an unknown one. Anything else stays
+   * unset — fail-closed until the first followed block reconciles everything and publishes for
+   * itself.
+   */
+  private static void seedMempoolReadiness(
+      Mempool mempool,
+      ChainDb chainDb,
+      LedgerStateTracker tracker,
+      boolean utxoPresent,
+      com.zw3rk.bean.ledger.conway.LedgerPoint utxoPoint) {
+    if (mempool == null || chainDb == null) {
+      return;
+    }
+    com.zw3rk.bean.ledger.conway.LedgerPoint trackerPoint =
+        tracker == null ? null : tracker.appliedPoint().orElse(null);
+    var tip = chainDb.tip();
+    if (tip.isEmpty()) {
+      // Empty on every side ⇒ the empty chain. Derived state that has folded something the store
+      // does not have is a disagreement, so that stays fail-closed.
+      if (trackerPoint == null && utxoPoint == null) {
+        mempool.publishRevalidatedAt(Mempool.ORIGIN);
+        System.out.println("🌿 mempool readiness seeded at ORIGIN (empty chain)");
+      } else {
+        System.err.println(
+            "⚠ mempool readiness NOT seeded: the chain store is empty but derived state is at"
+                + " ledger="
+                + trackerPoint
+                + " utxo="
+                + utxoPoint
+                + " — forging stays gated until the first followed block (#204)");
+      }
+      return;
+    }
+    var startupTip = tip.get();
+    com.zw3rk.bean.ledger.conway.LedgerPoint tipPoint =
+        new com.zw3rk.bean.ledger.conway.LedgerPoint(startupTip.slotNo(), startupTip.hash());
+    // Agreement is judged on component PRESENCE, not on point nullity. A wired component reporting
+    // no point has folded nothing, which on a non-empty chain is the strongest possible
+    // disagreement — treating it as "absent, therefore agrees" would arm the forge on exactly the
+    // stale state this gate exists to catch.
+    boolean trackerAgrees = tracker == null || tipPoint.equals(trackerPoint);
+    boolean utxoAgrees = !utxoPresent || tipPoint.equals(utxoPoint);
+    boolean anyPresent = tracker != null || utxoPresent;
+    if (anyPresent && trackerAgrees && utxoAgrees) {
+      mempool.publishRevalidatedAt(tipPoint);
+      System.out.println(
+          "🌿 mempool readiness seeded at " + tipPoint + " (chain == ledger state == utxo)");
+    } else {
+      System.err.println(
+          "⚠ mempool readiness NOT seeded: chain tip "
+              + tipPoint
+              + " but derived state at ledger="
+              + trackerPoint
+              + " utxo="
+              + utxoPoint
+              + " — forging stays gated until the first followed block reconciles them (#204)");
+    }
   }
 
   private static LeiosParams devnetLeiosParams() {
