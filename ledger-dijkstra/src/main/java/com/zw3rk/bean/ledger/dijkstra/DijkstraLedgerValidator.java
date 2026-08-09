@@ -247,10 +247,37 @@ public final class DijkstraLedgerValidator {
    * read-only throughout — this validator only decides; applying the aggregate UTxO change is the
    * cross-module D-series increment.
    */
+  /**
+   * #204: refuse a withdrawal on the sub-transaction path, where the drain rule cannot yet be
+   * evaluated. See the call site for why this is a refusal rather than a silent skip.
+   */
+  private static void requireNoUncheckedWithdrawals(Transaction tx, String level) {
+    if (!tx.withdrawalEntries().isEmpty()) {
+      throw new ValidationException(
+          "withdrawal on a Dijkstra "
+              + level
+              + " with sub-transactions: the drain rule's parent/sub ordering is not implemented,"
+              + " so this cannot be validated and is refused rather than admitted unchecked (#204)");
+    }
+  }
+
   private void validateWithSubTransactions(
       DijkstraTx.DecodedTransaction decoded, Transaction parentConway, WitnessSet parentWits) {
     DijkstraTransaction parent = decoded.body();
     List<SubTransaction> subs = parent.subTransactionsDecoded().orElseThrow();
+
+    // #204: this hierarchical path runs requireInputsAndWitnesses PER LEVEL and aggregates
+    // conservation itself — it never reaches Conway's applyTransaction, and so never reaches the
+    // withdrawal drain rule. Getting that right needs the parent and its sub-transactions to share
+    // ONE atomic account snapshot with a pass-local overlay sequenced across levels (the upstream
+    // ordering for nested withdrawals is not something bean has pinned down yet). Until it is,
+    // refuse rather than accept unchecked: an unenforceable rule must never degrade into a skipped
+    // one, which is the entire defect class #204 exists to close. Withdrawal-free hierarchies —
+    // every sub-transaction bean has seen on Musashi — are unaffected.
+    requireNoUncheckedWithdrawals(parentConway, "parent transaction");
+    for (SubTransaction sub : subs) {
+      requireNoUncheckedWithdrawals(withGuards(sub.body()), "sub-transaction");
+    }
 
     // Per-level UTXO + UTXOW for the parent (without single-tx conservation — that is aggregated).
     // Reference inputs are resolved too (the witness deferral reads them); collateral is absent in

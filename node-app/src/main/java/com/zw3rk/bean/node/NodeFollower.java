@@ -1330,13 +1330,21 @@ public final class NodeFollower {
   }
 
   /**
-   * Apply a followed block to the ledger, then persist it — in that order, so the ChainDb tip never
-   * advances past a block whose UTxO application failed (which would permanently drop the block's
-   * outputs from {@code query utxo}). {@code applyBlock} decodes the body before mutating, so a bad
-   * block throws here with no partial state, the block is not persisted, and the follower
-   * re-fetches and re-applies it on reconnect. Re-application is idempotent per point in the ledger
-   * sink, so a retry of an already-applied block is a no-op. Visible for testing the consistency
-   * invariant.
+   * Persist a followed block into the chain store, then apply it to the ledger sinks — in <b>that</b>
+   * order. The store add comes first deliberately: {@code addBlock} reports whether the block links
+   * onto our chain at all, and applying a non-linking block would fold a fork we are not on into the
+   * live state. A failed apply is compensated by rewinding both the store and the sinks to the
+   * parent (see {@code rollbackLedgerToParent}), so the two never diverge; re-application is
+   * idempotent per point, so a retry of an already-applied block is a no-op.
+   *
+   * <p><b>Consequence for anything reading derived state.</b> Between the add and the apply the
+   * chain tip is this block while the UTxO, reward-account and mempool state still describe its
+   * parent. That window is real and load-bearing: the block forge must not build on a tip whose
+   * effects the mempool has not seen, or it signs a body that is invalid on the very tip it extends.
+   * The forge is gated on {@code Mempool#revalidatedAtMatches} for exactly this reason (#204) —
+   * do not assume a fresh {@code chainDb.tip()} implies fresh derived state.
+   *
+   * <p>Visible for testing the consistency invariant.
    */
   static void persistFollowedBlock(
       ChainDb chainDb, BlockSink ledger, LedgerPoint point, ChainDb.Block block, byte[] raw) {

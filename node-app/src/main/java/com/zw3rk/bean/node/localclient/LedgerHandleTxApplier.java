@@ -71,7 +71,7 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
   private final int networkId;
 
   /** live reward-account state for the withdrawal drain rule; null => fails closed (#204). */
-  private RewardAccountView rewardAccounts; // -1 ⇒ skip the network-id rules
+  private RewardAccountView rewardAccounts;
 
   /**
    * Validate against the handle view alone (UTXO inputs-exist, UTXOW witnessing, value

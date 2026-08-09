@@ -1768,9 +1768,18 @@ public final class Mempool {
     }
     // #204: the withdrawal drain rule is a function of live reward state, not of the tx bytes, so a
     // block or epoch boundary that credits/drains/de-registers an account flips a held tx's verdict
-    // without touching any input. Re-checked against the pass-wide snapshot (null => the accounts
-    // version did not move, so every previously-computed verdict still holds).
-    if (accountsForPass != null && !tx.transaction().withdrawalEntries().isEmpty()) {
+    // without touching any input — and so does a preceding held tx being dropped from this very
+    // pass. Re-checked against the pass overlay; null means no view is wired or nothing held
+    // withdraws, never "the state cannot have changed".
+    if (!tx.transaction().withdrawalEntries().isEmpty()) {
+      if (accountsForPass == null) {
+        // No overlay for a tx that DOES withdraw means no reward-account view is wired — the rule
+        // cannot be evaluated. LedgerValidator refuses such a transaction at admission, so keeping
+        // an already-held one would let an unwiring (setRewardAccounts(null), a re-pointed tracker)
+        // silently grandfather in exactly the transactions the rule exists to stop. Fail closed.
+        return "withdrawal present but no reward-account state is wired, so the drain rule cannot"
+            + " be enforced";
+      }
       try {
         LedgerValidator.requireWithdrawalsDrainAccounts(tx.transaction(), accountsForPass);
       } catch (ValidationException nolongerDrains) {
