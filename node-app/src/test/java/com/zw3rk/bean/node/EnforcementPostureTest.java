@@ -94,6 +94,18 @@ final class EnforcementPostureTest {
   }
 
   @Test
+  void pinnedSnapshotRootEnforcementIsExplicitAndDefaultOff() {
+    assertFalse(
+        EnforcementPosture.resolvePinnedSnapshotRoots(true, null),
+        "general enforce does not silently flip public follower bootstrap acceptance");
+    assertFalse(EnforcementPosture.resolvePinnedSnapshotRoots(true, "false"));
+    assertFalse(
+        EnforcementPosture.resolvePinnedSnapshotRoots(false, "true"),
+        "the general monitor kill-switch still wins");
+    assertTrue(EnforcementPosture.resolvePinnedSnapshotRoots(true, "true"));
+  }
+
+  @Test
   void singularPeerIsGrammatical() {
     assertTrue(EnforcementPosture.banner(true, true, 1, true).contains("multi-peer (1 peer)"));
   }

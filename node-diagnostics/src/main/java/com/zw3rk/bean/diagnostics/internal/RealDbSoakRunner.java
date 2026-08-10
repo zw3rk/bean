@@ -118,6 +118,7 @@ public final class RealDbSoakRunner {
               if (!Files.exists(path)) {
                 throw new IOException("missing snapshot input: " + path);
               }
+              return SnapshotBundleLoader.unverifiedSelection(path);
             },
             request.maxSnapshotBytes());
     if (snapshot.stateBytes() == null

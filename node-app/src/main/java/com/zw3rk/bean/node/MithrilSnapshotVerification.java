@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.diagnostics.internal.SnapshotBundleLoader;
 import com.zw3rk.bean.diagnostics.mithril.MithrilCertificate;
 import com.zw3rk.bean.diagnostics.mithril.MithrilCertificateChain;
 import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
@@ -24,8 +25,11 @@ import com.zw3rk.bean.node.mithril.CardanoDatabaseDigests;
 import com.zw3rk.bean.node.mithril.MithrilAncillaryVerifier;
 import com.zw3rk.bean.node.mithril.MithrilVerificationException;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Optional;
 
 /**
@@ -36,13 +40,14 @@ import java.util.Optional;
  * <p>Policy:
  *
  * <ul>
- *   <li>{@link VerificationPolicy#STRICT} — public-network producer mode; missing or mismatched
- *       trust artifacts abort startup before snapshot bytes are loaded.
+ *   <li>{@link VerificationPolicy#STRICT} — public-network producer mode, plus public followers
+ *       when the pinned-root gate is explicitly enabled; missing or mismatched trust artifacts
+ *       abort startup before snapshot bytes are loaded.
  *   <li>{@link VerificationPolicy#WARN_ONLY} — non-public/dev flows; missing optional artifacts
  *       warn loudly while preserving legacy hand-built snapshot workflows.
  *   <li>{@link VerificationPolicy#INSECURE_DEV_OVERRIDE} — skip entirely for dev/test snapshots,
- *       logged loudly. Public-network producers can reach this only through an additional explicit
- *       environment override in {@link NodeBootstrap#snapshotVerificationPolicy}.
+ *       logged loudly. Protected public-network nodes can reach this only through an additional
+ *       explicit environment override in {@link NodeBootstrap#snapshotVerificationPolicy}.
  *   <li>an {@code ancillary_manifest.json} found (in the snapshot dir or an ancestor) is verified
  *       against its {@code ancillary.vkey} — any failure (bad signature, file mismatch, missing
  *       file, missing key) <b>aborts the boot</b>;
@@ -82,26 +87,32 @@ final class MithrilSnapshotVerification {
     }
   }
 
-  static void verifyOrWarn(Path snapshotState, Path vkeyOverride, boolean insecure)
-      throws IOException {
-    verify(
+  static SnapshotBundleLoader.VerifiedBundle verifyOrWarn(
+      Path snapshotState, Path vkeyOverride, boolean insecure) throws IOException {
+    return verify(
         snapshotState,
         vkeyOverride,
         insecure ? VerificationPolicy.INSECURE_DEV_OVERRIDE : VerificationPolicy.WARN_ONLY);
   }
 
-  static void verify(Path snapshotState, Path vkeyOverride, VerificationPolicy policy)
+  static SnapshotBundleLoader.VerifiedBundle verify(
+      Path snapshotState, Path vkeyOverride, VerificationPolicy policy) throws IOException {
+    return verify(snapshotState, vkeyOverride, policy, null);
+  }
+
+  static SnapshotBundleLoader.VerifiedBundle verify(
+      Path snapshotState, Path vkeyOverride, VerificationPolicy policy, String pinnedNetwork)
       throws IOException {
     Path snapshotDir = Files.isDirectory(snapshotState) ? snapshotState : snapshotState.getParent();
     if (policy.insecureOverride()) {
       System.out.println(
           "⚠ Mithril snapshot verification SKIPPED by explicit dev/test override"
               + " (--insecure-snapshot) — the snapshot is trusted unverified");
-      return;
+      return SnapshotBundleLoader.unverifiedSelection(snapshotState);
     }
     if (snapshotDir == null) {
       unverified("snapshot path has no directory", policy);
-      return;
+      return SnapshotBundleLoader.unverifiedSelection(snapshotState);
     }
 
     // The manifest lives at the ancillary base, which may be the snapshot dir or an ancestor (the
@@ -109,12 +120,12 @@ final class MithrilSnapshotVerification {
     Path manifestFile = findUpwards(snapshotDir, MANIFEST, 3);
     if (manifestFile == null) {
       unverified("no " + MANIFEST + " found in or above " + snapshotDir, policy);
-      return;
+      return SnapshotBundleLoader.unverifiedSelection(snapshotState);
     }
     Path baseDir = manifestFile.getParent();
 
     Path vkeyFile = vkeyOverride != null ? vkeyOverride : baseDir.resolve(DEFAULT_VKEY);
-    if (!Files.isRegularFile(vkeyFile)) {
+    if (!Files.isRegularFile(vkeyFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
       throw new IllegalStateException(
           "Mithril ancillary manifest "
               + manifestFile
@@ -126,12 +137,17 @@ final class MithrilSnapshotVerification {
 
     AncillaryManifest manifest = AncillaryManifest.parse(Files.readAllBytes(manifestFile));
     MithrilAncillaryVerifier verifier = MithrilAncillaryVerifier.fromVkeyFile(vkeyFile);
-    verifier.verify(baseDir, manifest); // throws MithrilVerificationException → aborts the boot
+    requirePinnedRoot(verifier.verificationKey(), pinnedNetwork, DEFAULT_VKEY);
+    SnapshotBundleLoader.VerifiedBundle verified =
+        verifier.verifySnapshot(
+            baseDir,
+            manifest,
+            snapshotState,
+            () -> verifyCertificateChain(snapshotDir, manifest, policy, pinnedNetwork));
     System.out.printf(
         "✓ Mithril ancillary signature verified (%d files, base %s)%n",
         manifest.sortedEntries().size(), baseDir);
-
-    verifyCertificateChain(snapshotDir, manifest, policy);
+    return verified;
   }
 
   private static final String CHAIN = "certificate-chain.json";
@@ -147,7 +163,8 @@ final class MithrilSnapshotVerification {
    * bean loads. Missing artifacts fail in strict mode and warn in warning-only mode.
    */
   private static void verifyCertificateChain(
-      Path snapshotDir, AncillaryManifest manifest, VerificationPolicy policy) throws IOException {
+      Path snapshotDir, AncillaryManifest manifest, VerificationPolicy policy, String pinnedNetwork)
+      throws IOException {
     Path chainFile = findUpwards(snapshotDir, CHAIN, 3);
     if (chainFile == null) {
       unverified(
@@ -156,7 +173,7 @@ final class MithrilSnapshotVerification {
       return;
     }
     Path genesisVkeyFile = chainFile.getParent().resolve(GENESIS_VKEY);
-    if (!Files.isRegularFile(genesisVkeyFile)) {
+    if (!Files.isRegularFile(genesisVkeyFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
       throw new IllegalStateException(
           "certificate chain "
               + chainFile
@@ -167,6 +184,7 @@ final class MithrilSnapshotVerification {
     }
     byte[] genesisVkey =
         AncillaryManifest.decodeProtocolKeyHex(Files.readString(genesisVkeyFile).trim(), 32);
+    requirePinnedRoot(genesisVkey, pinnedNetwork, GENESIS_VKEY);
     var chain = MithrilCertificateChain.parseChain(Files.readAllBytes(chainFile));
     if (!MithrilCertificateChain.verifyChain(chain, genesisVkey)) {
       throw new MithrilVerificationException(
@@ -175,6 +193,26 @@ final class MithrilSnapshotVerification {
     bindBeaconToSnapshot(chain.get(0), manifest, chainFile, policy);
     bindDigestsToCertificate(chain.get(0), chainFile, policy);
     System.out.println("✓ Mithril certificate chain verified to the pinned genesis vkey");
+  }
+
+  static void requirePinnedRoot(byte[] actual, String network, String rootName) throws IOException {
+    if (network == null) {
+      return;
+    }
+    String resource = "/mithril/vkeys/" + network + "/" + rootName;
+    byte[] expected;
+    try (InputStream input = MithrilSnapshotVerification.class.getResourceAsStream(resource)) {
+      if (input == null) {
+        throw new IllegalStateException("bundled Mithril trust root is missing: " + resource);
+      }
+      expected =
+          AncillaryManifest.decodeProtocolKeyHex(
+              new String(input.readAllBytes(), StandardCharsets.UTF_8).trim(), 32);
+    }
+    if (!Arrays.equals(actual, expected)) {
+      throw new MithrilVerificationException(
+          "Mithril " + rootName + " does not equal Bean's bundled " + network + " trust root");
+    }
   }
 
   private static final String DIGESTS = "cardano-database-digests.json";
@@ -188,8 +226,8 @@ final class MithrilSnapshotVerification {
    * warn in warning-only mode. This is upstream {@code mithril-client}'s {@code
    * download_and_verify_digests} "Phase A": a bounded-fetch client needs only the (small) digests
    * list, not the full immutable DB. (Per-file MKProof membership — "Phase B" — would bind bean's
-   * individually held immutable files, but bean loads the ledger snapshot and follows forward rather
-   * than trusting those bytes.)
+   * individually held immutable files, but bean loads the ledger snapshot and follows forward
+   * rather than trusting those bytes.)
    */
   static void bindDigestsToCertificate(
       MithrilCertificate tip, Path chainFile, VerificationPolicy policy) throws IOException {
@@ -281,7 +319,7 @@ final class MithrilSnapshotVerification {
     Path dir = start;
     for (int up = 0; up <= maxUp && dir != null; up++, dir = dir.getParent()) {
       Path candidate = dir.resolve(name);
-      if (Files.isRegularFile(candidate)) {
+      if (Files.isRegularFile(candidate, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
         return candidate;
       }
     }

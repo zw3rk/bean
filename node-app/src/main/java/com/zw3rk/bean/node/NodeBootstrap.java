@@ -19,9 +19,7 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
-import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
-import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.diagnostics.internal.SnapshotBundleLoader;
 import com.zw3rk.bean.diagnostics.internal.SnapshotLedgerStateFactory;
@@ -59,9 +57,20 @@ final class NodeBootstrap {
   static SnapshotBundleLoader.Bundle loadSnapshotBundle(
       Path snapshotState, Path ancillaryVkey, VerificationPolicy verificationPolicy)
       throws Exception {
+    return loadSnapshotBundle(snapshotState, ancillaryVkey, verificationPolicy, null);
+  }
+
+  static SnapshotBundleLoader.Bundle loadSnapshotBundle(
+      Path snapshotState,
+      Path ancillaryVkey,
+      VerificationPolicy verificationPolicy,
+      String pinnedNetwork)
+      throws Exception {
     return SnapshotBundleLoader.load(
         snapshotState,
-        state -> MithrilSnapshotVerification.verify(state, ancillaryVkey, verificationPolicy));
+        state ->
+            MithrilSnapshotVerification.verify(
+                state, ancillaryVkey, verificationPolicy, pinnedNetwork));
   }
 
   static VerificationPolicy snapshotVerificationPolicy(
@@ -69,23 +78,49 @@ final class NodeBootstrap {
       long networkMagic,
       boolean insecureSnapshot,
       boolean allowInsecurePublicProducerSnapshot) {
-    boolean publicProducer = producerMode && NetworkTarget.isPublicCardanoMagic(networkMagic);
+    return snapshotVerificationPolicy(
+        producerMode, networkMagic, insecureSnapshot, allowInsecurePublicProducerSnapshot, false);
+  }
+
+  static VerificationPolicy snapshotVerificationPolicy(
+      boolean producerMode,
+      long networkMagic,
+      boolean insecureSnapshot,
+      boolean allowInsecurePublicSnapshot,
+      boolean enforcePublicFollowerRoots) {
+    boolean protectedPublicSnapshot =
+        NetworkTarget.isPublicCardanoMagic(networkMagic)
+            && (producerMode || enforcePublicFollowerRoots);
     if (insecureSnapshot) {
-      if (publicProducer && !allowInsecurePublicProducerSnapshot) {
+      if (protectedPublicSnapshot && !allowInsecurePublicSnapshot) {
         throw new IllegalStateException(
-            "--insecure-snapshot is not allowed for public-network producers without"
+            "--insecure-snapshot is not allowed for protected public-network snapshots without"
                 + " BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT=1. This is a dev/test override"
                 + " only; production must boot from verified Mithril snapshot artifacts.");
       }
-      if (publicProducer) {
+      if (protectedPublicSnapshot) {
         System.err.println(
-            "⚠ DEV/TEST OVERRIDE: public-network producer will trust its snapshot unverified"
+            "⚠ DEV/TEST OVERRIDE: protected public-network node will trust its snapshot"
+                + " unverified"
                 + " because --insecure-snapshot and"
                 + " BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT=1 are both set.");
       }
       return VerificationPolicy.INSECURE_DEV_OVERRIDE;
     }
-    return publicProducer ? VerificationPolicy.STRICT : VerificationPolicy.WARN_ONLY;
+    return protectedPublicSnapshot ? VerificationPolicy.STRICT : VerificationPolicy.WARN_ONLY;
+  }
+
+  static String pinnedSnapshotNetwork(long networkMagic, boolean enforcePinnedRoots) {
+    if (!enforcePinnedRoots) {
+      return null;
+    }
+    if (networkMagic == 2L) {
+      return "preview";
+    }
+    if (networkMagic == 1L) {
+      return "preprod";
+    }
+    return networkMagic == 764824073L ? "mainnet" : null;
   }
 
   /** Decode the governance seed, returning {@code null} (and logging) if anything is off. */

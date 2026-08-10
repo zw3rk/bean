@@ -35,7 +35,12 @@ final class SnapshotBundleLoaderTest {
     boolean[] verified = {false};
 
     SnapshotBundleLoader.Bundle bundle =
-        SnapshotBundleLoader.load(null, ignored -> verified[0] = true);
+        SnapshotBundleLoader.load(
+            null,
+            ignored -> {
+              verified[0] = true;
+              return SnapshotBundleLoader.unverifiedSelection(ignored);
+            });
 
     assertFalse(verified[0]);
     assertNull(bundle.stateBytes());
@@ -58,6 +63,7 @@ final class SnapshotBundleLoaderTest {
             snapshot -> {
               verified[0] = snapshot;
               assertFalse(Files.readAllBytes(snapshot.resolve("state")).length == 0);
+              return SnapshotBundleLoader.unverifiedSelection(snapshot);
             });
 
     assertEquals(dir, verified[0]);
@@ -74,7 +80,8 @@ final class SnapshotBundleLoaderTest {
     Files.write(dir.resolve("state"), new byte[33]);
 
     assertThrows(
-        IllegalArgumentException.class, () -> SnapshotBundleLoader.load(dir, ignored -> {}, 32));
+        IllegalArgumentException.class,
+        () -> SnapshotBundleLoader.load(dir, SnapshotBundleLoader::unverifiedSelection, 32));
   }
 
   @Test
@@ -83,7 +90,8 @@ final class SnapshotBundleLoaderTest {
     Path target = Files.write(dir.resolve("real-tables"), new byte[] {1});
     Files.createSymbolicLink(dir.resolve("tables"), target);
 
-    SnapshotBundleLoader.Bundle bundle = SnapshotBundleLoader.load(dir, ignored -> {}, 1024);
+    SnapshotBundleLoader.Bundle bundle =
+        SnapshotBundleLoader.load(dir, SnapshotBundleLoader::unverifiedSelection, 1024);
 
     assertNull(bundle.tablesFile());
   }

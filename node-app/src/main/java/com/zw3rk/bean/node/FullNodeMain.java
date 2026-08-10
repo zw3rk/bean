@@ -307,6 +307,9 @@ public final class FullNodeMain {
     boolean enforceExactChainExtensions =
         EnforcementPosture.resolveExactChainExtensions(
             enforceValidation, System.getProperty("cardano.bean.chain-extension.enforce"));
+    boolean enforcePinnedSnapshotRoots =
+        EnforcementPosture.resolvePinnedSnapshotRoots(
+            enforceValidation, System.getProperty("cardano.bean.snapshot-roots.enforce"));
     List<String> peers = cfg.peers();
     // The configured --peers roots, captured before `peers` is reassigned to the governor sample
     // below (ledger-peer churn). The SHADOW-stage peer-governor treats these as local roots.
@@ -460,9 +463,14 @@ public final class FullNodeMain {
             producerMode,
             target.magic(),
             insecureSnapshot,
-            NodeConfig.isEnvTrue(System.getenv("BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT")));
+            NodeConfig.isEnvTrue(System.getenv("BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT")),
+            enforcePinnedSnapshotRoots);
     SnapshotBundleLoader.Bundle snap =
-        NodeBootstrap.loadSnapshotBundle(snapshotState, ancillaryVkey, snapshotVerificationPolicy);
+        NodeBootstrap.loadSnapshotBundle(
+            snapshotState,
+            ancillaryVkey,
+            snapshotVerificationPolicy,
+            NodeBootstrap.pinnedSnapshotNetwork(target.magic(), enforcePinnedSnapshotRoots));
     byte[] snapshotStateBytes = snap.stateBytes();
     Point snapshotPoint = snap.point();
     Path tablesFile = snap.tablesFile();

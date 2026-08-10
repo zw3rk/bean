@@ -71,6 +71,15 @@ public final class EnforcementPosture {
   }
 
   /**
+   * Pinned Mithril-root enforcement changes public follower bootstrap acceptance. It therefore
+   * requires both the existing global enforce posture and an explicit owner property, and stays
+   * default-OFF until its public-network differential has zero false rejects.
+   */
+  public static boolean resolvePinnedSnapshotRoots(boolean enforce, String override) {
+    return enforce && override != null && Boolean.parseBoolean(override);
+  }
+
+  /**
    * Render the posture banner.
    *
    * @param enforce the {@code BEAN_ENFORCE_VALIDATION} / {@code --enforce-validation} flag

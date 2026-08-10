@@ -103,6 +103,69 @@ final class MithrilSnapshotVerificationTest {
   }
 
   @Test
+  void selectedLedgerDirectoryMustBeTheExactSignedStateAndTablesPair(@TempDir Path dir)
+      throws Exception {
+    Path signed = dir.resolve("ledger/100");
+    Files.createDirectories(signed);
+    Files.writeString(signed.resolve("state"), "SIGNED-STATE");
+    Files.writeString(signed.resolve("tables"), "SIGNED-TABLES");
+    writeSignedManifest(
+        dir,
+        new String[] {"ledger/100/state", "ledger/100/tables"},
+        new byte[][] {
+          "SIGNED-STATE".getBytes(StandardCharsets.UTF_8),
+          "SIGNED-TABLES".getBytes(StandardCharsets.UTF_8)
+        });
+
+    assertDoesNotThrow(
+        () -> MithrilSnapshotVerification.verify(signed, null, VerificationPolicy.WARN_ONLY));
+
+    Path unsigned = dir.resolve("ledger/101");
+    Files.createDirectories(unsigned);
+    Files.writeString(unsigned.resolve("state"), "UNSIGNED-STATE");
+    Files.writeString(unsigned.resolve("tables"), "UNSIGNED-TABLES");
+    assertEquals(
+        signed.toAbsolutePath().normalize(),
+        SnapshotDownloader.signedLedgerDir(dir),
+        "the downloader consumes the highest signed pair, not the highest extracted directory");
+    MithrilVerificationException failure =
+        assertThrows(
+            MithrilVerificationException.class,
+            () -> MithrilSnapshotVerification.verify(unsigned, null, VerificationPolicy.WARN_ONLY));
+    assertTrue(failure.getMessage().contains("selected snapshot"));
+  }
+
+  @Test
+  void selectedSignedStateAndTablesRejectSymbolicLinks(@TempDir Path dir) throws Exception {
+    for (String linkedName : List.of("state", "tables")) {
+      Path fixture = Files.createDirectory(dir.resolve("linked-" + linkedName));
+      Path snapshot = Files.createDirectories(fixture.resolve("ledger/100"));
+      byte[] state = "SIGNED-STATE".getBytes(StandardCharsets.UTF_8);
+      byte[] tables = "SIGNED-TABLES".getBytes(StandardCharsets.UTF_8);
+      Path outside = Files.createDirectory(fixture.resolve("outside"));
+      Files.write(outside.resolve(linkedName), linkedName.equals("state") ? state : tables);
+      if (linkedName.equals("state")) {
+        Files.createSymbolicLink(snapshot.resolve("state"), outside.resolve("state"));
+        Files.write(snapshot.resolve("tables"), tables);
+      } else {
+        Files.write(snapshot.resolve("state"), state);
+        Files.createSymbolicLink(snapshot.resolve("tables"), outside.resolve("tables"));
+      }
+      writeSignedManifest(
+          fixture,
+          new String[] {"ledger/100/state", "ledger/100/tables"},
+          new byte[][] {state, tables});
+
+      MithrilVerificationException failure =
+          assertThrows(
+              MithrilVerificationException.class,
+              () ->
+                  MithrilSnapshotVerification.verify(snapshot, null, VerificationPolicy.WARN_ONLY));
+      assertTrue(failure.getMessage().contains("symbolic link"));
+    }
+  }
+
+  @Test
   void strictBeaconBindingAcceptsManifestImmutableBeaconPlusOne(@TempDir Path dir) {
     Path chainFile = dir.resolve("certificate-chain.json");
 
@@ -163,7 +226,8 @@ final class MithrilSnapshotVerificationTest {
             MithrilSnapshotVerification.bindDigestsToCertificate(
                 certWithBeaconAndRoot(41L, "00"), chainFile, VerificationPolicy.STRICT));
 
-    Files.writeString(dir.resolve("cardano-database-digests.json"), tinyDigestsJson("b".repeat(64)));
+    Files.writeString(
+        dir.resolve("cardano-database-digests.json"), tinyDigestsJson("b".repeat(64)));
     assertThrows(
         MithrilVerificationException.class,
         () ->
@@ -216,6 +280,53 @@ final class MithrilSnapshotVerificationTest {
             false, NetworkTarget.resolve("preview").magic(), true, false));
   }
 
+  @Test
+  void pinnedRootGateProtectsPublicFollowersButLeavesCustomDevNetworksEscaped() {
+    assertEquals(
+        VerificationPolicy.WARN_ONLY,
+        NodeBootstrap.snapshotVerificationPolicy(false, 2L, false, false, false));
+    assertEquals(
+        VerificationPolicy.STRICT,
+        NodeBootstrap.snapshotVerificationPolicy(false, 2L, false, false, true));
+    assertEquals(
+        VerificationPolicy.WARN_ONLY,
+        NodeBootstrap.snapshotVerificationPolicy(false, 42L, false, false, true));
+    assertThrows(
+        IllegalStateException.class,
+        () -> NodeBootstrap.snapshotVerificationPolicy(false, 2L, true, false, true));
+    assertEquals(
+        VerificationPolicy.INSECURE_DEV_OVERRIDE,
+        NodeBootstrap.snapshotVerificationPolicy(false, 2L, true, true, true));
+    assertEquals("preview", NodeBootstrap.pinnedSnapshotNetwork(2L, true));
+    assertEquals("preprod", NodeBootstrap.pinnedSnapshotNetwork(1L, true));
+    assertEquals("mainnet", NodeBootstrap.pinnedSnapshotNetwork(764824073L, true));
+    assertEquals(null, NodeBootstrap.pinnedSnapshotNetwork(42L, true));
+    assertEquals(null, NodeBootstrap.pinnedSnapshotNetwork(2L, false));
+  }
+
+  @Test
+  void bundledPublicRootsMatchTheLocalFixturesAndRejectSubstitution() throws Exception {
+    for (String network : List.of("preview", "preprod", "mainnet")) {
+      for (String root : List.of("ancillary.vkey", "genesis.vkey")) {
+        String resource = "/mithril/vkeys/" + network + "/" + root;
+        byte[] pinned;
+        try (var input = MithrilSnapshotVerificationTest.class.getResourceAsStream(resource)) {
+          assertTrue(input != null, "missing local pinned-root fixture " + resource);
+          pinned =
+              AncillaryManifest.decodeProtocolKeyHex(
+                  new String(input.readAllBytes(), StandardCharsets.UTF_8).trim(), 32);
+        }
+        assertDoesNotThrow(
+            () -> MithrilSnapshotVerification.requirePinnedRoot(pinned, network, root));
+        byte[] substituted = pinned.clone();
+        substituted[0] ^= 1;
+        assertThrows(
+            MithrilVerificationException.class,
+            () -> MithrilSnapshotVerification.requirePinnedRoot(substituted, network, root));
+      }
+    }
+  }
+
   private static Path emptySnapshotDir(Path base) throws Exception {
     Path snapshot = base.resolve("ledger/42");
     Files.createDirectories(snapshot);
@@ -244,6 +355,29 @@ final class MithrilSnapshotVerificationTest {
     Files.writeString(base.resolve("ancillary.vkey"), HEX.formatHex(vkey));
   }
 
+  private static void writeSignedManifest(Path base, String[] paths, byte[][] contents)
+      throws Exception {
+    StringBuilder data = new StringBuilder();
+    MessageDigest md = MessageDigest.getInstance("SHA-256");
+    for (int i = 0; i < paths.length; i++) {
+      if (i > 0) {
+        data.append(',');
+      }
+      String hash = sha256Hex(contents[i]);
+      data.append('"').append(paths[i]).append("\":\"").append(hash).append('"');
+      md.update(paths[i].getBytes(StandardCharsets.UTF_8));
+      md.update(hash.getBytes(StandardCharsets.UTF_8));
+    }
+    byte[] sk = new byte[32];
+    Arrays.fill(sk, (byte) 0x42);
+    byte[] vkey = Ed25519.derivePublicKey(sk);
+    byte[] sig = Ed25519.sign(sk, md.digest());
+    Files.writeString(
+        base.resolve("ancillary_manifest.json"),
+        "{\"data\":{" + data + "},\"signature\":\"" + HEX.formatHex(sig) + "\"}");
+    Files.writeString(base.resolve("ancillary.vkey"), HEX.formatHex(vkey));
+  }
+
   private static byte[] manifestHash(String path, String sha256Hex) throws Exception {
     MessageDigest md = MessageDigest.getInstance("SHA-256");
     md.update(path.getBytes(StandardCharsets.UTF_8));
@@ -262,8 +396,7 @@ final class MithrilSnapshotVerificationTest {
   }
 
   private static MithrilCertificate certWithBeaconAndRoot(Long beaconImmutable, String root) {
-    EnumMap<ProtocolMessage.PartKey, String> parts =
-        new EnumMap<>(ProtocolMessage.PartKey.class);
+    EnumMap<ProtocolMessage.PartKey, String> parts = new EnumMap<>(ProtocolMessage.PartKey.class);
     if (root != null) {
       parts.put(ProtocolMessage.PartKey.CARDANO_DATABASE_MERKLE_ROOT, root);
     }

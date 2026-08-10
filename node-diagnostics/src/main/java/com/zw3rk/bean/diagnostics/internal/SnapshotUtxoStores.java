@@ -23,11 +23,13 @@ import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.LsmUtxoStore;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.StandardOpenOption;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * Shared off-heap live-UTxO composition for snapshot and snapshot-less node boots.
@@ -152,30 +154,68 @@ public final class SnapshotUtxoStores {
       LedgerPoint genesisPoint,
       RawBaseFactory rawBaseFactory)
       throws IOException {
+    return build(
+        dbDir,
+        rawBaseDirectory,
+        tablesFile,
+        networkId,
+        shelleyGenesisFile,
+        basePoint,
+        genesisPoint,
+        rawBaseFactory,
+        ignored -> {});
+  }
+
+  static Stores build(
+      Path dbDir,
+      Path rawBaseDirectory,
+      Path tablesFile,
+      int networkId,
+      Path shelleyGenesisFile,
+      LedgerPoint basePoint,
+      LedgerPoint genesisPoint,
+      RawBaseFactory rawBaseFactory,
+      Consumer<SnapshotGeneration.FaultPoint> generationFaults)
+      throws IOException {
     final RawUtxoStore rawUtxo;
     Path utxoDir = rawBaseDirectory;
     prepareRawBaseDirectory(utxoDir);
+    final String generationIdentity;
     if (tablesFile != null) {
-      Path idxFile = utxoDir.resolve("utxo.idx");
-      boolean fresh =
-          Files.isRegularFile(idxFile, LinkOption.NOFOLLOW_LINKS)
-              && Files.getLastModifiedTime(idxFile, LinkOption.NOFOLLOW_LINKS)
-                      .compareTo(Files.getLastModifiedTime(tablesFile))
-                  >= 0;
-      rawUtxo =
-          fresh
-              ? RawUtxoStore.open(utxoDir)
-              : rawBaseFactory.fromTables(tablesFile, networkId, utxoDir);
+      SnapshotGeneration.Opened generation =
+          SnapshotGeneration.openOrBuild(
+              utxoDir,
+              tablesFile,
+              "tables",
+              networkId,
+              basePoint,
+              rawBaseFactory,
+              true,
+              generationFaults);
+      rawUtxo = generation.store();
+      generationIdentity = generation.identity();
       System.out.printf(
           "%s off-heap UTxO: %d entries (%s)%n",
-          fresh ? "opened" : "built", rawUtxo.size(), utxoDir);
+          generation.reused() ? "opened" : "built", rawUtxo.size(), utxoDir);
     } else if (shelleyGenesisFile != null) {
-      rawUtxo = rawBaseFactory.fromGenesis(shelleyGenesisFile, utxoDir);
+      SnapshotGeneration.Opened generation =
+          SnapshotGeneration.openOrBuild(
+              utxoDir,
+              shelleyGenesisFile,
+              "shelley-genesis",
+              networkId,
+              genesisPoint,
+              rawBaseFactory,
+              false,
+              generationFaults);
+      rawUtxo = generation.store();
+      generationIdentity = generation.identity();
       System.out.printf(
           "🌱 seeded off-heap UTxO from shelley-genesis: %d initialFunds output(s)%n",
           rawUtxo.size());
     } else {
       rawUtxo = null;
+      generationIdentity = null;
     }
 
     final LiveUtxo liveUtxo;
@@ -187,11 +227,19 @@ public final class SnapshotUtxoStores {
       } else {
         Path overlayDir = dbDir.resolve("utxo-overlay-lsm");
         Path lsmPointFile = dbDir.resolve("utxo-overlay-lsm-point");
-        overlayResumed = Files.isRegularFile(lsmPointFile);
-        lsmOverlay =
-            overlayResumed
-                ? LsmUtxoStore.open(overlayDir, BloomFilter.DEFAULT_BITS_PER_KEY)
-                : LsmUtxoStore.create(overlayDir, BloomFilter.DEFAULT_BITS_PER_KEY);
+        boolean matchingIdentity =
+            SnapshotGeneration.overlayIdentityMatches(dbDir, generationIdentity);
+        overlayResumed =
+            matchingIdentity
+                && Files.isRegularFile(lsmPointFile, LinkOption.NOFOLLOW_LINKS)
+                && Files.isDirectory(overlayDir, LinkOption.NOFOLLOW_LINKS);
+        if (overlayResumed) {
+          lsmOverlay = LsmUtxoStore.open(overlayDir, BloomFilter.DEFAULT_BITS_PER_KEY);
+        } else {
+          SnapshotGeneration.removeCheckpoint(dbDir, lsmPointFile);
+          lsmOverlay = LsmUtxoStore.create(overlayDir, BloomFilter.DEFAULT_BITS_PER_KEY);
+          SnapshotGeneration.writeOverlayIdentity(dbDir, generationIdentity);
+        }
         LedgerPoint lsmBase = tablesFile != null ? basePoint : genesisPoint;
         liveUtxo =
             new SnapshotUtxoLsm(tablesFile, networkId, rawUtxo, lsmOverlay, lsmBase, lsmPointFile);
@@ -215,9 +263,8 @@ public final class SnapshotUtxoStores {
   private static void prepareRawBaseDirectory(Path rawBaseDirectory) throws IOException {
     Path normalized = rawBaseDirectory.toAbsolutePath().normalize();
     if (Files.exists(normalized, LinkOption.NOFOLLOW_LINKS)) {
-      BasicFileAttributes attributes =
-          Files.readAttributes(normalized, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-      if (!attributes.isDirectory() || attributes.isSymbolicLink()) {
+      if (!Files.isDirectory(normalized, LinkOption.NOFOLLOW_LINKS)
+          || Files.isSymbolicLink(normalized)) {
         throw new IllegalArgumentException(
             "raw UTxO base cache is a symbolic link or non-directory: " + rawBaseDirectory);
       }
@@ -235,21 +282,32 @@ public final class SnapshotUtxoStores {
       throw new IllegalArgumentException(
           "raw UTxO base cache escapes its declared parent: " + rawBaseDirectory);
     }
-    Set<String> expected = Set.of("utxo.idx", "utxo.dat");
+    Set<String> expected =
+        Set.of("utxo.idx", "utxo.dat", SnapshotGeneration.CURRENT, SnapshotGeneration.GENERATIONS);
     try (var entries = Files.list(normalized)) {
       var iterator = entries.iterator();
       while (iterator.hasNext()) {
         Path entry = iterator.next();
         String name = entry.getFileName().toString();
-        BasicFileAttributes attributes =
-            Files.readAttributes(entry, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        boolean generations = name.equals(SnapshotGeneration.GENERATIONS);
+        boolean safeType =
+            generations
+                ? Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)
+                : Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS);
         if (!expected.contains(name)
-            || !attributes.isRegularFile()
-            || attributes.isSymbolicLink()
+            || !safeType
+            || Files.isSymbolicLink(entry)
             || !entry.toRealPath().getParent().equals(realDirectory)) {
           throw new IllegalArgumentException(
               "raw UTxO base cache contains an unsafe entry: " + entry);
         }
+      }
+    }
+    Path generations = normalized.resolve(SnapshotGeneration.GENERATIONS);
+    if (!Files.exists(generations, LinkOption.NOFOLLOW_LINKS)) {
+      Files.createDirectory(generations);
+      try (FileChannel directory = FileChannel.open(normalized, StandardOpenOption.READ)) {
+        directory.force(true);
       }
     }
   }

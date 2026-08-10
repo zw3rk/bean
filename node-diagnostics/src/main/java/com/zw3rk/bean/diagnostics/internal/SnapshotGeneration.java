@@ -1,0 +1,413 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.diagnostics.internal;
+
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.storage.RawUtxoStore;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Comparator;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
+
+/** Atomic, content-addressed publication of one snapshot raw-base generation. */
+final class SnapshotGeneration {
+
+  static final String CURRENT = "CURRENT";
+  static final String GENERATIONS = "generations";
+  static final String MANIFEST = "generation.manifest";
+  static final String OVERLAY_IDENTITY = "utxo-overlay-generation";
+
+  private static final int MAGIC = 0x4253474e; // BSGN
+  private static final int SCHEMA = 1;
+  private static final int MAX_MANIFEST_BYTES = 4096;
+  private static final Pattern ID = Pattern.compile("[0-9a-f]{64}");
+  private static final HexFormat HEX = HexFormat.of();
+
+  enum FaultPoint {
+    AFTER_GENERATION_PUBLISH,
+    AFTER_SELECTION_PUBLISH
+  }
+
+  record Opened(RawUtxoStore store, String identity, boolean reused) {}
+
+  private record Source(int networkId, LedgerPoint basePoint, String kind, String digest) {}
+
+  private record Manifest(
+      int networkId,
+      long baseSlot,
+      byte[] baseHash,
+      String sourceKind,
+      String sourceDigest,
+      long indexBytes,
+      String indexDigest,
+      long dataBytes,
+      String dataDigest) {
+    Manifest {
+      baseHash = baseHash.clone();
+    }
+
+    @Override
+    public byte[] baseHash() {
+      return baseHash.clone();
+    }
+
+    boolean matches(Source source) {
+      return networkId == source.networkId()
+          && baseSlot == source.basePoint().slot()
+          && java.util.Arrays.equals(baseHash, source.basePoint().hash())
+          && sourceKind.equals(source.kind())
+          && sourceDigest.equals(source.digest());
+    }
+  }
+
+  private SnapshotGeneration() {}
+
+  static Opened openOrBuild(
+      Path root,
+      Path sourceFile,
+      String sourceKind,
+      int networkId,
+      LedgerPoint basePoint,
+      SnapshotUtxoStores.RawBaseFactory factory,
+      boolean tables,
+      Consumer<FaultPoint> faults)
+      throws IOException {
+    requireConcreteBasePoint(basePoint);
+    String sourceDigest = digestFile(sourceFile);
+    Source source = new Source(networkId, basePoint, sourceKind, sourceDigest);
+    Path generations = root.resolve(GENERATIONS);
+    Files.createDirectories(generations);
+    discardInterruptedBuilds(generations);
+
+    String selected = readSelection(root);
+    if (selected != null) {
+      Path selectedDir = generations.resolve(selected);
+      Manifest manifest = readAndVerifyGeneration(selectedDir, selected);
+      if (manifest.matches(source)) {
+        return new Opened(RawUtxoStore.open(selectedDir), selected, true);
+      }
+    }
+
+    Path staging = Files.createTempDirectory(generations, ".building-");
+    try {
+      RawUtxoStore built =
+          tables
+              ? factory.fromTables(sourceFile, networkId, staging)
+              : factory.fromGenesis(sourceFile, staging);
+      built.close();
+      String sourceDigestAfterBuild = digestFile(sourceFile);
+      if (!sourceDigest.equals(sourceDigestAfterBuild)) {
+        throw new IOException("snapshot generation source changed while its raw pair was built");
+      }
+      Path index = staging.resolve("utxo.idx");
+      Path data = staging.resolve("utxo.dat");
+      Manifest manifest =
+          new Manifest(
+              networkId,
+              basePoint.slot(),
+              basePoint.hash(),
+              sourceKind,
+              sourceDigest,
+              Files.size(index),
+              digestFile(index),
+              Files.size(data),
+              digestFile(data));
+      byte[] encoded = encode(manifest);
+      String identity = HEX.formatHex(sha256().digest(encoded));
+      Path manifestFile = staging.resolve(MANIFEST);
+      Files.write(manifestFile, encoded, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+      forceFile(index);
+      forceFile(data);
+      forceFile(manifestFile);
+      forceDirectory(staging);
+
+      Path published = generations.resolve(identity);
+      if (Files.exists(published, LinkOption.NOFOLLOW_LINKS)) {
+        readAndVerifyGeneration(published, identity);
+        deleteTree(staging);
+      } else {
+        Files.move(staging, published, StandardCopyOption.ATOMIC_MOVE);
+        forceDirectory(generations);
+      }
+      faults.accept(FaultPoint.AFTER_GENERATION_PUBLISH);
+      writeSelection(root, identity);
+      faults.accept(FaultPoint.AFTER_SELECTION_PUBLISH);
+      discardLegacyPair(root);
+      return new Opened(RawUtxoStore.open(published), identity, false);
+    } finally {
+      if (Files.exists(staging, LinkOption.NOFOLLOW_LINKS)) {
+        deleteTree(staging);
+      }
+    }
+  }
+
+  static void writeOverlayIdentity(Path dbDir, String identity) throws IOException {
+    writeAtomicText(dbDir, OVERLAY_IDENTITY, identity + "\n");
+  }
+
+  static boolean overlayIdentityMatches(Path dbDir, String identity) throws IOException {
+    Path file = dbDir.resolve(OVERLAY_IDENTITY);
+    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+      return false;
+    }
+    return Files.readString(file).trim().equals(identity);
+  }
+
+  static void removeCheckpoint(Path dbDir, Path checkpoint) throws IOException {
+    if (Files.deleteIfExists(checkpoint)) {
+      forceDirectory(dbDir);
+    }
+  }
+
+  private static Manifest readAndVerifyGeneration(Path directory, String expectedIdentity)
+      throws IOException {
+    if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)
+        || Files.isSymbolicLink(directory)) {
+      throw new IOException("snapshot generation is linked or missing: " + directory);
+    }
+    List<String> expected = List.of(MANIFEST, "utxo.dat", "utxo.idx");
+    try (var children = Files.list(directory)) {
+      for (Path child : children.toList()) {
+        if (!expected.contains(child.getFileName().toString())
+            || !Files.isRegularFile(child, LinkOption.NOFOLLOW_LINKS)
+            || Files.isSymbolicLink(child)) {
+          throw new IOException("unsafe snapshot generation entry: " + child);
+        }
+      }
+    }
+    byte[] encoded =
+        BoundedFileReader.read(directory.resolve(MANIFEST), MAX_MANIFEST_BYTES, MANIFEST);
+    String actualIdentity = HEX.formatHex(sha256().digest(encoded));
+    if (!actualIdentity.equals(expectedIdentity)) {
+      throw new IOException(
+          "snapshot generation identity mismatch: expected "
+              + expectedIdentity
+              + " but manifest is "
+              + actualIdentity);
+    }
+    Manifest manifest = decode(encoded);
+    requireFileIdentity(
+        directory.resolve("utxo.idx"), manifest.indexBytes(), manifest.indexDigest());
+    requireFileIdentity(directory.resolve("utxo.dat"), manifest.dataBytes(), manifest.dataDigest());
+    return manifest;
+  }
+
+  private static void requireFileIdentity(Path file, long expectedBytes, String expectedDigest)
+      throws IOException {
+    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+        || Files.isSymbolicLink(file)
+        || Files.size(file) != expectedBytes) {
+      throw new IOException("snapshot generation raw file identity mismatch: " + file);
+    }
+    String actual = digestFile(file);
+    if (!actual.equals(expectedDigest)) {
+      throw new IOException(
+          "snapshot generation raw file digest mismatch: "
+              + file
+              + " expected="
+              + expectedDigest
+              + " actual="
+              + actual);
+    }
+  }
+
+  private static byte[] encode(Manifest manifest) throws IOException {
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    try (DataOutputStream out = new DataOutputStream(bytes)) {
+      out.writeInt(MAGIC);
+      out.writeInt(SCHEMA);
+      out.writeInt(manifest.networkId());
+      out.writeLong(manifest.baseSlot());
+      out.writeInt(manifest.baseHash().length);
+      out.write(manifest.baseHash());
+      out.writeUTF(manifest.sourceKind());
+      out.writeUTF(manifest.sourceDigest());
+      out.writeLong(manifest.indexBytes());
+      out.writeUTF(manifest.indexDigest());
+      out.writeLong(manifest.dataBytes());
+      out.writeUTF(manifest.dataDigest());
+    }
+    return bytes.toByteArray();
+  }
+
+  private static Manifest decode(byte[] encoded) throws IOException {
+    try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(encoded))) {
+      if (in.readInt() != MAGIC || in.readInt() != SCHEMA) {
+        throw new IOException("unsupported snapshot generation manifest");
+      }
+      int networkId = in.readInt();
+      long baseSlot = in.readLong();
+      int hashLength = in.readInt();
+      if (hashLength != 32) {
+        throw new IOException("snapshot generation base hash must be 32 bytes");
+      }
+      byte[] baseHash = in.readNBytes(hashLength);
+      String sourceKind = in.readUTF();
+      String sourceDigest = requireDigest(in.readUTF());
+      long indexBytes = in.readLong();
+      String indexDigest = requireDigest(in.readUTF());
+      long dataBytes = in.readLong();
+      String dataDigest = requireDigest(in.readUTF());
+      if (baseSlot < 0 || indexBytes < 0 || dataBytes < 0 || in.available() != 0) {
+        throw new IOException("invalid snapshot generation manifest values");
+      }
+      return new Manifest(
+          networkId,
+          baseSlot,
+          baseHash,
+          sourceKind,
+          sourceDigest,
+          indexBytes,
+          indexDigest,
+          dataBytes,
+          dataDigest);
+    }
+  }
+
+  private static String requireDigest(String digest) throws IOException {
+    if (!ID.matcher(digest).matches()) {
+      throw new IOException("invalid SHA-256 identity in snapshot generation manifest");
+    }
+    return digest;
+  }
+
+  private static void requireConcreteBasePoint(LedgerPoint basePoint) {
+    if (basePoint == null
+        || basePoint.slot() < 0
+        || basePoint.hash() == null
+        || basePoint.hash().length != 32) {
+      throw new IllegalArgumentException(
+          "snapshot generation requires a concrete 32-byte base point");
+    }
+  }
+
+  private static String readSelection(Path root) throws IOException {
+    Path current = root.resolve(CURRENT);
+    if (!Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
+      return null;
+    }
+    if (!Files.isRegularFile(current, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(current)) {
+      throw new IOException("snapshot generation selection is linked or non-regular: " + current);
+    }
+    String identity = Files.readString(current).trim();
+    if (!ID.matcher(identity).matches()) {
+      throw new IOException("invalid snapshot generation selection: " + identity);
+    }
+    return identity;
+  }
+
+  private static void writeSelection(Path root, String identity) throws IOException {
+    writeAtomicText(root, CURRENT, identity + "\n");
+  }
+
+  private static void writeAtomicText(Path directory, String name, String content)
+      throws IOException {
+    Files.createDirectories(directory);
+    Path temporary = Files.createTempFile(directory, name + ".", ".tmp");
+    try {
+      Files.writeString(temporary, content, StandardOpenOption.TRUNCATE_EXISTING);
+      forceFile(temporary);
+      Files.move(
+          temporary,
+          directory.resolve(name),
+          StandardCopyOption.ATOMIC_MOVE,
+          StandardCopyOption.REPLACE_EXISTING);
+      forceDirectory(directory);
+    } finally {
+      Files.deleteIfExists(temporary);
+    }
+  }
+
+  private static String digestFile(Path file) throws IOException {
+    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(file)) {
+      throw new IOException("snapshot generation source is linked or non-regular: " + file);
+    }
+    MessageDigest digest = sha256();
+    byte[] buffer = new byte[64 * 1024];
+    try (InputStream input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+      int read;
+      while ((read = input.read(buffer)) >= 0) {
+        digest.update(buffer, 0, read);
+      }
+    }
+    return HEX.formatHex(digest.digest());
+  }
+
+  private static MessageDigest sha256() {
+    try {
+      return MessageDigest.getInstance("SHA-256");
+    } catch (NoSuchAlgorithmException impossible) {
+      throw new IllegalStateException("SHA-256 unavailable", impossible);
+    }
+  }
+
+  private static void forceFile(Path file) throws IOException {
+    try (FileChannel channel = FileChannel.open(file, StandardOpenOption.WRITE)) {
+      channel.force(true);
+    }
+  }
+
+  private static void forceDirectory(Path directory) throws IOException {
+    try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
+      channel.force(true);
+    }
+  }
+
+  private static void discardInterruptedBuilds(Path generations) throws IOException {
+    try (var children = Files.list(generations)) {
+      for (Path child : children.toList()) {
+        String name = child.getFileName().toString();
+        if (name.startsWith(".building-") && Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)) {
+          deleteTree(child);
+        } else if (!ID.matcher(name).matches()
+            || !Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)
+            || Files.isSymbolicLink(child)) {
+          throw new IOException("unsafe snapshot generation directory entry: " + child);
+        }
+      }
+    }
+  }
+
+  private static void discardLegacyPair(Path root) throws IOException {
+    Files.deleteIfExists(root.resolve("utxo.idx"));
+    Files.deleteIfExists(root.resolve("utxo.dat"));
+    forceDirectory(root);
+  }
+
+  private static void deleteTree(Path root) throws IOException {
+    try (var paths = Files.walk(root)) {
+      for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+        Files.deleteIfExists(path);
+      }
+    }
+  }
+}

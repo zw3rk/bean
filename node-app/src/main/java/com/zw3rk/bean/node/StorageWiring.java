@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.node;
 
-import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.diagnostics.internal.SnapshotUtxoStores;
 import com.zw3rk.bean.diagnostics.internal.SnapshotUtxoStores.RawBaseFactory;
 import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
@@ -45,11 +44,12 @@ final class StorageWiring {
 
   /**
    * Build (or reuse) the off-heap live UTxO once at boot. From a snapshot: the base index is cached
-   * under {@code db/<net>/utxo} and rebuilt only when the snapshot's tables file is newer; from a
-   * {@code shelley-genesis.json} (a create-testnet-data net): the base is seeded from initialFunds;
-   * otherwise (a pure relay) both stores are null. Over the base sits the durable LSM overlay,
-   * reopened from its checkpoint when a prior run left one, else created fresh over the base point
-   * (the snapshot's base, or genesis for a snapshot-less net).
+   * under {@code db/<net>/utxo} and reused only when its content-addressed generation matches the
+   * source, network, and base point; from a {@code shelley-genesis.json} (a create-testnet-data
+   * net): the base is seeded from initialFunds; otherwise (a pure relay) both stores are null. Over
+   * the base sits the durable LSM overlay, reopened only when its checkpoint names that same
+   * raw-base generation, else created fresh over the base point (the snapshot's base, or genesis
+   * for a snapshot-less net).
    */
   static SnapshotUtxoStores.Stores buildLiveUtxo(
       Path dbDir,

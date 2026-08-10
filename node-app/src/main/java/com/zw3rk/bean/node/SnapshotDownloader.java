@@ -16,10 +16,11 @@
  */
 package com.zw3rk.bean.node;
 
-import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
-
+import com.zw3rk.bean.diagnostics.internal.SnapshotBundleLoader;
+import com.zw3rk.bean.node.mithril.AncillaryManifest;
 import com.zw3rk.bean.node.mithril.CardanoDatabaseDigests;
 import com.zw3rk.bean.node.mithril.MithrilAggregatorClient;
+import com.zw3rk.bean.node.mithril.MithrilAncillaryVerifier;
 import com.zw3rk.bean.node.mithril.MithrilArchive;
 import java.io.IOException;
 import java.io.InputStream;
@@ -27,10 +28,8 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Stream;
 
 /**
  * In-node Mithril snapshot download (ADR-0014): fetch the latest certified cardano-database
@@ -127,7 +126,7 @@ public final class SnapshotDownloader {
               + ") — corrupt or mismatched download; re-run");
     }
 
-    Path ledgerDir = highestLedgerDir(dbRoot);
+    Path ledgerDir = signedLedgerDir(dbRoot);
     System.out.println("✓ downloaded + content-checked: " + ledgerDir);
     System.out.println(
         "  the node re-verifies the full Mithril chain-of-trust (STM BLS + Ed25519) fail-closed at"
@@ -160,25 +159,18 @@ public final class SnapshotDownloader {
     }
   }
 
-  /** The {@code ledger/<slot>} directory with the highest slot (the snapshot bean loads). */
-  private static Path highestLedgerDir(Path dbRoot) throws IOException {
-    Path ledger = dbRoot.resolve("ledger");
-    try (Stream<Path> s = Files.list(ledger)) {
-      return s.filter(Files::isDirectory)
-          .max(Comparator.comparingLong(p -> parseSlot(p.getFileName().toString())))
-          .orElseThrow(() -> new IOException("no ledger snapshot extracted under " + ledger));
-    }
+  /** Select only the highest exact state/tables pair authenticated by the signed manifest. */
+  static Path signedLedgerDir(Path dbRoot) throws IOException {
+    AncillaryManifest manifest =
+        AncillaryManifest.parse(Files.readAllBytes(dbRoot.resolve("ancillary_manifest.json")));
+    MithrilAncillaryVerifier verifier =
+        MithrilAncillaryVerifier.fromVkeyFile(dbRoot.resolve("ancillary.vkey"));
+    SnapshotBundleLoader.VerifiedBundle verified = verifier.verifyLatestSnapshot(dbRoot, manifest);
+    return verified.stateFile().getParent();
   }
 
-  private static long parseSlot(String name) {
-    try {
-      return Long.parseLong(name);
-    } catch (NumberFormatException e) {
-      return -1;
-    }
-  }
-
-  // --- typed JSON accessors (DiagnosticsJson returns Map/List/String/Long/…) ------------------------
+  // --- typed JSON accessors (DiagnosticsJson returns Map/List/String/Long/…)
+  // ------------------------
 
   @SuppressWarnings("unchecked")
   private static Map<String, Object> map(Map<String, Object> obj, String key) throws IOException {

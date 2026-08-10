@@ -29,6 +29,7 @@ import com.zw3rk.bean.storage.RawUtxoStore;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
@@ -109,7 +110,8 @@ final class SnapshotUtxoStoresTest {
     try (SnapshotUtxoStores.Stores ignored =
         SnapshotUtxoStores.build(
             root.resolve("run-one"), baseCache, tables, 0, null, base, base, factory)) {
-      assertTrue(Files.isRegularFile(baseCache.resolve("utxo.idx")));
+      assertTrue(Files.isRegularFile(baseCache.resolve(SnapshotGeneration.CURRENT)));
+      assertTrue(Files.isDirectory(baseCache.resolve(SnapshotGeneration.GENERATIONS)));
       assertTrue(Files.isDirectory(root.resolve("run-one/utxo-overlay-lsm")));
     }
     try (SnapshotUtxoStores.Stores ignored =
@@ -119,6 +121,178 @@ final class SnapshotUtxoStoresTest {
     }
 
     assertEquals(1, builds.get());
+  }
+
+  @Test
+  void changedTablesRebuildEvenWhenTheirMtimeIsEqualOrOlder(@TempDir Path root) throws Exception {
+    Path tables = Files.write(root.resolve("tables"), new byte[] {1});
+    Path baseCache = root.resolve("base-cache");
+    LedgerPoint base = new LedgerPoint(1, new byte[32]);
+    AtomicInteger builds = new AtomicInteger();
+    SnapshotUtxoStores.RawBaseFactory factory = countingEmptyFactory(builds);
+
+    try (SnapshotUtxoStores.Stores ignored =
+        SnapshotUtxoStores.build(
+            root.resolve("run-one"), baseCache, tables, 0, null, base, base, factory)) {}
+
+    FileTime original = Files.getLastModifiedTime(tables);
+    Files.write(tables, new byte[] {2});
+    Files.setLastModifiedTime(tables, FileTime.fromMillis(original.toMillis() - 10_000));
+    try (SnapshotUtxoStores.Stores ignored =
+        SnapshotUtxoStores.build(
+            root.resolve("run-two"), baseCache, tables, 0, null, base, base, factory)) {}
+
+    assertEquals(2, builds.get(), "content identity, not mtime, selects the raw generation");
+  }
+
+  @Test
+  void sourceChangeDuringBuildDoesNotPublishAMixedGeneration(@TempDir Path root) throws Exception {
+    Path tables = Files.write(root.resolve("tables"), new byte[] {1});
+    Path baseCache = root.resolve("base-cache");
+    LedgerPoint base = new LedgerPoint(1, new byte[32]);
+    SnapshotUtxoStores.RawBaseFactory changingFactory =
+        new SnapshotUtxoStores.RawBaseFactory() {
+          @Override
+          public RawUtxoStore fromTables(Path source, int networkId, Path utxoDir)
+              throws IOException {
+            RawUtxoStore store =
+                RawUtxoStore.build(utxoDir, List.<RawUtxoStore.Entry>of().iterator());
+            Files.write(source, new byte[] {2});
+            return store;
+          }
+
+          @Override
+          public RawUtxoStore fromGenesis(Path source, Path utxoDir) {
+            throw new AssertionError("tables-backed test must not use genesis");
+          }
+        };
+
+    IOException failure =
+        assertThrows(
+            IOException.class,
+            () ->
+                SnapshotUtxoStores.build(
+                    root.resolve("run"), baseCache, tables, 0, null, base, base, changingFactory));
+
+    assertTrue(failure.getMessage().contains("source changed"));
+    assertFalse(Files.exists(baseCache.resolve(SnapshotGeneration.CURRENT)));
+  }
+
+  @Test
+  void identicalGenerationFastReopensWithoutRebuilding(@TempDir Path root) throws Exception {
+    Path tables = Files.write(root.resolve("tables"), new byte[] {1});
+    Path baseCache = root.resolve("base-cache");
+    LedgerPoint base = new LedgerPoint(1, new byte[32]);
+    AtomicInteger builds = new AtomicInteger();
+    SnapshotUtxoStores.RawBaseFactory factory = countingEmptyFactory(builds);
+
+    try (SnapshotUtxoStores.Stores ignored =
+        SnapshotUtxoStores.build(
+            root.resolve("run-one"), baseCache, tables, 0, null, base, base, factory)) {}
+    try (SnapshotUtxoStores.Stores ignored =
+        SnapshotUtxoStores.build(
+            root.resolve("run-two"), baseCache, tables, 0, null, base, base, factory)) {}
+
+    assertEquals(1, builds.get());
+  }
+
+  @Test
+  void overlayFromAnotherRawGenerationIsResetInsteadOfResumed(@TempDir Path root) throws Exception {
+    Path tables = Files.write(root.resolve("tables"), new byte[] {1});
+    Path dbDir = root.resolve("run");
+    Path baseCache = root.resolve("base-cache");
+    LedgerPoint base = new LedgerPoint(1, new byte[32]);
+    AtomicInteger builds = new AtomicInteger();
+    SnapshotUtxoStores.RawBaseFactory factory = countingEmptyFactory(builds);
+
+    try (SnapshotUtxoStores.Stores first =
+        SnapshotUtxoStores.build(dbDir, baseCache, tables, 0, null, base, base, factory)) {
+      ((com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm) first.snapshotUtxo())
+          .checkpointResume(base, false);
+    }
+    assertTrue(Files.isRegularFile(dbDir.resolve("utxo-overlay-lsm-point")));
+
+    Files.write(tables, new byte[] {2});
+    try (SnapshotUtxoStores.Stores second =
+        SnapshotUtxoStores.build(dbDir, baseCache, tables, 0, null, base, base, factory)) {
+      assertFalse(second.overlayResumed(), "a new base generation must get a fresh overlay");
+      assertEquals(base, second.snapshotUtxo().appliedPoint().orElseThrow());
+    }
+    assertEquals(2, builds.get());
+  }
+
+  @Test
+  void publicationFaultReopensOnlyTheOldOrTheNewCompleteGeneration(@TempDir Path root)
+      throws Exception {
+    Path tables = Files.write(root.resolve("tables"), new byte[] {1});
+    Path baseCache = root.resolve("base-cache");
+    LedgerPoint base = new LedgerPoint(1, new byte[32]);
+    AtomicInteger builds = new AtomicInteger();
+    SnapshotUtxoStores.RawBaseFactory factory = contentFactory(builds);
+
+    try (SnapshotUtxoStores.Stores first =
+        SnapshotUtxoStores.build(
+            root.resolve("run-a"), baseCache, tables, 0, null, base, base, factory)) {
+      assertArrayEquals(new byte[] {1}, first.rawUtxo().get(new byte[32], 0).orElseThrow());
+    }
+    String oldIdentity = Files.readString(baseCache.resolve(SnapshotGeneration.CURRENT));
+
+    Files.write(tables, new byte[] {2});
+    assertThrows(
+        SimulatedCrash.class,
+        () ->
+            SnapshotUtxoStores.build(
+                root.resolve("run-before-select"),
+                baseCache,
+                tables,
+                0,
+                null,
+                base,
+                base,
+                factory,
+                point -> {
+                  if (point == SnapshotGeneration.FaultPoint.AFTER_GENERATION_PUBLISH) {
+                    throw new SimulatedCrash();
+                  }
+                }));
+    assertEquals(oldIdentity, Files.readString(baseCache.resolve(SnapshotGeneration.CURRENT)));
+
+    Files.write(tables, new byte[] {1});
+    try (SnapshotUtxoStores.Stores reopenedOld =
+        SnapshotUtxoStores.build(
+            root.resolve("run-old"), baseCache, tables, 0, null, base, base, factory)) {
+      assertArrayEquals(new byte[] {1}, reopenedOld.rawUtxo().get(new byte[32], 0).orElseThrow());
+    }
+
+    Files.write(tables, new byte[] {2});
+    assertThrows(
+        SimulatedCrash.class,
+        () ->
+            SnapshotUtxoStores.build(
+                root.resolve("run-after-select"),
+                baseCache,
+                tables,
+                0,
+                null,
+                base,
+                base,
+                factory,
+                point -> {
+                  if (point == SnapshotGeneration.FaultPoint.AFTER_SELECTION_PUBLISH) {
+                    throw new SimulatedCrash();
+                  }
+                }));
+    assertFalse(
+        oldIdentity.equals(Files.readString(baseCache.resolve(SnapshotGeneration.CURRENT))),
+        "the new complete generation is authoritative after the atomic selection commit");
+    int buildsAfterCommit = builds.get();
+    try (SnapshotUtxoStores.Stores reopenedNew =
+        SnapshotUtxoStores.build(
+            root.resolve("run-new"), baseCache, tables, 0, null, base, base, factory)) {
+      assertArrayEquals(new byte[] {2}, reopenedNew.rawUtxo().get(new byte[32], 0).orElseThrow());
+    }
+    assertEquals(
+        buildsAfterCommit, builds.get(), "reopening the committed generation does not build");
   }
 
   @Test
@@ -205,4 +379,40 @@ final class SnapshotUtxoStoresTest {
       throw new AssertionError("pure relay must not build a genesis base");
     }
   }
+
+  private static SnapshotUtxoStores.RawBaseFactory countingEmptyFactory(AtomicInteger builds) {
+    return new SnapshotUtxoStores.RawBaseFactory() {
+      @Override
+      public RawUtxoStore fromTables(Path tablesFile, int networkId, Path utxoDir)
+          throws IOException {
+        builds.incrementAndGet();
+        return RawUtxoStore.build(utxoDir, List.<RawUtxoStore.Entry>of().iterator());
+      }
+
+      @Override
+      public RawUtxoStore fromGenesis(Path shelleyGenesisFile, Path utxoDir) {
+        throw new AssertionError("tables-backed test must not use genesis");
+      }
+    };
+  }
+
+  private static SnapshotUtxoStores.RawBaseFactory contentFactory(AtomicInteger builds) {
+    return new SnapshotUtxoStores.RawBaseFactory() {
+      @Override
+      public RawUtxoStore fromTables(Path tablesFile, int networkId, Path utxoDir)
+          throws IOException {
+        builds.incrementAndGet();
+        byte[] value = Files.readAllBytes(tablesFile);
+        return RawUtxoStore.build(
+            utxoDir, List.of(new RawUtxoStore.Entry(new byte[32], 0, value)).iterator());
+      }
+
+      @Override
+      public RawUtxoStore fromGenesis(Path shelleyGenesisFile, Path utxoDir) {
+        throw new AssertionError("tables-backed test must not use genesis");
+      }
+    };
+  }
+
+  private static final class SimulatedCrash extends RuntimeException {}
 }

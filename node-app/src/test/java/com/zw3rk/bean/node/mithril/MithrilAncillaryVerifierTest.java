@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.mithril;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -73,6 +74,68 @@ final class MithrilAncillaryVerifierTest {
     Signed s = signManifest(new String[][] {{"ledger/42/state", h1}, {"ledger/42/tables", h2}});
 
     assertDoesNotThrow(() -> new MithrilAncillaryVerifier(s.vkey()).verify(dir, s.manifest()));
+  }
+
+  @Test
+  void bindsTheExactSignedStateAndTablesPair(@TempDir Path dir) throws Exception {
+    String state = writeAndHash(dir, "ledger/42/state", "STATE".getBytes(StandardCharsets.UTF_8));
+    String tables =
+        writeAndHash(dir, "ledger/42/tables", "TABLES".getBytes(StandardCharsets.UTF_8));
+    Signed signed =
+        signManifest(new String[][] {{"ledger/42/state", state}, {"ledger/42/tables", tables}});
+
+    var bundle =
+        new MithrilAncillaryVerifier(signed.vkey())
+            .verifySnapshot(dir, signed.manifest(), dir.resolve("ledger/42"));
+
+    assertEquals(dir.resolve("ledger/42/state").toAbsolutePath(), bundle.stateFile());
+    assertEquals(dir.resolve("ledger/42/tables").toAbsolutePath(), bundle.tablesFile());
+    assertTrue(bundle.authenticated());
+  }
+
+  @Test
+  void rejectsManifestPathsThatEscapeTheSignedBase(@TempDir Path dir) throws Exception {
+    Path base = Files.createDirectory(dir.resolve("base"));
+    byte[] content = "OUTSIDE".getBytes(StandardCharsets.UTF_8);
+    Files.write(dir.resolve("outside"), content);
+    Signed signed = signManifest(new String[][] {{"../outside", HEX.formatHex(sha256(content))}});
+
+    MithrilVerificationException failure =
+        assertThrows(
+            MithrilVerificationException.class,
+            () -> new MithrilAncillaryVerifier(signed.vkey()).verify(base, signed.manifest()));
+    assertTrue(failure.getMessage().contains("escapes"));
+  }
+
+  @Test
+  void rejectsDistinctSignedPathsThatNormalizeToOneFile(@TempDir Path dir) throws Exception {
+    String hash = writeAndHash(dir, "ledger/42/state", "STATE".getBytes(StandardCharsets.UTF_8));
+    Signed signed =
+        signManifest(new String[][] {{"ledger/42/state", hash}, {"ledger/42/./state", hash}});
+
+    MithrilVerificationException failure =
+        assertThrows(
+            MithrilVerificationException.class,
+            () -> new MithrilAncillaryVerifier(signed.vkey()).verify(dir, signed.manifest()));
+    assertTrue(failure.getMessage().contains("duplicates a resolved path"));
+  }
+
+  @Test
+  void rejectsStateAndTablesSignedForDifferentLedgerDirectories(@TempDir Path dir)
+      throws Exception {
+    String state = writeAndHash(dir, "ledger/42/state", "STATE".getBytes(StandardCharsets.UTF_8));
+    String tables =
+        writeAndHash(dir, "ledger/43/tables", "TABLES".getBytes(StandardCharsets.UTF_8));
+    Signed signed =
+        signManifest(new String[][] {{"ledger/42/state", state}, {"ledger/43/tables", tables}});
+
+    MithrilVerificationException failure =
+        assertThrows(
+            MithrilVerificationException.class,
+            () ->
+                new MithrilAncillaryVerifier(signed.vkey())
+                    .verifySnapshot(dir, signed.manifest(), dir.resolve("ledger/42")));
+    assertTrue(failure.getMessage().contains("exact state/tables pair"));
   }
 
   @Test
