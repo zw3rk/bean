@@ -70,6 +70,10 @@ final class RejectDifferentialHarness {
 
     void inspect(byte[] conwayTxBody);
 
+    default void inspect(byte[] conwayTxBody, byte[] witnesses, byte[] auxiliaryData) {
+      inspect(conwayTxBody);
+    }
+
     /** Adapt a {@code (id, static inspect)} pair — e.g. {@code Check.of(ID, C::inspect)}. */
     static Check of(String id, java.util.function.Consumer<byte[]> inspect) {
       return new Check() {
@@ -84,6 +88,31 @@ final class RejectDifferentialHarness {
         }
       };
     }
+
+    static Check ofWire(String id, WireInspector inspect) {
+      return new Check() {
+        @Override
+        public String id() {
+          return id;
+        }
+
+        @Override
+        public void inspect(byte[] conwayTxBody) {
+          // Body-only vectors do not say whether auxiliary data was absent or merely omitted by
+          // the caller. Only a decoded block transaction supplies the complete wire context.
+        }
+
+        @Override
+        public void inspect(byte[] conwayTxBody, byte[] witnesses, byte[] auxiliaryData) {
+          inspect.inspect(conwayTxBody, witnesses, auxiliaryData);
+        }
+      };
+    }
+  }
+
+  @FunctionalInterface
+  interface WireInspector {
+    void inspect(byte[] body, byte[] witnesses, byte[] auxiliaryData);
   }
 
   /**
@@ -126,7 +155,7 @@ final class RejectDifferentialHarness {
         continue; // lenient also rejects ⇒ not a divergence
       }
       seen++;
-      inspectBody(body, -1, i, checks, divergences);
+      inspectBody(body, null, null, false, -1, i, checks, divergences);
     }
     return new Result(0, seen, lenientRejected, divergences);
   }
@@ -165,7 +194,16 @@ final class RejectDifferentialHarness {
       List<ConwayBlockBody.BlockTransaction> txs = body.transactions();
       for (int ti = 0; ti < txs.size(); ti++) {
         seen++;
-        inspectBody(txs.get(ti).bodyBytes(), blockIndex, ti, checks, divergences);
+        ConwayBlockBody.BlockTransaction tx = txs.get(ti);
+        inspectBody(
+            tx.bodyBytes(),
+            tx.witnessBytes(),
+            tx.auxBytes(),
+            true,
+            blockIndex,
+            ti,
+            checks,
+            divergences);
       }
     }
     return new Result(conwayBlocks, seen, lenientRejected, divergences);
@@ -173,11 +211,22 @@ final class RejectDifferentialHarness {
 
   /** Run every check on one accepted body, recording each strict-reject as a divergence. */
   private static void inspectBody(
-      byte[] body, int blockIndex, int txIndex, List<Check> checks, List<Divergence> out) {
+      byte[] body,
+      byte[] witnesses,
+      byte[] auxiliaryData,
+      boolean wireComponentsKnown,
+      int blockIndex,
+      int txIndex,
+      List<Check> checks,
+      List<Divergence> out) {
     String txIdHex = null; // computed lazily, only when a divergence must be reported
     for (Check check : checks) {
       try {
-        check.inspect(body);
+        if (wireComponentsKnown) {
+          check.inspect(body, witnesses, auxiliaryData);
+        } else {
+          check.inspect(body);
+        }
       } catch (RuntimeException strictReject) {
         if (txIdHex == null) {
           txIdHex = HexFormat.of().formatHex(ConwayTx.txId(body));

@@ -577,7 +577,7 @@ public final class LedgerValidator {
     // value). Checking individual inputs (or the return) for ada-only false-rejects real on-chain
     // txs (Regression_babbage_collateral_balance_ada_only). Accumulate the net multi-asset balance
     // here and require it empty below.
-    long collateralIn = 0;
+    BigInteger collateralIn = BigInteger.ZERO;
     Map<AssetId, BigInteger> collateralBalance = new HashMap<>();
     for (Transaction.Input input : collateral.inputs()) {
       UtxoEntry entry = utxo.get(input);
@@ -589,13 +589,15 @@ public final class LedgerValidator {
             "collateral input not found in UTxO: " + input,
             new ConwayApplyTxErr.BadInputsUtxo(List.of(input)));
       }
-      collateralIn += entry.coin();
+      collateralIn = ExactCoinArithmetic.add(collateralIn, entry.coin(), "collateral input coin");
       entry.assets().addInto(collateralBalance, +1); // Σ collateral inputs
     }
     requireWitnesses(tx, blockTx.witnessSet(), collateral.inputs()); // collateral keys must sign
-    long returned = 0;
+    BigInteger returned = BigInteger.ZERO;
     if (collateral.returnOutput() != null) {
-      returned = collateral.returnOutput().value().coin();
+      returned =
+          ExactCoinArithmetic.coin(
+              collateral.returnOutput().value().coin(), "collateral return coin");
       collateral.returnOutput().value().multiAsset().addInto(collateralBalance, -1); // − return
     }
     Map<AssetId, BigInteger> nonAda = new HashMap<>();
@@ -617,7 +619,11 @@ public final class LedgerValidator {
               + id(tx),
           new ConwayApplyTxErr.NonAdaCollateral(0, new MultiAsset(nonAda)));
     }
-    if (collateral.total() != 0 && collateralIn != returned + collateral.total()) {
+    BigInteger returnedAndTotal =
+        ExactCoinArithmetic.add(returned, collateral.total(), "declared total collateral");
+    BigInteger collected =
+        ExactCoinArithmetic.subtract(collateralIn, returned, "collected collateral");
+    if (collateral.total() != 0 && !collateralIn.equals(returnedAndTotal)) {
       // ConwayUtxoPredFailure.IncorrectTotalCollateralField (UTXO Sum 20): the computed collateral
       // balance (Σ inputs − return) does not match the body's declared total-collateral (#102).
       throw new ValidationException(
@@ -629,21 +635,32 @@ public final class LedgerValidator {
               + collateral.total()
               + ") in tx "
               + id(tx),
-          new ConwayApplyTxErr.IncorrectTotalCollateral(
-              collateralIn - returned, collateral.total()));
+          collected.bitLength() <= 63
+              ? new ConwayApplyTxErr.IncorrectTotalCollateral(
+                  collected.longValueExact(), collateral.total())
+              : null);
     }
     // Collateral must cover minFee * collateralPercentage% (feesOK /
     // validateInsufficientCollateral,
     // M-4). Compared without division: collected * 100 >= minFee * collateralPercentage.
+    if (pparams != null && pparams.collateralPercentage() < 0) {
+      throw new ValidationException("negative collateral percentage in tx " + id(tx));
+    }
     if (pparams != null && pparams.collateralPercentage() > 0) {
-      long collected = collateralIn - returned;
-      long minFee = pparams.minFee(blockTx.size());
-      if (collected * 100 < minFee * pparams.collateralPercentage()) {
+      BigInteger minFee =
+          ExactCoinArithmetic.linear(
+              blockTx.size(), pparams.minFeeA(), pparams.minFeeB(), "minimum fee");
+      BigInteger supplied =
+          ExactCoinArithmetic.multiply(collected, 100, "collateral comparison multiplier");
+      BigInteger requiredProduct =
+          ExactCoinArithmetic.multiply(
+              minFee, pparams.collateralPercentage(), "collateral percentage");
+      if (supplied.compareTo(requiredProduct) < 0) {
         // ConwayUtxoPredFailure.InsufficientCollateral (UTXO Sum 12): DeltaCoin balanceComputed
         // (the collateral collected) then Coin required (minFee * collateralPercentage / 100,
         // rounded up — cardano-ledger `collOuts`/`scriptsNeeded` round-up) (#102).
-        long required =
-            (minFee * pparams.collateralPercentage() + 99) / 100; // ceil(minFee * pct / 100)
+        BigInteger required =
+            requiredProduct.add(BigInteger.valueOf(99)).divide(BigInteger.valueOf(100));
         throw new ValidationException(
             "insufficient collateral: "
                 + collected
@@ -653,7 +670,10 @@ public final class LedgerValidator {
                 + pparams.collateralPercentage()
                 + "% in tx "
                 + id(tx),
-            new ConwayApplyTxErr.InsufficientCollateral(collected, required));
+            collected.bitLength() <= 63 && required.bitLength() <= 63
+                ? new ConwayApplyTxErr.InsufficientCollateral(
+                    collected.longValueExact(), required.longValueExact())
+                : null);
       }
     }
     for (Transaction.Input input : collateral.inputs()) {
@@ -845,16 +865,34 @@ public final class LedgerValidator {
    * #requireValidityInterval} admission checks.
    */
   public void requireExUnits(Transaction tx, WitnessSet witnessSet) {
-    if (pparams == null
-        || (pparams.maxTxExUnitsMem() <= 0 && pparams.maxTxExUnitsSteps() <= 0)
-        || witnessSet.redeemers().isEmpty()) {
+    if (witnessSet.redeemers().isEmpty()) {
       return;
+    }
+    if (pparams != null && (pparams.maxTxExUnitsMem() < 0 || pparams.maxTxExUnitsSteps() < 0)) {
+      throw new ValidationException("protocol execution-unit limits must be non-negative");
     }
     long mem = 0;
     long steps = 0;
     for (WitnessSet.Redeemer rd : witnessSet.redeemers()) {
-      mem += rd.exUnitsMem();
-      steps += rd.exUnitsSteps();
+      if (rd.exUnitsMem() < 0 || rd.exUnitsSteps() < 0) {
+        throw new ValidationException(
+            "tx execution units must be non-negative ("
+                + rd.exUnitsMem()
+                + " mem, "
+                + rd.exUnitsSteps()
+                + " steps) in tx "
+                + id(tx));
+      }
+      try {
+        mem = Math.addExact(mem, rd.exUnitsMem());
+        steps = Math.addExact(steps, rd.exUnitsSteps());
+      } catch (ArithmeticException overflow) {
+        throw new ValidationException(
+            "tx execution units exceed the signed exact aggregate domain in tx " + id(tx));
+      }
+    }
+    if (pparams == null || (pparams.maxTxExUnitsMem() <= 0 && pparams.maxTxExUnitsSteps() <= 0)) {
+      return;
     }
     if ((pparams.maxTxExUnitsMem() > 0 && mem > pparams.maxTxExUnitsMem())
         || (pparams.maxTxExUnitsSteps() > 0 && steps > pparams.maxTxExUnitsSteps())) {

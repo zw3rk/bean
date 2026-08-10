@@ -22,6 +22,7 @@ import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import java.lang.foreign.MemorySegment;
 import java.util.List;
+import java.util.Map;
 
 /**
  * The single raw-byte boundary for H-06's source-verified strict Conway checks.
@@ -79,13 +80,18 @@ public final class StrictWireValidation {
     long arity = reader.readArrayHeader();
     if (arity != 4) {
       throw new CborException(
-          "strict wire validation: Conway transaction envelope arity "
-              + arity
-              + " (expected 4)");
+          "strict wire validation: Conway transaction envelope arity " + arity + " (expected 4)");
     }
     byte[] body = bytes(reader.readRawItem());
     byte[] witnesses = bytes(reader.readRawItem());
-    inspectTransaction(body, witnesses);
+    reader.readBool();
+    byte[] auxiliaryData = null;
+    if (reader.peekMajorType() == 7) {
+      reader.readNull();
+    } else {
+      auxiliaryData = bytes(reader.readRawItem());
+    }
+    inspectTransaction(body, witnesses, auxiliaryData);
   }
 
   /** Inspect one four-segment Conway block body without changing an accept decision. */
@@ -93,17 +99,20 @@ public final class StrictWireValidation {
     StrictBlockVectorCheck.inspect(segments);
     List<byte[]> bodies = ConwayTx.rawItems(segments.get(0));
     List<byte[]> witnesses = ConwayTx.rawItems(segments.get(1));
+    Map<Integer, byte[]> auxiliaryData = ConwayTx.decodeAuxiliaryDataSet(segments.get(2));
     for (int i = 0; i < bodies.size(); i++) {
-      inspectTransaction(bodies.get(i), witnesses.get(i));
+      inspectTransaction(bodies.get(i), witnesses.get(i), auxiliaryData.get(i));
     }
   }
 
-  private static void inspectTransaction(byte[] body, byte[] witnesses) {
+  private static void inspectTransaction(byte[] body, byte[] witnesses, byte[] auxiliaryData) {
+    StrictTxOutWireCheck.inspect(body);
     StrictMintQuantityCheck.inspect(body);
     StrictDonationCheck.inspect(body);
     StrictMapDuplicateKeyCheck.inspect(body);
     StrictRefScriptCheck.inspect(body);
     StrictRedeemerTagCheck.inspect(witnesses);
+    StrictAuxiliaryDataCheck.inspect(body, auxiliaryData);
   }
 
   private static CborException strictReject(RuntimeException rejected) {

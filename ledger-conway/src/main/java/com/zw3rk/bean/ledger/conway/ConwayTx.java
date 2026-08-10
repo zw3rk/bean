@@ -23,6 +23,7 @@ import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntryNoDuplicate
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.requireSetTag258;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.crypto.Blake2b;
 import java.lang.foreign.MemorySegment;
 import java.nio.charset.StandardCharsets;
@@ -1303,8 +1304,8 @@ public final class ConwayTx {
         r.readArrayHeader(); // value: [data, ex_units]
         byte[] data = bytes(r.readRawItem());
         r.readArrayHeader(); // ex_units: [mem, steps]
-        long mem = r.readUInt();
-        long steps = r.readUInt();
+        long mem = readExecutionUnit(r, "memory");
+        long steps = readExecutionUnit(r, "steps");
         byPtr.put(ptrKey(tag, index), redeemer(tag, index, data, mem, steps));
       }
     } else { // legacy array form
@@ -1317,12 +1318,21 @@ public final class ConwayTx {
             int index = (int) r.readUInt();
             byte[] data = bytes(r.readRawItem());
             r.readArrayHeader(); // ex_units: [mem, steps]
-            long mem = r.readUInt();
-            long steps = r.readUInt();
+            long mem = readExecutionUnit(r, "memory");
+            long steps = readExecutionUnit(r, "steps");
             byPtr.put(ptrKey(tag, index), redeemer(tag, index, data, mem, steps));
           });
     }
     out.addAll(byPtr.values());
+  }
+
+  private static long readExecutionUnit(CborReader r, String dimension) {
+    try {
+      return new StrictCborReader(r).readUInt63();
+    } catch (RuntimeException outsideDomain) {
+      throw new IllegalStateException(
+          "redeemer execution-unit " + dimension + " is outside 0..2^63-1", outsideDomain);
+    }
   }
 
   private static WitnessSet.Redeemer redeemer(
