@@ -42,20 +42,21 @@ public record UtxoEntry(
     Credential stakingCredential,
     MultiAsset assets,
     WitnessSet.PlutusScript referenceScript,
+    WitnessSet.NativeScriptWitness referenceNativeScript,
     byte[] referenceScriptHash,
     Transaction.Output.OutputDatum datum,
     int refScriptSize) {
 
   /** An entry without staking/refscript/datum (the common pre-phase-2 form). */
   public UtxoEntry(long coin, Credential paymentCredential, MultiAsset assets) {
-    this(coin, paymentCredential, null, assets, null, null, null, 0);
+    this(coin, paymentCredential, null, assets, null, null, null, null, 0);
   }
 
   /**
    * An entry carrying only the reference-script SIZE (TX-3 min-fee), no resolved phase-2 fields.
    */
   public UtxoEntry(long coin, Credential paymentCredential, MultiAsset assets, int refScriptSize) {
-    this(coin, paymentCredential, null, assets, null, null, null, refScriptSize);
+    this(coin, paymentCredential, null, assets, null, null, null, null, refScriptSize);
   }
 
   /**
@@ -73,6 +74,7 @@ public record UtxoEntry(
         null,
         assets,
         referenceScript,
+        null,
         referenceScript == null ? null : referenceScript.scriptHash(),
         null,
         referenceScript == null ? 0 : referenceScript.cbor().length);
@@ -96,9 +98,32 @@ public record UtxoEntry(
         stakingCredential,
         assets,
         referenceScript,
+        null,
         referenceScript == null ? null : referenceScript.scriptHash(),
         datum,
         referenceScript == null ? 0 : referenceScript.cbor().length);
+  }
+
+  /** Back-compatible full form from before native reference-script bodies were retained. */
+  public UtxoEntry(
+      long coin,
+      Credential paymentCredential,
+      Credential stakingCredential,
+      MultiAsset assets,
+      WitnessSet.PlutusScript referenceScript,
+      byte[] referenceScriptHash,
+      Transaction.Output.OutputDatum datum,
+      int refScriptSize) {
+    this(
+        coin,
+        paymentCredential,
+        stakingCredential,
+        assets,
+        referenceScript,
+        null,
+        referenceScriptHash,
+        datum,
+        refScriptSize);
   }
 
   /**
@@ -114,6 +139,7 @@ public record UtxoEntry(
       Credential stakingCredential,
       MultiAsset assets,
       WitnessSet.PlutusScript referenceScript,
+      WitnessSet.NativeScriptWitness referenceNativeScript,
       byte[] referenceScriptHash,
       Transaction.Output.OutputDatum datum,
       int refScriptSize) {
@@ -122,6 +148,7 @@ public record UtxoEntry(
     this.stakingCredential = stakingCredential;
     this.assets = assets;
     this.referenceScript = referenceScript;
+    this.referenceNativeScript = referenceNativeScript;
     // Defensive copy (CLAUDE.md byte[]-in-record rule); the referenceScriptHash() accessor returns
     // this internal array by reference and callers must treat it as read-only. Cloning here in the
     // canonical constructor protects every delegating constructor.
@@ -132,6 +159,6 @@ public record UtxoEntry(
 
   /** An entry with a coin but no resolved credential or assets (e.g. a synthetic test input). */
   public static UtxoEntry ofCoin(long coin) {
-    return new UtxoEntry(coin, null, null, MultiAsset.EMPTY, null, null, null, 0);
+    return new UtxoEntry(coin, null, null, MultiAsset.EMPTY, null, null, null, null, 0);
   }
 }

@@ -52,6 +52,7 @@ final class ConwayOutputCodec {
         Addresses.stakeCredentialOf(o.address()),
         o.value().multiAsset(),
         o.referenceScript(),
+        o.referenceNativeScript(),
         o.referenceScriptHash(),
         o.datum(),
         referenceScriptSize(conwayTxOut));
@@ -127,6 +128,7 @@ final class ConwayOutputCodec {
         raw.length,
         o.valueSize(),
         o.referenceScript(),
+        o.referenceNativeScript(),
         o.referenceScriptHash(),
         o.datum(),
         referenceScriptSize(raw));
@@ -162,8 +164,9 @@ final class ConwayOutputCodec {
    * TxOut.referenceScript} field is a {@code Maybe ScriptHash} that carries native scripts too).
    * Both {@code null} when the {@code script_ref} could not be parsed.
    */
-  private record RefScript(WitnessSet.PlutusScript plutus, byte[] hash) {
-    static final RefScript NONE = new RefScript(null, null);
+  private record RefScript(
+      WitnessSet.PlutusScript plutus, WitnessSet.NativeScriptWitness nativeScript, byte[] hash) {
+    static final RefScript NONE = new RefScript(null, null, null);
   }
 
   /**
@@ -198,8 +201,13 @@ final class ConwayOutputCodec {
             case 3 -> WitnessSet.PlutusScript.Language.V3;
             default -> null; // 0 = native (timelock): hash carried, no phase-2 script
           };
+      WitnessSet.NativeScriptWitness nativeScript =
+          type == 0
+              ? new WitnessSet.NativeScriptWitness(
+                  hash, NativeScript.decode(scriptBytes), scriptBytes)
+              : null;
       return new RefScript(
-          lang == null ? null : new WitnessSet.PlutusScript(lang, scriptBytes), hash);
+          lang == null ? null : new WitnessSet.PlutusScript(lang, scriptBytes), nativeScript, hash);
     } catch (RuntimeException malformed) {
       // A script_ref we cannot structurally parse as [type, script] (e.g. a non-array inner value):
       // leave it unresolved for phase-2 rather than wedge the whole tx decode. Its byte size for
@@ -240,6 +248,7 @@ final class ConwayOutputCodec {
           0,
           valueSize[0],
           refScript[0].plutus(),
+          refScript[0].nativeScript(),
           refScript[0].hash(),
           datum[0],
           0);
@@ -257,7 +266,7 @@ final class ConwayOutputCodec {
         r.skipValue();
       }
     }
-    return new Transaction.Output(address, value, 0, rawValue.length, null, null, datum, 0);
+    return new Transaction.Output(address, value, 0, rawValue.length, null, null, null, datum, 0);
   }
 
   private static Transaction.Value decodeValue(CborReader r, boolean preConway) {

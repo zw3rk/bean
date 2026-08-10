@@ -48,6 +48,7 @@ import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.Relay;
+import com.zw3rk.bean.ledger.conway.ScriptPurposePlan;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
@@ -3085,6 +3086,13 @@ public final class FullNodeMain {
               + (enforceExactChainExtensions
                   ? "ENFORCE (owner-gated exact parent/slot/block-number succession)"
                   : "OFF (set -Dcardano.bean.chain-extension.enforce=true under enforce mode)"));
+      System.out.println(
+          " script-plan: "
+              + (ScriptPurposePlan.enforcementConfigured()
+                  ? "ENFORCE (owner-gated script/reference/redeemer/datum checks)"
+                  : "OFF (set -D"
+                      + ScriptPurposePlan.ENFORCE_PROPERTY
+                      + "=true only after settled-history clearance)"));
       // HE-B5: and the honest list of rules bean decodes but does not yet enforce.
       DeferredRules.print();
 

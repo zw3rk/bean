@@ -144,6 +144,39 @@ final class LedgerSnapshotTest {
   }
 
   @Test
+  void roundTripsNativeReferenceScriptBody() {
+    byte[] raw =
+        new com.zw3rk.bean.cbor.CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(1)
+            .writeArrayHeader(0)
+            .toByteArray();
+    WitnessSet.NativeScriptWitness nativeScript =
+        new WitnessSet.NativeScriptWitness(NativeScript.hashOf(raw), NativeScript.decode(raw), raw);
+    UtxoEntry entry =
+        new UtxoEntry(
+            2_000_000,
+            Credential.keyHash(fill(28, 0x11)),
+            null,
+            MultiAsset.EMPTY,
+            null,
+            nativeScript,
+            nativeScript.scriptHash(),
+            null,
+            raw.length);
+    LedgerPoint tip = new LedgerPoint(301, fill(32, 0xEE));
+
+    byte[] encoded = LedgerSnapshot.encode(tip, Map.of(in(0x10), entry));
+    UtxoEntry decoded = LedgerSnapshot.decode(encoded).utxo().get(in(0x10));
+    assertArrayEquals(raw, decoded.referenceNativeScript().rawScript());
+    assertArrayEquals(nativeScript.scriptHash(), decoded.referenceScriptHash());
+    assertArrayEquals(
+        encoded,
+        LedgerSnapshot.encode(tip, Map.of(in(0x10), decoded)),
+        "native reference scripts retain deterministic v2 snapshot encoding");
+  }
+
+  @Test
   void ledgerDbWritesAndReloads() {
     Map<Transaction.Input, UtxoEntry> utxo = sampleUtxo();
     LedgerPoint tip = new LedgerPoint(100, fill(32, 0xAB));

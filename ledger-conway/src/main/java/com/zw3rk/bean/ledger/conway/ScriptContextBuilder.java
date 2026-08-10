@@ -399,6 +399,17 @@ public final class ScriptContextBuilder {
    * agree, else a multi-policy mint runs the wrong script).
    */
   static byte[] mintPolicy(WitnessSet.Redeemer redeemer, Transaction tx) {
+    List<byte[]> policies = sortedMintPolicies(tx);
+    return policies.isEmpty()
+        ? new byte[28]
+        : policies.get(Math.min(redeemer.index(), policies.size() - 1));
+  }
+
+  /**
+   * Distinct mint policy ids in the ledger's {@code Set ScriptHash} order. Package-visible so the
+   * script-purpose plan and ScriptContext cannot assign different redeemer indexes.
+   */
+  static List<byte[]> sortedMintPolicies(Transaction tx) {
     List<byte[]> policies = new ArrayList<>();
     for (AssetId aid : tx.mint().quantities().keySet()) {
       if (policies.stream().noneMatch(p -> Arrays.equals(p, aid.policyId()))) {
@@ -406,18 +417,16 @@ public final class ScriptContextBuilder {
       }
     }
     policies.sort((x, y) -> Arrays.compareUnsigned(x, y));
-    return policies.isEmpty()
-        ? new byte[28]
-        : policies.get(Math.min(redeemer.index(), policies.size() - 1));
+    return policies;
   }
 
   /** The reward-account credential a REWARD redeemer redeems (B3 sorted-withdrawal order). */
   static Credential rewardCred(WitnessSet.Redeemer redeemer, Transaction tx) {
-    List<Wdrl> wdrls = sortedWithdrawals(tx, false);
-    if (wdrls.isEmpty()) {
+    List<Credential> credentials = sortedWithdrawalCredentials(tx);
+    if (credentials.isEmpty()) {
       return Credential.keyHash(new byte[28]); // no modelled withdrawal — placeholder
     }
-    return wdrls.get(Math.min(redeemer.index(), wdrls.size() - 1)).cred();
+    return credentials.get(Math.min(redeemer.index(), credentials.size() - 1));
   }
 
   /**
@@ -426,8 +435,7 @@ public final class ScriptContextBuilder {
    * voter (which carry no Plutus script).
    */
   static Credential voteCred(WitnessSet.Redeemer redeemer, Transaction tx) {
-    List<Governance.Voter> voters = new ArrayList<>(tx.governance().votes().keySet());
-    voters.sort(VOTER_ORDER);
+    List<Governance.Voter> voters = sortedVoters(tx);
     if (voters.isEmpty()) {
       return null;
     }
@@ -534,6 +542,13 @@ public final class ScriptContextBuilder {
         }
         return Arrays.compareUnsigned(a.hash(), b.hash());
       };
+
+  /** Ledger {@code Map Voter} order, shared by redeemer planning and ScriptContext translation. */
+  static List<Governance.Voter> sortedVoters(Transaction tx) {
+    List<Governance.Voter> voters = new ArrayList<>(tx.governance().votes().keySet());
+    voters.sort(VOTER_ORDER);
+    return voters;
+  }
 
   /** {@code Ord GovActionId}: by transaction id bytes, then the action index. */
   private static final Comparator<Governance.GovActionId> GOV_ACTION_ID_ORDER =
@@ -863,6 +878,14 @@ public final class ScriptContextBuilder {
         Comparator.<Wdrl>comparingInt(e -> e.cred().isScript() == keyFirst ? 1 : 0)
             .thenComparing(e -> e.cred().hash(), (x, y) -> Arrays.compareUnsigned(x, y)));
     return out;
+  }
+
+  /**
+   * Ledger {@code Map RewardAccount} order (script credential first), shared by the REWARD pointer
+   * plan and the V3 ScriptContext translation.
+   */
+  static List<Credential> sortedWithdrawalCredentials(Transaction tx) {
+    return sortedWithdrawals(tx, false).stream().map(Wdrl::cred).toList();
   }
 
   /**

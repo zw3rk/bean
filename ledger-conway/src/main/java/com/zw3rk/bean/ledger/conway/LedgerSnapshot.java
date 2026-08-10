@@ -91,12 +91,14 @@ public final class LedgerSnapshot {
 
   // The v2 per-entry reference-script tuple [tag, scriptCbor, scriptHash, refScriptSize]: tag 0
   // none,
-  // 1 PlutusV1, 2 PlutusV2, 3 PlutusV3, 4 native (hash only). Carrying it is what lets a reference
-  // script created on the live chain survive bean's own snapshot save → resume (HE-C1); without it
-  // a
-  // post-resume validator that references the script reports "no Plutus script found".
+  // 1 PlutusV1, 2 PlutusV2, 3 PlutusV3, 4 native. New tag-4 entries retain the native body; older
+  // v2 snapshots used an empty body and remain readable as hash-only. Carrying the body is what
+  // lets
+  // a reference script created on the live chain survive bean's own snapshot save → resume
+  // (HE-C1); without it a post-resume validator cannot evaluate that reference provider.
   private static void writeRefScript(CborWriter w, UtxoEntry entry) {
     WitnessSet.PlutusScript rs = entry.referenceScript();
+    WitnessSet.NativeScriptWitness nativeScript = entry.referenceNativeScript();
     byte[] hash = entry.referenceScriptHash();
     w.writeArrayHeader(4);
     if (rs != null) {
@@ -104,6 +106,12 @@ public final class LedgerSnapshot {
       w.writeBytes(rs.cbor());
       w.writeBytes(hash != null ? hash : rs.scriptHash());
       w.writeUInt(entry.refScriptSize());
+    } else if (nativeScript != null) {
+      byte[] raw = nativeScript.rawScript();
+      w.writeUInt(4)
+          .writeBytes(raw == null ? new byte[0] : raw)
+          .writeBytes(hash != null ? hash : nativeScript.scriptHash())
+          .writeUInt(entry.refScriptSize());
     } else if (hash != null) {
       w.writeUInt(4).writeBytes(new byte[0]).writeBytes(hash).writeUInt(entry.refScriptSize());
     } else {
@@ -173,7 +181,14 @@ public final class LedgerSnapshot {
               scriptHash,
               null,
               size);
-      case 4 -> new UtxoEntry(coin, cred, null, ma, null, scriptHash, null, size);
+      case 4 -> {
+        WitnessSet.NativeScriptWitness nativeScript =
+            scriptCbor.length == 0
+                ? null
+                : new WitnessSet.NativeScriptWitness(
+                    scriptHash, NativeScript.decode(scriptCbor), scriptCbor);
+        yield new UtxoEntry(coin, cred, null, ma, null, nativeScript, scriptHash, null, size);
+      }
       default -> throw new IllegalStateException("unknown reference-script tag " + tag);
     };
   }

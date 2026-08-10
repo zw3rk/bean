@@ -335,6 +335,7 @@ public record Transaction(
       int serializedSize,
       int valueSize,
       WitnessSet.PlutusScript referenceScript,
+      WitnessSet.NativeScriptWitness referenceNativeScript,
       byte[] referenceScriptHash,
       OutputDatum datum,
       int refScriptSize) {
@@ -343,6 +344,31 @@ public record Transaction(
     public Output {
       address = address == null ? null : address.clone();
       referenceScriptHash = referenceScriptHash == null ? null : referenceScriptHash.clone();
+    }
+
+    /**
+     * Back-compatible canonical form from before native reference-script bodies were retained. A
+     * hash-only native reference remains unresolved; decoded live outputs use the full form.
+     */
+    public Output(
+        byte[] address,
+        Value value,
+        int serializedSize,
+        int valueSize,
+        WitnessSet.PlutusScript referenceScript,
+        byte[] referenceScriptHash,
+        OutputDatum datum,
+        int refScriptSize) {
+      this(
+          address,
+          value,
+          serializedSize,
+          valueSize,
+          referenceScript,
+          null,
+          referenceScriptHash,
+          datum,
+          refScriptSize);
     }
 
     @Override
@@ -376,6 +402,7 @@ public record Transaction(
           serializedSize,
           valueSize,
           referenceScript,
+          null,
           referenceScript == null ? null : referenceScript.scriptHash(),
           datum,
           0);
@@ -389,17 +416,17 @@ public record Transaction(
 
     /** Convenience: whole-output + value size (TX-8), no reference script / datum. */
     public Output(byte[] address, Value value, int serializedSize, int valueSize) {
-      this(address, value, serializedSize, valueSize, null, null, null, 0);
+      this(address, value, serializedSize, valueSize, null, null, null, null, 0);
     }
 
     /** Convenience for callers that record the whole-output size but not the value size. */
     public Output(byte[] address, Value value, int serializedSize) {
-      this(address, value, serializedSize, 0, null, null, null, 0);
+      this(address, value, serializedSize, 0, null, null, null, null, 0);
     }
 
     /** Convenience for tests / synthetic outputs where the serialized sizes are irrelevant. */
     public Output(byte[] address, Value value) {
-      this(address, value, 0, 0, null, null, null, 0);
+      this(address, value, 0, 0, null, null, null, null, 0);
     }
 
     /**

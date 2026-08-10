@@ -1,0 +1,468 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import com.zw3rk.bean.crypto.Blake2b;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * The one authoritative Conway script-purpose plan.
+ *
+ * <p>For each of the six ledger purposes, the plan binds the exact purpose pointer and script hash
+ * to one matching witness or reference provider. A Plutus provider additionally binds the exact
+ * redeemer and, for spending, the output's datum requirement. A native provider is evaluated here
+ * against the same signers and validity interval. Phase-1 completeness, phase-2 work selection, and
+ * validity-tag classification therefore consume one representation instead of independently
+ * reconstructing overlapping subsets.
+ *
+ * <p>The enforcement property is intentionally owner-gated and default off. Building a plan is
+ * side-effect free; only {@link #enforce} changes acceptance when explicitly enabled.
+ */
+public final class ScriptPurposePlan {
+
+  public static final String ENFORCE_PROPERTY = "cardano.bean.script-plan.enforce";
+
+  private static final HexFormat HEX = HexFormat.of();
+
+  private ScriptPurposePlan() {}
+
+  public enum ProviderSource {
+    WITNESS,
+    REFERENCE
+  }
+
+  /** One resolved script body. Exactly one of {@code plutus}/{@code nativeScript} is non-null. */
+  public record Provider(
+      ProviderSource source,
+      WitnessSet.PlutusScript plutus,
+      NativeScript nativeScript,
+      byte[] hash) {
+    public Provider {
+      hash = hash.clone();
+    }
+
+    public boolean isPlutus() {
+      return plutus != null;
+    }
+  }
+
+  /** One required purpose and its exact provider/redeemer/datum binding. */
+  public record Purpose(
+      WitnessSet.Redeemer.Tag tag,
+      int index,
+      byte[] scriptHash,
+      Provider provider,
+      WitnessSet.Redeemer redeemer,
+      byte[] spendingDatum) {
+    public Purpose {
+      scriptHash = scriptHash.clone();
+      spendingDatum = spendingDatum == null ? null : spendingDatum.clone();
+    }
+
+    public boolean isPlutus() {
+      return provider.isPlutus();
+    }
+  }
+
+  public record Plan(List<Purpose> purposes) {
+    public Plan {
+      purposes = List.copyOf(purposes);
+    }
+
+    public List<Purpose> plutusPurposes() {
+      return purposes.stream().filter(Purpose::isPlutus).toList();
+    }
+  }
+
+  /** The property is false when absent: no acceptance change without an explicit owner flip. */
+  public static boolean enforcementConfigured() {
+    return Boolean.getBoolean(ENFORCE_PROPERTY);
+  }
+
+  /** Build and validate the plan only when the owner gate is enabled. */
+  public static Plan enforce(
+      Transaction tx,
+      WitnessSet witnesses,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      boolean enforce) {
+    return enforce ? build(tx, witnesses, utxo) : null;
+  }
+
+  /** Build the exact plan, or throw the first deterministic phase-1 completeness failure. */
+  public static Plan build(
+      Transaction tx, WitnessSet witnesses, Map<Transaction.Input, UtxoEntry> utxo) {
+    requireDisjointInputs(tx);
+
+    LinkedHashMap<String, Provider> supplied = suppliedScripts(tx, witnesses, utxo);
+    Set<String> referenceHashes = referenceScriptHashes(tx, utxo);
+    List<Need> needs = scriptNeeds(tx, utxo);
+    Set<String> neededHashes = new LinkedHashSet<>();
+    for (Need need : needs) {
+      neededHashes.add(HEX.formatHex(need.hash()));
+    }
+
+    for (WitnessSet.NativeScriptWitness nativeWitness : witnesses.nativeScripts()) {
+      rejectExtraneousWitness(nativeWitness.scriptHash(), neededHashes, referenceHashes);
+    }
+    for (WitnessSet.PlutusScript script : plutusWitnesses(witnesses)) {
+      rejectExtraneousWitness(script.scriptHash(), neededHashes, referenceHashes);
+    }
+
+    Map<Pointer, WitnessSet.Redeemer> redeemers = new LinkedHashMap<>();
+    for (WitnessSet.Redeemer redeemer : witnesses.redeemers()) {
+      Pointer pointer = new Pointer(redeemer.tag(), redeemer.index());
+      if (redeemers.putIfAbsent(pointer, redeemer) != null) {
+        throw new ValidationException("duplicate redeemer pointer " + pointer + " in tx " + id(tx));
+      }
+    }
+
+    Set<String> datumHashes = new HashSet<>();
+    for (byte[] datum : witnesses.plutusDatums()) {
+      datumHashes.add(HEX.formatHex(Blake2b.hash256(datum)));
+    }
+    Set<String> allowedDatumHashes = allowedDatumHashes(tx, utxo);
+    List<Purpose> purposes = new ArrayList<>(needs.size());
+    Set<Pointer> consumedRedeemers = new HashSet<>();
+    Set<String> signers = Witnessing.presentKeyHashHexes(witnesses);
+
+    for (Need need : needs) {
+      String hash = HEX.formatHex(need.hash());
+      Provider provider = supplied.get(hash);
+      if (provider == null) {
+        throw new ValidationException(
+            "missing script " + hash + " for " + need.pointer() + " in tx " + id(tx),
+            new ConwayApplyTxErr.MissingScripts(List.of(need.hash())));
+      }
+      WitnessSet.Redeemer redeemer = null;
+      byte[] spendingDatum = null;
+      if (provider.isPlutus()) {
+        redeemer = redeemers.get(need.pointer());
+        if (redeemer == null) {
+          throw new ValidationException(
+              "missing redeemer " + need.pointer() + " for script " + hash + " in tx " + id(tx));
+        }
+        consumedRedeemers.add(need.pointer());
+        if (need.pointer().tag() == WitnessSet.Redeemer.Tag.SPEND) {
+          UtxoEntry spent = need.input() == null || utxo == null ? null : utxo.get(need.input());
+          Transaction.Output.OutputDatum datum = spent == null ? null : spent.datum();
+          if (datum == null) {
+            throw new ValidationException(
+                "missing spending datum for " + need.pointer() + " in tx " + id(tx));
+          }
+          if (datum.inline() != null) {
+            spendingDatum = datum.inline();
+          } else if (datum.hash() != null) {
+            String required = HEX.formatHex(datum.hash());
+            allowedDatumHashes.add(required);
+            if (!datumHashes.contains(required)) {
+              throw new ValidationException(
+                  "missing required datum "
+                      + required
+                      + " for "
+                      + need.pointer()
+                      + " in tx "
+                      + id(tx),
+                  new ConwayApplyTxErr.MissingRequiredDatums(
+                      List.of(datum.hash()), datumHashes.stream().map(HEX::parseHex).toList()));
+            }
+            spendingDatum = datumByHash(witnesses, datum.hash());
+          } else {
+            throw new ValidationException(
+                "missing spending datum for " + need.pointer() + " in tx " + id(tx));
+          }
+        }
+      } else if (!provider
+          .nativeScript()
+          .satisfied(signers, tx.validityInterval().start(), tx.validityInterval().end())) {
+        throw new ValidationException(
+            "native script not satisfied for " + need.pointer() + " in tx " + id(tx),
+            new ConwayApplyTxErr.FailingNativeScripts(List.of(need.hash())));
+      }
+      purposes.add(
+          new Purpose(
+              need.pointer().tag(),
+              need.pointer().index(),
+              need.hash(),
+              provider,
+              redeemer,
+              spendingDatum));
+    }
+
+    List<Pointer> extraRedeemers =
+        redeemers.keySet().stream()
+            .filter(pointer -> !consumedRedeemers.contains(pointer))
+            .toList();
+    if (!extraRedeemers.isEmpty()) {
+      throw new ValidationException(
+          "extraneous redeemer pointer(s) " + extraRedeemers + " in tx " + id(tx),
+          new ConwayApplyTxErr.ExtraneousRedeemers(
+              extraRedeemers.stream()
+                  .map(p -> new ConwayApplyTxErr.RedeemerPointer(p.tag().ordinal(), p.index()))
+                  .toList()));
+    }
+
+    List<String> extraDatums =
+        datumHashes.stream().filter(hash -> !allowedDatumHashes.contains(hash)).sorted().toList();
+    if (!extraDatums.isEmpty()) {
+      throw new ValidationException(
+          "supplemental datum(s) not allowed " + extraDatums + " in tx " + id(tx),
+          new ConwayApplyTxErr.NotAllowedSupplementalDatums(
+              extraDatums.stream().map(HEX::parseHex).toList(),
+              allowedDatumHashes.stream().sorted().map(HEX::parseHex).toList()));
+    }
+    return new Plan(purposes);
+  }
+
+  private record Pointer(WitnessSet.Redeemer.Tag tag, int index) {}
+
+  private record Need(Pointer pointer, byte[] hash, Transaction.Input input) {}
+
+  private static void requireDisjointInputs(Transaction tx) {
+    Set<Transaction.Input> spending = new HashSet<>(tx.inputs());
+    Set<Transaction.Input> references = new HashSet<>(tx.referenceInputs());
+    Set<Transaction.Input> collateral = new HashSet<>(tx.collateral().inputs());
+    Set<Transaction.Input> overlap = new LinkedHashSet<>(spending);
+    overlap.retainAll(references);
+    Set<Transaction.Input> spendCollateral = new LinkedHashSet<>(spending);
+    spendCollateral.retainAll(collateral);
+    overlap.addAll(spendCollateral);
+    Set<Transaction.Input> refCollateral = new LinkedHashSet<>(references);
+    refCollateral.retainAll(collateral);
+    overlap.addAll(refCollateral);
+    if (!overlap.isEmpty()) {
+      throw new ValidationException(
+          "input sets overlap (spending/reference/collateral): " + overlap + " in tx " + id(tx),
+          new ConwayApplyTxErr.BabbageNonDisjointRefInputs(List.copyOf(overlap)));
+    }
+  }
+
+  private static LinkedHashMap<String, Provider> suppliedScripts(
+      Transaction tx, WitnessSet witnesses, Map<Transaction.Input, UtxoEntry> utxo) {
+    LinkedHashMap<String, Provider> supplied = new LinkedHashMap<>();
+    for (WitnessSet.NativeScriptWitness nativeWitness : witnesses.nativeScripts()) {
+      supplied.putIfAbsent(
+          HEX.formatHex(nativeWitness.scriptHash()),
+          new Provider(
+              ProviderSource.WITNESS, null, nativeWitness.script(), nativeWitness.scriptHash()));
+    }
+    for (WitnessSet.PlutusScript script : plutusWitnesses(witnesses)) {
+      supplied.putIfAbsent(
+          HEX.formatHex(script.scriptHash()),
+          new Provider(ProviderSource.WITNESS, script, null, script.scriptHash()));
+    }
+    if (utxo != null) {
+      for (Transaction.Input input : tx.readInputs()) {
+        UtxoEntry entry = utxo.get(input);
+        if (entry == null) {
+          continue;
+        }
+        if (entry.referenceNativeScript() != null) {
+          WitnessSet.NativeScriptWitness nativeScript = entry.referenceNativeScript();
+          supplied.putIfAbsent(
+              HEX.formatHex(nativeScript.scriptHash()),
+              new Provider(
+                  ProviderSource.REFERENCE,
+                  null,
+                  nativeScript.script(),
+                  nativeScript.scriptHash()));
+        }
+        if (entry.referenceScript() != null) {
+          WitnessSet.PlutusScript script = entry.referenceScript();
+          supplied.putIfAbsent(
+              HEX.formatHex(script.scriptHash()),
+              new Provider(ProviderSource.REFERENCE, script, null, script.scriptHash()));
+        }
+      }
+    }
+    return supplied;
+  }
+
+  private static List<WitnessSet.PlutusScript> plutusWitnesses(WitnessSet witnesses) {
+    List<WitnessSet.PlutusScript> scripts = new ArrayList<>();
+    scripts.addAll(witnesses.plutusV1Scripts());
+    scripts.addAll(witnesses.plutusV2Scripts());
+    scripts.addAll(witnesses.plutusV3Scripts());
+    return scripts;
+  }
+
+  private static Set<String> referenceScriptHashes(
+      Transaction tx, Map<Transaction.Input, UtxoEntry> utxo) {
+    Set<String> hashes = new HashSet<>();
+    if (utxo == null) {
+      return hashes;
+    }
+    for (Transaction.Input input : tx.readInputs()) {
+      UtxoEntry entry = utxo.get(input);
+      if (entry != null && entry.referenceScriptHash() != null) {
+        hashes.add(HEX.formatHex(entry.referenceScriptHash()));
+      }
+    }
+    return hashes;
+  }
+
+  private static void rejectExtraneousWitness(
+      byte[] hash, Set<String> needed, Set<String> referenceHashes) {
+    String encoded = HEX.formatHex(hash);
+    // Babbage UTXOW requires received witnesses == needed hashes - reference hashes. A matching
+    // reference makes a duplicate witness extraneous; it is not an alternative second provider.
+    if (!needed.contains(encoded) || referenceHashes.contains(encoded)) {
+      throw new ValidationException(
+          "extraneous script witness " + encoded,
+          new ConwayApplyTxErr.ExtraneousScripts(List.of(hash)));
+    }
+  }
+
+  private static List<Need> scriptNeeds(Transaction tx, Map<Transaction.Input, UtxoEntry> utxo) {
+    List<Need> needs = new ArrayList<>();
+    List<Transaction.Input> inputs = ScriptContextBuilder.sortedInputs(tx.inputs());
+    for (int i = 0; i < inputs.size(); i++) {
+      Transaction.Input input = inputs.get(i);
+      UtxoEntry entry = utxo == null ? null : utxo.get(input);
+      Credential credential = entry == null ? null : entry.paymentCredential();
+      if (credential != null && credential.isScript()) {
+        needs.add(
+            new Need(new Pointer(WitnessSet.Redeemer.Tag.SPEND, i), credential.hash(), input));
+      }
+    }
+
+    // Cardano.Ledger.Alonzo.Tx.rdptr indexes the minted ScriptHash Set. Consume the same shared
+    // order that ScriptContextBuilder uses instead of reconstructing it here.
+    List<byte[]> policies = ScriptContextBuilder.sortedMintPolicies(tx);
+    for (int i = 0; i < policies.size(); i++) {
+      needs.add(new Need(new Pointer(WitnessSet.Redeemer.Tag.MINT, i), policies.get(i), null));
+    }
+
+    List<Cert> certs = tx.certificates().certs();
+    for (int i = 0; i < certs.size(); i++) {
+      Credential credential = certScriptCredential(certs.get(i));
+      if (credential != null && credential.isScript()) {
+        needs.add(new Need(new Pointer(WitnessSet.Redeemer.Tag.CERT, i), credential.hash(), null));
+      }
+    }
+
+    // rdptr indexes the Withdrawals Map; ScriptContextBuilder owns the exact RewardAccount Ord.
+    List<Credential> withdrawals = ScriptContextBuilder.sortedWithdrawalCredentials(tx);
+    for (int i = 0; i < withdrawals.size(); i++) {
+      Credential credential = withdrawals.get(i);
+      if (credential.isScript()) {
+        needs.add(
+            new Need(new Pointer(WitnessSet.Redeemer.Tag.REWARD, i), credential.hash(), null));
+      }
+    }
+
+    List<Governance.Voter> voters = ScriptContextBuilder.sortedVoters(tx);
+    for (int i = 0; i < voters.size(); i++) {
+      Governance.Voter voter = voters.get(i);
+      if (voterIsScript(voter)) {
+        needs.add(new Need(new Pointer(WitnessSet.Redeemer.Tag.VOTE, i), voter.hash(), null));
+      }
+    }
+
+    List<Governance.ProposalProcedure> proposals = tx.governanceProposals();
+    for (int i = 0; i < proposals.size(); i++) {
+      byte[] hash = proposalGuardrailHash(proposals.get(i));
+      if (hash != null) {
+        needs.add(new Need(new Pointer(WitnessSet.Redeemer.Tag.PROPOSE, i), hash, null));
+      }
+    }
+    return needs;
+  }
+
+  private static Credential certScriptCredential(Cert cert) {
+    return switch (cert) {
+      // Conway keeps the Shelley-era no-witness exception only for the transitional
+      // registration form whose deposit is absent. A registration with an explicit deposit has
+      // the normal credential witness requirement (getScriptWitnessConwayTxCert).
+      case Cert.RegStaking r -> r.deposit().isPresent() ? r.stake() : null;
+      case Cert.UnRegStaking u -> u.stake();
+      case Cert.DelegStaking d -> d.stake();
+      case Cert.RegDeleg rd -> rd.stake();
+      case Cert.RegDRep r -> r.drep();
+      case Cert.UpdateDRep u -> u.drep();
+      case Cert.UnRegDRep u -> u.drep();
+      case Cert.AuthHotCommittee a -> a.cold();
+      case Cert.ResignColdCommittee r -> r.cold();
+      case Cert.PoolRegister ignored -> null;
+      case Cert.PoolRetire ignored -> null;
+    };
+  }
+
+  private static boolean voterIsScript(Governance.Voter voter) {
+    return voter.role() == Governance.Role.CC_HOT_SCRIPT
+        || voter.role() == Governance.Role.DREP_SCRIPT;
+  }
+
+  private static byte[] proposalGuardrailHash(Governance.ProposalProcedure proposal) {
+    return switch (proposal.action()) {
+      case Governance.GovAction.ParameterChange change -> change.guardrailScriptHash().orElse(null);
+      case Governance.GovAction.TreasuryWithdrawals withdrawals ->
+          withdrawals.guardrailScriptHash().orElse(null);
+      default -> null;
+    };
+  }
+
+  private static Set<String> allowedDatumHashes(
+      Transaction tx, Map<Transaction.Input, UtxoEntry> utxo) {
+    Set<String> allowed = new HashSet<>();
+    // Babbage/Conway getBabbageSupplementalDataHashes is exactly the datum-hash outputs newly
+    // created by the tx (allSizedOutputs includes collateral return) plus datum-hash outputs named
+    // by reference inputs. Inline datums are not DataHash values and regular spending-input hashes
+    // are required (added separately), not supplemental.
+    if (utxo != null) {
+      for (Transaction.Input input : tx.referenceInputs()) {
+        UtxoEntry entry = utxo.get(input);
+        addDatumHash(allowed, entry == null ? null : entry.datum());
+      }
+    }
+    for (Transaction.Output output : tx.outputs()) {
+      addDatumHash(allowed, output.datum());
+    }
+    if (tx.collateral().returnOutput() != null) {
+      addDatumHash(allowed, tx.collateral().returnOutput().datum());
+    }
+    return allowed;
+  }
+
+  private static void addDatumHash(Set<String> hashes, Transaction.Output.OutputDatum datum) {
+    if (datum != null) {
+      if (datum.hash() != null) {
+        hashes.add(HEX.formatHex(datum.hash()));
+      }
+    }
+  }
+
+  private static byte[] datumByHash(WitnessSet witnesses, byte[] target) {
+    for (byte[] datum : witnesses.plutusDatums()) {
+      if (Arrays.equals(Blake2b.hash256(datum), target)) {
+        return datum;
+      }
+    }
+    return null;
+  }
+
+  private static String id(Transaction tx) {
+    return HEX.formatHex(tx.txId());
+  }
+}

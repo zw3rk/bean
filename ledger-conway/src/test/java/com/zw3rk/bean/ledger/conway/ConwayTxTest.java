@@ -498,6 +498,29 @@ final class ConwayTxTest {
   }
 
   @Test
+  void retainsDecodedNativeReferenceScriptBody() {
+    byte[] nativeScript =
+        new CborWriter().writeArrayHeader(2).writeUInt(1).writeArrayHeader(0).toByteArray();
+    byte[] scriptUnion =
+        new CborWriter().writeArrayHeader(2).writeUInt(0).writeEncoded(nativeScript).toByteArray();
+    byte[] txOut =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeBytes(filled(29, 0))
+            .writeUInt(1)
+            .writeUInt(2_000_000)
+            .writeUInt(3)
+            .writeTag(24)
+            .writeBytes(scriptUnion)
+            .toByteArray();
+
+    UtxoEntry decoded = ConwayTx.decodeTxOutEntry(txOut);
+    assertArrayEquals(nativeScript, decoded.referenceNativeScript().rawScript());
+    assertArrayEquals(NativeScript.hashOf(nativeScript), decoded.referenceScriptHash());
+  }
+
+  @Test
   void txOutWithoutAReferenceScriptHasZeroRefScriptSize() {
     byte[] txOut =
         new CborWriter()

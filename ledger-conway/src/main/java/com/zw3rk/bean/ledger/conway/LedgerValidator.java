@@ -121,6 +121,14 @@ public final class LedgerValidator {
   // state
   // (see the class Javadoc's thread-safety note), so a plain long suffices.
   private long phase2Divergences = 0;
+  // ADR-05/06/07 owner gate. Sampled at construction like StrictWireValidation; the setter is the
+  // explicit runtime/test seam. Default OFF until the settled-history differential is clear.
+  private boolean scriptPlanEnforce = ScriptPurposePlan.enforcementConfigured();
+
+  /** Enable or disable the authoritative script-purpose acceptance checks (default: disabled). */
+  public void setScriptPlanEnforce(boolean enforce) {
+    this.scriptPlanEnforce = enforce;
+  }
 
   /** Wrap a (mutable) UTxO map — typically loaded from a snapshot. */
   public LedgerValidator(Map<Transaction.Input, UtxoEntry> utxo) {
@@ -463,9 +471,11 @@ public final class LedgerValidator {
     requireValueSize(tx); // OutputTooBigUTxO
     requireCollateralInputs(tx); // TooManyCollateralInputs
     requireExUnits(tx, blockTx.witnessSet()); // ExUnitsTooBigUTxO
+    ScriptPurposePlan.Plan scriptPlan =
+        ScriptPurposePlan.enforce(tx, blockTx.witnessSet(), utxo, scriptPlanEnforce);
     // M5: evaluate Plutus phase-2 scripts. Deferred-authorized for now — all scripts
     // pass until full ScriptContext construction and per-redeemer evaluation is wired.
-    Phase2Validator.Result phase2 = evaluatePhase2(tx, blockTx.witnessSet());
+    Phase2Validator.Result phase2 = evaluatePhase2(tx, blockTx.witnessSet(), scriptPlan);
     // B11 (LED-5): for a FOLLOWED block the chain's is_valid flag is authoritative; live phase-2 is
     // MONITOR-ONLY (§M5). Record a disagreement between bean's phase-2 verdict and the chain flag
     // as
@@ -474,6 +484,15 @@ public final class LedgerValidator {
     // artefacts
     // (a redeemer/Plutus script), matching BlockValidator.phase2Divergences; a non-plutus tx has a
     // trivially-valid phase-2 result and is not a real disagreement.
+    if (scriptPlan != null && phase2.valid() != blockTx.valid()) {
+      throw new ValidationException(
+          "declared is_valid="
+              + blockTx.valid()
+              + " disagrees with script-purpose verdict="
+              + phase2.valid()
+              + " in tx "
+              + id(tx));
+    }
     if (blockTx.witnessSet().hasPlutus() && phase2.valid() != blockTx.valid()) {
       phase2Divergences++;
       System.err.println(
@@ -516,8 +535,10 @@ public final class LedgerValidator {
   }
 
   /** M5: Evaluate phase-2 Plutus scripts (validRange in POSIX when {@code slotTime} is wired). */
-  private Phase2Validator.Result evaluatePhase2(Transaction tx, WitnessSet witnessSet) {
-    return Phase2Validator.evaluateScripts(tx, witnessSet, pparams, utxo, slotTime);
+  private Phase2Validator.Result evaluatePhase2(
+      Transaction tx, WitnessSet witnessSet, ScriptPurposePlan.Plan plan) {
+    return Phase2Validator.evaluateScripts(
+        tx, witnessSet, pparams, utxo, slotTime, Phase2Validator.DEFAULT_PROTOCOL_MAJOR, plan);
   }
 
   /**
@@ -1119,6 +1140,7 @@ public final class LedgerValidator {
   public void applyTransaction(Transaction tx, WitnessSet witnessSet) {
     requireInputs(tx);
     requireWitnesses(tx, witnessSet, tx.inputs());
+    ScriptPurposePlan.enforce(tx, witnessSet, utxo, scriptPlanEnforce);
     requireScriptWitnessesPresent(tx, witnessSet, tx.inputs()); // TX-10 (missing)
     requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extraneous)
     // #204: the drain rule binds at admission too — a withdrawal that does not empty its account is
@@ -1167,6 +1189,7 @@ public final class LedgerValidator {
   public void requireInputsAndWitnesses(Transaction tx, WitnessSet witnessSet) {
     requireInputs(tx);
     requireWitnesses(tx, witnessSet, tx.inputs());
+    ScriptPurposePlan.enforce(tx, witnessSet, utxo, scriptPlanEnforce);
     requireScriptWitnessesPresent(tx, witnessSet, tx.inputs()); // TX-10 (missing)
     requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extraneous)
   }
@@ -1836,6 +1859,7 @@ public final class LedgerValidator {
         Addresses.stakeCredentialOf(output.address()),
         output.value().multiAsset(),
         output.referenceScript(),
+        output.referenceNativeScript(),
         output.referenceScriptHash(),
         output.datum(),
         output.refScriptSize());

@@ -282,6 +282,22 @@ public final class Mempool {
                       d.length))
           .orElse(this);
     }
+
+    /**
+     * Store the validity derived by admission rather than trusting the submitted Conway flag. The
+     * script-purpose gate admits only a locally phase-2-valid standalone transaction.
+     */
+    public Tx withDerivedValidity(boolean derived) {
+      return new Tx(
+          transaction,
+          witnessSet,
+          rawBody,
+          rawWitnessSet,
+          rawAuxiliaryData,
+          standalone,
+          derived,
+          size);
+    }
   }
 
   /** The outcome of {@link #admit}. */
@@ -598,6 +614,9 @@ public final class Mempool {
   // is the explicit construction/test seam used before any future owner-authorised flip.
   private boolean strictWireEnforce = StrictWireValidation.enforcementConfigured();
 
+  // ADR-05/06/07 owner-gated posture, mirrored on every validator this mempool constructs.
+  private boolean scriptPlanEnforce = ScriptPurposePlan.enforcementConfigured();
+
   /**
    * The base UTxO the working overlay is layered over (POOL-1/POOL-4). In a full node this is the
    * <em>live</em> view kept current by followed blocks, so re-wrapping it on {@link #revalidate()}
@@ -825,6 +844,14 @@ public final class Mempool {
     this.strictWireEnforce = enforce;
   }
 
+  /** Enable or disable authoritative script-purpose admission checks (default: disabled). */
+  public synchronized void setScriptPlanEnforce(boolean enforce) {
+    this.scriptPlanEnforce = enforce;
+    if (validator != null) {
+      validator.setScriptPlanEnforce(enforce);
+    }
+  }
+
   /**
    * Wire the live reward-account state (#204) used to enforce the withdrawal drain rule at
    * admission and on every revalidation pass. A node that admits withdrawal-bearing transactions
@@ -1006,6 +1033,7 @@ public final class Mempool {
             ? new LedgerValidator(utxoView)
             : new LedgerValidator(utxoView, params, networkId, slotTime);
     v.setRewardAccounts(rewardAccounts);
+    v.setScriptPlanEnforce(scriptPlanEnforce);
     if (certStateRequired) {
       v.requireCertState();
     }
@@ -1262,6 +1290,18 @@ public final class Mempool {
           null,
           new Rejected("malformed transaction: " + e.getMessage()),
           TxObserver.Verdict.MALFORMED);
+    }
+    if (scriptPlanEnforce) {
+      if (!tx.valid()) {
+        return observed(
+            standaloneTxCbor,
+            tx.transaction().txId(),
+            new Rejected("standalone transaction declares is_valid=false"),
+            TxObserver.Verdict.INVALID);
+      }
+      // Phase-2 admission below must agree before this value reaches the held set. Store only the
+      // local verdict used by forge construction, never the peer-controlled top-level flag.
+      tx = tx.withDerivedValidity(true);
     }
     // bean-index #120: on a chain past the Conway→Dijkstra fork, normalize a submitted Conway
     // 4-element tx ([body, wits, is_valid, aux] — what the vendored Conway `cardano-cli build-raw`
@@ -2641,8 +2681,23 @@ public final class Mempool {
     }
     try {
       Phase2Validator.Result r =
-          Phase2Validator.evaluateScripts(
-              tx.transaction(), tx.witnessSet(), pparams, working, slotTime);
+          scriptPlanEnforce
+              ? Phase2Validator.evaluateScripts(
+                  tx.transaction(),
+                  tx.witnessSet(),
+                  pparams,
+                  working,
+                  slotTime,
+                  Phase2Validator.DEFAULT_PROTOCOL_MAJOR,
+                  ScriptPurposePlan.build(tx.transaction(), tx.witnessSet(), working))
+              : Phase2Validator.evaluateScripts(
+                  tx.transaction(),
+                  tx.witnessSet(),
+                  pparams,
+                  working,
+                  slotTime,
+                  Phase2Validator.DEFAULT_PROTOCOL_MAJOR,
+                  null);
       return r.valid()
           ? Optional.empty()
           : Optional.of("phase-2 script validation failed: " + String.join("; ", r.errors()));

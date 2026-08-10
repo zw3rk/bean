@@ -97,6 +97,23 @@ public final class Phase2Validator {
       Map<Transaction.Input, UtxoEntry> utxo,
       SlotTime slotTime,
       int protocolMajor) {
+    ScriptPurposePlan.Plan plan =
+        ScriptPurposePlan.enforce(tx, witnessSet, utxo, ScriptPurposePlan.enforcementConfigured());
+    return evaluateScripts(tx, witnessSet, pparams, utxo, slotTime, protocolMajor, plan);
+  }
+
+  /**
+   * Evaluate from an already-validated authoritative purpose plan when enforcement is enabled. A
+   * null plan preserves the legacy monitor path while the owner gate remains off.
+   */
+  static Result evaluateScripts(
+      Transaction tx,
+      WitnessSet witnessSet,
+      ProtocolParams pparams,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime,
+      int protocolMajor,
+      ScriptPurposePlan.Plan plan) {
 
     // Collect the witness-set Plutus scripts. (A redeemer's validator may instead be a *reference*
     // script resolved from the UTxO, so allScripts being empty does NOT mean "no phase-2".)
@@ -106,7 +123,10 @@ public final class Phase2Validator {
     allScripts.addAll(witnessSet.plutusV3Scripts());
 
     // No redeemers → no phase-2 scripts to run (deferred-authorized).
-    List<WitnessSet.Redeemer> redeemers = witnessSet.redeemers();
+    List<WitnessSet.Redeemer> redeemers =
+        plan == null
+            ? witnessSet.redeemers()
+            : plan.plutusPurposes().stream().map(ScriptPurposePlan.Purpose::redeemer).toList();
     if (redeemers.isEmpty()) {
       return new Result(true, List.of(), ExBudget.ZERO, new BitSet());
     }
@@ -122,7 +142,10 @@ public final class Phase2Validator {
       WitnessSet.Redeemer redeemer = redeemers.get(i);
 
       // Find the script for this redeemer
-      WitnessSet.PlutusScript script = findScript(redeemer, tx, allScripts, utxo);
+      WitnessSet.PlutusScript script =
+          plan == null
+              ? findScript(redeemer, tx, allScripts, utxo)
+              : plan.plutusPurposes().get(i).provider().plutus();
       if (script == null) {
         errors.add(
             "no Plutus script found for redeemer "
@@ -172,10 +195,13 @@ public final class Phase2Validator {
         totalCpu += result.budget().cpu();
         totalMem += result.budget().memory();
       } catch (Throwable e) {
-        // Fail CLOSED on ANY throwable, not just Exception (C1 / PLUTUS-3). The decode + eval run on
+        // Fail CLOSED on ANY throwable, not just Exception (C1 / PLUTUS-3). The decode + eval run
+        // on
         // the DeepStack, which rethrows Error, so a residual OutOfMemoryError / StackOverflowError
-        // from an adversarial script would otherwise ESCAPE a `catch (Exception)` and abort the whole
-        // block/mempool validation instead of failing just this redeemer. Marking the redeemer failed
+        // from an adversarial script would otherwise ESCAPE a `catch (Exception)` and abort the
+        // whole
+        // block/mempool validation instead of failing just this redeemer. Marking the redeemer
+        // failed
         // (allValid=false) treats the pathological script exactly as an invalid one.
         errors.add(
             "redeemer "
