@@ -87,6 +87,18 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
+   * Era-aware integrity check for one persisted volatile block. Implementations must bind the
+   * claimed block/hash/slot identity to the decoded header and body, and require the decoded
+   * previous hash to equal {@code expectedParentHash}. Returning {@code false} (or throwing) drops
+   * the entire recovered fragment before it becomes visible. Implementations are trusted node
+   * wiring and must not mutate the supplied arrays.
+   */
+  @FunctionalInterface
+  public interface VolatileRecoveryValidator {
+    boolean isValid(StoredBlock block, byte[] expectedParentHash);
+  }
+
+  /**
    * A block extending the chain: its position, hashes, the verbatim ns8 header, and the whole-block
    * bytes (the relay re-serves header and body byte-for-byte).
    */
@@ -134,6 +146,7 @@ public final class ChainDb implements AutoCloseable {
   // non-anchoring sidecar is discarded (degrading to the network re-follow), never grafted onto a
   // different chain. See VolatileFragmentStore + lode/research/consensus/fast-restart-rca.md.
   private final Path volatileFragmentFile;
+  private final VolatileRecoveryValidator volatileRecoveryValidator;
 
   private final Deque<StoredBlock> recent = new ArrayDeque<>();
   // Keyed by HashKey (content-addressed over the raw hash bytes), not a hex String, so a
@@ -229,18 +242,36 @@ public final class ChainDb implements AutoCloseable {
   private int deepReanchorPauses;
 
   public ChainDb(ImmutableDb immutable, int k) {
-    this(immutable, k, (SettleAppender) null, (Path) null);
+    this(immutable, k, (SettleAppender) null, (Path) null, null);
   }
 
   /**
-   * As {@link #ChainDb(ImmutableDb, int)} but with an on-disk sidecar for the ≤{@code k} volatile
-   * fragment ({@code volatileFragmentFile}), so the last-{@code k} window survives a restart:
-   * {@link #close()} persists it and this constructor reloads it, resuming the chain store at the
-   * VOLATILE (pre-restart) tip rather than the settled tip (fast-restart RCA part 2). Reload is
-   * fail-safe — a stale/corrupt/non-anchoring sidecar is discarded.
+   * As {@link #ChainDb(ImmutableDb, int)} but persists the ≤{@code k} volatile fragment to {@code
+   * volatileFragmentFile}. Recovery deliberately fails closed without the era-aware validator
+   * accepted by the four-argument constructor: the sidecar remains available for later integrated
+   * recovery, while this constructor discards it and network-refollows the last-k window.
    */
   public ChainDb(ImmutableDb immutable, int k, Path volatileFragmentFile) {
-    this(immutable, k, (SettleAppender) null, volatileFragmentFile);
+    this(immutable, k, (SettleAppender) null, volatileFragmentFile, null);
+  }
+
+  /**
+   * As {@link #ChainDb(ImmutableDb, int, Path)}, with the validator required to expose a recovered
+   * volatile suffix. The sidecar is still persisted when no validator is supplied to the
+   * three-argument constructor, but recovery then fails closed to network re-follow.
+   */
+  public ChainDb(
+      ImmutableDb immutable,
+      int k,
+      Path volatileFragmentFile,
+      VolatileRecoveryValidator volatileRecoveryValidator) {
+    this(
+        immutable,
+        k,
+        (SettleAppender) null,
+        volatileFragmentFile,
+        java.util.Objects.requireNonNull(
+            volatileRecoveryValidator, "volatileRecoveryValidator"));
   }
 
   /**
@@ -248,7 +279,7 @@ public final class ChainDb implements AutoCloseable {
    * null} appender selects the production {@code immutable::append}. No volatile-fragment sidecar.
    */
   ChainDb(ImmutableDb immutable, int k, SettleAppender settleAppender) {
-    this(immutable, k, settleAppender, (Path) null);
+    this(immutable, k, settleAppender, (Path) null, null);
   }
 
   /**
@@ -261,7 +292,23 @@ public final class ChainDb implements AutoCloseable {
    * step, after every field is set (so {@code this} is fully built before it is published to them).
    */
   ChainDb(ImmutableDb immutable, int k, SettleAppender settleAppender, Path volatileFragmentFile) {
-    this(immutable, k, settleAppender, volatileFragmentFile, immutable::sync, SYNC_INTERVAL_MS);
+    this(immutable, k, settleAppender, volatileFragmentFile, null);
+  }
+
+  private ChainDb(
+      ImmutableDb immutable,
+      int k,
+      SettleAppender settleAppender,
+      Path volatileFragmentFile,
+      VolatileRecoveryValidator volatileRecoveryValidator) {
+    this(
+        immutable,
+        k,
+        settleAppender,
+        volatileFragmentFile,
+        volatileRecoveryValidator,
+        immutable::sync,
+        SYNC_INTERVAL_MS);
   }
 
   /** Package-private constructor with injectable durability-sync behavior and cadence for tests. */
@@ -272,12 +319,31 @@ public final class ChainDb implements AutoCloseable {
       Path volatileFragmentFile,
       DurabilitySync durabilitySync,
       long syncIntervalMillis) {
+    this(
+        immutable,
+        k,
+        settleAppender,
+        volatileFragmentFile,
+        null,
+        durabilitySync,
+        syncIntervalMillis);
+  }
+
+  private ChainDb(
+      ImmutableDb immutable,
+      int k,
+      SettleAppender settleAppender,
+      Path volatileFragmentFile,
+      VolatileRecoveryValidator volatileRecoveryValidator,
+      DurabilitySync durabilitySync,
+      long syncIntervalMillis) {
     if (syncIntervalMillis <= 0) {
       throw new IllegalArgumentException("syncIntervalMillis must be positive");
     }
     this.immutable = immutable;
     this.k = k;
     this.volatileFragmentFile = volatileFragmentFile;
+    this.volatileRecoveryValidator = volatileRecoveryValidator;
     this.durabilitySync = durabilitySync;
     this.syncIntervalMillis = syncIntervalMillis;
     // Production: append the settling (k-deep, already-on-network) block WITHOUT fsync; the
@@ -1416,7 +1482,8 @@ public final class ChainDb implements AutoCloseable {
     if (volatileFragmentFile == null) {
       return;
     }
-    Optional<VolatileFragmentStore.Loaded> loaded = VolatileFragmentStore.read(volatileFragmentFile);
+    Optional<VolatileFragmentStore.Loaded> loaded =
+        VolatileFragmentStore.read(volatileFragmentFile, k);
     if (loaded.isEmpty()) {
       return; // absent, wrong-format, or corrupt sidecar — nothing to resume (network re-follow)
     }
@@ -1432,34 +1499,44 @@ public final class ChainDb implements AutoCloseable {
               + " the network%n");
       return;
     }
+    if (volatileRecoveryValidator == null) {
+      System.err.printf(
+          "↻ fast-restart: volatile-fragment recovery has no era-aware integrity validator —"
+              + " discarding it; the last-k window will be re-followed from the network%n");
+      return;
+    }
     long expectedNo = immutable.tipNumber().orElse(-1L) + 1; // first volatile block = settledTip + 1
+    byte[] expectedParentHash = settledTipHash;
     for (StoredBlock b : blocks) {
       if (b.blockNo() != expectedNo) {
         System.err.printf(
             "↻ fast-restart: volatile-fragment sidecar is non-contiguous at block %d (expected %d)"
                 + " — discarding it; the last-k window will be re-followed from the network%n",
             b.blockNo(), expectedNo);
-        recent.clear();
-        recentByHash.clear();
-        recentByNumber.clear();
         return;
       }
+      boolean valid;
+      try {
+        valid = volatileRecoveryValidator.isValid(b, expectedParentHash.clone());
+      } catch (RuntimeException invalid) {
+        valid = false;
+      }
+      if (!valid) {
+        System.err.printf(
+            "↻ fast-restart: volatile-fragment block %d fails header/body/hash/parent integrity —"
+                + " discarding the whole fragment; the last-k window will be re-followed from the"
+                + " network%n",
+            b.blockNo());
+        return;
+      }
+      expectedParentHash = b.hash();
+      expectedNo++;
+    }
+    // Publish only after the complete suffix has passed every structural and era-aware check.
+    for (StoredBlock b : blocks) {
       recent.addLast(b);
       recentByHash.put(key(b.hash()), b);
       recentByNumber.put(b.blockNo(), b);
-      expectedNo++;
-    }
-    if (recent.size() > k) {
-      // The settler always drains beyond-k before close, so a >k sidecar is malformed — refuse it
-      // rather than seed an over-deep, wrongly-rollback-able fragment.
-      System.err.printf(
-          "↻ fast-restart: volatile-fragment sidecar holds %d blocks (> k=%d) — discarding it as"
-              + " malformed%n",
-          recent.size(), k);
-      recent.clear();
-      recentByHash.clear();
-      recentByNumber.clear();
-      return;
     }
     System.out.printf(
         "↻ fast-restart: reloaded %d volatile block(s) from disk [block %d → %d, slot %d → %d] — the"

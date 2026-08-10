@@ -38,11 +38,14 @@ import java.io.UncheckedIOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.AbstractMap;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -80,6 +83,12 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
 
   /** Flush the overlay's settled prefix to disk every this many applied blocks. */
   private static final int FLUSH_EVERY = 500;
+
+  private static final int CHECKPOINT_VERSION = 1;
+  private static final int CHECKPOINT_ARITY = 2;
+  private static final int POINT_ARITY = 2;
+  private static final int POINT_HASH_BYTES = 32;
+  private static final int MAX_CHECKPOINT_BYTES = 1024;
 
   private final Path
       tables; // the snapshot UTxO-HD table, scanned by-address; null without a snapshot
@@ -176,7 +185,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     this.head = LedgerHandle.base(settled);
     this.settledPoint = basePoint;
     this.currentPoint = basePoint;
-    if (pointFile != null && Files.isRegularFile(pointFile)) {
+    if (pointFile != null && Files.isRegularFile(pointFile, LinkOption.NOFOLLOW_LINKS)) {
       loadCheckpoint();
     }
   }
@@ -941,13 +950,32 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     if (pointFile == null || point == null) {
       return;
     }
-    CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(1); // [version, point]
+    if (point.slot() < 0 || point.hash() == null || point.hash().length != POINT_HASH_BYTES) {
+      throw new IllegalArgumentException("invalid UTxO checkpoint point identity");
+    }
+    CborWriter w =
+        new CborWriter()
+            .writeArrayHeader(CHECKPOINT_ARITY)
+            .writeUInt(CHECKPOINT_VERSION); // [version, point]
     writePoint(w, point);
+    Path absolute = pointFile.toAbsolutePath();
+    Path parent = absolute.getParent();
     try {
-      Path tmp = pointFile.resolveSibling(pointFile.getFileName() + ".tmp");
-      Files.write(tmp, w.toByteArray());
-      Files.move(
-          tmp, pointFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+      Files.createDirectories(parent);
+      Path tmp = Files.createTempFile(parent, pointFile.getFileName() + ".", ".tmp");
+      try {
+        Files.write(tmp, w.toByteArray(), StandardOpenOption.TRUNCATE_EXISTING);
+        try (FileChannel channel = FileChannel.open(tmp, StandardOpenOption.WRITE)) {
+          channel.force(true);
+        }
+        Files.move(
+            tmp, absolute, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        try (FileChannel directory = FileChannel.open(parent, StandardOpenOption.READ)) {
+          directory.force(true);
+        }
+      } finally {
+        Files.deleteIfExists(tmp);
+      }
     } catch (IOException e) {
       throw new UncheckedIOException("persisting UTxO resume point " + pointFile + " failed", e);
     }
@@ -969,10 +997,17 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    */
   private void loadCheckpoint() {
     try {
-      CborReader r = new CborReader(MemorySegment.ofArray(Files.readAllBytes(pointFile)));
-      r.readArrayHeader();
-      r.readUInt(); // version
+      CborReader r = new CborReader(MemorySegment.ofArray(readCheckpointBytes()));
+      if (r.readArrayHeader() != CHECKPOINT_ARITY) {
+        throw new IOException("invalid checkpoint envelope arity");
+      }
+      if (r.readUInt() != CHECKPOINT_VERSION) {
+        throw new IOException("unsupported checkpoint version");
+      }
       LedgerPoint p = readPoint(r);
+      if (r.hasRemaining()) {
+        throw new IOException("trailing bytes after checkpoint");
+      }
       long flushed = overlay.highestFlushedSlot();
       // The checkpoint must match the runs it claims to resume over (slot == highestFlushedSlot);
       // a genesis/origin checkpoint (slot 0) over never-flushed runs (flushed == -1) is consistent
@@ -983,8 +1018,36 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
         currentPoint = p;
       }
       // else: keep the base-seeded settledPoint/currentPoint — resume rebuilds from the base.
-    } catch (IOException e) {
+    } catch (IOException | RuntimeException e) {
       // a corrupt/unreadable checkpoint just means we resume from the snapshot base
+    }
+  }
+
+  private byte[] readCheckpointBytes() throws IOException {
+    BasicFileAttributes attributes =
+        Files.readAttributes(pointFile, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+    if (!attributes.isRegularFile()
+        || attributes.isSymbolicLink()
+        || attributes.size() < 1
+        || attributes.size() > MAX_CHECKPOINT_BYTES) {
+      throw new IOException("UTxO checkpoint is not a bounded regular file");
+    }
+    try (FileChannel channel =
+        FileChannel.open(pointFile, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+      long size = channel.size();
+      if (size < 1 || size > MAX_CHECKPOINT_BYTES) {
+        throw new IOException("UTxO checkpoint size changed or is out of range");
+      }
+      ByteBuffer encoded = ByteBuffer.allocate(Math.toIntExact(size));
+      while (encoded.hasRemaining()) {
+        if (channel.read(encoded) < 0) {
+          throw new IOException("truncated UTxO checkpoint");
+        }
+      }
+      if (channel.read(ByteBuffer.allocate(1)) != -1) {
+        throw new IOException("UTxO checkpoint grew while reading");
+      }
+      return encoded.array();
     }
   }
 
@@ -1084,9 +1147,15 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   }
 
   private static LedgerPoint readPoint(CborReader r) {
-    r.readArrayHeader();
+    if (r.readArrayHeader() != POINT_ARITY) {
+      throw new IllegalArgumentException("invalid checkpoint point arity");
+    }
     long slot = r.readUInt();
-    return new LedgerPoint(slot, r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+    byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    if (slot < 0 || hash.length != POINT_HASH_BYTES) {
+      throw new IllegalArgumentException("invalid checkpoint point identity");
+    }
+    return new LedgerPoint(slot, hash);
   }
 
   /** A MemPack TxIn key: 32-byte tx id followed by the big-endian TxIx. */

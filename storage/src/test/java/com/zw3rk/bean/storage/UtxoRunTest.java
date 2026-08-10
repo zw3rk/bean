@@ -214,4 +214,40 @@ class UtxoRunTest {
     java.nio.file.Files.write(idx, bytes);
     assertThrows(StorageException.class, () -> UtxoRun.open(dir, "r"));
   }
+
+  @Test
+  void aParseValidCorruptBloomCannotHideAValueOrTombstone(@TempDir Path dir) throws Exception {
+    UtxoRun.build(
+            dir,
+            "r",
+            List.of(
+                    UtxoRun.Entry.of(txId(1), 0, new byte[] {42}),
+                    UtxoRun.Entry.tombstone(txId(2), 0))
+                .iterator(),
+            BPK)
+        .close();
+    Path bloom = dir.resolve("r.bloom");
+    byte[] bytes = java.nio.file.Files.readAllBytes(bloom);
+    java.util.Arrays.fill(bytes, BloomFilter.HEADER_BYTES, bytes.length, (byte) 0);
+    java.nio.file.Files.write(bloom, bytes);
+
+    try (UtxoRun run = UtxoRun.open(dir, "r")) {
+      assertArrayEquals(new byte[] {42}, value(run.get(txId(1), 0)));
+      assertInstanceOf(UtxoLookup.Tombstone.class, run.get(txId(2), 0));
+    }
+  }
+
+  @Test
+  void aParseValidCorruptBloomDoesNotInventAnAbsentKey(@TempDir Path dir) throws Exception {
+    UtxoRun.build(dir, "r", List.of(UtxoRun.Entry.of(txId(1), 0, new byte[] {42})).iterator(), BPK)
+        .close();
+    Path bloom = dir.resolve("r.bloom");
+    byte[] bytes = java.nio.file.Files.readAllBytes(bloom);
+    java.util.Arrays.fill(bytes, BloomFilter.HEADER_BYTES, bytes.length, (byte) 0);
+    java.nio.file.Files.write(bloom, bytes);
+
+    try (UtxoRun run = UtxoRun.open(dir, "r")) {
+      assertInstanceOf(UtxoLookup.Absent.class, run.get(txId(99), 0));
+    }
+  }
 }

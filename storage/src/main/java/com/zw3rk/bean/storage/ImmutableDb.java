@@ -253,8 +253,11 @@ public final class ImmutableDb implements AutoCloseable {
   /** Force buffered appends to disk — call after a batch of {@code append(..., false)}. */
   public synchronized void sync() {
     requireWritable("sync");
-    active.sync();
-    fsyncs.incrementAndGet();
+    for (Segment segment : segments.values()) {
+      if (segment.sync()) {
+        fsyncs.incrementAndGet();
+      }
+    }
   }
 
   /**
@@ -585,17 +588,28 @@ public final class ImmutableDb implements AutoCloseable {
     Long previousSlot = null;
     boolean previousSlotWasRepeat = false;
     Integer previousSegment = null;
+    int highestSegment = ids.get(ids.size() - 1);
     for (int id : ids) {
-      if (strict && previousSegment != null && id != previousSegment + 1) {
+      if (previousSegment != null && id != previousSegment + 1) {
         throw new StorageException(
             "discontinuous immutable segment ids: " + previousSegment + " then " + id);
       }
       previousSegment = id;
       Segment seg = openSegment(id);
       long remaining = maxBlocks - attemptedRecords;
-      List<Segment.Located> located = strict ? seg.scanStrict(remaining) : seg.scan(remaining);
+      List<Segment.Located> located =
+          strict
+              ? seg.scanStrict(remaining)
+              : id == highestSegment ? seg.scan(remaining) : seg.scanComplete(remaining);
       for (Segment.Located loc : located) {
-        if (strict && previousBlock != null) {
+        if (loc.blockNo() < 0 || loc.slotNo() < 0) {
+          throw new StorageException(
+              "negative immutable record identity: block="
+                  + loc.blockNo()
+                  + " slot="
+                  + loc.slotNo());
+        }
+        if (previousBlock != null) {
           // A settled record is numbered by its dense storage position (ChainStore.nextBlockNo),
           // not by the chain's block number, so positions are exactly contiguous — a Byron EBB
           // occupies its own position like any other block. Reject a repeat here, in scan order,
@@ -614,8 +628,8 @@ public final class ImmutableDb implements AutoCloseable {
                     + loc.blockNo());
           }
         }
-        boolean slotRepeats = strict && previousSlot != null && loc.slotNo() == previousSlot;
-        if (strict && previousSlot != null && loc.slotNo() < previousSlot) {
+        boolean slotRepeats = previousSlot != null && loc.slotNo() == previousSlot;
+        if (previousSlot != null && loc.slotNo() < previousSlot) {
           throw new StorageException(
               "decreasing immutable slots: " + previousSlot + " then " + loc.slotNo());
         }

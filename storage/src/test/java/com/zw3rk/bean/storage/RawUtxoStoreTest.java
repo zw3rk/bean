@@ -19,6 +19,7 @@ package com.zw3rk.bean.storage;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -89,6 +90,38 @@ class RawUtxoStoreTest {
     try (var store = RawUtxoStore.open(dir)) {
       assertEquals(1, store.size());
       assertArrayEquals(new byte[] {42}, store.get(txId(5), 0).orElseThrow());
+    }
+  }
+
+  @Test
+  void openRejectsANegativeDiskCountBeforeMappingRecords(@TempDir Path dir) throws Exception {
+    RawUtxoStore.build(dir, List.of(entry(5, 0, (byte) 42)).iterator()).close();
+    Path index = dir.resolve("utxo.idx");
+    byte[] encoded = Files.readAllBytes(index);
+    ByteBuffer.wrap(encoded).putLong(8, -1L);
+    Files.write(index, encoded);
+
+    assertThrows(StorageException.class, () -> RawUtxoStore.open(dir));
+  }
+
+  @Test
+  void openRejectsAnOverflowingDiskCountBeforeMappingRecords(@TempDir Path dir) throws Exception {
+    RawUtxoStore.build(dir, List.of(entry(5, 0, (byte) 42)).iterator()).close();
+    Path index = dir.resolve("utxo.idx");
+    byte[] encoded = Files.readAllBytes(index);
+    ByteBuffer.wrap(encoded).putLong(8, Long.MAX_VALUE);
+    Files.write(index, encoded);
+
+    assertThrows(StorageException.class, () -> RawUtxoStore.open(dir));
+  }
+
+  @Test
+  void checkedDiskArithmeticStillOpensAValidStore(@TempDir Path dir) throws Exception {
+    RawUtxoStore.build(dir, List.of(entry(5, 0, (byte) 42)).iterator()).close();
+
+    try (RawUtxoStore reopened = RawUtxoStore.open(dir)) {
+      assertEquals(1, reopened.size());
+      assertArrayEquals(new byte[] {42}, reopened.get(txId(5), 0).orElseThrow());
     }
   }
 

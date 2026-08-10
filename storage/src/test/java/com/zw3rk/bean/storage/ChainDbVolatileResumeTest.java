@@ -21,8 +21,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -49,7 +52,7 @@ final class ChainDbVolatileResumeTest {
   private static ChainDb.Block block(int n) {
     byte[] prev = n == 0 ? new byte[0] : hash(n - 1);
     return new ChainDb.Block(
-        n, 100L * n, hash(n), prev, new byte[] {(byte) (n + 100)}, new byte[] {(byte) n});
+        n, 100L * n, hash(n), prev, syntheticHeader(n, prev), new byte[] {(byte) n});
   }
 
   /** A fork block at height {@code n} extending {@code prev}, distinguished by its hash tag. */
@@ -58,12 +61,36 @@ final class ChainDbVolatileResumeTest {
     h[31] = (byte) n;
     h[30] = (byte) tag; // fork discriminator so the fork hash differs from the canonical one
     byte[] prevHash = prev < 0 ? new byte[0] : hash(prev);
-    return new ChainDb.Block(n, 100L * n + tag, h, prevHash, new byte[] {(byte) (n + 100)}, new byte[] {(byte) n});
+    return new ChainDb.Block(
+        n, 100L * n + tag, h, prevHash, syntheticHeader(n, prevHash), new byte[] {(byte) n});
+  }
+
+  private static byte[] syntheticHeader(int n, byte[] prevHash) {
+    byte[] header = new byte[1 + prevHash.length];
+    header[0] = (byte) (n + 100);
+    System.arraycopy(prevHash, 0, header, 1, prevHash.length);
+    return header;
   }
 
   private static ChainDb open(Path dir, int k) {
     return new ChainDb(
-        new ImmutableDb(dir.resolve("immutable")), k, dir.resolve("volatile-fragment"));
+        new ImmutableDb(dir.resolve("immutable")),
+        k,
+        dir.resolve("volatile-fragment"),
+        ChainDbVolatileResumeTest::validPersistedBlock);
+  }
+
+  private static boolean validPersistedBlock(StoredBlock block, byte[] expectedParentHash) {
+    if (block.body().length != 1 || block.header().length != 1 + expectedParentHash.length) {
+      return false;
+    }
+    int n = Byte.toUnsignedInt(block.body()[0]);
+    return block.blockNo() == n
+        && block.slotNo() == 100L * n
+        && block.header()[0] == (byte) (n + 100)
+        && Arrays.equals(
+            Arrays.copyOfRange(block.header(), 1, block.header().length), expectedParentHash)
+        && Arrays.equals(block.hash(), hash(n));
   }
 
   @Test
@@ -173,6 +200,81 @@ final class ChainDbVolatileResumeTest {
           2,
           db.tip().orElseThrow().blockNo(),
           "a corrupt sidecar is ignored; the tip falls back to the settled tip (network re-follow)");
+    }
+  }
+
+  @Test
+  void discardsAnAuthenticatedFragmentWhoseClaimedHashDoesNotMatchItsPayload(@TempDir Path dir)
+      throws Exception {
+    try (ChainDb db = open(dir, 2)) {
+      for (int i = 0; i < 5; i++) {
+        db.addBlock(block(i));
+      }
+      db.awaitSettled();
+    }
+    Path file = dir.resolve("volatile-fragment");
+    VolatileFragmentStore.Loaded loaded = VolatileFragmentStore.read(file, 2).orElseThrow();
+    StoredBlock first = loaded.blocks().get(0);
+    StoredBlock wrongHash =
+        new StoredBlock(
+            first.blockNo(), first.slotNo(), hash(99), first.header(), first.body());
+    VolatileFragmentStore.write(
+        file, loaded.anchorHash(), List.of(wrongHash, loaded.blocks().get(1)));
+
+    try (ChainDb db = open(dir, 2)) {
+      assertEquals(
+          2,
+          db.tip().orElseThrow().blockNo(),
+          "an authenticated but false claimed identity must not be exposed after recovery");
+    }
+  }
+
+  @Test
+  void discardsAnAuthenticatedFragmentThatDoesNotLinkToItsSettledParent(@TempDir Path dir)
+      throws Exception {
+    try (ChainDb db = open(dir, 2)) {
+      for (int i = 0; i < 5; i++) {
+        db.addBlock(block(i));
+      }
+      db.awaitSettled();
+    }
+    Path file = dir.resolve("volatile-fragment");
+    VolatileFragmentStore.Loaded loaded = VolatileFragmentStore.read(file, 2).orElseThrow();
+    StoredBlock first = loaded.blocks().get(0);
+    StoredBlock wrongLink =
+        new StoredBlock(
+            first.blockNo(),
+            first.slotNo(),
+            first.hash(),
+            syntheticHeader((int) first.blockNo(), hash(99)),
+            first.body());
+    VolatileFragmentStore.write(
+        file, loaded.anchorHash(), List.of(wrongLink, loaded.blocks().get(1)));
+
+    try (ChainDb db = open(dir, 2)) {
+      assertEquals(
+          2,
+          db.tip().orElseThrow().blockNo(),
+          "an authenticated but non-linking suffix must not be exposed after recovery");
+    }
+  }
+
+  @Test
+  void sidecarWithoutARecoveryValidatorPersistsButFailsClosedOnReopen(@TempDir Path dir) {
+    Path sidecar = dir.resolve("volatile-fragment");
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2, sidecar)) {
+      for (int i = 0; i < 5; i++) {
+        db.addBlock(block(i));
+      }
+      db.awaitSettled();
+    }
+    assertTrue(Files.exists(sidecar), "the unvalidated constructor must still persist the sidecar");
+
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2, sidecar)) {
+      assertEquals(
+          2,
+          db.tip().orElseThrow().blockNo(),
+          "without an era-aware validator recovery must discard and network-refollow");
     }
   }
 

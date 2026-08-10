@@ -28,6 +28,7 @@ import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.LsmUtxoStore;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.lang.foreign.MemorySegment;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -232,7 +233,11 @@ class SnapshotUtxoLsmTest {
       LsmUtxoStore overlay = LsmUtxoStore.create(overlayDir, BPK);
       SnapshotUtxoLsm utxo =
           new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 2160, 500, pointFile);
-      utxo.apply(new LedgerPoint(100, new byte[] {7}), block);
+      // Persisted LedgerPoint hashes use the exact 32-byte production schema; retain tag 7 at byte
+      // 31.
+      byte[] checkpointHash = new byte[32];
+      checkpointHash[31] = 7;
+      utxo.apply(new LedgerPoint(100, checkpointHash), block);
       utxo.persist(); // flush the overlay + checkpoint the resume point
       assertEquals(100, utxo.resumePoint().slot());
       overlay.close();
@@ -246,6 +251,88 @@ class SnapshotUtxoLsmTest {
       assertEquals(
           1, mapSize(resumed.byTxIn(txInQuery(newTxId, 0))), "created output durable after reopen");
       reopened.close();
+    }
+  }
+
+  @Test
+  void checkpointWriterRejectsANon32BytePointBeforePublishingIt(@TempDir Path dir)
+      throws Exception {
+    Path pointFile = dir.resolve("overlay-point");
+    LedgerPoint basePoint = new LedgerPoint(50, new byte[32]);
+    try (RawUtxoStore base =
+            RawUtxoStore.build(dir.resolve("base"), java.util.Collections.emptyIterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
+      SnapshotUtxoLsm utxo =
+          new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 2160, 500, pointFile);
+
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> utxo.checkpointResume(new LedgerPoint(100, new byte[] {7}), false));
+      assertFalse(Files.exists(pointFile), "an unreadable checkpoint must never be published");
+    }
+  }
+
+  @Test
+  void malformedCheckpointFallsBackToTheBasePoint(@TempDir Path dir) throws Exception {
+    Path pointFile = dir.resolve("overlay-point");
+    Files.write(pointFile, new byte[] {(byte) 0x82}); // truncated [version, point]
+    LedgerPoint basePoint = new LedgerPoint(50, new byte[32]);
+    try (RawUtxoStore base =
+            RawUtxoStore.build(dir.resolve("base"), java.util.Collections.emptyIterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
+      SnapshotUtxoLsm resumed =
+          new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 2160, 500, pointFile);
+
+      assertEquals(basePoint, resumed.resumePoint());
+    }
+  }
+
+  @Test
+  void exactValidCheckpointStillResumes(@TempDir Path dir) throws Exception {
+    Path pointFile = dir.resolve("overlay-point");
+    byte[] checkpoint =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(1)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(new byte[32])
+            .toByteArray();
+    Files.write(pointFile, checkpoint);
+    LedgerPoint basePoint = new LedgerPoint(50, new byte[32]);
+    try (RawUtxoStore base =
+            RawUtxoStore.build(dir.resolve("base"), java.util.Collections.emptyIterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
+      SnapshotUtxoLsm resumed =
+          new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 2160, 500, pointFile);
+
+      assertEquals(0, resumed.resumePoint().slot());
+      assertArrayEquals(new byte[32], resumed.resumePoint().hash());
+    }
+  }
+
+  @Test
+  void linkedCheckpointIsNotFollowed(@TempDir Path dir) throws Exception {
+    Path target =
+        Files.write(
+            dir.resolve("outside-point"),
+            new CborWriter()
+                .writeArrayHeader(2)
+                .writeUInt(1)
+                .writeArrayHeader(2)
+                .writeUInt(0)
+                .writeBytes(new byte[32])
+                .toByteArray());
+    Path pointFile = dir.resolve("overlay-point");
+    Files.createSymbolicLink(pointFile, target);
+    LedgerPoint basePoint = new LedgerPoint(50, new byte[32]);
+    try (RawUtxoStore base =
+            RawUtxoStore.build(dir.resolve("base"), java.util.Collections.emptyIterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
+      SnapshotUtxoLsm resumed =
+          new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 2160, 500, pointFile);
+
+      assertEquals(basePoint, resumed.resumePoint());
     }
   }
 

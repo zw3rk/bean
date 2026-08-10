@@ -79,6 +79,7 @@ final class Segment implements AutoCloseable {
   private long firstSlot = -1;
   private long lastSlot = -1;
   private volatile boolean retired;
+  private boolean dirty;
 
   /** Open (creating if absent) the segment file. The caller must {@link #scan} before appending. */
   Segment(int id, Path file) {
@@ -187,10 +188,20 @@ final class Segment implements AutoCloseable {
    * are corruption rather than a tail to discard.
    */
   List<Located> scanStrict(long maximumRecords) {
-    return scan(maximumRecords, true);
+    return scan(maximumRecords, true, true);
+  }
+
+  /** Writable recovery scan for a sealed segment: every byte must form a complete record. */
+  List<Located> scanComplete(long maximumRecords) {
+    return scan(maximumRecords, true, true);
   }
 
   private List<Located> scan(long maximumRecords, boolean strict) {
+    return scan(maximumRecords, strict, strict);
+  }
+
+  private List<Located> scan(
+      long maximumRecords, boolean strictIdentity, boolean requireCompleteTail) {
     if (maximumRecords < 0) {
       throw new IllegalArgumentException("maximumRecords must be non-negative");
     }
@@ -208,7 +219,7 @@ final class Segment implements AutoCloseable {
         long blockNo = prefix.getLong();
         long slotNo = prefix.getLong();
         int hashLen = prefix.getInt();
-        if (strict && (blockNo < 0 || slotNo < 0 || hashLen != 32)) {
+        if (strictIdentity && (blockNo < 0 || slotNo < 0 || hashLen != 32)) {
           throw new StorageException(
               "invalid settled record identity in "
                   + file
@@ -244,7 +255,7 @@ final class Segment implements AutoCloseable {
         observe(blockNo, slotNo);
         pos = bodyAt + bodyLen;
       }
-      if (strict && pos != fileSize) {
+      if (requireCompleteTail && pos != fileSize) {
         throw new StorageException(
             "truncated or corrupt settled record tail in " + file + " at " + pos + "/" + fileSize);
       }
@@ -284,6 +295,9 @@ final class Segment implements AutoCloseable {
       appendOffset = writeFullyAt(suffix, p);
       if (fsync) {
         channel.force(false); // fsync the settled block so a crash cannot lose it (C-2)
+        dirty = false;
+      } else {
+        dirty = true;
       }
       observe(blockNo, slotNo);
       // Clone the hash into the Located (→ the long-lived heap index Entry). This IS a true trust
@@ -298,12 +312,17 @@ final class Segment implements AutoCloseable {
   }
 
   /** Force buffered appends to disk — call after a batch of {@code append(..., false)}. */
-  void sync() {
+  boolean sync() {
     if (readOnly) {
       throw new IllegalStateException("read-only immutable segment cannot sync");
     }
+    if (!dirty) {
+      return false;
+    }
     try {
       channel.force(false);
+      dirty = false;
+      return true;
     } catch (IOException e) {
       throw new StorageException("fsync of segment " + file + " failed", e);
     }

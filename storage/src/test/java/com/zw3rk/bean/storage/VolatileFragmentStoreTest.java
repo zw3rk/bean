@@ -29,10 +29,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * The {@link VolatileFragmentStore} on-disk codec — the ≤{@code k} volatile-fragment sidecar for the
- * fast-restart resume (RCA part 2). Positive: a write→read round-trip preserves the anchor and every
- * block byte-exactly. Negative: an absent, wrong-magic, or truncated/corrupt file decodes to {@link
- * Optional#empty()} rather than throwing — a damaged sidecar is ignored, never a hard failure.
+ * The {@link VolatileFragmentStore} on-disk codec — the ≤{@code k} volatile-fragment sidecar for
+ * the fast-restart resume (RCA part 2). Positive: a write→read round-trip preserves the anchor and
+ * every block byte-exactly. Negative: an absent, wrong-magic, or truncated/corrupt file decodes to
+ * {@link Optional#empty()} rather than throwing — a damaged sidecar is ignored, never a hard
+ * failure.
  */
 final class VolatileFragmentStoreTest {
 
@@ -108,5 +109,47 @@ final class VolatileFragmentStoreTest {
     assertTrue(
         VolatileFragmentStore.read(file).isEmpty(),
         "a truncated tail is ignored (the whole sidecar), never a partial/throwing read");
+  }
+
+  @Test
+  void aParseValidBodyMutationInvalidatesTheWholeFragment(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("vf");
+    VolatileFragmentStore.write(file, new byte[] {5}, List.of(sb(1), sb(2)));
+    byte[] encoded = Files.readAllBytes(file);
+    encoded[encoded.length - 1] ^= 1;
+    Files.write(file, encoded);
+
+    assertTrue(
+        VolatileFragmentStore.read(file).isEmpty(),
+        "an integrity failure must discard the exact persisted suffix");
+  }
+
+  @Test
+  void anIntegrityProtectedFragmentStillRoundTrips(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("vf");
+    VolatileFragmentStore.write(file, new byte[] {5}, List.of(sb(1), sb(2)));
+
+    Optional<VolatileFragmentStore.Loaded> loaded = VolatileFragmentStore.read(file);
+    assertTrue(loaded.isPresent());
+    assertEquals(2, loaded.orElseThrow().blocks().size());
+    assertArrayEquals(sb(2).body(), loaded.orElseThrow().blocks().get(1).body());
+  }
+
+  @Test
+  void blockCountIsBoundedBeforeFragmentMaterialization(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("vf");
+    VolatileFragmentStore.write(file, new byte[] {5}, List.of(sb(1), sb(2)));
+
+    assertTrue(VolatileFragmentStore.read(file, 1).isEmpty());
+    assertEquals(2, VolatileFragmentStore.read(file, 2).orElseThrow().blocks().size());
+  }
+
+  @Test
+  void trailingBytesInvalidateTheWholeFragment(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("vf");
+    VolatileFragmentStore.write(file, new byte[] {5}, List.of(sb(1)));
+    Files.write(file, new byte[] {99}, java.nio.file.StandardOpenOption.APPEND);
+
+    assertTrue(VolatileFragmentStore.read(file).isEmpty());
   }
 }

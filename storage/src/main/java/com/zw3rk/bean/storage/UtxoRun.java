@@ -53,7 +53,9 @@ import java.util.List;
  *       its value (the raw TxOut CBOR, verbatim, so query results stay byte-exact with a stock
  *       node).
  *   <li>{@code <name>.bloom} — the {@link BloomFilter} over <i>all</i> keys (present and
- *       tombstoned), so a run that the filter rules out is skipped without touching the index.
+ *       tombstoned). It remains part of the run format, but is not authoritative until the three
+ *       files gain cross-bound integrity metadata; lookups confirm against the index so corrupt
+ *       Bloom bits can never hide a value or tombstone.
  * </ul>
  *
  * <p>Byte-oriented like {@link RawUtxoStore} (keys {@code (txId,ix)}, opaque {@code byte[]} values)
@@ -82,21 +84,14 @@ public final class UtxoRun implements AutoCloseable {
   private final Arena arena; // owns the three mmap'd segments; released on close()
   private final MemorySegment index; // the whole <name>.idx file
   private final MemorySegment data; // the whole <name>.dat file (NULL when no present bytes)
-  private final BloomFilter bloom;
   private final long count;
 
   private UtxoRun(
-      String name,
-      Arena arena,
-      MemorySegment index,
-      MemorySegment data,
-      BloomFilter bloom,
-      long count) {
+      String name, Arena arena, MemorySegment index, MemorySegment data, long count) {
     this.name = name;
     this.arena = arena;
     this.index = index;
     this.data = data;
-    this.bloom = bloom;
     this.count = count;
   }
 
@@ -585,8 +580,8 @@ public final class UtxoRun implements AutoCloseable {
       }
       long dataSize = regularFileSize(datPath);
       MemorySegment dat = dataSize == 0 ? MemorySegment.NULL : mapReadOnly(arena, datPath);
-      BloomFilter bloom = BloomFilter.open(mapReadOnly(arena, bloomPath));
-      return new UtxoRun(name, arena, idx, dat, bloom, count);
+      BloomFilter.open(mapReadOnly(arena, bloomPath));
+      return new UtxoRun(name, arena, idx, dat, count);
     } catch (IOException | RuntimeException e) {
       arena.close();
       throw e;
@@ -627,11 +622,11 @@ public final class UtxoRun implements AutoCloseable {
       long dataSize = directory.regularFileSize(datName);
       MemorySegment dat =
           dataSize == 0 ? MemorySegment.NULL : mapReadOnly(arena, directory, datName);
-      BloomFilter bloom = BloomFilter.open(mapReadOnly(arena, directory, bloomName));
+      BloomFilter.open(mapReadOnly(arena, directory, bloomName));
       directory.requireRegular(idxName);
       directory.requireRegular(datName);
       directory.requireRegular(bloomName);
-      return new UtxoRun(name, arena, idx, dat, bloom, count);
+      return new UtxoRun(name, arena, idx, dat, count);
     } catch (IOException | RuntimeException failure) {
       arena.close();
       throw failure;
@@ -670,12 +665,12 @@ public final class UtxoRun implements AutoCloseable {
   /** The 3-state lookup at {@code (txId, ix)}: present value, tombstone, or absent. */
   public UtxoLookup get(byte[] txId, long ix) {
     byte[] k = key(txId, ix);
-    if (!bloom.mightContain(h1(k), h2(k))) {
-      return UtxoLookup.ABSENT; // the filter never yields a false negative
-    }
+    // The three run files have no cross-bound integrity metadata yet, so a parse-valid Bloom cannot
+    // be trusted to rule a key out. Confirm every answer against the authoritative sorted index;
+    // this avoids both false negatives and an O(total-records) eager validation scan at startup.
     long rec = find(k);
     if (rec < 0) {
-      return UtxoLookup.ABSENT; // a bloom false positive
+      return UtxoLookup.ABSENT;
     }
     return valueAt(rec);
   }

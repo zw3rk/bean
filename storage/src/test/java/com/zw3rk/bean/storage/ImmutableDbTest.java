@@ -243,6 +243,30 @@ final class ImmutableDbTest {
   }
 
   @Test
+  void deferredSyncForcesEveryDirtySegmentAcrossRollover(@TempDir Path dir) {
+    try (ImmutableDb db = perBlockSegments(dir.resolve("immutable"))) {
+      db.append(0, 100, hash(0), header(0), body(0), false);
+      db.append(1, 200, hash(1), header(1), body(1), false);
+
+      db.sync();
+
+      assertEquals(2, db.fsyncCount(), "both dirty segment channels must be forced");
+    }
+  }
+
+  @Test
+  void deferredSyncDoesNotReforceACleanSealedSegment(@TempDir Path dir) {
+    try (ImmutableDb db = perBlockSegments(dir.resolve("immutable"))) {
+      db.append(0, 100, hash(0), header(0), body(0), true);
+      db.append(1, 200, hash(1), header(1), body(1), false);
+
+      db.sync();
+
+      assertEquals(2, db.fsyncCount(), "a valid clean segment plus dirty tail remains live");
+    }
+  }
+
+  @Test
   void appendedBlocksSurviveReopenWithoutAnExplicitClose(@TempDir Path dir) {
     Path file = dir.resolve("immutable");
     // The first instance appends but is never closed (an abrupt stop). append() fsyncs each block,
@@ -328,6 +352,78 @@ final class ImmutableDbTest {
       assertEquals(1, db.size(), "the half-written tail record is dropped");
       assertEquals(0, db.tip().orElseThrow().blockNo());
       assertFalse(db.get(hash(1)).isPresent());
+    }
+  }
+
+  @Test
+  void writableRecoveryRejectsAMissingMiddleSegment(@TempDir Path dir) throws Exception {
+    Path store = dir.resolve("immutable");
+    try (ImmutableDb db = perBlockSegments(store)) {
+      db.append(0, 100, hash(0), header(0), body(0));
+      db.append(1, 200, hash(1), header(1), body(1));
+      db.append(2, 300, hash(2), header(2), body(2));
+    }
+    Files.delete(store.resolve("index"));
+    Files.delete(store.resolve("seg-00000001.dat"));
+
+    assertThrows(StorageException.class, () -> perBlockSegments(store));
+  }
+
+  @Test
+  void writableRecoveryRejectsCorruptionInASealedSegment(@TempDir Path dir) throws Exception {
+    Path store = dir.resolve("immutable");
+    try (ImmutableDb db = perBlockSegments(store)) {
+      db.append(0, 100, hash(0), header(0), body(0));
+      db.append(1, 200, hash(1), header(1), body(1));
+    }
+    Files.delete(store.resolve("index"));
+    Path sealed = store.resolve("seg-00000000.dat");
+    try (var channel =
+        java.nio.channels.FileChannel.open(sealed, java.nio.file.StandardOpenOption.WRITE)) {
+      channel.truncate(Files.size(sealed) - 1);
+    }
+
+    assertThrows(StorageException.class, () -> perBlockSegments(store));
+  }
+
+  @Test
+  void writableRecoveryRejectsANon32ByteHashInASealedSegment(@TempDir Path dir) throws Exception {
+    Path store = dir.resolve("immutable");
+    writeSegment(store, 0, 0, 100, new byte[] {1});
+    writeSegment(store, 1, 1, 200, hash(1));
+
+    assertThrows(StorageException.class, () -> perBlockSegments(store));
+  }
+
+  @Test
+  void writableRecoveryAcceptsExactIdentityInEveryCompleteSegment(@TempDir Path dir)
+      throws Exception {
+    Path store = dir.resolve("immutable");
+    writeSegment(store, 0, 0, 100, hash(0));
+    writeSegment(store, 1, 1, 200, hash(1));
+
+    try (ImmutableDb recovered = perBlockSegments(store)) {
+      assertEquals(2, recovered.size());
+      assertArrayEquals(hash(0), recovered.next(null).orElseThrow().hash());
+      assertArrayEquals(hash(1), recovered.tip().orElseThrow().hash());
+    }
+  }
+
+  @Test
+  void writableRecoveryAcceptsAContiguousPrunedSuffix(@TempDir Path dir) throws Exception {
+    Path store = dir.resolve("immutable");
+    try (ImmutableDb db = perBlockSegments(store)) {
+      db.append(0, 100, hash(0), header(0), body(0));
+      db.append(1, 200, hash(1), header(1), body(1));
+      db.append(2, 300, hash(2), header(2), body(2));
+    }
+    Files.delete(store.resolve("index"));
+    Files.delete(store.resolve("seg-00000000.dat"));
+
+    try (ImmutableDb recovered = perBlockSegments(store)) {
+      assertEquals(2, recovered.size());
+      assertEquals(1, recovered.next(null).orElseThrow().blockNo());
+      assertEquals(2, recovered.tip().orElseThrow().blockNo());
     }
   }
 

@@ -184,27 +184,37 @@ public final class RawUtxoStore implements AutoCloseable {
     Path idxPath = dir.resolve(IDX);
     Path datPath = dir.resolve(DAT);
     Arena arena = Arena.ofShared();
-    MemorySegment idx = mapReadOnly(arena, idxPath);
-    if (idx.byteSize() < HEADER_BYTES) {
+    try {
+      MemorySegment idx = mapReadOnly(arena, idxPath);
+      if (idx.byteSize() < HEADER_BYTES) {
+        throw new StorageException("UTxO index " + idxPath + " is truncated");
+      }
+      int magic = idx.get(INT_BE, 0);
+      int version = idx.get(INT_BE, 4);
+      long count = idx.get(LONG_BE, 8);
+      if (magic != MAGIC || version != VERSION) {
+        throw new StorageException(
+            "UTxO index " + idxPath + " bad header (magic/version): " + magic + "/" + version);
+      }
+      if (count < 0) {
+        throw new StorageException("UTxO index " + idxPath + " has negative count: " + count);
+      }
+      long expect;
+      try {
+        expect = Math.addExact((long) HEADER_BYTES, Math.multiplyExact(count, (long) RECORD_BYTES));
+      } catch (ArithmeticException overflow) {
+        throw new StorageException("UTxO index " + idxPath + " count too large: " + count);
+      }
+      if (idx.byteSize() < expect) {
+        throw new StorageException(
+            "UTxO index " + idxPath + " is short: " + idx.byteSize() + " < " + expect);
+      }
+      MemorySegment dat = count == 0 ? MemorySegment.NULL : mapReadOnly(arena, datPath);
+      return new RawUtxoStore(arena, idx, dat, count);
+    } catch (IOException | RuntimeException failure) {
       arena.close();
-      throw new StorageException("UTxO index " + idxPath + " is truncated");
+      throw failure;
     }
-    int magic = idx.get(INT_BE, 0);
-    int version = idx.get(INT_BE, 4);
-    long count = idx.get(LONG_BE, 8);
-    if (magic != MAGIC || version != VERSION) {
-      arena.close();
-      throw new StorageException(
-          "UTxO index " + idxPath + " bad header (magic/version): " + magic + "/" + version);
-    }
-    long expect = (long) HEADER_BYTES + count * RECORD_BYTES;
-    if (idx.byteSize() < expect) {
-      arena.close();
-      throw new StorageException(
-          "UTxO index " + idxPath + " is short: " + idx.byteSize() + " < " + expect);
-    }
-    MemorySegment dat = count == 0 ? MemorySegment.NULL : mapReadOnly(arena, datPath);
-    return new RawUtxoStore(arena, idx, dat, count);
   }
 
   private static MemorySegment mapReadOnly(Arena arena, Path file) throws IOException {
