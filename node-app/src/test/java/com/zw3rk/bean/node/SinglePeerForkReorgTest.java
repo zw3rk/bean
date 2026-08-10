@@ -236,4 +236,61 @@ final class SinglePeerForkReorgTest {
           "an unanchorable offer buffers nothing ⇒ no spurious defer");
     }
   }
+
+  // --------------------------------------------------------------------- H-02 retention bounds
+
+  @Test
+  void rejectsADeepForkBeforeRetainingItsFirstBlock(@TempDir java.nio.file.Path dir) {
+    try (ChainDb db = open(dir, 2)) {
+      RecordingSink sink = new RecordingSink();
+      seedOurChain(db, sink, 4);
+      SinglePeerForkReorg reorg = new SinglePeerForkReorg(db, sink, true);
+
+      // The candidate is still shorter, so the old implementation retained it indefinitely and
+      // reached ChainDb's k check only if/when the peer later claimed a preferred height.
+      assertEquals(
+          SinglePeerForkReorg.Result.REJECTED_TOO_DEEP,
+          reorg.offer(fork(2, 1, hash(1)), null),
+          "an anchor already more than k behind the tip is rejected before retention");
+      assertEquals(0, reorg.bufferedBlockCount(), "the rejected block was not retained");
+      assertFalse(reorg.forgeShouldDeferToNetworkBranch(), "a rejected fork cannot defer forging");
+    }
+  }
+
+  @Test
+  void rejectsCumulativeBytesBeforeRetainingTheBlockThatCrossesTheCap(
+      @TempDir java.nio.file.Path dir) {
+    try (ChainDb db = open(dir, 100)) {
+      RecordingSink sink = new RecordingSink();
+      seedOurChain(db, sink, 4);
+      // Each synthetic ForkBlock retains three bytes: stored header + stored body + raw apply body.
+      SinglePeerForkReorg reorg = new SinglePeerForkReorg(db, sink, true, 5L);
+
+      assertEquals(SinglePeerForkReorg.Result.BUFFERED, reorg.offer(fork(2, 1, hash(1)), null));
+      assertEquals(
+          SinglePeerForkReorg.Result.REJECTED_TOO_LARGE,
+          reorg.offer(fork(3, 1, hashV(2, 1)), null),
+          "the second block would cross the five-byte cumulative cap");
+      assertEquals(0, reorg.bufferedBlockCount(), "an over-budget branch is reset immediately");
+      assertEquals(0L, reorg.bufferedBytes(), "the byte accounting resets with the branch");
+      assertFalse(
+          reorg.forgeShouldDeferToNetworkBranch(), "an over-budget fork cannot defer forging");
+    }
+  }
+
+  @Test
+  void withinKAndByteBudgetBranchStillReorgs(@TempDir java.nio.file.Path dir) {
+    try (ChainDb db = open(dir, 2)) {
+      RecordingSink sink = new RecordingSink();
+      seedOurChain(db, sink, 3);
+      SinglePeerForkReorg reorg = new SinglePeerForkReorg(db, sink, true, 6L);
+
+      assertEquals(SinglePeerForkReorg.Result.BUFFERED, reorg.offer(fork(2, 1, hash(1)), null));
+      assertEquals(
+          SinglePeerForkReorg.Result.SWITCHED,
+          reorg.offer(fork(3, 1, hashV(2, 1)), null),
+          "an honest branch at the exact k/byte bounds remains live");
+      assertTrue(java.util.Arrays.equals(hashV(3, 1), db.tip().orElseThrow().hash()));
+    }
+  }
 }

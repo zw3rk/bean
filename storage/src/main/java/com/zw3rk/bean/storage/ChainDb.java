@@ -918,6 +918,15 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
+   * The Ouroboros common-prefix rollback capacity configured for this store. Fork buffers use this
+   * read-only value to refuse an already-too-deep competing branch before retaining its bodies;
+   * {@link #switchToFork} remains the authoritative, atomic check at commit time.
+   */
+  public int maxRollbackDepth() {
+    return k;
+  }
+
+  /**
    * Atomically replace the volatile suffix after {@code commonAncestorHash} with the alternative
    * branch {@code newBlocks} (the storage half of a reorg). The ChainDb stays a single linear chain
    * — competing branches live header-only outside it; a switch re-applies the chosen branch's

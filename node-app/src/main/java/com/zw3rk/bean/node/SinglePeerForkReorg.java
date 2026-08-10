@@ -93,6 +93,8 @@ public final class SinglePeerForkReorg {
     SWITCHED,
     /** Preferred but the fork is deeper than {@code k} — refused (suspect the peer); untouched. */
     REJECTED_TOO_DEEP,
+    /** The branch would exceed its cumulative retained-byte ceiling; reset without retaining it. */
+    REJECTED_TOO_LARGE,
     /** The block's parent is not on our chain — cannot anchor a fork below our tip; untouched. */
     UNANCHORABLE
   }
@@ -108,11 +110,27 @@ public final class SinglePeerForkReorg {
    */
   private final boolean abandonOwnForkAtEqualHeight;
 
+  /**
+   * Current deployed maximum retained bytes for one valid block: a 16 KiB ChainSync header plus the
+   * 90,112-byte block body held twice (the stored form and the sink reapply form). Multiplying by
+   * {@code k} admits a full, maximum-sized valid rollback window while bounding adversarial
+   * cumulative retention. The explicit constructor below is a package-visible test seam.
+   */
+  private static final long MAX_RETAINED_BYTES_PER_BLOCK = 16L * 1024L + 2L * 90_112L;
+
+  private final long maxRetainedBytes;
+
   // The accumulated competing branch (oldest-first) and its common ancestor on our chain. Empty
   // between reorgs; single-thread state (the follow loop).
   private final List<ReorgCoordinator.ForkBlock> branch = new ArrayList<>();
   private byte[] anchorHash;
   private LedgerPoint anchorPoint;
+  private long retainedBytes;
+  // Constant-size tombstone for a rejected branch. A peer may keep streaming its descendants
+  // after the first pre-retention rejection; remember only the last hash so every continuation is
+  // rejected consistently without retaining any header/body bytes.
+  private byte[] rejectedBranchTipHash;
+  private Result rejectedBranchResult;
 
   /**
    * #171: the block number of the currently-buffered network branch tip, or {@code -1} when no
@@ -135,10 +153,26 @@ public final class SinglePeerForkReorg {
    */
   public SinglePeerForkReorg(
       ChainDb chainDb, BlockSink ledger, boolean abandonOwnForkAtEqualHeight) {
+    this(
+        chainDb,
+        ledger,
+        abandonOwnForkAtEqualHeight,
+        Math.multiplyExact((long) chainDb.maxRollbackDepth(), MAX_RETAINED_BYTES_PER_BLOCK));
+  }
+
+  SinglePeerForkReorg(
+      ChainDb chainDb,
+      BlockSink ledger,
+      boolean abandonOwnForkAtEqualHeight,
+      long maxRetainedBytes) {
+    if (maxRetainedBytes < 0) {
+      throw new IllegalArgumentException("maxRetainedBytes must be non-negative");
+    }
     this.chainDb = chainDb;
     this.coordinator = new ReorgCoordinator(chainDb, ledger);
     this.order = ChainOrder.conway();
     this.abandonOwnForkAtEqualHeight = abandonOwnForkAtEqualHeight;
+    this.maxRetainedBytes = maxRetainedBytes;
   }
 
   /**
@@ -148,6 +182,9 @@ public final class SinglePeerForkReorg {
     branch.clear();
     anchorHash = null;
     anchorPoint = null;
+    retainedBytes = 0L;
+    rejectedBranchTipHash = null;
+    rejectedBranchResult = null;
     bufferedBranchTipBlockNo = -1L; // no competing branch buffered — publish to the forge thread
   }
 
@@ -196,6 +233,11 @@ public final class SinglePeerForkReorg {
   public Result offer(ReorgCoordinator.ForkBlock forkBlock, BlockHeader header) {
     ChainDb.Block block = forkBlock.stored();
 
+    if (rejectedBranchTipHash != null && Arrays.equals(rejectedBranchTipHash, block.prevHash())) {
+      rejectedBranchTipHash = block.hash().clone();
+      return rejectedBranchResult;
+    }
+
     // Idempotent re-delivery of the current branch tip: nothing new to accumulate — re-evaluate the
     // (unchanged) decision so a duplicate never corrupts the branch nor spuriously reorgs.
     if (!branch.isEmpty() && Arrays.equals(branchTipHash(), block.hash())) {
@@ -205,7 +247,9 @@ public final class SinglePeerForkReorg {
     }
 
     if (!branch.isEmpty() && Arrays.equals(branchTipHash(), block.prevHash())) {
-      branch.add(forkBlock); // continuation of the branch we are accumulating
+      if (!retain(forkBlock)) {
+        return rejectRetentionLimit(block.hash());
+      }
     } else {
       // Start a fresh branch: its parent must be a block on our chain (the fork point below our
       // tip). If it is not, we cannot anchor a reorg — a deeper/unknown fork honest single-peer
@@ -215,10 +259,17 @@ public final class SinglePeerForkReorg {
         reset(); // publishes bufferedBranchTipBlockNo = -1
         return Result.UNANCHORABLE;
       }
+      long ourTipBlockNo = chainDb.tip().map(StoredBlock::blockNo).orElse(anchor.get().blockNo());
+      if (ourTipBlockNo - anchor.get().blockNo() > chainDb.maxRollbackDepth()) {
+        reset();
+        return rejectWithoutRetention(block.hash(), Result.REJECTED_TOO_DEEP);
+      }
       reset();
       anchorHash = anchor.get().hash().clone();
       anchorPoint = new LedgerPoint(anchor.get().slotNo(), anchorHash);
-      branch.add(forkBlock);
+      if (!retain(forkBlock)) {
+        return rejectRetentionLimit(block.hash());
+      }
     }
     Result r = decide(header);
     // Publish the buffered network-branch tip height to the forge thread (or -1 if decide switched
@@ -226,6 +277,46 @@ public final class SinglePeerForkReorg {
     // branch itself.
     publishBufferedTip();
     return r;
+  }
+
+  /** Retain one new branch block only when both the count and cumulative-byte bounds allow it. */
+  private boolean retain(ReorgCoordinator.ForkBlock forkBlock) {
+    if (branch.size() >= chainDb.maxRollbackDepth()) {
+      return false;
+    }
+    long bytes = retainedBytes(forkBlock);
+    if (bytes > maxRetainedBytes - retainedBytes) {
+      return false;
+    }
+    branch.add(forkBlock);
+    retainedBytes += bytes;
+    return true;
+  }
+
+  private Result rejectRetentionLimit(byte[] rejectedTip) {
+    boolean tooDeep = branch.size() >= chainDb.maxRollbackDepth();
+    reset();
+    Result result = tooDeep ? Result.REJECTED_TOO_DEEP : Result.REJECTED_TOO_LARGE;
+    return rejectWithoutRetention(rejectedTip, result);
+  }
+
+  private Result rejectWithoutRetention(byte[] rejectedTip, Result result) {
+    rejectedBranchTipHash = rejectedTip == null ? null : rejectedTip.clone();
+    rejectedBranchResult = result;
+    return result;
+  }
+
+  private static long retainedBytes(ReorgCoordinator.ForkBlock forkBlock) {
+    ChainDb.Block stored = forkBlock.stored();
+    return (long) stored.header().length + stored.body().length + forkBlock.rawBlock().length;
+  }
+
+  int bufferedBlockCount() {
+    return branch.size();
+  }
+
+  long bufferedBytes() {
+    return retainedBytes;
   }
 
   /** Publish the current buffered-branch tip height (−1 if none) for the forge thread to read. */
