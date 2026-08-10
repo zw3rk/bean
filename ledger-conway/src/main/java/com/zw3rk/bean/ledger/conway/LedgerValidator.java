@@ -78,6 +78,8 @@ public final class LedgerValidator {
   // positively resolves are checked.
   private final java.util.function.Function<Governance.GovActionId, Optional<Governance.GovAction>>
       govActionResolver;
+  private GovState govState;
+  private boolean govStateRequired;
   // Phase-2: the network's slot→POSIX SlotTime for the ScriptContext validity interval. Null →
   // phase-2 emits RAW SLOTS in txInfoValidRange (wrong unit), so time-checking validators falsely
   // fail and a phase-2 tx is mis-applied as invalid (collateral). Wire it (forNetwork) on every
@@ -99,8 +101,11 @@ public final class LedgerValidator {
   // pool-registration txs keep their conservation carve-out (no behaviour change, no false-reject),
   // so this is safe to ship before the CertState seed (B2.6) + the cardano-node cross-check land.
   private CertState certState;
+  private boolean certStateRequired;
 
-  /** live reward-account state for the withdrawal drain rule; null => rule not enforceable (#204). */
+  /**
+   * live reward-account state for the withdrawal drain rule; null => rule not enforceable (#204).
+   */
   private RewardAccountView rewardAccounts;
 
   /** pass-scoped overlay pinned by {@link #pinAccounts}; null => resolve per transaction (#204). */
@@ -212,9 +217,38 @@ public final class LedgerValidator {
   }
 
   /**
-   * Wire the live reward-account state (#204) so the withdrawal drain rule
-   * ({@code testIncompleteAndMissingWithdrawals}) can be enforced: every withdrawal must name a
-   * registered account and must withdraw that account's <em>entire</em> current balance.
+   * Make pool-registration validation fail closed if its parent certificate state is unavailable.
+   * Production full-validation construction sites arm this after wiring their state source; bare
+   * validators retain the historical test/tool posture.
+   */
+  public void requireCertState() {
+    this.certStateRequired = true;
+  }
+
+  /** Pin the exact parent/pass-local governance state used for vote validation. */
+  public void setGovState(GovState govState) {
+    this.govState = govState;
+  }
+
+  /** Make unresolved governance actions fail closed on live validation paths. */
+  public void requireGovState() {
+    this.govStateRequired = true;
+  }
+
+  /** Fold one already-validated transaction into this pass's certificate overlay. */
+  void replayCertificateEffects(Transaction tx) {
+    recordCertificateEffects(tx);
+  }
+
+  /** Fold one already-validated transaction into this pass's governance overlay. */
+  void replayGovernanceEffects(Transaction tx) {
+    recordGovernanceEffects(tx);
+  }
+
+  /**
+   * Wire the live reward-account state (#204) so the withdrawal drain rule ({@code
+   * testIncompleteAndMissingWithdrawals}) can be enforced: every withdrawal must name a registered
+   * account and must withdraw that account's <em>entire</em> current balance.
    *
    * <p>This is <b>not</b> an opt-in switch for the rule: {@link #requireWithdrawalsDrainAccounts}
    * fails closed on its own, rejecting any transaction that carries a withdrawal while no view is
@@ -339,6 +373,25 @@ public final class LedgerValidator {
   }
 
   /**
+   * Advance the pass-local certificate view only after a transaction has been accepted. This makes
+   * a later registration in the same rebuild/block see an earlier accepted registration as a
+   * re-registration, while a rejected transaction contributes no state.
+   */
+  private void recordCertificateEffects(Transaction tx) {
+    if (certState != null && pparams != null && !tx.certificates().isEmpty()) {
+      certState =
+          certState.applyCertificates(
+              tx.certificates(), pparams.keyDeposit(), pparams.poolDeposit(), 0L);
+    }
+  }
+
+  private void recordGovernanceEffects(Transaction tx) {
+    if (govState != null && !tx.governance().isEmpty()) {
+      govState = govState.applyTx(tx.txId(), tx.governance());
+    }
+  }
+
+  /**
    * B11 (LED-5): the number of followed block transactions whose bean phase-2 verdict disagreed
    * with the chain's {@code is_valid} flag. This is a <b>monitor-only</b> signal (§M5) — such a
    * disagreement never changes which inputs are spent (the chain flag is authoritative); it only
@@ -427,6 +480,8 @@ public final class LedgerValidator {
     // #204: only the chain-VALID branch reaches here — a chain-invalid tx returned above via
     // applyInvalid, and consumes collateral only, so it drains no account and registers nothing.
     recordAccountEffects(tx);
+    recordCertificateEffects(tx);
+    recordGovernanceEffects(tx);
   }
 
   /** M5: Evaluate phase-2 Plutus scripts (validRange in POSIX when {@code slotTime} is wired). */
@@ -912,7 +967,16 @@ public final class LedgerValidator {
         tx.governance().votes().entrySet()) {
       Governance.Voter voter = entry.getKey();
       for (Governance.GovActionId actionId : entry.getValue().keySet()) {
-        Optional<Governance.GovAction> action = govActionResolver.apply(actionId);
+        Optional<Governance.GovAction> action =
+            govState == null
+                ? govActionResolver.apply(actionId)
+                : govState.proposal(actionId).map(Governance.ProposalProcedure::action);
+        if (action.isEmpty() && govStateRequired) {
+          throw new ValidationException(
+              "governance action does not exist (GovActionsDoNotExist) in tx " + id(tx),
+              new ConwayApplyTxErr.GovActionsDoNotExist(
+                  List.of(new Transaction.Input(actionId.txId(), actionId.index()))));
+        }
         if (action.isPresent() && !voterMayVoteOn(voter.role(), action.get())) {
           // ConwayGovPredFailure.DisallowedVoters (GOV Sum 5): NonEmpty (Voter, GovActionId). The
           // Governance.Role ordinal is exactly the wire Voter tag (0 CC-key … 4 pool) (#102).
@@ -1029,8 +1093,11 @@ public final class LedgerValidator {
     requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
     spendAndProduce(tx);
     // #204: the tx is now accepted, so a pass judging later transactions must see its drains and
-    // registrations — otherwise two held txs both "drain" the same account and the block is invalid.
+    // registrations — otherwise two held txs both "drain" the same account and the block is
+    // invalid.
     recordAccountEffects(tx);
+    recordCertificateEffects(tx);
+    recordGovernanceEffects(tx);
   }
 
   /**
@@ -1076,7 +1143,7 @@ public final class LedgerValidator {
     // as a Set, not just the first), so the LocalTxSubmission reject can carry the full structured
     // ConwayApplyTxErr.BadInputsUtxo (#42(B)) — not only a text reason.
     List<Transaction.Input> missing = new ArrayList<>();
-    for (Transaction.Input input : tx.inputs()) {
+    for (Transaction.Input input : tx.readInputs()) {
       if (!utxo.containsKey(input)) {
         missing.add(input);
       }
@@ -1535,6 +1602,12 @@ public final class LedgerValidator {
   private void requireValueConservation(Transaction tx) {
     requireAssetConservation(tx); // native assets are independent of ADA deposits
     Certificates certs = tx.certificates();
+    if (certs.poolRegistration() && pparams != null && certStateRequired && certState == null) {
+      throw new ValidationException(
+          "pool registration present but no certificate state is wired; cannot determine the"
+              + " required pool deposit in tx "
+              + id(tx));
+    }
     if (certs.poolRegistration() && (certState == null || pparams == null)) {
       // CARVE-OUT (pre-CertState): the pool deposit (500 ADA) is charged only on the FIRST
       // registration of a given pool; a re-registration charges nothing. Which case applies depends

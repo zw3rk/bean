@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * A transaction mempool: the ordered set of transactions valid against the current chain tip
@@ -321,6 +322,18 @@ public final class Mempool {
    * effects of the transactions the pass keeps, so transaction N+1 is judged against what N did.
    */
   private RewardAccountView.Overlay accountsPass;
+
+  /** Atomic live parent certificate state, wired by the node before fail-closed enforcement. */
+  private Supplier<CertState> certStateSource;
+
+  private boolean certStateRequired;
+
+  /** Parent certificate snapshot plus earlier accepted transactions in the current pass. */
+  private CertState certStatePass;
+
+  private Supplier<GovState> govStateSource;
+  private GovState govStatePass;
+  private boolean govStateRequired;
   // Phase-2: the network's slot→POSIX SlotTime so validRange is built in POSIX (not raw slots),
   // matching the node — else a time-locked tx falsely fails phase-2 and is wrongly rejected. Null
   // when not wired (relaxed mode / tests). See setFullValidation.
@@ -773,19 +786,53 @@ public final class Mempool {
     }
   }
 
+  /** Wire the live certificate state used by pool-registration value conservation. */
+  public synchronized void setCertStateSource(Supplier<CertState> certStateSource) {
+    this.certStateSource = certStateSource;
+  }
+
+  /** Arm fail-closed certificate validation after wiring, then re-check every held transaction. */
+  public synchronized void requireCertState() {
+    this.certStateRequired = true;
+    if (validator != null) {
+      validator.requireCertState();
+    }
+    if (fullValidation) {
+      pparamsChangedSinceRebuild = true;
+      revalidate();
+    }
+  }
+
+  /** Wire the immutable parent governance snapshot used by admission and rebuild passes. */
+  public synchronized void setGovStateSource(Supplier<GovState> govStateSource) {
+    this.govStateSource = govStateSource;
+  }
+
+  /** Arm fail-closed governance validation after the production source has been wired. */
+  public synchronized void requireGovState() {
+    this.govStateRequired = true;
+    if (validator != null) {
+      validator.requireGovState();
+    }
+    if (fullValidation) {
+      pparamsChangedSinceRebuild = true;
+      revalidate();
+    }
+  }
+
   /**
    * The wired reward-account view, read <b>lock-free</b>. The forge's pre-signing drain recheck
-   * ({@link #retainForgeable}) needs it, and the forge build-read must never take this
-   * monitor (T22 — see {@link #forgeSnapshot()}); the field is {@code volatile} and written once
-   * during wiring, so this read is safe without it. Null until wired.
+   * ({@link #retainForgeable}) needs it, and the forge build-read must never take this monitor (T22
+   * — see {@link #forgeSnapshot()}); the field is {@code volatile} and written once during wiring,
+   * so this read is safe without it. Null until wired.
    */
   public RewardAccountView rewardAccountsView() {
     return rewardAccounts;
   }
 
   /**
-   * The chain point this mempool's held set and derived overlays have been fully reconciled with, or
-   * {@code null} when they reflect no known point. Published lock-free for the forge's readiness
+   * The chain point this mempool's held set and derived overlays have been fully reconciled with,
+   * or {@code null} when they reflect no known point. Published lock-free for the forge's readiness
    * gate — see {@link #revalidatedAtMatches}.
    *
    * <p>{@code volatile}, and every publication happens <b>after</b> the corresponding {@code
@@ -875,6 +922,18 @@ public final class Mempool {
             ? new LedgerValidator(utxoView)
             : new LedgerValidator(utxoView, params, networkId, slotTime);
     v.setRewardAccounts(rewardAccounts);
+    if (certStateRequired) {
+      v.requireCertState();
+    }
+    if (govStateRequired) {
+      v.requireGovState();
+    }
+    if (govStatePass != null) {
+      v.setGovState(govStatePass);
+    }
+    if (certStatePass != null) {
+      v.setCertState(certStatePass);
+    }
     // Inside a pass this carries the pass's single instant onto a validator built mid-pass, so a
     // rebuilt overlay cannot silently revert that pass to per-transaction resolution (#204).
     v.pinAccounts(accountsPass);
@@ -944,18 +1003,64 @@ public final class Mempool {
       }
     }
     accountsPass = overlay;
+    boolean needsCertState = hasPoolRegistration(replay) || hasPoolRegistration(candidates);
+    certStatePass = needsCertState && certStateSource != null ? certStateSource.get() : null;
+    if (certStatePass != null) {
+      for (Tx tx : replay) {
+        certStatePass = applyCertificates(certStatePass, tx.transaction());
+      }
+    }
+    boolean needsGovState = hasGovernance(replay) || hasGovernance(candidates);
+    govStatePass = needsGovState && govStateSource != null ? govStateSource.get() : null;
+    if (govStatePass != null) {
+      for (Tx tx : replay) {
+        govStatePass = govStatePass.applyTx(tx.transaction().txId(), tx.transaction().governance());
+      }
+    }
     if (validator != null) {
       validator.pinAccounts(overlay);
+      validator.setCertState(certStatePass);
+      validator.setGovState(govStatePass);
     }
     return overlay;
   }
 
-  /** Leave the pass opened by {@link #beginAccountsPass}, so admissions resolve fresh state again. */
+  /**
+   * Leave the pass opened by {@link #beginAccountsPass}, so admissions resolve fresh state again.
+   */
   private void endAccountsPass() {
     accountsPass = null;
+    certStatePass = null;
+    govStatePass = null;
     if (validator != null) {
       validator.pinAccounts(null);
     }
+  }
+
+  private static boolean hasPoolRegistration(Collection<Tx> txs) {
+    for (Tx tx : txs) {
+      if (tx.transaction().certificates().poolRegistration()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean hasGovernance(Collection<Tx> txs) {
+    for (Tx tx : txs) {
+      if (!tx.transaction().governance().isEmpty()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private CertState applyCertificates(CertState state, Transaction tx) {
+    if (pparams == null || tx.certificates().isEmpty()) {
+      return state;
+    }
+    return state.applyCertificates(
+        tx.certificates(), pparams.keyDeposit(), pparams.poolDeposit(), 0L);
   }
 
   /**
@@ -1790,7 +1895,7 @@ public final class Mempool {
       }
     }
     // BadInputsUTxO: an input the block spent (or a dropped mempool ancestor produced) is gone.
-    for (Transaction.Input input : tx.transaction().inputs()) {
+    for (Transaction.Input input : tx.transaction().readInputs()) {
       if (!working.containsKey(input)) {
         return "input spent on-chain: " + input;
       }
@@ -1819,6 +1924,12 @@ public final class Mempool {
     if (accountsPass != null) {
       accountsPass.applyValidated(tx);
     }
+    if (certStatePass != null && validator != null) {
+      validator.replayCertificateEffects(tx);
+    }
+    if (govStatePass != null && validator != null) {
+      validator.replayGovernanceEffects(tx);
+    }
   }
 
   /**
@@ -1843,7 +1954,7 @@ public final class Mempool {
    * replay check (a survivor whose ancestor was evicted no longer resolves and is cascade-dropped).
    */
   private static boolean resolves(Transaction tx, Map<Transaction.Input, UtxoEntry> overlay) {
-    for (Transaction.Input input : tx.inputs()) {
+    for (Transaction.Input input : tx.readInputs()) {
       if (!overlay.containsKey(input)) {
         return false;
       }
@@ -2161,7 +2272,7 @@ public final class Mempool {
     List<Tx> kept = new ArrayList<>(packed.size());
     for (Tx tx : packed) {
       String missingAncestor = null;
-      for (Transaction.Input in : tx.transaction().inputs()) {
+      for (Transaction.Input in : tx.transaction().readInputs()) {
         String producer = HEX.formatHex(in.txId());
         if (mempoolIds.contains(producer) && !keptIds.contains(producer)) {
           missingAncestor = producer;
@@ -2351,7 +2462,11 @@ public final class Mempool {
    * <p>Skipped entirely for the withdrawal-free majority: no snapshot, no account state consulted.
    */
   private Optional<Reject> validate(Tx tx) {
-    if (accountsPass != null || tx.transaction().withdrawalEntries().isEmpty()) {
+    boolean stateful =
+        !tx.transaction().withdrawalEntries().isEmpty()
+            || tx.transaction().certificates().poolRegistration();
+    stateful = stateful || !tx.transaction().governance().isEmpty();
+    if (accountsPass != null || !stateful) {
       return validateInAccountsPass(tx); // already inside a pass, or nothing to sequence
     }
     beginAccountsPass(List.copyOf(accepted.values()), List.of(tx));

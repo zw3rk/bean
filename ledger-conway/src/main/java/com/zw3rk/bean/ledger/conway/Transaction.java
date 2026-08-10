@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.OptionalLong;
 
@@ -61,6 +62,17 @@ public record Transaction(
   /** The decoded governance proposals this tx tables (convenience over {@link #governance()}). */
   public List<Governance.ProposalProcedure> governanceProposals() {
     return governance.proposals();
+  }
+
+  /**
+   * The single phase-1 read set: spending inputs plus reference inputs, de-duplicated in wire-group
+   * order. Every existence/dependency decision must use this abstraction; only state mutation uses
+   * {@link #inputs()} because reference inputs are read but never spent.
+   */
+  public List<Input> readInputs() {
+    LinkedHashSet<Input> read = new LinkedHashSet<>(inputs);
+    read.addAll(referenceInputs);
+    return List.copyOf(read);
   }
 
   /**

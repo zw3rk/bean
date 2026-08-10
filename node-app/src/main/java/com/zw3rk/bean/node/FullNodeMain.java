@@ -1210,8 +1210,12 @@ public final class FullNodeMain {
       // A null tracker is therefore reported loudly rather than passed over in silence.
       if (ledgerStateTracker != null) {
         mempool.setRewardAccounts(ledgerStateTracker);
+        mempool.setCertStateSource(ledgerStateTracker::certStateForValidation);
+        mempool.requireCertState();
         if (blockValidator != null) {
           blockValidator.setRewardAccounts(ledgerStateTracker);
+          blockValidator.setValidationCertStateSource(ledgerStateTracker::certStateForValidation);
+          blockValidator.requireValidationCertState();
         }
       } else {
         System.err.println(
@@ -1926,7 +1930,10 @@ public final class FullNodeMain {
       // vote check can resolve each voted action's type (it defers to "unknown" until wired). The
       // proposal-deposit/network/treasury GOV checks already run in the monitor regardless.
       if (blockValidator != null && governanceTracker != null) {
+        mempool.setGovStateSource(governanceTracker::govState);
         blockValidator.setGovStateSource(governanceTracker::govState);
+        mempool.requireGovState();
+        blockValidator.requireGovState();
         System.err.println("✓ GOV vote validation wired (DisallowedVoters, monitor mode)");
       }
 

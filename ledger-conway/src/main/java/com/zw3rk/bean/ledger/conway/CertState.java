@@ -215,6 +215,19 @@ public record CertState(
     return poolDeposits.containsKey(poolIdHex);
   }
 
+  /**
+   * Build the validation snapshot used by pool-registration conservation from the live registered
+   * pool set. Deposit values are membership markers here: conservation asks only whether a pool was
+   * already registered, while the current protocol parameter supplies the amount for a new pool.
+   */
+  public static CertState registeredPools(java.util.Set<String> poolIds) {
+    Map<String, Long> pools = new HashMap<>();
+    for (String poolId : poolIds) {
+      pools.put(poolId, 0L);
+    }
+    return new CertState(Map.of(), Map.of(), pools, Map.of(), Map.of());
+  }
+
   /** The deposit recorded for a registered pool — the amount conservation refunds (HE-B4). */
   public OptionalLong poolDeposit(String poolIdHex) {
     Long d = poolDeposits.get(poolIdHex);

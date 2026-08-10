@@ -100,12 +100,18 @@ public final class BlockValidator {
   // voted action's type. Wired after construction (the GovernanceTracker is built later — see
   // FullNodeMain). Null until wired, in which case the vote check defers (never false-rejects).
   private Supplier<GovState> govStateSource;
+  private boolean govStateRequired;
 
   // GOV (HE-B3): supplies the live cert state (CertStateTracker) so the always-monitor-only
   // gov-state checks (return-account existence) can judge against registered stake credentials.
   // Null until wired → the check fail-opens (GovStateChecks tolerates a null state). See
   // governanceDivergences.
   private Supplier<CertState> certStateSource;
+
+  /** Live certificate state for enforced LedgerValidator pool-deposit accounting (not monitor). */
+  private Supplier<CertState> validationCertStateSource;
+
+  private boolean validationCertStateRequired;
 
   // Phase-2: the network's slot→POSIX SlotTime for the ScriptContext validity interval. Wired after
   // construction (FullNodeMain knows the network). Null until wired → phase-2 emits raw slots in
@@ -168,12 +174,18 @@ public final class BlockValidator {
   }
 
   /**
-   * Wire the live governance state (the {@link com.zw3rk.bean.consensus.runtime.GovernanceTracker}) so the
-   * GOV {@code DisallowedVoters} check can resolve each voted action's type. Set once during node
-   * wiring; before it is set, vote checks defer (never reject).
+   * Wire the live governance state (the {@link
+   * com.zw3rk.bean.consensus.runtime.GovernanceTracker}) so the GOV {@code DisallowedVoters}
+   * check can resolve each voted action's type. Set once during node wiring; before it is set, vote
+   * checks defer (never reject).
    */
   public void setGovStateSource(Supplier<GovState> govStateSource) {
     this.govStateSource = govStateSource;
+  }
+
+  /** Arm fail-closed live governance validation after construction-site wiring. */
+  public void requireGovState() {
+    this.govStateRequired = true;
   }
 
   /**
@@ -183,6 +195,19 @@ public final class BlockValidator {
    */
   public void setCertStateSource(Supplier<CertState> certStateSource) {
     this.certStateSource = certStateSource;
+  }
+
+  /**
+   * Wire the parent certificate snapshot used by {@link LedgerValidator#setCertState}. Distinct
+   * from {@link #setCertStateSource}, which feeds monitor-only governance diagnostics.
+   */
+  public void setValidationCertStateSource(Supplier<CertState> validationCertStateSource) {
+    this.validationCertStateSource = validationCertStateSource;
+  }
+
+  /** Arm fail-closed pool-registration validation after the production source is wired. */
+  public void requireValidationCertState() {
+    this.validationCertStateRequired = true;
   }
 
   /**
@@ -227,11 +252,24 @@ public final class BlockValidator {
     LedgerValidator validator =
         new LedgerValidator(
             new OverlayUtxoMap(liveView), pparams, networkId, govResolver, slotTime);
+    if (validationCertStateRequired) {
+      validator.requireCertState();
+    }
+    if (govStateRequired) {
+      validator.requireGovState();
+    }
+    if (gov != null) {
+      validator.setGovState(gov);
+    }
+    if (validationCertStateSource != null) {
+      validator.setCertState(validationCertStateSource.get());
+    }
     validator.setRewardAccounts(rewardAccounts); // #204 — see setRewardAccounts
     // #204: one reward-account instant for the whole block, overlaid so each transaction is judged
     // against what the earlier ones in this block did. The validator folds a transaction's drains
     // and registrations in as it accepts it, so a transaction bean rejects contributes nothing —
-    // which can cascade a genuine divergence onto a later dependent transaction, exactly as the UTxO
+    // which can cascade a genuine divergence onto a later dependent transaction, exactly as the
+    // UTxO
     // side already cascades when a rejected transaction produces no outputs.
     validator.beginAccountsPass(body.transactions().stream().map(bt -> bt.tx()).toList());
     try {

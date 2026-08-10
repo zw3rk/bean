@@ -620,8 +620,18 @@ public final class LedgerStateTracker
   }
 
   /**
-   * The reward-account resolver for the withdrawal drain rule (#204) — <b>this</b> is the production
-   * boundary the mempool and forge wire, never the raw {@link LedgerState}.
+   * Immutable parent-state snapshot for phase-1 certificate validation. This deliberately crosses
+   * the mutable {@link LedgerState} boundary while holding the tracker monitor, so admission and
+   * block validation never observe a registered-pool set half-way through a followed block.
+   */
+  public synchronized com.zw3rk.bean.ledger.conway.CertState certStateForValidation() {
+    return com.zw3rk.bean.ledger.conway.CertState.registeredPools(
+        ledgerState.registeredPoolIds());
+  }
+
+  /**
+   * The reward-account resolver for the withdrawal drain rule (#204) — <b>this</b> is the
+   * production boundary the mempool and forge wire, never the raw {@link LedgerState}.
    *
    * <p>{@link LedgerState} is explicitly not synchronized and carries a confinement contract, while
    * the mempool is driven by many protocol threads. Resolving the whole batch here, under the same
