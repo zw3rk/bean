@@ -526,6 +526,31 @@ final class BlockValidatorTest {
   }
 
   @Test
+  void candidateForkPreservesRequiredGovernanceStateAndKnownVoteLiveness() {
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0B), 0);
+    Map<Transaction.Input, UtxoEntry> live = new HashMap<>();
+    live.put(a, UtxoEntry.ofCoin(1000));
+    Governance.GovActionId actionId = new Governance.GovActionId(filled(32, 0x19), 0);
+    Governance.Voter drep = new Governance.Voter(Governance.Role.DREP_KEY, filled(28, 0xAB));
+    Transaction tx = voteTx(a, Map.of(drep, Map.of(actionId, Governance.Vote.YES)));
+    ConwayBlockBody body = new ConwayBlockBody(List.of(blockTx(tx)));
+    BlockValidator parent = new BlockValidator(live, null, -1);
+    parent.requireGovState();
+
+    BlockValidator missing = parent.forkFor(live, null, GovState.seeded(Map.of(), Map.of()), null);
+    List<String> rejected = missing.divergences(10, body);
+    assertEquals(1, rejected.size(), rejected.toString());
+    assertTrue(rejected.get(0).contains("GovActionsDoNotExist"), rejected.toString());
+
+    Governance.ProposalProcedure tabled =
+        new Governance.ProposalProcedure(
+            0, filled(29, 0xE0), new Governance.GovAction.InfoAction());
+    GovState known = GovState.seeded(Map.of(actionId, tabled), Map.of());
+    BlockValidator valid = parent.forkFor(live, null, known, null);
+    assertEquals(List.of(), valid.divergences(10, body), "known DRep vote remains live");
+  }
+
+  @Test
   void measuresPhase2VerdictAgainstIsValid() {
     // The M5.5 cross-check signal: for each Plutus tx, compare bean's phase-2 verdict to the
     // chain's is_valid. Here a redeemer whose validator cannot be found (no witness script, no

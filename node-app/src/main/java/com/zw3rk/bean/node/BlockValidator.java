@@ -293,7 +293,10 @@ public final class BlockValidator {
     fork.slotTime = slotTime;
     fork.rewardAccounts = accounts;
     fork.govStateSource = govState == null ? null : () -> govState;
+    fork.govStateRequired = govStateRequired;
     fork.certStateSource = certState == null ? null : () -> certState;
+    fork.validationCertStateSource = certState == null ? null : () -> certState;
+    fork.validationCertStateRequired = validationCertStateRequired;
     return fork;
   }
 
@@ -307,7 +310,6 @@ public final class BlockValidator {
     // tracker only advances after the block is persisted, so this is the parent state the block's
     // votes reference). A vote on an action not tabled here is deferred (resolver returns empty).
     GovState gov = govStateSource == null ? null : govStateSource.get();
-    CertState certs = certStateSource == null ? null : certStateSource.get();
     Function<Governance.GovActionId, Optional<Governance.GovAction>> govResolver =
         gov == null
             ? id -> Optional.empty()

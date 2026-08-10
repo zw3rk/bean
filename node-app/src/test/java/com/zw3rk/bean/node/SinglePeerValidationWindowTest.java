@@ -201,6 +201,9 @@ final class SinglePeerValidationWindowTest {
               10,
               registrationBody,
               vkeyWitness(poolVkey, Ed25519.sign(poolSeed, ConwayTx.txId(registrationBody))));
+      BlockValidator candidateValidator =
+          new BlockValidator(new HashMap<>(), new ProtocolParams(0, 0, 0, 100), 0);
+      candidateValidator.requireValidationCertState();
       SinglePeerForkReorg reorg =
           new SinglePeerForkReorg(
               db,
@@ -209,7 +212,7 @@ final class SinglePeerValidationWindowTest {
               new SinglePeerValidationWindow(
                   monitor,
                   sink,
-                  new BlockValidator(new HashMap<>(), new ProtocolParams(0, 0, 0, 100), 0),
+                  candidateValidator,
                   ledger,
                   null));
 
@@ -217,6 +220,57 @@ final class SinglePeerValidationWindowTest {
           SinglePeerForkReorg.Result.SWITCHED,
           reorg.offer(registration.forkBlock(), registration.header()));
       assertArrayEquals(registration.hash(), db.tip().orElseThrow().hash());
+    }
+  }
+
+  @Test
+  void candidateForkRetainsRequiredCertificateStateAndRejectsAnUnpaidPoolDeposit(
+      @TempDir Path dir) {
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 8)) {
+      HeaderMonitor monitor = acceptingMonitor();
+      MemorySettled settled = new MemorySettled();
+      MultiForkUtxoSink sink = sink(settled, null);
+      LedgerStateTracker ledger =
+          new LedgerStateTracker(
+              new com.zw3rk.bean.ledger.conway.LedgerState(),
+              EpochSchedule.forNetwork("preview"));
+      BuiltBlock b0 = emptyBlock(0, 100, new byte[0], 1);
+      BuiltBlock b1 = emptyBlock(1, 200, b0.hash(), 2);
+      BuiltBlock own2 = emptyBlock(2, 300, b1.hash(), 3);
+      adopt(db, sink, monitor, b0, b1, own2);
+      ledger.applyBlock(b0.point(), b0.raw());
+      ledger.applyBlock(b1.point(), b1.raw());
+      ledger.applyBlock(own2.point(), own2.raw());
+
+      byte[] poolSeed = SyntheticConwayChain.filled(32, 0x4B);
+      byte[] poolVkey = Ed25519.derivePublicKey(poolSeed);
+      byte[] poolId = Blake2b.hash224(poolVkey);
+      byte[] spentId = SyntheticConwayChain.filled(32, 0x5B);
+      settled.put(spentId, 0, keyTxOut(poolId, 1_000), 0);
+      byte[] unpaidBody = poolRegistrationTx(spentId, poolId, 1_000);
+      BuiltBlock unpaid =
+          blockWithTx(
+              2,
+              300,
+              b1.hash(),
+              10,
+              unpaidBody,
+              vkeyWitness(poolVkey, Ed25519.sign(poolSeed, ConwayTx.txId(unpaidBody))));
+      BlockValidator candidateValidator =
+          new BlockValidator(new HashMap<>(), new ProtocolParams(0, 0, 0, 100), 0);
+      candidateValidator.requireValidationCertState();
+      SinglePeerForkReorg reorg =
+          new SinglePeerForkReorg(
+              db,
+              sink,
+              true,
+              new SinglePeerValidationWindow(
+                  monitor, sink, candidateValidator, ledger, null));
+
+      assertEquals(
+          SinglePeerForkReorg.Result.REJECTED_INVALID,
+          reorg.offer(unpaid.forkBlock(), unpaid.header()));
+      assertArrayEquals(own2.hash(), db.tip().orElseThrow().hash());
     }
   }
 
