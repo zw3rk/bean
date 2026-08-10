@@ -259,6 +259,7 @@ public final class NodeFollower {
     LeiosRelayStore demoLeiosStore = p.demoLeiosStore().orElse(null);
     ForgeAdoptionTracker forgeAdoption = p.forgeAdoption().orElse(null);
     SinglePeerForkReorg sharedForkReorg = p.sharedForkReorg().orElse(null);
+    SinglePeerValidationWindow forkValidationWindow = p.forkValidationWindow().orElse(null);
     LeiosHeaderFormatDetector leiosHeaderDetector = p.leiosHeaderDetector().orElse(null);
     // Per-peer KeepAlive RTT, smoothed across reconnects (one upstream peer for this follower). The
     // upstream we dial is OUTBOUND from our point of view, though that dial may itself traverse the
@@ -287,7 +288,9 @@ public final class NodeFollower {
     // (null) gets its own private strict-Praos instance, exactly as in #170. Either way ALL reorg /
     // sink mutation happens here, on this one follow thread.
     SinglePeerForkReorg forkReorg =
-        sharedForkReorg != null ? sharedForkReorg : new SinglePeerForkReorg(chainDb, ledger);
+        sharedForkReorg != null
+            ? sharedForkReorg
+            : new SinglePeerForkReorg(chainDb, ledger, false, forkValidationWindow);
     // PERF-14: one bounded, single-consumer FIFO drain (a virtual thread) carries the
     // per-adopted-block follow log for this follow's whole lifetime, so the follow thread never
     // blocks on a synchronized System.out.printf per block — the forge path moved the identical

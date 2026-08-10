@@ -648,6 +648,67 @@ final class LedgerStateTest {
   }
 
   @Test
+  void historicalAccountProjectionRestoresBoundaryCreditWithoutMutatingLiveState() {
+    Credential credential = key(0x31);
+    LedgerState state = new LedgerState();
+    state.seedPots(new Pots(0L, 100L, 0L));
+    state.seedDelegations(Map.of(credential, filled(28, 0x44)));
+    state.seedRewards(Map.of(credential, 10L));
+    state.enableJournal(4);
+
+    state.beginBlock(pt(100));
+    state.commitBlock();
+    state.beginBlock(pt(200));
+    state.applyRewardUpdate(new RewardsCalculator.Result(Map.of(credential, 7L), 0L, 7L, Map.of()));
+    state.commitBlock();
+
+    RewardAccountView.Accounts ancestor =
+        state.lookupAt(pt(100), List.of(credential)).orElseThrow();
+    assertEquals(10L, ancestor.balanceOf(credential), "candidate sees the pre-credit balance");
+    assertEquals(17L, state.rewardBalanceOf(credential), "the live post-credit state is untouched");
+  }
+
+  @Test
+  void historicalAccountProjectionFailsClosedForAnUnretainedPoint() {
+    LedgerState state = new LedgerState();
+    state.enableJournal(1);
+    state.beginBlock(pt(200));
+    state.commitBlock();
+
+    assertTrue(state.lookupAt(pt(100), List.of(key(0x31))).isEmpty());
+  }
+
+  @Test
+  void historicalCertProjectionRestoresPoolMembershipAcrossBoundaryReap() {
+    byte[] poolId = filled(28, 0x4A);
+    String poolHex = hex(poolId);
+    LedgerState state = new LedgerState();
+    state.seedSnapshots(EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, 300L);
+    state.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(new PoolRegistration(poolId, vrf(0x01), poolParams(0x99))),
+            List.of()));
+    state.enableJournal(4);
+    state.beginBlock(pt(100));
+    state.commitBlock();
+
+    state.beginBlock(pt(200));
+    state.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(), List.of(), List.of(), List.of(), List.of(new PoolRetirement(poolId, 301L))));
+    state.tickEpoch();
+    state.commitBlock();
+
+    assertFalse(state.isPoolRegistered(poolHex), "the live boundary state reaped the pool");
+    CertState ancestor = state.certStateAt(pt(100), List.of(), List.of(poolHex)).orElseThrow();
+    assertTrue(ancestor.isPoolRegistered(poolHex), "the ancestor still has the pool registered");
+    assertFalse(state.isPoolRegistered(poolHex), "the historical read did not mutate live state");
+  }
+
+  @Test
   void rollbackUndoesBlocksPrecisely() {
     byte[] poolA = filled(28, 0xAA);
     Credential c = key(0x55);

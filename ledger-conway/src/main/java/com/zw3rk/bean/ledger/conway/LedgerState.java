@@ -247,11 +247,15 @@ public final class LedgerState implements RewardAccountView {
   private static final class BlockUndo {
     final LedgerPoint point;
     final List<Runnable> undos = new ArrayList<>();
+    final Map<Credential, AccountPrior> priorAccounts = new HashMap<>();
+    final Map<String, Boolean> priorRegisteredPools = new HashMap<>();
 
     BlockUndo(LedgerPoint point) {
       this.point = point;
     }
   }
+
+  private record AccountPrior(boolean registered, long balance) {}
 
   /** Start from empty state (a fresh chain). A snapshot-seeded constructor follows in 1b step 2. */
   public LedgerState() {}
@@ -393,6 +397,7 @@ public final class LedgerState implements RewardAccountView {
     if (registeredStake.contains(c)) {
       return;
     }
+    recordAccountPrior(c);
     recordUndo(
         () -> {
           registeredStake.remove(c);
@@ -406,6 +411,7 @@ public final class LedgerState implements RewardAccountView {
     if (!registeredStake.contains(c)) {
       return;
     }
+    recordAccountPrior(c);
     recordUndo(
         () -> {
           registeredStake.add(c);
@@ -448,6 +454,7 @@ public final class LedgerState implements RewardAccountView {
 
   private void putPool(String hex, byte[] vrf) {
     byte[] prior = registeredPools.get(hex);
+    recordPoolPrior(hex);
     recordUndo(
         () -> {
           if (prior == null) {
@@ -535,6 +542,7 @@ public final class LedgerState implements RewardAccountView {
       }
     }
     for (String hex : due) {
+      recordPoolPrior(hex);
       // POOLREAP deposit refund (cardano-ledger PoolReap.hs:145-178): the retiring pool's
       // registration deposit returns to its reward-account credential if that account is still
       // registered, else it is unclaimed and goes to the treasury. Read the reward account BEFORE
@@ -681,6 +689,7 @@ public final class LedgerState implements RewardAccountView {
 
   private void mergeReward(Credential c, long delta) {
     Long prior = rewardBalances.get(c);
+    recordAccountPrior(c);
     recordUndo(
         () -> {
           if (prior == null) {
@@ -692,6 +701,25 @@ public final class LedgerState implements RewardAccountView {
         });
     rewardBalances.merge(c, delta, Long::sum);
     bumpAccountsVersion();
+  }
+
+  /** Capture the pre-block account value once, alongside the existing executable inverse. */
+  private void recordAccountPrior(Credential credential) {
+    if (current != null) {
+      current.priorAccounts.computeIfAbsent(
+          credential,
+          ignored ->
+              new AccountPrior(
+                  registeredStake.contains(credential),
+                  rewardBalances.getOrDefault(credential, 0L)));
+    }
+  }
+
+  private void recordPoolPrior(String poolIdHex) {
+    if (current != null) {
+      current.priorRegisteredPools.computeIfAbsent(
+          poolIdHex, ignored -> registeredPools.containsKey(poolIdHex));
+    }
   }
 
   /**
@@ -1479,6 +1507,114 @@ public final class LedgerState implements RewardAccountView {
       }
     }
     return new Accounts(queried, resolved, accountsVersion);
+  }
+
+  /**
+   * Reconstruct the requested reward accounts at an exact retained block point without executing
+   * inverse closures or mutating the live ledger. Empty means {@code point} is outside the bounded
+   * journal. Cost is O(k × requested/touched credentials), never a full account-state copy.
+   */
+  public Optional<Accounts> lookupAt(
+      LedgerPoint point, java.util.Collection<Credential> credentials) {
+    java.util.Set<Credential> queried = new java.util.LinkedHashSet<>(credentials);
+    Map<Credential, AccountPrior> values = new HashMap<>();
+    for (Credential credential : queried) {
+      values.put(
+          credential,
+          new AccountPrior(
+              registeredStake.contains(credential), rewardBalances.getOrDefault(credential, 0L)));
+    }
+    boolean found = false;
+    for (java.util.Iterator<BlockUndo> it = history.descendingIterator(); it.hasNext(); ) {
+      BlockUndo block = it.next();
+      if (block.point.equals(point)) {
+        found = true;
+        break;
+      }
+      if (block.point.slot() <= point.slot()) {
+        break;
+      }
+      for (Credential credential : queried) {
+        AccountPrior prior = block.priorAccounts.get(credential);
+        if (prior != null) {
+          values.put(credential, prior);
+        }
+      }
+    }
+    if (!found) {
+      return Optional.empty();
+    }
+    Map<Credential, Long> registeredBalances = new HashMap<>();
+    values.forEach(
+        (credential, value) -> {
+          if (value.registered()) {
+            registeredBalances.put(credential, value.balance());
+          }
+        });
+    return Optional.of(new Accounts(queried, registeredBalances, accountsVersion));
+  }
+
+  /**
+   * Exact validation-relevant cert state (stake-account and pool membership only) at a retained
+   * point. Values are reconstructed from typed first-touch deltas; live state is never mutated.
+   */
+  public Optional<CertState> certStateAt(
+      LedgerPoint point,
+      java.util.Collection<Credential> credentials,
+      java.util.Collection<String> poolIds) {
+    Map<Credential, AccountPrior> accountValues = new HashMap<>();
+    for (Credential credential : credentials) {
+      accountValues.put(
+          credential,
+          new AccountPrior(
+              registeredStake.contains(credential), rewardBalances.getOrDefault(credential, 0L)));
+    }
+    Map<String, Boolean> poolValues = new HashMap<>();
+    for (String poolId : poolIds) {
+      poolValues.put(poolId, registeredPools.containsKey(poolId));
+    }
+    boolean found = false;
+    for (java.util.Iterator<BlockUndo> it = history.descendingIterator(); it.hasNext(); ) {
+      BlockUndo block = it.next();
+      if (block.point.equals(point)) {
+        found = true;
+        break;
+      }
+      if (block.point.slot() <= point.slot()) {
+        break;
+      }
+      for (Credential credential : credentials) {
+        AccountPrior prior = block.priorAccounts.get(credential);
+        if (prior != null) {
+          accountValues.put(credential, prior);
+        }
+      }
+      for (String poolId : poolIds) {
+        Boolean prior = block.priorRegisteredPools.get(poolId);
+        if (prior != null) {
+          poolValues.put(poolId, prior);
+        }
+      }
+    }
+    if (!found) {
+      return Optional.empty();
+    }
+    Map<Credential, Long> stakeDepositsAtPoint = new HashMap<>();
+    accountValues.forEach(
+        (credential, value) -> {
+          if (value.registered()) {
+            stakeDepositsAtPoint.put(credential, 0L);
+          }
+        });
+    Map<String, Long> poolDepositsAtPoint = new HashMap<>();
+    poolValues.forEach(
+        (poolId, registered) -> {
+          if (registered) {
+            poolDepositsAtPoint.put(poolId, 0L);
+          }
+        });
+    return Optional.of(
+        new CertState(stakeDepositsAtPoint, Map.of(), poolDepositsAtPoint, Map.of(), Map.of()));
   }
 
   @Override

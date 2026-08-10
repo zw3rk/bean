@@ -519,6 +519,41 @@ public final class GovernanceTracker implements BlockSink {
   }
 
   /**
+   * Reconstruct governance at an exact retained canonical point without changing the live tracker
+   * or consuming rollback history. Candidate-branch validation uses this read-only projection.
+   */
+  public synchronized java.util.Optional<GovState> govStateAt(LedgerPoint point) {
+    if (currentPoint != null && currentPoint.equals(point)) {
+      return java.util.Optional.of(govState);
+    }
+    java.util.Map<Governance.GovActionId, java.util.Optional<Governance.ProposalProcedure>>
+        tabledOverrides = new java.util.LinkedHashMap<>();
+    java.util.Map<Governance.GovActionId, java.util.Optional<GovState.ProposalMeta>> metaOverrides =
+        new java.util.LinkedHashMap<>();
+    java.util.Map<Governance.GovActionId, java.util.Map<Governance.Voter, Governance.Vote>>
+        votesOverrides = new java.util.LinkedHashMap<>();
+    boolean found = false;
+    for (java.util.Iterator<Checkpoint> it = history.descendingIterator(); it.hasNext(); ) {
+      Checkpoint checkpoint = it.next();
+      if (checkpoint.point().equals(point)) {
+        found = true;
+        break;
+      }
+      if (checkpoint.point().slot() <= point.slot()) {
+        break;
+      }
+      tabledOverrides.putAll(checkpoint.priorTabled());
+      metaOverrides.putAll(checkpoint.priorMeta());
+      votesOverrides.putAll(checkpoint.priorVotes());
+    }
+    if (!found) {
+      return java.util.Optional.empty();
+    }
+    return java.util.Optional.of(
+        reconstructGovState(tabledOverrides, metaOverrides, votesOverrides));
+  }
+
+  /**
    * Reconstruct the {@link GovState} at the rollback target: the current live state with the
    * (already newest→oldest merged) undo overrides applied — one O(current-state-size) copy at
    * rollback time (rare: an actual reorg, not every block), never retained. Reuses {@link

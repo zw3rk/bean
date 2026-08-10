@@ -2400,10 +2400,16 @@ public final class FullNodeMain {
       // exactly the sink the follow feeds. Null on the multi-peer path (peers present — it has its
       // own selectAndMaybeSwitch) and for a pure follower ⇒ preview/preprod (--peers) + relays are
       // entirely untouched.
+      final SinglePeerValidationWindow singlePeerValidationWindow =
+          new SinglePeerValidationWindow(
+              headerMonitor, multiForkSink, blockValidator, ledgerStateTracker, governanceTracker);
       final SinglePeerForkReorg singlePeerForkReorg =
           (peers.isEmpty() && producerMode)
               ? new SinglePeerForkReorg(
-                  chainDb, followSink, /* abandonOwnForkAtEqualHeight= */ true)
+                  chainDb,
+                  followSink,
+                  /* abandonOwnForkAtEqualHeight= */ true,
+                  singlePeerValidationWindow)
               : null;
 
       // G7: optional block production (--producer), on a virtual thread alongside the follow.
@@ -3255,6 +3261,7 @@ public final class FullNodeMain {
                 // defer snapshot. Null (loop uses its own strict-Praos instance) for a pure
                 // follower.
                 .withSharedForkReorg(singlePeerForkReorg)
+                .withForkValidationWindow(singlePeerValidationWindow)
                 // #168 (LX2): observe each canonical adopt's Dijkstra Leios header format for the
                 // auto-detect forge switch (single-peer --target path — the live magic-164 follow).
                 .withLeiosHeaderDetector(leiosHeaderDetector)

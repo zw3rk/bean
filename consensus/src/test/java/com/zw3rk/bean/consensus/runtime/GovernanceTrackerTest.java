@@ -241,6 +241,27 @@ final class GovernanceTrackerTest {
   // ---- Stage B2: precise rollback across a reorg ----
 
   @Test
+  void historicalGovernanceProjectionDoesNotMutateTheLiveTip() {
+    GovernanceTracker tracker = new GovernanceTracker();
+    tracker.applyTxBody(proposalBody(1_000_000L));
+    tracker.commitCheckpoint(point(100));
+    tracker.applyTxBody(proposalBody(2_000_000L));
+    tracker.commitCheckpoint(point(200));
+
+    assertEquals(1, tracker.govStateAt(point(100)).orElseThrow().tabledCount());
+    assertEquals(2, tracker.govState().tabledCount(), "the speculative read leaves live state");
+  }
+
+  @Test
+  void historicalGovernanceProjectionFailsClosedOutsideTheJournal() {
+    GovernanceTracker tracker = new GovernanceTracker();
+    tracker.applyTxBody(proposalBody());
+    tracker.commitCheckpoint(point(100));
+
+    assertTrue(tracker.govStateAt(point(50)).isEmpty());
+  }
+
+  @Test
   void rollbackRevertsToTheStateAsOfTheCommonAncestor() {
     GovernanceTracker t = new GovernanceTracker();
     // block @100 tables a proposal; block @200 records a vote-delegation.

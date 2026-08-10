@@ -88,6 +88,7 @@ final class FollowParamsTest {
       assertTrue(p.demoLeiosStore().isEmpty(), "demoLeiosStore default absent");
       assertTrue(p.forgeAdoption().isEmpty(), "forgeAdoption default absent");
       assertTrue(p.sharedForkReorg().isEmpty(), "sharedForkReorg default absent");
+      assertTrue(p.forkValidationWindow().isEmpty(), "forkValidationWindow default absent");
       assertTrue(p.leiosHeaderDetector().isEmpty(), "leiosHeaderDetector default absent");
     }
   }
@@ -99,6 +100,8 @@ final class FollowParamsTest {
       LeiosRelayStore demoStore = new LeiosRelayStore();
       LeiosHeaderFormatDetector detector = new LeiosHeaderFormatDetector();
       SinglePeerForkReorg reorg = new SinglePeerForkReorg(chainDb, NOOP_SINK);
+      SinglePeerValidationWindow validationWindow =
+          new SinglePeerValidationWindow(null, null, null, null, null);
 
       FollowParams p =
           minimal(chainDb)
@@ -106,6 +109,7 @@ final class FollowParamsTest {
               .withLedger(NOOP_SINK)
               .withDemoLeiosStore(demoStore)
               .withSharedForkReorg(reorg)
+              .withForkValidationWindow(validationWindow)
               .withLeiosHeaderDetector(detector)
               .build();
 
@@ -114,6 +118,7 @@ final class FollowParamsTest {
       assertSame(NOOP_SINK, p.ledger().orElseThrow());
       assertSame(demoStore, p.demoLeiosStore().orElseThrow());
       assertSame(reorg, p.sharedForkReorg().orElseThrow());
+      assertSame(validationWindow, p.forkValidationWindow().orElseThrow());
       assertSame(detector, p.leiosHeaderDetector().orElseThrow());
 
       // Seams left unset stay absent — the max-overload arguments not supplied here remain null.
@@ -140,6 +145,7 @@ final class FollowParamsTest {
               .withDemoLeiosStore(null)
               .withForgeAdoption(null)
               .withSharedForkReorg(null)
+              .withForkValidationWindow(null)
               .withLeiosHeaderDetector(null)
               .build();
 
@@ -153,6 +159,7 @@ final class FollowParamsTest {
       assertTrue(p.demoLeiosStore().isEmpty());
       assertTrue(p.forgeAdoption().isEmpty());
       assertTrue(p.sharedForkReorg().isEmpty());
+      assertTrue(p.forkValidationWindow().isEmpty());
       assertTrue(p.leiosHeaderDetector().isEmpty());
     }
   }

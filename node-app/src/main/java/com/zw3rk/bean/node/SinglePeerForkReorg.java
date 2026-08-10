@@ -76,12 +76,12 @@ import java.util.Optional;
  * forge thread strictly read-only removes that hazard by construction. See {@code
  * Regression_171_forge_reorg_sink_concurrency}.
  *
- * <p><b>Deliberately NOT re-run on the reorg path (documented residual):</b> the phase-1 {@code
- * BlockValidator} check and the Praos {@code HeaderMonitor} nonce fold. Both are keyed to <em>our
- * chain's</em> live state (the current tip's UTxO / nonce), so running them against a block that
- * forks below the tip would compare against the wrong state and emit spurious divergences — the
- * multi-peer {@link ReorgCoordinator} likewise does not re-validate a switched branch. The UTxO +
- * CertState re-fold (the correctness-critical part) IS done, by the sink rollback/re-apply.
+ * <p><b>Validation before visibility (H-01).</b> Production construction supplies a {@link
+ * SinglePeerValidationWindow}. Once a branch becomes preferred, that window reconstructs exact
+ * bounded ancestor state and validates the complete candidate header/ledger progression in
+ * isolation. An invalid branch, or one whose exact state has fallen outside the retained window,
+ * is rejected before {@link ReorgCoordinator} mutates the chain or sinks. Candidate nonce/op-cert
+ * state becomes live only after the coordinated switch succeeds.
  */
 public final class SinglePeerForkReorg {
 
@@ -96,12 +96,17 @@ public final class SinglePeerForkReorg {
     /** The branch would exceed its cumulative retained-byte ceiling; reset without retaining it. */
     REJECTED_TOO_LARGE,
     /** The block's parent is not on our chain — cannot anchor a fork below our tip; untouched. */
-    UNANCHORABLE
+    UNANCHORABLE,
+    /** The preferred branch failed exact header/ledger validation; chain and sinks untouched. */
+    REJECTED_INVALID,
+    /** Exact ancestor validation state was outside the bounded window; fail closed. */
+    REJECTED_STATE_UNAVAILABLE
   }
 
   private final ChainDb chainDb;
   private final ReorgCoordinator coordinator;
   private final ChainOrder order;
+  private final SinglePeerValidationWindow validationWindow;
 
   /**
    * #171 single-peer producer policy: at exactly equal height, abandon our own (un-diffusable)
@@ -123,6 +128,7 @@ public final class SinglePeerForkReorg {
   // The accumulated competing branch (oldest-first) and its common ancestor on our chain. Empty
   // between reorgs; single-thread state (the follow loop).
   private final List<ReorgCoordinator.ForkBlock> branch = new ArrayList<>();
+  private final List<BlockHeader> branchHeaders = new ArrayList<>();
   private byte[] anchorHash;
   private LedgerPoint anchorPoint;
   private long retainedBytes;
@@ -153,10 +159,19 @@ public final class SinglePeerForkReorg {
    */
   public SinglePeerForkReorg(
       ChainDb chainDb, BlockSink ledger, boolean abandonOwnForkAtEqualHeight) {
+    this(chainDb, ledger, abandonOwnForkAtEqualHeight, null);
+  }
+
+  public SinglePeerForkReorg(
+      ChainDb chainDb,
+      BlockSink ledger,
+      boolean abandonOwnForkAtEqualHeight,
+      SinglePeerValidationWindow validationWindow) {
     this(
         chainDb,
         ledger,
         abandonOwnForkAtEqualHeight,
+        validationWindow,
         Math.multiplyExact((long) chainDb.maxRollbackDepth(), MAX_RETAINED_BYTES_PER_BLOCK));
   }
 
@@ -165,12 +180,22 @@ public final class SinglePeerForkReorg {
       BlockSink ledger,
       boolean abandonOwnForkAtEqualHeight,
       long maxRetainedBytes) {
+    this(chainDb, ledger, abandonOwnForkAtEqualHeight, null, maxRetainedBytes);
+  }
+
+  SinglePeerForkReorg(
+      ChainDb chainDb,
+      BlockSink ledger,
+      boolean abandonOwnForkAtEqualHeight,
+      SinglePeerValidationWindow validationWindow,
+      long maxRetainedBytes) {
     if (maxRetainedBytes < 0) {
       throw new IllegalArgumentException("maxRetainedBytes must be non-negative");
     }
     this.chainDb = chainDb;
     this.coordinator = new ReorgCoordinator(chainDb, ledger);
     this.order = ChainOrder.conway();
+    this.validationWindow = validationWindow;
     this.abandonOwnForkAtEqualHeight = abandonOwnForkAtEqualHeight;
     this.maxRetainedBytes = maxRetainedBytes;
   }
@@ -180,6 +205,7 @@ public final class SinglePeerForkReorg {
    */
   public void reset() {
     branch.clear();
+    branchHeaders.clear();
     anchorHash = null;
     anchorPoint = null;
     retainedBytes = 0L;
@@ -247,7 +273,7 @@ public final class SinglePeerForkReorg {
     }
 
     if (!branch.isEmpty() && Arrays.equals(branchTipHash(), block.prevHash())) {
-      if (!retain(forkBlock)) {
+      if (!retain(forkBlock, header)) {
         return rejectRetentionLimit(block.hash());
       }
     } else {
@@ -267,7 +293,7 @@ public final class SinglePeerForkReorg {
       reset();
       anchorHash = anchor.get().hash().clone();
       anchorPoint = new LedgerPoint(anchor.get().slotNo(), anchorHash);
-      if (!retain(forkBlock)) {
+      if (!retain(forkBlock, header)) {
         return rejectRetentionLimit(block.hash());
       }
     }
@@ -280,7 +306,7 @@ public final class SinglePeerForkReorg {
   }
 
   /** Retain one new branch block only when both the count and cumulative-byte bounds allow it. */
-  private boolean retain(ReorgCoordinator.ForkBlock forkBlock) {
+  private boolean retain(ReorgCoordinator.ForkBlock forkBlock, BlockHeader header) {
     if (branch.size() >= chainDb.maxRollbackDepth()) {
       return false;
     }
@@ -289,6 +315,7 @@ public final class SinglePeerForkReorg {
       return false;
     }
     branch.add(forkBlock);
+    branchHeaders.add(header);
     retainedBytes += bytes;
     return true;
   }
@@ -353,7 +380,27 @@ public final class SinglePeerForkReorg {
       return Result.BUFFERED;
     }
 
+    SinglePeerValidationWindow.Prepared prepared = null;
+    if (validationWindow != null) {
+      List<SinglePeerValidationWindow.CandidateBlock> candidates = new ArrayList<>(branch.size());
+      for (int i = 0; i < branch.size(); i++) {
+        candidates.add(
+            new SinglePeerValidationWindow.CandidateBlock(branch.get(i), branchHeaders.get(i)));
+      }
+      prepared = validationWindow.prepare(anchorPoint, candidates);
+      if (prepared.verdict() != SinglePeerValidationWindow.Verdict.VALID) {
+        Result rejected =
+            prepared.verdict() == SinglePeerValidationWindow.Verdict.INVALID
+                ? Result.REJECTED_INVALID
+                : Result.REJECTED_STATE_UNAVAILABLE;
+        reset();
+        return rejected;
+      }
+    }
     boolean switched = coordinator.reorg(anchorHash, anchorPoint, List.copyOf(branch));
+    if (switched && prepared != null) {
+      prepared.commit().run();
+    }
     reset();
     return switched ? Result.SWITCHED : Result.REJECTED_TOO_DEEP;
   }

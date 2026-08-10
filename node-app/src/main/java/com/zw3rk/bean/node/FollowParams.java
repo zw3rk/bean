@@ -66,6 +66,8 @@ import java.util.function.BooleanSupplier;
  * @param forgeAdoption #114 per-forge network-adoption observer ({@code empty} ⇒ none)
  * @param sharedForkReorg #171 reorg engine shared with the producer ({@code empty} ⇒ own private
  *     strict-Praos instance)
+ * @param forkValidationWindow H-01 exact candidate validation state ({@code empty} ⇒ legacy
+ *     callers without validation wiring)
  * @param leiosHeaderDetector #168 (LX2) canonical-adopt header-format observer ({@code empty} ⇒
  *     none)
  */
@@ -86,6 +88,7 @@ public record FollowParams(
     Optional<LeiosRelayStore> demoLeiosStore,
     Optional<ForgeAdoptionTracker> forgeAdoption,
     Optional<SinglePeerForkReorg> sharedForkReorg,
+    Optional<SinglePeerValidationWindow> forkValidationWindow,
     Optional<LeiosHeaderFormatDetector> leiosHeaderDetector) {
 
   /** The required references and every {@link Optional} container must be non-null. */
@@ -103,6 +106,7 @@ public record FollowParams(
     Objects.requireNonNull(demoLeiosStore, "demoLeiosStore");
     Objects.requireNonNull(forgeAdoption, "forgeAdoption");
     Objects.requireNonNull(sharedForkReorg, "sharedForkReorg");
+    Objects.requireNonNull(forkValidationWindow, "forkValidationWindow");
     Objects.requireNonNull(leiosHeaderDetector, "leiosHeaderDetector");
   }
 
@@ -143,6 +147,7 @@ public record FollowParams(
     private Optional<LeiosRelayStore> demoLeiosStore = Optional.empty();
     private Optional<ForgeAdoptionTracker> forgeAdoption = Optional.empty();
     private Optional<SinglePeerForkReorg> sharedForkReorg = Optional.empty();
+    private Optional<SinglePeerValidationWindow> forkValidationWindow = Optional.empty();
     private Optional<LeiosHeaderFormatDetector> leiosHeaderDetector = Optional.empty();
 
     private Builder(
@@ -210,6 +215,11 @@ public record FollowParams(
       return this;
     }
 
+    public Builder withForkValidationWindow(SinglePeerValidationWindow forkValidationWindow) {
+      this.forkValidationWindow = Optional.ofNullable(forkValidationWindow);
+      return this;
+    }
+
     public Builder withLeiosHeaderDetector(LeiosHeaderFormatDetector leiosHeaderDetector) {
       this.leiosHeaderDetector = Optional.ofNullable(leiosHeaderDetector);
       return this;
@@ -233,6 +243,7 @@ public record FollowParams(
           demoLeiosStore,
           forgeAdoption,
           sharedForkReorg,
+          forkValidationWindow,
           leiosHeaderDetector);
     }
   }

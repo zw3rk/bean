@@ -654,6 +654,48 @@ public final class LedgerStateTracker
     return ledgerState.lookup(credentials);
   }
 
+  /** Exact, read-only reward-account projection at a retained canonical point. */
+  public synchronized Optional<com.zw3rk.bean.ledger.conway.RewardAccountView.Accounts>
+      lookupAt(
+          LedgerPoint point,
+          java.util.Collection<com.zw3rk.bean.ledger.conway.Credential> credentials) {
+    if (currentPoint != null && currentPoint.equals(point)) {
+      return Optional.of(ledgerState.lookup(credentials));
+    }
+    return ledgerState.lookupAt(point, credentials);
+  }
+
+  /** Exact validation-relevant stake-account/pool membership at a retained point. */
+  public synchronized Optional<com.zw3rk.bean.ledger.conway.CertState> certStateAt(
+      LedgerPoint point,
+      java.util.Collection<com.zw3rk.bean.ledger.conway.Credential> credentials,
+      java.util.Collection<String> poolIds) {
+    if (currentPoint != null && currentPoint.equals(point)) {
+      return Optional.of(validationCertState(credentials, poolIds));
+    }
+    return ledgerState.certStateAt(point, credentials, poolIds);
+  }
+
+  private com.zw3rk.bean.ledger.conway.CertState validationCertState(
+      java.util.Collection<com.zw3rk.bean.ledger.conway.Credential> credentials,
+      java.util.Collection<String> poolIds) {
+    java.util.Map<com.zw3rk.bean.ledger.conway.Credential, Long> registered =
+        new java.util.LinkedHashMap<>();
+    for (com.zw3rk.bean.ledger.conway.Credential credential : credentials) {
+      if (ledgerState.isRegistered(credential)) {
+        registered.put(credential, 0L);
+      }
+    }
+    java.util.Map<String, Long> pools = new java.util.LinkedHashMap<>();
+    for (String poolId : poolIds) {
+      if (ledgerState.isPoolRegistered(poolId)) {
+        pools.put(poolId, 0L);
+      }
+    }
+    return new com.zw3rk.bean.ledger.conway.CertState(
+        registered, java.util.Map.of(), pools, java.util.Map.of(), java.util.Map.of());
+  }
+
   /** The account-state transition version, read under the tracker's monitor (#204). */
   @Override
   public synchronized long accountsVersion() {

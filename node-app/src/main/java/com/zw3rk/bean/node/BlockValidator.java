@@ -142,6 +142,10 @@ public final class BlockValidator {
     return enforce;
   }
 
+  ProtocolParams protocolParams() {
+    return pparams;
+  }
+
   /**
    * Enable phase-2 enforce (HE-C6): recompute every Plutus tx's validity and REJECT a block whose
    * {@code is_valid} disagrees with bean's verdict, instead of trusting the flag. Separate from
@@ -236,6 +240,25 @@ public final class BlockValidator {
   }
 
   /**
+   * Isolated validator with identical enforcement/configuration but caller-supplied candidate
+   * state. No mutable live view or source is retained by the returned validator.
+   */
+  BlockValidator forkFor(
+      Map<Transaction.Input, UtxoEntry> utxo,
+      RewardAccountView accounts,
+      GovState govState,
+      CertState certState) {
+    BlockValidator fork = new BlockValidator(utxo, pparams, networkId, enforce);
+    fork.phase2Enforce = phase2Enforce;
+    fork.ratifyEnact = ratifyEnact;
+    fork.slotTime = slotTime;
+    fork.rewardAccounts = accounts;
+    fork.govStateSource = govState == null ? null : () -> govState;
+    fork.certStateSource = certState == null ? null : () -> certState;
+    return fork;
+  }
+
+  /**
    * The phase-1 divergences in {@code body} as applied at {@code slot}: each entry is a transaction
    * the network included but bean's phase-1 would reject (txid + reason). Empty means bean agrees.
    * Does not mutate the live view.
@@ -245,6 +268,7 @@ public final class BlockValidator {
     // tracker only advances after the block is persisted, so this is the parent state the block's
     // votes reference). A vote on an action not tabled here is deferred (resolver returns empty).
     GovState gov = govStateSource == null ? null : govStateSource.get();
+    CertState certs = certStateSource == null ? null : certStateSource.get();
     Function<Governance.GovActionId, Optional<Governance.GovAction>> govResolver =
         gov == null
             ? id -> Optional.empty()

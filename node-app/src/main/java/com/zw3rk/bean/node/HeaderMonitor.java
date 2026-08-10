@@ -20,6 +20,7 @@ import com.zw3rk.bean.consensus.HeaderValidator;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
@@ -29,9 +30,13 @@ import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -77,6 +82,35 @@ import java.util.Optional;
  */
 public final class HeaderMonitor {
 
+  @FunctionalInterface
+  interface HeaderCheck {
+    boolean verify(
+        byte[] raw,
+        byte[] epochNonce,
+        Ratio sigma,
+        Ratio activeSlotCoeff,
+        long slotsPerKesPeriod,
+        int maxKesEvolutions,
+        boolean checkLeadership);
+  }
+
+  /** Immutable consensus state needed to validate the next header on one chain. */
+  private record ValidationState(
+      PraosNonces nonces,
+      long currentEpoch,
+      long lastFoldedSlot,
+      Map<String, Long> ocertCounters,
+      long maxProtocolMajor) {}
+
+  private record Checkpoint(LedgerPoint point, ValidationState state) {}
+
+  /** A fully validated speculative header branch, still invisible to live readers. */
+  record Candidate(LedgerPoint anchor, ValidationState state, List<Checkpoint> checkpoints) {
+    public Candidate {
+      checkpoints = List.copyOf(checkpoints);
+    }
+  }
+
   private final long snapshotEpoch;
   private final EpochSchedule epochs;
   private final Map<String, PoolDistribution.PoolStake> stakeByPoolId;
@@ -84,6 +118,9 @@ public final class HeaderMonitor {
   private final long randomnessStabilisationWindow;
   private final long slotsPerKesPeriod;
   private final int maxKesEvolutions;
+  private final int maxHistory;
+  private final HeaderCheck headerCheck;
+  private final Deque<Checkpoint> history = new ArrayDeque<>();
 
   /**
    * The live per-epoch stake-pool distribution maintained by the ledger-state tracker — supersedes
@@ -200,6 +237,30 @@ public final class HeaderMonitor {
       long randomnessStabilisationWindow,
       long slotsPerKesPeriod,
       int maxKesEvolutions) {
+    this(
+        initialNonces,
+        snapshotEpoch,
+        epochs,
+        poolDistribution,
+        initialOcertCounters,
+        activeSlotCoeff,
+        randomnessStabilisationWindow,
+        slotsPerKesPeriod,
+        maxKesEvolutions,
+        HeaderValidator::verify);
+  }
+
+  HeaderMonitor(
+      PraosNonces initialNonces,
+      long snapshotEpoch,
+      EpochSchedule epochs,
+      PoolDistribution poolDistribution,
+      Map<String, Long> initialOcertCounters,
+      Ratio activeSlotCoeff,
+      long randomnessStabilisationWindow,
+      long slotsPerKesPeriod,
+      int maxKesEvolutions,
+      HeaderCheck headerCheck) {
     this.nonces = initialNonces;
     this.currentEpoch = snapshotEpoch;
     this.snapshotEpoch = snapshotEpoch;
@@ -208,6 +269,8 @@ public final class HeaderMonitor {
     this.randomnessStabilisationWindow = randomnessStabilisationWindow;
     this.slotsPerKesPeriod = slotsPerKesPeriod;
     this.maxKesEvolutions = maxKesEvolutions;
+    this.maxHistory = Math.max(1, Math.toIntExact(randomnessStabilisationWindow / 80));
+    this.headerCheck = headerCheck;
     this.stakeByPoolId = new HashMap<>();
     for (PoolDistribution.PoolStake p : poolDistribution.pools()) {
       stakeByPoolId.put(HexFormat.of().formatHex(p.poolId()), p);
@@ -215,6 +278,28 @@ public final class HeaderMonitor {
     this.ocertCounters = new HashMap<>(initialOcertCounters);
     this.nonceVerifyStateFile = System.getProperty("cardano.bean.nonce.verify.statefile");
     this.nonceVerifySlot = Long.getLong("cardano.bean.nonce.verify.slot", -1L);
+  }
+
+  /** Private isolated copy used only while validating a candidate branch. */
+  private HeaderMonitor(HeaderMonitor source, ValidationState state) {
+    this.snapshotEpoch = source.snapshotEpoch;
+    this.epochs = source.epochs;
+    this.stakeByPoolId = source.stakeByPoolId;
+    this.activeSlotCoeff = source.activeSlotCoeff;
+    this.randomnessStabilisationWindow = source.randomnessStabilisationWindow;
+    this.slotsPerKesPeriod = source.slotsPerKesPeriod;
+    this.maxKesEvolutions = source.maxKesEvolutions;
+    this.maxHistory = source.maxHistory;
+    this.headerCheck = source.headerCheck;
+    this.liveDistribution = source.liveDistribution;
+    this.enforce = source.enforce;
+    this.nonces = state.nonces();
+    this.currentEpoch = state.currentEpoch();
+    this.lastFoldedSlot = state.lastFoldedSlot();
+    this.ocertCounters = new HashMap<>(state.ocertCounters());
+    this.maxProtocolMajor = state.maxProtocolMajor();
+    this.nonceVerifyStateFile = null;
+    this.nonceVerifySlot = -1L;
   }
 
   /**
@@ -405,7 +490,7 @@ public final class HeaderMonitor {
     if (stake != null) {
       Ratio sigma = Ratio.of(stake.stakeNumerator(), stake.stakeDenominator());
       ok =
-          HeaderValidator.verify(
+          headerCheck.verify(
               raw, epochNonce, sigma, activeSlotCoeff, slotsPerKesPeriod, maxKesEvolutions, true);
       leadershipChecked++;
     } else {
@@ -423,7 +508,7 @@ public final class HeaderMonitor {
             snapshotEpoch, currentEpoch);
       }
       ok =
-          HeaderValidator.verify(
+          headerCheck.verify(
               raw,
               epochNonce,
               Ratio.ZERO,
@@ -469,8 +554,92 @@ public final class HeaderMonitor {
             epochs.firstSlotOf(currentEpoch + 1),
             randomnessStabilisationWindow);
     lastFoldedSlot = slot;
+    recordCheckpoint(header);
     maybeVerifyNonces(slot);
     return ok;
+  }
+
+  /**
+   * Validate {@code headers} from the exact canonical state at {@code anchor}, without changing the
+   * live nonce/op-cert state. Empty means the anchor has fallen outside the bounded history or one
+   * candidate header failed validation.
+   */
+  synchronized Optional<Candidate> validateCandidate(
+      LedgerPoint anchor, List<BlockHeader> headers) {
+    Checkpoint base = null;
+    for (Checkpoint checkpoint : history) {
+      if (checkpoint.point().equals(anchor)) {
+        base = checkpoint;
+        break;
+      }
+    }
+    if (base == null) {
+      return Optional.empty();
+    }
+    HeaderMonitor fork = new HeaderMonitor(this, base.state());
+    for (BlockHeader header : headers) {
+      if (!fork.check(header)) {
+        return Optional.empty();
+      }
+    }
+    return Optional.of(
+        new Candidate(anchor, fork.validationState(), new ArrayList<>(fork.history)));
+  }
+
+  synchronized boolean hasCheckpoint(LedgerPoint point) {
+    return history.stream().anyMatch(checkpoint -> checkpoint.point().equals(point));
+  }
+
+  /**
+   * Whether the current protocol parameters are exact for every ledger transition in this branch.
+   * Parameter changes enact only at epoch boundaries; their bounded history is not retained here,
+   * so a branch whose ancestor or candidate headers are in another epoch must fail closed.
+   */
+  synchronized boolean usesCurrentLedgerEpoch(
+      LedgerPoint anchor, List<BlockHeader> candidateHeaders) {
+    if (epochs.epochOf(anchor.slot()) != currentEpoch) {
+      return false;
+    }
+    return candidateHeaders.stream()
+        .allMatch(header -> epochs.epochOf(header.slot()) == currentEpoch);
+  }
+
+  /** Publish a previously validated candidate only after the chain/sinks successfully switch. */
+  synchronized void commitCandidate(Candidate candidate) {
+    while (!history.isEmpty() && history.peekLast().point().slot() > candidate.anchor().slot()) {
+      history.removeLast();
+    }
+    restoreValidationState(candidate.state());
+    for (Checkpoint checkpoint : candidate.checkpoints()) {
+      history.addLast(checkpoint);
+    }
+    trimHistory();
+  }
+
+  private ValidationState validationState() {
+    return new ValidationState(
+        nonces, currentEpoch, lastFoldedSlot, Map.copyOf(ocertCounters), maxProtocolMajor);
+  }
+
+  private void restoreValidationState(ValidationState state) {
+    nonces = state.nonces();
+    currentEpoch = state.currentEpoch();
+    lastFoldedSlot = state.lastFoldedSlot();
+    ocertCounters.clear();
+    ocertCounters.putAll(state.ocertCounters());
+    maxProtocolMajor = state.maxProtocolMajor();
+  }
+
+  private void recordCheckpoint(BlockHeader header) {
+    history.addLast(
+        new Checkpoint(new LedgerPoint(header.slot(), header.headerHash()), validationState()));
+    trimHistory();
+  }
+
+  private void trimHistory() {
+    while (history.size() > maxHistory) {
+      history.removeFirst();
+    }
   }
 
   /**
