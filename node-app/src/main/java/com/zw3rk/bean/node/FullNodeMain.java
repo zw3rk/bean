@@ -56,6 +56,7 @@ import com.zw3rk.bean.ledger.conway.TxObserver;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
@@ -365,7 +366,8 @@ public final class FullNodeMain {
             // so a restarted producer resumes at the VOLATILE (pre-restart) tip and the follow
             // re-fetches only blocks minted during downtime — not the whole last-k window over the
             // network (~36 min on mainnet). Honors --db-dir; lives at db/<net>/volatile-fragment.
-            dbDir.resolve("volatile-fragment"));
+            dbDir.resolve("volatile-fragment"),
+            FullNodeMain::validateRecoveredVolatileBlock);
     // #193 (RCA #189): the durable Endorser-Block tx-body sidecar. On a Linear-Leios net an
     // EB-carried stake / pool / delegation cert lives only in an Endorser Block, whose tx bodies
     // are
@@ -3279,6 +3281,30 @@ public final class FullNodeMain {
                 .withLeiosHeaderDetector(leiosHeaderDetector)
                 .build());
       }
+    }
+  }
+
+  /**
+   * Fail-closed integrity gate for the persisted last-k volatile suffix. The sidecar is local but
+   * unauthenticated by consensus: bind every claimed store field to the decoded header, its exact
+   * parent, and the body commitment before ChainDb publishes any recovered record.
+   */
+  static boolean validateRecoveredVolatileBlock(
+      ImmutableDb.StoredBlock block, byte[] expectedParentHash) {
+    try {
+      BlockHeader header = BlockHeader.decode(block.header());
+      if (!header.isParsed()
+          || header.blockNo() != block.blockNo()
+          || header.slot() != block.slotNo()
+          || !Arrays.equals(header.headerHash(), block.hash())
+          || !Arrays.equals(header.prevHash(), expectedParentHash)) {
+        return false;
+      }
+      FetchedBlockVerifier.verify(
+          block.body(), header, Point.at(block.slotNo(), block.hash()));
+      return true;
+    } catch (RuntimeException invalid) {
+      return false;
     }
   }
 
