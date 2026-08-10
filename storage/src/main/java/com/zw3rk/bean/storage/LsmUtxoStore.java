@@ -20,7 +20,6 @@ import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
-import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -86,7 +85,6 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     }
   }
 
-  private final Path dir;
   private final int bitsPerKey;
   private final int fanout;
   private final MemTable memtable = new MemTable();
@@ -131,28 +129,17 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
   private final DirLock dirLock;
 
   private final RollbackUtxoStoreSupport.SecureDirectory providerDirectory;
+  private final boolean closeProviderDirectory;
 
   private LsmUtxoStore(
-      Path dir,
-      int bitsPerKey,
-      int fanout,
-      List<RunRef> initialRuns,
-      long nextRunSeq,
-      long highestFlushedSlot,
-      DirLock dirLock) {
-    this(dir, bitsPerKey, fanout, initialRuns, nextRunSeq, highestFlushedSlot, dirLock, null);
-  }
-
-  private LsmUtxoStore(
-      Path dir,
       int bitsPerKey,
       int fanout,
       List<RunRef> initialRuns,
       long nextRunSeq,
       long highestFlushedSlot,
       DirLock dirLock,
-      RollbackUtxoStoreSupport.SecureDirectory providerDirectory) {
-    this.dir = dir;
+      RollbackUtxoStoreSupport.SecureDirectory providerDirectory,
+      boolean closeProviderDirectory) {
     this.bitsPerKey = bitsPerKey;
     this.fanout = fanout;
     this.runs = new AtomicReference<>(List.copyOf(initialRuns));
@@ -160,6 +147,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     this.highestFlushedSlot = highestFlushedSlot;
     this.dirLock = dirLock;
     this.providerDirectory = providerDirectory;
+    this.closeProviderDirectory = closeProviderDirectory;
   }
 
   /** A fresh, empty store under {@code dir} — any pre-existing runs/manifest are wiped. */
@@ -169,21 +157,25 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
 
   /** A fresh, empty store with an explicit compaction fanout. */
   public static LsmUtxoStore create(Path dir, int bitsPerKey, int fanout) throws IOException {
-    DirLock lock = acquireDirLock(dir); // single-writer fence BEFORE any destructive wipe
+    RollbackUtxoStoreSupport.SecureDirectory directory = openStandaloneDirectory(dir);
     try {
-      discardManifestTemporary(dir);
-      Files.deleteIfExists(dir.resolve(Manifest.FILE));
-      deleteRunFilesNotIn(dir, Set.of()); // wipe any stray run files
-      LsmUtxoStore store = new LsmUtxoStore(dir, bitsPerKey, fanout, List.of(), 0, -1, lock);
-      store.persistManifest();
-      return store;
+      return create(directory, bitsPerKey, fanout, true);
     } catch (IOException | RuntimeException | Error e) {
-      lock.release(); // don't leak the lock if open fails after we acquired it
+      directory.close();
       throw e;
     }
   }
 
   static LsmUtxoStore create(RollbackUtxoStoreSupport.SecureDirectory directory, int bitsPerKey)
+      throws IOException {
+    return create(directory, bitsPerKey, DEFAULT_FANOUT, false);
+  }
+
+  private static LsmUtxoStore create(
+      RollbackUtxoStoreSupport.SecureDirectory directory,
+      int bitsPerKey,
+      int fanout,
+      boolean closeDirectory)
       throws IOException {
     DirLock lock = acquireDirLock(directory);
     try {
@@ -191,8 +183,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
       directory.deleteIfExists(Manifest.FILE, true);
       deleteRunFilesNotIn(directory, Set.of());
       LsmUtxoStore store =
-          new LsmUtxoStore(
-              directory.root, bitsPerKey, DEFAULT_FANOUT, List.of(), 0, -1, lock, directory);
+          new LsmUtxoStore(bitsPerKey, fanout, List.of(), 0, -1, lock, directory, closeDirectory);
       store.persistManifest();
       return store;
     } catch (IOException | RuntimeException | Error failure) {
@@ -210,24 +201,11 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
 
   /** Open an existing store with an explicit compaction fanout. */
   public static LsmUtxoStore open(Path dir, int bitsPerKey, int fanout) throws IOException {
-    DirLock lock = acquireDirLock(dir); // single-writer fence BEFORE reading/pruning any run
+    RollbackUtxoStoreSupport.SecureDirectory directory = openStandaloneDirectory(dir);
     try {
-      discardManifestTemporary(dir);
-      Manifest m = Manifest.read(dir);
-      List<RunRef> opened = new ArrayList<>(m.runs().size());
-      Set<String> live = new HashSet<>();
-      for (Manifest.Entry e : m.runs()) {
-        opened.add(
-            new RunRef(
-                UtxoRun.open(dir, e.name()), e.level(), e.minSlot(), e.maxSlot(), e.entryCount()));
-        live.add(e.name());
-      }
-      deleteRunFilesNotIn(
-          dir, live); // discard half-written orphans from a crash mid-flush/compaction
-      return new LsmUtxoStore(
-          dir, bitsPerKey, fanout, opened, m.nextRunSeq(), m.highestFlushedSlot(), lock);
+      return open(directory, bitsPerKey, fanout, null, true, true);
     } catch (IOException | RuntimeException | Error e) {
-      lock.release();
+      directory.close();
       throw e;
     }
   }
@@ -238,12 +216,26 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
       Manifest manifest,
       boolean discardInspectedManifestTemporary)
       throws IOException {
+    return open(
+        directory, bitsPerKey, DEFAULT_FANOUT, manifest, discardInspectedManifestTemporary, false);
+  }
+
+  private static LsmUtxoStore open(
+      RollbackUtxoStoreSupport.SecureDirectory directory,
+      int bitsPerKey,
+      int fanout,
+      Manifest suppliedManifest,
+      boolean discardManifestTemporary,
+      boolean closeDirectory)
+      throws IOException {
     DirLock lock = acquireDirLock(directory);
-    List<RunRef> opened = new ArrayList<>(manifest.runs().size());
+    List<RunRef> opened = new ArrayList<>();
     try {
-      if (discardInspectedManifestTemporary) {
+      if (discardManifestTemporary) {
         directory.deleteIfExists(Manifest.FILE + ".tmp", true);
       }
+      Manifest manifest = suppliedManifest == null ? Manifest.read(directory) : suppliedManifest;
+      opened = new ArrayList<>(manifest.runs().size());
       Set<String> live = new HashSet<>();
       for (Manifest.Entry entry : manifest.runs()) {
         opened.add(
@@ -257,14 +249,14 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
       }
       deleteRunFilesNotIn(directory, live);
       return new LsmUtxoStore(
-          directory.root,
           bitsPerKey,
-          DEFAULT_FANOUT,
+          fanout,
           opened,
           manifest.nextRunSeq(),
           manifest.highestFlushedSlot(),
           lock,
-          directory);
+          directory,
+          closeDirectory);
     } catch (IOException | RuntimeException | Error failure) {
       for (RunRef run : opened) {
         closeQuietly(run.run());
@@ -288,19 +280,11 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
   public static LsmUtxoStore bootstrap(
       Path dir, int bitsPerKey, int fanout, Iterator<UtxoRun.Entry> base, long baseSlot)
       throws IOException {
-    DirLock lock = acquireDirLock(dir); // single-writer fence BEFORE any destructive wipe
+    RollbackUtxoStoreSupport.SecureDirectory directory = openStandaloneDirectory(dir);
     try {
-      discardManifestTemporary(dir);
-      Files.deleteIfExists(dir.resolve(Manifest.FILE));
-      deleteRunFilesNotIn(dir, Set.of());
-      UtxoRun run0 = UtxoRun.build(dir, runName(0), base, bitsPerKey);
-      RunRef ref = new RunRef(run0, 0, 0, baseSlot, run0.size());
-      LsmUtxoStore store =
-          new LsmUtxoStore(dir, bitsPerKey, fanout, List.of(ref), 1, baseSlot, lock);
-      store.persistManifest();
-      return store;
+      return bootstrap(directory, bitsPerKey, fanout, base, -1, baseSlot, false, true);
     } catch (IOException | RuntimeException | Error e) {
-      lock.release();
+      directory.close();
       throw e;
     }
   }
@@ -314,19 +298,12 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
   static LsmUtxoStore bootstrapSorted(
       Path dir, int bitsPerKey, Iterator<UtxoRun.Entry> sortedBase, long entryCount, long baseSlot)
       throws IOException {
-    DirLock lock = acquireDirLock(dir);
+    RollbackUtxoStoreSupport.SecureDirectory directory = openStandaloneDirectory(dir);
     try {
-      discardManifestTemporary(dir);
-      Files.deleteIfExists(dir.resolve(Manifest.FILE));
-      deleteRunFilesNotIn(dir, Set.of());
-      UtxoRun run0 = UtxoRun.buildSorted(dir, runName(0), sortedBase, entryCount, bitsPerKey);
-      RunRef ref = new RunRef(run0, 0, 0, baseSlot, entryCount);
-      LsmUtxoStore store =
-          new LsmUtxoStore(dir, bitsPerKey, DEFAULT_FANOUT, List.of(ref), 1, baseSlot, lock);
-      store.persistManifest();
-      return store;
+      return bootstrap(
+          directory, bitsPerKey, DEFAULT_FANOUT, sortedBase, entryCount, baseSlot, true, true);
     } catch (IOException | RuntimeException | Error failure) {
-      lock.release();
+      directory.close();
       throw failure;
     }
   }
@@ -338,23 +315,34 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
       long entryCount,
       long baseSlot)
       throws IOException {
+    return bootstrap(
+        directory, bitsPerKey, DEFAULT_FANOUT, sortedBase, entryCount, baseSlot, true, false);
+  }
+
+  private static LsmUtxoStore bootstrap(
+      RollbackUtxoStoreSupport.SecureDirectory directory,
+      int bitsPerKey,
+      int fanout,
+      Iterator<UtxoRun.Entry> base,
+      long entryCount,
+      long baseSlot,
+      boolean sorted,
+      boolean closeDirectory)
+      throws IOException {
     DirLock lock = acquireDirLock(directory);
     try {
       directory.deleteIfExists(Manifest.FILE + ".tmp", true);
       directory.deleteIfExists(Manifest.FILE, true);
       deleteRunFilesNotIn(directory, Set.of());
-      UtxoRun run0 = UtxoRun.buildSorted(directory, runName(0), sortedBase, entryCount, bitsPerKey);
-      RunRef ref = new RunRef(run0, 0, 0, baseSlot, entryCount);
+      UtxoRun run0 =
+          sorted
+              ? UtxoRun.buildSorted(directory, runName(0), base, entryCount, bitsPerKey)
+              : UtxoRun.build(directory, runName(0), base, bitsPerKey);
+      long runEntryCount = sorted ? entryCount : run0.size();
+      RunRef ref = new RunRef(run0, 0, 0, baseSlot, runEntryCount);
       LsmUtxoStore store =
           new LsmUtxoStore(
-              directory.root,
-              bitsPerKey,
-              DEFAULT_FANOUT,
-              List.of(ref),
-              1,
-              baseSlot,
-              lock,
-              directory);
+              bitsPerKey, fanout, List.of(ref), 1, baseSlot, lock, directory, closeDirectory);
       store.persistManifest();
       return store;
     } catch (IOException | RuntimeException | Error failure) {
@@ -595,9 +583,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     }
     long minSlot = highestFlushedSlot + 1;
     UtxoRun run =
-        providerDirectory == null
-            ? UtxoRun.build(dir, runName(nextRunSeq), settled.iterator(), bitsPerKey)
-            : UtxoRun.build(providerDirectory, runName(nextRunSeq), settled.iterator(), bitsPerKey);
+        UtxoRun.build(providerDirectory, runName(nextRunSeq), settled.iterator(), bitsPerKey);
     try {
       RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_RUN_WRITE);
     } catch (RuntimeException failure) {
@@ -679,17 +665,17 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     long maxSlot = segment.stream().mapToLong(RunRef::maxSlot).max().orElse(0);
 
     UtxoRun merged =
-        providerDirectory == null
-            ? UtxoRun.build(
-                dir,
-                runName(nextRunSeq),
-                mergeIterator(segment, dropTombstones, baseFloor),
-                bitsPerKey)
-            : UtxoRun.build(
-                providerDirectory,
-                runName(nextRunSeq),
-                mergeIterator(segment, dropTombstones, baseFloor),
-                bitsPerKey);
+        UtxoRun.build(
+            providerDirectory,
+            runName(nextRunSeq),
+            mergeIterator(segment, dropTombstones, baseFloor),
+            bitsPerKey);
+    try {
+      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_RUN_WRITE);
+    } catch (RuntimeException failure) {
+      closeQuietly(merged);
+      throw failure;
+    }
     nextRunSeq++;
     RunRef mergedRef = new RunRef(merged, level + 1, minSlot, maxSlot, merged.size());
 
@@ -836,10 +822,16 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
 
   @Override
   public synchronized void close() {
-    for (RunRef rr : runs.get()) {
-      closeQuietly(rr.run());
+    try {
+      for (RunRef rr : runs.get()) {
+        closeQuietly(rr.run());
+      }
+    } finally {
+      dirLock.release(); // release the single-writer lock so a fresh start can re-acquire it
+      if (closeProviderDirectory) {
+        providerDirectory.close();
+      }
     }
-    dirLock.release(); // release the single-writer lock so a fresh start can re-acquire it
   }
 
   // ----------------------------------------------------------------- internals
@@ -853,30 +845,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
                         r.name(), r.level(), r.minSlot(), r.maxSlot(), r.entryCount()))
             .toList();
     Manifest manifest = new Manifest(nextRunSeq, highestFlushedSlot, entries);
-    if (providerDirectory == null) {
-      requireManifestTemporaryAbsent(dir);
-      manifest.write(dir);
-    } else {
-      manifest.write(providerDirectory);
-    }
-  }
-
-  private static void discardManifestTemporary(Path dir) throws IOException {
-    Path temporary = dir.resolve(Manifest.FILE + ".tmp");
-    if (!Files.exists(temporary, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-      return;
-    }
-    if (!Files.isRegularFile(temporary, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-      throw new StorageException("manifest temporary file is symbolic or not regular");
-    }
-    Files.delete(temporary);
-  }
-
-  private static void requireManifestTemporaryAbsent(Path dir) {
-    if (Files.exists(
-        dir.resolve(Manifest.FILE + ".tmp"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-      throw new StorageException("manifest temporary file appeared while the store was open");
-    }
+    manifest.write(providerDirectory);
   }
 
   private static List<RunRef> prepend(RunRef ref, List<RunRef> old) {
@@ -906,16 +875,15 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
   }
 
   private void deleteRunFiles(String name) throws IOException {
-    if (providerDirectory == null) {
-      Files.deleteIfExists(dir.resolve(name + ".idx"));
-      Files.deleteIfExists(dir.resolve(name + ".dat"));
-      Files.deleteIfExists(dir.resolve(name + ".bloom"));
-      return;
-    }
     providerDirectory.deleteIfExists(name + ".idx", false);
+    RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_OLD_RUN_DELETE);
     providerDirectory.deleteIfExists(name + ".dat", false);
+    RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_OLD_RUN_DELETE);
     providerDirectory.deleteIfExists(name + ".bloom", false);
+    RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_OLD_RUN_DELETE);
     providerDirectory.forceDirectory();
+    RollbackUtxoStoreSupport.fault(
+        RollbackUtxoStoreSupport.FaultPoint.AFTER_OLD_RUNS_DIRECTORY_FSYNC);
   }
 
   // ----------------------------------------------------- single-writer lock (RCA a09faa6f)
@@ -938,54 +906,17 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
   }
 
   /**
-   * Acquire the exclusive single-writer lock on {@code dir} (creating the dir if needed), returning
-   * the held lock. Throws {@link IllegalStateException} with a clear diagnostic if another bean
-   * process — or another store in this JVM — already owns this directory, refusing to open
-   * <i>before</i> touching any run file so a second writer can never {@code deleteRunFilesNotIn}
-   * the first's live runs (the multi-writer corruption class; RCA a09faa6f).
-   *
-   * <p>The lock is an OS advisory {@link FileLock}: a crashed holder's lock is auto-released by the
-   * OS on JVM exit, so a legitimate fresh start always re-acquires it — no stale-lock deadlock and
-   * deliberately no manual lock-breaking (which would reintroduce the very race we are closing).
-   * Cross-JVM contention surfaces as a {@code null} from {@link FileChannel#tryLock()}; a second
-   * open in the <i>same</i> JVM surfaces as {@link OverlappingFileLockException}. Both are refused.
+   * Open the standalone Path API through the same stable, handle-relative directory backend as the
+   * provider API. All run, manifest, lock, and deletion operations then use one durability
+   * protocol.
    */
-  private static DirLock acquireDirLock(Path dir) throws IOException {
+  private static RollbackUtxoStoreSupport.SecureDirectory openStandaloneDirectory(Path dir)
+      throws IOException {
     Files.createDirectories(dir);
-    Path lockPath = dir.resolve(LOCK_FILE);
-    FileChannel channel;
-    if (Files.exists(lockPath, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-      if (!Files.isRegularFile(lockPath, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-        throw new StorageException("UTxO lock file is symbolic or not regular");
-      }
-      channel =
-          FileChannel.open(
-              lockPath, StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS);
-    } else {
-      channel =
-          FileChannel.open(
-              lockPath,
-              StandardOpenOption.CREATE_NEW,
-              StandardOpenOption.WRITE,
-              java.nio.file.LinkOption.NOFOLLOW_LINKS);
-    }
-    FileLock lock;
-    try {
-      lock = channel.tryLock(); // null ⇒ another JVM holds it
-    } catch (OverlappingFileLockException heldInThisJvm) {
-      closeChannelQuietly(channel);
-      throw lockedByAnother(dir);
-    } catch (IOException | RuntimeException | Error e) {
-      closeChannelQuietly(channel);
-      throw e;
-    }
-    if (lock == null) {
-      closeChannelQuietly(channel);
-      throw lockedByAnother(dir);
-    }
-    return new DirLock(channel, lock);
+    return RollbackUtxoStoreSupport.SecureDirectory.open(dir);
   }
 
+  /** Acquire the lifetime single-writer lock before inspecting or deleting any live file. */
   private static DirLock acquireDirLock(RollbackUtxoStoreSupport.SecureDirectory directory)
       throws IOException {
     FileChannel channel;
@@ -1040,19 +971,6 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
   /**
    * Delete every {@code run-*} file whose run name is not in {@code live} (crash orphans / wipe).
    */
-  private static void deleteRunFilesNotIn(Path dir, Set<String> live) throws IOException {
-    try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir, "run-*")) {
-      for (Path p : stream) {
-        String file = p.getFileName().toString();
-        int dot = file.lastIndexOf('.');
-        String runName = dot < 0 ? file : file.substring(0, dot);
-        if (!live.contains(runName)) {
-          Files.deleteIfExists(p);
-        }
-      }
-    }
-  }
-
   private static void deleteRunFilesNotIn(
       RollbackUtxoStoreSupport.SecureDirectory directory, Set<String> live) throws IOException {
     boolean deleted = false;
@@ -1064,11 +982,14 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
       String runName = dot < 0 ? file : file.substring(0, dot);
       if (!live.contains(runName)) {
         directory.deleteIfExists(file, false);
+        RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_OLD_RUN_DELETE);
         deleted = true;
       }
     }
     if (deleted) {
       directory.forceDirectory();
+      RollbackUtxoStoreSupport.fault(
+          RollbackUtxoStoreSupport.FaultPoint.AFTER_OLD_RUNS_DIRECTORY_FSYNC);
     }
   }
 }

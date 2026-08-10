@@ -17,9 +17,15 @@
 package com.zw3rk.bean.storage;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -34,8 +40,9 @@ import org.junit.jupiter.api.io.TempDir;
  * un-synced tail is recoverable — {@link Segment#scan()} drops the torn tail on reopen (covered by
  * {@code ImmutableDbTest}) and {@link ChainDb#close()} force-syncs as the backstop.
  *
- * <p>NB — unlike the inline-settle predecessor, master settles asynchronously, so the test crosses
- * the settle barrier with {@link ChainDb#awaitSettled()} before observing the immutable store.
+ * <p>Unlike the inline-settle predecessor, settlement is asynchronous. {@link
+ * ChainDb#awaitSettled()} crosses both the append and coalesced-force barriers for deterministic
+ * callers.
  */
 final class ChainDbDeferredFsyncTest {
 
@@ -56,27 +63,125 @@ final class ChainDbDeferredFsyncTest {
   }
 
   @Test
-  void settlementDefersTheFsync_thenSyncPersists_andSurvivesReopen(@TempDir Path dir) {
-    try (ChainDb db = open(dir, 2)) {
+  void settlementDefersTheFsync_thenAwaitSettledForces_andSurvivesReopen(@TempDir Path dir)
+      throws Exception {
+    ImmutableDb immutable = new ImmutableDb(dir.resolve("immutable"));
+    try (ChainDb db = new ChainDb(immutable, 2, null, null, immutable::sync, 60_000)) {
       db.addBlock(block(0));
       db.addBlock(block(1));
       db.addBlock(
           block(2)); // volatile window shrinks to {1,2}; block 0 settles into the ImmutableDb
-      db.awaitSettled(); // master settles asynchronously — cross the barrier before observing disk
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (db.immutable().size() == 0 && System.nanoTime() < deadline) {
+        Thread.sleep(1);
+      }
 
       assertEquals(1, db.immutable().size(), "block 0 settled out of the k=2 volatile window");
       assertEquals(
           0,
           db.immutable().fsyncCount(),
-          "settlement must append fsync=false — the settler can't block on a durability barrier per"
-              + " block");
+          "settlement must append fsync=false — the settler cannot force each block");
 
-      db.sync(); // the coalesced durability fsync, driven explicitly here for determinism
-      assertEquals(1, db.immutable().fsyncCount(), "sync() issues the one deferred fsync");
+      db.awaitSettled();
+      assertEquals(1, db.immutable().fsyncCount(), "awaitSettled() issues the deferred force");
+      assertEquals(0, db.settledTip().orElseThrow().blockNo());
     }
     // Durable across a clean reopen (we synced before close; close() also force-syncs as backstop).
     try (ChainDb db = open(dir, 2)) {
       assertTrue(db.immutable().atNumber(0).isPresent(), "settled block is durable after reopen");
+    }
+  }
+
+  @Test
+  void failedForceKeepsThePendingSignalForRetry(@TempDir Path dir) throws Exception {
+    ImmutableDb immutable = new ImmutableDb(dir.resolve("immutable"));
+    AtomicInteger attempts = new AtomicInteger();
+    try (ChainDb db =
+        new ChainDb(
+            immutable,
+            1,
+            null,
+            null,
+            () -> {
+              if (attempts.incrementAndGet() == 1) {
+                throw new StorageException("injected force failure");
+              }
+              immutable.sync();
+            },
+            60_000)) {
+      assertTrue(db.addBlock(block(0)));
+      assertTrue(db.addBlock(block(1)));
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (immutable.tipNumber().isEmpty() && System.nanoTime() < deadline) {
+        Thread.sleep(1);
+      }
+
+      assertThrows(StorageException.class, db::sync);
+      assertTrue(db.settledTip().isEmpty(), "a failed force cannot publish a durable frontier");
+
+      db.sync();
+      assertEquals(2, attempts.get(), "the retained signal drives the retry");
+      assertEquals(0, db.settledTip().orElseThrow().blockNo());
+    }
+  }
+
+  @Test
+  void blockedForceHidesTheDurableFrontierWithoutBlockingAdoption(@TempDir Path dir)
+      throws Exception {
+    Path store = dir.resolve("immutable");
+    ImmutableDb immutable = new ImmutableDb(store);
+    CountDownLatch forceEntered = new CountDownLatch(1);
+    CountDownLatch releaseForce = new CountDownLatch(1);
+    ChainDb db =
+        new ChainDb(
+            immutable,
+            1,
+            null,
+            null,
+            () -> {
+              forceEntered.countDown();
+              try {
+                releaseForce.await();
+              } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new StorageException("test force interrupted", interrupted);
+              }
+              immutable.sync();
+            },
+            60_000);
+    try {
+      assertTrue(db.addBlock(block(0)));
+      assertTrue(db.addBlock(block(1)));
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (immutable.tipNumber().isEmpty() && System.nanoTime() < deadline) {
+        Thread.sleep(1);
+      }
+      assertEquals(0, immutable.tipNumber().orElseThrow(), "block 0 was appended without force");
+      assertTrue(db.settledTip().isEmpty(), "checkpoint frontier is hidden before the force");
+      assertTrue(immutable.tipSlot().isEmpty(), "durable slot is hidden before the force");
+
+      CompletableFuture<Void> force = CompletableFuture.runAsync(db::sync);
+      assertTrue(forceEntered.await(5, TimeUnit.SECONDS), "the coalesced force must start");
+      assertFalse(force.isDone(), "the force remains held by the test latch");
+
+      CompletableFuture<Boolean> adoption =
+          CompletableFuture.supplyAsync(() -> db.addBlock(block(2)));
+      assertTrue(adoption.get(2, TimeUnit.SECONDS), "adoption is independent of force latency");
+      assertEquals(2, db.tip().orElseThrow().blockNo());
+      assertTrue(db.settledTip().isEmpty(), "no checkpoint can pass a force still in progress");
+
+      releaseForce.countDown();
+      force.get(5, TimeUnit.SECONDS);
+      db.awaitSettled();
+      assertTrue(db.settledTip().isPresent());
+      assertTrue(immutable.tipSlot().isPresent());
+    } finally {
+      releaseForce.countDown();
+      db.close();
+    }
+
+    try (ImmutableDb reopened = new ImmutableDb(store)) {
+      assertTrue(reopened.durableTip().isPresent(), "the forced frontier survives reopen");
     }
   }
 }

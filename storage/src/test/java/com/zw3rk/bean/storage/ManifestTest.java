@@ -18,6 +18,9 @@ package com.zw3rk.bean.storage;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.channels.WritableByteChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -26,6 +29,67 @@ import org.junit.jupiter.api.io.TempDir;
 
 /** Unit tests for {@link Manifest} — the durable, atomically-rewritten run list. */
 class ManifestTest {
+
+  @Test
+  void writeFullyRetriesLegalShortWrites() throws Exception {
+    byte[] expected = new byte[257];
+    for (int index = 0; index < expected.length; index++) {
+      expected[index] = (byte) index;
+    }
+    ByteArrayOutputStream received = new ByteArrayOutputStream();
+    WritableByteChannel shortWriter =
+        new WritableByteChannel() {
+          private boolean open = true;
+
+          @Override
+          public int write(ByteBuffer source) {
+            int length = Math.min(3, source.remaining());
+            for (int index = 0; index < length; index++) {
+              received.write(source.get());
+            }
+            return length;
+          }
+
+          @Override
+          public boolean isOpen() {
+            return open;
+          }
+
+          @Override
+          public void close() {
+            open = false;
+          }
+        };
+
+    Manifest.writeFully(shortWriter, ByteBuffer.wrap(expected));
+
+    assertArrayEquals(expected, received.toByteArray());
+  }
+
+  @Test
+  void writeFullyRejectsAChannelThatNeverMakesProgress() {
+    WritableByteChannel stalled =
+        new WritableByteChannel() {
+          @Override
+          public int write(ByteBuffer source) {
+            return 0;
+          }
+
+          @Override
+          public boolean isOpen() {
+            return true;
+          }
+
+          @Override
+          public void close() {}
+        };
+
+    java.io.IOException failure =
+        assertThrows(
+            java.io.IOException.class,
+            () -> Manifest.writeFully(stalled, ByteBuffer.wrap(new byte[] {1})));
+    assertTrue(failure.getMessage().contains("no write progress"));
+  }
 
   @Test
   void writeReadRoundTrip(@TempDir Path dir) throws Exception {

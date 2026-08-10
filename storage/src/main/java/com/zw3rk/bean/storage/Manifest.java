@@ -21,12 +21,11 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
-import java.nio.channels.FileChannel;
+import java.nio.ByteBuffer;
+import java.nio.channels.WritableByteChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -56,32 +55,47 @@ record Manifest(long nextRunSeq, long highestFlushedSlot, List<Entry> runs) {
   // rejecting it caps the ArrayList presize and stops a hostile count driving a startup OOM.
   private static final int MIN_ENTRY_BYTES = 30;
   private static final long MAXIMUM_BYTES = 64L * 1024 * 1024;
+  private static final int MAXIMUM_CONSECUTIVE_ZERO_WRITES = 1024;
 
   /** A run's persisted metadata (the open handle is held separately at runtime). */
   record Entry(String name, int level, long minSlot, long maxSlot, long entryCount) {}
 
   /** Write the manifest to {@code dir/MANIFEST} atomically (temp + fsync + atomic rename). */
   void write(Path dir) throws IOException {
-    byte[] encoded = encode();
-    Path tmp = dir.resolve(FILE + ".tmp");
-    try (FileChannel ch =
-        FileChannel.open(
-            tmp,
-            StandardOpenOption.CREATE,
-            StandardOpenOption.WRITE,
-            StandardOpenOption.TRUNCATE_EXISTING)) {
-      ch.write(java.nio.ByteBuffer.wrap(encoded));
-      ch.force(true);
+    try (RollbackUtxoStoreSupport.SecureDirectory directory =
+        RollbackUtxoStoreSupport.SecureDirectory.open(dir)) {
+      write(directory);
     }
-    Files.move(
-        tmp,
-        dir.resolve(FILE),
-        StandardCopyOption.ATOMIC_MOVE,
-        StandardCopyOption.REPLACE_EXISTING);
   }
 
   void write(RollbackUtxoStoreSupport.SecureDirectory directory) {
-    directory.writeAtomicRaw(FILE, FILE + ".tmp", encode(), null, null, null, "provider manifest");
+    directory.writeAtomicRaw(
+        FILE,
+        FILE + ".tmp",
+        encode(),
+        RollbackUtxoStoreSupport.FaultPoint.MANIFEST_TEMP_FSYNC,
+        RollbackUtxoStoreSupport.FaultPoint.MANIFEST_PUBLISH,
+        RollbackUtxoStoreSupport.FaultPoint.MANIFEST_DIRECTORY_FSYNC,
+        "LSM manifest");
+  }
+
+  /** Write every byte even when the channel reports a legal short write. */
+  static void writeFully(WritableByteChannel channel, ByteBuffer bytes) throws IOException {
+    int zeroWrites = 0;
+    while (bytes.hasRemaining()) {
+      int written = channel.write(bytes);
+      if (written < 0) {
+        throw new EOFException("manifest channel closed during write");
+      }
+      if (written == 0) {
+        if (++zeroWrites > MAXIMUM_CONSECUTIVE_ZERO_WRITES) {
+          throw new IOException("manifest channel made no write progress");
+        }
+        Thread.onSpinWait();
+      } else {
+        zeroWrites = 0;
+      }
+    }
   }
 
   private byte[] encode() {

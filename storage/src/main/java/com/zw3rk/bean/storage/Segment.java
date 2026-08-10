@@ -17,7 +17,11 @@
 package com.zw3rk.bean.storage;
 
 import java.io.IOException;
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -65,6 +69,10 @@ final class Segment implements AutoCloseable {
       Long.BYTES + Long.BYTES + Integer.BYTES; // blockNo + slotNo + hashLen
   private static final int MAX_BLOCK_LEN = 100_000_000; // 100 MB — guard against a corrupt length
   private static final int MAX_HASH_LEN = 128; // Blake2b-256 is 32 B; generous margin
+  private static final ValueLayout.OfLong LONG_BE =
+      ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN);
+  private static final ValueLayout.OfInt INT_BE =
+      ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN);
 
   private final int id;
   private final Path file;
@@ -164,6 +172,106 @@ final class Segment implements AutoCloseable {
     this.lastSlot = lastSlot;
     this.appendOffset = byteLen;
     this.count = count;
+  }
+
+  /**
+   * Open one sequential, read-only identity cursor over this segment. The cursor maps the file once
+   * and touches only each record's identity and length fields; it advances across header and body
+   * payloads without materialising them. This lets {@link ImmutableDb} authenticate a persisted
+   * sidecar against the authoritative record stream without the per-record allocations made by a
+   * recovery scan.
+   */
+  IdentityCursor openIdentityCursor() throws IOException {
+    Arena arena = Arena.ofConfined();
+    try {
+      long size = channel.size();
+      MemorySegment mapping =
+          size == 0
+              ? MemorySegment.NULL
+              : channel.map(FileChannel.MapMode.READ_ONLY, 0, size, arena);
+      return new IdentityCursor(arena, mapping, size);
+    } catch (IOException | RuntimeException failure) {
+      arena.close();
+      throw failure;
+    }
+  }
+
+  /** A no-allocation cursor used only while loading and validating the persisted sidecar. */
+  static final class IdentityCursor implements AutoCloseable {
+    private final Arena arena;
+    private final MemorySegment mapping;
+    private final long fileSize;
+    private long position;
+    private long records;
+
+    private IdentityCursor(Arena arena, MemorySegment mapping, long fileSize) {
+      this.arena = arena;
+      this.mapping = mapping;
+      this.fileSize = fileSize;
+    }
+
+    boolean matches(
+        long blockNo,
+        long slotNo,
+        byte[] hash,
+        long headerOffset,
+        int headerLen,
+        long bodyOffset,
+        int bodyLen) {
+      if (!fits(position, RECORD_PREFIX, fileSize)
+          || mapping.get(LONG_BE, position) != blockNo
+          || mapping.get(LONG_BE, position + Long.BYTES) != slotNo) {
+        return false;
+      }
+      int actualHashLen = mapping.get(INT_BE, position + 2L * Long.BYTES);
+      long hashOffset = position + RECORD_PREFIX;
+      if (actualHashLen != hash.length || !fits(hashOffset, actualHashLen, fileSize)) {
+        return false;
+      }
+      for (int i = 0; i < actualHashLen; i++) {
+        if (mapping.get(ValueLayout.JAVA_BYTE, hashOffset + i) != hash[i]) {
+          return false;
+        }
+      }
+      long headerLengthOffset = hashOffset + actualHashLen;
+      if (!fits(headerLengthOffset, Integer.BYTES, fileSize)) {
+        return false;
+      }
+      int actualHeaderLen = mapping.get(INT_BE, headerLengthOffset);
+      long actualHeaderOffset = headerLengthOffset + Integer.BYTES;
+      if (actualHeaderLen != headerLen
+          || actualHeaderOffset != headerOffset
+          || !fits(actualHeaderOffset, actualHeaderLen, fileSize)) {
+        return false;
+      }
+      long bodyLengthOffset = actualHeaderOffset + actualHeaderLen;
+      if (!fits(bodyLengthOffset, Integer.BYTES, fileSize)) {
+        return false;
+      }
+      int actualBodyLen = mapping.get(INT_BE, bodyLengthOffset);
+      long actualBodyOffset = bodyLengthOffset + Integer.BYTES;
+      if (actualBodyLen != bodyLen
+          || actualBodyOffset != bodyOffset
+          || !fits(actualBodyOffset, actualBodyLen, fileSize)) {
+        return false;
+      }
+      position = actualBodyOffset + actualBodyLen;
+      records++;
+      return true;
+    }
+
+    boolean complete(long expectedLength, long expectedRecords) {
+      return fileSize == expectedLength && position == expectedLength && records == expectedRecords;
+    }
+
+    @Override
+    public void close() {
+      arena.close();
+    }
+
+    private static boolean fits(long offset, long length, long limit) {
+      return offset >= 0 && length >= 0 && offset <= limit - length;
+    }
   }
 
   /**

@@ -92,8 +92,18 @@ final class RollbackUtxoStoreSupport {
     TRANSITION_PUBLISH,
     TRANSITION_DIRECTORY_FSYNC,
     BEFORE_LSM,
+    AFTER_RUN_DATA_FSYNC,
+    AFTER_RUN_INDEX_FSYNC,
+    AFTER_RUN_BLOOM_FSYNC,
+    BEFORE_RUN_DIRECTORY_FSYNC,
+    AFTER_RUN_DIRECTORY_FSYNC,
     AFTER_RUN_WRITE,
+    MANIFEST_TEMP_FSYNC,
+    MANIFEST_PUBLISH,
+    MANIFEST_DIRECTORY_FSYNC,
     AFTER_MANIFEST_WRITE,
+    AFTER_OLD_RUN_DELETE,
+    AFTER_OLD_RUNS_DIRECTORY_FSYNC,
     BEFORE_COMPACTION,
     AFTER_COMPACTION,
     BEFORE_PROMOTION,
@@ -125,6 +135,20 @@ final class RollbackUtxoStoreSupport {
           AFTER_PROMOTION,
           AFTER_TRANSITION_DELETE,
           FINAL_DIRECTORY_FSYNC);
+    }
+
+    static List<FaultPoint> lsmFlushPublicationPoints() {
+      return List.of(
+          AFTER_RUN_DATA_FSYNC,
+          AFTER_RUN_INDEX_FSYNC,
+          AFTER_RUN_BLOOM_FSYNC,
+          BEFORE_RUN_DIRECTORY_FSYNC,
+          AFTER_RUN_DIRECTORY_FSYNC,
+          AFTER_RUN_WRITE,
+          MANIFEST_TEMP_FSYNC,
+          MANIFEST_PUBLISH,
+          MANIFEST_DIRECTORY_FSYNC,
+          AFTER_MANIFEST_WRITE);
     }
   }
 
@@ -461,9 +485,7 @@ final class RollbackUtxoStoreSupport {
               StandardOpenOption.WRITE,
               LinkOption.NOFOLLOW_LINKS)) {
         java.nio.ByteBuffer output = java.nio.ByteBuffer.wrap(encoded);
-        while (output.hasRemaining()) {
-          channel.write(output);
-        }
+        Manifest.writeFully(channel, output);
         channel.force(true);
         pinNewRegular(temporaryName);
         fault(afterTemporaryFsync);

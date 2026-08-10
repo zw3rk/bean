@@ -249,4 +249,73 @@ class LsmUtxoStoreTest {
                         && java.lang.reflect.Modifier.isPublic(method.getModifiers())),
         "the supported facade must not publish UtxoRun.Entry through a new engine method");
   }
+
+  @Test
+  void flushCrashPublishesOnlyACompleteOldOrNewGeneration(@TempDir Path temporaryDirectory)
+      throws Exception {
+    for (RollbackUtxoStoreSupport.FaultPoint fault :
+        RollbackUtxoStoreSupport.FaultPoint.lsmFlushPublicationPoints()) {
+      Path root = temporaryDirectory.resolve(fault.name().toLowerCase());
+      LsmUtxoStore store = LsmUtxoStore.create(root, BPK);
+      store.put(txId(1), 0, new byte[] {1}, 1);
+      store.flush(1);
+      store.put(txId(2), 0, new byte[] {2}, 2);
+
+      try (AutoCloseable ignored = RollbackUtxoStoreSupport.crashAtForTest(fault)) {
+        assertThrows(
+            RollbackUtxoStoreSupport.InjectedFailure.class, () -> store.flush(2), fault.name());
+      }
+      store.close();
+
+      try (LsmUtxoStore recovered = LsmUtxoStore.open(root, BPK)) {
+        assertArrayEquals(new byte[] {1}, recovered.get(txId(1), 0).orElseThrow(), fault.name());
+        boolean newGeneration = recovered.get(txId(2), 0).isPresent();
+        boolean ambiguousPublication =
+            fault == RollbackUtxoStoreSupport.FaultPoint.MANIFEST_PUBLISH
+                || fault == RollbackUtxoStoreSupport.FaultPoint.MANIFEST_DIRECTORY_FSYNC;
+        if (fault == RollbackUtxoStoreSupport.FaultPoint.AFTER_MANIFEST_WRITE
+            || (ambiguousPublication && newGeneration)) {
+          assertArrayEquals(new byte[] {2}, recovered.get(txId(2), 0).orElseThrow(), fault.name());
+          assertEquals(2, recovered.runCount(), fault.name());
+        } else {
+          assertTrue(recovered.get(txId(2), 0).isEmpty(), fault.name());
+          assertEquals(1, recovered.runCount(), fault.name());
+        }
+        if (!ambiguousPublication) {
+          assertEquals(
+              fault == RollbackUtxoStoreSupport.FaultPoint.AFTER_MANIFEST_WRITE,
+              newGeneration,
+              "exact generation at " + fault.name());
+        }
+      }
+    }
+  }
+
+  @Test
+  void compactionCrashAfterCommitKeepsThePublishedRunComplete(@TempDir Path temporaryDirectory)
+      throws Exception {
+    for (RollbackUtxoStoreSupport.FaultPoint fault :
+        java.util.List.of(
+            RollbackUtxoStoreSupport.FaultPoint.AFTER_OLD_RUN_DELETE,
+            RollbackUtxoStoreSupport.FaultPoint.AFTER_OLD_RUNS_DIRECTORY_FSYNC)) {
+      Path root = temporaryDirectory.resolve(fault.name().toLowerCase());
+      LsmUtxoStore store = LsmUtxoStore.create(root, BPK, 2);
+      store.put(txId(1), 0, new byte[] {1}, 1);
+      store.flush(1);
+      store.put(txId(2), 0, new byte[] {2}, 2);
+      store.flush(2);
+
+      try (AutoCloseable ignored = RollbackUtxoStoreSupport.crashAtForTest(fault)) {
+        assertThrows(
+            RollbackUtxoStoreSupport.InjectedFailure.class, store::compactOnce, fault.name());
+      }
+      store.close();
+
+      try (LsmUtxoStore recovered = LsmUtxoStore.open(root, BPK, 2)) {
+        assertArrayEquals(new byte[] {1}, recovered.get(txId(1), 0).orElseThrow(), fault.name());
+        assertArrayEquals(new byte[] {2}, recovered.get(txId(2), 0).orElseThrow(), fault.name());
+        assertEquals(1, recovered.runCount(), fault.name());
+      }
+    }
+  }
 }

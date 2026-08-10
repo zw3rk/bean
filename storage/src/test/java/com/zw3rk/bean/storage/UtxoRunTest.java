@@ -250,4 +250,28 @@ class UtxoRunTest {
       assertInstanceOf(UtxoLookup.Absent.class, run.get(txId(99), 0));
     }
   }
+
+  @Test
+  void pathAndSecureDirectoryBuildersPublishIdenticalRunBytes(@TempDir Path root) throws Exception {
+    Path pathRoot = root.resolve("path");
+    Path secureRoot = root.resolve("secure");
+    java.nio.file.Files.createDirectories(secureRoot);
+    List<UtxoRun.Entry> entries =
+        List.of(
+            UtxoRun.Entry.of(txId(3), 2, new byte[] {3, 4, 5}),
+            UtxoRun.Entry.tombstone(txId(1), 0),
+            UtxoRun.Entry.of(txId(2), 1, new byte[0]));
+
+    try (UtxoRun ignored = UtxoRun.build(pathRoot, "run", entries.iterator(), BPK);
+        RollbackUtxoStoreSupport.SecureDirectory directory =
+            RollbackUtxoStoreSupport.SecureDirectory.open(secureRoot);
+        UtxoRun alsoIgnored = UtxoRun.build(directory, "run", entries.iterator(), BPK)) {
+      for (String suffix : List.of(".idx", ".dat", ".bloom")) {
+        assertArrayEquals(
+            java.nio.file.Files.readAllBytes(pathRoot.resolve("run" + suffix)),
+            java.nio.file.Files.readAllBytes(secureRoot.resolve("run" + suffix)),
+            suffix);
+      }
+    }
+  }
 }

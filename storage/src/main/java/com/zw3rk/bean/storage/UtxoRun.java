@@ -86,8 +86,7 @@ public final class UtxoRun implements AutoCloseable {
   private final MemorySegment data; // the whole <name>.dat file (NULL when no present bytes)
   private final long count;
 
-  private UtxoRun(
-      String name, Arena arena, MemorySegment index, MemorySegment data, long count) {
+  private UtxoRun(String name, Arena arena, MemorySegment index, MemorySegment data, long count) {
     this.name = name;
     this.arena = arena;
     this.index = index;
@@ -290,12 +289,18 @@ public final class UtxoRun implements AutoCloseable {
         bloom.writeTo(out);
       }
       forceProviderFile(directory, datName);
+      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_RUN_DATA_FSYNC);
       forceProviderFile(directory, idxName);
+      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_RUN_INDEX_FSYNC);
       forceProviderFile(directory, bloomName);
+      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_RUN_BLOOM_FSYNC);
       directory.requireRegular(datName);
       directory.requireRegular(idxName);
       directory.requireRegular(bloomName);
+      RollbackUtxoStoreSupport.fault(
+          RollbackUtxoStoreSupport.FaultPoint.BEFORE_RUN_DIRECTORY_FSYNC);
       directory.forceDirectory();
+      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_RUN_DIRECTORY_FSYNC);
       return open(directory, name);
     } catch (IOException | RuntimeException | Error failure) {
       deleteProviderBuildFiles(
@@ -484,12 +489,18 @@ public final class UtxoRun implements AutoCloseable {
         bloom.writeTo(out);
       }
       forceProviderFile(directory, datName);
+      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_RUN_DATA_FSYNC);
       forceProviderFile(directory, idxName);
+      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_RUN_INDEX_FSYNC);
       forceProviderFile(directory, bloomName);
+      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_RUN_BLOOM_FSYNC);
       directory.requireRegular(datName);
       directory.requireRegular(idxName);
       directory.requireRegular(bloomName);
+      RollbackUtxoStoreSupport.fault(
+          RollbackUtxoStoreSupport.FaultPoint.BEFORE_RUN_DIRECTORY_FSYNC);
       directory.forceDirectory();
+      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_RUN_DIRECTORY_FSYNC);
       return open(directory, name);
     } catch (IOException | RuntimeException | Error failure) {
       deleteProviderBuildFiles(

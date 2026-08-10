@@ -60,7 +60,7 @@ final class Regression_lowlvl5_loadindex_leaks_fds_on_corrupt_sidecar {
   //   long firstNumber | long blockCount | long tip
   //   int entryCount | entryCount * { ... }         (the entry section)
   private static final int SIDECAR_MAGIC = 0x42454932; // "BEI2"
-  private static final int SIDECAR_VERSION = 1;
+  private static final int SIDECAR_VERSION = 2;
   private static final int SEG_META_BYTES = 52; // int id + 6 longs
   private static final long PREFIX_BEFORE_ENTRIES = 12L + 24L; // header(12) + firstNumber/count/tip
 
@@ -89,7 +89,8 @@ final class Regression_lowlvl5_loadindex_leaks_fds_on_corrupt_sidecar {
 
     Path store = dir.resolve("immutable");
     int blocks = 32;
-    // SealPolicy(40,...) seals after every block -> one segment per block + a valid sidecar on close.
+    // SealPolicy(40,...) seals after every block -> one segment per block + a valid sidecar on
+    // close.
     try (ImmutableDb db = new ImmutableDb(store, new SealPolicy(40, 0, 0))) {
       for (int i = 0; i < blocks; i++) {
         db.append(i, 100L * i, hash(i), header(i), body(i));
@@ -100,7 +101,8 @@ final class Regression_lowlvl5_loadindex_leaks_fds_on_corrupt_sidecar {
     assertTrue(Files.exists(idxFile), "the sidecar must exist after close");
 
     // Truncate the sidecar to keep the header + every segment's metadata + the 3 trailing longs,
-    // dropping the entry section. loadIndex opens a Segment (fd) for every recorded id (meta intact)
+    // dropping the entry section. loadIndex opens a Segment (fd) for every recorded id (meta
+    // intact)
     // and only THEN hits EOF reading the entry count -> the corrupt-recovery catch.
     byte[] head = Files.readAllBytes(idxFile);
     ByteBuffer bb = ByteBuffer.wrap(head); // big-endian by default, matching DataOutputStream

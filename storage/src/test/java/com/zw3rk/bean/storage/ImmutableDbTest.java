@@ -190,6 +190,30 @@ final class ImmutableDbTest {
   }
 
   @Test
+  void deferredAppendDoesNotAdvanceTheDurableFrontierUntilForce(@TempDir Path dir) {
+    Path store = dir.resolve("immutable");
+    try (ImmutableDb db = new ImmutableDb(store)) {
+      db.append(0, 100, hash(0), header(0), body(0));
+      db.append(1, 200, hash(1), header(1), body(1), false);
+
+      assertEquals(OptionalLong.of(1), db.tipNumber(), "live progress includes the append");
+      assertEquals(1, db.tip().orElseThrow().blockNo(), "the live block remains readable");
+      assertEquals(OptionalLong.of(100), db.tipSlot(), "the durable slot stops before the append");
+      assertEquals(0, db.durableTip().orElseThrow().blockNo());
+
+      db.sync();
+
+      assertEquals(OptionalLong.of(200), db.tipSlot());
+      assertEquals(1, db.durableTip().orElseThrow().blockNo());
+    }
+
+    try (ImmutableDb reopened = new ImmutableDb(store)) {
+      assertEquals(1, reopened.durableTip().orElseThrow().blockNo());
+      assertEquals(OptionalLong.of(200), reopened.tipSlot());
+    }
+  }
+
+  @Test
   void streamsForwardFromAPoint(@TempDir Path dir) {
     try (ImmutableDb db = new ImmutableDb(dir.resolve("immutable"))) {
       for (int i = 0; i < 4; i++) {
@@ -352,6 +376,7 @@ final class ImmutableDbTest {
       assertEquals(1, db.size(), "the half-written tail record is dropped");
       assertEquals(0, db.tip().orElseThrow().blockNo());
       assertFalse(db.get(hash(1)).isPresent());
+      assertEquals(1, db.recoveryScanCountForTest(), "tail recovery scans one bounded segment");
     }
   }
 
@@ -620,9 +645,10 @@ final class ImmutableDbTest {
   }
 
   @Test
-  void persistsAndLoadsTheIndexSidecar(@TempDir Path dir) {
-    // close writes a segment-aware <dir>/index sidecar; the next open loads it (skipping the
-    // per-segment scan) and reproduces the exact state.
+  void writableReopenAuditsEverySidecarEntryWithoutRecoveryScan(@TempDir Path dir)
+      throws Exception {
+    // Writable reopen authenticates sidecar entries against the authoritative segment identity
+    // stream without materialising recovery-scan records.
     Path store = dir.resolve("immutable");
     for (int i = 0; i < 5; i++) {
       try (ImmutableDb db = new ImmutableDb(store)) {
@@ -635,7 +661,16 @@ final class ImmutableDbTest {
     }
     assertTrue(Files.exists(store.resolve("index")), "the index sidecar is written on close");
     try (ImmutableDb db = new ImmutableDb(store)) {
-      assertEquals(5, db.size(), "loaded from the sidecar");
+      assertEquals(5, db.size());
+      assertEquals(0, db.recoveryScanCountForTest(), "valid sidecar avoids the recovery scan");
+      assertEquals(
+          0,
+          db.recoveryRecordInspectionCountForTest(),
+          "valid sidecar avoids recovery-record allocations");
+      assertEquals(
+          5,
+          db.sidecarRecordIdentityInspectionCountForTest(),
+          "the sequential cursor authenticates every sidecar entry");
       assertEquals(4, db.tip().orElseThrow().blockNo());
       assertArrayEquals(
           body(2), db.get(hash(2)).orElseThrow().body(), "entries resolve via offsets");
@@ -644,10 +679,68 @@ final class ImmutableDbTest {
   }
 
   @Test
+  void sameSizeIndexIdentityCorruptionFallsBackToTheSegment(@TempDir Path dir) throws Exception {
+    Path store = dir.resolve("immutable");
+    try (ImmutableDb db = new ImmutableDb(store)) {
+      db.append(0, 100, hash(0), header(0), body(0));
+    }
+    Path index = store.resolve("index");
+    byte[] sidecar = Files.readAllBytes(index);
+    java.nio.ByteBuffer encoded = java.nio.ByteBuffer.wrap(sidecar);
+    int segmentCount = encoded.getInt(2 * Integer.BYTES);
+    int segmentMetadataBytes = Integer.BYTES + 6 * Long.BYTES;
+    int firstEntrySlotOffset =
+        3 * Integer.BYTES
+            + segmentCount * segmentMetadataBytes
+            + 3 * Long.BYTES
+            + Integer.BYTES
+            + Long.BYTES;
+    encoded.putLong(firstEntrySlotOffset, 999);
+    Files.write(index, sidecar);
+
+    try (ImmutableDb recovered = new ImmutableDb(store)) {
+      assertEquals(1, recovered.recoveryScanCountForTest(), "corrupt sidecar falls back to scan");
+      assertEquals(
+          100, recovered.tip().orElseThrow().slotNo(), "segment identity is authoritative");
+      assertEquals(0, recovered.tip().orElseThrow().blockNo());
+    }
+  }
+
+  @Test
+  void sameSizeSegmentIdentityCorruptionRejectsTheSidecarAndRescans(@TempDir Path dir)
+      throws Exception {
+    Path store = dir.resolve("immutable");
+    try (ImmutableDb db = new ImmutableDb(store)) {
+      db.append(0, 100, hash(0), header(0), body(0));
+    }
+    Path segment = store.resolve("seg-00000000.dat");
+    long size = Files.size(segment);
+    java.nio.file.attribute.FileTime before = Files.getLastModifiedTime(segment);
+    try (java.nio.channels.FileChannel channel =
+        java.nio.channels.FileChannel.open(segment, StandardOpenOption.WRITE)) {
+      java.nio.ByteBuffer replacement =
+          java.nio.ByteBuffer.allocate(Long.BYTES).putLong(999).flip();
+      long position = Long.BYTES;
+      while (replacement.hasRemaining()) {
+        position += channel.write(replacement, position);
+      }
+    }
+    Files.setLastModifiedTime(segment, before);
+    assertEquals(size, Files.size(segment), "the corrupt replacement keeps the exact byte length");
+    assertEquals(
+        before, Files.getLastModifiedTime(segment), "the test restores the original mtime");
+
+    try (ImmutableDb recovered = new ImmutableDb(store)) {
+      assertEquals(1, recovered.recoveryScanCountForTest(), "segment mismatch falls back to scan");
+      assertEquals(999, recovered.tip().orElseThrow().slotNo());
+      assertEquals(0, recovered.tip().orElseThrow().blockNo());
+    }
+  }
+
+  @Test
   void staleSidecarFallsBackToRebuild(@TempDir Path dir) throws Exception {
-    // If a segment changed since the sidecar was written (e.g. a crash left an un-indexed tail),
-    // the
-    // per-segment size check rejects the sidecar and a full scan runs — so the index matches disk.
+    // A writable reopen scans the active segment, so an unindexed crash tail stays bounded even
+    // when a stale sidecar is present.
     Path store = dir.resolve("immutable");
     try (ImmutableDb db = new ImmutableDb(store)) {
       db.append(0, 100, hash(0), header(0), body(0));
@@ -664,6 +757,7 @@ final class ImmutableDbTest {
       // garbage tail.
       assertEquals(2, db.size(), "rebuilt, not loaded from the stale sidecar");
       assertEquals(1, db.tip().orElseThrow().blockNo());
+      assertEquals(1, db.recoveryScanCountForTest(), "crash-tail fallback remains segment-bounded");
     }
   }
 

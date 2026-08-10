@@ -59,6 +59,13 @@ final class Regression_chaindb_close_does_not_interrupt_inflight_sync {
     fail("close neither interrupted the sync action nor reached its syncer join");
   }
 
+  private static void awaitImmutableAppend(ImmutableDb immutable) throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (immutable.tipNumber().isEmpty() && System.nanoTime() < deadline) {
+      Thread.sleep(1);
+    }
+  }
+
   @RepeatedTest(100)
   @Timeout(10)
   void closeWakesButDoesNotInterruptInflightDurabilitySync(@TempDir Path dir) throws Exception {
@@ -94,7 +101,7 @@ final class Regression_chaindb_close_does_not_interrupt_inflight_sync {
     Thread closer = null;
     try {
       assertTrue(db.addBlock(block()), "k=0 makes the block eligible to settle");
-      db.awaitSettled();
+      awaitImmutableAppend(immutable);
       assertTrue(syncEntered.await(5, TimeUnit.SECONDS), "background durability sync entered");
 
       closer =
@@ -251,7 +258,7 @@ final class Regression_chaindb_close_does_not_interrupt_inflight_sync {
     Thread closer = null;
     try {
       assertTrue(db.addBlock(block()), "k=0 makes the block eligible to settle");
-      db.awaitSettled();
+      awaitImmutableAppend(immutable);
       assertTrue(syncEntered.await(5, TimeUnit.SECONDS), "background durability sync entered");
       closer =
           Thread.ofPlatform()

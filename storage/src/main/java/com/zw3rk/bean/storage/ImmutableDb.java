@@ -29,6 +29,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -49,11 +50,10 @@ import java.util.concurrent.ConcurrentSkipListMap;
  * and the header/body offsets — <em>never the block bytes themselves</em>; those are read back from
  * disk on demand, so heap stays bounded by the block <em>count</em>, not the chain's byte size.
  *
- * <p><b>Fast open.</b> A segment-aware index sidecar ({@code <dir>/index}) is written on close,
- * recording every block's offsets and each segment's length; the next open loads it — skipping the
- * full-file scan that dominates startup of a large (near-tip / from-genesis) store — and verifies
- * it against the actual segment files (any size/id mismatch, e.g. a crash tail or a prune since,
- * falls back to a scan, so the in-memory index always matches disk).
+ * <p><b>Checked fast open.</b> A writable open verifies every sidecar entry against the segment's
+ * sequential record identity stream. One mmap cursor per segment compares the identity and length
+ * fields, then skips header and body payloads without materialising them. A mismatch falls back to
+ * the bounded recovery scan, including same-size sidecar or segment identity changes.
  *
  * <p><b>Batched fsync.</b> {@link #append(long, long, byte[], byte[], byte[], boolean)} with {@code
  * fsync=false} lets a bulk loader (the from-genesis sync) write a whole batch and {@link #sync()}
@@ -107,7 +107,7 @@ public final class ImmutableDb implements AutoCloseable {
   private static final String SEG_SUFFIX = ".dat";
   private static final String INDEX_NAME = "index";
   private static final int INDEX_MAGIC = 0x42454932; // "BEI2" — segment-aware index v2
-  private static final int INDEX_VERSION = 1;
+  private static final int INDEX_VERSION = 2;
   private static final int MAX_HASH_LEN = 128;
   private static final int MAX_BLOCK_LEN = 100_000_000;
   private static final int MAX_SEGMENT_ID = 99_999_999;
@@ -123,6 +123,7 @@ public final class ImmutableDb implements AutoCloseable {
   private Segment active; // the tail segment, the only one appended to (guarded by `this`)
   private volatile long blockCount; // explicit: CHM.size() is int-capped but size() advertises long
   private volatile Entry tip; // last appended block, null when empty
+  private volatile Entry durableTip; // last block covered by a completed force, null when empty
   private volatile long firstNumber; // block number of the first retained block (chain start)
 
   // Count of fsyncs (channel.force) this store has issued — observability + the test seam that pins
@@ -138,6 +139,9 @@ public final class ImmutableDb implements AutoCloseable {
   // serve path.
   private final java.util.concurrent.atomic.AtomicLong bodyReads =
       new java.util.concurrent.atomic.AtomicLong();
+  private long recoveryScans;
+  private long recoveryRecordInspections;
+  private long sidecarRecordIdentityInspections;
 
   /** Open with no seal policy — the whole chain stays in one segment (behaviour-preserving). */
   public ImmutableDb(Path dir) {
@@ -194,9 +198,12 @@ public final class ImmutableDb implements AutoCloseable {
           throw new StorageException(
               "read-only ImmutableDb has no valid empty-store metadata or settled records");
         }
-      } else if (!loadIndex(maximumBlocks)) {
-        openAndScanSegments(maximumBlocks, false);
+      } else {
+        if (!loadIndex(maximumBlocks)) {
+          openAndScanSegments(maximumBlocks, false);
+        }
       }
+      durableTip = tip; // every complete record recovered at open is now the durable frontier
     } catch (IOException e) {
       clearPartialOpen();
       throw new StorageException("opening ImmutableDb at " + dir + " failed", e);
@@ -247,6 +254,14 @@ public final class ImmutableDb implements AutoCloseable {
     indexLocated(active.id(), active.append(blockNo, slotNo, hash, header, body, fsync));
     if (fsync) {
       fsyncs.incrementAndGet();
+      // A forced append can follow deferred appends in a segment that was just sealed. Force those
+      // older dirty segments too before publishing a chain-wide durable prefix.
+      for (Segment segment : segments.values()) {
+        if (segment.sync()) {
+          fsyncs.incrementAndGet();
+        }
+      }
+      durableTip = tip;
     }
   }
 
@@ -258,6 +273,7 @@ public final class ImmutableDb implements AutoCloseable {
         fsyncs.incrementAndGet();
       }
     }
+    durableTip = tip;
   }
 
   /**
@@ -329,25 +345,30 @@ public final class ImmutableDb implements AutoCloseable {
    * The block number of the current tip, or empty when the store is empty — a cheap, lock-free read
    * of the in-memory tip {@code Entry} that does <em>not</em> touch disk (unlike {@link #tip()},
    * which materialises the block bytes). The {@link ChainDb} async settler reads this on every
-   * cross-store lookup to place the durability frontier, so it must stay allocation- and I/O-free.
+   * cross-store lookup to place the live immutable frontier, so it must stay allocation- and
+   * I/O-free.
    */
   public OptionalLong tipNumber() {
     Entry t = tip; // volatile read — monotone non-decreasing while open (appends only advance it)
     return t == null ? OptionalLong.empty() : OptionalLong.of(t.blockNo());
   }
 
+  /** The newest block covered by a completed force, or empty before the first durable append. */
+  public Optional<StoredBlock> durableTip() {
+    return read(durableTip);
+  }
+
   /**
-   * The slot of the current tip, or empty when the store is empty — the same cheap, lock-free,
-   * allocation-/I-O-free read of the in-memory tip {@code Entry} as {@link #tipNumber()}, but the
-   * <em>slot</em> rather than the block number. This is the store's <b>durable settled
-   * frontier</b>: the highest slot that survives a non-clean (process-killed) restart, since the
-   * {@link ChainDb} volatile fragment (&lt; k, in-memory) is not persisted here. The periodic
-   * UTxO-overlay checkpoint bounds itself to this slot so the durable overlay checkpoint is never
-   * written ahead of what the chain store can recover — otherwise the checkpoint races ahead of the
-   * recovered tip and forces a deep {@code REALIGN_TO_TIP} on every restart (Option C).
+   * The slot of the newest forced block, or empty before a block becomes durable. This cheap,
+   * lock-free, allocation-/I-O-free read is the store's <b>durable settled frontier</b>: the
+   * highest slot that survives a non-clean (process-killed) restart, since the {@link ChainDb}
+   * volatile fragment (&lt; k, in-memory) is not persisted here. The periodic UTxO-overlay
+   * checkpoint bounds itself to this slot so the durable overlay checkpoint is never written ahead
+   * of what the chain store can recover — otherwise the checkpoint races ahead of the recovered tip
+   * and forces a deep {@code REALIGN_TO_TIP} on every restart (Option C).
    */
   public OptionalLong tipSlot() {
-    Entry t = tip; // volatile read — same contract as tipNumber(): no disk, no allocation
+    Entry t = durableTip; // volatile read — only completed force operations advance this frontier
     return t == null ? OptionalLong.empty() : OptionalLong.of(t.slotNo());
   }
 
@@ -417,7 +438,7 @@ public final class ImmutableDb implements AutoCloseable {
   public synchronized void close() {
     try {
       if (!readOnly) {
-        active.sync();
+        sync();
         writeIndex(); // persist the segment-aware index so the next open skips the scan
       }
       for (Segment seg : segments.values()) {
@@ -436,6 +457,21 @@ public final class ImmutableDb implements AutoCloseable {
    */
   Segment segmentForTest(int id) {
     return segments.get(id);
+  }
+
+  /** Number of existing segment files fully scanned during this open. */
+  long recoveryScanCountForTest() {
+    return recoveryScans;
+  }
+
+  /** Number of segment records parsed while rebuilding this open's heap index. */
+  long recoveryRecordInspectionCountForTest() {
+    return recoveryRecordInspections;
+  }
+
+  /** Number of sidecar entries checked against a sequential segment identity cursor. */
+  long sidecarRecordIdentityInspectionCountForTest() {
+    return sidecarRecordIdentityInspections;
   }
 
   // ---- internals --------------------------------------------------------------------------------
@@ -517,6 +553,10 @@ public final class ImmutableDb implements AutoCloseable {
 
   /** Drop one segment: remove its blocks, unhook it, then retire → drain reads → close → unlink. */
   private long dropSegment(Segment seg) {
+    Entry forced = durableTip;
+    if (forced != null && forced.segmentId() == seg.id()) {
+      durableTip = null;
+    }
     long count = 0;
     for (long b = seg.firstBlock(); b <= seg.lastBlock(); b++) {
       Entry e = byNumber.remove(b);
@@ -596,11 +636,13 @@ public final class ImmutableDb implements AutoCloseable {
       }
       previousSegment = id;
       Segment seg = openSegment(id);
+      recoveryScans++;
       long remaining = maxBlocks - attemptedRecords;
       List<Segment.Located> located =
           strict
               ? seg.scanStrict(remaining)
               : id == highestSegment ? seg.scan(remaining) : seg.scanComplete(remaining);
+      recoveryRecordInspections += located.size();
       for (Segment.Located loc : located) {
         if (loc.blockNo() < 0 || loc.slotNo() < 0) {
           throw new StorageException(
@@ -731,6 +773,7 @@ public final class ImmutableDb implements AutoCloseable {
       throw new IllegalArgumentException("immutable index is not a regular non-symbolic-link file");
     }
     List<Integer> actualIds = listSegmentIds(dir, readOnly, maximumSegmentCount(maxBlocks));
+    List<Segment.IdentityCursor> cursorsToClose = new ArrayList<>();
     try (DataInputStream in =
         new DataInputStream(
             new BufferedInputStream(
@@ -762,15 +805,13 @@ public final class ImmutableDb implements AutoCloseable {
       long indexedBySegments = 0;
       for (int i = 0; i < segCount; i++) {
         int id = in.readInt();
-        SegMeta m =
-            new SegMeta(
-                id,
-                in.readLong(),
-                in.readLong(),
-                in.readLong(),
-                in.readLong(),
-                in.readLong(),
-                in.readLong());
+        long firstBlock = in.readLong();
+        long lastBlock = in.readLong();
+        long firstSlot = in.readLong();
+        long lastSlot = in.readLong();
+        long byteLen = in.readLong();
+        long count = in.readLong();
+        SegMeta m = new SegMeta(id, firstBlock, lastBlock, firstSlot, lastSlot, byteLen, count);
         metas.add(m);
         if (m.id() < 0
             || m.id() > MAX_SEGMENT_ID
@@ -796,9 +837,10 @@ public final class ImmutableDb implements AutoCloseable {
         indexedBySegments += m.count();
         // verify the segment file exists at the recorded length
         Path segmentFile = dir.resolve(segName(id));
+        long actualLength = actualIds.contains(id) ? Files.size(segmentFile) : -1;
         if (!actualIds.contains(id)
             || (readOnly && !Files.isRegularFile(segmentFile, LinkOption.NOFOLLOW_LINKS))
-            || Files.size(segmentFile) != m.byteLen()) {
+            || actualLength != m.byteLen()) {
           return false; // stale: crash tail / prune / seal since the sidecar
         }
       }
@@ -832,11 +874,25 @@ public final class ImmutableDb implements AutoCloseable {
       Entry tipEntry = null;
       java.util.Map<Integer, SegMeta> segmentMetadata = new HashMap<>();
       java.util.Map<Integer, Long> parsedPerSegment = new HashMap<>();
+      java.util.Map<Integer, Segment.IdentityCursor> identityCursors = new HashMap<>();
       for (SegMeta meta : metas) {
         segmentMetadata.put(meta.id(), meta);
+        Segment seg = openSegment(meta.id());
+        seg.restore(
+            meta.firstBlock(),
+            meta.lastBlock(),
+            meta.firstSlot(),
+            meta.lastSlot(),
+            meta.byteLen(),
+            meta.count());
+        Segment.IdentityCursor cursor = seg.openIdentityCursor();
+        identityCursors.put(meta.id(), cursor);
+        cursorsToClose.add(cursor);
       }
       long smallestBlockNo = Long.MAX_VALUE;
       long largestBlockNo = Long.MIN_VALUE;
+      int previousSegmentId = -1;
+      long previousEntryBlockNo = -1;
       for (int i = 0; i < entryCount; i++) {
         long blockNo = in.readLong();
         long slotNo = in.readLong();
@@ -868,6 +924,12 @@ public final class ImmutableDb implements AutoCloseable {
             || bodyOffset > segmentLength - bodyLen) {
           throw new IOException("corrupt index entry bounds");
         }
+        if (segmentId < previousSegmentId
+            || (segmentId == previousSegmentId && blockNo <= previousEntryBlockNo)) {
+          throw new IOException("immutable index entries are not in segment record order");
+        }
+        previousSegmentId = segmentId;
+        previousEntryBlockNo = blockNo;
         long parsedForSegment = parsedPerSegment.merge(segmentId, 1L, Long::sum);
         if (parsedForSegment > segmentMeta.count()) {
           throw new IOException("corrupt immutable index per-segment entry count");
@@ -875,6 +937,12 @@ public final class ImmutableDb implements AutoCloseable {
         Entry e =
             new Entry(
                 blockNo, slotNo, hash, segmentId, headerOffset, headerLen, bodyOffset, bodyLen);
+        sidecarRecordIdentityInspections++;
+        if (!identityCursors
+            .get(segmentId)
+            .matches(blockNo, slotNo, hash, headerOffset, headerLen, bodyOffset, bodyLen)) {
+          throw new IOException("immutable sidecar does not match segment record identity");
+        }
         HashKey hashKey = new HashKey(hash);
         if (byHash.containsKey(hashKey) || byNumber.containsKey(blockNo)) {
           throw new IOException("duplicate immutable index entry");
@@ -891,17 +959,13 @@ public final class ImmutableDb implements AutoCloseable {
         if (parsedPerSegment.getOrDefault(meta.id(), 0L) != meta.count()) {
           throw new IOException("corrupt immutable index per-segment entry count");
         }
+        if (!identityCursors.get(meta.id()).complete(meta.byteLen(), meta.count())) {
+          throw new IOException("immutable sidecar does not cover the complete segment");
+        }
       }
       if (savedCount > 0
           && (tipEntry == null || tipBlockNo != largestBlockNo || savedFirst != smallestBlockNo)) {
         throw new IOException("nonempty immutable index has no resolvable frontier");
-      }
-      // Only after every declared count and entry is parsed and validated do we acquire segment
-      // channels. A rejected oversized/corrupt index therefore cannot leak partially opened files.
-      for (SegMeta m : metas) {
-        Segment seg = openSegment(m.id());
-        seg.restore(
-            m.firstBlock(), m.lastBlock(), m.firstSlot(), m.lastSlot(), m.byteLen(), m.count());
       }
       this.firstNumber = savedFirst;
       this.blockCount = savedCount;
@@ -923,6 +987,10 @@ public final class ImmutableDb implements AutoCloseable {
     } catch (RuntimeException failure) {
       clearPartialOpen();
       throw failure;
+    } finally {
+      for (Segment.IdentityCursor cursor : cursorsToClose) {
+        cursor.close();
+      }
     }
   }
 
@@ -939,6 +1007,7 @@ public final class ImmutableDb implements AutoCloseable {
     segments.clear();
     blockCount = 0;
     tip = null;
+    durableTip = null;
     active = null;
   }
 
@@ -966,7 +1035,9 @@ public final class ImmutableDb implements AutoCloseable {
       out.writeLong(blockCount);
       out.writeLong(tip == null ? -1 : tip.blockNo());
       out.writeInt(byNumber.size());
-      for (Entry e : byNumber.values()) {
+      List<Entry> entries = new ArrayList<>(byNumber.values());
+      entries.sort(Comparator.comparingInt(Entry::segmentId).thenComparingLong(Entry::blockNo));
+      for (Entry e : entries) {
         out.writeLong(e.blockNo());
         out.writeLong(e.slotNo());
         out.writeInt(e.hash().length);
