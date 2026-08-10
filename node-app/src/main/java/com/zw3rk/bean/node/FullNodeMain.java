@@ -1196,6 +1196,21 @@ public final class FullNodeMain {
               // boot replay then folds only (settledPoint, tip]. Empty ⇒ the unchanged snapshot
               // seed.
               sigmaResume ? ledgerResume : Optional.empty());
+      // Stateful rules must never be conditionally left unarmed on a producer that can admit and
+      // forge transactions. Abort explicitly before any source/require pair is wired: arming a
+      // null source would fail every affected transaction, while silently skipping require would
+      // admit transactions without the rule. Follow-only monitors retain their diagnostic posture,
+      // and a relaxed producer remains governed by the existing forge-safe readiness gate.
+      requireProducerValidationStateSource(
+          producerMode,
+          mempool.isFullValidationEnabled(),
+          ledgerStateTracker != null,
+          "certificate/reward ledger state");
+      requireProducerValidationStateSource(
+          producerMode,
+          mempool.isFullValidationEnabled(),
+          governanceTracker != null,
+          "governance state");
       // Publish the live σ tracker to the always-on status loop (see sigmaFoldReport above) so the
       // σ-fold census — including any drop the boot replay already recorded on this same
       // LedgerState — is re-reported every 30s instead of scrolling away.
@@ -4233,6 +4248,21 @@ public final class FullNodeMain {
         resume,
         SLOT_COEFF_INVERSE,
         MAX_LOVELACE_SUPPLY);
+  }
+
+  /**
+   * Refuse an unsafe producer startup instead of conditionally omitting a stateful validation rule.
+   * Follow-only monitors and relaxed producers do not sign fully validated mempool traffic, so
+   * tracker absence remains non-fatal for those modes.
+   */
+  static void requireProducerValidationStateSource(
+      boolean producerMode, boolean fullValidation, boolean available, String stateName) {
+    if (producerMode && fullValidation && !available) {
+      throw new IllegalStateException(
+          "cannot start a full-validation producer: required "
+              + stateName
+              + " is unavailable; refusing to admit or sign stateful transactions unchecked");
+    }
   }
 
   private static RelayHealthCheck.Endpoint relayHealthEndpoint(Relay relay) {

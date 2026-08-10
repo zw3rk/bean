@@ -246,6 +246,25 @@ public final class LedgerValidator {
   }
 
   /**
+   * Re-check the rules whose verdict depends on mutable parent ledger state, without applying the
+   * transaction. Mempool incremental revalidation and final forge-subset selection use this seam
+   * after establishing that the transaction's inputs resolve against their progressive UTxO view.
+   *
+   * <p>Only pool registrations need value conservation repeated here: their deposit changes when
+   * the pool enters or leaves the registered set. Governance votes are repeated because an action
+   * may leave the parent state, or may have been introduced by a mempool predecessor omitted from
+   * the packed subset.
+   */
+  public void requireParentStateRules(Transaction tx) {
+    if (tx.certificates().poolRegistration()) {
+      requireValueConservation(tx);
+    }
+    if (!tx.governance().votes().isEmpty()) {
+      requireDisallowedVoters(tx);
+    }
+  }
+
+  /**
    * Wire the live reward-account state (#204) so the withdrawal drain rule ({@code
    * testIncompleteAndMissingWithdrawals}) can be enforced: every withdrawal must name a registered
    * account and must withdraw that account's <em>entire</em> current balance.

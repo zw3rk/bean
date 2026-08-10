@@ -335,6 +335,30 @@ public final class Mempool {
   private GovState govStatePass;
   private boolean govStateRequired;
 
+  /**
+   * One lock-free publication of every input needed to re-check mutable parent-state rules at
+   * forge time. The suppliers themselves remain live: {@link #forgeValidationState()} resolves
+   * them after reading this single volatile configuration, so the forge never takes the mempool
+   * monitor and never combines sources from two committed configurations.
+   */
+  private volatile ForgeValidationSources forgeValidationSources;
+
+  private record ForgeValidationSources(
+      Map<Transaction.Input, UtxoEntry> base,
+      ProtocolParams pparams,
+      Supplier<CertState> certState,
+      boolean certStateRequired,
+      Supplier<GovState> govState,
+      boolean govStateRequired) {}
+
+  /** Parent state pinned for one final forge-subset validation pass. */
+  public record ForgeValidationState(
+      Map<Transaction.Input, UtxoEntry> base,
+      ProtocolParams pparams,
+      CertState certState,
+      boolean certStateRequired,
+      GovState govState,
+      boolean govStateRequired) {}
   // Phase-2: the network's slot→POSIX SlotTime so validRange is built in POSIX (not raw slots),
   // matching the node — else a time-locked tx falsely fails phase-2 and is wrongly rejected. Null
   // when not wired (relaxed mode / tests). See setFullValidation.
@@ -671,6 +695,18 @@ public final class Mempool {
     this.forgeSafe = fullValidation && pparams != null;
   }
 
+  /** Publish one coherent lock-free configuration for the final forge-subset recheck. */
+  private void updateForgeValidationSources() {
+    this.forgeValidationSources =
+        new ForgeValidationSources(
+            validationBase,
+            pparams,
+            certStateSource,
+            certStateRequired,
+            govStateSource,
+            govStateRequired);
+  }
+
   /**
    * Upgrade from relaxed (witness-only) to full Conway phase-1 validation against the given tip
    * UTxO and protocol parameters. Existing admitted transactions are re-validated; any that now
@@ -706,6 +742,7 @@ public final class Mempool {
     // validated via applyTransaction (which doesn't use beginBlock/endBlock).
     this.fullValidation = true;
     updateForgeSafe(); // T22: republish the lock-free forge-safety gate under the new posture
+    updateForgeValidationSources();
     List<Tx> previous = List.copyOf(accepted.values());
     Set<String> priorLocal = Set.copyOf(localOriginIds); // LF-7 (#186): survive the upgrade
     clearAccepted();
@@ -757,6 +794,7 @@ public final class Mempool {
     }
     this.pparams = updated;
     updateForgeSafe(); // T22: pparams -> null would drop forge-safety; keep the gate in step
+    updateForgeValidationSources();
     this.validator = newValidator(working, updated);
     // PERF-8: the parameter-dependent rules may now differ from what the held txs were admitted
     // under; force the next revalidate onto the full-rebuild path so they are re-checked.
@@ -802,11 +840,13 @@ public final class Mempool {
   /** Wire the live certificate state used by pool-registration value conservation. */
   public synchronized void setCertStateSource(Supplier<CertState> certStateSource) {
     this.certStateSource = certStateSource;
+    updateForgeValidationSources();
   }
 
   /** Arm fail-closed certificate validation after wiring, then re-check every held transaction. */
   public synchronized void requireCertState() {
     this.certStateRequired = true;
+    updateForgeValidationSources();
     if (validator != null) {
       validator.requireCertState();
     }
@@ -819,11 +859,13 @@ public final class Mempool {
   /** Wire the immutable parent governance snapshot used by admission and rebuild passes. */
   public synchronized void setGovStateSource(Supplier<GovState> govStateSource) {
     this.govStateSource = govStateSource;
+    updateForgeValidationSources();
   }
 
   /** Arm fail-closed governance validation after the production source has been wired. */
   public synchronized void requireGovState() {
     this.govStateRequired = true;
+    updateForgeValidationSources();
     if (validator != null) {
       validator.requireGovState();
     }
@@ -841,6 +883,24 @@ public final class Mempool {
    */
   public RewardAccountView rewardAccountsView() {
     return rewardAccounts;
+  }
+
+  /**
+   * Resolve one parent-state snapshot for the lock-free final forge-subset recheck. A null supplied
+   * state is preserved so an armed validator fails closed for only the transactions that need it.
+   */
+  public ForgeValidationState forgeValidationState() {
+    ForgeValidationSources sources = forgeValidationSources;
+    if (sources == null) {
+      return null;
+    }
+    return new ForgeValidationState(
+        sources.base(),
+        sources.pparams(),
+        sources.certState() == null ? null : sources.certState().get(),
+        sources.certStateRequired(),
+        sources.govState() == null ? null : sources.govState().get(),
+        sources.govStateRequired());
   }
 
   /**
@@ -1925,6 +1985,11 @@ public final class Mempool {
     } catch (ValidationException expired) {
       return expired.getMessage();
     }
+    try {
+      validator.requireParentStateRules(tx.transaction());
+    } catch (ValidationException parentStateChanged) {
+      return parentStateChanged.getMessage();
+    }
     return null;
   }
 
@@ -2275,6 +2340,18 @@ public final class Mempool {
    */
   public static List<Tx> retainForgeable(
       List<Tx> heldSnapshot, List<Tx> packed, RewardAccountView accounts) {
+    return retainForgeable(heldSnapshot, packed, accounts, null);
+  }
+
+  /**
+   * As {@link #retainForgeable(List, List, RewardAccountView)}, additionally re-checking the packed
+   * subset against one certificate/governance parent snapshot and a progressive UTxO overlay.
+   */
+  public static List<Tx> retainForgeable(
+      List<Tx> heldSnapshot,
+      List<Tx> packed,
+      RewardAccountView accounts,
+      ForgeValidationState parentState) {
     Set<Credential> union = new LinkedHashSet<>();
     collectWithdrawalCredentials(packed, union);
     RewardAccountView.Overlay overlay =
@@ -2290,6 +2367,24 @@ public final class Mempool {
     }
     Set<String> keptIds = new java.util.HashSet<>();
     List<Tx> kept = new ArrayList<>(packed.size());
+    OverlayUtxoMap forgeUtxo =
+        parentState == null || parentState.base() == null
+            ? null
+            : new OverlayUtxoMap(parentState.base());
+    LedgerValidator parentStateValidator =
+        forgeUtxo == null || parentState.pparams() == null
+            ? null
+            : new LedgerValidator(forgeUtxo, parentState.pparams());
+    if (parentStateValidator != null) {
+      parentStateValidator.setCertState(parentState.certState());
+      parentStateValidator.setGovState(parentState.govState());
+      if (parentState.certStateRequired()) {
+        parentStateValidator.requireCertState();
+      }
+      if (parentState.govStateRequired()) {
+        parentStateValidator.requireGovState();
+      }
+    }
     for (Tx tx : packed) {
       String missingAncestor = null;
       for (Transaction.Input in : tx.transaction().readInputs()) {
@@ -2329,8 +2424,37 @@ public final class Mempool {
           continue;
         }
       }
+      boolean needsParentState =
+          tx.transaction().certificates().poolRegistration()
+              || !tx.transaction().governance().votes().isEmpty();
+      if (needsParentState && parentStateValidator == null) {
+        System.err.println(
+            "⚒️  dropping packed tx "
+                + shortId(HEX.formatHex(tx.transaction().txId()))
+                + " before signing: no UTxO/protocol parent state to re-check its certificate or"
+                + " governance rules (fail-closed)");
+        continue;
+      }
+      if (parentStateValidator != null) {
+        try {
+          parentStateValidator.requireParentStateRules(tx.transaction());
+        } catch (ValidationException parentStateChanged) {
+          System.err.println(
+              "⚒️  dropping packed tx "
+                  + shortId(HEX.formatHex(tx.transaction().txId()))
+                  + " before signing: "
+                  + parentStateChanged.getMessage()
+                  + " (the packed subset is not the held set)");
+          continue;
+        }
+      }
       if (overlay != null) {
         overlay.applyValidated(tx.transaction());
+      }
+      if (parentStateValidator != null) {
+        applyDeltaTo(forgeUtxo, tx.transaction());
+        parentStateValidator.replayCertificateEffects(tx.transaction());
+        parentStateValidator.replayGovernanceEffects(tx.transaction());
       }
       keptIds.add(HEX.formatHex(tx.transaction().txId()));
       kept.add(tx);
@@ -2849,6 +2973,7 @@ public final class Mempool {
 
   private void setTip(Map<Transaction.Input, UtxoEntry> tipUtxo) {
     this.validationBase = tipUtxo;
+    updateForgeValidationSources();
     // Overlay over the tip rather than copying it — the validator mutates the overlay, the base
     // (possibly an off-heap view) is never written. See setFullValidation.
     this.working = new OverlayUtxoMap(tipUtxo);

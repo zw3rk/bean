@@ -345,11 +345,12 @@ final class ProducerWiring {
       List<Mempool.Tx> snapshot,
       BlockPacker.Limits limits,
       long extraBodyBytes,
-      RewardAccountView rewardAccounts) {
+      RewardAccountView rewardAccounts,
+      Mempool.ForgeValidationState parentState) {
     BlockPacker.Packed<Mempool.Tx> packed =
         packMempoolSnapshotForForge(snapshot, limits, extraBodyBytes);
     List<Mempool.Tx> forgeable =
-        Mempool.retainForgeable(snapshot, packed.selected(), rewardAccounts);
+        Mempool.retainForgeable(snapshot, packed.selected(), rewardAccounts, parentState);
     if (forgeable.size() == packed.selected().size()) {
       return packed;
     }
@@ -1480,7 +1481,8 @@ final class ProducerWiring {
                       limits,
                       extraBodyBytesForForge(
                           protocolMajorForForge.getAsInt(), leiosCertSource, slot),
-                      mempool == null ? null : mempool.rewardAccountsView());
+                      mempool == null ? null : mempool.rewardAccountsView(),
+                      mempool == null ? null : mempool.forgeValidationState());
               capturedEbOverflow.set(ebOverflowShare(snapshot, packed.selected()));
               System.out.printf(
                   "🌿 forge tick slot=%d armed=%b mempool=%d packed=%d/%d body=%dB ebOverflow=%d%n",

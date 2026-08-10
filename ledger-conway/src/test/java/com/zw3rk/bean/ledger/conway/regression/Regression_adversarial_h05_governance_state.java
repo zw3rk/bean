@@ -33,6 +33,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /** H-05: live admission uses the exact parent plus pass-local governance state. */
@@ -90,13 +91,86 @@ final class Regression_adversarial_h05_governance_state {
         "a later tx may vote on an action tabled earlier in the same mempool pass");
   }
 
+  @Test
+  void incrementalRevalidationDropsVoteWhenActionLeavesParentState() {
+    Transaction.Input voteIn = input(13);
+    byte[] proposalTxId = id(14);
+    Governance.GovActionId actionId = new Governance.GovActionId(proposalTxId, 0);
+    GovState initial =
+        GovState.EMPTY.applyTx(
+            proposalTxId,
+            new Governance.TxGovernance(List.of(infoProposal()), Map.of()));
+    AtomicReference<GovState> parent = new AtomicReference<>(initial);
+    Mempool mempool = mempool(parent::get, voteIn);
+    Governance.Voter drep = new Governance.Voter(Governance.Role.DREP_KEY, filled(28, 0x44));
+
+    assertTrue(mempool.add(wrap(voteTx(15, voteIn, drep, actionId))));
+    parent.set(GovState.EMPTY);
+    mempool.revalidate();
+
+    assertTrue(
+        mempool.snapshot().isEmpty(),
+        "a vote must not remain forgeable after its action is enacted, expired, or otherwise removed");
+  }
+
+  @Test
+  void incrementalRevalidationKeepsVoteWhenUnrelatedGovernanceChanges() {
+    Transaction.Input voteIn = input(16);
+    byte[] proposalTxId = id(17);
+    Governance.GovActionId actionId = new Governance.GovActionId(proposalTxId, 0);
+    GovState initial =
+        GovState.EMPTY.applyTx(
+            proposalTxId,
+            new Governance.TxGovernance(List.of(infoProposal()), Map.of()));
+    AtomicReference<GovState> parent = new AtomicReference<>(initial);
+    Mempool mempool = mempool(parent::get, voteIn);
+    Governance.Voter drep = new Governance.Voter(Governance.Role.DREP_KEY, filled(28, 0x45));
+
+    assertTrue(mempool.add(wrap(voteTx(18, voteIn, drep, actionId))));
+    parent.set(
+        initial.applyTx(
+            id(19), new Governance.TxGovernance(List.of(infoProposal()), Map.of())));
+    mempool.revalidate();
+
+    assertTrue(mempool.snapshot().size() == 1, "an unrelated proposal preserves valid-vote liveness");
+  }
+
+  @Test
+  void forgeSubsetRechecksPassLocalGovernanceActions() {
+    Transaction.Input proposalIn = input(20);
+    Transaction.Input voteIn = input(21);
+    Mempool mempool = mempool(() -> GovState.EMPTY, proposalIn, voteIn);
+    Transaction proposal = proposalTx(22, proposalIn, infoProposal());
+    Governance.Voter drep = new Governance.Voter(Governance.Role.DREP_KEY, filled(28, 0x46));
+    Mempool.Tx proposalTx = wrap(proposal);
+    Mempool.Tx voteTx =
+        wrap(voteTx(23, voteIn, drep, new Governance.GovActionId(proposal.txId(), 0)));
+
+    assertTrue(mempool.add(proposalTx));
+    assertTrue(mempool.add(voteTx));
+    List<Mempool.Tx> held = mempool.snapshot();
+
+    assertTrue(
+        Mempool.retainForgeable(held, List.of(voteTx), null, mempool.forgeValidationState())
+            .isEmpty(),
+        "a vote cannot be signed when packing omitted the transaction that tabled its action");
+    assertTrue(
+        Mempool.retainForgeable(held, held, null, mempool.forgeValidationState()).size() == 2,
+        "the complete proposal/vote sequence remains forgeable");
+  }
+
   private static Mempool mempool(GovState parent, Transaction.Input... inputs) {
+    return mempool(() -> parent, inputs);
+  }
+
+  private static Mempool mempool(
+      java.util.function.Supplier<GovState> parent, Transaction.Input... inputs) {
     Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
     for (Transaction.Input input : inputs) {
       tip.put(input, UtxoEntry.ofCoin(1_000));
     }
     Mempool mempool = new Mempool(tip, new ProtocolParams(0, 0), -1, 1 << 20);
-    mempool.setGovStateSource(() -> parent);
+    mempool.setGovStateSource(parent);
     mempool.requireGovState();
     return mempool;
   }

@@ -35,6 +35,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /** H-03: pool registrations never bypass ADA conservation because certificate state is absent. */
@@ -74,12 +75,85 @@ final class Regression_adversarial_h03_cert_state_validation {
         "a registration that omits its deposit is rejected");
   }
 
+  @Test
+  void incrementalRevalidationDropsRegistrationWhoseParentMembershipChanged() {
+    Transaction.Input in = input(7);
+    byte[] poolId = filled(28, 0x71);
+    AtomicReference<CertState> parent = new AtomicReference<>(CertState.EMPTY);
+    Mempool mempool = new Mempool(tip(in), PP, -1, 1 << 20);
+    mempool.setCertStateSource(parent::get);
+    mempool.requireCertState();
+
+    assertTrue(
+        mempool.add(new Mempool.Tx(registration(7, in, poolId, 490_000_000L), noWits(), 100)),
+        "a first registration paying the deposit is initially valid");
+
+    parent.set(
+        CertState.registeredPools(
+            java.util.Set.of(java.util.HexFormat.of().formatHex(poolId))));
+    mempool.revalidate();
+
+    assertTrue(
+        mempool.snapshot().isEmpty(),
+        "after the chain registers the pool, the held tx overpays the now-zero deposit and must drop");
+  }
+
+  @Test
+  void incrementalRevalidationKeepsRegistrationWhenUnrelatedMembershipChanges() {
+    Transaction.Input in = input(8);
+    byte[] poolId = filled(28, 0x72);
+    AtomicReference<CertState> parent = new AtomicReference<>(CertState.EMPTY);
+    Mempool mempool = new Mempool(tip(in), PP, -1, 1 << 20);
+    mempool.setCertStateSource(parent::get);
+    mempool.requireCertState();
+
+    assertTrue(
+        mempool.add(new Mempool.Tx(registration(8, in, poolId, 490_000_000L), noWits(), 100)));
+    parent.set(CertState.registeredPools(java.util.Set.of("deadbeef")));
+    mempool.revalidate();
+
+    assertTrue(mempool.snapshot().size() == 1, "unrelated pool membership preserves liveness");
+  }
+
+  @Test
+  void forgeSubsetRechecksPoolDepositSequence() {
+    Transaction.Input firstIn = input(9);
+    Transaction.Input reregistrationIn = input(10);
+    byte[] poolId = filled(28, 0x73);
+    Map<Transaction.Input, UtxoEntry> tip = tip(firstIn);
+    tip.put(reregistrationIn, UtxoEntry.ofCoin(992_000_000L));
+    Mempool mempool = new Mempool(tip, PP, -1, 1 << 20);
+    mempool.setCertStateSource(() -> CertState.EMPTY);
+    mempool.requireCertState();
+    Mempool.Tx first =
+        new Mempool.Tx(registration(9, firstIn, poolId, 490_000_000L), noWits(), 100);
+    Mempool.Tx reregistration =
+        new Mempool.Tx(registration(10, reregistrationIn, poolId, 990_000_000L), noWits(), 100);
+
+    assertTrue(mempool.add(first));
+    assertTrue(mempool.add(reregistration));
+    List<Mempool.Tx> held = mempool.snapshot();
+
+    assertTrue(
+        Mempool.retainForgeable(
+                held, List.of(reregistration), null, mempool.forgeValidationState())
+            .isEmpty(),
+        "dropping the first registration makes the packed re-registration underpay its deposit");
+    assertTrue(
+        Mempool.retainForgeable(held, held, null, mempool.forgeValidationState()).size() == 2,
+        "the complete valid registration sequence remains forgeable");
+  }
+
   private static WitnessSet noWits() {
     return new WitnessSet(List.of());
   }
 
   private static Transaction registration(int tag, Transaction.Input in, long outputCoin) {
-    byte[] poolId = filled(28, tag);
+    return registration(tag, in, filled(28, tag), outputCoin);
+  }
+
+  private static Transaction registration(
+      int tag, Transaction.Input in, byte[] poolId, long outputCoin) {
     Certificates certs =
         new Certificates(
             0, 0, true, 0, 0, List.of(new Cert.PoolRegister(poolId, new byte[32], null)));
