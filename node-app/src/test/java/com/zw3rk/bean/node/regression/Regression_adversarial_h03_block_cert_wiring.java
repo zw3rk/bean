@@ -48,7 +48,7 @@ final class Regression_adversarial_h03_block_cert_wiring {
     live.put(in, UtxoEntry.ofCoin(992_000_000L));
     BlockValidator validator =
         new BlockValidator(live, new ProtocolParams(0, 0, 0, 500_000_000L, 0, 0), -1, true);
-    validator.setValidationCertStateSource(() -> CertState.EMPTY);
+    validator.setValidationCertStateSource((credentials, pools) -> CertState.EMPTY);
     validator.requireValidationCertState();
 
     assertEquals(
@@ -58,7 +58,7 @@ final class Regression_adversarial_h03_block_cert_wiring {
   }
 
   @Test
-  void fullNodeMainWiresBothProductionValidationConstructionSites() throws IOException {
+  void fullNodeMainWiresEveryProductionValidationConstructionSite() throws IOException {
     String source =
         Files.readString(Path.of("src/main/java/com/zw3rk/bean/node/FullNodeMain.java"));
     assertTrue(
@@ -67,8 +67,12 @@ final class Regression_adversarial_h03_block_cert_wiring {
     assertTrue(
         source.contains("blockValidator.setValidationCertStateSource(")
             && source.contains("ledgerStateTracker::certStateForValidation"),
-        "followed-block LedgerValidator construction must receive certificate state; the existing"
-            + " setCertStateSource method is monitor-only governance plumbing");
+        "followed-block LedgerValidator construction must receive targeted certificate state");
+    int leiosAt = source.indexOf("new LeiosEbValidatingGate(");
+    assertTrue(
+        leiosAt >= 0
+            && source.indexOf("ledgerStateTracker::certStateForValidation", leiosAt) > leiosAt,
+        "the ledger-bearing Leios closure gate must receive the same targeted live source");
     int sourceAt = source.indexOf("mempool.setCertStateSource(");
     int armAt = source.indexOf("mempool.requireCertState()", sourceAt);
     assertTrue(sourceAt >= 0 && armAt > sourceAt, "wire the state before arming fail-closed");

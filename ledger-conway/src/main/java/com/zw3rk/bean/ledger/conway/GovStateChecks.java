@@ -37,19 +37,18 @@ import java.util.Set;
  * unit-testable in controlled state (the reject corpus, {@code GovRejectCorpusTest}) and can be run
  * either as an enforcing gate (in known state) or as monitor-only telemetry on the live follow.
  *
- * <p><b>Why monitor-only on the live follow (the flip is gated).</b> Unlike the stateless GOV
- * checks ({@code ProposalDepositIncorrect}, network-id, {@code ZeroTreasuryWithdrawals} — already
- * enforced in {@link LedgerValidator#requireGovernanceProposals}) and the static role×action matrix
- * ({@code DisallowedVoters} — enforced in {@link LedgerValidator#requireDisallowedVoters} for
- * resolvable actions), these four judge against bean's <em>accumulated</em> governance view. While
- * bean is catching up, or within a block whose earlier txs table the action a later tx votes on,
- * that view can legitimately lag the chain — so rejecting on it risks a self-inflicted split. They
- * therefore run as detections feeding the node's reject telemetry; the enforce flip is gated on a
- * soak that confirms zero divergence once the live GovState is authoritative (the same
- * monitor→enforce discipline as the phase-2 {@code is_valid} recompute).
+ * <p><b>Which checks remain monitor-only.</b> Unlike the stateless GOV checks ({@code
+ * ProposalDepositIncorrect}, network-id, {@code ZeroTreasuryWithdrawals} — already enforced in
+ * {@link LedgerValidator#requireGovernanceProposals}) and the static role×action matrix ({@code
+ * DisallowedVoters} — enforced in {@link LedgerValidator#requireDisallowedVoters} for resolvable
+ * actions), action existence/expiry and prev-action chaining judge against bean's accumulated
+ * governance view. Those checks retain the documented monitor/enforcement posture. Return-account
+ * existence is different: the live certificate tracker is authoritative and forkable, so {@link
+ * LedgerValidator} enforces it against the exact post-CERTS state.
  *
  * <p>All methods are side-effect-free and null-tolerant at the state boundary (a missing map/epoch
- * disables the corresponding check rather than throwing), keeping the live wiring fail-open.
+ * disables the corresponding pure check rather than throwing). Production construction sites add
+ * their own fail-closed completeness guards before calling an enforcing check.
  */
 public final class GovStateChecks {
 
@@ -178,9 +177,8 @@ public final class GovStateChecks {
   /**
    * Deposit-return-account existence: a proposal's deposit is refunded to its reward account, whose
    * stake credential must be registered (cardano-ledger's proposal {@code returnAddr} /
-   * reward-account check). A {@code null} {@link CertState} disables the check (fail-open before
-   * the live cert state is seeded — {@code [[deployable-bundle-make-dist]]} / HE-B2.6 snapshot
-   * seed).
+   * reward-account check). A {@code null} {@link CertState} disables this pure helper; armed
+   * production validators reject missing certificate state before calling it.
    */
   public static List<Divergence> unregisteredReturnAccounts(
       List<ProposalProcedure> proposals, CertState certState) {

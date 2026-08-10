@@ -24,8 +24,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.ledger.conway.Cert;
+import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
@@ -40,6 +43,7 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -548,6 +552,88 @@ final class BlockValidatorTest {
     GovState known = GovState.seeded(Map.of(actionId, tabled), Map.of());
     BlockValidator valid = parent.forkFor(live, null, known, null);
     assertEquals(List.of(), valid.divergences(10, body), "known DRep vote remains live");
+  }
+
+  @Test
+  void candidateForkUsesFixedParentAndPostCertificatesProposalState() {
+    Credential account = Credential.keyHash(filled(28, 0x5A));
+    Transaction.Input registrationIn = new Transaction.Input(filled(32, 0x5B), 0);
+    Transaction.Input proposalIn = new Transaction.Input(filled(32, 0x5C), 0);
+    Transaction.Input deregistrationIn = new Transaction.Input(filled(32, 0x5D), 0);
+    Map<Transaction.Input, UtxoEntry> live = new HashMap<>();
+    live.put(registrationIn, UtxoEntry.ofCoin(1_000));
+    live.put(proposalIn, UtxoEntry.ofCoin(1_000));
+    live.put(deregistrationIn, UtxoEntry.ofCoin(1_000));
+    BlockValidator parent = new BlockValidator(live, new ProtocolParams(0, 0), -1, true);
+    parent.requireValidationCertState();
+
+    BlockValidator emptyFork = parent.forkFor(live, null, null, CertState.EMPTY);
+    ConwayBlockBody registeredThenProposed =
+        new ConwayBlockBody(
+            List.of(
+                blockTx(certificateProposalTx(0x5E, registrationIn, account, true, false)),
+                blockTx(certificateProposalTx(0x5F, proposalIn, account, null, true))));
+    assertEquals(
+        List.of(),
+        emptyFork.divergences(10, registeredThenProposed),
+        "candidate validation must sequence an earlier registration into a later proposal");
+
+    BlockValidator registeredFork =
+        parent.forkFor(live, null, null, CertState.EMPTY.registerStakeKey(account, 0));
+    List<String> rejected =
+        registeredFork.divergences(
+            10,
+            new ConwayBlockBody(
+                List.of(
+                    blockTx(certificateProposalTx(0x60, deregistrationIn, account, false, true)))));
+    assertEquals(1, rejected.size(), rejected.toString());
+    assertTrue(rejected.get(0).contains("ProposalReturnAccountDoesNotExist"), rejected.toString());
+  }
+
+  private static Transaction certificateProposalTx(
+      int tag, Transaction.Input input, Credential account, Boolean register, boolean proposal) {
+    Certificates certificates =
+        register == null
+            ? Certificates.NONE
+            : new Certificates(
+                register ? 1 : 0,
+                register ? 0 : 1,
+                false,
+                0,
+                0,
+                List.of(
+                    register
+                        ? new Cert.RegStaking(account, OptionalLong.empty())
+                        : new Cert.UnRegStaking(account, OptionalLong.empty())));
+    byte[] rewardAccount = new byte[29];
+    rewardAccount[0] = (byte) 0xE0;
+    System.arraycopy(account.hash(), 0, rewardAccount, 1, 28);
+    List<Governance.ProposalProcedure> proposals =
+        proposal
+            ? List.of(
+                new Governance.ProposalProcedure(
+                    0, rewardAccount, new Governance.GovAction.InfoAction()))
+            : List.of();
+    return new Transaction(
+        Blake2b.hash256(new byte[] {(byte) tag}),
+        List.of(input),
+        List.of(out(1_000)),
+        0,
+        0,
+        0,
+        certificates,
+        Transaction.Collateral.NONE,
+        List.of(),
+        Transaction.ValidityInterval.ALWAYS,
+        MultiAsset.EMPTY,
+        List.of(),
+        -1,
+        -1,
+        List.of(),
+        List.of(),
+        List.of(),
+        proposal,
+        new Governance.TxGovernance(proposals, Map.of()));
   }
 
   @Test

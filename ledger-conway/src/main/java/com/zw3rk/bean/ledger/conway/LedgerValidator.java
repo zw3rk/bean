@@ -217,7 +217,7 @@ public final class LedgerValidator {
   }
 
   /**
-   * Make pool-registration validation fail closed if its parent certificate state is unavailable.
+   * Make certificate-dependent validation fail closed if its parent state is unavailable.
    * Production full-validation construction sites arm this after wiring their state source; bare
    * validators retain the historical test/tool posture.
    */
@@ -250,14 +250,17 @@ public final class LedgerValidator {
    * transaction. Mempool incremental revalidation and final forge-subset selection use this seam
    * after establishing that the transaction's inputs resolve against their progressive UTxO view.
    *
-   * <p>Only pool registrations need value conservation repeated here: their deposit changes when
-   * the pool enters or leaves the registered set. Governance votes are repeated because an action
-   * may leave the parent state, or may have been introduced by a mempool predecessor omitted from
-   * the packed subset.
+   * <p>Pool registrations repeat value conservation because their deposit changes when the pool
+   * enters or leaves the registered set. Proposals repeat return-account membership; votes repeat
+   * action resolution. Those facts may have changed, or may have been supplied by a mempool
+   * predecessor omitted from the packed subset.
    */
   public void requireParentStateRules(Transaction tx) {
     if (tx.certificates().poolRegistration()) {
       requireValueConservation(tx);
+    }
+    if (!tx.governanceProposals().isEmpty()) {
+      requireGovernanceProposals(tx);
     }
     if (!tx.governance().votes().isEmpty()) {
       requireDisallowedVoters(tx);
@@ -287,17 +290,17 @@ public final class LedgerValidator {
    * Pin one {@link RewardAccountView.Overlay} for a multi-transaction <b>pass</b> — mempool
    * revalidation, a rebuild, block validation, or forge packing — so every transaction in that pass
    * is judged against one instant <em>plus the effects of the transactions the pass already
-   * accepted</em>. Pass {@code null} to unpin, which callers must do in a {@code finally} so a later
-   * single-transaction admission resolves fresh state again.
+   * accepted</em>. Pass {@code null} to unpin, which callers must do in a {@code finally} so a
+   * later single-transaction admission resolves fresh state again.
    *
    * <p>A pass needs both halves. <b>Atomicity</b>: resolving per transaction lets a followed block
-   * land mid-pass, so transaction A is judged at version N and B at N+1 — the pass then describes no
-   * single ledger instant, and its verdicts cannot all be true of the state it is about to build a
-   * block against. <b>Sequencing</b>: two transactions
-   * can each withdraw the same funded account, and judged independently against one frozen snapshot
-   * both look like complete drains — so both are admitted and packed, the first empties the account,
-   * and the second's withdrawal is an {@code IncompleteWithdrawals} failure that invalidates the
-   * whole block. The overlay's base supplies the first, its accumulated effects the second.
+   * land mid-pass, so transaction A is judged at version N and B at N+1 — the pass then describes
+   * no single ledger instant, and its verdicts cannot all be true of the state it is about to build
+   * a block against. <b>Sequencing</b>: two transactions can each withdraw the same funded account,
+   * and judged independently against one frozen snapshot both look like complete drains — so both
+   * are admitted and packed, the first empties the account, and the second's withdrawal is an
+   * {@code IncompleteWithdrawals} failure that invalidates the whole block. The overlay's base
+   * supplies the first, its accumulated effects the second.
    *
    * <p>Those effects are folded in <b>by this validator</b>, on the successful-apply path — callers
    * do not have to remember to do it. See {@link #recordAccountEffects}.
@@ -310,23 +313,24 @@ public final class LedgerValidator {
    * needs its own resolved-input map — the Dijkstra/Leios EB closure fold — the validator is
    * necessarily per transaction while the overlay must still be shared, so the driver builds the
    * overlay once with {@link #openAccountsPass} and pins that same instance into each. Building the
-   * union by hand instead is a caller bug that {@code covers} reports loudly, never a silent verdict.
+   * union by hand instead is a caller bug that {@code covers} reports loudly, never a silent
+   * verdict.
    */
   public void pinAccounts(RewardAccountView.Overlay pinnedAccounts) {
     this.pinnedAccounts = pinnedAccounts;
   }
 
   /**
-   * Resolve the reward accounts every transaction in {@code txs} withdraws from, in <b>one</b> batch
-   * against {@code view}, and return a fresh pass overlay over the result — or {@code null} when
-   * there is no view wired or nothing withdraws (both leave the per-transaction fail-closed path in
-   * charge).
+   * Resolve the reward accounts every transaction in {@code txs} withdraws from, in <b>one</b>
+   * batch against {@code view}, and return a fresh pass overlay over the result — or {@code null}
+   * when there is no view wired or nothing withdraws (both leave the per-transaction fail-closed
+   * path in charge).
    *
    * <p>This is the union builder, factored out so that a driver whose validators are necessarily
    * per-transaction can still share one instant and one accumulated overlay across the whole pass.
    * It is the only supported way to obtain the argument to {@link #pinAccounts}: assembling a union
-   * by hand risks omitting an account, which {@code covers} then reports as a caller bug rather than
-   * silently answering "unregistered" and rejecting a valid withdrawal (#204).
+   * by hand risks omitting an account, which {@code covers} then reports as a caller bug rather
+   * than silently answering "unregistered" and rejecting a valid withdrawal (#204).
    */
   public static RewardAccountView.Overlay openAccountsPass(
       RewardAccountView view, Collection<Transaction> txs) {
@@ -351,12 +355,12 @@ public final class LedgerValidator {
    * overlay over the result. Each transaction this validator then accepts folds its own drains and
    * registrations in, so transaction N+1 is judged against what N did.
    *
-   * <p>This is the seam for a pass driver <em>outside</em> this package whose pass runs on <b>one</b>
-   * validator — block validation, forge packing. It builds the credential union itself via {@link
-   * #openAccountsPass} rather than taking one, so a caller cannot assemble an incomplete union and
-   * have an account it forgot come back as a bogus "unregistered" verdict. A no-op when no view is
-   * wired (the rule then fails closed per transaction, as always) or when nothing in {@code txs}
-   * withdraws.
+   * <p>This is the seam for a pass driver <em>outside</em> this package whose pass runs on
+   * <b>one</b> validator — block validation, forge packing. It builds the credential union itself
+   * via {@link #openAccountsPass} rather than taking one, so a caller cannot assemble an incomplete
+   * union and have an account it forgot come back as a bogus "unregistered" verdict. A no-op when
+   * no view is wired (the rule then fails closed per transaction, as always) or when nothing in
+   * {@code txs} withdraws.
    *
    * <p>Where a pass instead needs a validator <em>per</em> transaction — the Leios EB closure fold,
    * whose transactions each need their own resolved-input map — call {@link #openAccountsPass}
@@ -375,15 +379,15 @@ public final class LedgerValidator {
 
   /**
    * Fold a just-applied transaction's reward-account effects into the pinned pass overlay, so the
-   * next transaction in the pass is judged against the state it will actually meet on-chain. A no-op
-   * outside a pass (nothing pinned), and outside a pass there is nothing to sequence — each
+   * next transaction in the pass is judged against the state it will actually meet on-chain. A
+   * no-op outside a pass (nothing pinned), and outside a pass there is nothing to sequence — each
    * admission resolves live state for itself.
    *
    * <p>Called from the <b>apply</b> paths only, after every rule has passed, so a rejected
    * transaction leaves no trace in the overlay. Deliberately invoked here rather than by the pass
-   * driver: making the caller remember to fold effects in is the same "a construction site forgot to
-   * wire it" bypass class this issue already had to close once for {@link #setRewardAccounts}, and
-   * the cost of forgetting is a self-invalidated block (#204).
+   * driver: making the caller remember to fold effects in is the same "a construction site forgot
+   * to wire it" bypass class this issue already had to close once for {@link #setRewardAccounts},
+   * and the cost of forgetting is a self-invalidated block (#204).
    */
   private void recordAccountEffects(Transaction tx) {
     if (pinnedAccounts != null) {
@@ -397,11 +401,19 @@ public final class LedgerValidator {
    * re-registration, while a rejected transaction contributes no state.
    */
   private void recordCertificateEffects(Transaction tx) {
-    if (certState != null && pparams != null && !tx.certificates().isEmpty()) {
-      certState =
-          certState.applyCertificates(
-              tx.certificates(), pparams.keyDeposit(), pparams.poolDeposit(), 0L);
+    certState = certStateAfterCertificates(tx);
+  }
+
+  /**
+   * Conway LEDGER applies CERTS before GOV. Compute that post-certificate state without publishing
+   * it: a transaction rejected by GOV must contribute no certificate effects to the pass.
+   */
+  private CertState certStateAfterCertificates(Transaction tx) {
+    if (certState == null || pparams == null || tx.certificates().isEmpty()) {
+      return certState;
     }
+    return certState.applyCertificates(
+        tx.certificates(), pparams.keyDeposit(), pparams.poolDeposit(), 0L);
   }
 
   private void recordGovernanceEffects(Transaction tx) {
@@ -804,9 +816,9 @@ public final class LedgerValidator {
    *
    * <p>Public for the mempool admission path (LED-1 / C2 / POOL-02): the mempool must enforce this
    * cheap cap <em>before</em> it runs phase-2 evaluation, because phase-2 evaluates each redeemer
-   * within its <em>attacker-declared</em> {@code ExBudget}, unclamped — so a tx declaring
-   * {@code exUnitsSteps=2^63} with a non-terminating script would spin in the CEK. The block path
-   * already orders {@link #requireExUnits} before {@code evaluatePhase2} (see {@link
+   * within its <em>attacker-declared</em> {@code ExBudget}, unclamped — so a tx declaring {@code
+   * exUnitsSteps=2^63} with a non-terminating script would spin in the CEK. The block path already
+   * orders {@link #requireExUnits} before {@code evaluatePhase2} (see {@link
    * #applyBlockTransaction}); this method lets the mempool mirror that ordering. Side-effect-free
    * (it only validates), like the sibling public {@link #requireFeeAndSize}/{@link
    * #requireValidityInterval} admission checks.
@@ -897,19 +909,30 @@ public final class LedgerValidator {
    *       ProposalDepositIncorrect}) — checked when the parameter is known (full validation);
    *   <li>the deposit-return reward account must be on the expected network ({@code
    *       ProposalProcedureNetworkIdMismatch}), its network being the header's low nibble;
+   *   <li>the deposit-return reward account's stake credential must be registered after applying
+   *       this transaction's certificates ({@code ProposalReturnAccountDoesNotExist});
    *   <li>a treasury-withdrawals action's withdrawals must sum to a positive coin ({@code
    *       ZeroTreasuryWithdrawals}) and each target must be on the expected network ({@code
    *       TreasuryWithdrawalsNetworkIdMismatch}).
    * </ul>
    *
-   * The <em>state-dependent</em> GOV checks remain deferred — vote semantics ({@code
-   * GovActionsDoNotExist}, {@code DisallowedVoters}, {@code VotersDoNotExist}, {@code
+   * The remaining <em>governance-state-dependent</em> GOV checks stay separate — vote semantics
+   * ({@code GovActionsDoNotExist}, {@code DisallowedVoters}, {@code VotersDoNotExist}, {@code
    * VotingOnExpiredGovAction}), prev-action chaining ({@code InvalidPrevGovActionId}), and
-   * return-account existence — because bean's live governance/committee/DRep/pool view is not yet
-   * authoritative during per-tx validation, and judging against a stale view would risk a false
-   * reject (a self-inflicted split). A no-op for a tx with no proposals.
+   * committee/DRep membership — because bean's live governance view is not yet authoritative during
+   * every per-tx validation path. A no-op for a tx with no proposals.
    */
   private void requireGovernanceProposals(Transaction tx) {
+    if (tx.governanceProposals().isEmpty()) {
+      return;
+    }
+    CertState afterCertificates = certStateAfterCertificates(tx);
+    if (certStateRequired && afterCertificates == null) {
+      throw new ValidationException(
+          "certificate state unavailable: ProposalReturnAccountDoesNotExist cannot be checked in tx"
+              + " "
+              + id(tx));
+    }
     for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
       if (pparams != null
           && pparams.govActionDeposit() > 0
@@ -938,6 +961,13 @@ public final class LedgerValidator {
                 + ", ProposalProcedureNetworkIdMismatch) in tx "
                 + id(tx),
             new ConwayApplyTxErr.ProposalNetworkMismatch(account, networkId));
+      }
+      if (!GovStateChecks.unregisteredReturnAccounts(List.of(proposal), afterCertificates)
+          .isEmpty()) {
+        throw new ValidationException(
+            "proposal return account stake credential is not registered "
+                + "(ProposalReturnAccountDoesNotExist) in tx "
+                + id(tx));
       }
       if (proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals withdrawals) {
         // ZeroTreasuryWithdrawals: the withdrawals must sum to a positive coin (an empty or
@@ -1478,8 +1508,8 @@ public final class LedgerValidator {
 
   /**
    * The withdrawal drain rule (#204) — upstream {@code testIncompleteAndMissingWithdrawals} /
-   * {@code withdrawalsThatDoNotDrainAccounts}. Every withdrawal must name a <b>registered</b> reward
-   * account and must withdraw that account's <b>entire</b> current balance.
+   * {@code withdrawalsThatDoNotDrainAccounts}. Every withdrawal must name a <b>registered</b>
+   * reward account and must withdraw that account's <b>entire</b> current balance.
    *
    * <p>Classification follows upstream exactly:
    *
@@ -1493,17 +1523,17 @@ public final class LedgerValidator {
    *       a non-zero balance, is the membership test.
    * </ul>
    *
-   * <p>Both failures are reported in one pass so a multi-withdrawal transaction names every offender,
-   * matching upstream's two non-empty maps.
+   * <p>Both failures are reported in one pass so a multi-withdrawal transaction names every
+   * offender, matching upstream's two non-empty maps.
    *
-   * <p><b>Fails closed.</b> A transaction carrying any withdrawal while no {@link RewardAccountView}
-   * is wired is rejected rather than admitted unchecked: an unenforceable rule must never degrade
-   * into a silently-skipped one, which is the defect class this rule exists to close. Transactions
-   * without withdrawals are unaffected and never consult the view.
+   * <p><b>Fails closed.</b> A transaction carrying any withdrawal while no {@link
+   * RewardAccountView} is wired is rejected rather than admitted unchecked: an unenforceable rule
+   * must never degrade into a silently-skipped one, which is the defect class this rule exists to
+   * close. Transactions without withdrawals are unaffected and never consult the view.
    *
    * <p>Ordering: upstream runs this <em>before</em> DELEGS and UTXOW, so the balances compared
-   * against are the pre-transaction ones — this transaction's own certificates have not been applied.
-   * Calling it ahead of {@link #requireValueConservation} preserves that.
+   * against are the pre-transaction ones — this transaction's own certificates have not been
+   * applied. Calling it ahead of {@link #requireValueConservation} preserves that.
    */
   void requireWithdrawalsDrainAccounts(Transaction tx) {
     List<Transaction.Withdrawal> withdrawals = tx.withdrawalEntries();

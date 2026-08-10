@@ -18,13 +18,18 @@ package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.ledger.conway.CertState;
+import com.zw3rk.bean.ledger.conway.CertStateSource;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
+import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.ValidationException;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.node.localclient.LedgerHandleTxApplier;
 import com.zw3rk.bean.storage.LedgerHandle;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -125,7 +130,7 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
   private final boolean ledgerBearing;
   private final Supplier<ProtocolParams> protocolParams;
   private final int networkId;
-  private final Supplier<CertState> certState;
+  private final CertStateSource certState;
   private final Supplier<GovState> govState;
 
   /**
@@ -182,7 +187,7 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
     this.ledgerBearing = false;
     this.protocolParams = () -> null;
     this.networkId = -1;
-    this.certState = () -> null;
+    this.certState = null;
     this.govState = () -> null;
   }
 
@@ -196,7 +201,7 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
       Supplier<ProtocolParams> protocolParams,
       int networkId,
       RewardAccountView rewardAccounts,
-      Supplier<CertState> certState,
+      CertStateSource certState,
       Supplier<GovState> govState) {
     this.liveBase = liveBase;
     this.mode = mode;
@@ -253,7 +258,12 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
     // stamped at the EB's anchoring slot but the fork is thrown away — only the accept/reject
     // matters.
     ProtocolParams livePparams = protocolParams.get();
-    CertState liveCertState = certState.get();
+    List<Transaction> projected = projectedTransactions(closure);
+    CertState liveCertState =
+        certState == null
+            ? null
+            : certState.snapshot(
+                CertStateSource.credentialsFor(projected), CertStateSource.poolIdsFor(projected));
     GovState liveGovState = govState.get();
     if (ledgerBearing
         && (livePparams == null
@@ -291,6 +301,24 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
     } finally {
       applier.endAccountsPass();
     }
+  }
+
+  /** Decode exactly the Conway projections whose certificate membership the closure can inspect. */
+  private static List<Transaction> projectedTransactions(List<byte[]> closure) {
+    List<Transaction> projected = new ArrayList<>(closure.size());
+    for (byte[] txBytes : closure) {
+      try {
+        projected.add(
+            DijkstraLedgerValidator.conwayProjection(DijkstraTx.decodeTransaction(txBytes)));
+      } catch (CborException
+          | IllegalStateException
+          | IllegalArgumentException
+          | IndexOutOfBoundsException undecodable) {
+        // The fold below makes ledger-bearing undecodable entries a closure failure and skips them
+        // only in the synthetic profile. Either way they inspect no certificate membership.
+      }
+    }
+    return projected;
   }
 
   /**

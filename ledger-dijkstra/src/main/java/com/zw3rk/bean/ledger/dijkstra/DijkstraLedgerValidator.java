@@ -252,8 +252,11 @@ public final class DijkstraLedgerValidator {
   }
 
   private void requireState(Transaction tx) {
-    if (certStateRequired && certState == null && tx.certificates().poolRegistration()) {
-      throw new ValidationException("pool registration present but no certificate state is wired");
+    if (certStateRequired
+        && certState == null
+        && (tx.certificates().poolRegistration() || !tx.governanceProposals().isEmpty())) {
+      throw new ValidationException(
+          "certificate-dependent transaction present but no certificate state is wired");
     }
     if (govStateRequired) {
       for (Map<Governance.GovActionId, Governance.Vote> votes : tx.governance().votes().values()) {

@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.ledger.conway.CertState;
+import com.zw3rk.bean.ledger.conway.CertStateSource;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.GovStateChecks;
@@ -114,14 +115,8 @@ public final class BlockValidator {
   private Supplier<GovState> govStateSource;
   private boolean govStateRequired;
 
-  // GOV (HE-B3): supplies the live cert state (CertStateTracker) so the always-monitor-only
-  // gov-state checks (return-account existence) can judge against registered stake credentials.
-  // Null until wired → the check fail-opens (GovStateChecks tolerates a null state). See
-  // governanceDivergences.
-  private Supplier<CertState> certStateSource;
-
-  /** Live certificate state for enforced LedgerValidator pool-deposit accounting (not monitor). */
-  private Supplier<CertState> validationCertStateSource;
+  /** Atomic targeted certificate state for enforced phase-1 certificate and proposal rules. */
+  private CertStateSource validationCertStateSource;
 
   private boolean validationCertStateRequired;
 
@@ -221,20 +216,8 @@ public final class BlockValidator {
     this.govStateRequired = true;
   }
 
-  /**
-   * Wire the live cert state (the {@link com.zw3rk.bean.node.CertStateTracker}) so the HE-B3
-   * always-monitor-only gov-state checks ({@link #governanceDivergences}) can judge a proposal's
-   * deposit-return account against the registered stake credentials. Optional — null fail-opens.
-   */
-  public void setCertStateSource(Supplier<CertState> certStateSource) {
-    this.certStateSource = certStateSource;
-  }
-
-  /**
-   * Wire the parent certificate snapshot used by {@link LedgerValidator#setCertState}. Distinct
-   * from {@link #setCertStateSource}, which feeds monitor-only governance diagnostics.
-   */
-  public void setValidationCertStateSource(Supplier<CertState> validationCertStateSource) {
+  /** Wire the atomic targeted parent certificate snapshot used by {@link LedgerValidator}. */
+  public void setValidationCertStateSource(CertStateSource validationCertStateSource) {
     this.validationCertStateSource = validationCertStateSource;
   }
 
@@ -252,17 +235,18 @@ public final class BlockValidator {
   }
 
   /**
-   * Wire the live reward-account state (the {@code LedgerStateTracker}) so the withdrawal drain rule
-   * (#204) can be checked on followed blocks. Unlike the sources above this does <b>not</b>
+   * Wire the live reward-account state (the {@code LedgerStateTracker}) so the withdrawal drain
+   * rule (#204) can be checked on followed blocks. Unlike the sources above this does <b>not</b>
    * fail-open: {@code LedgerValidator} refuses a withdrawal-bearing transaction it cannot check, so
    * leaving this unset turns every such transaction into a reported divergence.
    *
    * <p>The tracker only advances once the block is applied, so it supplies the <em>pre-block</em>
    * account state — which is the correct base, but not on its own a correct per-transaction view.
-   * {@link #divergences} therefore layers a {@link RewardAccountView.Overlay} over it for the block,
-   * so a second transaction withdrawing from an account an earlier one in the same block drained
-   * sees it empty. Without that, its (necessarily 0-lovelace) withdrawal reads as incomplete: a
-   * false divergence in monitor mode, and a false rejection under phase-1 ENFORCE (#204).
+   * {@link #divergences} therefore layers a {@link RewardAccountView.Overlay} over it for the
+   * block, so a second transaction withdrawing from an account an earlier one in the same block
+   * drained sees it empty. Without that, its (necessarily 0-lovelace) withdrawal reads as
+   * incomplete: a false divergence in monitor mode, and a false rejection under phase-1 ENFORCE
+   * (#204).
    */
   public void setRewardAccounts(RewardAccountView rewardAccounts) {
     this.rewardAccounts = rewardAccounts;
@@ -286,16 +270,14 @@ public final class BlockValidator {
       GovState govState,
       CertState certState,
       ProtocolParams effectiveProtocolParams) {
-    BlockValidator fork =
-        new BlockValidator(utxo, effectiveProtocolParams, networkId, enforce);
+    BlockValidator fork = new BlockValidator(utxo, effectiveProtocolParams, networkId, enforce);
     fork.phase2Enforce = phase2Enforce;
     fork.ratifyEnact = ratifyEnact;
     fork.slotTime = slotTime;
     fork.rewardAccounts = accounts;
     fork.govStateSource = govState == null ? null : () -> govState;
     fork.govStateRequired = govStateRequired;
-    fork.certStateSource = certState == null ? null : () -> certState;
-    fork.validationCertStateSource = certState == null ? null : () -> certState;
+    fork.validationCertStateSource = certState == null ? null : CertStateSource.fixed(certState);
     fork.validationCertStateRequired = validationCertStateRequired;
     return fork;
   }
@@ -327,7 +309,11 @@ public final class BlockValidator {
       validator.setGovState(gov);
     }
     if (validationCertStateSource != null) {
-      validator.setCertState(validationCertStateSource.get());
+      List<Transaction> transactions = body.transactions().stream().map(bt -> bt.tx()).toList();
+      validator.setCertState(
+          validationCertStateSource.snapshot(
+              CertStateSource.credentialsFor(transactions),
+              CertStateSource.poolIdsFor(transactions)));
     }
     validator.setRewardAccounts(rewardAccounts); // #204 — see setRewardAccounts
     // #204: one reward-account instant for the whole block, overlaid so each transaction is judged
@@ -427,23 +413,19 @@ public final class BlockValidator {
   }
 
   /**
-   * The HE-B3 state-dependent GOV divergences in {@code body} — <b>always monitor-only</b>, never
-   * enforced. These judge a block's votes/proposals against bean's accumulated governance/cert view
-   * ({@link GovStateChecks}): {@code GovActionsDoNotExist} (a vote on an action not tabled in the
-   * parent {@link GovState}) and {@code ProposalReturnAccountDoesNotExist} (a proposal whose
-   * deposit-return account stake credential is not registered in the live {@link CertState}).
-   * Unlike the enforceable phase-1 set, these can legitimately lag the chain while bean catches up
-   * or within a block whose earlier tx tables the action a later tx votes on — so rejecting on them
-   * risks a self-inflicted split. They feed the divergence telemetry; the enforce flip is gated on
-   * a clean live-GovState soak. The remaining two checks ({@code VotingOnExpiredGovAction}, {@code
-   * InvalidPrevGovActionId}) are implemented + unit-tested in {@link GovStateChecks} but await the
-   * live proposal-epoch / lineage-root populator before they can run here (a documented follow-up;
-   * see lode/plan/honest-enforcing-node.md HE-B3).
+   * The HE-B3 governance-state divergences in {@code body} — <b>always monitor-only</b>, never
+   * enforced. These currently judge votes against bean's accumulated governance view ({@link
+   * GovStateChecks}): {@code GovActionsDoNotExist} (a vote on an action not tabled in the parent
+   * {@link GovState}). Proposal return-account membership is no longer duplicated here: it is an
+   * enforced phase-1 rule using the exact post-CERTS state in {@link #divergences}. The remaining
+   * two checks ({@code VotingOnExpiredGovAction}, {@code InvalidPrevGovActionId}) are implemented +
+   * unit-tested in {@link GovStateChecks} but await the live proposal-epoch / lineage-root
+   * populator before they can run here (a documented follow-up; see
+   * lode/plan/honest-enforcing-node.md HE-B3).
    */
   public List<String> governanceDivergences(ConwayBlockBody body) {
     GovState gov = govStateSource == null ? null : govStateSource.get();
-    CertState certs = certStateSource == null ? null : certStateSource.get();
-    if (gov == null && certs == null) {
+    if (gov == null) {
       return List.of(); // nothing wired → fail-open
     }
     java.util.Set<Governance.GovActionId> known =
@@ -456,10 +438,6 @@ public final class BlockValidator {
       }
       String id = HEX.formatHex(bt.tx().txId());
       for (GovStateChecks.Divergence d : GovStateChecks.votesOnUnknownActions(txGov, known)) {
-        out.add(id + ": " + d.rule() + " — " + d.detail());
-      }
-      for (GovStateChecks.Divergence d :
-          GovStateChecks.unregisteredReturnAccounts(txGov.proposals(), certs)) {
         out.add(id + ": " + d.rule() + " — " + d.detail());
       }
     }

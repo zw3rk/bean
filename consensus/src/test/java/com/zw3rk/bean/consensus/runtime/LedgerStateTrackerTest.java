@@ -138,6 +138,22 @@ final class LedgerStateTrackerTest {
   }
 
   @Test
+  void targetedValidationProjectionIncludesRequestedStakeMembership() {
+    Credential registered = Credential.keyHash(filled(28, 0x5A));
+    Credential unknown = Credential.keyHash(filled(28, 0x5B));
+    LedgerState state = new LedgerState();
+    state.seedDelegations(new HashMap<>(Map.of(registered, filled(28, 0x5C))));
+    LedgerStateTracker tracker = new LedgerStateTracker(state, EpochSchedule.forNetwork("preview"));
+
+    var projection =
+        tracker.certStateForValidation(List.of(registered, unknown), List.of("deadbeef"));
+
+    assertTrue(projection.isStakeRegistered(registered));
+    assertFalse(projection.isStakeRegistered(unknown));
+    assertFalse(projection.isPoolRegistered("deadbeef"));
+  }
+
+  @Test
   void foldsPoolDelegationFromTransactions() {
     LedgerStateTracker t = new LedgerStateTracker();
     byte[] staker = filled(28, 0xB1);

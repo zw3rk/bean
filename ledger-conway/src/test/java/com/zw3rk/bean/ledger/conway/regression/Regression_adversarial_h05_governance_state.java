@@ -17,27 +17,200 @@
 package com.zw3rk.bean.ledger.conway.regression;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.Cert;
+import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.Certificates;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /** H-05: live admission uses the exact parent plus pass-local governance state. */
 final class Regression_adversarial_h05_governance_state {
+
+  /**
+   * Pinned source proof: cardano-ledger@9edd1c6, Conway Rules/Ledger.hs runs CERTS before GOV and
+   * passes certStateAfterCERTS to Rules/Gov.hs's ProposalReturnAccountDoesNotExist check.
+   */
+  @Test
+  void proposalReturnAccountUsesPostCertificatesStateInTheSameTransaction() {
+    Credential account = Credential.keyHash(filled(28, 0x51));
+    Transaction.Input registerIn = input(50);
+    Transaction.Input deregisterIn = input(51);
+    Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
+    tip.put(registerIn, UtxoEntry.ofCoin(1_000));
+    tip.put(deregisterIn, UtxoEntry.ofCoin(1_000));
+
+    LedgerValidator registering = new LedgerValidator(new HashMap<>(tip), new ProtocolParams(0, 0));
+    registering.setCertState(CertState.EMPTY);
+    registering.requireCertState();
+    assertTrue(
+        applies(registering, proposalWithCertificate(52, registerIn, account, true)),
+        "CERTS runs before GOV: a same-tx registration makes the return account exist");
+
+    LedgerValidator deregistering =
+        new LedgerValidator(new HashMap<>(tip), new ProtocolParams(0, 0));
+    deregistering.setCertState(CertState.EMPTY.registerStakeKey(account, 0));
+    deregistering.requireCertState();
+    ValidationException rejected =
+        assertThrows(
+            ValidationException.class,
+            () ->
+                deregistering.applyTransaction(
+                    proposalWithCertificate(53, deregisterIn, account, false), noWits()));
+    assertTrue(rejected.getMessage().contains("ProposalReturnAccountDoesNotExist"));
+  }
+
+  @Test
+  void missingCertificateStateFailsClosedForProposal() {
+    Credential account = Credential.keyHash(filled(28, 0x50));
+    Transaction.Input proposalIn = input(49);
+    LedgerValidator validator =
+        new LedgerValidator(
+            new HashMap<>(Map.of(proposalIn, UtxoEntry.ofCoin(1_000))), new ProtocolParams(0, 0));
+    validator.requireCertState();
+
+    ValidationException rejected =
+        assertThrows(
+            ValidationException.class,
+            () ->
+                validator.applyTransaction(
+                    proposalTx(49, proposalIn, infoProposal(account)), noWits()));
+    assertTrue(rejected.getMessage().contains("ProposalReturnAccountDoesNotExist"));
+  }
+
+  @Test
+  void earlierRegistrationMakesALaterProposalLiveButAnEarlierDeregistrationDoesNot() {
+    Credential account = Credential.keyHash(filled(28, 0x52));
+    Transaction.Input firstIn = input(54);
+    Transaction.Input proposalIn = input(55);
+    Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
+    tip.put(firstIn, UtxoEntry.ofCoin(1_000));
+    tip.put(proposalIn, UtxoEntry.ofCoin(1_000));
+
+    LedgerValidator registeredSequence =
+        new LedgerValidator(new HashMap<>(tip), new ProtocolParams(0, 0));
+    registeredSequence.setCertState(CertState.EMPTY);
+    registeredSequence.requireCertState();
+    registeredSequence.applyTransaction(certificateTx(56, firstIn, account, true), noWits());
+    assertTrue(
+        applies(registeredSequence, proposalTx(57, proposalIn, infoProposal(account))),
+        "a proposal sees a registration accepted earlier in the pass");
+
+    LedgerValidator deregisteredSequence =
+        new LedgerValidator(new HashMap<>(tip), new ProtocolParams(0, 0));
+    deregisteredSequence.setCertState(CertState.EMPTY.registerStakeKey(account, 0));
+    deregisteredSequence.requireCertState();
+    deregisteredSequence.applyTransaction(certificateTx(58, firstIn, account, false), noWits());
+    assertThrows(
+        ValidationException.class,
+        () ->
+            deregisteredSequence.applyTransaction(
+                proposalTx(59, proposalIn, infoProposal(account)), noWits()),
+        "a proposal sees a deregistration accepted earlier in the pass");
+  }
+
+  @Test
+  void mempoolUsesOneTargetedParentProjectionAndSequencesCertificateEffects() {
+    Credential account = Credential.keyHash(filled(28, 0x53));
+    Transaction.Input registrationIn = input(60);
+    Transaction.Input proposalIn = input(61);
+    AtomicReference<Set<Credential>> requested = new AtomicReference<>();
+    Mempool mempool =
+        certMempool(
+            (credentials, pools) -> {
+              requested.set(Set.copyOf(credentials));
+              return CertState.EMPTY;
+            },
+            registrationIn,
+            proposalIn);
+
+    assertTrue(mempool.add(wrap(certificateTx(62, registrationIn, account, true))));
+    assertTrue(
+        mempool.add(wrap(proposalTx(63, proposalIn, infoProposal(account)))),
+        "a later admission replays the held registration before judging the proposal");
+    assertTrue(
+        requested.get().contains(account),
+        "the atomic parent projection must explicitly request the return-account credential");
+  }
+
+  @Test
+  void mempoolRejectsUnknownAndEarlierDeregisteredReturnAccounts() {
+    Credential unknown = Credential.keyHash(filled(28, 0x54));
+    Transaction.Input unknownIn = input(64);
+    Mempool emptyParent = certMempool((credentials, pools) -> CertState.EMPTY, unknownIn);
+    assertFalse(emptyParent.add(wrap(proposalTx(65, unknownIn, infoProposal(unknown)))));
+
+    Credential registered = Credential.keyHash(filled(28, 0x55));
+    Transaction.Input deregistrationIn = input(66);
+    Transaction.Input proposalIn = input(67);
+    CertState parent = CertState.EMPTY.registerStakeKey(registered, 0);
+    Mempool deregistered =
+        certMempool((credentials, pools) -> parent, deregistrationIn, proposalIn);
+    assertTrue(deregistered.add(wrap(certificateTx(68, deregistrationIn, registered, false))));
+    assertFalse(
+        deregistered.add(wrap(proposalTx(69, proposalIn, infoProposal(registered)))),
+        "a held deregistration must be replayed before a later proposal is judged");
+  }
+
+  @Test
+  void liveParentChangeDropsAProposalWhoseReturnAccountWasDeregistered() {
+    Credential account = Credential.keyHash(filled(28, 0x56));
+    Transaction.Input proposalIn = input(70);
+    AtomicReference<CertState> parent =
+        new AtomicReference<>(CertState.EMPTY.registerStakeKey(account, 0));
+    Mempool mempool = certMempool((credentials, pools) -> parent.get(), proposalIn);
+
+    assertTrue(mempool.add(wrap(proposalTx(71, proposalIn, infoProposal(account)))));
+    parent.set(CertState.EMPTY);
+    mempool.revalidate();
+
+    assertTrue(
+        mempool.snapshot().isEmpty(),
+        "incremental/live-follow revalidation must drop a now-unregistered return account");
+  }
+
+  @Test
+  void forgeSubsetRechecksRegistrationProposalDependency() {
+    Credential account = Credential.keyHash(filled(28, 0x57));
+    Transaction.Input registrationIn = input(72);
+    Transaction.Input proposalIn = input(73);
+    Mempool mempool =
+        certMempool((credentials, pools) -> CertState.EMPTY, registrationIn, proposalIn);
+    Mempool.Tx registration = wrap(certificateTx(74, registrationIn, account, true));
+    Mempool.Tx proposal = wrap(proposalTx(75, proposalIn, infoProposal(account)));
+
+    assertTrue(mempool.add(registration));
+    assertTrue(mempool.add(proposal));
+    List<Mempool.Tx> held = mempool.snapshot();
+
+    assertTrue(
+        Mempool.retainForgeable(held, List.of(proposal), null, mempool.forgeValidationState())
+            .isEmpty(),
+        "a packed proposal cannot inherit a registration omitted from the body");
+    assertTrue(
+        Mempool.retainForgeable(held, held, null, mempool.forgeValidationState()).size() == 2,
+        "the complete registration/proposal sequence remains forgeable");
+  }
 
   @Test
   void unknownAndDisallowedVotesAreNotForgeable() {
@@ -98,8 +271,7 @@ final class Regression_adversarial_h05_governance_state {
     Governance.GovActionId actionId = new Governance.GovActionId(proposalTxId, 0);
     GovState initial =
         GovState.EMPTY.applyTx(
-            proposalTxId,
-            new Governance.TxGovernance(List.of(infoProposal()), Map.of()));
+            proposalTxId, new Governance.TxGovernance(List.of(infoProposal()), Map.of()));
     AtomicReference<GovState> parent = new AtomicReference<>(initial);
     Mempool mempool = mempool(parent::get, voteIn);
     Governance.Voter drep = new Governance.Voter(Governance.Role.DREP_KEY, filled(28, 0x44));
@@ -110,7 +282,8 @@ final class Regression_adversarial_h05_governance_state {
 
     assertTrue(
         mempool.snapshot().isEmpty(),
-        "a vote must not remain forgeable after its action is enacted, expired, or otherwise removed");
+        "a vote must not remain forgeable after its action is enacted, expired, or otherwise"
+            + " removed");
   }
 
   @Test
@@ -120,19 +293,18 @@ final class Regression_adversarial_h05_governance_state {
     Governance.GovActionId actionId = new Governance.GovActionId(proposalTxId, 0);
     GovState initial =
         GovState.EMPTY.applyTx(
-            proposalTxId,
-            new Governance.TxGovernance(List.of(infoProposal()), Map.of()));
+            proposalTxId, new Governance.TxGovernance(List.of(infoProposal()), Map.of()));
     AtomicReference<GovState> parent = new AtomicReference<>(initial);
     Mempool mempool = mempool(parent::get, voteIn);
     Governance.Voter drep = new Governance.Voter(Governance.Role.DREP_KEY, filled(28, 0x45));
 
     assertTrue(mempool.add(wrap(voteTx(18, voteIn, drep, actionId))));
     parent.set(
-        initial.applyTx(
-            id(19), new Governance.TxGovernance(List.of(infoProposal()), Map.of())));
+        initial.applyTx(id(19), new Governance.TxGovernance(List.of(infoProposal()), Map.of())));
     mempool.revalidate();
 
-    assertTrue(mempool.snapshot().size() == 1, "an unrelated proposal preserves valid-vote liveness");
+    assertTrue(
+        mempool.snapshot().size() == 1, "an unrelated proposal preserves valid-vote liveness");
   }
 
   @Test
@@ -163,6 +335,18 @@ final class Regression_adversarial_h05_governance_state {
     return mempool(() -> parent, inputs);
   }
 
+  private static Mempool certMempool(
+      com.zw3rk.bean.ledger.conway.CertStateSource source, Transaction.Input... inputs) {
+    Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
+    for (Transaction.Input input : inputs) {
+      tip.put(input, UtxoEntry.ofCoin(1_000));
+    }
+    Mempool mempool = new Mempool(tip, new ProtocolParams(0, 0), -1, 1 << 20);
+    mempool.setCertStateSource(source);
+    mempool.requireCertState();
+    return mempool;
+  }
+
   private static Mempool mempool(
       java.util.function.Supplier<GovState> parent, Transaction.Input... inputs) {
     Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
@@ -176,8 +360,42 @@ final class Regression_adversarial_h05_governance_state {
   }
 
   private static Governance.ProposalProcedure infoProposal() {
+    return infoProposal(Credential.keyHash(filled(28, 0x60)));
+  }
+
+  private static Governance.ProposalProcedure infoProposal(Credential account) {
+    byte[] rewardAccount = new byte[29];
+    rewardAccount[0] = (byte) (account.isScript() ? 0xF0 : 0xE0);
+    System.arraycopy(account.hash(), 0, rewardAccount, 1, 28);
     return new Governance.ProposalProcedure(
-        0, filled(29, 0xE0), new Governance.GovAction.InfoAction());
+        0, rewardAccount, new Governance.GovAction.InfoAction());
+  }
+
+  private static Transaction proposalWithCertificate(
+      int tag, Transaction.Input input, Credential account, boolean register) {
+    return governanceTx(
+        tag,
+        input,
+        certificates(account, register),
+        new Governance.TxGovernance(List.of(infoProposal(account)), Map.of()));
+  }
+
+  private static Transaction certificateTx(
+      int tag, Transaction.Input input, Credential account, boolean register) {
+    return governanceTx(tag, input, certificates(account, register), Governance.TxGovernance.EMPTY);
+  }
+
+  private static Certificates certificates(Credential account, boolean register) {
+    return new Certificates(
+        register ? 1 : 0,
+        register ? 0 : 1,
+        false,
+        0,
+        0,
+        List.of(
+            register
+                ? new Cert.RegStaking(account, OptionalLong.empty())
+                : new Cert.UnRegStaking(account, OptionalLong.empty())));
   }
 
   private static Transaction proposalTx(
@@ -195,6 +413,14 @@ final class Regression_adversarial_h05_governance_state {
 
   private static Transaction governanceTx(
       int tag, Transaction.Input input, Governance.TxGovernance governance) {
+    return governanceTx(tag, input, Certificates.NONE, governance);
+  }
+
+  private static Transaction governanceTx(
+      int tag,
+      Transaction.Input input,
+      Certificates certificates,
+      Governance.TxGovernance governance) {
     return new Transaction(
         id(tag),
         List.of(input),
@@ -202,7 +428,7 @@ final class Regression_adversarial_h05_governance_state {
         0,
         0,
         0,
-        Certificates.NONE,
+        certificates,
         Transaction.Collateral.NONE,
         List.of(),
         Transaction.ValidityInterval.ALWAYS,
@@ -219,6 +445,15 @@ final class Regression_adversarial_h05_governance_state {
 
   private static Mempool.Tx wrap(Transaction tx) {
     return new Mempool.Tx(tx, new WitnessSet(List.of()), 100);
+  }
+
+  private static WitnessSet noWits() {
+    return new WitnessSet(List.of());
+  }
+
+  private static boolean applies(LedgerValidator validator, Transaction tx) {
+    validator.applyTransaction(tx, noWits());
+    return true;
   }
 
   private static Transaction.Input input(int tag) {

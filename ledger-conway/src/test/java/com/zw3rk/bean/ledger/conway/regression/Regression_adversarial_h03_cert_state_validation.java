@@ -64,7 +64,7 @@ final class Regression_adversarial_h03_cert_state_validation {
     Map<Transaction.Input, UtxoEntry> tip = tip(validIn);
     tip.put(invalidIn, UtxoEntry.ofCoin(992_000_000L));
     Mempool mempool = new Mempool(tip, PP, -1, 1 << 20);
-    mempool.setCertStateSource(() -> CertState.EMPTY);
+    mempool.setCertStateSource((credentials, pools) -> CertState.EMPTY);
     mempool.requireCertState();
 
     assertTrue(
@@ -81,7 +81,7 @@ final class Regression_adversarial_h03_cert_state_validation {
     byte[] poolId = filled(28, 0x71);
     AtomicReference<CertState> parent = new AtomicReference<>(CertState.EMPTY);
     Mempool mempool = new Mempool(tip(in), PP, -1, 1 << 20);
-    mempool.setCertStateSource(parent::get);
+    mempool.setCertStateSource((credentials, pools) -> parent.get());
     mempool.requireCertState();
 
     assertTrue(
@@ -89,13 +89,13 @@ final class Regression_adversarial_h03_cert_state_validation {
         "a first registration paying the deposit is initially valid");
 
     parent.set(
-        CertState.registeredPools(
-            java.util.Set.of(java.util.HexFormat.of().formatHex(poolId))));
+        CertState.registeredPools(java.util.Set.of(java.util.HexFormat.of().formatHex(poolId))));
     mempool.revalidate();
 
     assertTrue(
         mempool.snapshot().isEmpty(),
-        "after the chain registers the pool, the held tx overpays the now-zero deposit and must drop");
+        "after the chain registers the pool, the held tx overpays the now-zero deposit and must"
+            + " drop");
   }
 
   @Test
@@ -104,7 +104,7 @@ final class Regression_adversarial_h03_cert_state_validation {
     byte[] poolId = filled(28, 0x72);
     AtomicReference<CertState> parent = new AtomicReference<>(CertState.EMPTY);
     Mempool mempool = new Mempool(tip(in), PP, -1, 1 << 20);
-    mempool.setCertStateSource(parent::get);
+    mempool.setCertStateSource((credentials, pools) -> parent.get());
     mempool.requireCertState();
 
     assertTrue(
@@ -123,7 +123,7 @@ final class Regression_adversarial_h03_cert_state_validation {
     Map<Transaction.Input, UtxoEntry> tip = tip(firstIn);
     tip.put(reregistrationIn, UtxoEntry.ofCoin(992_000_000L));
     Mempool mempool = new Mempool(tip, PP, -1, 1 << 20);
-    mempool.setCertStateSource(() -> CertState.EMPTY);
+    mempool.setCertStateSource((credentials, pools) -> CertState.EMPTY);
     mempool.requireCertState();
     Mempool.Tx first =
         new Mempool.Tx(registration(9, firstIn, poolId, 490_000_000L), noWits(), 100);
@@ -135,8 +135,7 @@ final class Regression_adversarial_h03_cert_state_validation {
     List<Mempool.Tx> held = mempool.snapshot();
 
     assertTrue(
-        Mempool.retainForgeable(
-                held, List.of(reregistration), null, mempool.forgeValidationState())
+        Mempool.retainForgeable(held, List.of(reregistration), null, mempool.forgeValidationState())
             .isEmpty(),
         "dropping the first registration makes the packed re-registration underpay its deposit");
     assertTrue(

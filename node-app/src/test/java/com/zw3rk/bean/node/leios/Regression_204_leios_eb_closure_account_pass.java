@@ -111,7 +111,7 @@ final class Regression_204_leios_eb_closure_account_pass {
               () -> new ProtocolParams(0, 0),
               0,
               view(BALANCE),
-              () -> CertState.EMPTY,
+              (credentials, pools) -> CertState.EMPTY,
               () -> GovState.EMPTY);
       assertEquals(
           EbFoldingBlockSink.Verdict.Decision.FOLD,

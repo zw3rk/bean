@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.NativeScript;
@@ -92,6 +93,36 @@ final class DijkstraLedgerValidatorTest {
         .toByteArray();
   }
 
+  private static byte[] proposalBody(
+      byte[] inputTxId, byte[] address, byte[] rewardAccount, long coin, long fee) {
+    return new CborWriter()
+        .writeMapHeader(4)
+        .writeUInt(0)
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(inputTxId)
+        .writeUInt(0)
+        .writeUInt(1)
+        .writeArrayHeader(1)
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(address)
+        .writeUInt(1)
+        .writeUInt(coin)
+        .writeUInt(2)
+        .writeUInt(fee)
+        .writeUInt(20)
+        .writeArrayHeader(1)
+        .writeArrayHeader(4)
+        .writeUInt(0)
+        .writeBytes(rewardAccount)
+        .writeArrayHeader(1)
+        .writeUInt(6)
+        .writeNull()
+        .toByteArray();
+  }
+
   /** Wrap a body + raw witness set + nil aux into the 3-element Dijkstra transaction. */
   private static byte[] standaloneTx(byte[] rawBody, byte[] rawWits) {
     return new CborWriter()
@@ -151,6 +182,37 @@ final class DijkstraLedgerValidatorTest {
 
     DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(utxo));
     assertDoesNotThrow(() -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+  }
+
+  @Test
+  void proposalReturnAccountRequiresWiredRegisteredCertificateState() {
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
+    Credential returnCred = Credential.keyHash(filled(28, 0x5A));
+    byte[] rewardAccount = new byte[29];
+    rewardAccount[0] = (byte) 0xE0;
+    System.arraycopy(returnCred.hash(), 0, rewardAccount, 1, 28);
+    byte[] inputTxId = filled(32, 0x5B);
+    byte[] rawBody = proposalBody(inputTxId, filled(29, 0x00), rewardAccount, 1_000, 0);
+    byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, Blake2b.hash256(rawBody)));
+    Transaction.Input spent = new Transaction.Input(inputTxId, 0);
+    Map<Transaction.Input, UtxoEntry> utxo =
+        utxoWith(spent, new UtxoEntry(1_000, payCred, MultiAsset.EMPTY));
+
+    DijkstraLedgerValidator missing = new DijkstraLedgerValidator(viewOf(utxo));
+    missing.requireCertState();
+    assertThrows(
+        ValidationException.class,
+        () -> missing.validate(DijkstraTx.decodeTransaction(tx)),
+        "the ledger-bearing profile must fail closed before proposal validation without cert"
+            + " state");
+
+    DijkstraLedgerValidator registered = new DijkstraLedgerValidator(viewOf(utxo));
+    registered.setCertState(CertState.EMPTY.registerStakeKey(returnCred, 0));
+    registered.requireCertState();
+    assertDoesNotThrow(
+        () -> registered.validate(DijkstraTx.decodeTransaction(tx)),
+        "a wired registered return account remains live on the Dijkstra projection");
   }
 
   // ---- (-) missing input (UTXO) --------------------------------------------

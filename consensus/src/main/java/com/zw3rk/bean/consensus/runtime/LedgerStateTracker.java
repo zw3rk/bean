@@ -639,13 +639,14 @@ public final class LedgerStateTracker
   }
 
   /**
-   * Immutable parent-state snapshot for phase-1 certificate validation. This deliberately crosses
-   * the mutable {@link LedgerState} boundary while holding the tracker monitor, so admission and
-   * block validation never observe a registered-pool set half-way through a followed block.
+   * Immutable targeted parent-state snapshot for phase-1 certificate validation. Resolving the
+   * requested stake credentials and pools under this monitor makes the projection atomic with
+   * respect to block application/reorg without copying the full registered-stake population.
    */
-  public synchronized com.zw3rk.bean.ledger.conway.CertState certStateForValidation() {
-    return com.zw3rk.bean.ledger.conway.CertState.registeredPools(
-        ledgerState.registeredPoolIds());
+  public synchronized com.zw3rk.bean.ledger.conway.CertState certStateForValidation(
+      java.util.Collection<com.zw3rk.bean.ledger.conway.Credential> credentials,
+      java.util.Collection<String> poolIds) {
+    return validationCertState(credentials, poolIds);
   }
 
   /**

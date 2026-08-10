@@ -324,7 +324,7 @@ public final class Mempool {
   private RewardAccountView.Overlay accountsPass;
 
   /** Atomic live parent certificate state, wired by the node before fail-closed enforcement. */
-  private Supplier<CertState> certStateSource;
+  private CertStateSource certStateSource;
 
   private boolean certStateRequired;
 
@@ -336,17 +336,17 @@ public final class Mempool {
   private boolean govStateRequired;
 
   /**
-   * One lock-free publication of every input needed to re-check mutable parent-state rules at
-   * forge time. The suppliers themselves remain live: {@link #forgeValidationState()} resolves
-   * them after reading this single volatile configuration, so the forge never takes the mempool
-   * monitor and never combines sources from two committed configurations.
+   * One lock-free publication of every input needed to re-check mutable parent-state rules at forge
+   * time. The suppliers themselves remain live: {@link #forgeValidationState()} resolves them after
+   * reading this single volatile configuration, so the forge never takes the mempool monitor and
+   * never combines sources from two committed configurations.
    */
   private volatile ForgeValidationSources forgeValidationSources;
 
   private record ForgeValidationSources(
       Map<Transaction.Input, UtxoEntry> base,
       ProtocolParams pparams,
-      Supplier<CertState> certState,
+      CertStateSource certState,
       boolean certStateRequired,
       Supplier<GovState> govState,
       boolean govStateRequired) {}
@@ -355,10 +355,11 @@ public final class Mempool {
   public record ForgeValidationState(
       Map<Transaction.Input, UtxoEntry> base,
       ProtocolParams pparams,
-      CertState certState,
+      CertStateSource certState,
       boolean certStateRequired,
       GovState govState,
       boolean govStateRequired) {}
+
   // Phase-2: the network's slot→POSIX SlotTime so validRange is built in POSIX (not raw slots),
   // matching the node — else a time-locked tx falsely fails phase-2 and is wrongly rejected. Null
   // when not wired (relaxed mode / tests). See setFullValidation.
@@ -842,7 +843,7 @@ public final class Mempool {
   }
 
   /** Wire the live certificate state used by pool-registration value conservation. */
-  public synchronized void setCertStateSource(Supplier<CertState> certStateSource) {
+  public synchronized void setCertStateSource(CertStateSource certStateSource) {
     this.certStateSource = certStateSource;
     updateForgeValidationSources();
   }
@@ -907,7 +908,7 @@ public final class Mempool {
     return new ForgeValidationState(
         sources.base(),
         sources.pparams(),
-        sources.certState() == null ? null : sources.certState().get(),
+        sources.certState(),
         sources.certStateRequired(),
         sources.govState() == null ? null : sources.govState().get(),
         sources.govStateRequired());
@@ -1085,8 +1086,18 @@ public final class Mempool {
       }
     }
     accountsPass = overlay;
-    boolean needsCertState = hasPoolRegistration(replay) || hasPoolRegistration(candidates);
-    certStatePass = needsCertState && certStateSource != null ? certStateSource.get() : null;
+    List<Transaction> certificateTransactions = transactions(replay, candidates);
+    boolean needsCertState =
+        hasPoolRegistration(replay)
+            || hasPoolRegistration(candidates)
+            || hasGovernanceProposals(replay)
+            || hasGovernanceProposals(candidates);
+    certStatePass =
+        needsCertState && certStateSource != null
+            ? certStateSource.snapshot(
+                CertStateSource.credentialsFor(certificateTransactions),
+                CertStateSource.poolIdsFor(certificateTransactions))
+            : null;
     if (certStatePass != null) {
       for (Tx tx : replay) {
         certStatePass = applyCertificates(certStatePass, tx.transaction());
@@ -1126,6 +1137,26 @@ public final class Mempool {
       }
     }
     return false;
+  }
+
+  private static boolean hasGovernanceProposals(Collection<Tx> txs) {
+    for (Tx tx : txs) {
+      if (!tx.transaction().governanceProposals().isEmpty()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static List<Transaction> transactions(Collection<Tx> first, Collection<Tx> second) {
+    List<Transaction> transactions = new ArrayList<>(first.size() + second.size());
+    for (Tx tx : first) {
+      transactions.add(tx.transaction());
+    }
+    for (Tx tx : second) {
+      transactions.add(tx.transaction());
+    }
+    return transactions;
   }
 
   private static boolean hasGovernance(Collection<Tx> txs) {
@@ -2394,7 +2425,14 @@ public final class Mempool {
             ? null
             : new LedgerValidator(forgeUtxo, parentState.pparams());
     if (parentStateValidator != null) {
-      parentStateValidator.setCertState(parentState.certState());
+      CertStateSource certStateSource = parentState.certState();
+      CertState certState =
+          certStateSource == null
+              ? null
+              : certStateSource.snapshot(
+                  CertStateSource.credentialsFor(transactions(List.of(), packed)),
+                  CertStateSource.poolIdsFor(transactions(List.of(), packed)));
+      parentStateValidator.setCertState(certState);
       parentStateValidator.setGovState(parentState.govState());
       if (parentState.certStateRequired()) {
         parentStateValidator.requireCertState();
@@ -2444,6 +2482,7 @@ public final class Mempool {
       }
       boolean needsParentState =
           tx.transaction().certificates().poolRegistration()
+              || !tx.transaction().governanceProposals().isEmpty()
               || !tx.transaction().governance().votes().isEmpty();
       if (needsParentState && parentStateValidator == null) {
         System.err.println(

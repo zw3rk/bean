@@ -379,7 +379,7 @@ final class LeiosEbValidatingGateTest {
         pparams,
         networkId,
         accounts,
-        () -> CertState.EMPTY,
+        (credentials, pools) -> CertState.EMPTY,
         () -> GovState.EMPTY);
   }
 }
