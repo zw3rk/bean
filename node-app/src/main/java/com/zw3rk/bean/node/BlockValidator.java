@@ -35,7 +35,9 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -73,6 +75,16 @@ public final class BlockValidator {
   // frozen at the snapshot's value. volatile: the follow thread updates it at an enactment and
   // reads it per block; a reference write/read is atomic.
   private volatile ProtocolParams pparams;
+
+  /**
+   * Bounded, exact enactment timeline used by speculative forks that cross an epoch boundary. The
+   * floor entry is the parameters effective for that epoch. The initial entry applies from the
+   * bootstrap point until an explicitly recorded enactment supersedes it; retaining k+1 changes is
+   * sufficient for every branch ChainDb is willing to adopt while keeping memory bounded.
+   */
+  private static final int MAX_PPARAM_HISTORY = 2_161;
+
+  private final NavigableMap<Long, ProtocolParams> protocolParamsByEpoch = new TreeMap<>();
 
   private final int networkId;
   private final boolean enforce;
@@ -134,6 +146,9 @@ public final class BlockValidator {
       boolean enforce) {
     this.liveView = liveView;
     this.pparams = pparams;
+    if (pparams != null) {
+      protocolParamsByEpoch.put(Long.MIN_VALUE, pparams);
+    }
     this.networkId = networkId;
     this.enforce = enforce;
   }
@@ -175,6 +190,20 @@ public final class BlockValidator {
    */
   public void refreshProtocolParams(ProtocolParams updated) {
     this.pparams = updated;
+  }
+
+  /** Record parameters enacted on entry to {@code effectiveEpoch}. */
+  public synchronized void refreshProtocolParams(long effectiveEpoch, ProtocolParams updated) {
+    this.pparams = updated;
+    protocolParamsByEpoch.put(effectiveEpoch, updated);
+    while (protocolParamsByEpoch.size() > MAX_PPARAM_HISTORY) {
+      protocolParamsByEpoch.pollFirstEntry();
+    }
+  }
+
+  synchronized Optional<ProtocolParams> protocolParamsForEpoch(long epoch) {
+    Map.Entry<Long, ProtocolParams> effective = protocolParamsByEpoch.floorEntry(epoch);
+    return effective == null ? Optional.empty() : Optional.of(effective.getValue());
   }
 
   /**
@@ -248,7 +277,17 @@ public final class BlockValidator {
       RewardAccountView accounts,
       GovState govState,
       CertState certState) {
-    BlockValidator fork = new BlockValidator(utxo, pparams, networkId, enforce);
+    return forkFor(utxo, accounts, govState, certState, pparams);
+  }
+
+  BlockValidator forkFor(
+      Map<Transaction.Input, UtxoEntry> utxo,
+      RewardAccountView accounts,
+      GovState govState,
+      CertState certState,
+      ProtocolParams effectiveProtocolParams) {
+    BlockValidator fork =
+        new BlockValidator(utxo, effectiveProtocolParams, networkId, enforce);
     fork.phase2Enforce = phase2Enforce;
     fork.ratifyEnact = ratifyEnact;
     fork.slotTime = slotTime;

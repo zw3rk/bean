@@ -33,6 +33,7 @@ import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.LongFunction;
 import java.util.function.Supplier;
@@ -79,7 +80,7 @@ public final class RatifyMonitor implements BlockSink {
   // consumer (enact into the served pparams + phase-1 validation + mempool) ONLY when the flip flag
   // is set, AFTER the recurring computation is soak-verified against a node oracle (enacting wrong
   // pparams forks the node). Default-off mirrors the phase-2 enforce flag.
-  private final Consumer<byte[]> enact;
+  private final BiConsumer<Long, byte[]> enact;
 
   private GovRelation relation;
   private long lastMonitoredEpoch = Long.MIN_VALUE;
@@ -105,7 +106,7 @@ public final class RatifyMonitor implements BlockSink {
         livePoolStakes,
         currentPParams,
         bestEffortInputs,
-        pparams -> {
+        (epoch, pparams) -> {
           /* monitor-only: apply nothing */
         });
   }
@@ -126,6 +127,55 @@ public final class RatifyMonitor implements BlockSink {
       Supplier<byte[]> currentPParams,
       LongFunction<Inputs> bestEffortInputs,
       Consumer<byte[]> enact) {
+    this(
+        epochs,
+        bootstrapEpoch,
+        initialRelation,
+        liveGovState,
+        liveDelegation,
+        stakeOf,
+        livePoolStakes,
+        currentPParams,
+        bestEffortInputs,
+        (epoch, pparams) -> enact.accept(pparams));
+  }
+
+  /** Point-aware enactment callback used by production validation history. */
+  public static RatifyMonitor pointAware(
+      EpochSchedule epochs,
+      long bootstrapEpoch,
+      GovRelation initialRelation,
+      Supplier<GovState> liveGovState,
+      Supplier<VoteDelegationState> liveDelegation,
+      ToLongFunction<Credential> stakeOf,
+      Supplier<Map<Credential, Long>> livePoolStakes,
+      Supplier<byte[]> currentPParams,
+      LongFunction<Inputs> bestEffortInputs,
+      BiConsumer<Long, byte[]> enact) {
+    return new RatifyMonitor(
+        epochs,
+        bootstrapEpoch,
+        initialRelation,
+        liveGovState,
+        liveDelegation,
+        stakeOf,
+        livePoolStakes,
+        currentPParams,
+        bestEffortInputs,
+        enact);
+  }
+
+  private RatifyMonitor(
+      EpochSchedule epochs,
+      long bootstrapEpoch,
+      GovRelation initialRelation,
+      Supplier<GovState> liveGovState,
+      Supplier<VoteDelegationState> liveDelegation,
+      ToLongFunction<Credential> stakeOf,
+      Supplier<Map<Credential, Long>> livePoolStakes,
+      Supplier<byte[]> currentPParams,
+      LongFunction<Inputs> bestEffortInputs,
+      BiConsumer<Long, byte[]> enact) {
     this.epochs = epochs;
     this.firstEpoch = bootstrapEpoch + 1;
     this.relation = initialRelation;
@@ -195,7 +245,7 @@ public final class RatifyMonitor implements BlockSink {
           HexFormat.of().formatHex(outcome.pparams()));
       // HE-B1 flip hook (default no-op = monitor-only): when the operator has enabled the
       // soak-verified recurring enactment, apply the candidate pparams to the served state.
-      enact.accept(outcome.pparams());
+      enact.accept(epoch, outcome.pparams());
     } catch (RuntimeException e) {
       // Monitor-only: never stall the follow loop. Log and move on.
       System.err.println("RATIFY-monitor skipped epoch " + epoch + ": " + e);

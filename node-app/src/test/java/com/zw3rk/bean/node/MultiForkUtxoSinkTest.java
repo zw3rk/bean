@@ -275,6 +275,15 @@ final class MultiForkUtxoSinkTest {
         // Idempotent: a second persist at the same durable tip changes nothing (no ahead/partial).
         sink.persistUpTo(durableTipSlot);
         assertEquals(durableTipSlot, liveView.highestFlushedSlot(), "re-persist is a no-op");
+
+        LedgerPoint durablePoint = new LedgerPoint(durableTipSlot, hashFor(durableTipSlot));
+        assertTrue(sink.handleAt(durablePoint).isPresent(), "the durable point is hash-exact");
+        LedgerPoint behindDurable = new LedgerPoint(102, hashFor(102));
+        assertTrue(sink.realignTo(behindDurable), "the restart seam can move the cursor backward");
+        assertEquals(
+            Optional.empty(),
+            sink.handleAt(behindDurable),
+            "realign below the settled frontier must not relabel the later settled handle");
       }
 
       // --- Restart: reopen the durable runs; the checkpoint resumes at the durable tip → RESUME.

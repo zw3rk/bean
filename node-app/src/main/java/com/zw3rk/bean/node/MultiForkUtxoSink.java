@@ -89,11 +89,25 @@ public final class MultiForkUtxoSink implements BlockSink {
    */
   private final Deque<LedgerPoint> volatilePoints = new ArrayDeque<>();
 
+  /**
+   * Hash-exact immutable handles for the volatile points. A slot alone is not a chain point: two
+   * competing blocks may legally occupy the same slot, and truncating the selected tip by slot can
+   * therefore return a descendant or a handle from the wrong fork. Candidate validation consumes
+   * only {@link #handleAt(LedgerPoint)} and fails closed when the exact point is unavailable.
+   */
+  private final Deque<HandleCheckpoint> volatileHandles = new ArrayDeque<>();
+
+  private record HandleCheckpoint(LedgerPoint point, LedgerHandle handle) {}
+
   /** The chain point the selected fork is current at — the live applied point. */
   private volatile LedgerPoint currentPoint;
 
+  /** Whether {@link #currentPoint}'s hash-exact handle is known, not merely slot-truncated. */
+  private boolean currentHandleExact = true;
+
   /** The highest point folded into the shared backing (the durable settled point of this fork). */
   private volatile LedgerPoint settledPoint;
+  private volatile LedgerHandle settledHandle;
 
   /**
    * @param forks the multi-fork ledger, rooted on {@code snapshotUtxo.settledBacking()} at {@code
@@ -123,6 +137,7 @@ public final class MultiForkUtxoSink implements BlockSink {
     // the durable tip) folds.
     this.currentPoint = basePoint;
     this.settledPoint = basePoint;
+    this.settledHandle = forks.selected();
     forks.adopt(mainId);
     // Publish the (empty) base view so the live query view starts consistent with this sink.
     if (snapshotUtxo != null) {
@@ -179,7 +194,12 @@ public final class MultiForkUtxoSink implements BlockSink {
       return; // pre-Conway / unknown era — nothing to apply (matches SnapshotUtxoLsm)
     }
     forks.apply(mainId, diff, point.slot());
+    currentHandleExact =
+        currentHandleExact || (settledPoint != null && settledPoint.equals(point));
     volatilePoints.addLast(point);
+    if (currentHandleExact) {
+      volatileHandles.addLast(new HandleCheckpoint(point, forks.handle(mainId)));
+    }
     currentPoint = point;
     if (snapshotUtxo != null) {
       snapshotUtxo.setLivePoint(point); // keep the live view's applied point + #75 health current
@@ -224,12 +244,18 @@ public final class MultiForkUtxoSink implements BlockSink {
     // ChainDb is the authority there, so we still truncate (truncateTo below the bottom layer
     // yields
     // the bare base, reading straight from the settled backing).
-    LedgerHandle truncated = forks.handle(mainId).truncateTo(point.slot());
+    Optional<LedgerHandle> exact = handleAt(point);
+    LedgerHandle truncated =
+        exact.orElseGet(() -> forks.handle(mainId).truncateTo(point.slot()));
     forks.replace(mainId, truncated);
     while (!volatilePoints.isEmpty() && !volatilePoints.peekLast().equals(point)) {
       volatilePoints.removeLast();
     }
+    while (!volatileHandles.isEmpty() && !volatileHandles.peekLast().point().equals(point)) {
+      volatileHandles.removeLast();
+    }
     currentPoint = point;
+    currentHandleExact = exact.isPresent();
     if (snapshotUtxo != null) {
       snapshotUtxo.setLivePoint(point);
     }
@@ -249,15 +275,19 @@ public final class MultiForkUtxoSink implements BlockSink {
     if (resumePoint == null || at == null || resumePoint.slot() >= at.slot()) {
       return false;
     }
-    LedgerHandle truncated = forks.handle(mainId).truncateTo(resumePoint.slot());
+    Optional<LedgerHandle> exact = handleAt(resumePoint);
+    LedgerHandle truncated =
+        exact.orElseGet(() -> forks.handle(mainId).truncateTo(resumePoint.slot()));
     forks.replace(mainId, truncated);
     while (!volatilePoints.isEmpty() && volatilePoints.peekLast().slot() > resumePoint.slot()) {
       volatilePoints.removeLast();
     }
-    currentPoint = resumePoint;
-    if (settledPoint != null && settledPoint.slot() > resumePoint.slot()) {
-      settledPoint = resumePoint;
+    while (!volatileHandles.isEmpty()
+        && volatileHandles.peekLast().point().slot() > resumePoint.slot()) {
+      volatileHandles.removeLast();
     }
+    currentPoint = resumePoint;
+    currentHandleExact = exact.isPresent();
     if (snapshotUtxo != null) {
       snapshotUtxo.setLivePoint(resumePoint);
     }
@@ -280,7 +310,9 @@ public final class MultiForkUtxoSink implements BlockSink {
     // the live tip so the next start resumes from there.
     forks.settleTo(currentPoint.slot());
     volatilePoints.clear();
+    volatileHandles.clear();
     settledPoint = currentPoint;
+    settledHandle = forks.selected();
     snapshotUtxo.checkpointResume(currentPoint, true);
     publish();
   }
@@ -320,7 +352,12 @@ public final class MultiForkUtxoSink implements BlockSink {
     while (!volatilePoints.isEmpty() && volatilePoints.peekFirst().slot() <= target.slot()) {
       volatilePoints.removeFirst();
     }
+    while (!volatileHandles.isEmpty()
+        && volatileHandles.peekFirst().point().slot() <= target.slot()) {
+      volatileHandles.removeFirst();
+    }
     settledPoint = target;
+    settledHandle = forks.handle(mainId).truncateTo(target.slot());
     // The runs were just flushed by foldThrough to target.slot(); persist the durable resume point
     // +
     // compact (checkpoint slot == highestFlushedSlot, so the reload consistency guard holds).
@@ -348,6 +385,26 @@ public final class MultiForkUtxoSink implements BlockSink {
   /** The selected fork's current handle (the live view this sink publishes). */
   public LedgerHandle selectedHandle() {
     return forks.selected();
+  }
+
+  /**
+   * Return the immutable selected-fork handle at precisely {@code point}, including its block hash.
+   * No slot-only fallback is permitted: absence means the sink is lagging, the point is on another
+   * fork, or it has fallen below retained history, and speculative validation must fail closed.
+   */
+  public synchronized Optional<LedgerHandle> handleAt(LedgerPoint point) {
+    if (point == null) {
+      return Optional.empty();
+    }
+    if (point.equals(currentPoint) && currentHandleExact) {
+      return Optional.of(forks.handle(mainId));
+    }
+    for (HandleCheckpoint checkpoint : volatileHandles) {
+      if (checkpoint.point().equals(point)) {
+        return Optional.of(checkpoint.handle());
+      }
+    }
+    return point.equals(settledPoint) ? Optional.ofNullable(settledHandle) : Optional.empty();
   }
 
   /** The multi-fork ledger this sink drives (shared with the follower for A2/A3). */

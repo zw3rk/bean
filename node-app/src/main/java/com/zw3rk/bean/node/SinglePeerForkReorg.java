@@ -131,6 +131,7 @@ public final class SinglePeerForkReorg {
   private final List<BlockHeader> branchHeaders = new ArrayList<>();
   private byte[] anchorHash;
   private LedgerPoint anchorPoint;
+  private long anchorBlockNo = -1L;
   private long retainedBytes;
   // Constant-size tombstone for a rejected branch. A peer may keep streaming its descendants
   // after the first pre-retention rejection; remember only the last hash so every continuation is
@@ -208,6 +209,7 @@ public final class SinglePeerForkReorg {
     branchHeaders.clear();
     anchorHash = null;
     anchorPoint = null;
+    anchorBlockNo = -1L;
     retainedBytes = 0L;
     rejectedBranchTipHash = null;
     rejectedBranchResult = null;
@@ -293,6 +295,7 @@ public final class SinglePeerForkReorg {
       reset();
       anchorHash = anchor.get().hash().clone();
       anchorPoint = new LedgerPoint(anchor.get().slotNo(), anchorHash);
+      anchorBlockNo = anchor.get().blockNo();
       if (!retain(forkBlock, header)) {
         return rejectRetentionLimit(block.hash());
       }
@@ -387,7 +390,7 @@ public final class SinglePeerForkReorg {
         candidates.add(
             new SinglePeerValidationWindow.CandidateBlock(branch.get(i), branchHeaders.get(i)));
       }
-      prepared = validationWindow.prepare(anchorPoint, candidates);
+      prepared = validationWindow.prepare(anchorPoint, anchorBlockNo, candidates);
       if (prepared.verdict() != SinglePeerValidationWindow.Verdict.VALID) {
         Result rejected =
             prepared.verdict() == SinglePeerValidationWindow.Verdict.INVALID
@@ -397,12 +400,20 @@ public final class SinglePeerForkReorg {
         return rejected;
       }
     }
-    boolean switched = coordinator.reorg(anchorHash, anchorPoint, List.copyOf(branch));
-    if (switched && prepared != null) {
-      prepared.commit().run();
+    try {
+      boolean switched =
+          prepared == null
+              ? coordinator.reorg(anchorHash, anchorPoint, List.copyOf(branch))
+              : coordinator.reorg(
+                  anchorHash,
+                  anchorPoint,
+                  List.copyOf(branch),
+                  prepared.commit(),
+                  prepared.rollback());
+      return switched ? Result.SWITCHED : Result.REJECTED_TOO_DEEP;
+    } finally {
+      reset();
     }
-    reset();
-    return switched ? Result.SWITCHED : Result.REJECTED_TOO_DEEP;
   }
 
   /**

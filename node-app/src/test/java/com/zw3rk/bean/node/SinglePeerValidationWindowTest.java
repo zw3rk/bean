@@ -18,8 +18,12 @@ package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.crypto.Blake2b;
@@ -43,6 +47,7 @@ import com.zw3rk.bean.storage.UtxoRun;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -216,7 +221,81 @@ final class SinglePeerValidationWindowTest {
   }
 
   @Test
-  void branchAcrossProtocolParameterEpochFailsClosed(@TempDir Path dir) {
+  void inflatedCandidateBlockNumberIsRejectedBeforeForkChoice(@TempDir Path dir) {
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 8)) {
+      HeaderMonitor monitor = acceptingMonitor();
+      MultiForkUtxoSink sink = sink(new MemorySettled(), null);
+      BuiltBlock b0 = emptyBlock(0, 100, new byte[0], 1);
+      BuiltBlock b1 = emptyBlock(1, 200, b0.hash(), 2);
+      BuiltBlock own2 = emptyBlock(2, 300, b1.hash(), 3);
+      adopt(db, sink, monitor, b0, b1, own2);
+
+      BuiltBlock inflated = emptyBlock(99, 301, b1.hash(), 9);
+      SinglePeerForkReorg reorg = validatingReorg(db, sink, monitor);
+
+      assertEquals(
+          SinglePeerForkReorg.Result.REJECTED_INVALID,
+          reorg.offer(inflated.forkBlock(), inflated.header()));
+      assertArrayEquals(own2.hash(), db.tip().orElseThrow().hash());
+      assertEquals(own2.point(), sink.appliedPoint().orElseThrow());
+    }
+  }
+
+  @Test
+  void speculativeHeaderRejectsSkippedOcertCounterWhileLiveMonitorStaysMonitorOnly(
+      @TempDir Path dir) {
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 8)) {
+      HeaderMonitor monitor = acceptingMonitorWithOcertBaseline(0L);
+      MultiForkUtxoSink sink = sink(new MemorySettled(), null);
+      BuiltBlock b0 = emptyBlock(0, 100, new byte[0], 1);
+      BuiltBlock b1 = emptyBlock(1, 200, b0.hash(), 2);
+      BuiltBlock own2 = emptyBlock(2, 300, b1.hash(), 3);
+      adopt(db, sink, monitor, b0, b1, own2);
+
+      BuiltBlock skipped = emptyBlockWithOcert(2, 301, b1.hash(), 9, 2);
+      SinglePeerForkReorg reorg = validatingReorg(db, sink, monitor);
+
+      assertEquals(
+          SinglePeerForkReorg.Result.REJECTED_INVALID,
+          reorg.offer(skipped.forkBlock(), skipped.header()));
+      assertArrayEquals(own2.hash(), db.tip().orElseThrow().hash());
+    }
+  }
+
+  @Test
+  void laggingOrHashMismatchedUtxoAnchorFailsClosed(@TempDir Path dir) {
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 8)) {
+      HeaderMonitor monitor = acceptingMonitor();
+      MultiForkUtxoSink sink = sink(new MemorySettled(), null);
+      BuiltBlock b0 = emptyBlock(0, 100, new byte[0], 1);
+      BuiltBlock b1 = emptyBlock(1, 200, b0.hash(), 2);
+      BuiltBlock own2 = emptyBlock(2, 300, b1.hash(), 3);
+      db.addBlock(b0.stored());
+      sink.applyBlock(b0.point(), b0.raw());
+      assertTrue(sink.handleAt(b0.point()).isPresent(), "the exact applied point is retained");
+      assertEquals(
+          Optional.empty(),
+          sink.handleAt(new LedgerPoint(b0.point().slot(), SyntheticConwayChain.filled(32, 0x7F))),
+          "a same-slot different hash is not an ancestor handle");
+      monitor.check(b0.header());
+      db.addBlock(b1.stored());
+      monitor.check(b1.header());
+      db.addBlock(own2.stored());
+      monitor.check(own2.header());
+
+      BuiltBlock candidate2 = emptyBlock(2, 301, b1.hash(), 9);
+      SinglePeerForkReorg reorg = validatingReorg(db, sink, monitor);
+
+      assertEquals(
+          SinglePeerForkReorg.Result.REJECTED_STATE_UNAVAILABLE,
+          reorg.offer(candidate2.forkBlock(), candidate2.header()));
+      assertArrayEquals(own2.hash(), db.tip().orElseThrow().hash());
+      assertEquals(b0.point(), sink.appliedPoint().orElseThrow());
+    }
+  }
+
+  @Test
+  void honestBranchAcrossProtocolParameterEpochSwitchesAndContinues(@TempDir Path dir) {
     try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 8)) {
       HeaderMonitor monitor = acceptingMonitor();
       MemorySettled settled = new MemorySettled();
@@ -240,11 +319,149 @@ final class SinglePeerValidationWindowTest {
                   null));
 
       assertEquals(
-          SinglePeerForkReorg.Result.REJECTED_STATE_UNAVAILABLE,
+          SinglePeerForkReorg.Result.SWITCHED,
           reorg.offer(nextEpoch.forkBlock(), nextEpoch.header()));
-      assertArrayEquals(own2.hash(), db.tip().orElseThrow().hash());
-      assertEquals(own2.point(), sink.appliedPoint().orElseThrow());
+      assertArrayEquals(nextEpoch.hash(), db.tip().orElseThrow().hash());
+      assertEquals(nextEpoch.point(), sink.appliedPoint().orElseThrow());
+
+      BuiltBlock continued = emptyBlock(3, 86_500, nextEpoch.hash(), 10);
+      monitor.check(continued.header());
+      assertEquals(1L, monitor.currentEpoch());
     }
+  }
+
+  @Test
+  void crossEpochBranchUsesTheParametersEffectiveForEachBlock(@TempDir Path dir) {
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 8)) {
+      HeaderMonitor monitor = acceptingMonitor();
+      MemorySettled settled = new MemorySettled();
+      MultiForkUtxoSink sink = sink(settled, null);
+      LedgerStateTracker ledger =
+          new LedgerStateTracker(
+              new com.zw3rk.bean.ledger.conway.LedgerState(),
+              EpochSchedule.forNetwork("preview"));
+      BuiltBlock b0 = emptyBlock(0, 100, new byte[0], 1);
+      BuiltBlock b1 = emptyBlock(1, 200, b0.hash(), 2);
+      BuiltBlock own2 = emptyBlock(2, 300, b1.hash(), 3);
+      BuiltBlock own3 = emptyBlock(3, 400, own2.hash(), 4);
+      adopt(db, sink, monitor, b0, b1, own2, own3);
+      ledger.applyBlock(b0.point(), b0.raw());
+      ledger.applyBlock(b1.point(), b1.raw());
+
+      byte[] seedA = SyntheticConwayChain.filled(32, 0x31);
+      byte[] vkeyA = Ed25519.derivePublicKey(seedA);
+      byte[] poolA = Blake2b.hash224(vkeyA);
+      byte[] inputA = SyntheticConwayChain.filled(32, 0x71);
+      settled.put(inputA, 0, keyTxOut(poolA, 1_000), 0);
+      byte[] bodyA = poolRegistrationTx(inputA, poolA, 900); // epoch 0 deposit = 100
+      BuiltBlock candidate2 =
+          blockWithTx(
+              2,
+              300,
+              b1.hash(),
+              11,
+              bodyA,
+              vkeyWitness(vkeyA, Ed25519.sign(seedA, ConwayTx.txId(bodyA))));
+
+      byte[] seedB = SyntheticConwayChain.filled(32, 0x32);
+      byte[] vkeyB = Ed25519.derivePublicKey(seedB);
+      byte[] poolB = Blake2b.hash224(vkeyB);
+      byte[] inputB = SyntheticConwayChain.filled(32, 0x72);
+      settled.put(inputB, 0, keyTxOut(poolB, 1_000), 0);
+      byte[] bodyB = poolRegistrationTx(inputB, poolB, 800); // epoch 1 deposit = 200
+      BuiltBlock candidate3 =
+          blockWithTx(
+              3,
+              86_400,
+              candidate2.hash(),
+              12,
+              bodyB,
+              vkeyWitness(vkeyB, Ed25519.sign(seedB, ConwayTx.txId(bodyB))));
+
+      BlockValidator validator =
+          new BlockValidator(new HashMap<>(), new ProtocolParams(0, 0, 0, 100), 0);
+      validator.refreshProtocolParams(1, new ProtocolParams(0, 0, 0, 200));
+      SinglePeerForkReorg reorg =
+          new SinglePeerForkReorg(
+              db,
+              sink,
+              true,
+              new SinglePeerValidationWindow(monitor, sink, validator, ledger, null));
+
+      assertEquals(
+          SinglePeerForkReorg.Result.BUFFERED,
+          reorg.offer(candidate2.forkBlock(), candidate2.header()));
+      assertEquals(
+          SinglePeerForkReorg.Result.SWITCHED,
+          reorg.offer(candidate3.forkBlock(), candidate3.header()));
+      assertArrayEquals(candidate3.hash(), db.tip().orElseThrow().hash());
+    }
+  }
+
+  @Test
+  void candidateHeaderCommitsBeforeBatchReadinessAndRemainsCoherentIfCloseFails(
+      @TempDir Path dir) {
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 8)) {
+      HeaderMonitor monitor = acceptingMonitor();
+      HeaderMonitor candidateExpected = acceptingMonitor();
+      MultiForkUtxoSink sink = sink(new MemorySettled(), null);
+      BuiltBlock b0 = emptyBlock(0, 100, new byte[0], 1);
+      BuiltBlock b1 = emptyBlock(1, 200, b0.hash(), 2);
+      BuiltBlock own2 = emptyBlock(2, 300, b1.hash(), 3);
+      adopt(db, sink, monitor, b0, b1, own2);
+      BuiltBlock candidate2 = emptyBlock(2, 301, b1.hash(), 9);
+      adoptHeaders(candidateExpected, b0, b1, candidate2);
+
+      BlockSink closeObserver =
+          new ForwardingSink(sink) {
+            @Override
+            public void endReorgBatch() {
+              assertEquals(
+                  candidateExpected.nonces(),
+                  monitor.nonces(),
+                  "candidate header state must be live before exact-tip readiness can publish");
+              throw new IllegalStateException("deterministic close failure");
+            }
+          };
+      SinglePeerForkReorg reorg =
+          new SinglePeerForkReorg(
+              db,
+              closeObserver,
+              true,
+              new SinglePeerValidationWindow(
+                  monitor,
+                  sink,
+                  new BlockValidator(new HashMap<>(), new ProtocolParams(0, 0), 0),
+                  null,
+                  null));
+
+      assertThrows(
+          IllegalStateException.class,
+          () -> reorg.offer(candidate2.forkBlock(), candidate2.header()));
+      assertEquals(
+          candidateExpected.nonces(),
+          monitor.nonces(),
+          "a failed close cannot leave old headers paired with the committed new ledger");
+      assertArrayEquals(candidate2.hash(), db.tip().orElseThrow().hash());
+      assertEquals(candidate2.point(), sink.appliedPoint().orElseThrow());
+      assertFalse(
+          reorg.forgeShouldDeferToNetworkBranch(),
+          "the failed offer does not leave a stale buffered-branch forge signal");
+    }
+  }
+
+  private static SinglePeerForkReorg validatingReorg(
+      ChainDb db, MultiForkUtxoSink sink, HeaderMonitor monitor) {
+    return new SinglePeerForkReorg(
+        db,
+        sink,
+        true,
+        new SinglePeerValidationWindow(
+            monitor,
+            sink,
+            new BlockValidator(new HashMap<>(), new ProtocolParams(0, 0), 0),
+            null,
+            null));
   }
 
   private static MultiForkUtxoSink sink(MemorySettled settled, LedgerPoint base) {
@@ -273,6 +490,27 @@ final class SinglePeerValidationWindowTest {
         (raw, nonce, sigma, f, kesPeriod, maxKes, leadership) -> true);
   }
 
+  private static HeaderMonitor acceptingMonitorWithOcertBaseline(long counter) {
+    PraosNonces initial =
+        new PraosNonces(
+            new Nonce(SyntheticConwayChain.filled(32, 0x11)),
+            Nonce.NEUTRAL,
+            Nonce.NEUTRAL,
+            Nonce.NEUTRAL,
+            Nonce.NEUTRAL);
+    return new HeaderMonitor(
+        initial,
+        0,
+        EpochSchedule.forNetwork("preview"),
+        new PoolDistribution(List.of(), 0),
+        Map.of(HexFormat.of().formatHex(ISSUER), counter),
+        Ratio.of(1, 20),
+        HeaderMonitor.randomnessStabilisationWindow(8),
+        HeaderMonitor.SLOTS_PER_KES_PERIOD,
+        HeaderMonitor.MAX_KES_EVOLUTIONS,
+        (raw, nonce, sigma, f, kesPeriod, maxKes, leadership) -> true);
+  }
+
   private static void adopt(
       ChainDb db, MultiForkUtxoSink sink, HeaderMonitor monitor, BuiltBlock... blocks) {
     for (BuiltBlock block : blocks) {
@@ -290,6 +528,13 @@ final class SinglePeerValidationWindowTest {
 
   private static BuiltBlock emptyBlock(long blockNo, long slot, byte[] prevHash, int vrfByte) {
     byte[] header = SyntheticConwayChain.header(blockNo, slot, prevHash, vrfByte, ISSUER, 0);
+    return built(header, emptyBodyBlock(header));
+  }
+
+  private static BuiltBlock emptyBlockWithOcert(
+      long blockNo, long slot, byte[] prevHash, int vrfByte, long opcertCounter) {
+    byte[] header =
+        SyntheticConwayChain.header(blockNo, slot, prevHash, vrfByte, ISSUER, opcertCounter);
     return built(header, emptyBodyBlock(header));
   }
 
@@ -463,6 +708,34 @@ final class SinglePeerValidationWindowTest {
       ReorgCoordinator.ForkBlock forkBlock) {
     byte[] hash() {
       return header.headerHash();
+    }
+  }
+
+  private abstract static class ForwardingSink implements BlockSink {
+    private final BlockSink delegate;
+
+    ForwardingSink(BlockSink delegate) {
+      this.delegate = delegate;
+    }
+
+    @Override
+    public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+      delegate.applyBlock(point, rawBlock);
+    }
+
+    @Override
+    public void rollbackTo(LedgerPoint point) {
+      delegate.rollbackTo(point);
+    }
+
+    @Override
+    public void beginReorgBatch() {
+      delegate.beginReorgBatch();
+    }
+
+    @Override
+    public Optional<LedgerPoint> appliedPoint() {
+      return delegate.appliedPoint();
     }
   }
 

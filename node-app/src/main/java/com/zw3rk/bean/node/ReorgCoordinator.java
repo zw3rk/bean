@@ -80,7 +80,30 @@ public final class ReorgCoordinator {
    */
   public synchronized boolean reorg(
       byte[] commonAncestorHash, LedgerPoint commonAncestorPoint, List<ForkBlock> newBranch) {
-    return reorg(commonAncestorHash, commonAncestorPoint, newBranch, false);
+    return reorg(commonAncestorHash, commonAncestorPoint, newBranch, false, () -> {}, () -> {});
+  }
+
+  /**
+   * Coordinated-switch variant for speculative consensus state. {@code beforeReadinessPublish}
+   * runs after every branch block has reached the sinks but before {@link BlockSink#endReorgBatch}
+   * may republish exact-tip forge readiness. If that commit itself fails, {@code
+   * restoreConsensusState} restores the prior speculative state before the failure escapes. Once
+   * the commit succeeds, a later close failure keeps the new state: the store and sinks have
+   * already switched, and restoring only consensus state would split the exact tip.
+   */
+  public synchronized boolean reorg(
+      byte[] commonAncestorHash,
+      LedgerPoint commonAncestorPoint,
+      List<ForkBlock> newBranch,
+      Runnable beforeReadinessPublish,
+      Runnable restoreConsensusState) {
+    return reorg(
+        commonAncestorHash,
+        commonAncestorPoint,
+        newBranch,
+        false,
+        beforeReadinessPublish,
+        restoreConsensusState);
   }
 
   /**
@@ -97,6 +120,22 @@ public final class ReorgCoordinator {
       LedgerPoint commonAncestorPoint,
       List<ForkBlock> newBranch,
       boolean allowDeepRollback) {
+    return reorg(
+        commonAncestorHash,
+        commonAncestorPoint,
+        newBranch,
+        allowDeepRollback,
+        () -> {},
+        () -> {});
+  }
+
+  private boolean reorg(
+      byte[] commonAncestorHash,
+      LedgerPoint commonAncestorPoint,
+      List<ForkBlock> newBranch,
+      boolean allowDeepRollback,
+      Runnable beforeReadinessPublish,
+      Runnable restoreConsensusState) {
     // σ-drift instrumentation (#35): a real rollback (the prior tip leads the common ancestor) is
     // the only follow-path event that can drop derived state. Log its depth so a watched-pool stake
     // drop can be correlated with the exact reorg that caused it. Extensions (depth 0) are silent.
@@ -153,6 +192,7 @@ public final class ReorgCoordinator {
       // no-op on the failure path (the per-block catch below already rolled the sink back, clearing
       // the accumulation — so a partially-applied chunk never flushes a stale drain).
       sink.beginReorgBatch();
+      boolean consensusCommitAttempted = false;
       try {
         for (int i = 0; i < newBranch.size(); i++) {
           ReorgCoordinator.ForkBlock fb = newBranch.get(i);
@@ -201,9 +241,45 @@ public final class ReorgCoordinator {
             throw applyFailed;
           }
         }
+        // Header/consensus state is part of the same exact-tip publication boundary as the ledger
+        // sinks. Commit it while the batch is still closed to readers; MempoolPruneBlockSink's
+        // endReorgBatch may publish forge readiness immediately after it returns.
+        consensusCommitAttempted = true;
+        beforeReadinessPublish.run();
+      } catch (RuntimeException switchFailed) {
+        if (consensusCommitAttempted) {
+          try {
+            restoreConsensusState.run();
+          } catch (RuntimeException restoreFailed) {
+            switchFailed.addSuppressed(restoreFailed);
+          }
+        }
+        throw switchFailed;
       } finally {
-        // Flush the batched mempool prune on success; a no-op after a rolled-back failed apply.
-        sink.endReorgBatch();
+        // Flush the batched mempool prune on success; a no-op after a rolled-back failed apply. A
+        // close failure escapes to the caller. At this point the store and every applied sink are
+        // already on the new branch, so the committed header state must remain there too; rolling
+        // only headers back would create an old-header/new-ledger split. A real readiness sink
+        // withholds or clears readiness on its own failed close.
+        try {
+          sink.endReorgBatch();
+        } catch (RuntimeException closeFailed) {
+          throw closeFailed;
+        }
+      }
+    } else {
+      boolean commitAttempted = true;
+      try {
+        beforeReadinessPublish.run();
+      } catch (RuntimeException commitFailed) {
+        if (commitAttempted) {
+          try {
+            restoreConsensusState.run();
+          } catch (RuntimeException restoreFailed) {
+            commitFailed.addSuppressed(restoreFailed);
+          }
+        }
+        throw commitFailed;
       }
     }
     return true;

@@ -28,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
@@ -35,6 +36,7 @@ import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.storage.LedgerHandle;
 import java.util.AbstractMap;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -59,17 +61,17 @@ public final class SinglePeerValidationWindow {
 
   public record CandidateBlock(ReorgCoordinator.ForkBlock block, BlockHeader header) {}
 
-  public record Prepared(Verdict verdict, Runnable commit) {
-    static Prepared valid(Runnable commit) {
-      return new Prepared(Verdict.VALID, commit);
+  public record Prepared(Verdict verdict, Runnable commit, Runnable rollback) {
+    static Prepared valid(Runnable commit, Runnable rollback) {
+      return new Prepared(Verdict.VALID, commit, rollback);
     }
 
     static Prepared invalid() {
-      return new Prepared(Verdict.INVALID, () -> {});
+      return new Prepared(Verdict.INVALID, () -> {}, () -> {});
     }
 
     static Prepared unavailable() {
-      return new Prepared(Verdict.STATE_UNAVAILABLE, () -> {});
+      return new Prepared(Verdict.STATE_UNAVAILABLE, () -> {}, () -> {});
     }
   }
 
@@ -93,14 +95,14 @@ public final class SinglePeerValidationWindow {
   }
 
   /** Validate the complete preferred branch from its exact common ancestor. */
-  public Prepared prepare(LedgerPoint anchor, List<CandidateBlock> branch) {
+  public Prepared prepare(LedgerPoint anchor, long anchorBlockNo, List<CandidateBlock> branch) {
     if (headers == null || utxo == null || blocks == null || !headers.hasCheckpoint(anchor)) {
       return Prepared.unavailable();
     }
-    List<BlockHeader> candidateHeaders = branch.stream().map(CandidateBlock::header).toList();
-    if (!headers.usesCurrentLedgerEpoch(anchor, candidateHeaders)) {
-      return Prepared.unavailable();
+    if (!hasExactSuccession(anchor, anchorBlockNo, branch)) {
+      return Prepared.invalid();
     }
+    List<BlockHeader> candidateHeaders = branch.stream().map(CandidateBlock::header).toList();
     Optional<HeaderMonitor.Candidate> headerCandidate =
         headers.validateCandidate(anchor, candidateHeaders);
     if (headerCandidate.isEmpty()) {
@@ -147,14 +149,24 @@ public final class SinglePeerValidationWindow {
       return Prepared.unavailable();
     }
 
-    LedgerHandle handle = utxo.selectedHandle().truncateTo(anchor.slot());
+    Optional<LedgerHandle> exactAnchor = utxo.handleAt(anchor);
+    if (exactAnchor.isEmpty()) {
+      return Prepared.unavailable();
+    }
+    LedgerHandle handle = exactAnchor.orElseThrow();
     CandidateAccounts candidateAccounts = new CandidateAccounts(accountBase.orElseThrow());
     GovState gov = candidateGov.orElse(null);
     CertState certState = candidateCerts.orElse(null);
     for (int i = 0; i < bodies.size(); i++) {
       ConwayBlockBody body = bodies.get(i);
+      long epoch = headers.epochOfSlot(branch.get(i).header().slot());
+      Optional<ProtocolParams> effectiveParams = blocks.protocolParamsForEpoch(epoch);
+      if (effectiveParams.isEmpty()) {
+        return Prepared.unavailable();
+      }
+      ProtocolParams params = effectiveParams.orElseThrow();
       BlockValidator validator =
-          blocks.forkFor(new HandleUtxoMap(handle), candidateAccounts, gov, certState);
+          blocks.forkFor(new HandleUtxoMap(handle), candidateAccounts, gov, certState, params);
       try {
         if (!validator.check(branch.get(i).header().slot(), body)) {
           return Prepared.invalid();
@@ -174,15 +186,48 @@ public final class SinglePeerValidationWindow {
           certState =
               certState.applyCertificates(
                   transaction.tx().certificates(),
-                  blocks.protocolParams().keyDeposit(),
-                  blocks.protocolParams().poolDeposit(),
+                  params.keyDeposit(),
+                  params.poolDeposit(),
                   0L);
         }
       }
       handle = handle.apply(UtxoBlockDiff.of(body), branch.get(i).header().slot());
     }
     HeaderMonitor.Candidate validatedHeaders = headerCandidate.orElseThrow();
-    return Prepared.valid(() -> headers.commitCandidate(validatedHeaders));
+    HeaderMonitor.LiveSnapshot previousHeaders = headers.snapshotLiveState();
+    return Prepared.valid(
+        () -> headers.commitCandidate(validatedHeaders),
+        () -> headers.restoreLiveState(previousHeaders));
+  }
+
+  private static boolean hasExactSuccession(
+      LedgerPoint anchor, long anchorBlockNo, List<CandidateBlock> branch) {
+    long expected = anchorBlockNo;
+    byte[] parent = anchor.hash();
+    for (CandidateBlock candidate : branch) {
+      if (candidate == null || candidate.header() == null || candidate.block() == null) {
+        return false;
+      }
+      ReorgCoordinator.ForkBlock fork = candidate.block();
+      var stored = fork.stored();
+      BlockHeader header = candidate.header();
+      if (expected == Long.MAX_VALUE) {
+        return false;
+      }
+      expected++;
+      if (stored.blockNo() != expected
+          || header.blockNo() != expected
+          || stored.slotNo() != header.slot()
+          || fork.point().slot() != header.slot()
+          || !Arrays.equals(stored.hash(), header.headerHash())
+          || !Arrays.equals(fork.point().hash(), header.headerHash())
+          || !Arrays.equals(stored.prevHash(), parent)
+          || !Arrays.equals(header.prevHash(), parent)) {
+        return false;
+      }
+      parent = stored.hash();
+    }
+    return !branch.isEmpty();
   }
 
   private static Set<Credential> collectAccounts(List<ConwayBlockBody> bodies) {

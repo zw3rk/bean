@@ -1148,7 +1148,7 @@ public final class FullNodeMain {
       final Mempool mempoolForEnact = mempool;
       GovernanceEnactor govEnactor =
           govSeed != null && governanceTracker != null
-              ? new GovernanceEnactor(
+              ? GovernanceEnactor.pointAware(
                   govSeed.epochs(),
                   govSeed.bootstrapEpoch(),
                   govSeed.seed(),
@@ -1156,11 +1156,12 @@ public final class FullNodeMain {
                   govSeed.committeeMinSize(),
                   governanceTracker::govState,
                   snapshotQueryState::protocolParametersCbor,
-                  pp -> {
+                  (effectiveEpoch, pp) -> {
                     snapshotQueryState.enact(pp); // N2C-served pparams (GetCurrentPParams)
                     ProtocolParams enacted = SnapshotLoader.protocolParamsFromArray(pp);
                     if (blockValidatorForEnact != null) {
-                      blockValidatorForEnact.refreshProtocolParams(enacted); // phase-1 validation
+                      blockValidatorForEnact.refreshProtocolParams(
+                          effectiveEpoch, enacted); // phase-1 validation + fork history
                     }
                     if (mempoolForEnact != null) {
                       mempoolForEnact.setProtocolParams(enacted); // mempool admission
@@ -1985,23 +1986,24 @@ public final class FullNodeMain {
           blockValidatorForEnact.setRatifyEnact(ratifyEnact);
         }
         final SnapshotNodeQueryState sqs = snapshotQueryState;
-        java.util.function.Consumer<byte[]> ratifyEnactSink =
+        java.util.function.BiConsumer<Long, byte[]> ratifyEnactSink =
             ratifyEnact
-                ? pp -> {
+                ? (effectiveEpoch, pp) -> {
                   sqs.enact(pp); // N2C-served pparams (GetCurrentPParams)
                   ProtocolParams en = SnapshotLoader.protocolParamsFromArray(pp);
                   if (blockValidatorForEnact != null) {
-                    blockValidatorForEnact.refreshProtocolParams(en); // phase-1 validation
+                    blockValidatorForEnact.refreshProtocolParams(
+                        effectiveEpoch, en); // phase-1 validation + fork history
                   }
                   if (mempoolForEnact != null) {
                     mempoolForEnact.setProtocolParams(en); // mempool admission
                   }
                 }
-                : pp -> {
+                : (effectiveEpoch, pp) -> {
                   /* monitor-only (default): apply nothing */
                 };
         ratifyMonitor =
-            new RatifyMonitor(
+            RatifyMonitor.pointAware(
                 seed.epochs(),
                 seed.bootstrapEpoch(),
                 seed.seed().govRelation(),

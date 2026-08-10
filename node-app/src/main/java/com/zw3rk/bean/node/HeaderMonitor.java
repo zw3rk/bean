@@ -111,6 +111,13 @@ public final class HeaderMonitor {
     }
   }
 
+  /** Exact live state saved while a coordinated candidate switch is still fallible. */
+  record LiveSnapshot(ValidationState state, List<Checkpoint> checkpoints) {
+    LiveSnapshot {
+      checkpoints = List.copyOf(checkpoints);
+    }
+  }
+
   private final long snapshotEpoch;
   private final EpochSchedule epochs;
   private final Map<String, PoolDistribution.PoolStake> stakeByPoolId;
@@ -427,6 +434,7 @@ public final class HeaderMonitor {
     // the counter on it; advance to n on a valid header. An issuer absent from the snapshot's
     // counter map (e.g. registered after the snapshot) has no baseline — record n and validate its
     // subsequent headers. σ-independent, so this runs across all epochs.
+    boolean opcertValid = true;
     Long m = ocertCounters.get(issuerHex);
     if (m == null) {
       ocertCounters.put(issuerHex, opcertCounter);
@@ -440,6 +448,7 @@ public final class HeaderMonitor {
     } else {
       ocertChecked++;
       if (opcertCounter < m || opcertCounter > m + 1) {
+        opcertValid = false;
         ocertViolations++;
         // A bad opcert counter is also a header the producer must not build on (G3 enforce-prep) —
         // record its hash, the same as a crypto/leadership failure.
@@ -556,7 +565,10 @@ public final class HeaderMonitor {
     lastFoldedSlot = slot;
     recordCheckpoint(header);
     maybeVerifyNonces(slot);
-    return ok;
+    // Monitor posture controls whether a live follow throws; it must never change the verdict a
+    // speculative branch receives. In particular, a valid crypto proof cannot mask a skipped or
+    // replayed opcert counter while SinglePeerValidationWindow is deciding whether to adopt.
+    return ok && opcertValid;
   }
 
   /**
@@ -590,20 +602,6 @@ public final class HeaderMonitor {
     return history.stream().anyMatch(checkpoint -> checkpoint.point().equals(point));
   }
 
-  /**
-   * Whether the current protocol parameters are exact for every ledger transition in this branch.
-   * Parameter changes enact only at epoch boundaries; their bounded history is not retained here,
-   * so a branch whose ancestor or candidate headers are in another epoch must fail closed.
-   */
-  synchronized boolean usesCurrentLedgerEpoch(
-      LedgerPoint anchor, List<BlockHeader> candidateHeaders) {
-    if (epochs.epochOf(anchor.slot()) != currentEpoch) {
-      return false;
-    }
-    return candidateHeaders.stream()
-        .allMatch(header -> epochs.epochOf(header.slot()) == currentEpoch);
-  }
-
   /** Publish a previously validated candidate only after the chain/sinks successfully switch. */
   synchronized void commitCandidate(Candidate candidate) {
     while (!history.isEmpty() && history.peekLast().point().slot() > candidate.anchor().slot()) {
@@ -614,6 +612,20 @@ public final class HeaderMonitor {
       history.addLast(checkpoint);
     }
     trimHistory();
+  }
+
+  synchronized LiveSnapshot snapshotLiveState() {
+    return new LiveSnapshot(validationState(), new ArrayList<>(history));
+  }
+
+  synchronized void restoreLiveState(LiveSnapshot snapshot) {
+    restoreValidationState(snapshot.state());
+    history.clear();
+    history.addAll(snapshot.checkpoints());
+  }
+
+  long epochOfSlot(long slot) {
+    return epochs.epochOf(slot);
   }
 
   private ValidationState validationState() {

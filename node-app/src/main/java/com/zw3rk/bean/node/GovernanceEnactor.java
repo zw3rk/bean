@@ -31,6 +31,7 @@ import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -79,7 +80,7 @@ public final class GovernanceEnactor implements BlockSink {
   private final long committeeMinSize;
   private final Supplier<GovState> liveGovState;
   private final Supplier<byte[]> currentPParams;
-  private final Consumer<byte[]> enact;
+  private final BiConsumer<Long, byte[]> enact;
 
   private GovRelation govRelation;
   private boolean enacted;
@@ -104,6 +105,47 @@ public final class GovernanceEnactor implements BlockSink {
       Supplier<GovState> liveGovState,
       Supplier<byte[]> currentPParams,
       Consumer<byte[]> enact) {
+    this(
+        epochs,
+        bootstrapEpoch,
+        seed,
+        committeeHotAuthorizations,
+        committeeMinSize,
+        liveGovState,
+        currentPParams,
+        (epoch, pparams) -> enact.accept(pparams));
+  }
+
+  /** Point-aware enactment callback used by production validation history. */
+  public static GovernanceEnactor pointAware(
+      EpochSchedule epochs,
+      long bootstrapEpoch,
+      SnapshotGovState seed,
+      Map<Credential, Optional<Credential>> committeeHotAuthorizations,
+      long committeeMinSize,
+      Supplier<GovState> liveGovState,
+      Supplier<byte[]> currentPParams,
+      BiConsumer<Long, byte[]> enact) {
+    return new GovernanceEnactor(
+        epochs,
+        bootstrapEpoch,
+        seed,
+        committeeHotAuthorizations,
+        committeeMinSize,
+        liveGovState,
+        currentPParams,
+        enact);
+  }
+
+  private GovernanceEnactor(
+      EpochSchedule epochs,
+      long bootstrapEpoch,
+      SnapshotGovState seed,
+      Map<Credential, Optional<Credential>> committeeHotAuthorizations,
+      long committeeMinSize,
+      Supplier<GovState> liveGovState,
+      Supplier<byte[]> currentPParams,
+      BiConsumer<Long, byte[]> enact) {
     this.epochs = epochs;
     this.targetEpoch = bootstrapEpoch + 1;
     this.seed = seed;
@@ -145,7 +187,7 @@ public final class GovernanceEnactor implements BlockSink {
         GovernanceEnactment.enactForEpoch(
             liveGovState.get(), before, govRelation, targetEpoch, inputs);
     if (!Arrays.equals(outcome.pparams(), before)) {
-      enact.accept(outcome.pparams());
+      enact.accept(targetEpoch, outcome.pparams());
       govRelation = outcome.enacted();
       System.out.printf(
           "⚖️  governance enactment at epoch %d: enacted %d action(s), served protocol version now"
