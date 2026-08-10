@@ -17,6 +17,7 @@
 package com.zw3rk.bean.consensus.runtime;
 
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.StrictWireValidation;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.util.List;
 
@@ -46,12 +47,26 @@ public final class ConwayShapedBody {
 
   /** The Conway-shaped transactions of {@code view}. See the class doc for the shape dispatch. */
   public static ConwayBlockBody of(BlockView view) {
+    // Generic replay/sink decoding is deliberately not a live enforcement boundary. Only the
+    // network fetch callers and mempool admission may opt in; otherwise enabling the property
+    // would unexpectedly turn boot replay of already-settled local history into a reject path.
+    return of(view, false);
+  }
+
+  /**
+   * Decode with an explicit H-06 strict-wire posture. The strict checks apply only to a real Conway
+   * segregated body: Dijkstra codecs remain staged and must not accidentally inherit Conway reject
+   * rules.
+   */
+  public static ConwayBlockBody of(BlockView view, boolean strictWireEnforce) {
     List<byte[]> segments = view.bodySegments();
     if (view.isNonSegregatedDijkstra()) {
       return ConwayBlockBody.decodeNonSegregated(segments.get(0));
     }
     // Conway keeps exactly four segments; a legacy segregated ranking block has six — take the
     // Conway-shaped prefix in that case, and the whole list otherwise.
-    return ConwayBlockBody.decode(segments.size() > 4 ? segments.subList(0, 4) : segments);
+    List<byte[]> conwaySegments = segments.size() > 4 ? segments.subList(0, 4) : segments;
+    StrictWireValidation.enforceBlock(conwaySegments, strictWireEnforce && view.isConway());
+    return ConwayBlockBody.decode(conwaySegments);
   }
 }

@@ -24,11 +24,10 @@ import com.zw3rk.bean.cbor.StrictCborReader;
 import java.lang.foreign.MemorySegment;
 
 /**
- * A <b>monitor-mode</b> strict-decode check for the Conway {@code mint} quantity domain (review
- * workstream B2 / DEEP&nbsp;LED-4). It is <em>not</em> wired into any live accept/reject path — it
- * runs <em>alongside</em> the lenient {@link ConwayTx#decodeBody} in the reject-differential
- * harness so a would-be reject can be measured against settled history <b>before</b> a later phase
- * ever flips it to enforce. Nothing here changes what bean admits or diffuses today.
+ * A strict-decode check for the Conway {@code mint} quantity domain (review workstream B2 /
+ * DEEP&nbsp;LED-4). The reject-differential harness runs it in monitor mode; {@link
+ * StrictWireValidation} composes the same check at live admission/follow only behind its explicit
+ * default-off owner gate.
  *
  * <h2>The gap this observes</h2>
  *
@@ -79,9 +78,9 @@ public final class StrictMintQuantityCheck {
    * Returns normally when every mint amount is a valid non-zero signed {@code Int64} (the strict
    * grammar accepts — agreeing with the lenient decoder). Throws {@link
    * com.zw3rk.bean.cbor.CborException} when a mint amount is outside the {@code nonZeroInt64}
-   * domain — i.e. when the strict grammar would reject a body the lenient path accepted. In monitor
-   * mode the harness catches that throw and records it as a divergence; it is never propagated into
-   * a live accept/reject decision.
+   * domain — i.e. when the strict grammar would reject a body the lenient path accepted. The
+   * harness records the throw; the default-off {@link StrictWireValidation} gate may propagate it
+   * when explicitly enabled.
    *
    * @param conwayTxBody the verbatim {@code transaction_body} bytes (as {@link
    *     ConwayBlockBody.BlockTransaction#bodyBytes()} preserves them)

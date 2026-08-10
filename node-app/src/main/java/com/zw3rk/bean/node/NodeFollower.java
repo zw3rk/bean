@@ -27,6 +27,7 @@ import com.zw3rk.bean.diagnostics.UtxoDiagnostics;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.StrictWireValidation;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.Point;
@@ -1247,6 +1248,16 @@ public final class NodeFollower {
    * UTxO. Throws {@link ProtocolException} on any failure. Package-private for unit testing.
    */
   static DecodedBlock validateFetchedBlock(byte[] raw, byte[] expectedHeaderHash, Point point) {
+    return validateFetchedBlock(
+        raw,
+        expectedHeaderHash,
+        point,
+        StrictWireValidation.enforcementConfigured());
+  }
+
+  /** Test/config seam for the independently owner-gated H-06 raw-wire posture. */
+  static DecodedBlock validateFetchedBlock(
+      byte[] raw, byte[] expectedHeaderHash, Point point, boolean strictWireEnforce) {
     BlockView view = BlockView.decode(raw);
     if (!view.isParsed()) {
       // An era bean does not parse (Byron..Babbage backward, or a future arm). Conway and Dijkstra
@@ -1278,7 +1289,7 @@ public final class NodeFollower {
               + "\n"
               + view.bodyHashDiagnostics());
     }
-    return decodedVerifiedFetchedBlock(view, raw.length);
+    return decodedVerifiedFetchedBlock(view, raw.length, strictWireEnforce);
   }
 
   static DecodedBlock validateFetchedBlock(byte[] raw, BlockHeader expectedHeader, Point point) {
@@ -1288,11 +1299,17 @@ public final class NodeFollower {
   }
 
   private static DecodedBlock decodedVerifiedFetchedBlock(BlockView view, int fetchedBytes) {
+    return decodedVerifiedFetchedBlock(
+        view, fetchedBytes, StrictWireValidation.enforcementConfigured());
+  }
+
+  private static DecodedBlock decodedVerifiedFetchedBlock(
+      BlockView view, int fetchedBytes, boolean strictWireEnforce) {
     // Decode the transaction-bearing body — a Conway block, a legacy segregated Leios ranking block
     // (first four segwit segments), or a CIP-176 non-segregated Dijkstra body (a single block_body
     // element). ConwayShapedBody dispatches on the shape so a non-segregated body no longer throws
     // IndexOutOfBounds here (task #184).
-    ConwayBlockBody body = ConwayShapedBody.of(view);
+    ConwayBlockBody body = ConwayShapedBody.of(view, strictWireEnforce);
     emitFetched(view, fetchedBytes); // bean.block.Fetched (bytes received + integrity-checked)
     return new DecodedBlock(view, body);
   }

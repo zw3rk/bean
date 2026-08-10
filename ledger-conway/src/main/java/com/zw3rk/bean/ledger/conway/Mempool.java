@@ -565,6 +565,10 @@ public final class Mempool {
   private AdmissionMode admissionMode = AdmissionMode.STRICT;
   private TxObserver observer = TxObserver.NONE;
 
+  // H-06 owner-gated strict-wire posture. The live gate is deliberately default-off; the setter
+  // is the explicit construction/test seam used before any future owner-authorised flip.
+  private boolean strictWireEnforce = StrictWireValidation.enforcementConfigured();
+
   /**
    * The base UTxO the working overlay is layered over (POOL-1/POOL-4). In a full node this is the
    * <em>live</em> view kept current by followed blocks, so re-wrapping it on {@link #revalidate()}
@@ -767,6 +771,11 @@ public final class Mempool {
    */
   public synchronized void setAdmissionMode(AdmissionMode mode) {
     this.admissionMode = Objects.requireNonNull(mode, "mode");
+  }
+
+  /** Enable or disable the owner-gated strict raw-wire admission checks (default: disabled). */
+  public synchronized void setStrictWireEnforce(boolean enforce) {
+    this.strictWireEnforce = enforce;
   }
 
   /**
@@ -1127,8 +1136,14 @@ public final class Mempool {
                   + " bytes)"),
           TxObserver.Verdict.RESOURCE);
     }
+    boolean dijkstra = dijkstraTip.getAsBoolean();
     Tx tx;
     try {
+      // H-06: inspect the verbatim Conway envelope before the ordinary decoder normalises or
+      // discards validity-relevant wire shapes. The owner gate is explicitly default-off. A
+      // Dijkstra tip is excluded: its native codec remains a staged capability, not a Conway rule
+      // enforcement target (M-06/M-07 deferral).
+      StrictWireValidation.enforceStandalone(standaloneTxCbor, strictWireEnforce && !dijkstra);
       tx = Tx.decode(standaloneTxCbor);
     } catch (RuntimeException e) {
       return observed(
@@ -1148,7 +1163,7 @@ public final class Mempool {
     // — driven by the decoded body/witness/raw parts, never the standalone envelope — is unchanged.
     // A tx already submitted in the 3-element form rebuilds byte-identically; a validation-only tx
     // (no raw bytes) is untouched. Off (verbatim store) on a Conway/pre-fork chain — no regression.
-    if (dijkstraTip.getAsBoolean()) {
+    if (dijkstra) {
       tx = tx.asDijkstraShape();
     }
     byte[] txId = tx.transaction().txId();

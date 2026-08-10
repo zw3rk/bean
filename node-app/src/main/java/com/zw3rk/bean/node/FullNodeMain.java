@@ -47,6 +47,7 @@ import com.zw3rk.bean.ledger.conway.Relay;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.ledger.conway.StrictWireValidation;
 import com.zw3rk.bean.ledger.conway.TxObserver;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
@@ -2989,6 +2990,13 @@ public final class FullNodeMain {
           peers.size(),
           EnforcementPosture.resolvePhase2Enforce(
               enforceValidation, System.getProperty("cardano.bean.phase2.enforce")));
+      System.out.println(
+          " raw-wire: "
+              + (StrictWireValidation.enforcementConfigured()
+                  ? "ENFORCE (owner-gated Conway admission/follow checks)"
+                  : "OFF (set -D"
+                      + StrictWireValidation.ENFORCE_PROPERTY
+                      + "=true only after reject-differential clearance)"));
       // HE-B5: and the honest list of rules bean decodes but does not yet enforce.
       DeferredRules.print();
 

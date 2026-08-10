@@ -26,12 +26,10 @@ import com.zw3rk.bean.cbor.StrictCborReader.DuplicateKeyPolicy;
 import java.lang.foreign.MemorySegment;
 
 /**
- * A <b>monitor-mode</b> strict-decode check for the Conway <b>multiasset</b> map grammar (review
- * workstream B3 / CBOR-03 — strict map grammar, duplicate keys). Like every B-check it is
- * <em>not</em> wired into any live accept/reject path — it runs <em>alongside</em> the lenient
- * {@link ConwayTx#decodeBody} in the reject-differential harness so a would-be reject can be
- * measured against settled history <b>before</b> a later phase ever flips it to enforce. Nothing
- * here changes what bean admits or diffuses today.
+ * A strict-decode check for the Conway <b>multiasset</b> map grammar (review workstream B3 /
+ * CBOR-03 — strict map grammar, duplicate keys). The reject-differential harness runs it in monitor
+ * mode; {@link StrictWireValidation} composes the same check at live admission/follow only behind
+ * its explicit default-off owner gate.
  *
  * <h2>The gap this observes — verified against cardano-ledger, not assumed</h2>
  *
@@ -104,8 +102,8 @@ public final class StrictMapDuplicateKeyCheck {
    * policy-id or asset-name key (the strict grammar accepts — agreeing with the lenient decoder).
    * Throws {@link com.zw3rk.bean.cbor.CborException} when a multiasset map repeats a key —
    * i.e. when the strict grammar would reject a body the lenient path accepted (by merging). In
-   * monitor mode the harness catches that throw and records it as a divergence; it is never
-   * propagated into a live accept/reject decision.
+   * monitor mode the harness records the throw; the default-off {@link StrictWireValidation} gate
+   * may propagate it when explicitly enabled.
    *
    * @param conwayTxBody the verbatim {@code transaction_body} bytes (as {@link
    *     ConwayBlockBody.BlockTransaction#bodyBytes()} preserves them)

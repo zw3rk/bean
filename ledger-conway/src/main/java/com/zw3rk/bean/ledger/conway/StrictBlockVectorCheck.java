@@ -22,14 +22,12 @@ import java.lang.foreign.MemorySegment;
 import java.util.List;
 
 /**
- * A <b>monitor-mode</b> strict-decode check for the Conway block body's four <em>parallel</em>
+ * A strict-decode check for the Conway block body's four <em>parallel</em>
  * segments (review workstream B1 / CBOR-01). Unlike {@link StrictMintQuantityCheck} (a per-{@code
  * transaction_body} check) this is a <b>block-level</b> check: the property it observes is a
- * relationship <em>between</em> the segments, not within any one transaction. It is <em>not</em>
- * wired into any live accept/reject path — it runs <em>alongside</em> the lenient {@link
- * ConwayBlockBody#decode(List)} so a would-be reject can be measured against settled history
- * <b>before</b> a later phase ever flips it to enforce. Nothing here changes what bean admits or
- * diffuses today.
+ * relationship <em>between</em> the segments, not within any one transaction. The
+ * reject-differential harness runs it in monitor mode; {@link StrictWireValidation} composes this
+ * exact check at live follow only behind its explicit default-off owner gate.
  *
  * <h2>The gap this observes</h2>
  *
@@ -87,8 +85,8 @@ public final class StrictBlockVectorCheck {
    * cardinality / index-range grammar. Returns normally when the segments satisfy the node's three
    * invariants (agreeing with the lenient decoder). Throws {@link CborException} when they do not —
    * i.e. when the strict grammar would reject a block body the lenient path accepted. In monitor
-   * mode the harness catches that throw and records it as a divergence; it is never propagated into
-   * a live accept/reject decision.
+   * mode the harness records that throw; the default-off {@link StrictWireValidation} gate may
+   * propagate it when explicitly enabled.
    *
    * @param bodySegments the block-body segments as {@link ConwayBlockBody#decode(List)} takes them
    *     (segment 0 = {@code transaction_bodies}, 1 = {@code transaction_witness_sets}, 2 = {@code

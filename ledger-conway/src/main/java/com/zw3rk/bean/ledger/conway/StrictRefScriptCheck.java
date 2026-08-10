@@ -24,13 +24,10 @@ import com.zw3rk.bean.cbor.StrictCborReader;
 import java.lang.foreign.MemorySegment;
 
 /**
- * A <b>monitor-mode</b> strict-decode check for a Conway {@code TxOut} {@code script_ref} (review
- * workstream B4 / CBOR-04). Like {@link StrictMintQuantityCheck} it is <em>not</em> wired into any
- * live accept/reject path — it runs <em>alongside</em> the lenient {@link ConwayTx#decodeBody} in
- * the reject-differential harness so a would-be reject can be measured against settled history
- * <b>before</b> a later phase ever flips it to enforce. Nothing here changes what bean admits,
- * diffuses or fees today; the live {@link ConwayOutputCodec} stays fail-open until an owner-gated
- * monitor→enforce flip.
+ * A strict-decode check for a Conway {@code TxOut} {@code script_ref} (review workstream B4 /
+ * CBOR-04). The reject-differential harness runs it in monitor mode; {@link StrictWireValidation}
+ * composes the same check at live admission/follow only behind its explicit default-off owner gate.
+ * The ordinary {@link ConwayOutputCodec} remains unchanged.
  *
  * <h2>The gap this observes — a fail-<em>open</em>, not just over-acceptance</h2>
  *
@@ -136,8 +133,8 @@ public final class StrictRefScriptCheck {
    * com.zw3rk.bean.cbor.CborException} (or another {@link RuntimeException}) when a {@code
    * script_ref} is one the node's {@code decodeCIC "Script"} would reject — i.e. when the strict
    * grammar would reject a body the lenient path accepted (by swallowing the script to {@code
-   * RefScript.NONE} / a zero fee size). In monitor mode the harness catches that throw and records
-   * it as a divergence; it is never propagated into a live accept/reject decision.
+   * RefScript.NONE} / a zero fee size). The harness records the throw; the default-off {@link
+   * StrictWireValidation} gate may propagate it when explicitly enabled.
    *
    * @param conwayTxBody the verbatim {@code transaction_body} bytes (as {@link
    *     ConwayBlockBody.BlockTransaction#bodyBytes()} preserves them)

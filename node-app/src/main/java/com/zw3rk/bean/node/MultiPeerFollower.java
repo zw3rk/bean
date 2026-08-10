@@ -20,6 +20,7 @@ import com.zw3rk.bean.consensus.CandidateFragment;
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SelectView;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.StrictWireValidation;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.ChainReader;
@@ -27,6 +28,7 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
@@ -717,8 +719,8 @@ public final class MultiPeerFollower {
    * 3/6/9. With the snapshot's {@code active = hot < established = connected}, the governor's
    * over-active {@code DemoteHot} fires against the HOT set by quality whenever it exceeds the
    * ceiling — the warm/hot quality trim. (The big trio is not read by {@link
-   * com.zw3rk.bean.network.protocols.peerselection.PeerSelectionGovernor#decide}; it
-   * documents the intended backbone reservation.)
+   * com.zw3rk.bean.network.protocols.peerselection.PeerSelectionGovernor#decide}; it documents
+   * the intended backbone reservation.)
    */
   static PeerSelectionTargets warmPoolTargets(int hotTarget) {
     int active = Math.max(1, hotTarget);
@@ -4520,6 +4522,11 @@ public final class MultiPeerFollower {
         try {
           verified =
               FetchedBlockVerifier.verify(fetchedBody, h, Point.at(h.slot(), h.headerHash()));
+          // H-06: the multi-peer network fetch is the other live follow boundary. Inspect Conway
+          // bytes before they enter ChainDb; do not apply Conway reject rules to staged Dijkstra
+          // codecs. Generic local replay remains unaffected.
+          enforceStrictWireForFetchedBlock(
+              verified.view(), StrictWireValidation.enforcementConfigured());
         } catch (RuntimeException corrupt) {
           logFetchFailure(
               headers,
@@ -4550,6 +4557,11 @@ public final class MultiPeerFollower {
       }
       return Optional.of(out);
     };
+  }
+
+  /** Package-visible construction-site seam for the multi-peer H-06 fetched-body boundary. */
+  static void enforceStrictWireForFetchedBlock(BlockView view, boolean enforce) {
+    StrictWireValidation.enforceBlock(view.bodySegments(), enforce && view.isConway());
   }
 
   /** Re-wrap a bare Praos header as the ns8 era-tagged form {@code [eraIndex, #6.24(header)]}. */

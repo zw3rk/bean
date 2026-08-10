@@ -25,12 +25,10 @@ import com.zw3rk.bean.cbor.StrictCborReader;
 import java.lang.foreign.MemorySegment;
 
 /**
- * A <b>monitor-mode</b> strict-decode check for the Conway {@code redeemer_tag} enum domain (review
- * workstream B2 / CBOR-02, numeric/enum domain). Like {@link StrictMintQuantityCheck} it is
- * <em>not</em> wired into any live accept/reject path — it runs <em>alongside</em> the lenient
- * {@link ConwayTx#decodeWitnessSet} in the reject-differential harness so a would-be reject can be
- * measured against settled history <b>before</b> a later phase ever flips it to enforce. Nothing
- * here changes what bean admits or diffuses today.
+ * A strict-decode check for the Conway {@code redeemer_tag} enum domain (review workstream B2 /
+ * CBOR-02, numeric/enum domain). The reject-differential harness runs it in monitor mode; {@link
+ * StrictWireValidation} composes the same check at live admission/follow only behind its explicit
+ * default-off owner gate.
  *
  * <h2>The gap this observes</h2>
  *
@@ -105,8 +103,8 @@ public final class StrictRedeemerTagCheck {
    * decoder) or when the witness set carries no redeemers. Throws {@link
    * com.zw3rk.bean.cbor.CborException} when a tag is outside the enum — i.e. when the strict
    * grammar would reject a witness set the lenient path accepted (the aliased {@code ≥ 2^32} tag).
-   * In monitor mode the harness catches that throw and records it as a divergence; it is never
-   * propagated into a live accept/reject decision.
+   * The harness records the throw; the default-off {@link StrictWireValidation} gate may propagate
+   * it when explicitly enabled.
    *
    * @param witnessSetBytes the verbatim {@code witness_set} bytes (as {@link
    *     ConwayBlockBody.BlockTransaction#witnessBytes()} preserves them)
