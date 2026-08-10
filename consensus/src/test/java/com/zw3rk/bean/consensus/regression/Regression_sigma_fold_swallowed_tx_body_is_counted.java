@@ -74,15 +74,15 @@ import org.junit.jupiter.api.Test;
  * SigmaFoldCensus} that the node's periodic status lines re-report for as long as it runs.
  *
  * <p><b>Reachability, established rather than assumed.</b> {@code ConwayBlockBody.decode} already
- * calls {@code ConwayTx.decodeBody} on every ranking-block transaction, so an RB body that cannot be
- * decoded fails the <em>block</em> decode and {@code applyDecodedBlock} refuses the whole block —
- * that path is already fail-closed, and {@link #anUndecodableRankingBlockBodyStillFailsClosed} pins
- * it so nobody widens it. The swallow is reached (a) by every <b>Endorser-Block</b> body, whose raw
- * bytes are <em>not</em> pre-decoded — the #173 defect above, live on magic-164 — and (b) on the RB
- * path by a failure in {@code StakeDelegationCerts.fromTxBody} (a σ-only certificate decoder,
- * independent of the transaction decoder) or in the mutation itself. Both remaining classes are
- * σ-pipeline-specific defects, which is exactly the σ-6 class: a divergence only the stake pipeline
- * can produce, and previously the only one nothing could see.
+ * calls {@code ConwayTx.decodeBody} on every ranking-block transaction, so an RB body that cannot
+ * be decoded fails the <em>block</em> decode and {@code applyDecodedBlock} refuses the whole block
+ * — that path is already fail-closed, and {@link #anUndecodableRankingBlockBodyStillFailsClosed}
+ * pins it so nobody widens it. The swallow is reached (a) by every <b>Endorser-Block</b> body,
+ * whose raw bytes are <em>not</em> pre-decoded — the #173 defect above, live on magic-164 — and (b)
+ * on the RB path by a failure in {@code StakeDelegationCerts.fromTxBody} (a σ-only certificate
+ * decoder, independent of the transaction decoder) or in the mutation itself. Both remaining
+ * classes are σ-pipeline-specific defects, which is exactly the σ-6 class: a divergence only the
+ * stake pipeline can produce, and previously the only one nothing could see.
  *
  * <p>Everything below drives the <b>production path</b> ({@code applyBlock}), because the defect is
  * precisely that a block commits with a hole in it.
@@ -137,14 +137,15 @@ final class Regression_sigma_fold_swallowed_tx_body_is_counted {
     LedgerStateTracker t = new LedgerStateTracker();
     assertTrue(t.sigmaFoldCensus().clean(), "a fresh tracker has folded everything it was handed");
 
-    t.applyBlock(
-        point(100L), dijkstraBlock(100L, filled(32, 0xC0)), List.of(undecodableBody()));
+    t.applyBlock(point(100L), dijkstraBlock(100L, filled(32, 0xC0)), List.of(undecodableBody()));
 
     SigmaFoldCensus census = t.sigmaFoldCensus();
     assertEquals(1, census.total(), "the dropped transaction must be counted");
     assertEquals(1, census.dropped(), "a decode-phase failure mutated nothing — a clean drop");
     assertEquals(0, census.partial(), "nothing was half-applied");
     assertFalse(census.clean(), "the census must report this node's σ as diverged");
+    assertFalse(
+        t.sigmaDependentStateReady(), "leadership/admission must quarantine the divergent state");
   }
 
   /**
@@ -157,8 +158,7 @@ final class Regression_sigma_fold_swallowed_tx_body_is_counted {
     assertNull(
         t.sigmaFoldCensus().alarmLine(), "a healthy node must add no noise to the status loop");
 
-    t.applyBlock(
-        point(100L), dijkstraBlock(100L, filled(32, 0xC0)), List.of(undecodableBody()));
+    t.applyBlock(point(100L), dijkstraBlock(100L, filled(32, 0xC0)), List.of(undecodableBody()));
 
     String alarm = t.sigmaFoldCensus().alarmLine();
     assertNotNull(alarm, "once σ has a hole the status loop must say so on every tick");
@@ -167,8 +167,8 @@ final class Regression_sigma_fold_swallowed_tx_body_is_counted {
   }
 
   /**
-   * The other half of the boundary: an RB body that cannot be decoded is <b>not</b> swallowed at all
-   * — {@code ConwayBlockBody.decode} decodes every transaction eagerly, so the failure happens
+   * The other half of the boundary: an RB body that cannot be decoded is <b>not</b> swallowed at
+   * all — {@code ConwayBlockBody.decode} decodes every transaction eagerly, so the failure happens
    * during the block decode, {@code applyDecodedBlock} rolls its frame back and rethrows, and the
    * block is refused outright. Pinned so the fold's best-effort posture is never widened to cover
    * ranking-block transactions, where fail-closed is both correct and already in force.
@@ -204,6 +204,7 @@ final class Regression_sigma_fold_swallowed_tx_body_is_counted {
         t.ledgerState().delegatedPool(Credential.keyHash(staker)),
         "the delegation must still fold exactly as before");
     assertTrue(t.sigmaFoldCensus().clean(), "a successful fold must not register a drop");
+    assertTrue(t.sigmaDependentStateReady(), "a clean deterministic fold remains live");
     assertNull(t.sigmaFoldCensus().alarmLine());
   }
 
@@ -238,18 +239,15 @@ final class Regression_sigma_fold_swallowed_tx_body_is_counted {
 
   /**
    * An Endorser-Block-carried body is labelled separately (#167). A real EB tx is as load-bearing
-   * for σ as an RB one, but the {@code --leios-wire demo} wire also diffuses synthetic payloads that
-   * were never Conway transactions — so the label is what lets an operator tell "the demo wire is
-   * noisy" from "we are dropping chain transactions".
+   * for σ as an RB one, but the {@code --leios-wire demo} wire also diffuses synthetic payloads
+   * that were never Conway transactions — so the label is what lets an operator tell "the demo wire
+   * is noisy" from "we are dropping chain transactions".
    */
   @Test
   void anUndecodableEndorserBlockBodyIsCountedAndLabelledSeparately() {
     LedgerStateTracker t = new LedgerStateTracker();
 
-    t.applyBlock(
-        point(100L),
-        dijkstraBlock(100L, filled(32, 0xC0)),
-        List.of(undecodableBody()));
+    t.applyBlock(point(100L), dijkstraBlock(100L, filled(32, 0xC0)), List.of(undecodableBody()));
 
     assertEquals(1, t.sigmaFoldCensus().total());
     assertTrue(

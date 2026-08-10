@@ -271,4 +271,24 @@ final class MempoolTxProviderLockFreeServeTest {
         java.util.HexFormat.of().formatHex(served.get(0).txId()),
         "the served entry is the local-origin tx, not the withheld relayed one");
   }
+
+  @Test
+  @DisplayName("a duplicate local submission immediately republishes relaxed diffusion eligibility")
+  void localResubmissionImmediatelyUpgradesTheLockFreeOriginSnapshot() {
+    Mempool mempool = Mempool.witnessesValid(1 << 20);
+    byte[] cbor = standaloneTx(filled(32, 0x03));
+    MempoolTxProvider provider = new MempoolTxProvider(mempool);
+
+    assertTrue(mempool.admit(cbor, false) instanceof Mempool.Accepted);
+    assertTrue(provider.entriesFrom(0, 10).isEmpty(), "a relayed relaxed tx stays withheld");
+
+    assertTrue(mempool.admit(cbor, true) instanceof Mempool.Accepted);
+    List<TxProvider.Entry> served = provider.entriesFrom(0, 10);
+
+    assertEquals(1, mempool.size(), "the origin upgrade is idempotent, not a duplicate insert");
+    assertEquals(1, served.size(), "the local upgrade is visible without another held-set change");
+    assertEquals(
+        java.util.HexFormat.of().formatHex(Mempool.Tx.decode(cbor).transaction().txId()),
+        java.util.HexFormat.of().formatHex(served.get(0).txId()));
+  }
 }

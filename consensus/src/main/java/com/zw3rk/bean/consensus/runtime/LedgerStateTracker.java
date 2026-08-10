@@ -461,6 +461,15 @@ public final class LedgerStateTracker
   }
 
   /**
+   * Whether this state may drive leadership and stateful admission. Follow remains live after a
+   * fold gap, but the monotone census quarantines every σ-dependent decision until a deterministic
+   * restart/refold publishes a fresh, clean tracker.
+   */
+  public boolean sigmaDependentStateReady() {
+    return ledgerState.sigmaFoldCensus().clean();
+  }
+
+  /**
    * Flip the σ-fold failure posture: {@code false} (the default) = MONITOR — count, banner, and
    * keep folding; {@code true} = ENFORCE — rethrow, so {@link #applyDecodedBlock} rolls the block
    * back and the follow rewinds rather than carrying a known-divergent σ. Mirrors Gate B's
@@ -638,6 +647,7 @@ public final class LedgerStateTracker
     return com.zw3rk.bean.ledger.conway.CertState.registeredPools(
         ledgerState.registeredPoolIds());
   }
+
   /**
    * The reward-account resolver for the withdrawal drain rule (#204) — <b>this</b> is the
    * production boundary the mempool and forge wire, never the raw {@link LedgerState}.

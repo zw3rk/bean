@@ -1174,8 +1174,8 @@ public final class ProducerService {
                             : scheduleProvider.leadersAt(slot);
                     List<PoolForge> outcomes =
                         scheduled.isPresent()
-                            ? produceScheduled(pools, scheduled.get(), clock, mayForge)
-                            : produceAll(pools, clock, mayForge);
+                            ? produceScheduledForLocalSlot(pools, scheduled.get(), clock, mayForge)
+                            : produceAllForLocalSlot(pools, clock, mayForge);
                     // #165 (FT2): the ANNOUNCE instant — sampled the moment produce() (which
                     // announces first, #141) returns, BEFORE the per-outcome bookkeeping below.
                     // This
@@ -1290,10 +1290,7 @@ public final class ProducerService {
    * chain-level gate — identical for every pool, so it is checked ONCE here; a veto returns one
    * observable {@code CHAIN_VETO} outcome per pool and {@code produce()} is never called. Pure-ish
    * (no sleep, no I/O), so the "forge every leader, not just one" contract is unit-testable with
-   * stub producers. The first successful forge ends the pass: this node has one linear local chain,
-   * so invoking a second pool in the same slot could only produce an invalid same-slot child. Later
-   * pools remain observable as {@link BlockProducer.OutcomeReason#LOCAL_SLOT_SUPPRESSED}. (#104,
-   * M-08)
+   * stub producers. (#104)
    */
   public static List<PoolForge> produceAll(
       List<PoolProducer> pools, Clock clock, BooleanSupplier mayForge) {
@@ -1306,15 +1303,34 @@ public final class ProducerService {
       return vetoed;
     }
     List<PoolForge> outcomes = new ArrayList<>(pools.size());
+    for (PoolProducer pp : pools) {
+      outcomes.add(produceOne(pp, clock, null));
+    }
+    return outcomes;
+  }
+
+  /**
+   * Production variant: this node has one linear local chain, so one successful forge ends slot.
+   */
+  static List<PoolForge> produceAllForLocalSlot(
+      List<PoolProducer> pools, Clock clock, BooleanSupplier mayForge) {
+    List<PoolForge> outcomes = new ArrayList<>(pools.size());
+    if (mayForge != null && !mayForge.getAsBoolean()) {
+      for (PoolProducer pp : pools) {
+        outcomes.add(
+            new PoolForge(pp, Optional.empty(), 0L, BlockProducer.OutcomeReason.CHAIN_VETO, null));
+      }
+      return outcomes;
+    }
     boolean forged = false;
     for (PoolProducer pp : pools) {
       if (forged) {
         outcomes.add(suppressed(pp, null));
-        continue;
+      } else {
+        PoolForge outcome = produceOne(pp, clock, null);
+        outcomes.add(outcome);
+        forged = outcome.forged().isPresent();
       }
-      PoolForge outcome = produceOne(pp, clock, null);
-      outcomes.add(outcome);
-      forged = outcome.forged().isPresent();
     }
     return outcomes;
   }
@@ -1351,17 +1367,10 @@ public final class ProducerService {
       return vetoed;
     }
     List<PoolForge> outcomes = new ArrayList<>(pools.size());
-    boolean forged = false;
     for (int i = 0; i < pools.size(); i++) {
       PoolProducer pp = pools.get(i);
       if (elected[i]) {
-        if (forged) {
-          outcomes.add(suppressed(pp, true));
-        } else {
-          PoolForge outcome = produceOne(pp, clock, true);
-          outcomes.add(outcome);
-          forged = outcome.forged().isPresent();
-        }
+        outcomes.add(produceOne(pp, clock, true));
       } else {
         // NOT elected this slot: no produce(), no VRF. Report "did not lead" for telemetry parity.
         outcomes.add(
@@ -1371,13 +1380,46 @@ public final class ProducerService {
     return outcomes;
   }
 
+  /** Schedule-driven production variant with the same one-local-block-per-slot invariant. */
+  static List<PoolForge> produceScheduledForLocalSlot(
+      List<PoolProducer> pools, int[] leaderIndices, Clock clock, BooleanSupplier mayForge) {
+    boolean[] elected = scheduledLeaders(pools.size(), leaderIndices);
+    if (mayForge != null && !mayForge.getAsBoolean()) {
+      List<PoolForge> vetoed = new ArrayList<>(pools.size());
+      for (int i = 0; i < pools.size(); i++) {
+        vetoed.add(
+            new PoolForge(
+                pools.get(i),
+                Optional.empty(),
+                0L,
+                elected[i]
+                    ? BlockProducer.OutcomeReason.FORGE_VETO
+                    : BlockProducer.OutcomeReason.NOT_LED,
+                elected[i]));
+      }
+      return vetoed;
+    }
+    List<PoolForge> outcomes = new ArrayList<>(pools.size());
+    boolean forged = false;
+    for (int i = 0; i < pools.size(); i++) {
+      PoolProducer pp = pools.get(i);
+      if (!elected[i]) {
+        outcomes.add(
+            new PoolForge(pp, Optional.empty(), 0L, BlockProducer.OutcomeReason.NOT_LED, false));
+      } else if (forged) {
+        outcomes.add(suppressed(pp, true));
+      } else {
+        PoolForge outcome = produceOne(pp, clock, true);
+        outcomes.add(outcome);
+        forged = outcome.forged().isPresent();
+      }
+    }
+    return outcomes;
+  }
+
   private static PoolForge suppressed(PoolProducer pool, Boolean eligibleLed) {
     return new PoolForge(
-        pool,
-        Optional.empty(),
-        0L,
-        BlockProducer.OutcomeReason.LOCAL_SLOT_SUPPRESSED,
-        eligibleLed);
+        pool, Optional.empty(), 0L, BlockProducer.OutcomeReason.LOCAL_SLOT_SUPPRESSED, eligibleLed);
   }
 
   /**
@@ -1475,12 +1517,11 @@ public final class ProducerService {
 
   /**
    * Emit one forged block's telemetry: the JFR {@code Forged} event, the {@link
-   * com.zw3rk.bean.node.LatencyStats} samples, the forge-metrics CSV row, the {@code ⚒️
-   * forged block …} line, and the post-forge {@code onForged} hook (e.g. the mempool drain). {@code
-   * now} is the slot's sampled wall-clock instant (for the {@code wake} split); {@code
-   * produceNanos} is how long this pool's {@code produce()} took (the {@code work} split). {@code
-   * producedAt} is the announce instant (produce() completion) that anchors {@code total_ms}
-   * (#165).
+   * com.zw3rk.bean.node.LatencyStats} samples, the forge-metrics CSV row, the {@code ⚒️ forged
+   * block …} line, and the post-forge {@code onForged} hook (e.g. the mempool drain). {@code now}
+   * is the slot's sampled wall-clock instant (for the {@code wake} split); {@code produceNanos} is
+   * how long this pool's {@code produce()} took (the {@code work} split). {@code producedAt} is the
+   * announce instant (produce() completion) that anchors {@code total_ms} (#165).
    */
   private static void emitForgedMetrics(
       PoolProducer pp,

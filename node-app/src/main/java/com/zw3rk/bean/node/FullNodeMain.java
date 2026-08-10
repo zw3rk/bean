@@ -1216,6 +1216,9 @@ public final class FullNodeMain {
       // σ-fold census — including any drop the boot replay already recorded on this same
       // LedgerState — is re-reported every 30s instead of scrolling away.
       sigmaFoldReport.set(ledgerStateTracker);
+      if (ledgerStateTracker != null) {
+        mempool.setSigmaDependentStateReady(ledgerStateTracker::sigmaDependentStateReady);
+      }
 
       // #204: publish the live reward/registration state to everything that decides withdrawals.
       // The tracker — not the raw LedgerState — is the production boundary: LedgerState is

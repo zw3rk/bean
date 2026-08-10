@@ -375,6 +375,103 @@ final class ProducerWiring {
     return mempool.forgeSnapshot();
   }
 
+  /**
+   * The production forge-body supplier. Its mempool count and body come from one immutable,
+   * lock-free snapshot; every log write is submitted to the shared non-blocking telemetry drain.
+   */
+  static java.util.function.LongFunction<List<RawTx>> productionForgeBodySupplier(
+      Mempool mempool,
+      java.util.concurrent.atomic.AtomicBoolean warnedRelaxed,
+      java.util.function.Supplier<BlockPacker.Limits> liveLimits,
+      java.util.function.IntSupplier protocolMajor,
+      java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource,
+      java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedEbOverflow,
+      java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> telemetry) {
+    return slot -> {
+      boolean armed = mempool != null && mempool.isFullValidationEnabled();
+      List<Mempool.Tx> heldSnapshot = mempool == null ? List.of() : mempool.forgeSnapshot();
+      int held = heldSnapshot.size();
+      ForgeTelemetrySink configured = telemetry == null ? null : telemetry.get();
+      ForgeTelemetrySink sink = configured == null ? ForgeTelemetrySink.DIRECT : configured;
+      if (!armed) {
+        if (mempool != null
+            && (warnedRelaxed == null || warnedRelaxed.compareAndSet(false, true))) {
+          sink.submit(
+              () ->
+                  System.err.println(
+                      "⚒️  WARNING: mempool is not full-validation backed; forging empty block/EB"
+                          + " bodies until live UTxO + pparams validation is armed"));
+        }
+        capturedEbOverflow.set(List.of());
+        submitForgeBodyTelemetry(sink, slot, false, held, 0, 0, 0, held > 0);
+        return List.of();
+      }
+      if (heldSnapshot.isEmpty()) {
+        capturedEbOverflow.set(List.of());
+        submitForgeBodyTelemetry(sink, slot, true, 0, 0, 0, 0, false);
+        return List.of();
+      }
+      BlockPacker.Packed<Mempool.Tx> packed =
+          packForForgeRechecked(
+              heldSnapshot,
+              liveLimits.get(),
+              extraBodyBytesForForge(protocolMajor.getAsInt(), leiosCertSource, slot),
+              mempool.rewardAccountsView(),
+              mempool.forgeValidationState());
+      List<Mempool.Tx> overflow = ebOverflowShare(heldSnapshot, packed.selected());
+      capturedEbOverflow.set(overflow);
+      submitForgeBodyTelemetry(
+          sink,
+          slot,
+          true,
+          held,
+          packed.rawTxs().size(),
+          packed.bodySize(),
+          overflow.size(),
+          false);
+      int dropped = packed.droppedForSize() + packed.droppedForExUnits();
+      if (dropped > 0) {
+        sink.submit(
+            () ->
+                System.out.printf(
+                    "⚒️  packed %d/%d tx(s), body=%d bytes, exUnits=[%d,%d], dropped size=%d,"
+                        + " exUnits=%d%n",
+                    packed.rawTxs().size(),
+                    heldSnapshot.size(),
+                    packed.bodySize(),
+                    packed.exUnitsMem(),
+                    packed.exUnitsSteps(),
+                    packed.droppedForSize(),
+                    packed.droppedForExUnits()));
+      }
+      return packed.rawTxs();
+    };
+  }
+
+  private static void submitForgeBodyTelemetry(
+      ForgeTelemetrySink sink,
+      long slot,
+      boolean armed,
+      int held,
+      int packed,
+      long bodyBytes,
+      int ebOverflow,
+      boolean relaxedWithTxs) {
+    sink.submit(
+        () ->
+            System.out.printf(
+                "🌿 forge tick slot=%d armed=%b mempool=%d packed=%d body=%dB ebOverflow=%d%s%n",
+                slot,
+                armed,
+                held,
+                packed,
+                bodyBytes,
+                ebOverflow,
+                relaxedWithTxs
+                    ? " — RELAXED-WITH-TXS: forging EMPTY despite held txs (arming missed)"
+                    : ""));
+  }
+
   static long extraBodyBytesForForge(
       int protocolMajor,
       java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource,
@@ -454,6 +551,30 @@ final class ProducerWiring {
       // Short-circuit: a single-peer SKIP wins (defer to the follow loop's reorg); otherwise the
       // veto's verdict — carrying the tip to build on — is the result.
       return skip.forge() ? vetoGate.decide(leaderSlot, tip) : skip;
+    };
+  }
+
+  /**
+   * Quarantine leadership after a σ-fold gap without stopping the follow loop. A fresh tracker is
+   * the only recovery boundary: its monotone census is clean after deterministic replay, while a
+   * tracker that has skipped a body can never silently become forgeable again.
+   */
+  static java.util.function.BooleanSupplier composeSigmaReadiness(
+      java.util.function.BooleanSupplier inner,
+      com.zw3rk.bean.consensus.runtime.LedgerStateTracker tracker) {
+    java.util.concurrent.atomic.AtomicBoolean warned =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
+    return () -> {
+      if (tracker != null && !tracker.sigmaDependentStateReady()) {
+        if (warned.compareAndSet(false, true)) {
+          System.err.println(
+              "⚒️  not forging: σ-dependent ledger state is quarantined after a fold failure;"
+                  + " follow remains live, deterministic refold/restart required");
+        }
+        return false;
+      }
+      warned.set(false);
+      return inner == null || inner.getAsBoolean();
     };
   }
 
@@ -942,7 +1063,7 @@ final class ProducerWiring {
     // MultiPeerSelection with ChainOrder.conway()), so the forge gate's equal-height VRF tiebreak
     // and fork choice can never disagree. Immutable — shared freely across the forge threads.
     final ChainOrder forgeChainOrder = ChainOrder.conway();
-    java.util.function.BooleanSupplier mayForge =
+    java.util.function.BooleanSupplier chainMayForge =
         () -> {
           // #142/#137: the legacy CHAIN-LEVEL skips (the caught-up gate + the #101 fork-choice
           // gate) apply whenever ForgeSyncGate.legacySkipsActive(mode) holds — i.e. in OFF AND
@@ -1152,6 +1273,7 @@ final class ProducerWiring {
           }
           return true;
         };
+    java.util.function.BooleanSupplier mayForge = composeSigmaReadiness(chainMayForge, tracker);
     // #137 event-driven forge veto: the leader-only forgeable gate installed on each pool's
     // ForgeLoop (consulted inside forgeSlot, AFTER leadership + the KES window — so it runs only
     // when bean actually leads this slot, the one point that knows it). OFF ⇒ null (no gate; the
@@ -1448,63 +1570,14 @@ final class ProducerWiring {
         java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedEbOverflow =
             new java.util.concurrent.atomic.AtomicReference<>(List.of());
         java.util.function.LongFunction<List<RawTx>> pendingTxs =
-            slot -> {
-              // Defect A observability: the forge-time decision made self-explaining. `armed` is
-              // the
-              // forge-safety gate (full validation over a live UTxO); `held` is what the mempool
-              // actually holds. A relaxed mempool that HOLDS txs and forges empty is the bug state
-              // (an empty body despite pending txs) — surfaced explicitly so it is never ambiguous
-              // on the 🌿/⚒️ log, rather than hidden behind a once-per-pool warning.
-              boolean armed = mempool != null && mempool.isFullValidationEnabled();
-              int held = mempool == null ? 0 : mempool.size();
-              List<Mempool.Tx> snapshot =
-                  forgeableMempoolSnapshot(mempool, warnedRelaxedMempoolForge);
-              if (snapshot.isEmpty()) {
-                capturedEbOverflow.set(List.of());
-                System.out.printf(
-                    "🌿 forge tick slot=%d armed=%b mempool=%d packed=0 body=0B%s%n",
-                    slot,
-                    armed,
-                    held,
-                    (!armed && held > 0)
-                        ? " — RELAXED-WITH-TXS: forging EMPTY despite held txs (arming missed)"
-                        : "");
-                return List.of();
-              }
-              BlockPacker.Limits limits = liveBlockPackingLimits.get();
-              BlockPacker.Packed<Mempool.Tx> packed =
-                  packForForgeRechecked(
-                      snapshot,
-                      limits,
-                      extraBodyBytesForForge(
-                          protocolMajorForForge.getAsInt(), leiosCertSource, slot),
-                      mempool == null ? null : mempool.rewardAccountsView(),
-                      mempool == null ? null : mempool.forgeValidationState());
-              capturedEbOverflow.set(ebOverflowShare(snapshot, packed.selected()));
-              System.out.printf(
-                  "🌿 forge tick slot=%d armed=%b mempool=%d packed=%d/%d body=%dB ebOverflow=%d%n",
-                  slot,
-                  armed,
-                  held,
-                  packed.rawTxs().size(),
-                  snapshot.size(),
-                  packed.bodySize(),
-                  capturedEbOverflow.get().size());
-              int dropped = packed.droppedForSize() + packed.droppedForExUnits();
-              if (dropped > 0) {
-                System.out.printf(
-                    "⚒️  packed %d/%d tx(s), body=%d bytes, exUnits=[%d,%d], dropped size=%d,"
-                        + " exUnits=%d%n",
-                    packed.rawTxs().size(),
-                    snapshot.size(),
-                    packed.bodySize(),
-                    packed.exUnitsMem(),
-                    packed.exUnitsSteps(),
-                    packed.droppedForSize(),
-                    packed.droppedForExUnits());
-              }
-              return packed.rawTxs();
-            };
+            productionForgeBodySupplier(
+                mempool,
+                warnedRelaxedMempoolForge,
+                liveBlockPackingLimits,
+                protocolMajorForForge,
+                leiosCertSource,
+                capturedEbOverflow,
+                monitorForgeVetoTelemetry);
         java.util.function.Consumer<com.zw3rk.bean.consensus.ForgeLoop.Forged> onForged =
             forged -> {
               // Diffusion timing: start tracking this block's fan-out the instant it's forged, so

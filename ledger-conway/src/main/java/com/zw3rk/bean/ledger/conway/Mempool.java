@@ -511,15 +511,15 @@ public final class Mempool {
    * #snapshot()} is called once per TxSubmission2 {@code RequestTxIds} round per peer; on an idle
    * mempool that was a full {@code List.copyOf} every round. {@code List.copyOf} is already an
    * unmodifiable list (safe to share across callers/threads under the monitor), so caching it and
-   * returning the same instance while the contents are unchanged collapses those repeated rounds
-   * into one copy. Keyed on {@code contentVersion} — a dedicated counter bumped on <em>every</em>
-   * structural mutation (add, remove, drop, evict, clear), NOT on {@link #changeVersion} (which
-   * bumps only on accept to wake {@link #awaitChange} on growth) — so the cache also invalidates on
-   * removes/drops/evictions.
+   * returning the same instance while the contents and origin eligibility are unchanged collapses
+   * those repeated rounds into one copy. Keyed on {@code contentVersion} — a dedicated counter
+   * bumped on every structural mutation (add, remove, drop, evict, clear) and on a relayed-to-local
+   * origin upgrade, NOT on {@link #changeVersion} (which is the waiter signal) — so both halves of
+   * the published snapshot pair invalidate together.
    */
   // Monotone counter bumped on every structural mutation of `accepted` (via the putAccepted/
-  // removeAccepted/clearAccepted funnels). It keys the snapshot cache below (both the synchronized
-  // snapshot() readers and the lock-free forge publish); always accessed under the monitor.
+  // removeAccepted/clearAccepted funnels) and when an existing tx becomes local-origin. It keys
+  // both the tx-list and origin snapshots below; always accessed under the monitor.
   private long contentVersion;
 
   /**
@@ -638,6 +638,10 @@ public final class Mempool {
    * unchanged, byte-preserving behaviour.
    */
   private java.util.function.BooleanSupplier dijkstraTip = () -> false;
+
+  // M-03: a dirty σ fold must not authorize stateful admission. The follow is deliberately not
+  // gated; a clean deterministic refold/restart supplies a fresh true predicate.
+  private java.util.function.BooleanSupplier sigmaDependentStateReady = () -> true;
 
   /** A full-validation mempool over the current tip UTxO. */
   public Mempool(
@@ -860,6 +864,12 @@ public final class Mempool {
   public synchronized void setGovStateSource(Supplier<GovState> govStateSource) {
     this.govStateSource = govStateSource;
     updateForgeValidationSources();
+  }
+
+  /** Wire the live σ-fold quarantine predicate; null restores the standalone/test default. */
+  public synchronized void setSigmaDependentStateReady(
+      java.util.function.BooleanSupplier stateReady) {
+    this.sigmaDependentStateReady = stateReady == null ? () -> true : stateReady;
   }
 
   /** Arm fail-closed governance validation after the production source has been wired. */
@@ -1184,6 +1194,13 @@ public final class Mempool {
   }
 
   private Result admitInternal(byte[] standaloneTxCbor, boolean localOrigin) {
+    if (fullValidation && !sigmaDependentStateReady.getAsBoolean()) {
+      return observed(
+          standaloneTxCbor,
+          null,
+          new Rejected("σ-dependent ledger state is quarantined pending deterministic refold"),
+          TxObserver.Verdict.RESOURCE);
+    }
     // POOL-6: reject an oversized blob before spending decode/validation effort on it. The mux caps
     // a single message at 16 MiB; a valid Conway tx is at most maxTxSize (tens of KB), so a 1 MiB
     // ceiling is far above any real tx yet bounds wasted work on a hostile submission.
@@ -1234,6 +1251,7 @@ public final class Mempool {
       // already held — accept idempotently. A local re-submission upgrades a previously-relayed tx
       // to local-origin so it starts diffusing in relaxed mode (LF-7 / #186).
       if (localOrigin && localOriginIds.add(HEX.formatHex(txId))) {
+        contentVersion++; // L-01: invalidate the paired lock-free origin snapshot immediately
         bumpChangeVersion(); // its diffusion eligibility changed — wake TxSubmission2 waiters
       }
       return observed(standaloneTxCbor, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
@@ -2479,10 +2497,12 @@ public final class Mempool {
    * T22: republish {@link #cachedSnapshot} for the lock-free {@link #forgeSnapshot()} reader, as a
    * fresh immutable copy of the held set. Called under the monitor at the end of every mutating
    * operation. Guarded on {@link #contentVersion}: a call after a no-op (a rejected admit, an empty
-   * remove) does nothing, and — since it runs once per top-level operation rather than per
-   * eviction/rebuild step — the amortized cost is one {@code List.copyOf} per committed mutation,
-   * the same copy {@link #snapshot()} already paid lazily. Only monitor-holders write {@code
-   * cachedSnapshot}, so the immutable reference is safely published to the off-monitor reader.
+   * remove) does nothing, while a structural mutation or relayed-to-local origin upgrade
+   * republishes both views. Since it runs once per top-level operation rather than per
+   * eviction/rebuild step, the amortized cost is one {@code List.copyOf} per committed
+   * snapshot-visible mutation, the same copy {@link #snapshot()} already paid lazily. Only
+   * monitor-holders write {@code cachedSnapshot}, so the immutable reference is safely published to
+   * the off-monitor reader.
    */
   private void refreshForgeSnapshot() {
     if (cachedSnapshotVersion == contentVersion) {

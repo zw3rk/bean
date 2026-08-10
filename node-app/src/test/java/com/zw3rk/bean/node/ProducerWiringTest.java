@@ -25,10 +25,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.AsyncForgeTelemetry;
 import com.zw3rk.bean.consensus.BlockForge;
 import com.zw3rk.bean.consensus.BlockPacker;
 import com.zw3rk.bean.consensus.ForgeLoop;
+import com.zw3rk.bean.consensus.ForgeTelemetrySink;
 import com.zw3rk.bean.consensus.leios.DijkstraBlock;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -39,7 +42,12 @@ import com.zw3rk.bean.node.forge.BlockProducer;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongFunction;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -406,6 +414,121 @@ final class ProducerWiringTest {
 
     assertEquals(1, snapshot.size(), "full validation preserves the valid forge input path");
     assertFalse(warned.get(), "no relaxed-mode warning on the valid path");
+  }
+
+  @Test
+  void actualForgeBodySupplierStaysLiveWhileMempoolAndTelemetryAreBlocked() throws Exception {
+    byte[] input = filled(32, 0x0D);
+    Mempool mempool = fullValidationMempoolWith(input);
+    CountDownLatch releaseMempool = new CountDownLatch(1);
+    CountDownLatch mempoolHeld = new CountDownLatch(1);
+    Thread monitorHolder =
+        Thread.ofPlatform()
+            .start(
+                () -> {
+                  synchronized (mempool) {
+                    mempoolHeld.countDown();
+                    await(releaseMempool);
+                  }
+                });
+    assertTrue(mempoolHeld.await(2, TimeUnit.SECONDS));
+
+    CountDownLatch releaseTelemetry = new CountDownLatch(1);
+    CountDownLatch telemetryBlocked = new CountDownLatch(1);
+    try (AsyncForgeTelemetry telemetry = new AsyncForgeTelemetry(8)) {
+      telemetry.submit(
+          () -> {
+            telemetryBlocked.countDown();
+            await(releaseTelemetry);
+          });
+      assertTrue(telemetryBlocked.await(2, TimeUnit.SECONDS), "the telemetry drain is blocked");
+      AtomicReference<ForgeTelemetrySink> telemetryRef = new AtomicReference<>(telemetry);
+      AtomicReference<List<com.zw3rk.bean.ledger.conway.RawTx>> result =
+          new AtomicReference<>();
+      LongFunction<List<com.zw3rk.bean.ledger.conway.RawTx>> supplier =
+          ProducerWiring.productionForgeBodySupplier(
+              mempool,
+              new AtomicBoolean(),
+              () -> new BlockPacker.Limits(1 << 20, 0, 0),
+              () -> Era.CONWAY.protocolMajorLow(),
+              null,
+              new AtomicReference<>(List.of()),
+              telemetryRef);
+      Thread forge = Thread.ofPlatform().start(() -> result.set(supplier.apply(123)));
+
+      forge.join(1_000);
+      assertFalse(forge.isAlive(), "the actual forge supplier takes neither blocked resource");
+      assertEquals(1, result.get().size(), "the immutable snapshot still supplies the tx body");
+
+      releaseTelemetry.countDown();
+    } finally {
+      releaseMempool.countDown();
+      monitorHolder.join(2_000);
+    }
+  }
+
+  @Test
+  void forgeBodyTelemetryIsQueuedAndNeverRunsInline() {
+    List<Runnable> queued = new java.util.ArrayList<>();
+    AtomicReference<ForgeTelemetrySink> telemetry = new AtomicReference<>(queued::add);
+    Mempool mempool = fullValidationMempoolWith(filled(32, 0x0F));
+    LongFunction<List<com.zw3rk.bean.ledger.conway.RawTx>> supplier =
+        ProducerWiring.productionForgeBodySupplier(
+            mempool,
+            new AtomicBoolean(),
+            () -> new BlockPacker.Limits(1 << 20, 0, 0),
+            () -> Era.CONWAY.protocolMajorLow(),
+            null,
+            new AtomicReference<>(List.of()),
+            telemetry);
+
+    assertEquals(1, supplier.apply(124).size());
+    assertFalse(queued.isEmpty(), "the supplier submits telemetry to the async boundary");
+  }
+
+  private static void await(CountDownLatch latch) {
+    try {
+      latch.await(5, TimeUnit.SECONDS);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  @Test
+  void dirtySigmaQuarantinesAdmissionUntilACleanRefoldIsPublished() {
+    byte[] input = filled(32, 0x0E);
+    HashMap<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(new Transaction.Input(input, 0), UtxoEntry.ofCoin(5_000));
+    Mempool mempool = new Mempool(utxo, new ProtocolParams(0, 0), -1, 1 << 20);
+    AtomicBoolean sigmaReady = new AtomicBoolean(false);
+    mempool.setSigmaDependentStateReady(sigmaReady::get);
+
+    assertTrue(mempool.admit(standaloneTx(input, 5_000)) instanceof Mempool.Rejected);
+    assertEquals(0, mempool.forgeSnapshot().size(), "quarantine never stores the candidate");
+
+    sigmaReady.set(true); // a deterministic refold published a clean replacement state
+    assertTrue(mempool.admit(standaloneTx(input, 5_000)) instanceof Mempool.Accepted);
+    assertEquals(1, mempool.forgeSnapshot().size(), "admission resumes after the clean refold");
+  }
+
+  @Test
+  void dirtySigmaBlocksForgingWhileCleanStateCallsTheExistingGate() {
+    LedgerStateTracker tracker = new LedgerStateTracker();
+    AtomicInteger calls = new AtomicInteger();
+    java.util.function.BooleanSupplier gated =
+        ProducerWiring.composeSigmaReadiness(
+            () -> {
+              calls.incrementAndGet();
+              return true;
+            },
+            tracker);
+
+    assertTrue(gated.getAsBoolean(), "a clean fold preserves the positive forge path");
+    assertEquals(1, calls.get());
+
+    tracker.sigmaFoldCensus().recordDropped("negative regression");
+    assertFalse(gated.getAsBoolean(), "a known-divergent σ must never drive leadership");
+    assertEquals(1, calls.get(), "the existing forge gate is not consulted while quarantined");
   }
 
   @Test
