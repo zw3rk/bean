@@ -17,6 +17,7 @@
 package com.zw3rk.bean.consensus;
 
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.storage.ChainExtension;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -87,7 +88,8 @@ public final class CandidateFragment {
   private final HeaderVerifier verifier;
   private final int maxLength;
   private final Deque<Entry> entries = new ArrayDeque<>();
-  private byte[] anchorHash;
+  private ChainExtension.Parent anchorParent;
+  private final boolean enforceExactChainExtensions;
 
   /**
    * #184: our committed-chain oracle. When present ({@link #holdAnchorForCatchUp}) the window will
@@ -130,12 +132,26 @@ public final class CandidateFragment {
    */
   public CandidateFragment(
       byte[] anchorHash, HeaderVerifier verifier, int maxLength, CommittedChain committed) {
+    this(ChainExtension.Parent.hashOnly(anchorHash), verifier, maxLength, committed, false);
+  }
+
+  /**
+   * Construct a fragment with an authoritative anchor position. Exact contextual enforcement is
+   * owner-gated; legacy constructors keep it off and preserve their prior hash-link-only posture.
+   */
+  public CandidateFragment(
+      ChainExtension.Parent anchorParent,
+      HeaderVerifier verifier,
+      int maxLength,
+      CommittedChain committed,
+      boolean enforceExactChainExtensions) {
     if (maxLength < 1) {
       throw new IllegalArgumentException("maxLength must be positive: " + maxLength);
     }
-    this.anchorHash = anchorHash.clone();
+    this.anchorParent = java.util.Objects.requireNonNull(anchorParent, "anchorParent");
     this.verifier = verifier;
     this.maxLength = maxLength;
+    this.enforceExactChainExtensions = enforceExactChainExtensions;
     this.holdAnchorForCatchUp = committed != null;
     this.committed = committed;
     this.maxRetained =
@@ -151,9 +167,19 @@ public final class CandidateFragment {
    * slides: an overflowing oldest header is dropped and the anchor advances to it.
    */
   public synchronized boolean extend(BlockHeader header) {
-    byte[] tipHash = entries.isEmpty() ? anchorHash : entries.peekLast().hash();
-    if (!Arrays.equals(header.prevHash(), tipHash)) {
-      return false; // does not extend the candidate tip
+    Entry tip = entries.peekLast();
+    ChainExtension.Parent parent =
+        tip == null
+            ? anchorParent
+            : new ChainExtension.Parent(tip.header().blockNo(), tip.header().slot(), tip.hash());
+    if (!ChainExtension.isExtension(
+        parent,
+        header.blockNo(),
+        header.slot(),
+        header.prevHash(),
+        enforceExactChainExtensions,
+        enforceExactChainExtensions)) {
+      return false; // does not contextually extend the candidate tip
     }
     if (!verifier.verify(header)) {
       return false; // Praos-invalid header — not admitted
@@ -178,7 +204,10 @@ public final class CandidateFragment {
           && !committed.contains(entries.peekFirst().hash())) {
         break;
       }
-      anchorHash = entries.removeFirst().hash();
+      Entry removed = entries.removeFirst();
+      anchorParent =
+          new ChainExtension.Parent(
+              removed.header().blockNo(), removed.header().slot(), removed.hash());
     }
     tipSnapshot = SelectView.from(header); // #124: publish the new tip lock-free for readers
     return true;
@@ -191,7 +220,7 @@ public final class CandidateFragment {
    * fragment, which the caller must handle by re-intersecting with the peer.
    */
   public synchronized boolean rollback(byte[] toHash) {
-    if (Arrays.equals(toHash, anchorHash)) {
+    if (Arrays.equals(toHash, anchorParent.hash())) {
       entries.clear();
       tipSnapshot = null; // #124: republish (the fragment is now empty)
       return true;
@@ -235,10 +264,10 @@ public final class CandidateFragment {
    * FOLLOW-3 (2026-07-13 review §A): an <b>atomic</b> {@code (anchorHash, headers)} snapshot taken
    * under this fragment's monitor. Reading {@link #anchorHash()} and {@link #headers()} as two
    * separate synchronized calls can straddle a concurrent {@link #extend} at {@code maxLength}: the
-   * window slides its anchor forward between the two reads, so the returned anchor no longer links to
-   * the returned headers. The reorg executor then finds no linking ancestor, {@code
-   * switchToFork}'s linkage pre-check fails, {@code reorg} returns false → the follow misreads it as
-   * a {@code >k} fork and <b>permanently bans an honest catch-up peer</b>. Taking both under one
+   * window slides its anchor forward between the two reads, so the returned anchor no longer links
+   * to the returned headers. The reorg executor then finds no linking ancestor, {@code
+   * switchToFork}'s linkage pre-check fails, {@code reorg} returns false → the follow misreads it
+   * as a {@code >k} fork and <b>permanently bans an honest catch-up peer</b>. Taking both under one
    * synchronized block guarantees a consistent pair (the anchor links to {@code headers[0]}).
    */
   public synchronized Snapshot snapshot() {
@@ -246,12 +275,13 @@ public final class CandidateFragment {
     for (Entry e : entries) {
       out.add(e.header());
     }
-    return new Snapshot(anchorHash, out); // the record defensively copies both
+    return new Snapshot(anchorParent.hash(), out); // the record defensively copies both
   }
 
   /**
    * An atomic {@code (anchorHash, headers)} pair from {@link #snapshot()} — a consistent view the
-   * reorg executor consumes so it can never see a torn anchor/headers straddling an {@link #extend}.
+   * reorg executor consumes so it can never see a torn anchor/headers straddling an {@link
+   * #extend}.
    *
    * <p><b>Defensive-copy contract:</b> the compact constructor copies both; {@link #anchorHash()}
    * returns the internal array <em>by reference</em> (do not mutate it), matching {@link
@@ -266,7 +296,7 @@ public final class CandidateFragment {
 
   /** The hash the fragment currently hangs off (a reference; do not mutate). */
   public synchronized byte[] anchorHash() {
-    return anchorHash;
+    return anchorParent.hash();
   }
 
   public synchronized int size() {

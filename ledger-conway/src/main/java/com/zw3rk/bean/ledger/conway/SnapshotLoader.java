@@ -497,6 +497,22 @@ public final class SnapshotLoader {
    * @return the chain point, or {@code null} for an at-origin (empty) snapshot.
    */
   public static LedgerPoint loadChainPoint(byte[] stateBytes) {
+    ChainTip tip = loadChainTip(stateBytes, false);
+    return tip == null ? null : tip.point();
+  }
+
+  /**
+   * The complete authoritative snapshot AnnTip. The block number is part of the signed snapshot
+   * state and must be retained when a caller needs to validate the first child after the snapshot.
+   */
+  public record ChainTip(LedgerPoint point, long blockNo) {}
+
+  /** Extract the complete {@code (slot, hash, blockNo)} AnnTip, or {@code null} at origin. */
+  public static ChainTip loadChainTip(byte[] stateBytes) {
+    return loadChainTip(stateBytes, true);
+  }
+
+  private static ChainTip loadChainTip(byte[] stateBytes, boolean includeBlockNo) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
     r.readArrayHeader(); // [snapshotVersion, [ledgerState, headerState]]
     r.readUInt(); // snapshot encoding version (1)
@@ -523,7 +539,8 @@ public final class SnapshotLoader {
     r.readArrayHeader(); // annTip = [slot, hash, blockNo]
     long slot = r.readUInt();
     byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-    return new LedgerPoint(slot, hash);
+    long blockNo = includeBlockNo ? r.readUInt() : Long.MIN_VALUE;
+    return new ChainTip(new LedgerPoint(slot, hash), blockNo);
   }
 
   /**
@@ -829,11 +846,11 @@ public final class SnapshotLoader {
    * by the set of pools registered <em>at the freeze</em>, exactly as cardano-ledger's {@code
    * calculatePoolDistr'} does. Leaving it {@code null} made {@code distributionOf} fall back to the
    * <em>live</em> registration map, which drops any pool that retired between the freeze and the
-   * snapshot's slot — while its delegators' stake still counts toward the denominator
-   * ({@code StakeSnapshots.distributionOf} sums before it filters). Such a pool therefore gets
-   * {@code σ = 0} and <b>every header it issues is false-rejected</b>. Measured on the mainnet
-   * bootstrap snapshot at slot 192 838 212: 155 of {@code nesPd}'s 2851 pools were dropped, 4 of
-   * them carrying real stake (up to 215 000 573 476 lovelace) — see {@code
+   * snapshot's slot — while its delegators' stake still counts toward the denominator ({@code
+   * StakeSnapshots.distributionOf} sums before it filters). Such a pool therefore gets {@code σ =
+   * 0} and <b>every header it issues is false-rejected</b>. Measured on the mainnet bootstrap
+   * snapshot at slot 192 838 212: 155 of {@code nesPd}'s 2851 pools were dropped, 4 of them
+   * carrying real stake (up to 215 000 573 476 lovelace) — see {@code
    * Regression_156_sigma7_selffrozen_vs_certified_distribution}.
    */
   /** {@code ssStakeMark} = 0, {@code ssStakeSet} = 1, {@code ssStakeGo} = 2. */
@@ -1282,9 +1299,9 @@ public final class SnapshotLoader {
   /**
    * Read one {@code poolId => IndividualPoolStake} map entry.
    *
-   * <p><b>Forward compatible by construction.</b> {@code IndividualPoolStake} is
-   * {@code [relativeStake, totalStake, vrf]} today, but cardano-ledger's Leios work adds a 4th
-   * field {@code individualPoolStakeBls :: StrictMaybe LeiosKey} (encoder switches to {@code
+   * <p><b>Forward compatible by construction.</b> {@code IndividualPoolStake} is {@code
+   * [relativeStake, totalStake, vrf]} today, but cardano-ledger's Leios work adds a 4th field
+   * {@code individualPoolStakeBls :: StrictMaybe LeiosKey} (encoder switches to {@code
    * encodeListLen 4}; see ouroboros-leios#1010 / cardano-ledger#5988). Read the declared length and
    * <b>drain whatever we do not model</b>: without it the extra item is left on the stream, the
    * next map entry misreads, and the whole {@code nesPd} decode corrupts silently — a

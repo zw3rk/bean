@@ -52,6 +52,7 @@ import com.zw3rk.bean.node.p2p.PeerHealthMonitor;
 import com.zw3rk.bean.node.p2p.ShadowGovernor;
 import com.zw3rk.bean.node.p2p.TipDeliveryTracker;
 import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ChainExtension;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -3481,9 +3482,23 @@ public final class MultiPeerFollower {
     // an O(1) stored-block check; the fragment lock never nests under chainDb's the other way, so
     // the
     // fragment→chainDb order here is deadlock-free.
+    ChainExtension.Parent anchorParent =
+        chainDb.extensionParent(anchor).orElseGet(() -> ChainExtension.Parent.hashOnly(anchor));
+    if (chainDb.enforcesExactChainExtensions() && !anchorParent.positioned()) {
+      System.err.printf(
+          "[multipeer] peer %s held — exact chain-extension enforcement has no authoritative"
+              + " local block number/slot for anchor %s; refusing to infer snapshot height"
+              + " (peer is not blamed)%n",
+          peer, anchorPoint);
+      return null;
+    }
     CandidateFragment fragment =
         new CandidateFragment(
-            anchor, validator, securityParamK, hash -> chainDb.get(hash).isPresent());
+            anchorParent,
+            validator,
+            securityParamK,
+            hash -> chainDb.get(hash).isPresent(),
+            chainDb.enforcesExactChainExtensions());
     if (!registry.register(peer, fragment)) {
       return null;
     }

@@ -210,6 +210,16 @@ final class SnapshotLoaderTest {
   }
 
   @Test
+  void loadChainTipPreservesTheAuthoritativeAnnTipBlockNumber() {
+    byte[] hash = {1, 2, 3, 4};
+    SnapshotLoader.ChainTip tip = SnapshotLoader.loadChainTip(headerStateWithEra(6, 12345L, hash));
+
+    assertEquals(12345L, tip.point().slot());
+    assertArrayEquals(hash, tip.point().hash());
+    assertEquals(99L, tip.blockNo(), "the snapshot AnnTip height is not inferred from its child");
+  }
+
+  @Test
   void loadChainPointRejectsNonConwayAnnTip() {
     // A future-era (Dijkstra, ns8 index 7) AnnTip must fail loudly, not parse silently as Conway.
     IllegalStateException ex =

@@ -63,6 +63,14 @@ public final class EnforcementPosture {
   }
 
   /**
+   * Exact contextual chain-extension enforcement changes acceptance, so it requires both the
+   * existing global enforce posture and an explicit owner property. It is default-OFF.
+   */
+  public static boolean resolveExactChainExtensions(boolean enforce, String override) {
+    return enforce && override != null && Boolean.parseBoolean(override);
+  }
+
+  /**
    * Render the posture banner.
    *
    * @param enforce the {@code BEAN_ENFORCE_VALIDATION} / {@code --enforce-validation} flag

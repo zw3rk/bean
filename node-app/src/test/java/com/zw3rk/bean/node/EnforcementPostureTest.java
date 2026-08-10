@@ -82,6 +82,18 @@ final class EnforcementPostureTest {
   }
 
   @Test
+  void exactChainExtensionEnforcementIsExplicitAndDefaultOff() {
+    assertFalse(
+        EnforcementPosture.resolveExactChainExtensions(true, null),
+        "general enforce does not silently flip this acceptance-changing rule");
+    assertFalse(EnforcementPosture.resolveExactChainExtensions(true, "false"));
+    assertFalse(
+        EnforcementPosture.resolveExactChainExtensions(false, "true"),
+        "the general monitor kill-switch still wins");
+    assertTrue(EnforcementPosture.resolveExactChainExtensions(true, "true"));
+  }
+
+  @Test
   void singularPeerIsGrammatical() {
     assertTrue(EnforcementPosture.banner(true, true, 1, true).contains("multi-peer (1 peer)"));
   }

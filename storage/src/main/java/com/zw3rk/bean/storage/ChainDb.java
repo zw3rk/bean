@@ -147,6 +147,8 @@ public final class ChainDb implements AutoCloseable {
   // different chain. See VolatileFragmentStore + lode/research/consensus/fast-restart-rca.md.
   private final Path volatileFragmentFile;
   private final VolatileRecoveryValidator volatileRecoveryValidator;
+  private volatile ChainExtension.Parent bootstrapParent;
+  private final boolean enforceExactChainExtensions;
 
   private final Deque<StoredBlock> recent = new ArrayDeque<>();
   // Keyed by HashKey (content-addressed over the raw hash bytes), not a hex String, so a
@@ -246,6 +248,27 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
+   * Construct a chain store with an authoritative parent for its first block and an owner-gated
+   * exact contextual-extension posture. Existing constructors remain default-OFF.
+   */
+  public ChainDb(
+      ImmutableDb immutable,
+      int k,
+      ChainExtension.Parent bootstrapParent,
+      boolean enforceExactChainExtensions) {
+    this(
+        immutable,
+        k,
+        null,
+        null,
+        null,
+        immutable::sync,
+        SYNC_INTERVAL_MS,
+        bootstrapParent,
+        enforceExactChainExtensions);
+  }
+
+  /**
    * As {@link #ChainDb(ImmutableDb, int)} but persists the ≤{@code k} volatile fragment to {@code
    * volatileFragmentFile}. Recovery deliberately fails closed without the era-aware validator
    * accepted by the four-argument constructor: the sidecar remains available for later integrated
@@ -270,8 +293,48 @@ public final class ChainDb implements AutoCloseable {
         k,
         (SettleAppender) null,
         volatileFragmentFile,
-        java.util.Objects.requireNonNull(
-            volatileRecoveryValidator, "volatileRecoveryValidator"));
+        java.util.Objects.requireNonNull(volatileRecoveryValidator, "volatileRecoveryValidator"));
+  }
+
+  /**
+   * Sidecar constructor with exact succession owner-gated and its verified anchor supplied later.
+   */
+  public ChainDb(
+      ImmutableDb immutable,
+      int k,
+      Path volatileFragmentFile,
+      VolatileRecoveryValidator volatileRecoveryValidator,
+      boolean enforceExactChainExtensions) {
+    this(
+        immutable,
+        k,
+        volatileFragmentFile,
+        volatileRecoveryValidator,
+        null,
+        enforceExactChainExtensions);
+  }
+
+  /**
+   * Production sidecar constructor with an authoritative bootstrap parent and the owner-gated exact
+   * chain-extension posture.
+   */
+  public ChainDb(
+      ImmutableDb immutable,
+      int k,
+      Path volatileFragmentFile,
+      VolatileRecoveryValidator volatileRecoveryValidator,
+      ChainExtension.Parent bootstrapParent,
+      boolean enforceExactChainExtensions) {
+    this(
+        immutable,
+        k,
+        null,
+        volatileFragmentFile,
+        java.util.Objects.requireNonNull(volatileRecoveryValidator, "volatileRecoveryValidator"),
+        immutable::sync,
+        SYNC_INTERVAL_MS,
+        bootstrapParent,
+        enforceExactChainExtensions);
   }
 
   /**
@@ -285,11 +348,12 @@ public final class ChainDb implements AutoCloseable {
   /**
    * Master constructor. A {@code null} {@code settleAppender} selects the production {@code
    * immutable::append}; a {@code null} {@code volatileFragmentFile} disables volatile-fragment
-   * persistence (legacy in-memory-only behaviour). The persisted fragment is reloaded FIRST — before
-   * the settler/syncer threads start — so the ≤{@code k} fragment is in place, single-threaded, with
-   * no concurrent settler or reader; the settler (which only drains blocks beyond {@code k}) then
-   * idles over a freshly-reloaded ≤{@code k} fragment. Starting the daemons is the final construction
-   * step, after every field is set (so {@code this} is fully built before it is published to them).
+   * persistence (legacy in-memory-only behaviour). The persisted fragment is reloaded FIRST —
+   * before the settler/syncer threads start — so the ≤{@code k} fragment is in place,
+   * single-threaded, with no concurrent settler or reader; the settler (which only drains blocks
+   * beyond {@code k}) then idles over a freshly-reloaded ≤{@code k} fragment. Starting the daemons
+   * is the final construction step, after every field is set (so {@code this} is fully built before
+   * it is published to them).
    */
   ChainDb(ImmutableDb immutable, int k, SettleAppender settleAppender, Path volatileFragmentFile) {
     this(immutable, k, settleAppender, volatileFragmentFile, null);
@@ -337,6 +401,28 @@ public final class ChainDb implements AutoCloseable {
       VolatileRecoveryValidator volatileRecoveryValidator,
       DurabilitySync durabilitySync,
       long syncIntervalMillis) {
+    this(
+        immutable,
+        k,
+        settleAppender,
+        volatileFragmentFile,
+        volatileRecoveryValidator,
+        durabilitySync,
+        syncIntervalMillis,
+        null,
+        false);
+  }
+
+  private ChainDb(
+      ImmutableDb immutable,
+      int k,
+      SettleAppender settleAppender,
+      Path volatileFragmentFile,
+      VolatileRecoveryValidator volatileRecoveryValidator,
+      DurabilitySync durabilitySync,
+      long syncIntervalMillis,
+      ChainExtension.Parent bootstrapParent,
+      boolean enforceExactChainExtensions) {
     if (syncIntervalMillis <= 0) {
       throw new IllegalArgumentException("syncIntervalMillis must be positive");
     }
@@ -344,6 +430,8 @@ public final class ChainDb implements AutoCloseable {
     this.k = k;
     this.volatileFragmentFile = volatileFragmentFile;
     this.volatileRecoveryValidator = volatileRecoveryValidator;
+    this.bootstrapParent = bootstrapParent;
+    this.enforceExactChainExtensions = enforceExactChainExtensions;
     this.durabilitySync = durabilitySync;
     this.syncIntervalMillis = syncIntervalMillis;
     // Production: append the settling (k-deep, already-on-network) block WITHOUT fsync; the
@@ -402,19 +490,23 @@ public final class ChainDb implements AutoCloseable {
    */
   private boolean addBlockLocked(Block block) {
     StoredBlock currentTip = volatileTip();
-    byte[] tipHash =
+    StoredBlock settledTip = currentTip == null ? immutable.tip().orElse(null) : null;
+    ChainExtension.Parent parent =
         currentTip != null
-            ? currentTip.hash()
-            : immutable.tip().map(StoredBlock::hash).orElse(null);
-    if (tipHash != null && !java.util.Arrays.equals(tipHash, block.prevHash())) {
-      return false; // does not extend our chain
+            ? parentOf(currentTip)
+            : settledTip != null ? parentOf(settledTip) : bootstrapParent;
+    if (parent != null
+        && !ChainExtension.isExtension(
+            parent,
+            block.blockNo(),
+            block.slotNo(),
+            block.prevHash(),
+            true,
+            enforceExactChainExtensions)) {
+      return false;
     }
-    long tipSlot =
-        currentTip != null
-            ? currentTip.slotNo()
-            : immutable.tip().map(StoredBlock::slotNo).orElse(Long.MIN_VALUE);
-    if (tipHash != null && block.slotNo() <= tipSlot) {
-      return false; // a child must be in a strictly later slot than its parent
+    if (parent == null && enforceExactChainExtensions) {
+      return false; // strict mode never guesses the position of an unknown snapshot anchor
     }
     // Borrow the Block's arrays into the StoredBlock rather than re-cloning them (PERF-4/5): the
     // Block record already cloned hash/header/body at its own trust boundary (a public-API caller
@@ -439,6 +531,52 @@ public final class ChainDb implements AutoCloseable {
     // the `this` herd — so responders wake without contending on the block-adoption/settle monitor.
     signalTipChanged();
     return true;
+  }
+
+  private static ChainExtension.Parent parentOf(StoredBlock block) {
+    return new ChainExtension.Parent(block.blockNo(), block.slotNo(), block.hash());
+  }
+
+  /** Whether exact child block-number succession is owner-enabled for this store. */
+  public boolean enforcesExactChainExtensions() {
+    return enforceExactChainExtensions;
+  }
+
+  /**
+   * Supply the verified snapshot/origin position used only while this store has no block. Snapshot
+   * verification and decoding occur after ChainDb open, so production supplies this in two steps.
+   * Conflicting reconfiguration fails loudly; identical replay is idempotent.
+   */
+  public synchronized void configureBootstrapParent(ChainExtension.Parent parent) {
+    java.util.Objects.requireNonNull(parent, "parent");
+    if (bootstrapParent != null
+        && (bootstrapParent.positioned() != parent.positioned()
+            || bootstrapParent.blockNo() != parent.blockNo()
+            || bootstrapParent.slotNo() != parent.slotNo()
+            || !java.util.Arrays.equals(bootstrapParent.hash(), parent.hash()))) {
+      throw new IllegalStateException("bootstrap chain-extension parent is already configured");
+    }
+    bootstrapParent = parent;
+  }
+
+  /** Resolve a stored or configured bootstrap point into authoritative extension context. */
+  public Optional<ChainExtension.Parent> extensionParent(byte[] hash) {
+    Optional<StoredBlock> stored = get(hash);
+    if (stored.isPresent()) {
+      return stored.map(ChainDb::parentOf);
+    }
+    return bootstrapParent != null && java.util.Arrays.equals(bootstrapParent.hash(), hash)
+        ? Optional.of(bootstrapParent)
+        : Optional.empty();
+  }
+
+  /** Read-only preflight used before stateful header validation on the follow path. */
+  public boolean acceptsExtension(long blockNo, long slotNo, byte[] prevHash) {
+    if (!enforceExactChainExtensions) {
+      return true;
+    }
+    ChainExtension.Parent parent = tip().map(ChainDb::parentOf).orElse(bootstrapParent);
+    return ChainExtension.isExtension(parent, blockNo, slotNo, prevHash, true, true);
   }
 
   /**
@@ -698,10 +836,10 @@ public final class ChainDb implements AutoCloseable {
   /**
    * Wait until no settle is in flight — the fence a <em>trusted deep</em> re-anchor ({@code
    * allowDeepRollback}) takes so it cannot clear the volatile fragment while the settler is
-   * mid-append of the front (LOWLVL-3 / E5). Caller must <b>not</b> hold {@code this} and must
-   * have the settler paused ({@code deepReanchorPauses > 0}) first, so no NEW settle can start
-   * once this returns. Bails on {@code close} (and on interrupt, flag restored) so a shutdown
-   * never hangs here.
+   * mid-append of the front (LOWLVL-3 / E5). Caller must <b>not</b> hold {@code this} and must have
+   * the settler paused ({@code deepReanchorPauses > 0}) first, so no NEW settle can start once this
+   * returns. Bails on {@code close} (and on interrupt, flag restored) so a shutdown never hangs
+   * here.
    *
    * <p>#197: parks on the dedicated {@link #settleProgressed} condition — the deep re-anchor runs
    * on the follow engine's <em>virtual</em> thread (ReorgCoordinator), so it must never enter a
@@ -1103,14 +1241,37 @@ public final class ChainDb implements AutoCloseable {
       return false;
     }
 
-    // Validate the whole branch links from the ancestor BEFORE mutating, so a malformed branch is a
-    // pure no-op (no partial truncation).
-    byte[] expectedPrev = commonAncestorHash;
+    // Validate the whole branch through the same contextual extension predicate used by normal
+    // forward adoption BEFORE mutating, so a malformed branch is a pure no-op.
+    ChainExtension.Parent expectedParent =
+        ancestorInFragment != null
+            ? parentOf(ancestorInFragment)
+            : ancestorIsSettledTip
+                ? immutable.tip().map(ChainDb::parentOf).orElse(null)
+                : bootstrapParent;
+    if (expectedParent == null && enforceExactChainExtensions) {
+      return false;
+    }
+    if (empty
+        && expectedParent != null
+        && !java.util.Arrays.equals(expectedParent.hash(), commonAncestorHash)) {
+      return false;
+    }
     for (Block b : newBlocks) {
-      if (!java.util.Arrays.equals(b.prevHash(), expectedPrev)) {
+      if (expectedParent != null
+          && !ChainExtension.isExtension(
+              expectedParent,
+              b.blockNo(),
+              b.slotNo(),
+              b.prevHash(),
+              true,
+              enforceExactChainExtensions)) {
         return false;
       }
-      expectedPrev = b.hash();
+      if (expectedParent == null && !java.util.Arrays.equals(b.prevHash(), commonAncestorHash)) {
+        return false;
+      }
+      expectedParent = new ChainExtension.Parent(b.blockNo(), b.slotNo(), b.hash());
     }
 
     // Snapshot the displaced suffix (the volatile blocks after the ancestor, in order) for restore.
@@ -1386,9 +1547,9 @@ public final class ChainDb implements AutoCloseable {
    * <p>The remaining ≤{@code k} volatile fragment is then <b>persisted to the sidecar</b> (when one
    * was configured — fast-restart RCA part 2), so the next open resumes the chain store at the
    * VOLATILE (pre-restart) tip instead of re-following the last-{@code k} window from the network.
-   * With no sidecar it stays in memory only and is discarded (the legacy behaviour). The persist runs
-   * after the settler join — {@code recent} is then stable at ≤{@code k} and no thread mutates it —
-   * and before {@code immutable.close()} (it reads the settled tip as the fragment's anchor).
+   * With no sidecar it stays in memory only and is discarded (the legacy behaviour). The persist
+   * runs after the settler join — {@code recent} is then stable at ≤{@code k} and no thread mutates
+   * it — and before {@code immutable.close()} (it reads the settled tip as the fragment's anchor).
    *
    * <p>Not {@code synchronized}: it sets the flag under the monitor, then joins the settler OUTSIDE
    * it — the settler needs the monitor to drain, so holding it across the join would deadlock.
@@ -1452,7 +1613,8 @@ public final class ChainDb implements AutoCloseable {
     return recent.peekLast();
   }
 
-  // ---- volatile-fragment persistence (fast-restart RCA part 2) -----------------------------------
+  // ---- volatile-fragment persistence (fast-restart RCA part 2)
+  // -----------------------------------
 
   /**
    * Reload the persisted ≤{@code k} volatile fragment into {@code recent} on open, so a restart
@@ -1466,17 +1628,17 @@ public final class ChainDb implements AutoCloseable {
    *   <li>the sidecar's {@code anchorHash} must equal the live settled tip's hash (empty when the
    *       settled store is empty) — a mismatch means a wiped / swapped / advanced settled store, so
    *       the fragment belongs to a different chain and is discarded;
-   *   <li>the fragment's first block number must be {@code settledTip + 1}, and each subsequent block
-   *       must be contiguous — a gap means a truncated/misordered file;
+   *   <li>the fragment's first block number must be {@code settledTip + 1}, and each subsequent
+   *       block must be contiguous — a gap means a truncated/misordered file;
    *   <li>the fragment must be ≤{@code k} (the settler never leaves more than {@code k} volatile).
    * </ul>
    *
-   * On any failure {@code recent} is left empty — the node degrades to the prior network re-follow of
-   * the last-{@code k} window (a slower restart, never a wrong chain). A reorg that happened during
-   * downtime is NOT reconciled here; the follow's findIntersect + reorg reconciliation heals it from
-   * the reloaded tip exactly as it would from any resumed tip (the settled tip stays the reorg
-   * floor). The sidecar is intentionally left on disk: a bad read is idempotently ignored, and the
-   * next clean close rewrites it.
+   * On any failure {@code recent} is left empty — the node degrades to the prior network re-follow
+   * of the last-{@code k} window (a slower restart, never a wrong chain). A reorg that happened
+   * during downtime is NOT reconciled here; the follow's findIntersect + reorg reconciliation heals
+   * it from the reloaded tip exactly as it would from any resumed tip (the settled tip stays the
+   * reorg floor). The sidecar is intentionally left on disk: a bad read is idempotently ignored,
+   * and the next clean close rewrites it.
    */
   private void reloadVolatileFragment() {
     if (volatileFragmentFile == null) {
@@ -1505,7 +1667,8 @@ public final class ChainDb implements AutoCloseable {
               + " discarding it; the last-k window will be re-followed from the network%n");
       return;
     }
-    long expectedNo = immutable.tipNumber().orElse(-1L) + 1; // first volatile block = settledTip + 1
+    long expectedNo =
+        immutable.tipNumber().orElse(-1L) + 1; // first volatile block = settledTip + 1
     byte[] expectedParentHash = settledTipHash;
     for (StoredBlock b : blocks) {
       if (b.blockNo() != expectedNo) {
@@ -1539,8 +1702,8 @@ public final class ChainDb implements AutoCloseable {
       recentByNumber.put(b.blockNo(), b);
     }
     System.out.printf(
-        "↻ fast-restart: reloaded %d volatile block(s) from disk [block %d → %d, slot %d → %d] — the"
-            + " chain store resumes at the volatile tip; only blocks minted during downtime are"
+        "↻ fast-restart: reloaded %d volatile block(s) from disk [block %d → %d, slot %d → %d] —"
+            + " the chain store resumes at the volatile tip; only blocks minted during downtime are"
             + " re-followed from the network%n",
         recent.size(),
         recent.peekFirst().blockNo(),
@@ -1553,7 +1716,8 @@ public final class ChainDb implements AutoCloseable {
    * Persist the settled-down ≤{@code k} volatile fragment to the sidecar on close (no-op without
    * one). Snapshots {@code recent} and the settled-tip anchor under the monitor for a consistent
    * pair, then writes atomically off the monitor. Best-effort: an I/O failure only costs the next
-   * fast-restart (the follow re-follows the window), never correctness — it is logged and swallowed.
+   * fast-restart (the follow re-follows the window), never correctness — it is logged and
+   * swallowed.
    */
   private void persistVolatileFragment() {
     if (volatileFragmentFile == null) {

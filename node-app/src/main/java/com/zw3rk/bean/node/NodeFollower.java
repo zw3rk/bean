@@ -20,9 +20,7 @@ import com.zw3rk.bean.consensus.AsyncForgeTelemetry;
 import com.zw3rk.bean.consensus.ForgeTelemetrySink;
 import com.zw3rk.bean.consensus.LeiosHeaderFormatDetector;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
-import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
-import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.diagnostics.UtxoDiagnostics;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -977,9 +975,12 @@ public final class NodeFollower {
               || extendsCurrentTip(chainDb, hdr.prevHash())
               || chainDb.get(hdr.headerHash()).isPresent();
       if (routeNormal) {
-        if (headerMonitor != null) {
-          headerMonitor.check(hdr); // CONS-1, in chain order, before adopt (no re-decode)
-        }
+        validateContextBeforeHeaderState(
+            chainDb,
+            hdr,
+            headerMonitor == null
+                ? () -> {}
+                : () -> headerMonitor.check(hdr)); // CONS-1, after stateless context
         adoptDecodedBlock(
             chainDb,
             ledger,
@@ -1030,6 +1031,25 @@ public final class NodeFollower {
       }
     }
     return batch.size();
+  }
+
+  /**
+   * Enforce the stateless contextual extension rule before a HeaderMonitor/peer-validator can
+   * advance rollback-able nonce/op-cert state. Re-delivery of an already stored block is
+   * idempotent. The rule is inert while the owner gate is off.
+   */
+  static void validateContextBeforeHeaderState(
+      ChainDb chainDb, BlockHeader header, Runnable statefulHeaderValidation) {
+    if (chainDb.enforcesExactChainExtensions()
+        && chainDb.get(header.headerHash()).isEmpty()
+        && !chainDb.acceptsExtension(header.blockNo(), header.slot(), header.prevHash())) {
+      throw new ProtocolException(
+          "header does not exactly extend the current chain: block "
+              + header.blockNo()
+              + " slot "
+              + header.slot());
+    }
+    statefulHeaderValidation.run();
   }
 
   /**
@@ -1252,10 +1272,7 @@ public final class NodeFollower {
    */
   static DecodedBlock validateFetchedBlock(byte[] raw, byte[] expectedHeaderHash, Point point) {
     return validateFetchedBlock(
-        raw,
-        expectedHeaderHash,
-        point,
-        StrictWireValidation.enforcementConfigured());
+        raw, expectedHeaderHash, point, StrictWireValidation.enforcementConfigured());
   }
 
   /** Test/config seam for the independently owner-gated H-06 raw-wire posture. */
@@ -1350,19 +1367,19 @@ public final class NodeFollower {
   }
 
   /**
-   * Persist a followed block into the chain store, then apply it to the ledger sinks — in <b>that</b>
-   * order. The store add comes first deliberately: {@code addBlock} reports whether the block links
-   * onto our chain at all, and applying a non-linking block would fold a fork we are not on into the
-   * live state. A failed apply is compensated by rewinding both the store and the sinks to the
-   * parent (see {@code rollbackLedgerToParent}), so the two never diverge; re-application is
-   * idempotent per point, so a retry of an already-applied block is a no-op.
+   * Persist a followed block into the chain store, then apply it to the ledger sinks — in
+   * <b>that</b> order. The store add comes first deliberately: {@code addBlock} reports whether the
+   * block links onto our chain at all, and applying a non-linking block would fold a fork we are
+   * not on into the live state. A failed apply is compensated by rewinding both the store and the
+   * sinks to the parent (see {@code rollbackLedgerToParent}), so the two never diverge;
+   * re-application is idempotent per point, so a retry of an already-applied block is a no-op.
    *
    * <p><b>Consequence for anything reading derived state.</b> Between the add and the apply the
    * chain tip is this block while the UTxO, reward-account and mempool state still describe its
    * parent. That window is real and load-bearing: the block forge must not build on a tip whose
-   * effects the mempool has not seen, or it signs a body that is invalid on the very tip it extends.
-   * The forge is gated on {@code Mempool#revalidatedAtMatches} for exactly this reason (#204) —
-   * do not assume a fresh {@code chainDb.tip()} implies fresh derived state.
+   * effects the mempool has not seen, or it signs a body that is invalid on the very tip it
+   * extends. The forge is gated on {@code Mempool#revalidatedAtMatches} for exactly this reason
+   * (#204) — do not assume a fresh {@code chainDb.tip()} implies fresh derived state.
    *
    * <p>Visible for testing the consistency invariant.
    */

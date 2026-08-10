@@ -85,6 +85,7 @@ import com.zw3rk.bean.observability.tip.TipEventSinkContextV1;
 import com.zw3rk.bean.observability.tip.TipEventSinkProviderV1;
 import com.zw3rk.bean.observability.tip.TipEventSinkV1;
 import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ChainExtension;
 import com.zw3rk.bean.storage.EbTxStore;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.RawUtxoStore;
@@ -302,6 +303,9 @@ public final class FullNodeMain {
             : Optional.of(ShelleyGenesis.parse(shelleyGenesisJson));
     Path leadershipIcal = cfg.leadershipIcal();
     boolean enforceValidation = cfg.enforceValidation();
+    boolean enforceExactChainExtensions =
+        EnforcementPosture.resolveExactChainExtensions(
+            enforceValidation, System.getProperty("cardano.bean.chain-extension.enforce"));
     List<String> peers = cfg.peers();
     // The configured --peers roots, captured before `peers` is reassigned to the governor sample
     // below (ledger-peer churn). The SHADOW-stage peer-governor treats these as local roots.
@@ -367,7 +371,8 @@ public final class FullNodeMain {
             // re-fetches only blocks minted during downtime — not the whole last-k window over the
             // network (~36 min on mainnet). Honors --db-dir; lives at db/<net>/volatile-fragment.
             dbDir.resolve("volatile-fragment"),
-            FullNodeMain::validateRecoveredVolatileBlock);
+            FullNodeMain::validateRecoveredVolatileBlock,
+            enforceExactChainExtensions);
     // #193 (RCA #189): the durable Endorser-Block tx-body sidecar. On a Linear-Leios net an
     // EB-carried stake / pool / delegation cert lives only in an Endorser Block, whose tx bodies
     // are
@@ -461,6 +466,20 @@ public final class FullNodeMain {
     Point snapshotPoint = snap.point();
     Path tablesFile = snap.tablesFile();
     LedgerPoint basePoint = snap.basePoint();
+    SnapshotLoader.ChainTip snapshotChainTip =
+        enforceExactChainExtensions && snapshotStateBytes != null
+            ? SnapshotLoader.loadChainTip(snapshotStateBytes)
+            : null;
+    if (enforceExactChainExtensions) {
+      ChainExtension.Parent bootstrapParent =
+          snapshotChainTip == null
+              ? new ChainExtension.Parent(-1L, -1L, new byte[0])
+              : new ChainExtension.Parent(
+                  snapshotChainTip.blockNo(),
+                  snapshotChainTip.point().slot(),
+                  snapshotChainTip.point().hash());
+      chainDb.configureBootstrapParent(bootstrapParent);
+    }
     // Topology (i) (#58): if --relay is configured, dial our relays from behind NAT and serve our
     // chain over each authenticated connection (RelayUpstreamClient) — the producer→relay link.
     // Keep this after snapshot verification so a public producer never starts relay serving from an
@@ -3061,6 +3080,11 @@ public final class FullNodeMain {
                   : "OFF (set -D"
                       + StrictWireValidation.ENFORCE_PROPERTY
                       + "=true only after reject-differential clearance)"));
+      System.out.println(
+          " chain-extension: "
+              + (enforceExactChainExtensions
+                  ? "ENFORCE (owner-gated exact parent/slot/block-number succession)"
+                  : "OFF (set -Dcardano.bean.chain-extension.enforce=true under enforce mode)"));
       // HE-B5: and the honest list of rules bean decodes but does not yet enforce.
       DeferredRules.print();
 
@@ -3300,8 +3324,7 @@ public final class FullNodeMain {
           || !Arrays.equals(header.prevHash(), expectedParentHash)) {
         return false;
       }
-      FetchedBlockVerifier.verify(
-          block.body(), header, Point.at(block.slotNo(), block.hash()));
+      FetchedBlockVerifier.verify(block.body(), header, Point.at(block.slotNo(), block.hash()));
       return true;
     } catch (RuntimeException invalid) {
       return false;

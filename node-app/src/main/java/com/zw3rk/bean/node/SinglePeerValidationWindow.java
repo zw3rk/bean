@@ -34,6 +34,7 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.storage.ChainExtension;
 import com.zw3rk.bean.storage.LedgerHandle;
 import java.util.AbstractMap;
 import java.util.Arrays;
@@ -185,10 +186,7 @@ public final class SinglePeerValidationWindow {
         if (certState != null && !transaction.tx().certificates().isEmpty()) {
           certState =
               certState.applyCertificates(
-                  transaction.tx().certificates(),
-                  params.keyDeposit(),
-                  params.poolDeposit(),
-                  0L);
+                  transaction.tx().certificates(), params.keyDeposit(), params.poolDeposit(), 0L);
         }
       }
       handle = handle.apply(UtxoBlockDiff.of(body), branch.get(i).header().slot());
@@ -202,8 +200,8 @@ public final class SinglePeerValidationWindow {
 
   private static boolean hasExactSuccession(
       LedgerPoint anchor, long anchorBlockNo, List<CandidateBlock> branch) {
-    long expected = anchorBlockNo;
-    byte[] parent = anchor.hash();
+    ChainExtension.Parent parent =
+        new ChainExtension.Parent(anchorBlockNo, anchor.slot(), anchor.hash());
     for (CandidateBlock candidate : branch) {
       if (candidate == null || candidate.header() == null || candidate.block() == null) {
         return false;
@@ -211,21 +209,17 @@ public final class SinglePeerValidationWindow {
       ReorgCoordinator.ForkBlock fork = candidate.block();
       var stored = fork.stored();
       BlockHeader header = candidate.header();
-      if (expected == Long.MAX_VALUE) {
-        return false;
-      }
-      expected++;
-      if (stored.blockNo() != expected
-          || header.blockNo() != expected
+      if (!ChainExtension.isExtension(
+              parent, stored.blockNo(), stored.slotNo(), stored.prevHash(), true, true)
+          || header.blockNo() != stored.blockNo()
           || stored.slotNo() != header.slot()
           || fork.point().slot() != header.slot()
           || !Arrays.equals(stored.hash(), header.headerHash())
           || !Arrays.equals(fork.point().hash(), header.headerHash())
-          || !Arrays.equals(stored.prevHash(), parent)
-          || !Arrays.equals(header.prevHash(), parent)) {
+          || !Arrays.equals(header.prevHash(), parent.hash())) {
         return false;
       }
-      parent = stored.hash();
+      parent = new ChainExtension.Parent(stored.blockNo(), stored.slotNo(), stored.hash());
     }
     return !branch.isEmpty();
   }

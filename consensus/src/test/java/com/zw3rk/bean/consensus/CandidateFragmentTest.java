@@ -23,7 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.storage.ChainExtension;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -104,6 +106,36 @@ final class CandidateFragmentTest {
     assertTrue(frag.extend(h1));
     assertFalse(frag.extend(h2), "an invalid header is rejected");
     assertEquals(1, frag.size());
+  }
+
+  @Test
+  void exactContextRejectsHeightGapsBeforeCryptoStateAndKeepsNPlusOneLive() {
+    AtomicInteger cryptoCalls = new AtomicInteger();
+    CandidateFragment frag =
+        new CandidateFragment(
+            new ChainExtension.Parent(40, 400, ANCHOR),
+            header -> {
+              cryptoCalls.incrementAndGet();
+              return true; // models a crypto-valid, correctly-linked signed header
+            },
+            100,
+            null,
+            /* enforceExactChainExtensions= */ true);
+
+    assertFalse(frag.extend(header(42, 401, ANCHOR, 42)), "N+2 is rejected");
+    assertFalse(frag.extend(header(40, 401, ANCHOR, 40)), "repeated N is rejected");
+    assertFalse(
+        frag.extend(header(Long.MAX_VALUE, 401, ANCHOR, 99)), "inflated height is rejected");
+    assertEquals(0, cryptoCalls.get(), "context rejects before the rollback-able crypto state");
+    assertTrue(frag.isEmpty(), "no invalid candidate is published to fork choice");
+
+    BlockHeader exact = header(41, 401, ANCHOR, 41);
+    assertTrue(frag.extend(exact), "N+1 remains live");
+    assertEquals(1, cryptoCalls.get());
+    assertFalse(
+        frag.extend(header(43, 402, hashOf(exact), 43)), "an internal branch gap is rejected");
+    assertEquals(1, cryptoCalls.get(), "the rejected internal gap does not advance crypto state");
+    assertEquals(41, frag.tip().orElseThrow().blockNo());
   }
 
   @Test
