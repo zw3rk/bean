@@ -79,10 +79,39 @@ public final class ForgeLoop {
       byte[] hash,
       byte[] header,
       byte[] block,
+      byte[] cardanoBlock,
       byte[] vrfOutput,
       byte[] prevHash,
       long bodySize,
       int txCount) {
+
+    /**
+     * Back-compat constructor retaining the historical {@code block()} byte shape. Callers that do
+     * not distinguish an era block from its {@code cardanoBlock} union arm use the same bytes for
+     * both; the production forge supplies both exact encodings through the canonical constructor.
+     */
+    public Forged(
+        long blockNo,
+        long slot,
+        byte[] hash,
+        byte[] header,
+        byte[] block,
+        byte[] vrfOutput,
+        byte[] prevHash,
+        long bodySize,
+        int txCount) {
+      this(
+          blockNo,
+          slot,
+          hash,
+          header,
+          block,
+          block,
+          vrfOutput,
+          prevHash,
+          bodySize,
+          txCount);
+    }
 
     /**
      * Back-compat constructor without the body-size / tx-count telemetry (defaults to {@code 0}) —
@@ -97,7 +126,7 @@ public final class ForgeLoop {
         byte[] block,
         byte[] vrfOutput,
         byte[] prevHash) {
-      this(blockNo, slot, hash, header, block, vrfOutput, prevHash, 0L, 0);
+      this(blockNo, slot, hash, header, block, block, vrfOutput, prevHash, 0L, 0);
     }
   }
 
@@ -1279,6 +1308,7 @@ public final class ForgeLoop {
               hash,
               header,
               block,
+              cardanoBlock,
               cert.output(),
               parentHash,
               bodySize,

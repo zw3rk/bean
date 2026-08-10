@@ -16,20 +16,30 @@
  */
 package com.zw3rk.bean.node;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.consensus.ForgeLoop;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
+import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.io.IOException;
+import java.io.InputStream;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -69,6 +79,23 @@ final class Regression_204_forge_mempool_readiness {
 
   private static LedgerPoint pointOf(StoredBlock b) {
     return new LedgerPoint(b.slotNo(), b.hash());
+  }
+
+  private static byte[] fixture(String path) throws IOException {
+    try (InputStream in = Regression_204_forge_mempool_readiness.class.getResourceAsStream(path)) {
+      if (in == null) {
+        throw new IOException("missing fixture: " + path);
+      }
+      return in.readAllBytes();
+    }
+  }
+
+  private static byte[] bareConwayBlock(byte[] wrapped) {
+    byte[] union = BlockView.unwrapFetchedBlock(wrapped);
+    CborReader reader = new CborReader(MemorySegment.ofArray(union));
+    reader.readArrayHeader();
+    assertEquals(BlockView.CONWAY_BLOCK, reader.readUInt(), "fixture must be Conway");
+    return reader.readRawItem().toArray(ValueLayout.JAVA_BYTE);
   }
 
   /** An armed (full-validation) mempool over a one-entry tip UTxO. */
@@ -277,6 +304,41 @@ final class Regression_204_forge_mempool_readiness {
     assertTrue(
         gate(mempool).decide(9_002, Optional.of(block(901, 9_001, 0xA2))).forge(),
         "the next led slot is live immediately after local self-adoption");
+  }
+
+  @Test
+  @DisplayName("(+) Conway self-adoption uses the exact era-wrapped block and restores liveness")
+  void conwaySelfAdoptionFeedsTheProductionCompositeShape() throws IOException {
+    Mempool mempool = armed();
+    byte[] wrapped = BlockView.unwrapFetchedBlock(fixture("/block/preview-conway-block-txs.cbor"));
+    byte[] bare = bareConwayBlock(wrapped);
+    byte[] hash = filled(32, 0xB2);
+    LedgerPoint parent = new LedgerPoint(9_999, filled(32, 0xB1));
+    LedgerPoint forgedPoint = new LedgerPoint(10_000, hash);
+    mempool.publishRevalidatedAt(parent);
+    ForgeLoop.Forged forged =
+        new ForgeLoop.Forged(
+            1_000,
+            forgedPoint.slot(),
+            hash,
+            new byte[] {1},
+            bare,
+            wrapped,
+            new byte[] {2},
+            parent.hash(),
+            0L,
+            0);
+    BlockSink productionShape =
+        new CompositeBlockSink(
+            List.of(new LedgerStateTracker(), new MempoolPruneBlockSink(mempool)));
+
+    assertDoesNotThrow(
+        () -> ProducerWiring.selfAdoptForged(productionShape, forged),
+        "the real production decoder requires [era, era_block], never bare conway_block");
+    assertEquals(forgedPoint, mempool.revalidatedAt(), "the real prune sink publishes readiness");
+    assertTrue(
+        gate(mempool).decide(10_001, Optional.of(block(1_000, 10_000, 0xB2))).forge(),
+        "the next led slot is live after the complete production-shaped fan-out");
   }
 
   @Test

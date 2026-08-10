@@ -320,7 +320,8 @@ final class ProducerWiring {
     if (adoptionSink == null) {
       return;
     }
-    adoptionSink.applyBlock(new LedgerPoint(forged.slot(), forged.hash()), forged.block());
+    adoptionSink.applyBlock(
+        new LedgerPoint(forged.slot(), forged.hash()), forged.cardanoBlock());
   }
 
   static BlockPacker.Packed<Mempool.Tx> packMempoolSnapshotForForge(
