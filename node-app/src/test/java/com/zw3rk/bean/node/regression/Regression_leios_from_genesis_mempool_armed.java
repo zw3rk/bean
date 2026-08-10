@@ -65,8 +65,8 @@ final class Regression_leios_from_genesis_mempool_armed {
   }
 
   /**
-   * A self-contained standalone Conway tx spending {@code inputId}: fee 200,000 (covers the
-   * genesis min-fee for its ~110 bytes), output = input − fee (value conserved).
+   * A self-contained standalone Conway tx spending {@code inputId}: fee 200,000 (covers the genesis
+   * min-fee for its ~110 bytes), output = input − fee (value conserved).
    */
   private static byte[] feePayingTx(byte[] inputId, long inputCoin, long fee) {
     byte[] body =
@@ -133,9 +133,9 @@ final class Regression_leios_from_genesis_mempool_armed {
     assertTrue(eb.isPresent(), "the armed mempool unlocks EB production");
     assertTrue(eb.get().referenceCount() >= 1, "the EB references the mempool tx(s)");
     assertEquals(
-        0,
+        2,
         mempool.snapshot().size(),
-        "the EB forge drained the packed txs from the mempool (the #137 rule)");
+        "the EB forge reserves packed txs without pre-commit removal (H-10)");
   }
 
   @Test

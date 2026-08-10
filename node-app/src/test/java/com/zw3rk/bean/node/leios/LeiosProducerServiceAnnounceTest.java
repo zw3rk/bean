@@ -32,6 +32,8 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -131,8 +133,7 @@ final class LeiosProducerServiceAnnounceTest {
     assertEquals(2, r.readArrayHeader());
     byte[] announcedHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
     long announcedSize = r.readUInt();
-    var point =
-        new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(slot, announcedHash);
+    var point = new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(slot, announcedHash);
     DemoLeiosFetch.Block served = demo.block(point).orElseThrow();
     assertArrayEquals(
         announcedHash, served.computeEbHash(), "announced_eb = Blake2b256(demo EB bytes)");
@@ -144,8 +145,12 @@ final class LeiosProducerServiceAnnounceTest {
     // Persisted BEFORE the header diffuses: the closure is pullable from the demo store already.
     assertTrue(demo.hasTxs(point), "the EB tx closure is stored + offerable");
     assertEquals(2, demo.txsFor(slot, point.ebHash()).orElseThrow().size());
-    // The overflow txs left the mempool (the forge-drain rule).
-    assertEquals(0, mempool.snapshot().size(), "the EB forge drained the packed overflow");
+    // H-10: construction happens before the announcing RB appends. The closure is already served,
+    // but its transactions remain live until the certification sink confirms them.
+    assertEquals(
+        2,
+        mempool.snapshot().size(),
+        "building/publishing an announcement does not pre-commit drain its overflow");
   }
 
   @Test
@@ -167,5 +172,20 @@ final class LeiosProducerServiceAnnounceTest {
     Optional<byte[]> announcement = svc.announceOverflow(700, List.of());
     assertTrue(announcement.isEmpty(), "no overflow ⇒ no announcement");
     assertEquals(1, mempool.snapshot().size(), "the body-bound tx stays for the RB packer");
+  }
+
+  @Test
+  void producerWiringUsesTheTransactionalAnnouncementSource() throws Exception {
+    String source =
+        Files.readString(Path.of("src/main/java/com/zw3rk/bean/node/ProducerWiring.java"));
+    int at = source.indexOf(".setLeiosAnnounceSource(");
+    assertTrue(at >= 0, "producer must still install the Leios announcement source");
+    String call = source.substring(at, source.indexOf("poolProducers.add", at));
+    assertTrue(
+        call.contains("LeiosAnnounceSource.transactional"),
+        "byte-only wiring has no commit/abort lifecycle: " + call.replaceAll("\\s+", " "));
+    assertTrue(
+        call.contains("reserveOverflowAnnouncement"),
+        "live wiring must reserve rather than destructively forge/remove");
   }
 }

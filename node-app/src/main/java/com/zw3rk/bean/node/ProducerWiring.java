@@ -270,10 +270,10 @@ final class ProducerWiring {
    *
    * <p>Following a <em>peer's</em> block clears readiness within the sink fan-out, so a mismatch
    * there lasts microseconds. A <b>self-forge does not</b>. {@code ForgeLoop} advances the chain
-   * store with the block it just made, but {@code ProducerWiring}'s {@code onForged} only drains the
-   * confirmed transactions from the mempool — it does not apply the block to the UTxO, reward or
-   * prune sinks, so {@code revalidatedAt} still names the parent. A self-forged RB reaches the sinks
-   * only when the follow loop heals onto it at the next adoption (see the WP14 note on {@code
+   * store with the block it just made, but {@code ProducerWiring}'s {@code onForged} only drains
+   * the confirmed transactions from the mempool — it does not apply the block to the UTxO, reward
+   * or prune sinks, so {@code revalidatedAt} still names the parent. A self-forged RB reaches the
+   * sinks only when the follow loop heals onto it at the next adoption (see the WP14 note on {@code
    * onForged}). Until then this gate skips any further led slot.
    *
    * <p>That is deliberate and it is the safe direction — the derived state genuinely does describe
@@ -428,10 +428,9 @@ final class ProducerWiring {
   }
 
   /**
-   * #171: compose the leader-only forgeable gate ({@link
-   * com.zw3rk.bean.consensus.ForgeLoop}'s {@code forgeableAtSlot}) from the single-peer
-   * read-only forge-skip gate and the event-driven veto gate. Pure (no shared state) so the
-   * composition is unit-testable in isolation:
+   * #171: compose the leader-only forgeable gate ({@link com.zw3rk.bean.consensus.ForgeLoop}'s
+   * {@code forgeableAtSlot}) from the single-peer read-only forge-skip gate and the event-driven
+   * veto gate. Pure (no shared state) so the composition is unit-testable in isolation:
    *
    * <ul>
    *   <li>both null → {@code null} (no gate; the multi-peer / relay path, unchanged);
@@ -1093,7 +1092,7 @@ final class ProducerWiring {
                     aheadOurBlockNo,
                     aheadEnforce
                         ? "skipping so the network out-grows our frozen tip and the reorg reclaims"
-                              + " us"
+                            + " us"
                         : "forging anyway (monitor)");
               }
               if (aheadEnforce) {
@@ -1597,8 +1596,10 @@ final class ProducerWiring {
           poolProducer
               .loop()
               .setLeiosAnnounceSource(
-                  slot ->
-                      leiosService.announceOverflow(slot, capturedEbOverflow.getAndSet(List.of())));
+                  com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnounceSource.transactional(
+                      slot ->
+                          leiosService.reserveOverflowAnnouncement(
+                              slot, capturedEbOverflow.getAndSet(List.of()))));
         }
         poolProducers.add(poolProducer);
         // #75: capture this pool's leadership-schedule inputs (same VRF key + the raw null-on-miss
@@ -1751,8 +1752,8 @@ final class ProducerWiring {
    * apply and dropped (see {@code LedgerStateTracker.recordFoldFailure}). A drop is a permanent σ
    * hole — the fold never revisits the body — so the count is re-reported on every full dump even
    * when it is zero (so an operator can see the counter exists and reads clean), and the moment it
-   * rises the alarm line is printed on the very next 10 s tick rather than waiting for the dump. The
-   * watched-pool list may now be empty: the census is worth reporting on its own.
+   * rises the alarm line is printed on the very next 10 s tick rather than waiting for the dump.
+   * The watched-pool list may now be empty: the census is worth reporting on its own.
    */
   private static void startSigmaDriftMonitor(
       LedgerStateTracker tracker,

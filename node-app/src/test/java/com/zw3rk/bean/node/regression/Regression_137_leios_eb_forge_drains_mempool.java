@@ -32,19 +32,18 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression for #137: the Leios EB forge must drain the txs it packs from the mempool, mirroring
- * the RB forge-remove ({@code ProducerWiring.onForged}). Pre-fix, {@code
- * LeiosProducerNotifier.onForgeTick} snapshotted the mempool and forged an EB but never removed the
- * packed txs — so a second tick re-forged the SAME transactions into another EB (duplicate EB
- * production + endless re-diffusion), and on the wedge path they also padded the byte budget.
+ * Regression for #137 + H-10: the Leios EB forge must prevent a packed transaction from entering a
+ * second live EB, without removing it before the announcing block commits. The original regression
+ * asserted immediate removal and therefore encoded H-10's pre-commit loss bug. A bounded
+ * reservation now supplies the same duplicate-prevention invariant non-destructively.
  *
- * <p>After the drain, a forge tick empties the mempool of what it packed, so the next tick finds
- * nothing to forge and yields no EB — the behaviour the live-produce path already assumed.
+ * <p>The next tick still yields no duplicate EB, while rollback/abort can release the reservation
+ * because the transaction remains present.
  */
 final class Regression_137_leios_eb_forge_drains_mempool {
 
   @Test
-  void aSecondForgeTickAfterDrainingYieldsNoEb() {
+  void aSecondForgeTickAfterReservationYieldsNoDuplicateEb() {
     byte[] in0 = filled(32, 0x0A);
     byte[] in1 = filled(32, 0x0B);
     Mempool mempool = mempoolWith(in0, in1);
@@ -53,10 +52,10 @@ final class Regression_137_leios_eb_forge_drains_mempool {
 
     assertTrue(
         notifier.onForgeTick(100L).isPresent(), "the first tick forges an EB from the mempool");
-    assertEquals(0, mempool.size(), "the EB-packed txs are drained");
+    assertEquals(2, mempool.size(), "pre-commit construction leaves packed txs live");
     assertTrue(
         notifier.onForgeTick(200L).isEmpty(),
-        "a drained mempool yields no EB on the next tick (was: re-forged the same txs)");
+        "reserved txs yield no EB on the next tick (was: re-forged the same txs)");
   }
 
   // ---- helpers (mirror LeiosProducerNotifierTest) ----------------------------------------------

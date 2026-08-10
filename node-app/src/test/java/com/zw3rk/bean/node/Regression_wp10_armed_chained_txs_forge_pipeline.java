@@ -246,8 +246,17 @@ final class Regression_wp10_armed_chained_txs_forge_pipeline {
     assertTrue(eb.isPresent(), "WP10 acceptance: the overflow MUST forge an EB");
     assertEquals(overflow.size(), eb.get().referenceCount(), "the EB references the overflow txs");
 
-    // 7. The EB forge drained exactly its share; the body share stays for the onForged drain.
-    assertEquals(packed.selected().size(), mempool.size(), "only the EB share was drained");
+    // 7. Announcement construction is non-destructive: every tx remains available until
+    //    certification, while the live reservation prevents the same overflow from being packed
+    //    into a second EB. Aborting the uncommitted announcement releases it for a later attempt.
+    assertEquals(10, mempool.size(), "announcement reservation must not drain the mempool");
+    assertTrue(
+        notifier.forgeFrom(FORGE_SLOT + 1, overflow).isEmpty(),
+        "reserved overflow must not be packed into a duplicate EB");
+    notifier.abort(eb.orElseThrow().id());
+    assertTrue(
+        notifier.forgeFrom(FORGE_SLOT + 2, overflow).isPresent(),
+        "aborting the announcement must restore forge liveness");
   }
 
   /**

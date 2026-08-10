@@ -38,6 +38,7 @@ import java.lang.foreign.ValueLayout;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -65,8 +66,7 @@ final class Regression_respin_announce_arm {
         new CborWriter().writeArrayHeader(2).writeBytes(ebHash).writeUInt(1082).toByteArray();
     loop.setLeiosAnnounceSource(slot -> Optional.of(announcement));
 
-    ForgeLoop.Forged rb =
-        loop.forgeSlot(100, NONCE, Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
+    ForgeLoop.Forged rb = loop.forgeSlot(100, NONCE, Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
     PraosHeader header = PraosHeader.decode(rb.header());
     assertFalse(header.leiosCertified(), "announcing, not certifying");
     assertArrayEquals(
@@ -93,8 +93,12 @@ final class Regression_respin_announce_arm {
     loop.setLeiosAnnounceSource(
         slot -> {
           announceConsults.incrementAndGet();
-          return Optional.of(new CborWriter().writeArrayHeader(2).writeBytes(bytes(1, 32))
-              .writeUInt(1).toByteArray());
+          return Optional.of(
+              new CborWriter()
+                  .writeArrayHeader(2)
+                  .writeBytes(bytes(1, 32))
+                  .writeUInt(1)
+                  .toByteArray());
         });
 
     ForgeLoop.Forged certRb =
@@ -110,8 +114,7 @@ final class Regression_respin_announce_arm {
     // Empty source (no overflow) ⇒ nil announcement.
     ForgeLoop v2 = dijkstraLoop(dir.resolve("v2"), LeiosHeaderMode.V2);
     v2.setLeiosAnnounceSource(slot -> Optional.empty());
-    ForgeLoop.Forged plain =
-        v2.forgeSlot(100, NONCE, Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
+    ForgeLoop.Forged plain = v2.forgeSlot(100, NONCE, Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
     assertTrue(PraosHeader.decode(plain.header()).leiosAnnouncement().isEmpty());
 
     // The v1 (10-field) legacy path never consults the source at all.
@@ -124,6 +127,53 @@ final class Regression_respin_announce_arm {
         });
     v1.forgeSlot(100, NONCE, Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
     assertEquals(0, consults.get(), "the v1 legacy path never consults the announce source");
+  }
+
+  @Test
+  void successfulAppendCommitsAnnouncementReservation(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = dijkstraLoop(dir, LeiosHeaderMode.V2);
+    AtomicBoolean committed = new AtomicBoolean();
+    AtomicBoolean aborted = new AtomicBoolean();
+    byte[] announcement =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeBytes(bytes(0x30, 32))
+            .writeUInt(36)
+            .toByteArray();
+    loop.setLeiosAnnounceSource(
+        ForgeLoop.LeiosAnnounceSource.transactional(
+            slot ->
+                Optional.of(
+                    new ForgeLoop.LeiosAnnouncement(
+                        announcement, () -> committed.set(true), () -> aborted.set(true)))));
+
+    assertTrue(loop.forgeSlot(100, NONCE, Ratio.ONE, Ratio.ONE).isPresent());
+    assertTrue(committed.get(), "a linked announcing RB commits its reservation");
+    assertFalse(aborted.get(), "finally cannot abort an already-committed reservation");
+  }
+
+  @Test
+  void bodyTooLargeAbortsAnnouncementReservation(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = dijkstraLoop(dir, LeiosHeaderMode.V2);
+    loop.setMaxBlockBodySizeSupplier(() -> 1);
+    AtomicBoolean committed = new AtomicBoolean();
+    AtomicBoolean aborted = new AtomicBoolean();
+    byte[] announcement =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeBytes(bytes(0x31, 32))
+            .writeUInt(36)
+            .toByteArray();
+    loop.setLeiosAnnounceSource(
+        ForgeLoop.LeiosAnnounceSource.transactional(
+            slot ->
+                Optional.of(
+                    new ForgeLoop.LeiosAnnouncement(
+                        announcement, () -> committed.set(true), () -> aborted.set(true)))));
+
+    assertTrue(loop.forgeSlot(100, NONCE, Ratio.ONE, Ratio.ONE).isEmpty());
+    assertFalse(committed.get(), "a rejected body never commits its reservation");
+    assertTrue(aborted.get(), "every post-announcement pre-append failure releases reservation");
   }
 
   // ---- helpers ---------------------------------------------------------------------------------

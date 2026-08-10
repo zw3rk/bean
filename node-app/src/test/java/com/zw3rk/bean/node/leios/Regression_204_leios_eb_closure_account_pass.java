@@ -22,7 +22,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.storage.BloomFilter;
@@ -73,6 +76,7 @@ final class Regression_204_leios_eb_closure_account_pass {
 
   /** The staking credential every withdrawal below drains, and its on-chain balance. */
   private static final byte[] STAKE_HASH = Blake2b.hash224(Ed25519.derivePublicKey(SEED));
+
   private static final long BALANCE = 500_000L;
 
   // ---- (+) wired view: an exact-drain closure folds --------------------------
@@ -91,6 +95,28 @@ final class Regression_204_leios_eb_closure_account_pass {
           gate.validate(EB_SLOT, EB_HASH, List.of(tx)).decision(),
           "a withdrawal that exactly drains its account folds — the wiring is what makes this"
               + " possible at all");
+    }
+  }
+
+  @Test
+  void ledgerBearingProfileKeepsAValidWithdrawalLive(@TempDir Path dir) throws Exception {
+    byte[] input = filled(32, 0xAA);
+    byte[] tx = withdrawTx(input, BALANCE, 1_330_000, 170_000);
+    try (LsmUtxoStore store = settled(dir, Map.of(input, 1_000_000L))) {
+      LedgerHandle base = LedgerHandle.base(store);
+      LeiosEbValidatingGate gate =
+          new LeiosEbValidatingGate(
+              () -> base,
+              LeiosEbValidatingGate.Mode.MONITOR,
+              () -> new ProtocolParams(0, 0),
+              0,
+              view(BALANCE),
+              () -> CertState.EMPTY,
+              () -> GovState.EMPTY);
+      assertEquals(
+          EbFoldingBlockSink.Verdict.Decision.FOLD,
+          gate.validate(EB_SLOT, EB_HASH, List.of(tx)).decision(),
+          "full production state wiring must not turn a valid EB withdrawal into BODY_ONLY");
     }
   }
 
@@ -245,8 +271,7 @@ final class Regression_204_leios_eb_closure_account_pass {
 
   private static LeiosEbValidatingGate gate(LsmUtxoStore store, RewardAccountView accounts) {
     LedgerHandle base = LedgerHandle.base(store);
-    return new LeiosEbValidatingGate(
-        () -> base, LeiosEbValidatingGate.Mode.MONITOR, accounts);
+    return new LeiosEbValidatingGate(() -> base, LeiosEbValidatingGate.Mode.MONITOR, accounts);
   }
 
   private static RecordingView view(long balance) {
@@ -310,8 +335,8 @@ final class Regression_204_leios_eb_closure_account_pass {
   }
 
   /**
-   * A Conway-shaped body with a withdrawal (key 5). Conservation: {@code input + withdrawal == out +
-   * fee}, so the drain rule — which upstream runs <em>before</em> conservation — is what any
+   * A Conway-shaped body with a withdrawal (key 5). Conservation: {@code input + withdrawal == out
+   * + fee}, so the drain rule — which upstream runs <em>before</em> conservation — is what any
    * rejection below is actually about.
    */
   private static byte[] withdrawalBody(

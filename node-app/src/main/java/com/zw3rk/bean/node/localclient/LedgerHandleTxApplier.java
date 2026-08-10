@@ -19,7 +19,9 @@ package com.zw3rk.bean.node.localclient;
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.consensus.leios.LeiosEbApplicator;
 import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
+import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
@@ -65,15 +67,18 @@ import java.util.List;
  * layer.slot()}) treating the whole EB as one settle/rollback unit, matching the protocol's
  * all-or-nothing certification of an EB. Construct a fresh applier per EB with that EB's slot.
  *
- * <p><b>Immutable + side-effect free.</b> The applier holds only its {@code slot} and optional
- * validation parameters; it shares no mutable state across virtual threads, so the same instance
- * can fan out over independent speculative forks.
+ * <p><b>Pass-confined.</b> A ledger-bearing applier carries certificate/governance overlays across
+ * one ordered EB closure. Construct one per EB and do not share it across concurrent forks. The
+ * handles it returns remain immutable; a rejection publishes no partial overlay or handle.
  */
 public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<LedgerHandle> {
 
   private final long slot;
   private final ProtocolParams pparams; // null ⇒ skip fee/size/min-UTxO rules (bare validation)
   private final int networkId;
+  private CertState certState;
+  private GovState govState;
+  private final boolean requireLiveState;
 
   /** live reward-account state for the withdrawal drain rule; null => fails closed (#204). */
   private RewardAccountView rewardAccounts;
@@ -99,9 +104,23 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
    * mainnet); pass {@code -1} to skip the network checks.
    */
   public LedgerHandleTxApplier(long slot, ProtocolParams pparams, int networkId) {
+    this(slot, pparams, networkId, null, null, false);
+  }
+
+  /** Full ledger-bearing profile used by the live Leios closure gate. */
+  public LedgerHandleTxApplier(
+      long slot,
+      ProtocolParams pparams,
+      int networkId,
+      CertState certState,
+      GovState govState,
+      boolean requireLiveState) {
     this.slot = slot;
     this.pparams = pparams;
     this.networkId = networkId;
+    this.certState = certState;
+    this.govState = govState;
+    this.requireLiveState = requireLiveState;
   }
 
   /** Wire the live reward-account state the withdrawal drain rule needs (#204). */
@@ -111,8 +130,8 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
 
   /**
    * Open a reward-account <b>pass</b> over {@code closure} — one atomic resolution of every account
-   * any of these transactions withdraws from, plus an overlay that accumulates their effects as they
-   * apply (#204).
+   * any of these transactions withdraws from, plus an overlay that accumulates their effects as
+   * they apply (#204).
    *
    * <p>An EB's closure is a <em>sequence</em>, not a set: {@link #apply} threads a growing {@link
    * LedgerHandle} through it so a chained transaction sees its predecessor's outputs. Reward
@@ -124,9 +143,9 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
    *
    * <p>Entries that do not decode as standalone Dijkstra transactions contribute nothing to the
    * union: {@link #apply} <em>throws</em> the same decode class on them, and the caller driving the
-   * closure ({@code LeiosEbValidatingGate}) catches that and skips the entry, so such an entry never
-   * withdraws anything. A no-op when no view is wired: the rule then fails closed per transaction,
-   * as always.
+   * closure ({@code LeiosEbValidatingGate}) catches that and skips the entry, so such an entry
+   * never withdraws anything. A no-op when no view is wired: the rule then fails closed per
+   * transaction, as always.
    *
    * <p>Pair with {@link #endAccountsPass()} in a {@code finally}.
    */
@@ -168,6 +187,12 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // (2) Validate first — throws on any phase-1 failure, BEFORE the handle is touched.
     DijkstraLedgerValidator validator =
         new DijkstraLedgerValidator(viewOf(state), pparams, networkId);
+    validator.setCertState(certState);
+    validator.setGovState(govState);
+    if (requireLiveState) {
+      validator.requireCertState();
+      validator.requireGovState();
+    }
     // #204: without live account state the withdrawal drain rule cannot run, and the validator
     // refuses withdrawal-bearing transactions rather than applying one whose withdrawal is short.
     // Inside a pass the shared overlay is pinned instead, so this transaction is judged against the
@@ -178,6 +203,18 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
       validator.setRewardAccounts(rewardAccounts);
     }
     validator.validate(decoded);
+
+    // Carry certificate/governance effects through the closure just like UTxO and rewards. The
+    // next transaction must validate against earlier accepted entries in the same EB.
+    Transaction projected = DijkstraLedgerValidator.conwayProjection(decoded);
+    if (certState != null && pparams != null && !projected.certificates().isEmpty()) {
+      certState =
+          certState.applyCertificates(
+              projected.certificates(), pparams.keyDeposit(), pparams.poolDeposit(), 0L);
+    }
+    if (govState != null && !projected.governance().isEmpty()) {
+      govState = govState.applyTx(projected.txId(), projected.governance());
+    }
 
     // (3) Success: extend the handle with this tx's forward diff (a standalone Dijkstra tx is
     // always phase-1 valid, so it spends its inputs and creates all its outputs). The id is the

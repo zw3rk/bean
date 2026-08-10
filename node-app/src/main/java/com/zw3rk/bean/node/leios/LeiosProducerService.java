@@ -44,19 +44,19 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The <b>live producer-side Leios service</b> (M9 T2 → live wiring, reworked to the Musashi respin
- * — {@code lode/research/leios/respin-wire-2026-07.md}): owns the collaborators that turn a
- * forging bean into a full Leios participant — EB forge, committee vote, vote tallying, and
- * on-chain certificate embedding — and exposes the hooks {@link FullNodeMain}'s forge path needs:
- * {@link #onForgeTick(long)} (forge + publish an EB, then try any due respin votes) and {@link
+ * — {@code lode/research/leios/respin-wire-2026-07.md}): owns the collaborators that turn a forging
+ * bean into a full Leios participant — EB forge, committee vote, vote tallying, and on-chain
+ * certificate embedding — and exposes the hooks {@link FullNodeMain}'s forge path needs: {@link
+ * #onForgeTick(long)} (forge + publish an EB, then try any due respin votes) and {@link
  * #certifyFor} (the {@link com.zw3rk.bean.consensus.ForgeLoop.LeiosCertifySource} one-shot
  * certify decision).
  *
- * <p><b>The respin vote flow.</b> A vote binds the <b>announcing RB header hash</b>, not a
- * slot/EB pair. The adoption path reports every adopted 12-field Dijkstra header carrying an EB
+ * <p><b>The respin vote flow.</b> A vote binds the <b>announcing RB header hash</b>, not a slot/EB
+ * pair. The adoption path reports every adopted 12-field Dijkstra header carrying an EB
  * announcement via {@link #onRbAnnouncement}; a per-RB {@link RbContext} (with its {@link
  * LeiosVoteTally}) is created under the committee in force at observation. On each producer tick
- * ({@link #onForgeTick} → {@code tryVoteRespin}) this bean casts its committee pools' votes for
- * the announcing RB iff ALL hold ({@code LeiosVoting.hs}):
+ * ({@link #onForgeTick} → {@code tryVoteRespin}) this bean casts its committee pools' votes for the
+ * announcing RB iff ALL hold ({@code LeiosVoting.hs}):
  *
  * <ol>
  *   <li>bean's <b>currently selected tip IS the announcing RB</b> ({@link
@@ -76,8 +76,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * under the one-shot rule (parent announced ∧ gap > {@link LeiosParams#MIN_CERTIFICATION_GAP} ∧
  * closure held ∧ cert assembled).
  *
- * <p><b>Concurrency.</b> The follow/adoption virtual threads call {@link #sink()} callbacks,
- * {@link #onRbAnnouncement} and {@link #onDemoVotes} while the forge platform thread calls {@link
+ * <p><b>Concurrency.</b> The follow/adoption virtual threads call {@link #sink()} callbacks, {@link
+ * #onRbAnnouncement} and {@link #onDemoVotes} while the forge platform thread calls {@link
  * #onForgeTick}/{@link #certifyFor} — all concurrently. The mutable surface is confined to
  * concurrent maps ({@code byRbHash}, {@code announceSlotByEbHash}, the EB-tx retention maps); each
  * {@link RbContext} serializes its tally behind {@code synchronized offer(...)} and publishes the
@@ -129,8 +129,7 @@ public final class LeiosProducerService {
    * tip IS the announcing RB"). Wired once at start-up to the ChainDb tip; empty (the default)
    * means the tip is unknown and no vote is cast.
    */
-  private volatile java.util.function.Supplier<Optional<byte[]>> selectedTipHash =
-      Optional::empty;
+  private volatile java.util.function.Supplier<Optional<byte[]>> selectedTipHash = Optional::empty;
 
   /** EB hash → announce slot, learned from peers' announcements (the fetch sink lacks the slot). */
   private final ConcurrentHashMap<String, Long> announceSlotByEbHash = new ConcurrentHashMap<>();
@@ -151,9 +150,9 @@ public final class LeiosProducerService {
   private final ConcurrentHashMap<String, List<byte[]>> ebTxsByHash = new ConcurrentHashMap<>();
 
   /**
-   * #193 (RCA #189): notified with each fetched EB's (announce slot, EB hash, tx bodies) so an owner
-   * persists them durably at observe-time, independent of RB-adoption fold timing. Volatile: set
-   * once at wiring time, read by follow threads in {@link #sink}. Defaults to the no-op.
+   * #193 (RCA #189): notified with each fetched EB's (announce slot, EB hash, tx bodies) so an
+   * owner persists them durably at observe-time, independent of RB-adoption fold timing. Volatile:
+   * set once at wiring time, read by follow threads in {@link #sink}. Defaults to the no-op.
    */
   private volatile EbTxSlotObserver ebTxObserver = EbTxSlotObserver.NONE;
 
@@ -209,10 +208,10 @@ public final class LeiosProducerService {
 
   /**
    * WP14: announcing RBs whose vote window was ALREADY long past when classified — catch-up /
-   * backlog re-observations that were never actionable. Counted separately so the per-gate
-   * counters above stay truthful (live: a restart's catch-up put 1327 unactionable historical RBs
-   * into tip-not-announcer, drowning the fresh-miss signal and exhausting the first-3
-   * diagnostics on RBs whose windows had closed 70,000 slots earlier).
+   * backlog re-observations that were never actionable. Counted separately so the per-gate counters
+   * above stay truthful (live: a restart's catch-up put 1327 unactionable historical RBs into
+   * tip-not-announcer, drowning the fresh-miss signal and exhausting the first-3 diagnostics on RBs
+   * whose windows had closed 70,000 slots earlier).
    */
   private final AtomicLong skipExpiredBacklog = new AtomicLong();
 
@@ -238,8 +237,8 @@ public final class LeiosProducerService {
 
   /**
    * How long an announcing-RB context is retained past its announce slot before pruning (slots).
-   * Long past the vote window AND any plausible one-shot certification (the announcer must still
-   * be bean's tip to certify); keeps {@code byRbHash} bounded on a long-running producer.
+   * Long past the vote window AND any plausible one-shot certification (the announcer must still be
+   * bean's tip to certify); keeps {@code byRbHash} bounded on a long-running producer.
    */
   private static final long CONTEXT_RETENTION_SLOTS = 600;
 
@@ -330,9 +329,9 @@ public final class LeiosProducerService {
     }
 
     /**
-     * WP15 introspection: this RB's tally weight fraction (0.0–1.0), read under the context
-     * monitor (the same one {@link #offer} mutates under) so the periodic status never tears a
-     * mid-mutation tally read.
+     * WP15 introspection: this RB's tally weight fraction (0.0–1.0), read under the context monitor
+     * (the same one {@link #offer} mutates under) so the periodic status never tears a mid-mutation
+     * tally read.
      */
     synchronized double tallyFraction() {
       return tally == null ? 0.0 : tally.signedWeightFraction();
@@ -361,10 +360,10 @@ public final class LeiosProducerService {
     }
 
     /**
-     * Offer a vote to the tally (re-bound to the committee in force first) and, on quorum,
-     * finalize + encode the certificate. Serialized so the tally (not itself thread-safe) is
-     * driven by one thread at a time. Returns {@code true} iff this offer is the one that
-     * <em>newly</em> finalized the quorum certificate.
+     * Offer a vote to the tally (re-bound to the committee in force first) and, on quorum, finalize
+     * + encode the certificate. Serialized so the tally (not itself thread-safe) is driven by one
+     * thread at a time. Returns {@code true} iff this offer is the one that <em>newly</em>
+     * finalized the quorum certificate.
      */
     synchronized boolean offer(DemoLeiosNotify.Vote vote, CommitteeState current) {
       return offer(vote, current, false);
@@ -451,8 +450,8 @@ public final class LeiosProducerService {
    * (σ_c=1/1 on the respin net — everyone votes); each pool's voting key is derived
    * deterministically from its pool id with the <b>prototype demo scheme</b> ({@link
    * BlsVote#demoVoteSecretKeyFromPoolId} — the pool id zero-padded to 32 bytes, read big-endian,
-   * mod r; the scheme the live wire verifies against), so every bean computes every member's
-   * public key with no key exchange.
+   * mod r; the scheme the live wire verifies against), so every bean computes every member's public
+   * key with no key exchange.
    */
   private static Optional<CommitteeState> buildCommitteeState(
       List<PoolStake> distribution, List<byte[]> localPoolIds, LeiosParams params) {
@@ -716,8 +715,8 @@ public final class LeiosProducerService {
   }
 
   /**
-   * Attach the per-EB vote-ledger accounting observer ({@code null} restores the no-op). Call
-   * once at wiring, BEFORE the follow starts, so every announcement intake is ledgered.
+   * Attach the per-EB vote-ledger accounting observer ({@code null} restores the no-op). Call once
+   * at wiring, BEFORE the follow starts, so every announcement intake is ledgered.
    */
   public void setVoteAccounting(LeiosVoteAccounting accounting) {
     this.voteAccounting = accounting == null ? LeiosVoteAccounting.NONE : accounting;
@@ -774,8 +773,8 @@ public final class LeiosProducerService {
    * itself forges — on a net where bean forges a small minority of blocks, the {@code [announce+3,
    * announce+7]} window essentially never coincided with a forge, so no vote was ever cast. The
    * upstream voter is likewise slot-clock-driven, independent of forging ({@code LeiosVoting.hs}).
-   * Idempotent (a second call is a no-op); defensive — a tick failure is logged and never stops
-   * the pulse.
+   * Idempotent (a second call is a no-op); defensive — a tick failure is logged and never stops the
+   * pulse.
    */
   public void startVotePulse(
       java.util.function.LongSupplier currentSlot, java.util.function.BooleanSupplier running) {
@@ -895,22 +894,17 @@ public final class LeiosProducerService {
                     ctx.rbHash, tallyAtDeadline.fraction(), tallyAtDeadline.signers());
               }
             });
-    byRbHash
-        .entrySet()
-        .removeIf(e -> now > e.getValue().announceSlot + CONTEXT_RETENTION_SLOTS);
+    byRbHash.entrySet().removeIf(e -> now > e.getValue().announceSlot + CONTEXT_RETENTION_SLOTS);
   }
 
   /**
    * Whether bean's selected tip is no longer this announcer at classification time — the sweep's
    * moved-past discriminator for the accounting label ONLY (never a voting decision). An unknown
-   * tip conservatively counts as "not moved", so ambiguity never excludes a window from the
-   * votable denominator.
+   * tip conservatively counts as "not moved", so ambiguity never excludes a window from the votable
+   * denominator.
    */
   private boolean tipMovedOffAnnouncer(RbContext ctx) {
-    return selectedTipHash
-        .get()
-        .map(t -> !java.util.Arrays.equals(t, ctx.rbHash))
-        .orElse(false);
+    return selectedTipHash.get().map(t -> !java.util.Arrays.equals(t, ctx.rbHash)).orElse(false);
   }
 
   /** WP5 gauges (also on the 🌿 status line): announcing RBs whose context was created. */
@@ -984,14 +978,43 @@ public final class LeiosProducerService {
    * its closure are persisted into the producer store AND the demo relay store BEFORE this returns
    * (i.e. before the announcing header is finalised + diffused), so a peer that fetches the header
    * can pull the closure in the same round-trip. The announced hash is the wire EB-body hash
-   * ({@code Blake2b256} over the fixed-width demo encoding) and the announced size is the
-   * upstream STRUCTURED {@code leiosEbBytesSize} formula — not the wire-body byte length.
+   * ({@code Blake2b256} over the fixed-width demo encoding) and the announced size is the upstream
+   * STRUCTURED {@code leiosEbBytesSize} formula — not the wire-body byte length.
    */
   public Optional<byte[]> announceOverflow(long slot, List<Mempool.Tx> overflow) {
+    Optional<PreparedAnnouncement> prepared = prepareOverflow(slot, overflow);
+    prepared.ifPresent(p -> notifier.commit(p.ebId()));
+    return prepared.map(PreparedAnnouncement::encoded);
+  }
+
+  /**
+   * Live forge source: reserve an EB non-destructively and return callbacks tied to the RB append.
+   * The mempool certification sink remains the only destructive removal point.
+   */
+  public Optional<com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnouncement>
+      reserveOverflowAnnouncement(long slot, List<Mempool.Tx> overflow) {
+    return prepareOverflow(slot, overflow)
+        .map(
+            prepared ->
+                new com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnouncement(
+                    prepared.encoded(),
+                    () -> notifier.commit(prepared.ebId()),
+                    () -> notifier.abort(prepared.ebId())));
+  }
+
+  private record PreparedAnnouncement(byte[] encoded, byte[] ebId) {
+    PreparedAnnouncement {
+      encoded = encoded.clone();
+      ebId = ebId.clone();
+    }
+  }
+
+  private Optional<PreparedAnnouncement> prepareOverflow(long slot, List<Mempool.Tx> overflow) {
     if (overflow.isEmpty()) {
       return Optional.empty(); // nothing beyond the RB body — no EB, nil announcement
     }
-    Optional<EndorserBlock> forged = notifier.forgeFrom(slot, overflow);
+    Optional<EndorserBlock> forged =
+        notifier.forgeFrom(slot, overflow, params.certDeadlineSlot(slot));
     if (forged.isEmpty()) {
       return Optional.empty(); // relaxed mempool / every candidate over budget — no announcement
     }
@@ -1014,16 +1037,16 @@ public final class LeiosProducerService {
     System.out.printf(
         "🌿 announcing Leios EB %s at slot %d: %d tx ref(s), announced size %d B%n",
         shortHex(announcedHash), slot, eb.referenceCount(), announcedSize);
-    return Optional.of(announcement);
+    return Optional.of(new PreparedAnnouncement(announcement, eb.id()));
   }
 
   /**
-   * The {@code ForgeLoop.LeiosCertifySource} — the respin <b>one-shot certify</b> decision for a
-   * v2 Dijkstra forge extending {@code parentHash} at {@code slot}: the encoded {@code
+   * The {@code ForgeLoop.LeiosCertifySource} — the respin <b>one-shot certify</b> decision for a v2
+   * Dijkstra forge extending {@code parentHash} at {@code slot}: the encoded {@code
    * [signers_bitfield, aggregate]} cert iff (a) the parent IS an announcing RB we observed, (b)
    * {@code slot − parentSlot > } {@link LeiosParams#MIN_CERTIFICATION_GAP}, (c) the announced EB's
-   * closure is held, and (d) the τ-weight cert is assembled; else empty (⇒ a nil cert slot, a
-   * plain RB). Read lock-free from the forge thread.
+   * closure is held, and (d) the τ-weight cert is assembled; else empty (⇒ a nil cert slot, a plain
+   * RB). Read lock-free from the forge thread.
    */
   public Optional<byte[]> certifyFor(long slot, byte[] parentHash, long parentSlot) {
     long gap = slot - parentSlot;
@@ -1071,11 +1094,11 @@ public final class LeiosProducerService {
   }
 
   /**
-   * Cast this bean's committee votes judged against the producer wall-clock slot {@code now} —
-   * the respin rule: only when bean's <b>currently selected tip IS an announcing RB</b>, inside
-   * the {@code [announce+3, announce+7]} window, with the announced EB's closure held; at most
-   * once per (pool, RB). Each cast vote is offered to the local tally (counts toward quorum) and
-   * diffused over the demo wire.
+   * Cast this bean's committee votes judged against the producer wall-clock slot {@code now} — the
+   * respin rule: only when bean's <b>currently selected tip IS an announcing RB</b>, inside the
+   * {@code [announce+3, announce+7]} window, with the announced EB's closure held; at most once per
+   * (pool, RB). Each cast vote is offered to the local tally (counts toward quorum) and diffused
+   * over the demo wire.
    */
   private void tryVoteRespin(long now) {
     Optional<byte[]> tip = selectedTipHash.get();
@@ -1296,8 +1319,13 @@ public final class LeiosProducerService {
       sb.append(
           String.format(
               "%n  rb=%s slot=%d %.1f%% signers=%d recovered=%d dropped=%d%s",
-              hex(ctx.rbHash), ctx.announceSlot, s.fraction() * 100.0, s.signers(),
-              s.recovered(), s.unrecoverable(), isTip ? " [bean-tip]" : ""));
+              hex(ctx.rbHash),
+              ctx.announceSlot,
+              s.fraction() * 100.0,
+              s.signers(),
+              s.recovered(),
+              s.unrecoverable(),
+              isTip ? " [bean-tip]" : ""));
       if (++shown >= 12) {
         break; // bound the dump
       }

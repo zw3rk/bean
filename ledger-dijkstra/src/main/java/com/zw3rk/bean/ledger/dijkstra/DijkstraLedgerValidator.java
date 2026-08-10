@@ -16,7 +16,11 @@
  */
 package com.zw3rk.bean.ledger.dijkstra;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.CertState;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
@@ -124,8 +128,8 @@ import java.util.Optional;
  * model 34-37), so the min-fee path treats them as their defaults. When a Dijkstra
  * protocol-parameter type lands, thread 34-37 into the ref-script min-fee tiering. (No
  * standalone-tx phase-1 vector at the pinned commit exercises non-default tiering, so this is not a
- * false-reject risk today — pinned by {@code DijkstraRefScriptFeeTierTest}: the default tier adds no
- * surcharge for a tx with no reference scripts, and a tx validated with protocol parameters is
+ * false-reject risk today — pinned by {@code DijkstraRefScriptFeeTierTest}: the default tier adds
+ * no surcharge for a tx with no reference scripts, and a tx validated with protocol parameters is
  * accepted.)
  *
  * <p>A Dijkstra witness-set novelty the reused Conway decoder cannot type — a {@code guarding}
@@ -155,11 +159,18 @@ public final class DijkstraLedgerValidator {
   private final ProtocolParams pparams; // null => skip the fee/size/min-UTxO checks
   private final int networkId; // -1 => skip the network-id checks
 
-  /** live reward-account state for the Conway withdrawal drain rule; null => fails closed (#204). */
+  /**
+   * live reward-account state for the Conway withdrawal drain rule; null => fails closed (#204).
+   */
   private RewardAccountView rewardAccounts;
 
   /** pass-scoped overlay pinned by {@link #pinAccounts}; null => resolve per transaction (#204). */
   private RewardAccountView.Overlay pinnedAccounts;
+
+  private CertState certState;
+  private GovState govState;
+  private boolean certStateRequired;
+  private boolean govStateRequired;
 
   /** Validate against {@code view} alone (no fee/size/network rules — the bare test path). */
   public DijkstraLedgerValidator(UtxoView view) {
@@ -205,6 +216,56 @@ public final class DijkstraLedgerValidator {
     this.pinnedAccounts = pinnedAccounts;
   }
 
+  public void setCertState(CertState certState) {
+    this.certState = certState;
+  }
+
+  public void requireCertState() {
+    this.certStateRequired = true;
+  }
+
+  public void setGovState(GovState govState) {
+    this.govState = govState;
+  }
+
+  public void requireGovState() {
+    this.govStateRequired = true;
+  }
+
+  private LedgerValidator conwayValidator(Map<Transaction.Input, UtxoEntry> resolved) {
+    LedgerValidator validator =
+        new LedgerValidator(
+            resolved,
+            pparams,
+            networkId,
+            id ->
+                govState == null
+                    ? Optional.empty()
+                    : govState.proposal(id).map(Governance.ProposalProcedure::action));
+    if (pinnedAccounts != null) {
+      validator.pinAccounts(pinnedAccounts);
+    } else {
+      validator.setRewardAccounts(rewardAccounts);
+    }
+    validator.setCertState(certState);
+    return validator;
+  }
+
+  private void requireState(Transaction tx) {
+    if (certStateRequired && certState == null && tx.certificates().poolRegistration()) {
+      throw new ValidationException("pool registration present but no certificate state is wired");
+    }
+    if (govStateRequired) {
+      for (Map<Governance.GovActionId, Governance.Vote> votes : tx.governance().votes().values()) {
+        for (Governance.GovActionId id : votes.keySet()) {
+          if (govState == null || govState.proposal(id).isEmpty()) {
+            throw new ValidationException("governance action does not exist");
+          }
+        }
+      }
+    }
+  }
+
   /**
    * The Conway projection of {@code decoded} — the embedded transaction with its Dijkstra guards
    * folded in as witness obligations, exactly as {@link #validate} judges it.
@@ -239,25 +300,37 @@ public final class DijkstraLedgerValidator {
     // keeps every existing Conway-shaped-Dijkstra behaviour (and the increment-2 guards path)
     // exact.
     if (body.subTransactions().isEmpty()) {
+      requireState(conway);
       Map<Transaction.Input, UtxoEntry> resolved = resolveInputs(conway);
-      LedgerValidator conwayValidator = new LedgerValidator(resolved, pparams, networkId);
-      // #204: Dijkstra reuses Conway's rule set verbatim, including the withdrawal drain rule, so it
+      LedgerValidator conwayValidator = conwayValidator(resolved);
+      conwayValidator.requireFeeAndSize(conway, canonicalStandaloneSize(decoded));
+      // #204: Dijkstra reuses Conway's rule set verbatim, including the withdrawal drain rule, so
+      // it
       // needs the same live account state. Absent, the validator fails closed on a withdrawal-
       // bearing transaction rather than admitting one whose withdrawal may be short. Inside a pass
       // the pinned overlay wins: it carries the pass's single instant PLUS the drains and
       // registrations of the closure transactions already applied, which a fresh per-transaction
       // resolution cannot (two closure transactions would each see the original balance and both
       // look like complete drains).
-      if (pinnedAccounts != null) {
-        conwayValidator.pinAccounts(pinnedAccounts);
-      } else {
-        conwayValidator.setRewardAccounts(rewardAccounts);
-      }
       conwayValidator.applyTransaction(conway, witnessSet);
       return;
     }
 
     validateWithSubTransactions(decoded, conway, witnessSet);
+  }
+
+  private static long canonicalStandaloneSize(DijkstraTx.DecodedTransaction decoded) {
+    CborWriter writer =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeEncoded(decoded.rawBody())
+            .writeEncoded(decoded.rawWitnessSet());
+    if (decoded.rawAuxiliaryData() == null) {
+      writer.writeNull();
+    } else {
+      writer.writeEncoded(decoded.rawAuxiliaryData());
+    }
+    return writer.toByteArray().length;
   }
 
   /**
@@ -270,7 +343,8 @@ public final class DijkstraLedgerValidator {
           "withdrawal on a Dijkstra "
               + level
               + " with sub-transactions: the drain rule's parent/sub ordering is not implemented,"
-              + " so this cannot be validated and is refused rather than admitted unchecked (#204)");
+              + " so this cannot be validated and is refused rather than admitted unchecked"
+              + " (#204)");
     }
   }
 
@@ -321,8 +395,10 @@ public final class DijkstraLedgerValidator {
     // Reference inputs are resolved too (the witness deferral reads them); collateral is absent in
     // Dijkstra sub-tx hierarchies but the parent may carry it, so resolve it as Conway does.
     Map<Transaction.Input, UtxoEntry> parentResolved = resolveInputs(parentConway);
-    new LedgerValidator(parentResolved, pparams, networkId)
-        .requireInputsAndWitnesses(parentConway, parentWits);
+    requireState(parentConway);
+    LedgerValidator parentValidator = conwayValidator(parentResolved);
+    parentValidator.requireFeeAndSize(parentConway, canonicalStandaloneSize(decoded));
+    parentValidator.requireInputsAndWitnesses(parentConway, parentWits);
 
     // Per-level UTXO + UTXOW for each sub-transaction, against the SAME read-only view. Each sub-tx
     // is folded with its own guards and validated against its own body id; a sub-tx witness novelty
@@ -337,9 +413,9 @@ public final class DijkstraLedgerValidator {
       validateRequiredTopLevelGuardDatums(sub.body());
       WitnessSet subWits = requireTypedSubWitnessSet(sub);
       Transaction subConway = withGuards(sub.body());
+      requireState(subConway);
       Map<Transaction.Input, UtxoEntry> subResolved = resolveInputs(subConway);
-      new LedgerValidator(subResolved, pparams, networkId)
-          .requireInputsAndWitnesses(subConway, subWits);
+      conwayValidator(subResolved).requireInputsAndWitnesses(subConway, subWits);
       subConways.add(subConway);
     }
 

@@ -334,6 +334,7 @@ public final class Mempool {
   private Supplier<GovState> govStateSource;
   private GovState govStatePass;
   private boolean govStateRequired;
+
   // Phase-2: the network's slot→POSIX SlotTime so validRange is built in POSIX (not raw slots),
   // matching the node — else a time-locked tx falsely fails phase-2 and is wrongly rejected. Null
   // when not wired (relaxed mode / tests). See setFullValidation.
@@ -444,8 +445,11 @@ public final class Mempool {
   /** A transaction drained at the volatile tip, with the slot of the block that confirmed it. */
   private record Drained(Tx tx, long confirmingSlot, boolean localOrigin) {}
 
-  /** Cap on the re-admit buffer size — bounds worst-case memory; oldest entries evicted first. */
-  private static final int MAX_DRAINED = 4096;
+  /**
+   * Cap on the re-admit buffer size — enough for one supported 13,888-reference Leios EB while
+   * remaining an explicit memory bound. Oldest settled drains are evicted first.
+   */
+  static final int MAX_DRAINED = 16_384;
 
   /**
    * How far back (in slots) a drained tx stays eligible for re-admit. A block older than this is
@@ -779,10 +783,10 @@ public final class Mempool {
   }
 
   /**
-   * Wire the live reward-account state (#204) used to enforce the withdrawal drain rule at admission
-   * and on every revalidation pass. A node that admits withdrawal-bearing transactions <b>must</b>
-   * call this: without it {@link LedgerValidator} fails closed and refuses them, so the failure mode
-   * of forgetting is a refusal, never an unchecked admission.
+   * Wire the live reward-account state (#204) used to enforce the withdrawal drain rule at
+   * admission and on every revalidation pass. A node that admits withdrawal-bearing transactions
+   * <b>must</b> call this: without it {@link LedgerValidator} fails closed and refuses them, so the
+   * failure mode of forgetting is a refusal, never an unchecked admission.
    */
   public synchronized void setRewardAccounts(RewardAccountView rewardAccounts) {
     this.rewardAccounts = rewardAccounts;
@@ -864,8 +868,8 @@ public final class Mempool {
   /**
    * Record that the held set and its overlays have been fully reconciled with {@code point}. Called
    * by the adopt path <b>after</b> its prune/revalidate completes, and with {@code null} the moment
-   * reconciliation starts to lag (a reorg batch in flight, a mid-rewind rollback, a failed fold), so
-   * the window is closed from both ends.
+   * reconciliation starts to lag (a reorg batch in flight, a mid-rewind rollback, a failed fold),
+   * so the window is closed from both ends.
    */
   public void publishRevalidatedAt(LedgerPoint point) {
     // Copy on publication. LedgerPoint clones its hash at CONSTRUCTION, but its hash() accessor
@@ -892,10 +896,10 @@ public final class Mempool {
    * interval in which the chain tip is the new block while the UTxO, reward-account and mempool
    * state all still describe its parent. A forge tick landing in that interval selects the new tip
    * as its parent and builds a body from a held set reconciled only against the parent: inputs the
-   * new block spent are still believed unspent, and withdrawals it invalidated are still believed to
-   * drain. The block is signed and appended onto the very tip that contradicts it — and the append
-   * succeeds, because the chain store already holds that parent. A second, narrower window sits
-   * between the UTxO sink and the mempool prune.
+   * new block spent are still believed unspent, and withdrawals it invalidated are still believed
+   * to drain. The block is signed and appended onto the very tip that contradicts it — and the
+   * append succeeds, because the chain store already holds that parent. A second, narrower window
+   * sits between the UTxO sink and the mempool prune.
    *
    * <p>Both end at the same instant — when the prune sink, which runs last, finishes and publishes.
    * So one comparison covers both: build a body only when the held set was reconciled against the
@@ -920,8 +924,8 @@ public final class Mempool {
   }
 
   /**
-   * Build a validator over {@code utxoView} with the mempool's current posture, <b>always</b> wiring
-   * the reward-account view. Every validator this class constructs goes through here so the
+   * Build a validator over {@code utxoView} with the mempool's current posture, <b>always</b>
+   * wiring the reward-account view. Every validator this class constructs goes through here so the
    * withdrawal drain rule cannot be skipped by a construction site that forgot to wire it (#204).
    */
   private LedgerValidator newValidator(
@@ -950,16 +954,16 @@ public final class Mempool {
   }
 
   /**
-   * One {@link RewardAccountView.Accounts} snapshot covering the union of every reward account named
-   * by {@code replay} (transactions whose effects the pass inherits) and {@code candidates} (the
-   * ones it will judge), or {@code null} when no view is wired or nothing withdraws.
+   * One {@link RewardAccountView.Accounts} snapshot covering the union of every reward account
+   * named by {@code replay} (transactions whose effects the pass inherits) and {@code candidates}
+   * (the ones it will judge), or {@code null} when no view is wired or nothing withdraws.
    *
    * <p>Pass-level rather than per-transaction by necessity: a pass that snapshotted per transaction
-   * could straddle a followed block, judging early transactions against the old state and later ones
-   * against the new. One snapshot for the pass makes every verdict in it describe a single ledger
-   * instant. The union must also be complete: {@link RewardAccountView.Accounts#covers} rejects a
-   * transaction naming an account the snapshot never resolved rather than silently calling it
-   * unregistered (#204).
+   * could straddle a followed block, judging early transactions against the old state and later
+   * ones against the new. One snapshot for the pass makes every verdict in it describe a single
+   * ledger instant. The union must also be complete: {@link RewardAccountView.Accounts#covers}
+   * rejects a transaction naming an account the snapshot never resolved rather than silently
+   * calling it unregistered (#204).
    */
   private RewardAccountView.Accounts snapshotWithdrawalAccounts(
       Collection<Tx> replay, Collection<Tx> candidates) {
@@ -996,14 +1000,13 @@ public final class Mempool {
    *
    * <p>The pin is held on the mempool rather than on one validator instance because a pass rebuilds
    * {@link #validator} as it resets its overlay; routing every construction through {@link
-   * #newValidator} means a validator built mid-pass inherits the pin instead of quietly falling back
-   * to per-transaction resolution (#204).
+   * #newValidator} means a validator built mid-pass inherits the pin instead of quietly falling
+   * back to per-transaction resolution (#204).
    */
   private RewardAccountView.Overlay beginAccountsPass(
       Collection<Tx> replay, Collection<Tx> candidates) {
     RewardAccountView.Accounts base = snapshotWithdrawalAccounts(replay, candidates);
-    RewardAccountView.Overlay overlay =
-        base == null ? null : new RewardAccountView.Overlay(base);
+    RewardAccountView.Overlay overlay = base == null ? null : new RewardAccountView.Overlay(base);
     if (overlay != null) {
       // The held set was already validated; replay only its account effects, in arrival order, so a
       // candidate stacking on it is judged against the state it will really meet.
@@ -1777,8 +1780,8 @@ public final class Mempool {
    *       was itself dropped, means {@code BadInputsUTxO}; and
    *   <li>whether the advanced slot still falls inside the tx's validity interval (TX-4); and
    *   <li>for a tx carrying withdrawals, whether it still drains its reward accounts exactly —
-   *       judged in arrival order against an overlay that carries the surviving transactions'
-   *       own drains and registrations (#204).
+   *       judged in arrival order against an overlay that carries the surviving transactions' own
+   *       drains and registrations (#204).
    * </ol>
    *
    * <p><b>Why the other rules need not re-run — byte-identical to the full rebuild.</b> Every held
@@ -1791,8 +1794,8 @@ public final class Mempool {
    * identical verdict it did at admission.
    *
    * <p><b>The withdrawal rule is the exception, and used to be missed here.</b> This comment
-   * previously claimed input-availability and the validity interval were the <em>only</em> things an
-   * adopted block could flip. That was false: the withdrawal drain rule is a function of live
+   * previously claimed input-availability and the validity interval were the <em>only</em> things
+   * an adopted block could flip. That was false: the withdrawal drain rule is a function of live
    * reward-account state, not of the transaction bytes, so a block (or an epoch boundary) that
    * credits, drains, or de-registers an account flips the verdict of a held withdrawal-bearing tx
    * without touching any of its inputs. Left un-rechecked, such a tx stayed in the mempool and was
@@ -1800,19 +1803,19 @@ public final class Mempool {
    *
    * <p><b>Why that re-check is not gated on the live accounts version.</b> The held set is itself
    * account state. Held tx A may register or drain an account that held tx B's withdrawal depends
-   * on; if A then drops here for a reason that has nothing to do with reward state — it aged out, an
-   * input was spent on-chain, the advanced slot left its validity interval — B's verdict flips while
-   * the chain's accounts version never moved. A version gate would skip the re-check exactly then
-   * and leave B, now invalid, to be forged. So the overlay is rebuilt on every incremental pass and
-   * every withdrawal-bearing survivor is re-judged against it. That is close to free: the union scan
-   * reads one already-decoded record component per held tx, and when nothing held withdraws there is
-   * no snapshot to take and no account state to consult at all.
+   * on; if A then drops here for a reason that has nothing to do with reward state — it aged out,
+   * an input was spent on-chain, the advanced slot left its validity interval — B's verdict flips
+   * while the chain's accounts version never moved. A version gate would skip the re-check exactly
+   * then and leave B, now invalid, to be forged. So the overlay is rebuilt on every incremental
+   * pass and every withdrawal-bearing survivor is re-judged against it. That is close to free: the
+   * union scan reads one already-decoded record component per held tx, and when nothing held
+   * withdraws there is no snapshot to take and no account state to consult at all.
    *
    * <p>Thus a tx survives here iff it would survive the full rebuild, and the survivors keep their
-   * arrival order (the overlay is replayed in that order, so a chained descendant resolves against a
-   * kept ancestor and cascades out with a dropped one) — the accept/reject outcome is preserved
-   * exactly. (A pparams change is the one thing that can flip a parameter-dependent rule; the no-arg
-   * {@link #revalidate()} routes around this path in that case.)
+   * arrival order (the overlay is replayed in that order, so a chained descendant resolves against
+   * a kept ancestor and cascades out with a dropped one) — the accept/reject outcome is preserved
+   * exactly. (A pparams change is the one thing that can flip a parameter-dependent rule; the
+   * no-arg {@link #revalidate()} routes around this path in that case.)
    */
   private void revalidateIncremental() {
     revalidationPasses++; // instrumentation: one O(mempool) overlay rebuild + scan
@@ -1825,7 +1828,8 @@ public final class Mempool {
     // keyed entry, so collect the ids to drop and apply the removals after the pass.
     List<String> toDrop = new ArrayList<>();
     int kept = 0;
-    // #204: ONE base snapshot for the whole pass, wrapped in the overlay that carries each surviving
+    // #204: ONE base snapshot for the whole pass, wrapped in the overlay that carries each
+    // surviving
     // transaction's drains and registrations forward (see beginAccountsPass). Unconditional: a
     // survivor's verdict depends on which OTHER held txs survive, not only on the chain's accounts
     // version — see the class of failure described above this method.
@@ -1883,8 +1887,7 @@ public final class Mempool {
    * {@link #working} overlay, so a descendant of a dropped ancestor sees the ancestor's output
    * missing and cascades out.
    */
-  private String incrementalDropReason(
-      Tx tx, long now, RewardAccountView.Overlay accountsForPass) {
+  private String incrementalDropReason(Tx tx, long now, RewardAccountView.Overlay accountsForPass) {
     // TTL/age backstop (#135) — the same predicate the full rebuild applies.
     if (isStale(tx, admittedAtSlot, now)) {
       return "stale (age > " + maxAgeSlots + " slots)";
@@ -2140,7 +2143,8 @@ public final class Mempool {
     }
     beginAccountsPass(List.copyOf(accepted.values()), candidates);
     try {
-      // Snapshot the entries so removals during the pass do not disturb iteration; oldest-first so a
+      // Snapshot the entries so removals during the pass do not disturb iteration; oldest-first so
+      // a
       // chained batch re-admits in arrival order (validate() applies each delta to `working`).
       for (Map.Entry<String, Drained> e : new ArrayList<>(drainedAtTip.entrySet())) {
         Drained d = e.getValue();
@@ -2162,7 +2166,8 @@ public final class Mempool {
           drainedAtTip.remove(idHex);
           continue;
         }
-        // validate() already applied the tx delta onto `working` on success; just record it as held.
+        // validate() already applied the tx delta onto `working` on success; just record it as
+        // held.
         store(tx, tx.transaction().txId(), d.localOrigin());
         drainedAtTip.remove(idHex);
         readmitted++;
@@ -2239,9 +2244,9 @@ public final class Mempool {
    *
    * <p><b>Why a consistent held set is not enough.</b> Packing takes a <em>subset</em>: {@code
    * BlockPacker} skips a transaction that would exceed a size or exec-units limit and keeps
-   * considering later ones. So the held set's invariants — each transaction resolves against the tip
-   * plus its held ancestors, each withdrawal drains its account given the held predecessors — do not
-   * survive into the packed body. Two ways that breaks a block, both from the same cause:
+   * considering later ones. So the held set's invariants — each transaction resolves against the
+   * tip plus its held ancestors, each withdrawal drains its account given the held predecessors —
+   * do not survive into the packed body. Two ways that breaks a block, both from the same cause:
    *
    * <ul>
    *   <li><b>Reward accounts (#204).</b> A drains an account, later B withdraws 0 from it. Drop A
@@ -2254,15 +2259,15 @@ public final class Mempool {
    *
    * <p>One ordered pass settles both, and settles them jointly: a transaction is kept only if every
    * input it takes from another <em>mempool</em> transaction comes from one already kept, and its
-   * withdrawals drain the accounts as the kept predecessors leave them. A drop therefore contributes
-   * neither outputs nor account effects, so dependents fall out in the same pass — including the
-   * cross-dimension case where a withdrawal-dropped transaction was some later transaction's
-   * UTxO ancestor. {@code heldSnapshot} is what distinguishes an input produced by a mempool
-   * transaction from one already on chain; only the former can go missing this way.
+   * withdrawals drain the accounts as the kept predecessors leave them. A drop therefore
+   * contributes neither outputs nor account effects, so dependents fall out in the same pass —
+   * including the cross-dimension case where a withdrawal-dropped transaction was some later
+   * transaction's UTxO ancestor. {@code heldSnapshot} is what distinguishes an input produced by a
+   * mempool transaction from one already on chain; only the former can go missing this way.
    *
    * <p>Deliberately {@code static} and un-{@code synchronized}: the forge's build-read is lock-free
-   * by design (T22 — a validating writer must never be able to starve it), so this must not take the
-   * mempool monitor. It consults {@code accounts} for one batched lookup and nothing else.
+   * by design (T22 — a validating writer must never be able to starve it), so this must not take
+   * the mempool monitor. It consults {@code accounts} for one batched lookup and nothing else.
    *
    * <p>Fails closed: with no account view wired, a withdrawal-bearing transaction is dropped rather
    * than signed unchecked. Such a transaction should never have been admitted — {@link

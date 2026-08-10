@@ -26,7 +26,12 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.leios.LeiosEbApplicator;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosSeenTxSet;
@@ -36,6 +41,7 @@ import com.zw3rk.bean.storage.LsmUtxoStore;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -348,6 +354,131 @@ final class LedgerHandleTxApplierTest {
           LeiosEbApplicator.applyEb(base, eb, Map.of(), reuse, new LedgerHandleTxApplier(SLOT));
       assertSame(base, after, "reuse-only EB leaves the handle unchanged");
     }
+  }
+
+  @Test
+  void ledgerBearingProfileKeepsPoolRegistrationAndVotingLive(@TempDir Path dir) throws Exception {
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    byte[] keyHash = Blake2b.hash224(vkey);
+    byte[] address = enterprise(keyHash);
+    ProtocolParams pparams = new ProtocolParams(0, 0, 0, 500_000_000L);
+
+    byte[] poolInput = filled(32, 0xD1);
+    byte[] poolBody = poolRegistrationBody(poolInput, address, keyHash);
+    byte[] poolTx = standaloneTx(poolBody, vkeyWitnessSet(vkey, Blake2b.hash256(poolBody)));
+    try (LsmUtxoStore store =
+        settledWith(dir.resolve("pool"), poolInput, address, 1_000_170_000L)) {
+      LedgerHandleTxApplier applier = liveApplier(pparams, CertState.EMPTY, GovState.EMPTY);
+      assertEquals(
+          1,
+          applier.apply(LedgerHandle.base(store), poolTx).depth(),
+          "a valid first pool registration remains live with certificate state wired");
+    }
+
+    byte[] parentTxId = filled(32, 0xD2);
+    Governance.ProposalProcedure info =
+        new Governance.ProposalProcedure(
+            0, rewardAddress(keyHash), new Governance.GovAction.InfoAction());
+    GovState governance =
+        GovState.EMPTY.applyTx(parentTxId, new Governance.TxGovernance(List.of(info), Map.of()));
+    byte[] voteInput = filled(32, 0xD3);
+    byte[] voteBody = voteBody(voteInput, address, keyHash, parentTxId);
+    byte[] voteTx = standaloneTx(voteBody, vkeyWitnessSet(vkey, Blake2b.hash256(voteBody)));
+    try (LsmUtxoStore store = settledWith(dir.resolve("vote"), voteInput, address, 1_170_000L)) {
+      LedgerHandleTxApplier applier = liveApplier(pparams, CertState.EMPTY, governance);
+      assertEquals(
+          1,
+          applier.apply(LedgerHandle.base(store), voteTx).depth(),
+          "a valid vote on a live parent action remains live with governance state wired");
+    }
+  }
+
+  private static LedgerHandleTxApplier liveApplier(
+      ProtocolParams pparams, CertState certState, GovState govState) {
+    LedgerHandleTxApplier applier =
+        new LedgerHandleTxApplier(SLOT, pparams, 0, certState, govState, true);
+    applier.setRewardAccounts(
+        new RewardAccountView() {
+          @Override
+          public Accounts lookup(
+              java.util.Collection<com.zw3rk.bean.ledger.conway.Credential> credentials) {
+            return new Accounts(new java.util.LinkedHashSet<>(credentials), Map.of(), 1);
+          }
+
+          @Override
+          public long accountsVersion() {
+            return 1;
+          }
+        });
+    return applier;
+  }
+
+  private static byte[] poolRegistrationBody(byte[] input, byte[] address, byte[] poolId) {
+    return new CborWriter()
+        .writeMapHeader(4)
+        .writeUInt(0)
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(input)
+        .writeUInt(0)
+        .writeUInt(1)
+        .writeArrayHeader(1)
+        .writeEncoded(txOut(address, 500_000_000L))
+        .writeUInt(2)
+        .writeUInt(170_000)
+        .writeUInt(4)
+        .writeArrayHeader(1)
+        .writeArrayHeader(10)
+        .writeUInt(3)
+        .writeBytes(poolId)
+        .writeBytes(filled(32, 0x55))
+        .writeUInt(0)
+        .writeUInt(170_000_000L)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeUInt(1)
+        .writeBytes(rewardAddress(poolId))
+        .writeArrayHeader(0)
+        .writeArrayHeader(0)
+        .writeNull()
+        .toByteArray();
+  }
+
+  private static byte[] voteBody(byte[] input, byte[] address, byte[] voter, byte[] actionTxId) {
+    return new CborWriter()
+        .writeMapHeader(4)
+        .writeUInt(0)
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(input)
+        .writeUInt(0)
+        .writeUInt(1)
+        .writeArrayHeader(1)
+        .writeEncoded(txOut(address, 1_000_000L))
+        .writeUInt(2)
+        .writeUInt(170_000)
+        .writeUInt(19)
+        .writeMapHeader(1)
+        .writeArrayHeader(2)
+        .writeUInt(2)
+        .writeBytes(voter)
+        .writeMapHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(actionTxId)
+        .writeUInt(0)
+        .writeArrayHeader(2)
+        .writeUInt(1)
+        .writeNull()
+        .toByteArray();
+  }
+
+  private static byte[] rewardAddress(byte[] credential) {
+    byte[] address = new byte[29];
+    address[0] = (byte) 0xE0;
+    System.arraycopy(credential, 0, address, 1, 28);
+    return address;
   }
 
   /**

@@ -17,6 +17,9 @@
 package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.cbor.CborException;
+import com.zw3rk.bean.ledger.conway.CertState;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
@@ -65,22 +68,18 @@ import java.util.function.Supplier;
  * <h2>Verdict</h2>
  *
  * <ul>
- *   <li>every tx validates (or is best-effort skipped) → {@link EbFoldingBlockSink.Verdict#FOLD} —
- *       the existing fold runs, byte-identical to today;
+ *   <li>every ledger tx validates (or every non-ledger entry belongs to the explicit synthetic DEMO
+ *       profile) → {@link EbFoldingBlockSink.Verdict#FOLD};
  *   <li>a tx <b>decoded but failed</b> phase-1 → {@link Mode#MONITOR} (default): {@link
  *       EbFoldingBlockSink.Verdict#bodyOnly} (banner + body-only, never wedge); {@link
  *       Mode#ENFORCE} (owner-gated): {@link EbFoldingBlockSink.Verdict#park} (park the CertRB).
  * </ul>
  *
- * <p><b>Best-effort skip (zero false-reject).</b> A closure entry that does not <em>decode</em> as
- * a standalone Dijkstra transaction (the Musashi prototype diffuses synthetic load that
- * hash-verifies but is not a Conway/Dijkstra tx; our own EB forge hands bare bodies) is
- * <b>skipped</b>, exactly as the live fold does ({@code UtxoBlockDiff.of} / {@code
- * LedgerStateTracker.applyBlock}, #172-B) — it produces no UTxO change either way, so skipping it
- * can never be a false-reject. Only a tx that decodes and then breaks a ledger rule is the M9.2
- * threat, and only that yields a non-FOLD verdict. Bare validation (no fee/size/network rules)
- * matches the D1 {@link LedgerHandleTxApplier} convention the P0/P4 harness drives, and avoids
- * pparams-dependent false-rejects against a moving prototype.
+ * <p><b>Two explicit payload profiles.</b> The synthetic DEMO profile preserves best-effort skip
+ * for prototype load entries that deliberately are not ledger transactions. The production CIP
+ * profile is ledger-bearing: it requires live pparams/network/reward/certificate/governance state,
+ * enforces fee/size/network rules, and treats any undecodable entry as a closure failure. A byte
+ * that cannot be classified is never silently assigned to the synthetic profile.
  *
  * <h2>One verdict drives both UTxO and σ</h2>
  *
@@ -123,6 +122,11 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
 
   private final Supplier<LedgerHandle> liveBase;
   private final Mode mode;
+  private final boolean ledgerBearing;
+  private final Supplier<ProtocolParams> protocolParams;
+  private final int networkId;
+  private final Supplier<CertState> certState;
+  private final Supplier<GovState> govState;
 
   /**
    * Live reward-account state for the Conway withdrawal drain rule (#204), or {@code null}.
@@ -132,9 +136,8 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    * mean "skip the rule". Whenever the gate is actually validating (a live base exists), any
    * closure carrying a <em>decodable</em> withdrawal-bearing transaction is then judged invalid and
    * routed to BODY_ONLY (MONITOR) or PARK (ENFORCE). Closures the gate does not validate are
-   * unaffected: with no live base it defers to FOLD, and undecodable entries are skipped. Null is
-   * for tests over withdrawal-free closures, and for no-tracker configurations where there is no
-   * account state to give.
+   * unaffected only in the explicitly synthetic profile. Ledger-bearing validation requires this
+   * view before it begins.
    */
   private final RewardAccountView rewardAccounts;
 
@@ -145,10 +148,10 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    *
    * <p><b>P2d — only FOLD is memoized</b> ({@code lode/plan/leios-fork-recovery.md}). The memo
    * exists for exactly one reason: the σ wrapper consults the gate <em>after</em> the UTxO fold has
-   * spent the EB's inputs, so re-validating a FOLD would false-reject. That reason does not apply to
-   * BODY_ONLY/PARK — nothing was folded, and a CertRB's own body is empty, so the σ wrapper sees the
-   * base the UTxO wrapper saw and recomputes the same verdict. Memoizing them instead created the
-   * cascade's ratchet: a PARK computed against one base was served for up to {@link
+   * spent the EB's inputs, so re-validating a FOLD would false-reject. That reason does not apply
+   * to BODY_ONLY/PARK — nothing was folded, and a CertRB's own body is empty, so the σ wrapper sees
+   * the base the UTxO wrapper saw and recomputes the same verdict. Memoizing them instead created
+   * the cascade's ratchet: a PARK computed against one base was served for up to {@link
    * #MEMO_RETENTION_SLOTS} slots, including after a reorg onto a fork where the EB WOULD validate.
    */
   private final Map<String, Long> foldMemo = new ConcurrentHashMap<>();
@@ -160,7 +163,8 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    * @param liveBase the current live UTxO handle the EB builds on — typically {@code
    *     multiForkSink::selectedHandle}; must return the state <em>before</em> the CertRB folds (the
    *     UTxO wrapper consults the gate before its delegate applies), or {@code null} when there is
-   *     no live handle (then the gate defers to FOLD — no gating, exactly the pre-M9.2 behaviour).
+   *     no live handle. The synthetic profile then defers to FOLD; ledger-bearing validation fails
+   *     the closure.
    * @param mode MONITOR (shipped default) or ENFORCE (owner-gated).
    */
   public LeiosEbValidatingGate(Supplier<LedgerHandle> liveBase, Mode mode) {
@@ -168,15 +172,40 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
   }
 
   /**
-   * As above, with the live reward-account state the withdrawal drain rule needs (#204) — the
-   * production form. Pass the node's {@code LedgerStateTracker}; see {@link #rewardAccounts} for
-   * what a null costs.
+   * Explicit synthetic/demo form, with reward state for any decodable withdrawal-bearing fixture.
    */
   public LeiosEbValidatingGate(
       Supplier<LedgerHandle> liveBase, Mode mode, RewardAccountView rewardAccounts) {
     this.liveBase = liveBase;
     this.mode = mode;
     this.rewardAccounts = rewardAccounts;
+    this.ledgerBearing = false;
+    this.protocolParams = () -> null;
+    this.networkId = -1;
+    this.certState = () -> null;
+    this.govState = () -> null;
+  }
+
+  /**
+   * Production ledger-bearing profile. Unlike the synthetic/demo constructors, every phase-1
+   * dependency is mandatory and undecodable entries fail the closure atomically.
+   */
+  public LeiosEbValidatingGate(
+      Supplier<LedgerHandle> liveBase,
+      Mode mode,
+      Supplier<ProtocolParams> protocolParams,
+      int networkId,
+      RewardAccountView rewardAccounts,
+      Supplier<CertState> certState,
+      Supplier<GovState> govState) {
+    this.liveBase = liveBase;
+    this.mode = mode;
+    this.rewardAccounts = rewardAccounts;
+    this.ledgerBearing = true;
+    this.protocolParams = protocolParams;
+    this.networkId = networkId;
+    this.certState = certState;
+    this.govState = govState;
   }
 
   public Mode mode() {
@@ -207,22 +236,50 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
 
   /**
    * Fork the live base and phase-1-validate the closure in EB order (the {@code applyEb} sequential
-   * apply). A decodable tx that fails a ledger rule is the M9.2 threat → a non-FOLD verdict; an
-   * undecodable/synthetic entry is skipped (best-effort, never a false-reject); everything valid →
-   * FOLD. The forked handles are immutable and discarded — the gate decides, it does not publish.
+   * apply). A decodable tx that fails a ledger rule is the M9.2 threat → a non-FOLD verdict. An
+   * undecodable entry is skipped only in the explicit synthetic profile; it fails a ledger-bearing
+   * closure. The forked handles are immutable and discarded.
    */
   private EbFoldingBlockSink.Verdict computeVerdict(
       long announceSlot, byte[] ebHash, List<byte[]> closure) {
     LedgerHandle base = liveBase == null ? null : liveBase.get();
     if (base == null) {
-      return EbFoldingBlockSink.Verdict
-          .FOLD; // no live handle to validate against — defer to the fold
+      return ledgerBearing
+          ? invalidVerdict("certified ledger-bearing EB has no live UTxO base")
+          : EbFoldingBlockSink.Verdict.FOLD;
     }
     // Bare validation over an O(1) fork of the live handle (the D1/harness convention): UTXO
     // inputs-exist (the double-spend check), UTXOW witnessing, value conservation. Layers are
     // stamped at the EB's anchoring slot but the fork is thrown away — only the accept/reject
     // matters.
-    LedgerHandleTxApplier applier = new LedgerHandleTxApplier(announceSlot);
+    ProtocolParams livePparams = protocolParams.get();
+    CertState liveCertState = certState.get();
+    GovState liveGovState = govState.get();
+    if (ledgerBearing
+        && (livePparams == null
+            || networkId < 0
+            || rewardAccounts == null
+            || liveCertState == null
+            || liveGovState == null)) {
+      return invalidVerdict(
+          "certified ledger-bearing EB is missing live phase-1 state"
+              + " (pparams="
+              + (livePparams != null)
+              + ", networkId="
+              + networkId
+              + ", rewards="
+              + (rewardAccounts != null)
+              + ", cert="
+              + (liveCertState != null)
+              + ", governance="
+              + (liveGovState != null)
+              + ")");
+    }
+    LedgerHandleTxApplier applier =
+        ledgerBearing
+            ? new LedgerHandleTxApplier(
+                announceSlot, livePparams, networkId, liveCertState, liveGovState, true)
+            : new LedgerHandleTxApplier(announceSlot);
     // #204: the closure is a sequence, so reward accounts are threaded through it exactly as the
     // UTxO handle is — ONE atomic resolution of every account the closure withdraws from, plus an
     // overlay carrying each applied transaction's drains and registrations forward. Resolving live
@@ -236,7 +293,9 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
     }
   }
 
-  /** The closure fold itself — see {@link #computeVerdict}, which owns the account pass around it. */
+  /**
+   * The closure fold itself — see {@link #computeVerdict}, which owns the account pass around it.
+   */
   private EbFoldingBlockSink.Verdict foldClosure(
       LedgerHandleTxApplier applier,
       LedgerHandle base,
@@ -265,10 +324,21 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
           | IllegalStateException
           | IllegalArgumentException
           | IndexOutOfBoundsException undecodable) {
+        if (ledgerBearing) {
+          return invalidVerdict(
+              "certified ledger-bearing EB "
+                  + shortHex(ebHash)
+                  + " contains undecodable closure entry "
+                  + index
+                  + " ("
+                  + undecodable.getClass().getSimpleName()
+                  + ")");
+        }
         // P2c — the DEFINED decode failures only. Not a standalone Dijkstra transaction: malformed
         // CBOR (CborException), a shape/arity the Dijkstra transaction_mempool rule does not admit
         // (DijkstraTx throws IllegalStateException — including the is_valid=false form), or a
-        // truncated item. Skip it, exactly as the live fold does (#172-B): it creates/spends nothing
+        // truncated item. Skip it, exactly as the live fold does (#172-B): it creates/spends
+        // nothing
         // there either, so skipping it in validation is never a false-reject. Anything else — a
         // storage fault, an NPE, a programming error — now PROPAGATES instead of being silently
         // swallowed as "undecodable".
@@ -285,6 +355,12 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
       }
     }
     return EbFoldingBlockSink.Verdict.FOLD;
+  }
+
+  private EbFoldingBlockSink.Verdict invalidVerdict(String reason) {
+    return mode == Mode.ENFORCE
+        ? EbFoldingBlockSink.Verdict.park(reason)
+        : EbFoldingBlockSink.Verdict.bodyOnly(reason);
   }
 
   private void pruneMemo(long nowSlot) {

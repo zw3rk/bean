@@ -83,8 +83,8 @@ public final class LedgerStateTracker
    * The chain point this tracker's reward and registration state has actually been folded to, or
    * {@code null} before the first successful apply.
    *
-   * <p>Exposed so a caller can establish that the reward-account state, the UTxO and the chain store
-   * genuinely agree on one point before treating derived state as reconciled — the forge's
+   * <p>Exposed so a caller can establish that the reward-account state, the UTxO and the chain
+   * store genuinely agree on one point before treating derived state as reconciled — the forge's
    * mempool-readiness seed needs that, and taking the chain tip alone would name a point the
    * accounts have not reached (#204). {@code synchronized} like every other accessor here: the
    * follow thread advances {@code currentPoint} under this same monitor.
@@ -103,8 +103,8 @@ public final class LedgerStateTracker
 
   /**
    * The σ-fold failure posture (see {@link #recordFoldFailure} / {@link #setFoldFailureEnforce}):
-   * MONITOR by default — count + banner + keep folding, because wedging the follow on one payload we
-   * cannot decode is worse than a σ that is missing it and says so. {@code
+   * MONITOR by default — count + banner + keep folding, because wedging the follow on one payload
+   * we cannot decode is worse than a σ that is missing it and says so. {@code
    * -Dcardano.bean.sigma.fold.enforce=true} flips it to ENFORCE for a soak.
    */
   private boolean foldFailureEnforce = Boolean.getBoolean("cardano.bean.sigma.fold.enforce");
@@ -165,7 +165,8 @@ public final class LedgerStateTracker
    * entering it, whose deposits {@link #advanceEpochTo} then returns inside the boundary's undo
    * frame. Left at the empty default (monitor-only) keeps the enacted return a no-op.
    */
-  public synchronized void setEnactedIdsForEpoch(LongFunction<Collection<Governance.GovActionId>> source) {
+  public synchronized void setEnactedIdsForEpoch(
+      LongFunction<Collection<Governance.GovActionId>> source) {
     this.enactedIdsForEpoch = source;
   }
 
@@ -175,21 +176,22 @@ public final class LedgerStateTracker
   }
 
   /**
-   * #167 — apply a rolled-forward ranking block <em>together with</em> the transaction bodies of the
-   * Endorser Block(s) it anchors (Linear Leios). Folds the RB's own txs first, then each EB tx body,
-   * all inside the SAME undo frame — so an EB-carried stake / pool / delegation cert counts toward σ
-   * exactly like an RB-carried one, and a reorg reverses both together.
+   * #167 — apply a rolled-forward ranking block <em>together with</em> the transaction bodies of
+   * the Endorser Block(s) it anchors (Linear Leios). Folds the RB's own txs first, then each EB tx
+   * body, all inside the SAME undo frame — so an EB-carried stake / pool / delegation cert counts
+   * toward σ exactly like an RB-carried one, and a reorg reverses both together.
    *
    * <p>Without this override the tracker inherited the {@link BlockSink} default 3-arg (which drops
    * the EB txs, RB-only), so an EB-carried delegation was invisible to leadership σ — the CertState
    * twin of the from-genesis-utxo-eb-gap the UTxO sink fixed in #129/#131, blocking #114 (a
-   * delegation that lands in an EB must count). Off the Leios path the follow feeds an empty EB list
-   * (leios-wire NONE ⇒ no EB txs), so this is byte-for-byte the prior RB-only fold.
+   * delegation that lands in an EB must count). Off the Leios path the follow feeds an empty EB
+   * list (leios-wire NONE ⇒ no EB txs), so this is byte-for-byte the prior RB-only fold.
    *
-   * <p>Each EB tx body is folded through {@link #applyTxBody} — the same defensive, best-effort path
-   * as an RB tx (a decode failure is caught + skipped, never stalling the follow); the demo wire's
-   * synthetic EB payloads simply do not decode as Conway txs and are skipped. Order is RB-then-EB,
-   * matching the UTxO sink's adopt-time fold ({@code UtxoBlockDiff.of(body, ebTxBodies)}).
+   * <p>Each EB tx body is folded through {@link #applyTxBody} — the same defensive, best-effort
+   * path as an RB tx (a decode failure is caught + skipped, never stalling the follow); the demo
+   * wire's synthetic EB payloads simply do not decode as Conway txs and are skipped. Order is
+   * RB-then-EB, matching the UTxO sink's adopt-time fold ({@code UtxoBlockDiff.of(body,
+   * ebTxBodies)}).
    */
   @Override
   public synchronized void applyBlock(
@@ -200,11 +202,12 @@ public final class LedgerStateTracker
   }
 
   /**
-   * Fast-restart parallel-replay seam (part 3): fold a block whose decode was precomputed off the fold
-   * thread. A {@code decoded} carrier reuses its shared {@link BlockView} + {@link ConwayBlockBody}
-   * (byte-identical to {@link #applyBlock} — the same {@code ConwayShapedBody.of(view)} object the
-   * serial fold would build); a {@code !decoded} carrier (or one with no view) re-decodes via {@link
-   * #applyBlock}, reproducing the serial path exactly. Only ever driven on the boot-replay thread.
+   * Fast-restart parallel-replay seam (part 3): fold a block whose decode was precomputed off the
+   * fold thread. A {@code decoded} carrier reuses its shared {@link BlockView} + {@link
+   * ConwayBlockBody} (byte-identical to {@link #applyBlock} — the same {@code
+   * ConwayShapedBody.of(view)} object the serial fold would build); a {@code !decoded} carrier (or
+   * one with no view) re-decodes via {@link #applyBlock}, reproducing the serial path exactly. Only
+   * ever driven on the boot-replay thread.
    */
   @Override
   public synchronized void applyDecoded(PreDecodedBlock pre) {
@@ -216,13 +219,13 @@ public final class LedgerStateTracker
   }
 
   /**
-   * The shared fold core of {@link #applyBlock} — folds one decoded block's stake-side state into the
-   * running {@link LedgerState}. {@code providedBody}, when non-null, is the block's already-decoded
-   * {@link ConwayShapedBody} body (the parallel-replay fast path); when {@code null} the body is
-   * derived here via {@code ConwayShapedBody.of(block)} <em>inside</em> the undo frame, byte-for-byte
-   * as the pre-part-3 code did (so a malformed body still rolls the frame back precisely). Every step
-   * — the parse guard, per-point idempotency, epoch-boundary tick, per-tx fold, EB fold, commit — is
-   * identical whichever way the body arrives.
+   * The shared fold core of {@link #applyBlock} — folds one decoded block's stake-side state into
+   * the running {@link LedgerState}. {@code providedBody}, when non-null, is the block's
+   * already-decoded {@link ConwayShapedBody} body (the parallel-replay fast path); when {@code
+   * null} the body is derived here via {@code ConwayShapedBody.of(block)} <em>inside</em> the undo
+   * frame, byte-for-byte as the pre-part-3 code did (so a malformed body still rolls the frame back
+   * precisely). Every step — the parse guard, per-point idempotency, epoch-boundary tick, per-tx
+   * fold, EB fold, commit — is identical whichever way the body arrives.
    */
   private synchronized void applyDecodedBlock(
       LedgerPoint point,
@@ -232,8 +235,10 @@ public final class LedgerStateTracker
     // Conway and Dijkstra share the Praos header + the first four Conway body segments (Dijkstra
     // appends two Leios StrictMaybe cert segments, which ConwayBlockBody.decode ignores by reading
     // by index). On a from-genesis Dijkstra net (magic-164) the staking-ledger tracker MUST fold
-    // both — skipping non-Conway blocks froze the CertState at the genesis seed, so every registered
-    // pool read back registered=false / σ=0 and the node could never be VRF-elected (leios-m8 §Stage
+    // both — skipping non-Conway blocks froze the CertState at the genesis seed, so every
+    // registered
+    // pool read back registered=false / σ=0 and the node could never be VRF-elected (leios-m8
+    // §Stage
     // 1; the graft's textual auto-merge regressed this to master's Conway-only gate).
     if (!block.isParsed()) {
       return; // skip eras bean does not parse; fold Conway AND Dijkstra (the Leios RB era)
@@ -252,7 +257,8 @@ public final class LedgerStateTracker
     }
     // A1/STATE-01: the point we roll the CertState back to if ANY step below throws after the frame
     // is opened — the parent (the last committed block). Captured before beginBlock, so a
-    // decode/mutation failure leaves the state bit-for-bit at the parent and currentPoint untouched.
+    // decode/mutation failure leaves the state bit-for-bit at the parent and currentPoint
+    // untouched.
     final LedgerPoint priorPoint = currentPoint;
     // Open this block's undo frame, then cross any epoch boundary it passes BEFORE folding it (the
     // new mark is frozen from the prior epoch's final state, matching the ledger's TICK), then fold
@@ -260,7 +266,8 @@ public final class LedgerStateTracker
     ledgerState.beginBlock(point);
     try {
       advanceEpochTo(point.slot());
-      // Count this block toward its producer's per-epoch tally (nesBcur), after any boundary tick so
+      // Count this block toward its producer's per-epoch tally (nesBcur), after any boundary tick
+      // so
       // it lands in the epoch it belongs to. The producer's pool id is hash224(issuer cold vkey).
       ledgerState.recordBlock(
           HexFormat.of().formatHex(BlockHeader.issuerPoolId(block.headerCbor())));
@@ -281,7 +288,8 @@ public final class LedgerStateTracker
           applyInvalidCollateral(bt.bodyBytes());
         }
       }
-      // #167: fold the certs carried by this RB's anchored Endorser Block(s), AFTER the RB's own txs
+      // #167: fold the certs carried by this RB's anchored Endorser Block(s), AFTER the RB's own
+      // txs
       // and INSIDE the same undo frame (so a reorg reverses them too). Each EB tx body is folded
       // like a normal RB tx via applyTxBody — its stake certs into CertState/σ, its input/output
       // flow into the incremental stake, its fee into the reward pot — mirroring the UTxO sink's EB
@@ -297,7 +305,8 @@ public final class LedgerStateTracker
       // A1/STATE-01: a decode/mutation throw after beginBlock (e.g. a malformed body reaching
       // ConwayShapedBody.of AFTER recordBlock mutated) must leave NO partial state. Undo this
       // block's still-open frame — rollbackTo(priorPoint) reverses the open frame first, then any
-      // committed block newer than the parent (there is none — this is the newest), so the CertState
+      // committed block newer than the parent (there is none — this is the newest), so the
+      // CertState
       // lands exactly at the parent. currentPoint is left unchanged, so the follow loop's retry
       // re-applies the block cleanly. Rethrow so NodeFollower also rewinds the composite + ChainDb.
       ledgerState.rollbackTo(priorPoint);
@@ -316,12 +325,12 @@ public final class LedgerStateTracker
    * serialize' tx = [body, witness_set, valid, auxiliary_data]}, a CBOR <b>array</b> — the form
    * {@link ConwayTx#decodeTransaction} and {@code UtxoBlockDiff.applyEndorserTx} document). The
    * prior fold assumed the map form and called {@code decodeBody} unconditionally, so a standalone
-   * transaction threw {@code "expected major type 5 but found major type 4"} — which the best-effort
-   * catch then <em>silently swallowed</em>, dropping every EB-carried delegation / pool-reg from σ /
-   * CertState (invisible to leadership). We now sniff the top-level CBOR major type: an <b>array</b>
-   * is a standalone tx (recover its body bytes + {@code is_valid}); a <b>map</b> is a bare body
-   * (always valid). {@code applyTransaction} keys on the body, so the fold is identical once the
-   * body is recovered.
+   * transaction threw {@code "expected major type 5 but found major type 4"} — which the
+   * best-effort catch then <em>silently swallowed</em>, dropping every EB-carried delegation /
+   * pool-reg from σ / CertState (invisible to leadership). We now sniff the top-level CBOR major
+   * type: an <b>array</b> is a standalone tx (recover its body bytes + {@code is_valid}); a
+   * <b>map</b> is a bare body (always valid). {@code applyTransaction} keys on the body, so the
+   * fold is identical once the body is recovered.
    *
    * <p>The {@code is_valid = false} branch mirrors {@link #applyInvalidCollateral}/{@code applyTx}
    * (#159): a phase-2-invalid transaction folds only its collateral into the incremental stake — no
@@ -330,14 +339,15 @@ public final class LedgerStateTracker
    *
    * <p><b>Atomic + counted, not silent.</b> A failure is caught and the transaction is skipped — it
    * must never propagate out and stall the follow loop (cf. {@link GovernanceTracker}; a synthetic
-   * magic-164 EB payload that hash-verifies but is not a Conway tx is simply skipped). But a skipped
-   * body is <em>not</em> free: the fold advances past it and never revisits it, so its delegations,
-   * registrations, pool params, retirements, withdrawals and UTxO flow are missing from σ forever.
-   * Every skip therefore goes through {@link #recordFoldFailure}, which (a) unwinds any partial
-   * mutation through the block's undo journal so the skip really is all-or-nothing, and (b) counts
-   * it into the {@link SigmaFoldCensus} the node's periodic status lines report. The prior code
-   * printed one {@code System.err} line and moved on, which is why an EB-carried delegation could go
-   * missing from σ unnoticed (see the #173 paragraph above — the same catch swallowed it).
+   * magic-164 EB payload that hash-verifies but is not a Conway tx is simply skipped). But a
+   * skipped body is <em>not</em> free: the fold advances past it and never revisits it, so its
+   * delegations, registrations, pool params, retirements, withdrawals and UTxO flow are missing
+   * from σ forever. Every skip therefore goes through {@link #recordFoldFailure}, which (a) unwinds
+   * any partial mutation through the block's undo journal so the skip really is all-or-nothing, and
+   * (b) counts it into the {@link SigmaFoldCensus} the node's periodic status lines report. The
+   * prior code printed one {@code System.err} line and moved on, which is why an EB-carried
+   * delegation could go missing from σ unnoticed (see the #173 paragraph above — the same catch
+   * swallowed it).
    */
   synchronized void applyTxBody(byte[] bodyBytes) {
     applyTxBody(bodyBytes, "tx");
@@ -346,8 +356,8 @@ public final class LedgerStateTracker
   /**
    * As {@link #applyTxBody(byte[])}, naming the fold the body came from so a census entry is
    * actionable. {@code "RB tx"} — a transaction of a ranking block the network accepted: a failure
-   * is unambiguously a bean-side σ hole. {@code "EB tx"} — an Endorser-Block-carried body (#167):
-   * a real one is equally load-bearing for σ, but the {@code --leios-wire demo} wire also diffuses
+   * is unambiguously a bean-side σ hole. {@code "EB tx"} — an Endorser-Block-carried body (#167): a
+   * real one is equally load-bearing for σ, but the {@code --leios-wire demo} wire also diffuses
    * synthetic payloads that were never Conway transactions, so the label is what lets an operator
    * tell "the demo wire is noisy" from "we are dropping chain transactions".
    */
@@ -403,17 +413,17 @@ public final class LedgerStateTracker
    * every bean node simultaneously. That is the failure the WP9 closure-fetch fallback was built to
    * avoid (banner + fold body-only rather than park). So the default is <b>monitor</b>: drop the
    * transaction, keep the follow alive, and make the divergence loud and <em>countable</em>. The
-   * enforce half of the Gate B pattern is available behind {@link #setFoldFailureEnforce} /
-   * {@code -Dcardano.bean.sigma.fold.enforce} (default off, for a soak that wants to stop at the
-   * first divergence rather than measure it).
+   * enforce half of the Gate B pattern is available behind {@link #setFoldFailureEnforce} / {@code
+   * -Dcardano.bean.sigma.fold.enforce} (default off, for a soak that wants to stop at the first
+   * divergence rather than measure it).
    *
    * <p><b>All-or-nothing.</b> {@code mutated} is set only once decoding has fully succeeded, so a
    * decode-phase failure never touched the state. A mutation-phase failure (a bug in {@code
    * applyTransaction} / {@code applyStakeCerts}, or a cert shape they mishandle) is unwound to
    * {@code mark} through the block's undo journal — the same inverse closures a reorg uses. On the
-   * live path the journal is always enabled, so this always succeeds; where it cannot (an unjournalled
-   * tracker), the failure is counted as {@code PARTIAL} — σ is then internally inconsistent, and the
-   * census says so rather than pretending the transaction was merely skipped.
+   * live path the journal is always enabled, so this always succeeds; where it cannot (an
+   * unjournalled tracker), the failure is counted as {@code PARTIAL} — σ is then internally
+   * inconsistent, and the census says so rather than pretending the transaction was merely skipped.
    */
   private void recordFoldFailure(String what, int mark, boolean mutated, RuntimeException e) {
     boolean clean = !mutated || ledgerState.undoToMark(mark);
@@ -451,11 +461,11 @@ public final class LedgerStateTracker
   }
 
   /**
-   * Flip the σ-fold failure posture: {@code false} (the default) = MONITOR — count, banner, and keep
-   * folding; {@code true} = ENFORCE — rethrow, so {@link #applyDecodedBlock} rolls the block back and
-   * the follow rewinds rather than carrying a known-divergent σ. Mirrors Gate B's monitor/enforce
-   * split; enforce is owner-gated because it can stall the follow on a payload we simply cannot
-   * decode.
+   * Flip the σ-fold failure posture: {@code false} (the default) = MONITOR — count, banner, and
+   * keep folding; {@code true} = ENFORCE — rethrow, so {@link #applyDecodedBlock} rolls the block
+   * back and the follow rewinds rather than carrying a known-divergent σ. Mirrors Gate B's
+   * monitor/enforce split; enforce is owner-gated because it can stall the follow on a payload we
+   * simply cannot decode.
    */
   public synchronized void setFoldFailureEnforce(boolean enforce) {
     this.foldFailureEnforce = enforce;
@@ -628,7 +638,6 @@ public final class LedgerStateTracker
     return com.zw3rk.bean.ledger.conway.CertState.registeredPools(
         ledgerState.registeredPoolIds());
   }
-
   /**
    * The reward-account resolver for the withdrawal drain rule (#204) — <b>this</b> is the
    * production boundary the mempool and forge wire, never the raw {@link LedgerState}.

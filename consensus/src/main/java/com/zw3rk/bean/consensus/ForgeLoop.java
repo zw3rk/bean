@@ -421,8 +421,8 @@ public final class ForgeLoop {
    * is assembled. When present, the forge embeds the cert as body element 3, sets header field 10
    * {@code leios_certified = true}, and forges an <b>EMPTY</b> tx list; when empty, the cert slot
    * is nil and the block carries mempool txs as usual. A plain functional type so consensus takes
-   * no upward dependency on the node's vote tally. See
-   * lode/research/leios/respin-wire-2026-07.md §"The certify rule".
+   * no upward dependency on the node's vote tally. See lode/research/leios/respin-wire-2026-07.md
+   * §"The certify rule".
    */
   @FunctionalInterface
   public interface LeiosCertifySource {
@@ -442,11 +442,11 @@ public final class ForgeLoop {
    * Dijkstra forge that is NOT certifying (cert XOR announce, w28). Consulted AFTER the body
    * snapshot: the announcing RB carries a full normal tx body (rbCap); the EB carries only the
    * mempool OVERFLOW beyond it (NodeKernel.hs:885-931 at the pin) — so the provider forges the EB
-   * from that overflow (persisting it into the local store BEFORE this header diffuses) and
-   * returns the raw CBOR {@code leios_announcement = [announced_eb(hash32),
-   * announced_eb_size(uint32)]} to embed as header field 11, or empty when there is no overflow
-   * (no EB ⇒ nil announcement — the upstream mkAndStoreEb rule). A plain functional type so
-   * consensus takes no upward dependency on the node's EB producer.
+   * from that overflow (persisting it into the local store BEFORE this header diffuses) and returns
+   * the raw CBOR {@code leios_announcement = [announced_eb(hash32), announced_eb_size(uint32)]} to
+   * embed as header field 11, or empty when there is no overflow (no EB ⇒ nil announcement — the
+   * upstream mkAndStoreEb rule). A plain functional type so consensus takes no upward dependency on
+   * the node's EB producer.
    */
   @FunctionalInterface
   public interface LeiosAnnounceSource {
@@ -455,6 +455,66 @@ public final class ForgeLoop {
 
     /** The default: never announce (announcement = nil; the plain-RB forge). */
     LeiosAnnounceSource NONE = slot -> Optional.empty();
+
+    /**
+     * Build a transactional source whose announcement owns an explicit reserve/commit/abort
+     * lifecycle. The ordinary functional form remains available for byte-only fixtures and
+     * synthetic sources that reserve no ledger transactions.
+     */
+    static LeiosAnnounceSource transactional(
+        java.util.function.LongFunction<Optional<LeiosAnnouncement>> source) {
+      return new TransactionalLeiosAnnounceSource() {
+        @Override
+        public Optional<LeiosAnnouncement> reserveFor(long slot) {
+          return source.apply(slot);
+        }
+      };
+    }
+  }
+
+  /** Internal extension used by the live ledger-bearing announcement source. */
+  private interface TransactionalLeiosAnnounceSource extends LeiosAnnounceSource {
+    Optional<LeiosAnnouncement> reserveFor(long slot);
+
+    @Override
+    default Optional<byte[]> announcementFor(long slot) {
+      return reserveFor(slot).map(LeiosAnnouncement::encoded);
+    }
+  }
+
+  /**
+   * A non-destructive announcement reservation. {@link #commit()} records that the announcing RB
+   * appended; {@link #abort()} releases its transactions after every pre-append failure. Both are
+   * idempotent, and abort cannot undo a committed reservation.
+   */
+  public static final class LeiosAnnouncement {
+    private final byte[] encoded;
+    private final Runnable onCommit;
+    private final Runnable onAbort;
+    private final java.util.concurrent.atomic.AtomicInteger state =
+        new java.util.concurrent.atomic.AtomicInteger();
+
+    public LeiosAnnouncement(byte[] encoded, Runnable onCommit, Runnable onAbort) {
+      this.encoded = encoded.clone();
+      this.onCommit = java.util.Objects.requireNonNull(onCommit, "onCommit");
+      this.onAbort = java.util.Objects.requireNonNull(onAbort, "onAbort");
+    }
+
+    public byte[] encoded() {
+      return encoded.clone();
+    }
+
+    private void commit() {
+      if (state.compareAndSet(0, 1)) {
+        onCommit.run();
+      }
+    }
+
+    private void abort() {
+      if (state.compareAndSet(0, 2)) {
+        onAbort.run();
+      }
+    }
   }
 
   // The respin announce decision (v2 non-certifying path only). Default NONE ⇒ nil announcement.
@@ -917,280 +977,315 @@ public final class ForgeLoop {
     // carries a FULL body and the EB carries only the mempool overflow the body packing left
     // behind (the wiring computes that split in the body supplier). Present ⇒ header field 11
     // carries [announced_eb, announced_eb_size]; empty (no overflow / not wired) ⇒ nil.
-    Optional<byte[]> leiosAnnouncement =
-        (forgeLeiosHeader && respinCert.isEmpty())
-            ? leiosAnnounceSource.announcementFor(slot)
-            : Optional.empty();
+    Optional<LeiosAnnouncement> announcementReservation = Optional.empty();
+    Optional<byte[]> leiosAnnouncement;
+    if (forgeLeiosHeader && respinCert.isEmpty()) {
+      LeiosAnnounceSource source = leiosAnnounceSource;
+      if (source instanceof TransactionalLeiosAnnounceSource transactional) {
+        announcementReservation = transactional.reserveFor(slot);
+        leiosAnnouncement = announcementReservation.map(LeiosAnnouncement::encoded);
+      } else {
+        leiosAnnouncement = source.announcementFor(slot);
+      }
+    } else {
+      leiosAnnouncement = Optional.empty();
+    }
     long tBody = System.nanoTime(); // WP3b: body_build = supplier snapshot + BlockForge.body
 
-    // 5. Body hash + block assembly, era-specific. The header_body (step 6) is identical for all
-    //    paths — it just commits to whichever block_body_hash this path computes.
-    byte[] bodyHash;
-    long bodySize;
-    // Respin v2 (12-field header ⟺ non-segwit body): block_body = [invalid_transactions/ nil,
-    // transactions, leios_certificate/ nil, peras_certificate/ nil] with each transaction carried
-    // whole as [body, wits, aux/ nil] (is_valid dropped; an invalid tx is indexed instead), and
-    // block_body_hash = Blake2b256(raw body bytes) — the MemoBytes hash, NOT the segwit merkle.
-    // See lode/research/leios/respin-wire-2026-07.md.
-    byte[] nonSegBody = null;
-    // The legacy segwit path's resolved leios_cert segment — retained so the assembled block
-    // (step 7) splices the SAME bytes the body hash committed to.
-    byte[] legacyLeiosCertSegment = null;
-    if (forgeLeiosHeader) {
-      List<byte[]> wholeTxs = new java.util.ArrayList<>(bodyTxs.size());
-      List<Integer> invalidIndices = new java.util.ArrayList<>();
-      for (int i = 0; i < bodyTxs.size(); i++) {
-        RawTx tx = bodyTxs.get(i);
-        wholeTxs.add(
-            NonSegregatedBlockBody.transaction(tx.body(), tx.witnessSet(), tx.auxiliaryData()));
-        if (!tx.valid()) {
-          invalidIndices.add(i);
+    try {
+
+      // 5. Body hash + block assembly, era-specific. The header_body (step 6) is identical for all
+      //    paths — it just commits to whichever block_body_hash this path computes.
+      byte[] bodyHash;
+      long bodySize;
+      // Respin v2 (12-field header ⟺ non-segwit body): block_body = [invalid_transactions/ nil,
+      // transactions, leios_certificate/ nil, peras_certificate/ nil] with each transaction carried
+      // whole as [body, wits, aux/ nil] (is_valid dropped; an invalid tx is indexed instead), and
+      // block_body_hash = Blake2b256(raw body bytes) — the MemoBytes hash, NOT the segwit merkle.
+      // See lode/research/leios/respin-wire-2026-07.md.
+      byte[] nonSegBody = null;
+      // The legacy segwit path's resolved leios_cert segment — retained so the assembled block
+      // (step 7) splices the SAME bytes the body hash committed to.
+      byte[] legacyLeiosCertSegment = null;
+      if (forgeLeiosHeader) {
+        List<byte[]> wholeTxs = new java.util.ArrayList<>(bodyTxs.size());
+        List<Integer> invalidIndices = new java.util.ArrayList<>();
+        for (int i = 0; i < bodyTxs.size(); i++) {
+          RawTx tx = bodyTxs.get(i);
+          wholeTxs.add(
+              NonSegregatedBlockBody.transaction(tx.body(), tx.witnessSet(), tx.auxiliaryData()));
+          if (!tx.valid()) {
+            invalidIndices.add(i);
+          }
         }
+        nonSegBody =
+            NonSegregatedBlockBody.assemble(
+                NonSegregatedBlockBody.invalidTransactionsSet(invalidIndices),
+                wholeTxs,
+                respinCert,
+                Optional.empty()); // peras_certificate stays nil
+        bodyHash = Blake2b.hash256(nonSegBody);
+        bodySize = nonSegBody.length;
+      } else if (forgeDijkstra) {
+        // Pre-respin Dijkstra arm-8 ranking block (paired with the 10-field header — the deployed
+        // default until the format detector flips): the four Conway segwit body segments + two
+        // certificate segments (leios_cert, peras_cert). A no-cert block carries the canonical nil
+        // (0xf6) for leios_cert; a CertRB carries the encoded LeiosCertificate. peras_cert is
+        // always
+        // nil here. The block_body_hash binds over all six segments (DijkstraBlock.bodyHash).
+        // The no-cert leios_cert form is the dijkstra.cddl `leios_certificate/ nil`: CBOR null
+        // (0xf6), the form every real magic-164 (Musashi) SPO emits (encodeNullStrictMaybe) and
+        // KleioScan reads as has_leios_cert=false. Emitting the empty array [] (0x80) is a wire
+        // divergence (#158) — explorers mis-flag it as a present cert, and a decodeNullStrictMaybe
+        // decoder rejects [] as an invalid leios_certificate. Both absent forms come from
+        // DijkstraBlock so the forge and the decoder agree on the shape.
+        byte[] leiosCertSegment =
+            leiosCertForSlot.apply(slot).orElse(DijkstraBlock.absentLeiosCertSegment());
+        List<byte[]> segments =
+            List.of(
+                body.transactionBodies(),
+                body.transactionWitnessSets(),
+                body.auxiliaryDataSet(),
+                body.invalidTransactions(),
+                leiosCertSegment,
+                DijkstraBlock.absentPerasCertSegment());
+        bodyHash = DijkstraBlock.bodyHash(segments);
+        bodySize = 0;
+        for (byte[] seg : segments) {
+          bodySize += seg.length;
+        }
+        legacyLeiosCertSegment = leiosCertSegment;
+      } else {
+        // Conway arm-7 block: the four-segment hashAlonzoTxSeq over the body's own segments.
+        bodyHash = BlockForge.bodyHash(body);
+        bodySize = body.size();
       }
-      nonSegBody =
-          NonSegregatedBlockBody.assemble(
-              NonSegregatedBlockBody.invalidTransactionsSet(invalidIndices),
-              wholeTxs,
-              respinCert,
-              Optional.empty()); // peras_certificate stays nil
-      bodyHash = Blake2b.hash256(nonSegBody);
-      bodySize = nonSegBody.length;
-    } else if (forgeDijkstra) {
-      // Pre-respin Dijkstra arm-8 ranking block (paired with the 10-field header — the deployed
-      // default until the format detector flips): the four Conway segwit body segments + two
-      // certificate segments (leios_cert, peras_cert). A no-cert block carries the canonical nil
-      // (0xf6) for leios_cert; a CertRB carries the encoded LeiosCertificate. peras_cert is always
-      // nil here. The block_body_hash binds over all six segments (DijkstraBlock.bodyHash).
-      // The no-cert leios_cert form is the dijkstra.cddl `leios_certificate/ nil`: CBOR null
-      // (0xf6), the form every real magic-164 (Musashi) SPO emits (encodeNullStrictMaybe) and
-      // KleioScan reads as has_leios_cert=false. Emitting the empty array [] (0x80) is a wire
-      // divergence (#158) — explorers mis-flag it as a present cert, and a decodeNullStrictMaybe
-      // decoder rejects [] as an invalid leios_certificate. Both absent forms come from
-      // DijkstraBlock so the forge and the decoder agree on the shape.
-      byte[] leiosCertSegment =
-          leiosCertForSlot.apply(slot).orElse(DijkstraBlock.absentLeiosCertSegment());
-      List<byte[]> segments =
-          List.of(
-              body.transactionBodies(),
-              body.transactionWitnessSets(),
-              body.auxiliaryDataSet(),
-              body.invalidTransactions(),
-              leiosCertSegment,
-              DijkstraBlock.absentPerasCertSegment());
-      bodyHash = DijkstraBlock.bodyHash(segments);
-      bodySize = 0;
-      for (byte[] seg : segments) {
-        bodySize += seg.length;
+      long maxBodySize = maxBlockBodySize.getAsLong();
+      if (maxBodySize > 0 && bodySize > maxBodySize) {
+        System.err.printf(
+            "⚒️  not forging slot %d: packed body is %d bytes but maxBlockBodySize is %d%n",
+            slot, bodySize, maxBodySize);
+        lastDecision = new ForgeDecision(slot, OutcomeReason.BLOCK_TOO_LARGE);
+        return Optional.empty();
       }
-      legacyLeiosCertSegment = leiosCertSegment;
-    } else {
-      // Conway arm-7 block: the four-segment hashAlonzoTxSeq over the body's own segments.
-      bodyHash = BlockForge.bodyHash(body);
-      bodySize = body.size();
-    }
-    long maxBodySize = maxBlockBodySize.getAsLong();
-    if (maxBodySize > 0 && bodySize > maxBodySize) {
-      System.err.printf(
-          "⚒️  not forging slot %d: packed body is %d bytes but maxBlockBodySize is %d%n",
-          slot, bodySize, maxBodySize);
-      lastDecision = new ForgeDecision(slot, OutcomeReason.BLOCK_TOO_LARGE);
-      return Optional.empty();
-    }
-    long tHashCert =
-        System.nanoTime(); // WP3b: body_hash_or_cert = body hash + Dijkstra/cert select
+      long tHashCert =
+          System.nanoTime(); // WP3b: body_hash_or_cert = body hash + Dijkstra/cert select
 
-    // 6. Assemble and KES-sign the header_body at the key's (now evolved) period, then the block.
-    //    #167 (LX1) / #168 (LX2): on the Dijkstra path, the leios-header-mode selects the 12-field
-    //    Leios header_body (protocol_version + leios_certified + leios_announcement) vs the
-    //    10-field one; the two extra fields are folded into these KES-signed bytes, so the header
-    //    hash changes accordingly. In AUTO the network-format detector drives it (false=10-field
-    //    until the network definitively moves to 12-field), so the deployed default forges
-    //    byte-identical to today (Conway forges are never 12-field). Respin: leios_certified is
-    //    true exactly when this block embeds the respin certificate (body element 3); the
-    //    announcement stays nil — bean announces no EB (pre-#115), so a certifying block trivially
-    //    never announces+certifies together (the w28 cert-XOR-announce rule).
-    byte[] headerBody =
-        forgeLeiosHeader
-            ? BlockForge.headerBodyV2(
-                blockNo,
-                slot,
-                parentHash,
-                issuerColdVkey,
-                vrf.verificationKey(),
-                cert,
-                bodySize,
-                bodyHash,
-                opcert,
-                protocolMajor,
-                protocolMinor,
-                respinCert.isPresent(), // leios_certified ⟺ the body carries the respin cert
-                leiosAnnouncement) // [announced_eb, size] when this RB announces an EB, else nil
-            : BlockForge.headerBody(
-                blockNo,
-                slot,
-                parentHash,
-                issuerColdVkey,
-                vrf.verificationKey(),
-                cert,
-                bodySize,
-                bodyHash,
-                opcert,
-                protocolMajor,
-                protocolMinor);
-    long tHeaderBody = System.nanoTime(); // WP3b: header_body = BlockForge.headerBody(...)
-    byte[] header = BlockForge.forgeHeader(headerBody, kesKey, kesKeyPeriod);
-    long tSign = System.nanoTime(); // WP3b: kes_sign = BlockForge.forgeHeader / Sum6Kes.sign
+      // 6. Assemble and KES-sign the header_body at the key's (now evolved) period, then the block.
+      //    #167 (LX1) / #168 (LX2): on the Dijkstra path, the leios-header-mode selects the
+      // 12-field
+      //    Leios header_body (protocol_version + leios_certified + leios_announcement) vs the
+      //    10-field one; the two extra fields are folded into these KES-signed bytes, so the header
+      //    hash changes accordingly. In AUTO the network-format detector drives it (false=10-field
+      //    until the network definitively moves to 12-field), so the deployed default forges
+      //    byte-identical to today (Conway forges are never 12-field). Respin: leios_certified is
+      //    true exactly when this block embeds the respin certificate (body element 3); the
+      //    announcement stays nil — bean announces no EB (pre-#115), so a certifying block
+      // trivially
+      //    never announces+certifies together (the w28 cert-XOR-announce rule).
+      byte[] headerBody =
+          forgeLeiosHeader
+              ? BlockForge.headerBodyV2(
+                  blockNo,
+                  slot,
+                  parentHash,
+                  issuerColdVkey,
+                  vrf.verificationKey(),
+                  cert,
+                  bodySize,
+                  bodyHash,
+                  opcert,
+                  protocolMajor,
+                  protocolMinor,
+                  respinCert.isPresent(), // leios_certified ⟺ the body carries the respin cert
+                  leiosAnnouncement) // [announced_eb, size] when this RB announces an EB, else nil
+              : BlockForge.headerBody(
+                  blockNo,
+                  slot,
+                  parentHash,
+                  issuerColdVkey,
+                  vrf.verificationKey(),
+                  cert,
+                  bodySize,
+                  bodyHash,
+                  opcert,
+                  protocolMajor,
+                  protocolMinor);
+      long tHeaderBody = System.nanoTime(); // WP3b: header_body = BlockForge.headerBody(...)
+      byte[] header = BlockForge.forgeHeader(headerBody, kesKey, kesKeyPeriod);
+      long tSign = System.nanoTime(); // WP3b: kes_sign = BlockForge.forgeHeader / Sum6Kes.sign
 
-    // 7. The block's identity hash is Blake2b-256 over the *full* header CBOR ([header_body,
-    // kes_signature]) — the same thing BlockHeader.headerHash computes and a peer's prev-hash
-    // linkage expects (Praos Header.hs hashes the annotated header). Hashing only header_body here
-    // would keep our own chain self-consistent but trip a real node's UnexpectedPrevHash check.
-    // Then wrap the header for ChainSync (ns8 telescope index for the forged era) and assemble the
-    // cardanoBlock union arm.
-    byte[] hash = Blake2b.hash256(header);
-    int telescopeIndex = (forgeDijkstra ? Era.DIJKSTRA : Era.CONWAY).telescopeIndex();
-    byte[] ns8Header =
-        new CborWriter()
-            .writeArrayHeader(2)
-            .writeUInt(telescopeIndex)
-            .writeCborInCbor(header)
-            .toByteArray();
-    // On the wire the block is the cardanoBlock union arm — the HardFork era envelope a peer's
-    // decoder expects around the era block; BlockFetch then wraps this in tag-24. For Conway it is
-    // [7, conway_block] (BlockView.CONWAY_BLOCK), the bare conway_block in forged.block(). For
-    // pre-respin Dijkstra it is the arm-8 [8, [praos_header, 6 segments]] DijkstraBlock.encode
-    // builds (decodable straight back by DijkstraBlock.decode); for the respin v2 forge it is
-    // [8, [praos_header, block_body]] — the header + ONE nested 4-element body (the dijkstra.cddl
-    // `block = [header, block_body]` shape BlockView.isNonSegregatedDijkstra decodes). Either way
-    // forged.block() carries the bare arm-8 form.
-    byte[] cardanoBlock;
-    byte[] block;
-    if (forgeLeiosHeader) {
-      // Respin non-segwit block: splice the SAME raw body bytes the block_body_hash committed to.
-      cardanoBlock =
+      // 7. The block's identity hash is Blake2b-256 over the *full* header CBOR ([header_body,
+      // kes_signature]) — the same thing BlockHeader.headerHash computes and a peer's prev-hash
+      // linkage expects (Praos Header.hs hashes the annotated header). Hashing only header_body
+      // here
+      // would keep our own chain self-consistent but trip a real node's UnexpectedPrevHash check.
+      // Then wrap the header for ChainSync (ns8 telescope index for the forged era) and assemble
+      // the
+      // cardanoBlock union arm.
+      byte[] hash = Blake2b.hash256(header);
+      int telescopeIndex = (forgeDijkstra ? Era.DIJKSTRA : Era.CONWAY).telescopeIndex();
+      byte[] ns8Header =
           new CborWriter()
               .writeArrayHeader(2)
-              .writeUInt(Era.DIJKSTRA.blockArm())
-              .writeArrayHeader(2)
-              .writeEncoded(header)
-              .writeEncoded(nonSegBody)
+              .writeUInt(telescopeIndex)
+              .writeCborInCbor(header)
               .toByteArray();
-      block = cardanoBlock; // the arm-8 block is its own bare form
-    } else if (forgeDijkstra) {
-      // Splice the SAME leios_cert segment the body-hash committed to above (T2.6), so the
-      // assembled
-      // block's recomputed body hash matches the forged header byte-for-byte.
-      cardanoBlock =
-          DijkstraBlock.encode(
+      // On the wire the block is the cardanoBlock union arm — the HardFork era envelope a peer's
+      // decoder expects around the era block; BlockFetch then wraps this in tag-24. For Conway it
+      // is
+      // [7, conway_block] (BlockView.CONWAY_BLOCK), the bare conway_block in forged.block(). For
+      // pre-respin Dijkstra it is the arm-8 [8, [praos_header, 6 segments]] DijkstraBlock.encode
+      // builds (decodable straight back by DijkstraBlock.decode); for the respin v2 forge it is
+      // [8, [praos_header, block_body]] — the header + ONE nested 4-element body (the dijkstra.cddl
+      // `block = [header, block_body]` shape BlockView.isNonSegregatedDijkstra decodes). Either way
+      // forged.block() carries the bare arm-8 form.
+      byte[] cardanoBlock;
+      byte[] block;
+      if (forgeLeiosHeader) {
+        // Respin non-segwit block: splice the SAME raw body bytes the block_body_hash committed to.
+        cardanoBlock =
+            new CborWriter()
+                .writeArrayHeader(2)
+                .writeUInt(Era.DIJKSTRA.blockArm())
+                .writeArrayHeader(2)
+                .writeEncoded(header)
+                .writeEncoded(nonSegBody)
+                .toByteArray();
+        block = cardanoBlock; // the arm-8 block is its own bare form
+      } else if (forgeDijkstra) {
+        // Splice the SAME leios_cert segment the body-hash committed to above (T2.6), so the
+        // assembled
+        // block's recomputed body hash matches the forged header byte-for-byte.
+        cardanoBlock =
+            DijkstraBlock.encode(
+                header,
+                body.transactionBodies(),
+                body.transactionWitnessSets(),
+                body.auxiliaryDataSet(),
+                body.invalidTransactions(),
+                legacyLeiosCertSegment,
+                DijkstraBlock.absentPerasCertSegment());
+        block =
+            cardanoBlock; // the arm-8 block is its own bare form (DijkstraBlock.decode accepts it)
+      } else {
+        block = BlockForge.assembleBlock(header, body);
+        cardanoBlock =
+            new CborWriter()
+                .writeArrayHeader(2)
+                .writeUInt(Era.CONWAY.blockArm())
+                .writeEncoded(block)
+                .toByteArray();
+      }
+      long tEnc = System.nanoTime();
+      // ChainDB links on prevHash == tip.hash(); at genesis (no tip) any value is accepted, so a
+      // zero hash stands in for the absent predecessor.
+      // Genesis blocks use a zero-hash predecessor. A real block hash being all-zeros is
+      // cryptographically infeasible with Blake2b-256 (2^-256 probability).
+      byte[] chainDbPrev = parentHash != null ? parentHash : new byte[32];
+      if (!chainDb.addBlock(
+          new ChainDb.Block(blockNo, slot, hash, chainDbPrev, ns8Header, cardanoBlock))) {
+        System.out.printf(
+            "⏭️  [forge] pool=%s slot=%d LED+built but tip moved under us%n", poolLabel, slot);
+        lastDecision = new ForgeDecision(slot, OutcomeReason.TIP_MOVED);
+        return Optional.empty(); // the tip moved under us
+      }
+      // The announcement's EB transactions remain in the mempool. Commit only converts the
+      // pre-append reservation into a canonical-announcement reservation; the certification drain
+      // is
+      // the sole destructive point. Every return/throw before this line reaches the finally below
+      // and releases the reservation.
+      announcementReservation.ifPresent(LeiosAnnouncement::commit);
+      // Forge-stage telemetry (perf D9): attribute the slot→bytes time so a slow forge is
+      // diagnosable. vrf = leader VRF eval; the old broad `kes` bucket (tSign - tVrf) is now SPLIT
+      // into its seven post-VRF, pre-encode sub-stages (WP3b) — kes_evolve, forge_gate, tip_read,
+      // body_build, body_hash_or_cert, header_body, kes_sign — whose sum is byte-for-byte the old
+      // aggregate (StageTiming.kesNanos()); enc = block assembly + hash + era wrapping; append =
+      // ChainDB add. Rare (one per led slot), so recorded in full. The vrf-cache status is set in
+      // the
+      // SAME breath (twin side-channel) so it pairs with this forged block.
+      long tAppend = System.nanoTime();
+      // #169 (Lat-1) opportunistic announce: the block is now confirmed on-chain (addBlock linked
+      // it
+      // to our tip above and returned true, else we returned empty), so publish the SAME ns8Header
+      // +
+      // cardanoBlock bytes the ChainDB stored into the lock-free fast-path buffer. A ChainSync
+      // responder parked at our tip then rolls this header forward reading the volatile buffer,
+      // skipping the queue behind the ChainDB append's notifyAll herd. Byte-identical to the
+      // ChainDB-served header/body (same bytes). Publish AFTER the append (variant a) so nothing is
+      // ever announced for a block we abandoned — there is no tip-moved retract. A few microseconds
+      // off the forge thread; measured OUTSIDE the append stage so append_ms keeps its meaning.
+      PendingHeaderBuffer buf = announceBuffer;
+      if (buf != null) {
+        buf.publish(parentHash, slot, hash, ns8Header, cardanoBlock);
+      }
+      // #172 (SW-2) trusted block PUSH: offer the SAME confirmed-on-chain bytes to the push sink,
+      // so
+      // the producer's relay-push initiator sends this forged block down its authenticated relay
+      // duplex at forge-time (cutting the first hop to ~one-way). Default NONE ⇒ no-op
+      // (byte-for-byte
+      // unchanged). A few microseconds off the forge thread, outside the append stage — like the
+      // #169
+      // publish just above.
+      blockPushSink.offer(ns8Header, cardanoBlock);
+      lastStageTiming =
+          new StageTiming(
+              tVrf - t0,
+              tEvolve - tVrf,
+              tGate - tEvolve,
+              tTip - tGate,
+              tBody - tTip,
+              tHashCert - tBody,
+              tHeaderBody - tHashCert,
+              tSign - tHeaderBody,
+              tEnc - tSign,
+              tAppend - tEnc); // side-channel
+      lastVrfCacheStatus = vrfCacheStatus; // twin side-channel (paired with lastStageTiming)
+      // Run-up KES warning: each block forged within KES_WARN_PERIODS of the opcert's end carries
+      // the
+      // notice, so the LAST blocks before expiry can't be missed (the preprod failure was a SILENT
+      // expiry). keyPeriod is the relative period computed for the KES window check above.
+      int periodsLeft = maxKesEvolutions - (int) keyPeriod;
+      String kesWarn =
+          periodsLeft <= KES_WARN_PERIODS
+              ? String.format(
+                  "  ⚠ KES opcert expiring in %d period(s) (~%.0f days) — rotate soon",
+                  periodsLeft, periodsLeft * 1.5)
+              : "";
+      // #141 (P0.3 announce-first): the block is already appended + notifyAll'd, so this
+      // synchronized
+      // PrintStream write must leave the block-producer thread — hand it to the async drain (DIRECT
+      // ⇒
+      // inline when un-wired). Byte-identical output; only WHEN it prints changes.
+      telemetrySink.submit(
+          () ->
+              System.out.printf(
+                  "⚒️  forge pool=%s slot=%d (tip slot %d, gap %d slots) stages: vrf=%.1f kes=%.1f"
+                      + " enc=%.1f append=%.1f ms%s%n",
+                  poolLabel,
+                  slot,
+                  tipSlot,
+                  tipGap,
+                  (tVrf - t0) / 1e6,
+                  (tSign - tVrf) / 1e6,
+                  (tEnc - tSign) / 1e6,
+                  (tAppend - tEnc) / 1e6,
+                  kesWarn));
+      lastDecision = new ForgeDecision(slot, OutcomeReason.FORGED);
+      return Optional.of(
+          new Forged(
+              blockNo,
+              slot,
+              hash,
               header,
-              body.transactionBodies(),
-              body.transactionWitnessSets(),
-              body.auxiliaryDataSet(),
-              body.invalidTransactions(),
-              legacyLeiosCertSegment,
-              DijkstraBlock.absentPerasCertSegment());
-      block =
-          cardanoBlock; // the arm-8 block is its own bare form (DijkstraBlock.decode accepts it)
-    } else {
-      block = BlockForge.assembleBlock(header, body);
-      cardanoBlock =
-          new CborWriter()
-              .writeArrayHeader(2)
-              .writeUInt(Era.CONWAY.blockArm())
-              .writeEncoded(block)
-              .toByteArray();
+              block,
+              cert.output(),
+              parentHash,
+              bodySize,
+              bodyTxs.size()));
+    } finally {
+      announcementReservation.ifPresent(LeiosAnnouncement::abort);
     }
-    long tEnc = System.nanoTime();
-    // ChainDB links on prevHash == tip.hash(); at genesis (no tip) any value is accepted, so a
-    // zero hash stands in for the absent predecessor.
-    // Genesis blocks use a zero-hash predecessor. A real block hash being all-zeros is
-    // cryptographically infeasible with Blake2b-256 (2^-256 probability).
-    byte[] chainDbPrev = parentHash != null ? parentHash : new byte[32];
-    if (!chainDb.addBlock(
-        new ChainDb.Block(blockNo, slot, hash, chainDbPrev, ns8Header, cardanoBlock))) {
-      System.out.printf(
-          "⏭️  [forge] pool=%s slot=%d LED+built but tip moved under us%n", poolLabel, slot);
-      lastDecision = new ForgeDecision(slot, OutcomeReason.TIP_MOVED);
-      return Optional.empty(); // the tip moved under us
-    }
-    // Forge-stage telemetry (perf D9): attribute the slot→bytes time so a slow forge is
-    // diagnosable. vrf = leader VRF eval; the old broad `kes` bucket (tSign - tVrf) is now SPLIT
-    // into its seven post-VRF, pre-encode sub-stages (WP3b) — kes_evolve, forge_gate, tip_read,
-    // body_build, body_hash_or_cert, header_body, kes_sign — whose sum is byte-for-byte the old
-    // aggregate (StageTiming.kesNanos()); enc = block assembly + hash + era wrapping; append =
-    // ChainDB add. Rare (one per led slot), so recorded in full. The vrf-cache status is set in the
-    // SAME breath (twin side-channel) so it pairs with this forged block.
-    long tAppend = System.nanoTime();
-    // #169 (Lat-1) opportunistic announce: the block is now confirmed on-chain (addBlock linked it
-    // to our tip above and returned true, else we returned empty), so publish the SAME ns8Header +
-    // cardanoBlock bytes the ChainDB stored into the lock-free fast-path buffer. A ChainSync
-    // responder parked at our tip then rolls this header forward reading the volatile buffer,
-    // skipping the queue behind the ChainDB append's notifyAll herd. Byte-identical to the
-    // ChainDB-served header/body (same bytes). Publish AFTER the append (variant a) so nothing is
-    // ever announced for a block we abandoned — there is no tip-moved retract. A few microseconds
-    // off the forge thread; measured OUTSIDE the append stage so append_ms keeps its meaning.
-    PendingHeaderBuffer buf = announceBuffer;
-    if (buf != null) {
-      buf.publish(parentHash, slot, hash, ns8Header, cardanoBlock);
-    }
-    // #172 (SW-2) trusted block PUSH: offer the SAME confirmed-on-chain bytes to the push sink, so
-    // the producer's relay-push initiator sends this forged block down its authenticated relay
-    // duplex at forge-time (cutting the first hop to ~one-way). Default NONE ⇒ no-op (byte-for-byte
-    // unchanged). A few microseconds off the forge thread, outside the append stage — like the #169
-    // publish just above.
-    blockPushSink.offer(ns8Header, cardanoBlock);
-    lastStageTiming =
-        new StageTiming(
-            tVrf - t0,
-            tEvolve - tVrf,
-            tGate - tEvolve,
-            tTip - tGate,
-            tBody - tTip,
-            tHashCert - tBody,
-            tHeaderBody - tHashCert,
-            tSign - tHeaderBody,
-            tEnc - tSign,
-            tAppend - tEnc); // side-channel
-    lastVrfCacheStatus = vrfCacheStatus; // twin side-channel (paired with lastStageTiming)
-    // Run-up KES warning: each block forged within KES_WARN_PERIODS of the opcert's end carries the
-    // notice, so the LAST blocks before expiry can't be missed (the preprod failure was a SILENT
-    // expiry). keyPeriod is the relative period computed for the KES window check above.
-    int periodsLeft = maxKesEvolutions - (int) keyPeriod;
-    String kesWarn =
-        periodsLeft <= KES_WARN_PERIODS
-            ? String.format(
-                "  ⚠ KES opcert expiring in %d period(s) (~%.0f days) — rotate soon",
-                periodsLeft, periodsLeft * 1.5)
-            : "";
-    // #141 (P0.3 announce-first): the block is already appended + notifyAll'd, so this synchronized
-    // PrintStream write must leave the block-producer thread — hand it to the async drain (DIRECT ⇒
-    // inline when un-wired). Byte-identical output; only WHEN it prints changes.
-    telemetrySink.submit(
-        () ->
-            System.out.printf(
-                "⚒️  forge pool=%s slot=%d (tip slot %d, gap %d slots) stages: vrf=%.1f kes=%.1f"
-                    + " enc=%.1f append=%.1f ms%s%n",
-                poolLabel,
-                slot,
-                tipSlot,
-                tipGap,
-                (tVrf - t0) / 1e6,
-                (tSign - tVrf) / 1e6,
-                (tEnc - tSign) / 1e6,
-                (tAppend - tEnc) / 1e6,
-                kesWarn));
-    lastDecision = new ForgeDecision(slot, OutcomeReason.FORGED);
-    return Optional.of(
-        new Forged(
-            blockNo,
-            slot,
-            hash,
-            header,
-            block,
-            cert.output(),
-            parentHash,
-            bodySize,
-            bodyTxs.size()));
   }
 
   /** σ formatted as a fixed-scale decimal for the forge-decision logs (0 if denominator is 0). */

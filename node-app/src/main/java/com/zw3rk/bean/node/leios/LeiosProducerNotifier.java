@@ -22,8 +22,12 @@ import com.zw3rk.bean.ledger.conway.TransactionRef;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * The producer-side Endorser-Block forge driver (CIP-0164 §2–3; ADR-0020, T2.1/T2.3). On each forge
@@ -39,8 +43,10 @@ import java.util.Optional;
  * the bodies the store serves. The bodies diffuse separately from the EB structure (the EB carries
  * only references), exactly as CIP-0164 prescribes.
  *
- * <p><b>Stateless wiring.</b> Holds only the collaborators; {@link #onForgeTick} reads the current
- * mempool each call, so there is no producer-side mutable state here (the store owns the queues).
+ * <p><b>Bounded reservation state.</b> The notifier retains at most {@link
+ * #MAX_ACTIVE_RESERVATIONS} live announcement reservations so construction is non-destructive but
+ * the same transaction is not packed twice. Abort/deadline releases a reservation; certification
+ * elsewhere is the only destructive mempool drain.
  */
 public final class LeiosProducerNotifier {
 
@@ -55,6 +61,24 @@ public final class LeiosProducerNotifier {
    * maxMsgLeiosBlockBytesSize} EB-structure ceiling over the minimal 36-byte item; ≈13,888).
    */
   static final int MAX_TXS_PER_EB = 13_888;
+
+  /** Bound concurrent, not-yet-expired announcements independently of mempool size. */
+  private static final int MAX_ACTIVE_RESERVATIONS = 64;
+
+  /** Conservative fallback for callers that do not provide the live certificate deadline. */
+  private static final long DEFAULT_RESERVATION_SLOTS = 4_320;
+
+  private record Reservation(Set<String> txIds, long deadlineSlot, boolean committed) {
+    Reservation commit() {
+      return committed ? this : new Reservation(txIds, deadlineSlot, true);
+    }
+  }
+
+  /** EB id (hex) → bounded reservation; live entries are never evicted to admit newer work. */
+  private final LinkedHashMap<String, Reservation> reservations = new LinkedHashMap<>();
+
+  /** Union of transaction ids held by {@link #reservations}, for O(1) duplicate exclusion. */
+  private final Set<String> reservedTxIds = new HashSet<>();
 
   public LeiosProducerNotifier(Mempool mempool, LeiosProducerStore store, long maxEbTxBytes) {
     if (maxEbTxBytes < 0) {
@@ -83,7 +107,21 @@ public final class LeiosProducerNotifier {
    * NodeKernel.hs:885-931). No candidates ⇒ no EB ⇒ no announcement. Caps the EB at {@link
    * #MAX_TXS_PER_EB} references (the 500 KB EB-structure ceiling) on top of the byte budget.
    */
-  public Optional<EndorserBlock> forgeFrom(long slot, List<Mempool.Tx> candidates) {
+  public synchronized Optional<EndorserBlock> forgeFrom(long slot, List<Mempool.Tx> candidates) {
+    long deadline =
+        slot > Long.MAX_VALUE - DEFAULT_RESERVATION_SLOTS
+            ? Long.MAX_VALUE
+            : slot + DEFAULT_RESERVATION_SLOTS;
+    return forgeFrom(slot, candidates, deadline);
+  }
+
+  /**
+   * Reserve and publish an EB without removing any transaction from the mempool. A later
+   * announcing-RB append calls {@link #commit}; a failed append calls {@link #abort}; and an
+   * un-certified committed announcement releases automatically after {@code deadlineSlot}.
+   */
+  public synchronized Optional<EndorserBlock> forgeFrom(
+      long slot, List<Mempool.Tx> candidates, long deadlineSlot) {
     if (!mempool.isFullValidationEnabled()) {
       if (warnedRelaxedMempool.compareAndSet(false, true)) {
         System.err.println(
@@ -92,12 +130,20 @@ public final class LeiosProducerNotifier {
       }
       return Optional.empty();
     }
-    List<Mempool.Tx> snapshot =
-        candidates.size() > MAX_TXS_PER_EB ? candidates.subList(0, MAX_TXS_PER_EB) : candidates;
+    releaseExpired(slot);
+    List<Mempool.Tx> snapshot = new ArrayList<>(Math.min(candidates.size(), MAX_TXS_PER_EB));
+    for (Mempool.Tx tx : candidates) {
+      String id = java.util.HexFormat.of().formatHex(tx.transaction().txId());
+      if (!reservedTxIds.contains(id)) {
+        snapshot.add(tx);
+        if (snapshot.size() == MAX_TXS_PER_EB) {
+          break;
+        }
+      }
+    }
     List<EndorserBlock.TxRef> refs = new ArrayList<>(snapshot.size());
     List<byte[]> bodies = new ArrayList<>(snapshot.size());
-    List<byte[]> ids =
-        new ArrayList<>(snapshot.size()); // aligned with bodies, for the mempool drain
+    List<String> ids = new ArrayList<>(snapshot.size()); // aligned with bodies, for reservation
     for (Mempool.Tx tx : snapshot) {
       byte[] rawBody = tx.rawBody(); // null for validation-only txs — skipped (not forgeable)
       if (rawBody == null) {
@@ -105,7 +151,7 @@ public final class LeiosProducerNotifier {
       }
       refs.add(toWireReference(tx.transactionRef().orElseThrow()));
       bodies.add(rawBody);
-      ids.add(tx.transaction().txId());
+      ids.add(java.util.HexFormat.of().formatHex(tx.transaction().txId()));
     }
     if (refs.isEmpty()) {
       return Optional.empty(); // empty mempool ⇒ no EB this slot
@@ -118,15 +164,74 @@ public final class LeiosProducerNotifier {
     }
     // EbForge packs a prefix in mempool order, so the first referenceCount() bodies are the packed
     // ones, index-aligned with eb.references().
-    store.publishEb(slot, eb, bodies.subList(0, eb.referenceCount()));
-    // Drain the EB-packed txs from the mempool, mirroring the RB forge-remove (ProducerWiring
-    // onForged): a tx bean forged into an EB is not re-forged into the next EB or re-diffused by
-    // us.
-    // remove() is synchronized + idempotent, so racing the follow-path or RB drain is a harmless
-    // no-op. (Drops on forge, before EB certification — the same trade-off RB forge makes; peers
-    // re-diffuse if a forged EB never certifies.)
-    mempool.remove(ids.subList(0, eb.referenceCount()));
+    Set<String> packedIds = Set.copyOf(ids.subList(0, eb.referenceCount()));
+    String ebId = java.util.HexFormat.of().formatHex(eb.id());
+    if (!reserve(ebId, packedIds, deadlineSlot)) {
+      return Optional.empty(); // keep every older live reservation authoritative at the bound
+    }
+    try {
+      store.publishEb(slot, eb, bodies.subList(0, eb.referenceCount()));
+    } catch (RuntimeException | Error failedPublish) {
+      release(ebId);
+      throw failedPublish;
+    }
     return Optional.of(eb);
+  }
+
+  /**
+   * Mark an appended announcing RB's reservation committed; it remains until
+   * certification/deadline.
+   */
+  public synchronized void commit(byte[] ebId) {
+    String key = java.util.HexFormat.of().formatHex(ebId);
+    Reservation reservation = reservations.get(key);
+    if (reservation != null) {
+      reservations.put(key, reservation.commit());
+    }
+  }
+
+  /**
+   * Release a pre-append reservation after body/signing/append failure. The txs never left mempool.
+   */
+  public synchronized void abort(byte[] ebId) {
+    release(java.util.HexFormat.of().formatHex(ebId));
+  }
+
+  /** Release every reservation whose certification deadline has passed. */
+  public synchronized void releaseExpired(long nowSlot) {
+    List<String> expired = new ArrayList<>();
+    for (Map.Entry<String, Reservation> entry : reservations.entrySet()) {
+      if (entry.getValue().deadlineSlot() < nowSlot) {
+        expired.add(entry.getKey());
+      }
+    }
+    expired.forEach(this::release);
+  }
+
+  synchronized int reservationCount() {
+    return reservations.size();
+  }
+
+  synchronized int reservedTransactionCount() {
+    return reservedTxIds.size();
+  }
+
+  private boolean reserve(String ebId, Set<String> ids, long deadlineSlot) {
+    if (reservations.containsKey(ebId) || reservations.size() >= MAX_ACTIVE_RESERVATIONS) {
+      return false;
+    }
+    reservations.put(ebId, new Reservation(ids, deadlineSlot, false));
+    reservedTxIds.addAll(ids);
+    return true;
+  }
+
+  private void release(String ebId) {
+    Reservation removed = reservations.remove(ebId);
+    if (removed == null) {
+      return;
+    }
+    // A transaction can belong to only one live reservation because forgeFrom excludes the union.
+    reservedTxIds.removeAll(removed.txIds());
   }
 
   /**

@@ -154,12 +154,13 @@ final class LeiosProducerNotifierTest {
     assertEquals(1, eb.referenceCount(), "only the first tx fits the budget");
   }
 
-  // ---- MW5: drain bean's own EB-forged txs from the mempool (#137) ------------------------------
+  // ---- H-10: reserve before append; drain only when certification commits ----------------------
 
   @Test
-  void drainsPackedTxsFromTheMempoolAfterForge() {
-    // Mirror the RB forge-remove (ProducerWiring.onForged): a tx bean forges into an EB must be
-    // dropped from the mempool so it is not re-forged into the next EB or re-diffused forever.
+  void packedTxsStayInMempoolButCannotBePackedTwice() {
+    // The former fixture required immediate removal here. That encoded H-10 itself: this method
+    // runs before body-size validation, signing and ChainDb append. Reservation supplies the same
+    // no-duplicate guarantee without making a failed forge destructive.
     byte[] in0 = filled(32, 0x0A);
     byte[] in1 = filled(32, 0x0B);
     Mempool mempool = mempoolWith(in0, in1);
@@ -171,16 +172,16 @@ final class LeiosProducerNotifierTest {
 
     EndorserBlock eb = notifier.onForgeTick(100L).orElseThrow();
     assertEquals(2, eb.referenceCount(), "both txs packed into the EB");
-    assertEquals(0, mempool.size(), "both EB-packed txs are drained from the mempool");
-    assertTrue(!mempool.hasTx(id0) && !mempool.hasTx(id1), "neither packed tx remains");
-    // The drain must not affect what was published — the EB body is still served.
-    assertTrue(store.block(eb.id()).isPresent(), "the forged EB is still served after the drain");
+    assertEquals(2, mempool.size(), "pre-commit EB construction is non-destructive");
+    assertTrue(mempool.hasTx(id0) && mempool.hasTx(id1), "both packed txs remain live");
+    assertEquals(2, notifier.reservedTransactionCount(), "both packed txs are reserved");
+    assertTrue(
+        notifier.onForgeTick(101L).isEmpty(), "a live reservation prevents duplicate EB packing");
+    assertTrue(store.block(eb.id()).isPresent(), "the reserved EB is still served");
   }
 
   @Test
-  void leavesUnpackedTxsInTheMempool() {
-    // Negative: only the txs the EB actually packed are drained; a tx left out by the byte budget
-    // stays available to forge/diffuse later.
+  void abortReleasesOnlyThePackedReservationAndKeepsEveryTxLive() {
     byte[] in0 = filled(32, 0x0A);
     byte[] in1 = filled(32, 0x0B);
     Mempool mempool = mempoolWith(in0, in1);
@@ -192,9 +193,56 @@ final class LeiosProducerNotifierTest {
 
     EndorserBlock eb = notifier.onForgeTick(7L).orElseThrow();
     assertEquals(1, eb.referenceCount(), "only the first tx fits the budget");
-    assertEquals(1, mempool.size(), "only the packed tx is drained");
-    assertTrue(!mempool.hasTx(firstId), "the packed (first) tx is drained");
+    assertEquals(2, mempool.size(), "reservation removes nothing before certification");
+    assertTrue(mempool.hasTx(firstId), "the packed (first) tx stays live");
     assertTrue(mempool.hasTx(secondId), "the unpacked (second) tx stays in the mempool");
+    notifier.abort(eb.id());
+    assertEquals(0, notifier.reservedTransactionCount(), "abort requeues by releasing reservation");
+    assertTrue(
+        notifier.onForgeTick(8L).isPresent(), "the aborted tx is immediately forgeable again");
+  }
+
+  @Test
+  void expiredCommittedReservationBecomesForgeableAgain() {
+    Mempool mempool = mempoolWith(filled(32, 0x0A));
+    LeiosProducerNotifier notifier =
+        new LeiosProducerNotifier(mempool, new LeiosProducerStore(), 1 << 20);
+    EndorserBlock eb = notifier.forgeFrom(10, mempool.snapshot(), 12).orElseThrow();
+    notifier.commit(eb.id());
+    assertTrue(notifier.forgeFrom(12, mempool.snapshot(), 20).isEmpty(), "deadline is inclusive");
+    assertTrue(
+        notifier.forgeFrom(13, mempool.snapshot(), 20).isPresent(),
+        "uncertified tx is requeued after the bounded deadline");
+  }
+
+  @Test
+  void reservationCapacityNeverEvictsALiveAnnouncement() {
+    byte[][] inputs = new byte[65][];
+    for (int i = 0; i < inputs.length; i++) {
+      inputs[i] = filled(32, i + 1);
+    }
+    Mempool mempool = mempoolWith(inputs);
+    int oneTx = mempool.snapshot().get(0).size();
+    LeiosProducerNotifier notifier =
+        new LeiosProducerNotifier(mempool, new LeiosProducerStore(), oneTx);
+    EndorserBlock first = null;
+    for (int i = 0; i < 64; i++) {
+      EndorserBlock eb = notifier.forgeFrom(100 + i, mempool.snapshot(), 10_000).orElseThrow();
+      if (i == 0) {
+        first = eb;
+      }
+    }
+    assertEquals(64, notifier.reservationCount());
+    assertTrue(
+        notifier.forgeFrom(200, mempool.snapshot(), 10_000).isEmpty(),
+        "capacity refuses new work instead of evicting a live duplicate guard");
+    assertEquals(64, notifier.reservationCount(), "all existing reservations remain authoritative");
+
+    notifier.abort(first.id());
+    assertTrue(
+        notifier.forgeFrom(201, mempool.snapshot(), 10_000).isPresent(),
+        "releasing one reservation restores bounded forward progress");
+    assertEquals(64, notifier.reservationCount());
   }
 
   @Test

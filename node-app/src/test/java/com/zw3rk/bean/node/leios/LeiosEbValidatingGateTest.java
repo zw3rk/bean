@@ -21,6 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.ledger.conway.CertState;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.LedgerHandle;
@@ -28,6 +32,7 @@ import com.zw3rk.bean.storage.LsmUtxoStore;
 import com.zw3rk.bean.storage.UtxoKey;
 import com.zw3rk.bean.storage.UtxoLookup;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
@@ -130,6 +135,90 @@ final class LeiosEbValidatingGateTest {
           EbFoldingBlockSink.Verdict.Decision.FOLD,
           v.decision(),
           "an undecodable EB payload is skipped, not a false-reject");
+    }
+  }
+
+  // ---- H-09: live ledger-bearing profile is complete and atomic ------------
+
+  @Test
+  void ledgerBearingValidTrafficRemainsLive(@TempDir Path dir) throws Exception {
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    byte[] inAddr = enterprise(Blake2b.hash224(vkey));
+    byte[] seedInput = filled(32, 0xAC);
+    byte[] tx = spend(vkey, seedInput, 0, inAddr, 1_000_000, 170_000);
+    try (LsmUtxoStore store = settledWith(dir, seedInput, inAddr, 1_170_000)) {
+      LeiosEbValidatingGate gate =
+          ledgerGate(() -> LedgerHandle.base(store), () -> new ProtocolParams(0, 0));
+      assertEquals(
+          EbFoldingBlockSink.Verdict.Decision.FOLD,
+          gate.validate(EB_SLOT, EB_HASH, List.of(tx)).decision());
+    }
+  }
+
+  @Test
+  void ledgerBearingUndecodableEntryAndMissingStateNeverFold(@TempDir Path dir) throws Exception {
+    try (LsmUtxoStore store = settledWith(dir, filled(32, 0xAB), filled(29, 0x22), 9)) {
+      byte[] malformed = {(byte) 0xFF, 0x00, 0x01};
+      assertEquals(
+          EbFoldingBlockSink.Verdict.Decision.BODY_ONLY,
+          ledgerGate(() -> LedgerHandle.base(store), () -> new ProtocolParams(0, 0))
+              .validate(EB_SLOT, EB_HASH, List.of(malformed))
+              .decision(),
+          "ledger-bearing closures are all-or-nothing; synthetic skip is a distinct profile");
+      assertEquals(
+          EbFoldingBlockSink.Verdict.Decision.BODY_ONLY,
+          ledgerGate(() -> LedgerHandle.base(store), () -> null)
+              .validate(EB_SLOT, filled(32, 0x0F), List.of())
+              .decision(),
+          "missing live pparams fails the closure before a bare validator can run");
+      assertEquals(
+          EbFoldingBlockSink.Verdict.Decision.BODY_ONLY,
+          ledgerGate(() -> null, () -> new ProtocolParams(0, 0))
+              .validate(EB_SLOT, filled(32, 0x10), List.of())
+              .decision(),
+          "missing live UTxO never falls through to FOLD in ledger-bearing mode");
+    }
+  }
+
+  @Test
+  void ledgerBearingProfileEnforcesLiveFeesAndNetwork(@TempDir Path dir) throws Exception {
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    byte[] address = enterprise(Blake2b.hash224(vkey));
+    byte[] input = filled(32, 0xAD);
+    byte[] tx = spend(vkey, input, 0, address, 1_000_000, 170_000);
+    try (LsmUtxoStore store = settledWith(dir, input, address, 1_170_000)) {
+      java.util.function.Supplier<LedgerHandle> base = () -> LedgerHandle.base(store);
+      assertEquals(
+          EbFoldingBlockSink.Verdict.Decision.BODY_ONLY,
+          ledgerGate(base, () -> new ProtocolParams(0, 200_000))
+              .validate(EB_SLOT, filled(32, 0x11), List.of(tx))
+              .decision(),
+          "live pparams reject a fee below minFeeB; the old bare applier accepted it");
+      assertEquals(
+          EbFoldingBlockSink.Verdict.Decision.BODY_ONLY,
+          ledgerGate(base, () -> new ProtocolParams(0, 0), 1)
+              .validate(EB_SLOT, filled(32, 0x12), List.of(tx))
+              .decision(),
+          "a testnet output cannot fold on a mainnet ledger-bearing profile");
+    }
+  }
+
+  @Test
+  void fullNodeConstructionPinsEveryLedgerBearingDependency() throws IOException {
+    String source =
+        Files.readString(Path.of("src/main/java/com/zw3rk/bean/node/FullNodeMain.java"));
+    int at = source.indexOf("new LeiosEbValidatingGate(");
+    String call = source.substring(at, source.indexOf(';', at));
+    for (String required :
+        List.of(
+            "liveForkSink::selectedHandle",
+            "liveEbProtocolParams",
+            "networkId",
+            "ledgerStateTracker",
+            "ledgerStateTracker::certStateForValidation",
+            "governanceTracker")) {
+      org.junit.jupiter.api.Assertions.assertTrue(
+          call.contains(required), "production gate dropped " + required + ": " + call);
     }
   }
 
@@ -259,5 +348,38 @@ final class LeiosEbValidatingGateTest {
     addr[0] = 0x60;
     System.arraycopy(paymentKeyHash, 0, addr, 1, 28);
     return addr;
+  }
+
+  private static LeiosEbValidatingGate ledgerGate(
+      java.util.function.Supplier<LedgerHandle> base,
+      java.util.function.Supplier<ProtocolParams> pparams) {
+    return ledgerGate(base, pparams, 0);
+  }
+
+  private static LeiosEbValidatingGate ledgerGate(
+      java.util.function.Supplier<LedgerHandle> base,
+      java.util.function.Supplier<ProtocolParams> pparams,
+      int networkId) {
+    RewardAccountView accounts =
+        new RewardAccountView() {
+          @Override
+          public Accounts lookup(
+              java.util.Collection<com.zw3rk.bean.ledger.conway.Credential> credentials) {
+            return new Accounts(new java.util.LinkedHashSet<>(credentials), Map.of(), 1);
+          }
+
+          @Override
+          public long accountsVersion() {
+            return 1;
+          }
+        };
+    return new LeiosEbValidatingGate(
+        base,
+        LeiosEbValidatingGate.Mode.MONITOR,
+        pparams,
+        networkId,
+        accounts,
+        () -> CertState.EMPTY,
+        () -> GovState.EMPTY);
   }
 }

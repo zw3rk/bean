@@ -31,6 +31,10 @@ import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.diagnostics.UtxoDiagnostics;
+import com.zw3rk.bean.diagnostics.checkpoint.CheckpointVerifyingBlockSink;
+import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
+import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointStore;
+import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
 import com.zw3rk.bean.diagnostics.internal.SnapshotBundleLoader;
 import com.zw3rk.bean.diagnostics.internal.SnapshotLedgerStateFactory;
 import com.zw3rk.bean.diagnostics.internal.SnapshotUtxoStores;
@@ -57,10 +61,6 @@ import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
-import com.zw3rk.bean.diagnostics.checkpoint.CheckpointVerifyingBlockSink;
-import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
-import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointStore;
-import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
 import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.forge.ProducerService;
 import com.zw3rk.bean.node.genesis.GenesisStakeDistribution;
@@ -227,9 +227,9 @@ public final class FullNodeMain {
 
   /**
    * #131: parse a governor {@code host:port} (a RESOLVED ledger-peer IP — v4 or v6) into a {@link
-   * com.zw3rk.bean.network.protocols.peersharing.PeerAddress}, or {@code null} if
-   * unparseable. {@code getByName} on an IP literal does NOT do DNS, so the peer-sharing query path
-   * never blocks.
+   * com.zw3rk.bean.network.protocols.peersharing.PeerAddress}, or {@code null} if unparseable.
+   * {@code getByName} on an IP literal does NOT do DNS, so the peer-sharing query path never
+   * blocks.
    */
   private static com.zw3rk.bean.network.protocols.peersharing.PeerAddress parsePeerAddress(
       String hostPort) {
@@ -261,8 +261,7 @@ public final class FullNodeMain {
     for (String hp : hostPorts) {
       var pa = parsePeerAddress(hp);
       if (pa != null
-          && com.zw3rk.bean.network.protocols.peerselection.PublicAddressFilter.isPublic(
-              pa)) {
+          && com.zw3rk.bean.network.protocols.peerselection.PublicAddressFilter.isPublic(pa)) {
         out.add(pa);
       }
     }
@@ -373,7 +372,8 @@ public final class FullNodeMain {
     // otherwise held in memory only (LeiosProducerService.ebTxsFor / LeiosRelayStore.txsFor)
     // — so every from-genesis restart dropped them and each affected pool read delegators=0 / σ=0
     // (never VRF-elected). This sidecar persists each adopted RB's EB tx bodies (keyed by the EB's
-    // announce slot AND hash) alongside the ChainDb, so the boot CertState re-fold below folds them and they survive
+    // announce slot AND hash) alongside the ChainDb, so the boot CertState re-fold below folds them
+    // and they survive
     // a
     // restart. Opened only on a Leios net (leios-wire != NONE) — null off it, so preview/preprod
     // and
@@ -814,7 +814,8 @@ public final class FullNodeMain {
     // from σ) used to leave nothing behind but a single stderr line. Publishing the tracker here
     // lets the ALWAYS-ON status loop below re-print the running count every 30s for as long as the
     // node runs, so a σ hole cannot scroll away. The tracker is built much later in the boot, hence
-    // the holder; until then (and on a node with no σ tracker at all) the loop prints nothing extra,
+    // the holder; until then (and on a node with no σ tracker at all) the loop prints nothing
+    // extra,
     // and a clean fold prints nothing either — the line only ever appears when σ is actually
     // diverging.
     java.util.concurrent.atomic.AtomicReference<LedgerStateTracker> sigmaFoldReport =
@@ -1834,8 +1835,8 @@ public final class FullNodeMain {
       java.util.function.Supplier<List<String>> dynamicPeers = ledgerStickyPeers;
       if (cfg.peerSharingDiscovery() && ledgerStickyPeers != null) {
         // Self-exclusion: our own advertised public relays (a peer may share OUR address back).
-        final java.util.Set<com.zw3rk.bean.network.protocols.peersharing.PeerAddress>
-            selfSet = new java.util.LinkedHashSet<>();
+        final java.util.Set<com.zw3rk.bean.network.protocols.peersharing.PeerAddress> selfSet =
+            new java.util.LinkedHashSet<>();
         for (String hp : peers) {
           var pa = parsePeerAddress(hp);
           if (pa != null
@@ -2175,49 +2176,77 @@ public final class FullNodeMain {
         // MONITOR (banner + body-only on a divergent EB — never wedge, WP9); flip to ENFORCE (park
         // the CertRB) only after the synthetic divergence soak, owner-gated via
         // -Dcardano.bean.leios.eb.enforce=true (mirrors the header / phase-2 enforce flip,
-        // enforcement-flips.md). ACCEPT_ALL (no gating, exactly the pre-M9.2 fold) when there is no
-        // MultiForkUtxo to validate against (the non-SnapshotUtxoLsm follow path).
-        EbFoldingBlockSink.ClosureValidator ebGate = EbFoldingBlockSink.ClosureValidator.ACCEPT_ALL;
+        // enforcement-flips.md). A ledger-bearing CIP closure never falls back to ACCEPT_ALL when
+        // its live handle is unavailable: MONITOR routes it BODY_ONLY and ENFORCE parks it. DEMO is
+        // an explicit synthetic-payload profile whose undecodable load entries have no ledger
+        // effects and may still be skipped.
+        EbFoldingBlockSink.ClosureValidator ebGate;
         // M9.2 enforce-safety: the ONE park → MONITOR auto-fallback tracker, shared by BOTH fold
         // sinks (UTxO + σ) and — crucially — reused across every reconnect, so a
         // persistently-parking
         // CertRB's window state survives the park → reconnect → re-fetch loop (else the counter
         // would
         // reset each reconnect and the guard would never fire). Inert in monitor (the gate never
-        // parks) and off the gated path (ACCEPT_ALL); null when there is no gate to validate
-        // against.
-        LeiosParkFallbackTracker parkFallback = null;
-        if (multiForkSink != null) {
-          LeiosEbValidatingGate.Mode ebMode =
-              "true".equalsIgnoreCase(System.getProperty("cardano.bean.leios.eb.enforce"))
-                  ? LeiosEbValidatingGate.Mode.ENFORCE
-                  : LeiosEbValidatingGate.Mode.MONITOR;
-          MultiForkUtxoSink liveForkSink = multiForkSink;
+        // parks). Every wire profile now has a gate; only DEMO selects the explicit synthetic
+        // validation profile.
+        LeiosParkFallbackTracker parkFallback = new LeiosParkFallbackTracker();
+        LeiosEbValidatingGate.Mode ebMode =
+            "true".equalsIgnoreCase(System.getProperty("cardano.bean.leios.eb.enforce"))
+                ? LeiosEbValidatingGate.Mode.ENFORCE
+                : LeiosEbValidatingGate.Mode.MONITOR;
+        MultiForkUtxoSink liveForkSink = multiForkSink;
+        if (cfg.leiosWire() != NodeConfig.LeiosWire.DEMO) {
           // #204: the gate's validator fails closed on a withdrawal it cannot check, so the live
           // reward-account state is load-bearing for LIVENESS here, not just for correctness —
           // without it every certified EB carrying a withdrawal would be judged invalid.
+          java.util.function.Supplier<ProtocolParams> liveEbProtocolParams =
+              snapshotQueryState != null
+                  ? () ->
+                      SnapshotLoader.protocolParamsFromArray(
+                          snapshotQueryState.protocolParametersCbor())
+                  : shelleyGenesis
+                      .<java.util.function.Supplier<ProtocolParams>>map(
+                          genesis -> genesis::protocolParams)
+                      .orElse(() -> null);
+          // H-09 / #204: ledger-bearing CIP construction. Every live dependency is wired before
+          // missing-state/undecodable paths fail the closure. MONITOR remains default.
           ebGate =
-              new LeiosEbValidatingGate(liveForkSink::selectedHandle, ebMode, ledgerStateTracker);
-          parkFallback = new LeiosParkFallbackTracker();
+              new LeiosEbValidatingGate(
+                  liveForkSink != null ? liveForkSink::selectedHandle : () -> null,
+                  ebMode,
+                  liveEbProtocolParams,
+                  networkId,
+                  ledgerStateTracker,
+                  ledgerStateTracker::certStateForValidation,
+                  governanceTracker != null ? governanceTracker::govState : () -> null);
+        } else {
+          // The DEMO wire carries synthetic load entries that are not standalone transactions.
+          // Name that capability explicitly; it retains #204 reward wiring for any decodable tx.
+          ebGate =
+              new LeiosEbValidatingGate(
+                  liveForkSink != null ? liveForkSink::selectedHandle : () -> null,
+                  ebMode,
+                  ledgerStateTracker);
+        }
+        System.out.printf(
+            "🔐 Leios EB Gate B (phase-1 EB-tx validation, M9.2 P2): %s, profile=%s%n",
+            ebMode == LeiosEbValidatingGate.Mode.ENFORCE
+                ? "ENFORCE — parks a CertRB carrying an invalid EB tx (owner-gated, post-soak)"
+                : "monitor — banners + body-only folds a divergent EB (default; never wedges)",
+            cfg.leiosWire() == NodeConfig.LeiosWire.DEMO ? "synthetic-demo" : "ledger-bearing");
+        // P3: the #131 durable settled frontier decides whether Gate B runs at all for a given
+        // CertRB. It was invisible during the park-cascade RCA; name it at wiring time (and on
+        // the skip path itself, in EbFoldingBlockSink) so "did Gate B run here?" is answerable.
+        System.out.printf(
+            "🧊 Leios Gate B durable settled frontier at wiring: %d (a certified EB at or below"
+                + " it folds UNVALIDATED — #131 realign)%n",
+            durableSettledFrontier.getAsLong());
+        if (ebMode == LeiosEbValidatingGate.Mode.ENFORCE) {
           System.out.printf(
-              "🔐 Leios EB Gate B (phase-1 EB-tx validation, M9.2 P2): %s%n",
-              ebMode == LeiosEbValidatingGate.Mode.ENFORCE
-                  ? "ENFORCE — parks a CertRB carrying an invalid EB tx (owner-gated, post-soak)"
-                  : "monitor — banners + body-only folds a divergent EB (default; never wedges)");
-          // P3: the #131 durable settled frontier decides whether Gate B runs at all for a given
-          // CertRB. It was invisible during the park-cascade RCA; name it at wiring time (and on
-          // the skip path itself, in EbFoldingBlockSink) so "did Gate B run here?" is answerable.
-          System.out.printf(
-              "🧊 Leios Gate B durable settled frontier at wiring: %d (a certified EB at or below"
-                  + " it folds UNVALIDATED — #131 realign)%n",
-              durableSettledFrontier.getAsLong());
-          if (ebMode == LeiosEbValidatingGate.Mode.ENFORCE) {
-            System.out.printf(
-                "🛟 Leios EB park→monitor auto-fallback: a CertRB persistently parking past %d ms"
-                    + " degrades to a body-only fold (never a permanent wedge; survives"
-                    + " reconnects)%n",
-                parkFallback.windowMillis());
-          }
+              "🛟 Leios EB park→monitor auto-fallback: a CertRB persistently parking past %d ms"
+                  + " degrades to a body-only fold (never a permanent wedge; survives"
+                  + " reconnects)%n",
+              parkFallback.windowMillis());
         }
         // #131 — both fold sinks share ONE frontier (the UTxO sink's durable settled runs). Safe as
         // a
@@ -3054,7 +3083,8 @@ public final class FullNodeMain {
       }
 
       // #204: every replay path above has now finished, so this is the first instant at which the
-      // chain store and the derived state can legitimately agree. Seed the forge's mempool-readiness
+      // chain store and the derived state can legitimately agree. Seed the forge's
+      // mempool-readiness
       // point — but only from a point they demonstrably SHARE.
       seedMempoolReadiness(
           mempool,
@@ -3150,7 +3180,8 @@ public final class FullNodeMain {
             leiosHeaderDetector,
             // #169 (Lat-1): the shared opportunistic-announce buffer for the outbound-duplex serve.
             announceBuffer,
-            // Bind the real settled op-cert counters into whichever N2C query state is live (exactly
+            // Bind the real settled op-cert counters into whichever N2C query state is live
+            // (exactly
             // one is non-null — see N2cWiring.QueryDispatch).
             snapshotQueryState,
             chainQueryState);
@@ -3342,7 +3373,8 @@ public final class FullNodeMain {
       // outbound-duplex peer rolls a forged header forward at forge-time (null ⇒ fast path off).
       PendingHeaderBuffer announceBuffer,
       // The N2C query surface (exactly one non-null — see N2cWiring.QueryDispatch) to bind the real
-      // per-issuer op-cert counters into, once this method's SettledNonceCheckpointer exists: closes
+      // per-issuer op-cert counters into, once this method's SettledNonceCheckpointer exists:
+      // closes
       // the GetCBOR(DebugChainDepState) exposure gap so `query kes-period-info` stops reading "No
       // blocks minted so far" for a pool that has, in fact, minted.
       SnapshotNodeQueryState snapshotQueryStateForOcert,
@@ -3489,9 +3521,9 @@ public final class FullNodeMain {
         seedPoint = tip.map(t -> Point.at(t.slotNo(), t.hash())).orElse(null);
         seedBlockNo = tip.map(ImmutableDb.StoredBlock::blockNo).orElse(Long.MIN_VALUE);
         System.err.printf(
-            "⚠️ from-genesis multi-peer: NO settled Praos checkpoint (settled tip %s) — falling back"
-                + " to the volatile-tip seed at epoch %d. A peer intersecting below it is refused"
-                + " until the chain settles (P4a).%n",
+            "⚠️ from-genesis multi-peer: NO settled Praos checkpoint (settled tip %s) — falling"
+                + " back to the volatile-tip seed at epoch %d. A peer intersecting below it is"
+                + " refused until the chain settles (P4a).%n",
             chainDb.settledTip().map(t -> Long.toString(t.slotNo())).orElse("<none>"), seedEpoch);
       }
       leadershipGateEpoch = seedEpoch; // leadership σ tracks the live distribution from this epoch
@@ -3513,8 +3545,10 @@ public final class FullNodeMain {
     }
     // Close the GetCBOR(DebugChainDepState) exposure gap: nonceCheckpointer's folder already holds
     // the real per-issuer op-cert counters for bean's settled chain (seeded from the snapshot's own
-    // PraosState.ocertCounters / the from-genesis η₀, advanced by every settled header since) — bind
-    // it into whichever N2C query state is live, so `query kes-period-info` stops reading "No blocks
+    // PraosState.ocertCounters / the from-genesis η₀, advanced by every settled header since) —
+    // bind
+    // it into whichever N2C query state is live, so `query kes-period-info` stops reading "No
+    // blocks
     // minted so far" for a pool that has, in fact, minted.
     if (snapshotQueryStateForOcert != null) {
       snapshotQueryStateForOcert.bindOcertCounters(nonceCheckpointer::opcertCountersSnapshot);
@@ -3899,19 +3933,18 @@ public final class FullNodeMain {
    * seed a freshly-started producer would forge nothing — not even an empty block — until its first
    * followed block. But seeding from the chain tip alone would be worse than not seeding: during
    * boot the chain store legitimately leads the derived state, which is precisely the stale-state
-   * situation the gate exists to catch, and naming that tip would assert a reconciliation that never
-   * happened.
+   * situation the gate exists to catch, and naming that tip would assert a reconciliation that
+   * never happened.
    *
-   * <p>So publish only a point the chain store and <b>every</b> piece of derived state
-   * demonstrably share. Checking the reward-account tracker alone is not enough: a partial or
-   * failed {@code ResumeUtxoReplay} can leave the tracker at the tip while the live UTxO trails it,
-   * and arming on that seeds the forge with a UTxO view that predates the tip it will build on.
-   * Each present point must equal the tip exactly, slot and hash. An absent tracker is not a
-   * disagreement — withdrawal admission fails closed without one, so UTxO agreement alone still
-   * safely arms withdrawal-free forging. An empty store with nothing folded anywhere is the empty
-   * chain: a real, verified point ({@link Mempool#ORIGIN}), not an unknown one. Anything else stays
-   * unset — fail-closed until the first followed block reconciles everything and publishes for
-   * itself.
+   * <p>So publish only a point the chain store and <b>every</b> piece of derived state demonstrably
+   * share. Checking the reward-account tracker alone is not enough: a partial or failed {@code
+   * ResumeUtxoReplay} can leave the tracker at the tip while the live UTxO trails it, and arming on
+   * that seeds the forge with a UTxO view that predates the tip it will build on. Each present
+   * point must equal the tip exactly, slot and hash. An absent tracker is not a disagreement —
+   * withdrawal admission fails closed without one, so UTxO agreement alone still safely arms
+   * withdrawal-free forging. An empty store with nothing folded anywhere is the empty chain: a
+   * real, verified point ({@link Mempool#ORIGIN}), not an unknown one. Anything else stays unset —
+   * fail-closed until the first followed block reconciles everything and publishes for itself.
    */
   private static void seedMempoolReadiness(
       Mempool mempool,
@@ -3927,9 +3960,7 @@ public final class FullNodeMain {
     com.zw3rk.bean.ledger.conway.LedgerPoint tipPoint =
         chainDb
             .tip()
-            .map(
-                b ->
-                    new com.zw3rk.bean.ledger.conway.LedgerPoint(b.slotNo(), b.hash()))
+            .map(b -> new com.zw3rk.bean.ledger.conway.LedgerPoint(b.slotNo(), b.hash()))
             .orElse(null);
 
     com.zw3rk.bean.ledger.conway.LedgerPoint seed =
@@ -4080,9 +4111,9 @@ public final class FullNodeMain {
    * individualPoolStake} out of {@code nesPd}, which upstream {@code getLeiosCommittee} sorts on
    * ({@code Shelley/Ledger/Ledger.hs:1009} → {@code mkCommitteeEveryoneVotes}, {@code
    * LeiosDemoTypes.hs:680}) — carried here as the exact {@code stakeNumerator/stakeDenominator}
-   * rational. The absolute lovelace total is passed through for the quorum weight but must NOT order
-   * the seats: σ and the total rank pools differently, so ordering by the total can give bean a seat
-   * table that disagrees with the network's.
+   * rational. The absolute lovelace total is passed through for the quorum weight but must NOT
+   * order the seats: σ and the total rank pools differently, so ordering by the total can give bean
+   * a seat table that disagrees with the network's.
    */
   private static List<PoolStake> toPoolStakes(PoolDistribution pd) {
     List<PoolStake> distribution = new java.util.ArrayList<>(pd.pools().size());
