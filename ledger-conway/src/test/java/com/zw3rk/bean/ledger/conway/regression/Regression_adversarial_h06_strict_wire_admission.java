@@ -84,6 +84,23 @@ final class Regression_adversarial_h06_strict_wire_admission {
         "a valid positive donation in the exact Conway envelope remains admissible");
   }
 
+  @Test
+  void enabledConwayGateRejectsAThreeElementDijkstraEnvelope() {
+    Mempool mempool = Mempool.witnessesValid(1 << 20);
+    mempool.setStrictWireEnforce(true);
+
+    Mempool.Rejected rejected =
+        assertInstanceOf(Mempool.Rejected.class, mempool.admit(threeElementDonation(1)));
+    assertTrue(rejected.reason().contains("strict wire validation"), rejected.reason());
+  }
+
+  @Test
+  void defaultOffStillAcceptsTheThreeElementPrototypeEnvelope() {
+    Mempool mempool = Mempool.witnessesValid(1 << 20);
+
+    assertInstanceOf(Mempool.Accepted.class, mempool.admit(threeElementDonation(1)));
+  }
+
   /**
    * Minimal standalone Conway tx; {@code declaredArity=5} deliberately over-declares four terms.
    */
@@ -107,6 +124,23 @@ final class Regression_adversarial_h06_strict_wire_admission {
         .writeEncoded(body)
         .writeEncoded(witnesses)
         .writeBool(true)
+        .writeNull()
+        .toByteArray();
+  }
+
+  private static byte[] threeElementDonation(long donation) {
+    byte[] four = standaloneDonation(donation, 4);
+    com.zw3rk.bean.cbor.CborReader reader =
+        new com.zw3rk.bean.cbor.CborReader(java.lang.foreign.MemorySegment.ofArray(four));
+    reader.readArrayHeader();
+    byte[] body =
+        reader.readRawItem().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+    byte[] witnesses =
+        reader.readRawItem().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+    return new CborWriter()
+        .writeArrayHeader(3)
+        .writeEncoded(body)
+        .writeEncoded(witnesses)
         .writeNull()
         .toByteArray();
   }

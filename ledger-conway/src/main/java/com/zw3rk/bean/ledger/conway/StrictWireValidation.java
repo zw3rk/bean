@@ -29,8 +29,8 @@ import java.util.List;
  * <p>The checks remain <b>default off</b>. They may reject live traffic only when the owner-gated
  * {@link #ENFORCE_PROPERTY} is explicitly true or a caller explicitly supplies {@code true}. The
  * checks are the exact implementations exercised by the existing {@code RejectDifferentialHarness}
- * and its settled-history fixtures; this class composes them without introducing another parser or
- * rule.
+ * and its settled-history fixtures. This boundary composes them and narrows the harness's
+ * era-generic three-or-four-element envelope band to Conway's source-verified exact arity of four.
  *
  * <p>This deliberately excludes script-integrity-hash enforcement. That rule still requires the
  * complete active language-view/cost-model state called out by {@link ScriptIntegrity}; pretending
@@ -76,7 +76,13 @@ public final class StrictWireValidation {
   public static void inspectStandalone(byte[] txCbor) {
     StrictTxArityCheck.inspect(txCbor);
     CborReader reader = new CborReader(MemorySegment.ofArray(txCbor));
-    reader.readArrayHeader();
+    long arity = reader.readArrayHeader();
+    if (arity != 4) {
+      throw new CborException(
+          "strict wire validation: Conway transaction envelope arity "
+              + arity
+              + " (expected 4)");
+    }
     byte[] body = bytes(reader.readRawItem());
     byte[] witnesses = bytes(reader.readRawItem());
     inspectTransaction(body, witnesses);
