@@ -2354,6 +2354,12 @@ public final class FullNodeMain {
       if (fromGenesisEpochNonce != null && followSink != null) {
         followSink = new CompositeBlockSink(List.of(followSink, fromGenesisEpochNonce));
       }
+      // M-04: self-forges enter the same stateful adoption fan-out as followed blocks. Capture it
+      // before the network-only forge-adoption observer below: a local apply must advance ledger
+      // state/readiness, but must not pretend the network has observed our forge.
+      final BlockSink localAdoptionSink =
+          followSink == null ? null : new AdoptionSinkCoordinator(followSink);
+      followSink = localAdoptionSink;
       // FAD-09: the per-led-slot KPI ledger joins local led-slot outcomes with the later adoption
       // verdicts into forge-adoption-ledger-<network>.csv. Producer-only; relays/followers forge no
       // denominator rows.
@@ -2697,6 +2703,7 @@ public final class FullNodeMain {
             shelleyGenesis, // T1.5 (#51): from-genesis consensus seed on a snapshot-less devnet
             snapshotQueryState != null ? snapshotQueryState::protocolParametersCbor : null,
             mempool,
+            localAdoptionSink,
             enforceValidation,
             // η override source: on the from-genesis path, the real network nonce folded from the
             // local chain (#119) — overrides both the neutral single-peer self-seed and the neutral

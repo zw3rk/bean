@@ -343,6 +343,13 @@ public final class ChainDb implements AutoCloseable {
     if (tipHash != null && !java.util.Arrays.equals(tipHash, block.prevHash())) {
       return false; // does not extend our chain
     }
+    long tipSlot =
+        currentTip != null
+            ? currentTip.slotNo()
+            : immutable.tip().map(StoredBlock::slotNo).orElse(Long.MIN_VALUE);
+    if (tipHash != null && block.slotNo() <= tipSlot) {
+      return false; // a child must be in a strictly later slot than its parent
+    }
     // Borrow the Block's arrays into the StoredBlock rather than re-cloning them (PERF-4/5): the
     // Block record already cloned hash/header/body at its own trust boundary (a public-API caller
     // may retain/mutate the originals it passed to `new Block(...)`), so these are private,

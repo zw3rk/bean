@@ -1290,7 +1290,10 @@ public final class ProducerService {
    * chain-level gate — identical for every pool, so it is checked ONCE here; a veto returns one
    * observable {@code CHAIN_VETO} outcome per pool and {@code produce()} is never called. Pure-ish
    * (no sleep, no I/O), so the "forge every leader, not just one" contract is unit-testable with
-   * stub producers. (#104)
+   * stub producers. The first successful forge ends the pass: this node has one linear local chain,
+   * so invoking a second pool in the same slot could only produce an invalid same-slot child. Later
+   * pools remain observable as {@link BlockProducer.OutcomeReason#LOCAL_SLOT_SUPPRESSED}. (#104,
+   * M-08)
    */
   public static List<PoolForge> produceAll(
       List<PoolProducer> pools, Clock clock, BooleanSupplier mayForge) {
@@ -1303,8 +1306,15 @@ public final class ProducerService {
       return vetoed;
     }
     List<PoolForge> outcomes = new ArrayList<>(pools.size());
+    boolean forged = false;
     for (PoolProducer pp : pools) {
-      outcomes.add(produceOne(pp, clock, null));
+      if (forged) {
+        outcomes.add(suppressed(pp, null));
+        continue;
+      }
+      PoolForge outcome = produceOne(pp, clock, null);
+      outcomes.add(outcome);
+      forged = outcome.forged().isPresent();
     }
     return outcomes;
   }
@@ -1341,10 +1351,17 @@ public final class ProducerService {
       return vetoed;
     }
     List<PoolForge> outcomes = new ArrayList<>(pools.size());
+    boolean forged = false;
     for (int i = 0; i < pools.size(); i++) {
       PoolProducer pp = pools.get(i);
       if (elected[i]) {
-        outcomes.add(produceOne(pp, clock, true));
+        if (forged) {
+          outcomes.add(suppressed(pp, true));
+        } else {
+          PoolForge outcome = produceOne(pp, clock, true);
+          outcomes.add(outcome);
+          forged = outcome.forged().isPresent();
+        }
       } else {
         // NOT elected this slot: no produce(), no VRF. Report "did not lead" for telemetry parity.
         outcomes.add(
@@ -1352,6 +1369,15 @@ public final class ProducerService {
       }
     }
     return outcomes;
+  }
+
+  private static PoolForge suppressed(PoolProducer pool, Boolean eligibleLed) {
+    return new PoolForge(
+        pool,
+        Optional.empty(),
+        0L,
+        BlockProducer.OutcomeReason.LOCAL_SLOT_SUPPRESSED,
+        eligibleLed);
   }
 
   /**
@@ -1443,7 +1469,7 @@ public final class ProducerService {
     return switch (reason) {
       case FORGED, KES_EXPIRED, FORGE_VETO, TIP_MOVED, BLOCK_TOO_LARGE, EXCEPTION -> Boolean.TRUE;
       case NOT_LED -> Boolean.FALSE;
-      case NO_ETA, NO_SIGMA, CHAIN_VETO -> null;
+      case NO_ETA, NO_SIGMA, CHAIN_VETO, LOCAL_SLOT_SUPPRESSED -> null;
     };
   }
 

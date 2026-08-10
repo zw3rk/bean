@@ -23,6 +23,7 @@ import com.zw3rk.bean.consensus.ForgeTelemetrySink;
 import com.zw3rk.bean.consensus.SelectView;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.leios.DijkstraBlock;
+import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.crypto.Blake2b;
@@ -266,24 +267,11 @@ final class ProducerWiring {
    * <p>The cost of a mismatch is a skipped slot, not an invalid block. That is the right trade: an
    * invalid block loses the slot too, and additionally publishes a fault to every peer.
    *
-   * <h2>Known liveness cost: bean's own forged blocks</h2>
-   *
-   * <p>Following a <em>peer's</em> block clears readiness within the sink fan-out, so a mismatch
-   * there lasts microseconds. A <b>self-forge does not</b>. {@code ForgeLoop} advances the chain
-   * store with the block it just made, but {@code ProducerWiring}'s {@code onForged} only drains
-   * the confirmed transactions from the mempool — it does not apply the block to the UTxO, reward
-   * or prune sinks, so {@code revalidatedAt} still names the parent. A self-forged RB reaches the
-   * sinks only when the follow loop heals onto it at the next adoption (see the WP14 note on {@code
-   * onForged}). Until then this gate skips any further led slot.
-   *
-   * <p>That is deliberate and it is the safe direction — the derived state genuinely does describe
-   * the parent, so a body built now could be invalid — but it is a real cost, not a transient
-   * artefact: bean loses a led slot that falls between its own forge and the heal. Closing it needs
-   * <b>local self-adoption</b> (applying the self-forged block through the same sinks a followed
-   * block goes through) so the derived state and the published point advance together. Publishing
-   * the forged point from {@code onForged} without that would be unsound: it would assert a
-   * reconciliation that never happened, which is precisely the class of bug this gate exists to
-   * prevent.
+   * <p>Following a peer's block clears readiness within the sink fan-out. A self-forge does the
+   * same through {@link #selfAdoptForged}: production wires the existing adoption sink, so the
+   * forged block advances UTxO, rewards, governance and mempool reconciliation before a later led
+   * slot can pass this exact-tip gate. Merely publishing the point remains forbidden; the point is
+   * published by the prune sink only after the full state fan-out succeeds.
    */
   static ForgeLoop.ForgeableGate composeMempoolReadiness(
       ForgeLoop.ForgeableGate inner, Mempool mempool) {
@@ -325,6 +313,14 @@ final class ProducerWiring {
       }
       return ForgeLoop.Verdict.skip();
     };
+  }
+
+  /** Apply a just-forged block through the same state sink used by network adoption. */
+  static void selfAdoptForged(BlockSink adoptionSink, ForgeLoop.Forged forged) {
+    if (adoptionSink == null) {
+      return;
+    }
+    adoptionSink.applyBlock(new LedgerPoint(forged.slot(), forged.hash()), forged.block());
   }
 
   static BlockPacker.Packed<Mempool.Tx> packMempoolSnapshotForForge(
@@ -759,6 +755,7 @@ final class ProducerWiring {
       Optional<ShelleyGenesis> shelleyGenesis,
       java.util.function.Supplier<byte[]> servedPParams,
       Mempool mempool,
+      BlockSink localAdoptionSink,
       boolean enforce,
       BlockProducer.FollowEpochNonce overrideEpochNonce,
       java.util.function.LongSupplier networkTipSlot,
@@ -1518,6 +1515,10 @@ final class ProducerWiring {
               if (forgeAdoption != null) {
                 forgeAdoption.onForged(forged.blockNo(), forged.slot(), forged.hash());
               }
+              // M-04: ForgeLoop has already linked this block into ChainDb. Advance every derived
+              // state through the SAME sink used by follow before pruning/logging locally, so the
+              // exact-tip readiness point names this forged block before another led slot.
+              selfAdoptForged(localAdoptionSink, forged);
               // Defect B2: drain the txs that are ACTUALLY in the forged block — decoded from its
               // bytes — never the per-tick `capturedBody` snapshot. On a CERTIFYING RB (empty body)
               // or a v2 forge where the body supplier was not consulted this tick, capturedBody

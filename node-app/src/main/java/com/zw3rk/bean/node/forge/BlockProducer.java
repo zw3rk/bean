@@ -68,7 +68,8 @@ public final class BlockProducer {
     TIP_MOVED,
     BLOCK_TOO_LARGE,
     EXCEPTION,
-    CHAIN_VETO
+    CHAIN_VETO,
+    LOCAL_SLOT_SUPPRESSED
   }
 
   private final ForgeFn forge;

@@ -74,6 +74,38 @@ final class ChainDbTest {
   }
 
   @Test
+  void rejectsALinkingChildAtTheSameOrEarlierSlot(@TempDir Path dir) {
+    try (ChainDb db = open(dir, 2)) {
+      ChainDb.Block parent =
+          new ChainDb.Block(1, 100, hash(1), new byte[0], new byte[] {101}, new byte[] {1});
+      assertTrue(db.addBlock(parent));
+
+      ChainDb.Block sameSlot =
+          new ChainDb.Block(2, 100, hash(2), hash(1), new byte[] {102}, new byte[] {2});
+      ChainDb.Block earlierSlot =
+          new ChainDb.Block(2, 99, hash(3), hash(1), new byte[] {103}, new byte[] {3});
+
+      assertFalse(db.addBlock(sameSlot), "a child must not share its parent's slot");
+      assertFalse(db.addBlock(earlierSlot), "a child must not precede its parent's slot");
+      assertArrayEquals(hash(1), db.tip().orElseThrow().hash(), "the rejected child changes nothing");
+    }
+  }
+
+  @Test
+  void acceptsALinkingChildAtTheNextSlot(@TempDir Path dir) {
+    try (ChainDb db = open(dir, 2)) {
+      ChainDb.Block parent =
+          new ChainDb.Block(1, 100, hash(1), new byte[0], new byte[] {101}, new byte[] {1});
+      assertTrue(db.addBlock(parent));
+      ChainDb.Block later =
+          new ChainDb.Block(2, 101, hash(2), hash(1), new byte[] {102}, new byte[] {2});
+
+      assertTrue(db.addBlock(later));
+      assertEquals(101, db.tip().orElseThrow().slotNo());
+    }
+  }
+
+  @Test
   void settlesBlocksDeeperThanK(@TempDir Path dir) {
     try (ChainDb db = open(dir, 2)) {
       for (int i = 0; i < 5; i++) {

@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.ForgeLoop;
+import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
@@ -31,6 +32,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -241,6 +243,40 @@ final class Regression_204_forge_mempool_readiness {
     assertTrue(
         gate(mempool).decide(8_003, Optional.of(ourFreshBlock)).forge(),
         "once the self-forged block is applied, forging resumes");
+  }
+
+  @Test
+  @DisplayName("(+) local self-adoption advances the exact-tip readiness before the next led slot")
+  void selfForgedBlockIsAppliedThroughTheSharedAdoptionSink() {
+    Mempool mempool = armed();
+    StoredBlock parent = block(900, 9_000, 0xA1);
+    byte[] hash = filled(32, 0xA2);
+    byte[] rawBlock = new byte[] {(byte) 0x82, 0x01, 0x02};
+    ForgeLoop.Forged forged =
+        new ForgeLoop.Forged(
+            901, 9_001, hash, new byte[] {1}, rawBlock, new byte[] {2}, parent.hash());
+    mempool.publishRevalidatedAt(pointOf(parent));
+    AtomicInteger applies = new AtomicInteger();
+    BlockSink sharedAdoptionSink =
+        new BlockSink() {
+          @Override
+          public void applyBlock(LedgerPoint point, byte[] raw) {
+            assertEquals(new LedgerPoint(9_001, hash), point, "the forged point is exact");
+            assertTrue(Arrays.equals(rawBlock, raw), "the sink receives the forged block bytes");
+            applies.incrementAndGet();
+            mempool.publishRevalidatedAt(point);
+          }
+
+          @Override
+          public void rollbackTo(LedgerPoint point) {}
+        };
+
+    ProducerWiring.selfAdoptForged(sharedAdoptionSink, forged);
+
+    assertEquals(1, applies.get(), "the same adoption sink is invoked exactly once");
+    assertTrue(
+        gate(mempool).decide(9_002, Optional.of(block(901, 9_001, 0xA2))).forge(),
+        "the next led slot is live immediately after local self-adoption");
   }
 
   @Test

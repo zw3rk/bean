@@ -48,9 +48,10 @@ import org.junit.jupiter.api.io.TempDir;
  * wall-clock and validated by the live {@code forge-metrics} wake_ms.
  *
  * <p>#104 forge-thread consolidation: the consolidated per-slot step ({@link
- * ProducerService#produceAll}) must forge <em>every</em> leading pool in one pass — the whole point
- * of replacing one busy-spinning thread per pool with a single shared one — and honour the
- * chain-level {@code mayForge} veto once for the whole slot.
+ * ProducerService#produceAll}) must consult pools serially and honour the chain-level {@code
+ * mayForge} veto once for the whole slot. Because the node stores one linear chain, the first
+ * successful forge ends the slot pass; later pools are reported as suppressed rather than forming
+ * a same-slot parent/child chain.
  */
 final class ProducerServiceTest {
 
@@ -73,6 +74,15 @@ final class ProducerServiceTest {
       AtomicInteger produceCalls,
       BlockProducer.FollowEpochNonce followEpochNonce,
       LongFunction<Ratio> sigmaForEpoch) {
+    return stubPool(leads, produceCalls, followEpochNonce, sigmaForEpoch, new AtomicLong());
+  }
+
+  private static ProducerService.PoolProducer stubPool(
+      boolean leads,
+      AtomicInteger produceCalls,
+      BlockProducer.FollowEpochNonce followEpochNonce,
+      LongFunction<Ratio> sigmaForEpoch,
+      AtomicLong slot) {
     BlockProducer.ForgeFn fn =
         (wallClock, nonce, sigma, f) -> {
           produceCalls.incrementAndGet();
@@ -85,7 +95,7 @@ final class ProducerServiceTest {
     BlockProducer producer =
         new BlockProducer(
             fn,
-            wallClock -> 0L, // slot 0
+            wallClock -> slot.get(),
             EpochSchedule.forNetwork("preview"),
             0L, // stabilityWindow — unused (followEpochNonce supplied)
             Ratio.of(1, 1),
@@ -98,7 +108,7 @@ final class ProducerServiceTest {
   }
 
   @Test
-  void consolidatedStepForgesEveryLeadingPool() {
+  void consolidatedStepStopsAfterTheFirstSuccessfulForge() {
     AtomicInteger produceCalls = new AtomicInteger();
     List<ProducerService.PoolProducer> pools =
         List.of(
@@ -109,12 +119,55 @@ final class ProducerServiceTest {
     List<ProducerService.PoolForge> outcomes = ProducerService.produceAll(pools, CLOCK, () -> true);
 
     long forged = outcomes.stream().filter(o -> o.forged().isPresent()).count();
-    assertEquals(2, forged, "both leading pools forge in the shared step — not just the first");
-    assertEquals(3, produceCalls.get(), "every pool's produce() is consulted exactly once");
+    assertEquals(1, forged, "a linear local chain admits at most one forged block per slot");
+    assertEquals(1, produceCalls.get(), "the slot pass stops after the first successful forge");
     assertEquals(BlockProducer.OutcomeReason.FORGED, outcomes.get(0).reason());
     assertEquals(Boolean.TRUE, outcomes.get(0).eligibleLed());
-    assertEquals(BlockProducer.OutcomeReason.NOT_LED, outcomes.get(1).reason());
-    assertEquals(Boolean.FALSE, outcomes.get(1).eligibleLed());
+    assertEquals(BlockProducer.OutcomeReason.LOCAL_SLOT_SUPPRESSED, outcomes.get(1).reason());
+    assertNull(outcomes.get(1).eligibleLed(), "an unconsulted pool's leadership is unknown");
+    assertEquals(BlockProducer.OutcomeReason.LOCAL_SLOT_SUPPRESSED, outcomes.get(2).reason());
+    assertNull(outcomes.get(2).eligibleLed(), "an unconsulted pool's leadership is unknown");
+  }
+
+  @Test
+  void consolidatedStepContinuesPastNonLeadersUntilOneForges() {
+    AtomicInteger produceCalls = new AtomicInteger();
+    List<ProducerService.PoolProducer> pools =
+        List.of(
+            stubPool(false, produceCalls),
+            stubPool(true, produceCalls),
+            stubPool(true, produceCalls));
+
+    List<ProducerService.PoolForge> outcomes = ProducerService.produceAll(pools, CLOCK, () -> true);
+
+    assertEquals(BlockProducer.OutcomeReason.NOT_LED, outcomes.get(0).reason());
+    assertEquals(BlockProducer.OutcomeReason.FORGED, outcomes.get(1).reason());
+    assertEquals(BlockProducer.OutcomeReason.LOCAL_SLOT_SUPPRESSED, outcomes.get(2).reason());
+    assertEquals(2, produceCalls.get(), "a non-leader does not prevent a later elected pool forging");
+  }
+
+  @Test
+  void suppressionIsScopedToOneSlotAndTheNextSlotRemainsLive() {
+    AtomicLong slot = new AtomicLong(10);
+    AtomicInteger firstCalls = new AtomicInteger();
+    AtomicInteger secondCalls = new AtomicInteger();
+    List<ProducerService.PoolProducer> pools =
+        List.of(
+            stubPool(true, firstCalls, epoch -> new byte[] {9}, epoch -> Ratio.of(1, 1), slot),
+            stubPool(true, secondCalls, epoch -> new byte[] {9}, epoch -> Ratio.of(1, 1), slot));
+
+    List<ProducerService.PoolForge> atTen =
+        ProducerService.produceAll(pools, CLOCK, () -> true);
+    slot.incrementAndGet();
+    List<ProducerService.PoolForge> atEleven =
+        ProducerService.produceAll(pools, CLOCK, () -> true);
+
+    assertEquals(1, atTen.stream().filter(o -> o.forged().isPresent()).count());
+    assertEquals(BlockProducer.OutcomeReason.LOCAL_SLOT_SUPPRESSED, atTen.get(1).reason());
+    assertEquals(1, atEleven.stream().filter(o -> o.forged().isPresent()).count());
+    assertEquals(BlockProducer.OutcomeReason.LOCAL_SLOT_SUPPRESSED, atEleven.get(1).reason());
+    assertEquals(2, firstCalls.get(), "the winning pool can forge again in the next slot");
+    assertEquals(0, secondCalls.get(), "the second eligible pool is suppressed in each slot");
   }
 
   @Test
@@ -150,18 +203,19 @@ final class ProducerServiceTest {
     List<ProducerService.PoolForge> outcomes =
         ProducerService.produceScheduled(pools, new int[] {0, 2}, CLOCK, () -> true);
 
-    assertEquals(2, produceCalls.get(), "produce() runs ONLY for the elected pools, not all three");
+    assertEquals(1, produceCalls.get(), "the first successful elected pool ends the slot pass");
     assertEquals(3, outcomes.size(), "one outcome per pool (per-pool leadership telemetry parity)");
     assertEquals(
-        2,
+        1,
         outcomes.stream().filter(o -> o.forged().isPresent()).count(),
-        "both elected pools forged");
+        "only one elected pool forged");
     assertTrue(
         outcomes.get(1).forged().isEmpty(),
         "the un-elected pool has no forged outcome and was never consulted");
     assertEquals(Boolean.TRUE, outcomes.get(0).eligibleLed());
     assertEquals(Boolean.FALSE, outcomes.get(1).eligibleLed());
     assertEquals(Boolean.TRUE, outcomes.get(2).eligibleLed());
+    assertEquals(BlockProducer.OutcomeReason.LOCAL_SLOT_SUPPRESSED, outcomes.get(2).reason());
   }
 
   @Test
