@@ -143,6 +143,23 @@ then purely additive when Dijkstra is registered (M7.1+). It mirrors how
 ouroboros-consensus models the Cardano HFC as a telescope of per-era blocks, and
 honours ADR-0004's "adding an era is a new union arm, not a rewrite."
 
+### M-06/M-07 release gate
+
+The adversarial review found that normal-path admission and non-segregated block
+projection remain Conway-shaped, while the staged Dijkstra original-body and
+credential parsers do not yet provide the duplicate, arity, discriminant,
+uniqueness, and full-consumption checks required of a production codec. These are
+deliberately deferred capability gaps while the Musashi prototype and ledger CDDL
+remain moving targets; implementing a speculative native codec here would create
+more consensus risk than it removes.
+
+`Regression_adversarial_m06_m07_dijkstra_codec_gate` therefore blocks promotion
+of `Era.DIJKSTRA.codecsImplemented` while either condition remains. Do not flip
+that capability as part of ordinary Leios or forging work. Promotion requires a
+source-reviewed native admission/block dispatch, the strict original-body parser,
+and their upstream differential vectors; update the guard only in the same change
+that supplies and verifies those prerequisites.
+
 Likely home: a thin `ledger-api`/era-abstraction surface (interfaces + the `Era`
 enum + registry) that `network-protocols`, `ledger-conway`, the new
 `ledger-dijkstra`, `consensus`, and `node-app` all depend on. Keep `ledger-conway`
