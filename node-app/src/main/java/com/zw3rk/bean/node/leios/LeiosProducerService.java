@@ -1002,6 +1002,11 @@ public final class LeiosProducerService {
                     () -> notifier.abort(prepared.ebId())));
   }
 
+  /** Lock-free production-RB exclusion for transactions reserved by an EB announcement. */
+  public boolean isTransactionReserved(byte[] txId, long slot) {
+    return notifier.isTransactionReserved(txId, slot);
+  }
+
   private record PreparedAnnouncement(byte[] encoded, byte[] ebId) {
     PreparedAnnouncement {
       encoded = encoded.clone();

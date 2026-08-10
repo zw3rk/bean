@@ -69,6 +69,10 @@ public final class LeiosProducerNotifier {
   private static final long DEFAULT_RESERVATION_SLOTS = 4_320;
 
   private record Reservation(Set<String> txIds, long deadlineSlot, boolean committed) {
+    Reservation {
+      txIds = Set.copyOf(txIds);
+    }
+
     Reservation commit() {
       return committed ? this : new Reservation(txIds, deadlineSlot, true);
     }
@@ -79,6 +83,12 @@ public final class LeiosProducerNotifier {
 
   /** Union of transaction ids held by {@link #reservations}, for O(1) duplicate exclusion. */
   private final Set<String> reservedTxIds = new HashSet<>();
+
+  /**
+   * Immutable, atomically-published reservation view for the forge thread. The synchronized writer
+   * owns {@link #reservations}; readers traverse this bounded copy without taking its monitor.
+   */
+  private volatile List<Reservation> publishedReservations = List.of();
 
   public LeiosProducerNotifier(Mempool mempool, LeiosProducerStore store, long maxEbTxBytes) {
     if (maxEbTxBytes < 0) {
@@ -187,6 +197,7 @@ public final class LeiosProducerNotifier {
     Reservation reservation = reservations.get(key);
     if (reservation != null) {
       reservations.put(key, reservation.commit());
+      publishReservations();
     }
   }
 
@@ -216,12 +227,28 @@ public final class LeiosProducerNotifier {
     return reservedTxIds.size();
   }
 
+  /**
+   * Whether {@code txId} is held by a reservation whose deadline includes {@code slot}. This is a
+   * lock-free read for the production forge supplier (T22); expiry is judged directly from the
+   * requested slot, so an all-reserved mempool becomes eligible even before synchronized cleanup.
+   */
+  public boolean isTransactionReserved(byte[] txId, long slot) {
+    String id = java.util.HexFormat.of().formatHex(txId);
+    for (Reservation reservation : publishedReservations) {
+      if (reservation.deadlineSlot() >= slot && reservation.txIds().contains(id)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private boolean reserve(String ebId, Set<String> ids, long deadlineSlot) {
     if (reservations.containsKey(ebId) || reservations.size() >= MAX_ACTIVE_RESERVATIONS) {
       return false;
     }
     reservations.put(ebId, new Reservation(ids, deadlineSlot, false));
     reservedTxIds.addAll(ids);
+    publishReservations();
     return true;
   }
 
@@ -232,6 +259,12 @@ public final class LeiosProducerNotifier {
     }
     // A transaction can belong to only one live reservation because forgeFrom excludes the union.
     reservedTxIds.removeAll(removed.txIds());
+    publishReservations();
+  }
+
+  /** Publish one immutable reservation generation while holding this notifier's monitor. */
+  private void publishReservations() {
+    publishedReservations = List.copyOf(reservations.values());
   }
 
   /**

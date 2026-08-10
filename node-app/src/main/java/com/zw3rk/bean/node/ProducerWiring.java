@@ -61,6 +61,11 @@ import java.util.concurrent.atomic.AtomicReference;
  * composition root small (rule 16 / tech-debt #64).
  */
 final class ProducerWiring {
+
+  @FunctionalInterface
+  interface ReservedTxPredicate {
+    boolean test(byte[] txId, long slot);
+  }
   private ProducerWiring() {}
 
   /**
@@ -386,6 +391,7 @@ final class ProducerWiring {
       java.util.function.Supplier<BlockPacker.Limits> liveLimits,
       java.util.function.IntSupplier protocolMajor,
       java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource,
+      ReservedTxPredicate reservedTx,
       java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedEbOverflow,
       java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> telemetry) {
     return slot -> {
@@ -412,14 +418,31 @@ final class ProducerWiring {
         submitForgeBodyTelemetry(sink, slot, true, 0, 0, 0, 0, false);
         return List.of();
       }
+      // H-10: an EB reservation is non-destructive, so its transactions remain in the mempool
+      // snapshot. Exclude them from the ordinary RB candidate list before packing; otherwise the
+      // same tx is both referenced by the EB and confirmed directly by its announcing RB. The
+      // predicate reads the notifier's immutable published reservation view and never takes its
+      // monitor (T22). Stream-to-list preserves the immutable mempool arrival order.
+      List<Mempool.Tx> forgeSnapshot = heldSnapshot;
+      if (reservedTx != null) {
+        forgeSnapshot =
+            heldSnapshot.stream()
+                .filter(tx -> !reservedTx.test(tx.transaction().txId(), slot))
+                .toList();
+      }
+      if (forgeSnapshot.isEmpty()) {
+        capturedEbOverflow.set(List.of());
+        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false);
+        return List.of();
+      }
       BlockPacker.Packed<Mempool.Tx> packed =
           packForForgeRechecked(
-              heldSnapshot,
+              forgeSnapshot,
               liveLimits.get(),
               extraBodyBytesForForge(protocolMajor.getAsInt(), leiosCertSource, slot),
               mempool.rewardAccountsView(),
               mempool.forgeValidationState());
-      List<Mempool.Tx> overflow = ebOverflowShare(heldSnapshot, packed.selected());
+      List<Mempool.Tx> overflow = ebOverflowShare(forgeSnapshot, packed.selected());
       capturedEbOverflow.set(overflow);
       submitForgeBodyTelemetry(
           sink,
@@ -1577,6 +1600,7 @@ final class ProducerWiring {
                 liveBlockPackingLimits,
                 protocolMajorForForge,
                 leiosCertSource,
+                leios == null ? null : leios::isTransactionReserved,
                 capturedEbOverflow,
                 monitorForgeVetoTelemetry);
         java.util.function.Consumer<com.zw3rk.bean.consensus.ForgeLoop.Forged> onForged =

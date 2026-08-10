@@ -38,7 +38,9 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.node.forge.BlockProducer;
+import com.zw3rk.bean.node.leios.LeiosProducerNotifier;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Optional;
@@ -417,12 +419,52 @@ final class ProducerWiringTest {
   }
 
   @Test
+  void actualForgeBodySupplierHonoursTheWholeEbReservationLifecycle() {
+    Mempool mempool = fullValidationMempoolWith(filled(32, 0x21), filled(32, 0x22));
+    List<Mempool.Tx> ordered = mempool.forgeSnapshot();
+    LeiosProducerNotifier notifier =
+        new LeiosProducerNotifier(mempool, new LeiosProducerStore(), 1 << 20);
+    LongFunction<List<com.zw3rk.bean.ledger.conway.RawTx>> supplier =
+        ProducerWiring.productionForgeBodySupplier(
+            mempool,
+            new AtomicBoolean(),
+            () -> new BlockPacker.Limits(1 << 20, 0, 0),
+            () -> Era.CONWAY.protocolMajorLow(),
+            null,
+            notifier::isTransactionReserved,
+            new AtomicReference<>(List.of()),
+            new AtomicReference<>(ForgeTelemetrySink.DIRECT));
+
+    var prepared = notifier.forgeFrom(10, List.of(ordered.get(0)), 12).orElseThrow();
+    List<com.zw3rk.bean.ledger.conway.RawTx> reserved = supplier.apply(10);
+    assertEquals(1, reserved.size(), "reserved X is excluded from the ordinary RB");
+    assertArrayEquals(ordered.get(1).rawBody(), reserved.get(0).body(), "order is preserved");
+    assertEquals(2, mempool.size(), "prepare is non-destructive");
+
+    notifier.abort(prepared.id());
+    List<com.zw3rk.bean.ledger.conway.RawTx> aborted = supplier.apply(11);
+    assertEquals(2, aborted.size(), "abort makes X immediately RB-eligible again");
+    assertArrayEquals(ordered.get(0).rawBody(), aborted.get(0).body(), "original order returns");
+
+    var committed = notifier.forgeFrom(11, List.of(ordered.get(0)), 12).orElseThrow();
+    notifier.commit(committed.id());
+    assertEquals(1, supplier.apply(12).size(), "commit remains excluded through its deadline");
+    assertEquals(
+        2,
+        supplier.apply(13).size(),
+        "the slot-aware production read restores X after deadline without taking the notifier");
+    assertEquals(2, mempool.size(), "only certified adoption may remove the reserved tx");
+  }
+
+  @Test
   void actualForgeBodySupplierStaysLiveWhileMempoolAndTelemetryAreBlocked() throws Exception {
     byte[] input = filled(32, 0x0D);
     Mempool mempool = fullValidationMempoolWith(input);
+    LeiosProducerNotifier notifier =
+        new LeiosProducerNotifier(mempool, new LeiosProducerStore(), 1 << 20);
     CountDownLatch releaseMempool = new CountDownLatch(1);
     CountDownLatch mempoolHeld = new CountDownLatch(1);
-    Thread monitorHolder =
+    Thread mempoolMonitorHolder =
         Thread.ofPlatform()
             .start(
                 () -> {
@@ -432,6 +474,18 @@ final class ProducerWiringTest {
                   }
                 });
     assertTrue(mempoolHeld.await(2, TimeUnit.SECONDS));
+    CountDownLatch releaseNotifier = new CountDownLatch(1);
+    CountDownLatch notifierHeld = new CountDownLatch(1);
+    Thread notifierMonitorHolder =
+        Thread.ofPlatform()
+            .start(
+                () -> {
+                  synchronized (notifier) {
+                    notifierHeld.countDown();
+                    await(releaseNotifier);
+                  }
+                });
+    assertTrue(notifierHeld.await(2, TimeUnit.SECONDS));
 
     CountDownLatch releaseTelemetry = new CountDownLatch(1);
     CountDownLatch telemetryBlocked = new CountDownLatch(1);
@@ -452,18 +506,22 @@ final class ProducerWiringTest {
               () -> new BlockPacker.Limits(1 << 20, 0, 0),
               () -> Era.CONWAY.protocolMajorLow(),
               null,
+              notifier::isTransactionReserved,
               new AtomicReference<>(List.of()),
               telemetryRef);
       Thread forge = Thread.ofPlatform().start(() -> result.set(supplier.apply(123)));
 
       forge.join(1_000);
-      assertFalse(forge.isAlive(), "the actual forge supplier takes neither blocked resource");
+      assertFalse(
+          forge.isAlive(), "the actual forge supplier takes no mempool/notifier/telemetry monitor");
       assertEquals(1, result.get().size(), "the immutable snapshot still supplies the tx body");
 
       releaseTelemetry.countDown();
     } finally {
+      releaseNotifier.countDown();
       releaseMempool.countDown();
-      monitorHolder.join(2_000);
+      notifierMonitorHolder.join(2_000);
+      mempoolMonitorHolder.join(2_000);
     }
   }
 
@@ -478,6 +536,7 @@ final class ProducerWiringTest {
             new AtomicBoolean(),
             () -> new BlockPacker.Limits(1 << 20, 0, 0),
             () -> Era.CONWAY.protocolMajorLow(),
+            null,
             null,
             new AtomicReference<>(List.of()),
             telemetry);
@@ -617,11 +676,15 @@ final class ProducerWiringTest {
         body.length + witnessSet.length);
   }
 
-  private static Mempool fullValidationMempoolWith(byte[] inputId) {
+  private static Mempool fullValidationMempoolWith(byte[]... inputIds) {
     java.util.Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
-    tip.put(new Transaction.Input(inputId, 0), UtxoEntry.ofCoin(5000));
+    for (byte[] inputId : inputIds) {
+      tip.put(new Transaction.Input(inputId, 0), UtxoEntry.ofCoin(5000));
+    }
     Mempool mempool = new Mempool(tip, new ProtocolParams(0, 0), -1, 1 << 20);
-    assertTrue(mempool.add(Mempool.Tx.decode(standaloneTx(inputId, 5000))));
+    for (byte[] inputId : inputIds) {
+      assertTrue(mempool.add(Mempool.Tx.decode(standaloneTx(inputId, 5000))));
+    }
     return mempool;
   }
 
