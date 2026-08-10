@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.leios;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
@@ -38,6 +39,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -172,6 +174,45 @@ final class LeiosProducerServiceAnnounceTest {
     Optional<byte[]> announcement = svc.announceOverflow(700, List.of());
     assertTrue(announcement.isEmpty(), "no overflow ⇒ no announcement");
     assertEquals(1, mempool.snapshot().size(), "the body-bound tx stays for the RB packer");
+  }
+
+  @Test
+  void failedPostPublishPreparationReleasesTheReservationForRetry() {
+    byte[] p0 = pool(1);
+    Mempool mempool = armedMempool(filled(32, 0x0D));
+    LeiosProducerService svc =
+        LeiosProducerService.build(
+                List.of(new PoolStake(p0, 100)),
+                List.of(p0),
+                PARAMS,
+                mempool,
+                new LeiosProducerStore())
+            .orElseThrow();
+    svc.enableDemoWire();
+    AtomicBoolean failOnce = new AtomicBoolean(true);
+    svc.setEbTxObserver(
+        (slot, ebHash, txs) -> {
+          if (failOnce.getAndSet(false)) {
+            throw new IllegalStateException("synthetic durable-closure failure");
+          }
+        });
+
+    List<Mempool.Tx> overflow = mempool.snapshot();
+    IllegalStateException failure =
+        assertThrows(
+            IllegalStateException.class,
+            () -> svc.reserveOverflowAnnouncement(800, overflow),
+            "a post-publish demo-mirror failure must remain visible to the forge path");
+    assertEquals("synthetic durable-closure failure", failure.getMessage());
+    assertEquals(
+        1,
+        mempool.snapshot().size(),
+        "failed announcement preparation never destructively drains the transaction");
+
+    assertTrue(
+        svc.reserveOverflowAnnouncement(800, overflow).isPresent(),
+        "the exact failed reservation is released so a non-throwing retry remains live");
+    assertEquals(1, mempool.snapshot().size(), "reserving the retry remains non-destructive");
   }
 
   @Test

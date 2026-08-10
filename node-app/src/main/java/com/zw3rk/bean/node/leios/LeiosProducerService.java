@@ -1019,25 +1019,33 @@ public final class LeiosProducerService {
       return Optional.empty(); // relaxed mempool / every candidate over budget — no announcement
     }
     EndorserBlock eb = forged.get();
-    ebsForged.incrementAndGet();
-    // The DEMO wire hash IS the announced hash: Blake2b256 over the fixed-word32 EB-body bytes
-    // (hashLeiosEb upstream); mirror the EB + closure into the demo store so inbound peers can
-    // pull it the moment the announcing header lands.
-    DemoLeiosFetch.Block demoBlock = toDemoBlock(eb);
-    byte[] announcedHash = demoBlock.computeEbHash();
-    announceSlotByEbHash.put(hex(announcedHash), slot);
-    mirrorForgedEbToDemo(eb, slot);
-    long announcedSize = DemoLeiosFetch.announcedEbSize(demoBlock.references());
-    byte[] announcement =
-        new com.zw3rk.bean.cbor.CborWriter()
-            .writeArrayHeader(2)
-            .writeBytes(announcedHash)
-            .writeUInt(announcedSize)
-            .toByteArray();
-    System.out.printf(
-        "🌿 announcing Leios EB %s at slot %d: %d tx ref(s), announced size %d B%n",
-        shortHex(announcedHash), slot, eb.referenceCount(), announcedSize);
-    return Optional.of(new PreparedAnnouncement(announcement, eb.id()));
+    try {
+      ebsForged.incrementAndGet();
+      // The DEMO wire hash IS the announced hash: Blake2b256 over the fixed-word32 EB-body bytes
+      // (hashLeiosEb upstream); mirror the EB + closure into the demo store so inbound peers can
+      // pull it the moment the announcing header lands.
+      DemoLeiosFetch.Block demoBlock = toDemoBlock(eb);
+      byte[] announcedHash = demoBlock.computeEbHash();
+      announceSlotByEbHash.put(hex(announcedHash), slot);
+      mirrorForgedEbToDemo(eb, slot);
+      long announcedSize = DemoLeiosFetch.announcedEbSize(demoBlock.references());
+      byte[] announcement =
+          new com.zw3rk.bean.cbor.CborWriter()
+              .writeArrayHeader(2)
+              .writeBytes(announcedHash)
+              .writeUInt(announcedSize)
+              .toByteArray();
+      System.out.printf(
+          "🌿 announcing Leios EB %s at slot %d: %d tx ref(s), announced size %d B%n",
+          shortHex(announcedHash), slot, eb.referenceCount(), announcedSize);
+      return Optional.of(new PreparedAnnouncement(announcement, eb.id()));
+    } catch (RuntimeException | Error failedPreparation) {
+      // forgeFrom already published and reserved this exact EB. Before the transactional handle is
+      // returned, no ForgeLoop finally block owns it yet, so every later construction/mirror
+      // failure must release it here while preserving the original failure.
+      notifier.abort(eb.id());
+      throw failedPreparation;
+    }
   }
 
   /**
