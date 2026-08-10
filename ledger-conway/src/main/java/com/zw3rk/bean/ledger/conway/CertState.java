@@ -61,13 +61,6 @@ public record CertState(
   public static final CertState EMPTY =
       new CertState(Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
 
-  /** Minimal immutable validation view when only registered-pool membership is required. */
-  public static CertState registeredPools(java.util.Set<String> poolIds) {
-    java.util.Map<String, Long> deposits = new java.util.LinkedHashMap<>();
-    poolIds.forEach(id -> deposits.put(id, 0L));
-    return new CertState(Map.of(), Map.of(), deposits, Map.of(), Map.of());
-  }
-
   /** Defensive immutable copies (rejects null values, per {@link Map#copyOf}). */
   public CertState {
     stakeDeposits = Map.copyOf(stakeDeposits);
