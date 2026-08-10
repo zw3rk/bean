@@ -863,10 +863,9 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     if (tables != null) {
       scanTable(
           (input, value) -> {
-            if (overlay.lookup(input.txId(), input.index()) instanceof UtxoLookup.Tombstone) {
-              return;
-            }
-            if (net.get(new UtxoKey(input.txId(), input.index())) instanceof UtxoLookup.Tombstone) {
+            UtxoKey key = new UtxoKey(input.txId(), input.index());
+            if (!(overlay.lookup(input.txId(), input.index()) instanceof UtxoLookup.Absent)
+                || net.containsKey(key)) {
               return;
             }
             byte[] address = MemPackTxOut.addressOf(value, networkId);
@@ -880,10 +879,9 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       // base holds raw Conway TxOut bytes already.
       base.forEach(
           (txId, ix, value) -> {
-            if (overlay.lookup(txId, ix) instanceof UtxoLookup.Tombstone) {
-              return;
-            }
-            if (net.get(new UtxoKey(txId, ix)) instanceof UtxoLookup.Tombstone) {
+            UtxoKey key = new UtxoKey(txId, ix);
+            if (!(overlay.lookup(txId, ix) instanceof UtxoLookup.Absent)
+                || net.containsKey(key)) {
               return;
             }
             visitor.visit(
@@ -894,8 +892,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     }
     overlay.scanLive(
         (key, txOut) -> {
-          if (net.get(new UtxoKey(Arrays.copyOf(key, 32), ixOf(key, 32)))
-              instanceof UtxoLookup.Tombstone) {
+          if (net.containsKey(new UtxoKey(Arrays.copyOf(key, 32), ixOf(key, 32)))) {
             return;
           }
           visitor.visit(
