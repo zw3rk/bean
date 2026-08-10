@@ -21,8 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.io.DataOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -74,6 +76,34 @@ final class VolatileFragmentStoreTest {
     assertTrue(loaded.isPresent(), "an empty fragment is a valid (count 0) file, not an error");
     assertEquals(0, loaded.get().anchorHash().length);
     assertTrue(loaded.get().blocks().isEmpty());
+  }
+
+  @Test
+  void readsLegacyBvf1WithinTheCurrentBlockBound(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("vf");
+    writeLegacyBvf1(file, new byte[] {5}, List.of(sb(3), sb(4)));
+
+    assertTrue(
+        VolatileFragmentStore.read(file, 1).isEmpty(),
+        "the current caller-supplied block bound also applies to BVF1");
+    VolatileFragmentStore.Loaded loaded = VolatileFragmentStore.read(file, 2).orElseThrow();
+    assertArrayEquals(new byte[] {5}, loaded.anchorHash());
+    assertEquals(2, loaded.blocks().size());
+    assertArrayEquals(sb(4).body(), loaded.blocks().get(1).body());
+  }
+
+  @Test
+  void rejectsAnOversizedLegacyBvf1FieldBeforeAllocation(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("vf");
+    try (DataOutputStream out =
+        new DataOutputStream(
+            Files.newOutputStream(file, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE))) {
+      out.writeInt(0x42564631); // "BVF1"
+      out.writeInt(1);
+      out.writeInt(100_000_001); // one byte beyond the production per-field allocation bound
+    }
+
+    assertTrue(VolatileFragmentStore.read(file, 2).isEmpty());
   }
 
   @Test
@@ -151,5 +181,29 @@ final class VolatileFragmentStoreTest {
     Files.write(file, new byte[] {99}, java.nio.file.StandardOpenOption.APPEND);
 
     assertTrue(VolatileFragmentStore.read(file).isEmpty());
+  }
+
+  private static void writeLegacyBvf1(Path file, byte[] anchorHash, List<StoredBlock> blocks)
+      throws Exception {
+    try (DataOutputStream out =
+        new DataOutputStream(
+            Files.newOutputStream(file, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE))) {
+      out.writeInt(0x42564631); // "BVF1"
+      out.writeInt(1);
+      writeLegacyBytes(out, anchorHash);
+      out.writeInt(blocks.size());
+      for (StoredBlock block : blocks) {
+        out.writeLong(block.blockNo());
+        out.writeLong(block.slotNo());
+        writeLegacyBytes(out, block.hash());
+        writeLegacyBytes(out, block.header());
+        writeLegacyBytes(out, block.body());
+      }
+    }
+  }
+
+  private static void writeLegacyBytes(DataOutputStream out, byte[] bytes) throws Exception {
+    out.writeInt(bytes.length);
+    out.write(bytes);
   }
 }

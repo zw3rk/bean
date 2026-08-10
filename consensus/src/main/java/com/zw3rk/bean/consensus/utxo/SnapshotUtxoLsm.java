@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.MemPackTxOut;
+import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -950,6 +951,11 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     if (pointFile == null || point == null) {
       return;
     }
+    if (point.slot() == Mempool.ORIGIN.slot()
+        && point.hash() != null
+        && Arrays.equals(point.hash(), Mempool.ORIGIN.hash())) {
+      return; // origin has no concrete chain identity to persist
+    }
     if (point.slot() < 0 || point.hash() == null || point.hash().length != POINT_HASH_BYTES) {
       throw new IllegalArgumentException("invalid UTxO checkpoint point identity");
     }
@@ -990,12 +996,13 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * the two <i>disagree</i> the durable runs and the checkpoint are out of step (e.g. the runs were
    * left ahead by an earlier realign-churned follow, or a crash interleaved a flush and the
    * checkpoint write) — resuming from a checkpoint that does not match the runs would serve a stale
-   * UTxO set. In that case we ignore the checkpoint and start from the {@code basePoint}
+   * UTxO set. In that case we discard the now-unbound runs and start from the {@code basePoint}
    * (genesis/origin for a snapshot-less net), so the overlay rebuilds cleanly from the chain rather
-   * than serving stale data. The node-side resume reconciliation truncates the now-suspect runs to
-   * match.
+   * than serving stale data. The fallback is atomic at the LSM manifest boundary: an empty manifest
+   * is durable before superseded run files are deleted.
    */
   private void loadCheckpoint() {
+    boolean valid = false;
     try {
       CborReader r = new CborReader(MemorySegment.ofArray(readCheckpointBytes()));
       if (r.readArrayHeader() != CHECKPOINT_ARITY) {
@@ -1016,11 +1023,40 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       if (consistent) {
         settledPoint = p;
         currentPoint = p;
+        valid = true;
       }
-      // else: keep the base-seeded settledPoint/currentPoint — resume rebuilds from the base.
     } catch (IOException | RuntimeException e) {
-      // a corrupt/unreadable checkpoint just means we resume from the snapshot base
+      // Handled by the same fail-closed recovery path as a checkpoint/run mismatch below.
     }
+    if (!valid) {
+      discardOverlayAfterInvalidCheckpoint();
+    }
+  }
+
+  private void discardOverlayAfterInvalidCheckpoint() {
+    try {
+      overlay.truncate();
+    } catch (IOException e) {
+      throw new UncheckedIOException("discarding runs for an invalid UTxO checkpoint failed", e);
+    }
+    try {
+      Path absolute = pointFile.toAbsolutePath();
+      if (Files.deleteIfExists(absolute)) {
+        try (FileChannel directory =
+            FileChannel.open(absolute.getParent(), StandardOpenOption.READ)) {
+          directory.force(true);
+        }
+      }
+    } catch (IOException e) {
+      throw new UncheckedIOException("removing an invalid UTxO checkpoint failed", e);
+    }
+    head = LedgerHandle.base(settled);
+    volatilePoints.clear();
+    volatileUndo.clear();
+    undoLog.clear();
+    sinceFlush = 0;
+    settledPoint = basePoint;
+    currentPoint = basePoint;
   }
 
   private byte[] readCheckpointBytes() throws IOException {

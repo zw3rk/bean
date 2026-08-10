@@ -137,8 +137,7 @@ final class Regression_genesis_resume_benign_lag_resumes {
    * A point whose hash is a deterministic function of its slot (so on-chain membership is exact).
    */
   private static LedgerPoint at(long slot) {
-    return new LedgerPoint(
-        slot, new byte[] {(byte) slot, (byte) (slot >>> 8), (byte) (slot >>> 16)});
+    return new LedgerPoint(slot, java.nio.ByteBuffer.allocate(32).putLong(24, slot).array());
   }
 
   /**

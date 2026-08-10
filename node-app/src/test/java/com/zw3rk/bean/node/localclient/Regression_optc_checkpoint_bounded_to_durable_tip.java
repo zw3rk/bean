@@ -47,9 +47,9 @@ import org.junit.jupiter.api.io.TempDir;
  * structurally {@code live_tip − k}, whether the node is killed or shuts down cleanly. The #83
  * periodic {@code persist()} (every 60s), however, checkpointed the UTxO overlay at the <b>live
  * tip</b>. The two durable frontiers were therefore always ~{@code k} blocks apart, so the startup
- * reconciliation saw {@code checkpoint.slot &gt; chainStoreTip.slot} and {@code
- * REALIGN_TO_TIP}-ed the whole {@code (tip, checkpoint]} window every single restart (live: three
- * consecutive restarts realigning ~63,000 slots — checkpoint 1322110 vs chain-store tip 1259271).
+ * reconciliation saw {@code checkpoint.slot &gt; chainStoreTip.slot} and {@code REALIGN_TO_TIP}-ed
+ * the whole {@code (tip, checkpoint]} window every single restart (live: three consecutive restarts
+ * realigning ~63,000 slots — checkpoint 1322110 vs chain-store tip 1259271).
  *
  * <p><b>The fix (Option C).</b> The periodic + shutdown checkpoints call {@code persistUpTo(durable
  * tip slot)} ({@code ImmutableDb.tipSlot()}) instead of {@code persist()}: the durable overlay
@@ -95,10 +95,11 @@ final class Regression_optc_checkpoint_bounded_to_durable_tip {
         .toByteArray();
   }
 
-  /** A point whose hash is a deterministic function of its slot (so on-chain membership is exact). */
+  /**
+   * A point whose hash is a deterministic function of its slot (so on-chain membership is exact).
+   */
   private static LedgerPoint at(long slot) {
-    return new LedgerPoint(
-        slot, new byte[] {(byte) slot, (byte) (slot >>> 8), (byte) (slot >>> 16)});
+    return new LedgerPoint(slot, java.nio.ByteBuffer.allocate(32).putLong(24, slot).array());
   }
 
   /** A block: one tx spending {@code (spendTxid, 0)} and creating {@code newTxOut}. */
@@ -125,7 +126,8 @@ final class Regression_optc_checkpoint_bounded_to_durable_tip {
   private static void applyChain(SnapshotUtxoLsm utxo) {
     for (int i = 1; i <= 5; i++) {
       long slot = i * 10L;
-      utxo.apply(at(slot), spendAndCreate(txId(0x100 + i), conwayTxOut(enterpriseAddr(i), 1000 + i)));
+      utxo.apply(
+          at(slot), spendAndCreate(txId(0x100 + i), conwayTxOut(enterpriseAddr(i), 1000 + i)));
     }
   }
 
@@ -149,7 +151,8 @@ final class Regression_optc_checkpoint_bounded_to_durable_tip {
       // --- Run: apply the chain to live tip 50, then Option C persist bounded to the durable tip.
       try (LsmUtxoStore overlay = LsmUtxoStore.create(overlayDir, BPK)) {
         SnapshotUtxoLsm utxo =
-            new SnapshotUtxoLsm(null, 0, base, overlay, GENESIS, MAX_HISTORY, FLUSH_EVERY, pointFile);
+            new SnapshotUtxoLsm(
+                null, 0, base, overlay, GENESIS, MAX_HISTORY, FLUSH_EVERY, pointFile);
         applyChain(utxo);
         assertEquals(50, utxo.currentPoint().slot(), "the live overlay tip is 50");
 
@@ -165,13 +168,16 @@ final class Regression_optc_checkpoint_bounded_to_durable_tip {
       // --- Restart: reopen the durable runs. The checkpoint resumes at the durable tip (30).
       try (LsmUtxoStore reopened = LsmUtxoStore.open(overlayDir, BPK)) {
         SnapshotUtxoLsm resumed =
-            new SnapshotUtxoLsm(null, 0, base, reopened, GENESIS, MAX_HISTORY, FLUSH_EVERY, pointFile);
+            new SnapshotUtxoLsm(
+                null, 0, base, reopened, GENESIS, MAX_HISTORY, FLUSH_EVERY, pointFile);
         assertEquals(
             durableTipSlot,
             resumed.currentPoint().slot(),
-            "the reopened checkpoint is at/below the durable chain-store tip — a consistent resume");
+            "the reopened checkpoint is at/below the durable chain-store tip — a consistent"
+                + " resume");
 
-        // The chain store recovers to its durable tip Y=at(30) (the ≤k volatile blocks above it were
+        // The chain store recovers to its durable tip Y=at(30) (the ≤k volatile blocks above it
+        // were
         // never durable). The checkpoint is exactly at that tip → RESUME, NOT a deep realign.
         LedgerPoint chainStoreTip = at(durableTipSlot);
         Predicate<LedgerPoint> onChain = p -> p.equals(chainStoreTip);
@@ -256,7 +262,8 @@ final class Regression_optc_checkpoint_bounded_to_durable_tip {
         // (realign is pointer-only; no value-undo), so settledPoint(30) < highestFlushedSlot(50).
         assertTrue(utxo.realignTo(at(30)), "the ahead overlay rewinds its applied point to 30");
 
-        // Re-follow blocks above 30 so a FOLD_EVERY fold fires at slot 40 — BELOW the frontier (50).
+        // Re-follow blocks above 30 so a FOLD_EVERY fold fires at slot 40 — BELOW the frontier
+        // (50).
         for (int i = 4; i <= 7; i++) {
           long slot = i * 10L;
           utxo.apply(
@@ -272,7 +279,8 @@ final class Regression_optc_checkpoint_bounded_to_durable_tip {
       // write), so the overlay RESUMEs at 50 — it is NOT reset to genesis.
       try (LsmUtxoStore reopened = LsmUtxoStore.open(overlayDir, BPK)) {
         SnapshotUtxoLsm resumed =
-            new SnapshotUtxoLsm(null, 0, base, reopened, GENESIS, maxHistory, flushEvery, pointFile);
+            new SnapshotUtxoLsm(
+                null, 0, base, reopened, GENESIS, maxHistory, flushEvery, pointFile);
         assertEquals(
             50,
             resumed.currentPoint().slot(),
@@ -283,8 +291,8 @@ final class Regression_optc_checkpoint_bounded_to_durable_tip {
 
   /**
    * Negative / no-op safety: with nothing durably settleable at or below the bound (a durable tip
-   * below every applied block), {@code persistUpTo} leaves the overlay untouched — it never writes a
-   * partial or ahead checkpoint.
+   * below every applied block), {@code persistUpTo} leaves the overlay untouched — it never writes
+   * a partial or ahead checkpoint.
    */
   @Test
   void persistUpToBelowEveryBlockIsANoOp(@TempDir Path dir) throws Exception {

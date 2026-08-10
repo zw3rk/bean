@@ -23,7 +23,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
-import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -133,7 +132,7 @@ final class Regression_genesis_overlay_stale_resume {
   }
 
   private static LedgerPoint at(long slot) {
-    return new LedgerPoint(slot, new byte[] {(byte) slot, (byte) (slot >>> 8)});
+    return new LedgerPoint(slot, java.nio.ByteBuffer.allocate(32).putLong(24, slot).array());
   }
 
   /**
@@ -254,9 +253,10 @@ final class Regression_genesis_overlay_stale_resume {
         utxo.persist();
       }
 
-      // Forge the inconsistency: rewrite the checkpoint to a DIFFERENT slot than the runs hold
-      // (highestFlushedSlot = 5000 but the checkpoint now claims slot 9999) — exactly the
-      // durable-vs-checkpoint disagreement realign churn leaves behind.
+      // Forge an invalid checkpoint that also claims a DIFFERENT slot than the runs hold
+      // (highestFlushedSlot = 5000 but the checkpoint now claims slot 9999). Keep the deliberately
+      // short hash: this pins malformed checkpoint recovery, while the valid-checkpoint positive
+      // above pins the accepted identity path.
       byte[] forged =
           new CborWriter()
               .writeArrayHeader(2)
@@ -282,6 +282,18 @@ final class Regression_genesis_overlay_stale_resume {
         assertFalse(
             resumed.appliedPoint().isPresent() && resumed.appliedPoint().get().slot() == 9_999L,
             "the applied point is not the forged checkpoint");
+        assertEquals(
+            -1L,
+            reopened.highestFlushedSlot(),
+            "invalid checkpoint recovery truncates all suspect durable runs");
+        assertEquals(
+            0,
+            mapSize(resumed.byTxIn(txInQuery(staleTxId, 0))),
+            "fallback to the base must not keep serving stale values from rejected runs");
+        assertFalse(
+            java.nio.file.Files.exists(pointFile),
+            "the rejected checkpoint is removed so the next boot does not report a resumed"
+                + " overlay");
       }
     }
   }

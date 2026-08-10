@@ -23,6 +23,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.LsmUtxoStore;
@@ -269,6 +270,58 @@ class SnapshotUtxoLsmTest {
           IllegalArgumentException.class,
           () -> utxo.checkpointResume(new LedgerPoint(100, new byte[] {7}), false));
       assertFalse(Files.exists(pointFile), "an unreadable checkpoint must never be published");
+    }
+  }
+
+  @Test
+  void checkpointWriterTreatsTheExactOriginSentinelAsNoCheckpoint(@TempDir Path dir)
+      throws Exception {
+    Path pointFile = dir.resolve("overlay-point");
+    LedgerPoint basePoint = new LedgerPoint(50, new byte[32]);
+    try (RawUtxoStore base =
+            RawUtxoStore.build(dir.resolve("base"), java.util.Collections.emptyIterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
+      SnapshotUtxoLsm utxo =
+          new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 2160, 500, pointFile);
+
+      assertDoesNotThrow(() -> utxo.checkpointResume(Mempool.ORIGIN, false));
+      assertFalse(Files.exists(pointFile), "origin has no concrete checkpoint to publish");
+    }
+  }
+
+  @Test
+  void checkpointWriterRejectsNearMissHashLengthsBeforePublishing(@TempDir Path dir)
+      throws Exception {
+    Path pointFile = dir.resolve("overlay-point");
+    LedgerPoint basePoint = new LedgerPoint(50, new byte[32]);
+    try (RawUtxoStore base =
+            RawUtxoStore.build(dir.resolve("base"), java.util.Collections.emptyIterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
+      SnapshotUtxoLsm utxo =
+          new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 2160, 500, pointFile);
+
+      assertAll(
+          () ->
+              assertThrows(
+                  IllegalArgumentException.class,
+                  () -> utxo.checkpointResume(new LedgerPoint(100, new byte[0]), false)),
+          () ->
+              assertThrows(
+                  IllegalArgumentException.class,
+                  () -> utxo.checkpointResume(new LedgerPoint(-1, new byte[] {1}), false)),
+          () ->
+              assertThrows(
+                  IllegalArgumentException.class,
+                  () -> utxo.checkpointResume(new LedgerPoint(100, null), false)),
+          () ->
+              assertThrows(
+                  IllegalArgumentException.class,
+                  () -> utxo.checkpointResume(new LedgerPoint(100, new byte[31]), false)),
+          () ->
+              assertThrows(
+                  IllegalArgumentException.class,
+                  () -> utxo.checkpointResume(new LedgerPoint(100, new byte[33]), false)));
+      assertFalse(Files.exists(pointFile), "malformed identities must never be published");
     }
   }
 

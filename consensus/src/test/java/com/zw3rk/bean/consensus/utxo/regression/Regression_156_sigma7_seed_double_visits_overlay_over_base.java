@@ -42,8 +42,8 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * σ-7 <b>trigger</b> (#156, task&nbsp;#33 §8 row&nbsp;1): {@link SnapshotUtxoLsm#forEachLiveOutput}
- * — the bootstrap iteration the ledger seed drives {@code LedgerState::seedUtxo} from — <b>visits an
- * output twice</b> when that output is live in <em>both</em> the snapshot base and the overlay.
+ * — the bootstrap iteration the ledger seed drives {@code LedgerState::seedUtxo} from — <b>visits
+ * an output twice</b> when that output is live in <em>both</em> the snapshot base and the overlay.
  *
  * <p><b>The two independent passes, with no dedup between them</b> ({@code SnapshotUtxoLsm.java},
  * {@code forEachLiveOutput}):
@@ -74,20 +74,20 @@ import org.junit.jupiter.api.io.TempDir;
  * {@link #restartOntoANewerSnapshotDoubleCountsEveryOverlayOutputTheNewTablesAlsoHold} reproduces
  * exactly that sequence.
  *
- * <p><b>What this explains, and what it does not.</b> It reproduces σ-7's whole signature: the error
- * is present at the very first self-frozen mark, it is permanent, it is constant across later marks
- * while the pools' own totals move, and it is <em>partial per credential</em> (only the outputs the
- * overlay happened to hold are doubled) — the 1.935–1.969 ratio band {@code
+ * <p><b>What this explains, and what it does not.</b> It reproduces σ-7's whole signature: the
+ * error is present at the very first self-frozen mark, it is permanent, it is constant across later
+ * marks while the pools' own totals move, and it is <em>partial per credential</em> (only the
+ * outputs the overlay happened to hold are doubled) — the 1.935–1.969 ratio band {@code
  * lode/research/consensus/sigma7-certified-measurement.md} §4 measured, which a wholesale
  * double-seed could not produce. It is also invisible to §5's seed measurement and to §12's fold
  * replay, <b>both of which seed over a freshly created, empty overlay</b>. It does not by itself
  * establish the lovelace magnitude on node-1: that needs node-1's own overlay bytes, which the
  * evidence set does not carry.
  *
- * <p><b>Scope — this asserts today's behaviour.</b> The fix (dedup the overlay pass against the base
- * pass, and/or make {@code produce} idempotent by ref, and/or reset an overlay that is behind the
- * base) is consensus-critical and owner-gated, so these tests pin the defect and must be inverted by
- * whoever lands it.
+ * <p><b>Scope — this asserts today's behaviour.</b> The fix (dedup the overlay pass against the
+ * base pass, and/or make {@code produce} idempotent by ref, and/or reset an overlay that is behind
+ * the base) is consensus-critical and owner-gated, so these tests pin the defect and must be
+ * inverted by whoever lands it.
  */
 final class Regression_156_sigma7_seed_double_visits_overlay_over_base {
 
@@ -163,10 +163,10 @@ final class Regression_156_sigma7_seed_double_visits_overlay_over_base {
       assertEquals(
           2 * COIN, ls.utxoStakeOf(c), "the seeded incremental stake double-counts the output");
 
-      // …and it is PERMANENT: spending the output subtracts once, because the index holds one entry.
+      // …and it is PERMANENT: spending the output subtracts once, because the index holds one
+      // entry.
       ls.applyTransaction(
-          new Transaction(
-              txId(0xD4), List.of(new Transaction.Input(shared, 0)), List.of(), 0L));
+          new Transaction(txId(0xD4), List.of(new Transaction.Input(shared, 0)), List.of(), 0L));
       assertEquals(
           COIN,
           ls.utxoStakeOf(c),
@@ -191,17 +191,26 @@ final class Regression_156_sigma7_seed_double_visits_overlay_over_base {
     try (RawUtxoStore snapshotA =
             RawUtxoStore.build(
                 dir.resolve("baseA"),
-                List.of(new RawUtxoStore.Entry(fundingTxId, 0, txOut(enterpriseAddress(0x55), COIN)))
+                List.of(
+                        new RawUtxoStore.Entry(
+                            fundingTxId, 0, txOut(enterpriseAddress(0x55), COIN)))
                     .iterator());
         LsmUtxoStore overlay = LsmUtxoStore.create(overlayDir, BPK)) {
       ConwayBlockBody block = spendAndCreate(fundingTxId, createdValue);
       createdTxId = ConwayTx.txId(block.transactions().get(0).bodyBytes());
       SnapshotUtxoLsm run1 =
           new SnapshotUtxoLsm(
-              null, TESTNET, snapshotA, overlay, new LedgerPoint(50, new byte[32]), 2160, pointFile);
-      run1.apply(new LedgerPoint(100, new byte[] {7}), block);
+              null,
+              TESTNET,
+              snapshotA,
+              overlay,
+              new LedgerPoint(50, new byte[32]),
+              2160,
+              pointFile);
+      run1.apply(new LedgerPoint(100, txId(7)), block);
       run1.persist();
-      assertEquals(100, run1.resumePoint().slot(), "the overlay checkpointed at the block it folded");
+      assertEquals(
+          100, run1.resumePoint().slot(), "the overlay checkpointed at the block it folded");
     }
 
     // --- run 2: restarted on snapshot B, taken LATER than the block above — so B's own tables

@@ -58,13 +58,18 @@ import java.util.Optional;
  * <p><b>Format</b> (all big-endian, via {@link DataOutputStream}):
  *
  * <pre>
- *   u32 MAGIC ‖ u32 VERSION ‖ sha256(payload) ‖ [u32 len ‖ len bytes] anchorHash ‖ u32 count
+ *   u32 "BVF2" ‖ u32 2 ‖ sha256(payload) ‖ [u32 len ‖ len bytes] anchorHash ‖ u32 count
  *   count × { u64 blockNo ‖ u64 slotNo ‖ lenBytes hash ‖ lenBytes header ‖ lenBytes body }
  * </pre>
  *
- * The {@code anchorHash} is the settled tip the fragment links onto (empty when the settled store
- * is empty). {@link ChainDb} validates it against the live settled tip on reload and refuses a
- * fragment that does not anchor there — so a stale sidecar (a wiped / swapped / advanced settled
+ * <p>The reader also accepts the shipped BVF1 format, whose payload has the same bounded encoding
+ * but follows its {@code "BVF1"}/version-1 header directly, without a checksum. A recovered BVF1
+ * suffix still passes {@link ChainDb}'s caller-supplied block validator before any block is
+ * published. New writes always use BVF2.
+ *
+ * <p>The {@code anchorHash} is the settled tip the fragment links onto (empty when the settled
+ * store is empty). {@link ChainDb} validates it against the live settled tip on reload and refuses
+ * a fragment that does not anchor there — so a stale sidecar (a wiped / swapped / advanced settled
  * store) is never grafted onto a different chain; it degrades to the prior network re-follow.
  *
  * <p><b>Trust.</b> This is plumbing over the node's own trusted local chain — not a network input —
@@ -76,9 +81,11 @@ import java.util.Optional;
 final class VolatileFragmentStore {
 
   /** {@code "BVF2"} — integrity-protected bean volatile fragment. */
-  private static final int MAGIC = 0x42564632;
+  private static final int MAGIC_V2 = 0x42564632;
 
-  private static final int VERSION = 2;
+  private static final int VERSION_V2 = 2;
+  private static final int MAGIC_V1 = 0x42564631;
+  private static final int VERSION_V1 = 1;
   private static final int DIGEST_LEN = 32;
   private static final int HASH_LEN = 32;
   private static final long MAX_FILE_BYTES = 512L << 20;
@@ -112,8 +119,8 @@ final class VolatileFragmentStore {
           Files.newOutputStream(
               tmp, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
         DataOutputStream header = new DataOutputStream(raw);
-        header.writeInt(MAGIC);
-        header.writeInt(VERSION);
+        header.writeInt(MAGIC_V2);
+        header.writeInt(VERSION_V2);
         header.write(new byte[DIGEST_LEN]);
         header.flush();
         try (DataOutputStream out =
@@ -175,7 +182,7 @@ final class VolatileFragmentStore {
           Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
       if (!attributes.isRegularFile()
           || attributes.isSymbolicLink()
-          || attributes.size() < Integer.BYTES * 2L + DIGEST_LEN
+          || attributes.size() < Integer.BYTES * 2L
           || attributes.size() > MAX_FILE_BYTES) {
         return Optional.empty();
       }
@@ -185,8 +192,15 @@ final class VolatileFragmentStore {
     try (InputStream raw =
         Files.newInputStream(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
       DataInputStream header = new DataInputStream(raw);
-      if (header.readInt() != MAGIC || header.readInt() != VERSION) {
-        return Optional.empty(); // a foreign / future / stale-format file — ignore it
+      int magic = header.readInt();
+      int version = header.readInt();
+      if (magic == MAGIC_V1 && version == VERSION_V1) {
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(raw))) {
+          return readPayload(in, maximumBlocks);
+        }
+      }
+      if (magic != MAGIC_V2 || version != VERSION_V2) {
+        return Optional.empty(); // a foreign / future format — ignore it
       }
       byte[] expectedDigest = header.readNBytes(DIGEST_LEN);
       if (expectedDigest.length != DIGEST_LEN) {
@@ -195,40 +209,49 @@ final class VolatileFragmentStore {
       MessageDigest digest = sha256();
       try (DataInputStream in =
           new DataInputStream(new BufferedInputStream(new DigestInputStream(raw, digest)))) {
-        byte[] anchorHash = readBytes(in);
-        int count = in.readInt();
-        if (count < 0 || count > maximumBlocks) {
+        Optional<Loaded> loaded = readPayload(in, maximumBlocks);
+        if (loaded.isEmpty() || !MessageDigest.isEqual(expectedDigest, digest.digest())) {
           return Optional.empty();
         }
-        List<StoredBlock> blocks = new ArrayList<>(Math.min(count, 4096));
-        long previousBlock = -1;
-        long previousSlot = -1;
-        for (int i = 0; i < count; i++) {
-          long blockNo = in.readLong();
-          long slotNo = in.readLong();
-          byte[] hash = readBytes(in);
-          byte[] blockHeader = readBytes(in);
-          byte[] body = readBytes(in);
-          if (blockNo < 0
-              || slotNo < 0
-              || hash.length != HASH_LEN
-              || (i > 0 && (blockNo != previousBlock + 1 || slotNo < previousSlot))) {
-            return Optional.empty();
-          }
-          blocks.add(new StoredBlock(blockNo, slotNo, hash, blockHeader, body));
-          previousBlock = blockNo;
-          previousSlot = slotNo;
-        }
-        if (in.read() != -1 || !MessageDigest.isEqual(expectedDigest, digest.digest())) {
-          return Optional.empty();
-        }
-        return Optional.of(new Loaded(anchorHash, blocks));
+        return loaded;
       }
     } catch (EOFException truncated) {
       return Optional.empty(); // a crash-truncated tail — ignore the whole sidecar
     } catch (IOException | RuntimeException corrupt) {
       return Optional.empty();
     }
+  }
+
+  private static Optional<Loaded> readPayload(DataInputStream in, int maximumBlocks)
+      throws IOException {
+    byte[] anchorHash = readBytes(in);
+    int count = in.readInt();
+    if (count < 0 || count > maximumBlocks) {
+      return Optional.empty();
+    }
+    List<StoredBlock> blocks = new ArrayList<>(Math.min(count, 4096));
+    long previousBlock = -1;
+    long previousSlot = -1;
+    for (int i = 0; i < count; i++) {
+      long blockNo = in.readLong();
+      long slotNo = in.readLong();
+      byte[] hash = readBytes(in);
+      byte[] blockHeader = readBytes(in);
+      byte[] body = readBytes(in);
+      if (blockNo < 0
+          || slotNo < 0
+          || hash.length != HASH_LEN
+          || (i > 0 && (blockNo != previousBlock + 1 || slotNo < previousSlot))) {
+        return Optional.empty();
+      }
+      blocks.add(new StoredBlock(blockNo, slotNo, hash, blockHeader, body));
+      previousBlock = blockNo;
+      previousSlot = slotNo;
+    }
+    if (in.read() != -1) {
+      return Optional.empty();
+    }
+    return Optional.of(new Loaded(anchorHash, blocks));
   }
 
   private static void writeBytes(DataOutputStream out, byte[] bytes) throws IOException {

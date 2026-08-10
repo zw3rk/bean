@@ -106,12 +106,11 @@ final class Regression_genesis_rebuild_reconnect_no_rewind {
   }
 
   private static LedgerPoint at(long slot) {
-    return new LedgerPoint(
-        slot, new byte[] {(byte) slot, (byte) (slot >>> 8), (byte) (slot >>> 16)});
+    return new LedgerPoint(slot, java.nio.ByteBuffer.allocate(32).putLong(24, slot).array());
   }
 
   private static Point point(long slot) {
-    return Point.at(slot, new byte[] {(byte) slot, (byte) (slot >>> 8), (byte) (slot >>> 16)});
+    return Point.at(slot, java.nio.ByteBuffer.allocate(32).putLong(24, slot).array());
   }
 
   /**
