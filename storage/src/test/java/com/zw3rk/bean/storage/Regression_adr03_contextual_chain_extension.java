@@ -142,7 +142,7 @@ final class Regression_adr03_contextual_chain_extension {
   }
 
   @Test
-  void strictFastRestartPublishesTheRecoveredVolatileWindowBeforeLateAnchorConfiguration(
+  void strictFastRestartPublishesTheRecoveredVolatileWindowWithConstructorAnchor(
       @TempDir java.nio.file.Path dir) {
     java.nio.file.Path immutable = dir.resolve("immutable");
     java.nio.file.Path sidecar = dir.resolve("volatile-fragment");
@@ -167,9 +167,9 @@ final class Regression_adr03_contextual_chain_extension {
             100,
             sidecar,
             validStoredBlock,
+            origin,
             /* enforceExactChainExtensions= */ true)) {
       assertEquals(1, reopened.tip().orElseThrow().blockNo(), "last-k recovery is already visible");
-      reopened.configureBootstrapParent(origin); // production obtains this after snapshot verify
       assertTrue(reopened.addBlock(block(2, 30, hash(1))), "N+1 remains live after recovery");
       assertEquals(2, reopened.tip().orElseThrow().blockNo());
     }

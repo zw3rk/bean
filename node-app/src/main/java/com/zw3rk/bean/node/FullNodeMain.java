@@ -363,20 +363,29 @@ public final class FullNodeMain {
       Files.createDirectories(socket.getParent());
     }
 
+    MithrilSnapshotVerification.VerificationPolicy snapshotVerificationPolicy =
+        NodeBootstrap.snapshotVerificationPolicy(
+            producerMode,
+            target.magic(),
+            insecureSnapshot,
+            NodeConfig.isEnvTrue(System.getenv("BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT")),
+            enforcePinnedSnapshotRoots);
+    SnapshotBundleLoader.Bundle snap =
+        NodeBootstrap.loadSnapshotBundle(
+            snapshotState,
+            ancillaryVkey,
+            snapshotVerificationPolicy,
+            NodeBootstrap.pinnedSnapshotNetwork(target.magic(), enforcePinnedSnapshotRoots));
+    byte[] snapshotStateBytes = snap.stateBytes();
+    Point snapshotPoint = snap.point();
+    Path tablesFile = snap.tablesFile();
+    LedgerPoint basePoint = snap.basePoint();
+
+    // The verified snapshot parent must be available during construction. ChainDb reloads the
+    // durable last-k sidecar in its constructor, before any later configuration call could affect
+    // its anchor, first block number, or expected parent hash.
     ChainDb chainDb =
-        new ChainDb(
-            new ImmutableDb(
-                dbDir.resolve("immutable"),
-                HistoryRetention.sealPolicy(cfg.immutableChunk(), target)),
-            SECURITY_PARAM_K,
-            // Fast-restart RCA part 2: persist the ≤k volatile window on close and reload it on
-            // open,
-            // so a restarted producer resumes at the VOLATILE (pre-restart) tip and the follow
-            // re-fetches only blocks minted during downtime — not the whole last-k window over the
-            // network (~36 min on mainnet). Honors --db-dir; lives at db/<net>/volatile-fragment.
-            dbDir.resolve("volatile-fragment"),
-            FullNodeMain::validateRecoveredVolatileBlock,
-            enforceExactChainExtensions);
+        openChainDb(dbDir, cfg.immutableChunk(), target, snap, enforceExactChainExtensions);
     // #193 (RCA #189): the durable Endorser-Block tx-body sidecar. On a Linear-Leios net an
     // EB-carried stake / pool / delegation cert lives only in an Endorser Block, whose tx bodies
     // are
@@ -458,37 +467,6 @@ public final class FullNodeMain {
     ConsumerRegistry consumers = telemetry.consumers();
     com.zw3rk.bean.network.protocols.keepalive.RttTracker sharedRtt = telemetry.rtt();
     DiffusionTracker diffusion = telemetry.tracker();
-    MithrilSnapshotVerification.VerificationPolicy snapshotVerificationPolicy =
-        NodeBootstrap.snapshotVerificationPolicy(
-            producerMode,
-            target.magic(),
-            insecureSnapshot,
-            NodeConfig.isEnvTrue(System.getenv("BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT")),
-            enforcePinnedSnapshotRoots);
-    SnapshotBundleLoader.Bundle snap =
-        NodeBootstrap.loadSnapshotBundle(
-            snapshotState,
-            ancillaryVkey,
-            snapshotVerificationPolicy,
-            NodeBootstrap.pinnedSnapshotNetwork(target.magic(), enforcePinnedSnapshotRoots));
-    byte[] snapshotStateBytes = snap.stateBytes();
-    Point snapshotPoint = snap.point();
-    Path tablesFile = snap.tablesFile();
-    LedgerPoint basePoint = snap.basePoint();
-    SnapshotLoader.ChainTip snapshotChainTip =
-        enforceExactChainExtensions && snapshotStateBytes != null
-            ? SnapshotLoader.loadChainTip(snapshotStateBytes)
-            : null;
-    if (enforceExactChainExtensions) {
-      ChainExtension.Parent bootstrapParent =
-          snapshotChainTip == null
-              ? new ChainExtension.Parent(-1L, -1L, new byte[0])
-              : new ChainExtension.Parent(
-                  snapshotChainTip.blockNo(),
-                  snapshotChainTip.point().slot(),
-                  snapshotChainTip.point().hash());
-      chainDb.configureBootstrapParent(bootstrapParent);
-    }
     // Topology (i) (#58): if --relay is configured, dial our relays from behind NAT and serve our
     // chain over each authenticated connection (RelayUpstreamClient) — the producer→relay link.
     // Keep this after snapshot verification so a public producer never starts relay serving from an
@@ -3345,6 +3323,40 @@ public final class FullNodeMain {
     } catch (RuntimeException invalid) {
       return false;
     }
+  }
+
+  /**
+   * Open the production chain store against the verified snapshot/origin parent.
+   *
+   * <p>This is the startup wiring seam used directly by {@link #main}. The bootstrap parent is
+   * derived before {@link ChainDb} construction because that constructor reloads the durable
+   * volatile suffix immediately. Supplying it later cannot safely recover a non-origin snapshot
+   * suffix when the immutable store is still empty.
+   */
+  static ChainDb openChainDb(
+      Path dbDir,
+      String immutableChunk,
+      NetworkTarget target,
+      SnapshotBundleLoader.Bundle snapshot,
+      boolean enforceExactChainExtensions) {
+    java.util.Objects.requireNonNull(snapshot, "snapshot");
+    SnapshotLoader.ChainTip snapshotChainTip =
+        snapshot.stateBytes() == null ? null : SnapshotLoader.loadChainTip(snapshot.stateBytes());
+    ChainExtension.Parent bootstrapParent =
+        snapshotChainTip == null
+            ? new ChainExtension.Parent(-1L, -1L, new byte[0])
+            : new ChainExtension.Parent(
+                snapshotChainTip.blockNo(),
+                snapshotChainTip.point().slot(),
+                snapshotChainTip.point().hash());
+    return new ChainDb(
+        new ImmutableDb(
+            dbDir.resolve("immutable"), HistoryRetention.sealPolicy(immutableChunk, target)),
+        SECURITY_PARAM_K,
+        dbDir.resolve("volatile-fragment"),
+        FullNodeMain::validateRecoveredVolatileBlock,
+        bootstrapParent,
+        enforceExactChainExtensions);
   }
 
   /**

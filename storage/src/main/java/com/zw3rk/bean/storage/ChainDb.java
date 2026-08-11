@@ -147,7 +147,8 @@ public final class ChainDb implements AutoCloseable {
   // different chain. See VolatileFragmentStore + lode/research/consensus/fast-restart-rca.md.
   private final Path volatileFragmentFile;
   private final VolatileRecoveryValidator volatileRecoveryValidator;
-  private volatile ChainExtension.Parent bootstrapParent;
+  private final ChainExtension.Parent bootstrapParent;
+  private final ChainExtension.Parent volatileRecoveryParent;
   private final boolean enforceExactChainExtensions;
 
   private final Deque<StoredBlock> recent = new ArrayDeque<>();
@@ -298,33 +299,16 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
-   * Sidecar constructor with exact succession owner-gated and its verified anchor supplied later.
+   * Production sidecar constructor with the verified snapshot/origin parent available before the
+   * sidecar reload. The parent also supplies the owner-gated exact chain-extension context only
+   * when {@code enforceExactChainExtensions} is true.
    */
   public ChainDb(
       ImmutableDb immutable,
       int k,
       Path volatileFragmentFile,
       VolatileRecoveryValidator volatileRecoveryValidator,
-      boolean enforceExactChainExtensions) {
-    this(
-        immutable,
-        k,
-        volatileFragmentFile,
-        volatileRecoveryValidator,
-        null,
-        enforceExactChainExtensions);
-  }
-
-  /**
-   * Production sidecar constructor with an authoritative bootstrap parent and the owner-gated exact
-   * chain-extension posture.
-   */
-  public ChainDb(
-      ImmutableDb immutable,
-      int k,
-      Path volatileFragmentFile,
-      VolatileRecoveryValidator volatileRecoveryValidator,
-      ChainExtension.Parent bootstrapParent,
+      ChainExtension.Parent verifiedRecoveryParent,
       boolean enforceExactChainExtensions) {
     this(
         immutable,
@@ -334,7 +318,8 @@ public final class ChainDb implements AutoCloseable {
         java.util.Objects.requireNonNull(volatileRecoveryValidator, "volatileRecoveryValidator"),
         immutable::sync,
         SYNC_INTERVAL_MS,
-        bootstrapParent,
+        enforceExactChainExtensions ? verifiedRecoveryParent : null,
+        java.util.Objects.requireNonNull(verifiedRecoveryParent, "verifiedRecoveryParent"),
         enforceExactChainExtensions);
   }
 
@@ -424,6 +409,30 @@ public final class ChainDb implements AutoCloseable {
       long syncIntervalMillis,
       ChainExtension.Parent bootstrapParent,
       boolean enforceExactChainExtensions) {
+    this(
+        immutable,
+        k,
+        settleAppender,
+        volatileFragmentFile,
+        volatileRecoveryValidator,
+        durabilitySync,
+        syncIntervalMillis,
+        bootstrapParent,
+        bootstrapParent,
+        enforceExactChainExtensions);
+  }
+
+  private ChainDb(
+      ImmutableDb immutable,
+      int k,
+      SettleAppender settleAppender,
+      Path volatileFragmentFile,
+      VolatileRecoveryValidator volatileRecoveryValidator,
+      DurabilitySync durabilitySync,
+      long syncIntervalMillis,
+      ChainExtension.Parent bootstrapParent,
+      ChainExtension.Parent volatileRecoveryParent,
+      boolean enforceExactChainExtensions) {
     if (syncIntervalMillis <= 0) {
       throw new IllegalArgumentException("syncIntervalMillis must be positive");
     }
@@ -432,6 +441,7 @@ public final class ChainDb implements AutoCloseable {
     this.volatileFragmentFile = volatileFragmentFile;
     this.volatileRecoveryValidator = volatileRecoveryValidator;
     this.bootstrapParent = bootstrapParent;
+    this.volatileRecoveryParent = volatileRecoveryParent;
     this.enforceExactChainExtensions = enforceExactChainExtensions;
     this.durabilitySync = durabilitySync;
     this.syncIntervalMillis = syncIntervalMillis;
@@ -541,23 +551,6 @@ public final class ChainDb implements AutoCloseable {
   /** Whether exact child block-number succession is owner-enabled for this store. */
   public boolean enforcesExactChainExtensions() {
     return enforceExactChainExtensions;
-  }
-
-  /**
-   * Supply the verified snapshot/origin position used only while this store has no block. Snapshot
-   * verification and decoding occur after ChainDb open, so production supplies this in two steps.
-   * Conflicting reconfiguration fails loudly; identical replay is idempotent.
-   */
-  public synchronized void configureBootstrapParent(ChainExtension.Parent parent) {
-    java.util.Objects.requireNonNull(parent, "parent");
-    if (bootstrapParent != null
-        && (bootstrapParent.positioned() != parent.positioned()
-            || bootstrapParent.blockNo() != parent.blockNo()
-            || bootstrapParent.slotNo() != parent.slotNo()
-            || !java.util.Arrays.equals(bootstrapParent.hash(), parent.hash()))) {
-      throw new IllegalStateException("bootstrap chain-extension parent is already configured");
-    }
-    bootstrapParent = parent;
   }
 
   /** Resolve a stored or configured bootstrap point into authoritative extension context. */
@@ -1628,13 +1621,15 @@ public final class ChainDb implements AutoCloseable {
    * downtime. Called once, single-threaded, from the constructor before the settler/syncer start.
    *
    * <p><b>Fail-safe.</b> The fragment is grafted onto the settled chain <em>only</em> when it is
-   * self-consistent AND anchors exactly onto the current settled tip:
+   * self-consistent AND anchors exactly onto the current settled tip, or onto the verified
+   * snapshot/origin parent while the settled store is empty:
    *
    * <ul>
-   *   <li>the sidecar's {@code anchorHash} must equal the live settled tip's hash (empty when the
-   *       settled store is empty) — a mismatch means a wiped / swapped / advanced settled store, so
-   *       the fragment belongs to a different chain and is discarded;
-   *   <li>the fragment's first block number must be {@code settledTip + 1}, and each subsequent
+   *   <li>the sidecar's {@code anchorHash} must equal the live settled tip's hash, or the verified
+   *       bootstrap parent's hash when the settled store is empty — a mismatch means a wiped,
+   *       swapped, or advanced store, so the fragment belongs to a different chain and is
+   *       discarded;
+   *   <li>the fragment's first block number must be {@code anchor.blockNo + 1}, and each subsequent
    *       block must be contiguous — a gap means a truncated/misordered file;
    *   <li>the fragment must be ≤{@code k} (the settler never leaves more than {@code k} volatile).
    * </ul>
@@ -1659,12 +1654,15 @@ public final class ChainDb implements AutoCloseable {
     if (blocks.isEmpty()) {
       return; // the fragment was empty at close (nothing volatile to resume)
     }
-    byte[] settledTipHash = immutable.tip().map(StoredBlock::hash).orElse(new byte[0]);
-    if (!java.util.Arrays.equals(loaded.get().anchorHash(), settledTipHash)) {
+    ChainExtension.Parent recoveryParent =
+        immutable.tip().map(ChainDb::parentOf).orElse(volatileRecoveryParent);
+    byte[] recoveryParentHash =
+        recoveryParent == null ? new byte[0] : recoveryParent.hash().clone();
+    if (!java.util.Arrays.equals(loaded.get().anchorHash(), recoveryParentHash)) {
       System.err.printf(
-          "↻ fast-restart: volatile-fragment sidecar does not anchor onto the settled tip"
-              + " (stale/swapped store) — discarding it; the last-k window will be re-followed from"
-              + " the network%n");
+          "↻ fast-restart: volatile-fragment sidecar does not anchor onto the settled or verified"
+              + " bootstrap parent (stale/swapped store) — discarding it; the last-k window will"
+              + " be re-followed from the network%n");
       return;
     }
     if (volatileRecoveryValidator == null) {
@@ -1673,9 +1671,14 @@ public final class ChainDb implements AutoCloseable {
               + " discarding it; the last-k window will be re-followed from the network%n");
       return;
     }
-    long expectedNo =
-        immutable.tipNumber().orElse(-1L) + 1; // first volatile block = settledTip + 1
-    byte[] expectedParentHash = settledTipHash;
+    if (recoveryParent != null && recoveryParent.blockNo() == Long.MAX_VALUE) {
+      System.err.printf(
+          "↻ fast-restart: volatile-fragment parent block number cannot have a successor —"
+              + " discarding it; the last-k window will be re-followed from the network%n");
+      return;
+    }
+    long expectedNo = recoveryParent == null ? 0L : recoveryParent.blockNo() + 1;
+    byte[] expectedParentHash = recoveryParentHash;
     for (StoredBlock b : blocks) {
       if (b.blockNo() != expectedNo) {
         System.err.printf(
@@ -1721,9 +1724,9 @@ public final class ChainDb implements AutoCloseable {
   /**
    * Persist the settled-down ≤{@code k} volatile fragment to the sidecar on close (no-op without
    * one). Snapshots {@code recent} and the settled-tip anchor under the monitor for a consistent
-   * pair, then writes atomically off the monitor. Best-effort: an I/O failure only costs the next
-   * fast-restart (the follow re-follows the window), never correctness — it is logged and
-   * swallowed.
+   * pair, then writes atomically off the monitor. With an empty settled store, the verified
+   * snapshot/origin parent is the anchor. Best-effort: an I/O failure only costs the next fast
+   * restart (the follow re-follows the window), never correctness — it is logged and swallowed.
    */
   private void persistVolatileFragment() {
     if (volatileFragmentFile == null) {
@@ -1733,7 +1736,15 @@ public final class ChainDb implements AutoCloseable {
     byte[] anchorHash;
     synchronized (this) {
       snapshot = new ArrayList<>(recent);
-      anchorHash = immutable.tip().map(StoredBlock::hash).orElse(new byte[0]);
+      anchorHash =
+          immutable
+              .tip()
+              .map(StoredBlock::hash)
+              .orElseGet(
+                  () ->
+                      volatileRecoveryParent == null
+                          ? new byte[0]
+                          : volatileRecoveryParent.hash().clone());
     }
     try {
       VolatileFragmentStore.write(volatileFragmentFile, anchorHash, snapshot);

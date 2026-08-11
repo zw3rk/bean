@@ -22,11 +22,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.diagnostics.internal.SnapshotBundleLoader;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
@@ -43,6 +45,65 @@ final class FullNodeVolatileRecoveryValidationTest {
           new byte[] {(byte) 0x80},
           new byte[] {(byte) 0xA0},
           new byte[] {(byte) 0x80});
+
+  @Test
+  void fullNodeStartupRestoresSuffixAnchoredAtItsVerifiedSnapshot(@TempDir Path dir)
+      throws Exception {
+    byte[] snapshotHash = filled(32, 0x21);
+    SnapshotBundleLoader.Bundle snapshot = snapshot(dir, "state-a", 99, 100, snapshotHash);
+    ChainDb.Block child = block(100, 101, snapshotHash);
+
+    persistSnapshotAnchoredSuffix(dir, snapshot, child);
+
+    try (ChainDb resumed =
+        FullNodeMain.openChainDb(
+            dir, null, NetworkTarget.resolve("preview"), snapshot, false)) {
+      assertTrue(resumed.immutable().tip().isEmpty(), "the restart has no settled anchor");
+      assertEquals(
+          child.blockNo(),
+          resumed.tip().orElseThrow().blockNo(),
+          "the production startup wiring restores the valid snapshot-anchored suffix");
+      assertTrue(
+          resumed.get(child.hash()).isPresent(),
+          "the recovered snapshot child remains locally available");
+    }
+  }
+
+  @Test
+  void fullNodeStartupRejectsSuffixAnchoredAtAnotherSnapshot(@TempDir Path dir) throws Exception {
+    byte[] snapshotHash = filled(32, 0x21);
+    SnapshotBundleLoader.Bundle snapshot = snapshot(dir, "state-a", 99, 100, snapshotHash);
+    ChainDb.Block child = block(100, 101, snapshotHash);
+    persistSnapshotAnchoredSuffix(dir, snapshot, child);
+    SnapshotBundleLoader.Bundle otherSnapshot =
+        snapshot(dir, "state-b", 99, 100, filled(32, 0x22));
+
+    try (ChainDb resumed =
+        FullNodeMain.openChainDb(
+            dir, null, NetworkTarget.resolve("preview"), otherSnapshot, false)) {
+      assertTrue(resumed.immutable().tip().isEmpty(), "the restart has no settled anchor");
+      assertTrue(
+          resumed.tip().isEmpty(),
+          "the production startup wiring cannot graft a suffix onto another snapshot");
+      assertTrue(
+          resumed.get(child.hash()).isEmpty(), "no block from the rejected suffix is published");
+    }
+  }
+
+  @Test
+  void recoveryParentDoesNotEnableTheOwnerGatedAdmissionRule(@TempDir Path dir) throws Exception {
+    SnapshotBundleLoader.Bundle snapshot =
+        snapshot(dir, "state", 99, 100, filled(32, 0x21));
+    ChainDb.Block legacyFirstBlock = block(100, 101, filled(32, 0x44));
+
+    try (ChainDb db =
+        FullNodeMain.openChainDb(
+            dir, null, NetworkTarget.resolve("preview"), snapshot, false)) {
+      assertTrue(
+          db.addBlock(legacyFirstBlock),
+          "a recovery anchor alone does not flip the default-OFF extension policy");
+    }
+  }
 
   @Test
   void validatedSuffixRestoresTheExactVolatileTip(@TempDir Path dir) {
@@ -116,6 +177,39 @@ final class FullNodeVolatileRecoveryValidationTest {
         K,
         dir.resolve("volatile-fragment"),
         FullNodeMain::validateRecoveredVolatileBlock);
+  }
+
+  private static void persistSnapshotAnchoredSuffix(
+      Path dir, SnapshotBundleLoader.Bundle snapshot, ChainDb.Block child) {
+    try (ChainDb db =
+        FullNodeMain.openChainDb(dir, null, NetworkTarget.resolve("preview"), snapshot, false)) {
+      assertTrue(db.immutable().tip().isEmpty(), "the fixture keeps the immutable store empty");
+      assertTrue(db.addBlock(child), "the real validator accepts the snapshot child");
+      assertEquals(child.blockNo(), db.tip().orElseThrow().blockNo());
+    }
+  }
+
+  private static SnapshotBundleLoader.Bundle snapshot(
+      Path dir, String name, long blockNo, long slot, byte[] hash) throws Exception {
+    Path state = Files.write(dir.resolve(name), headerState(blockNo, slot, hash));
+    return NodeBootstrap.loadSnapshotBundle(state, null, true);
+  }
+
+  private static byte[] headerState(long blockNo, long slot, byte[] hash) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(1)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeArrayHeader(1)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeUInt(Era.CONWAY.telescopeIndex())
+        .writeArrayHeader(3)
+        .writeUInt(slot)
+        .writeBytes(hash)
+        .writeUInt(blockNo)
+        .toByteArray();
   }
 
   private static List<ChainDb.Block> linkedChain(int count) {
