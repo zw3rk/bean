@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# Supervisor for the cardano-bean LEIOS (magic-164 "Musashi Dojo") producer ON DARWIN-2.
+# Co-located with the preview (:3001) + preprod (:3002) bean nodes on the 16 GB box.
+#
+# ISOLATION: --network leios --db-dir db/leios. FullNodeMain routes EVERYTHING it owns through
+# --db-dir (FullNodeMain:339), INCLUDING the praos-nonce checkpoint (fixed to honor --db-dir), so
+# this instance's state lives entirely under ~/bean/leios/db/leios and never collides with the real
+# preview node's ~/bean/db/preview. --network leios is a first-class named net again (the "leios"
+# case was restored in EpochSchedule.forNetwork + NetworkTarget.resolve; its 86400/no-Byron schedule
+# is byte-identical to the genesis). Process is managed by the UNIQUE --target ...:164 marker (NOT
+# --network, which the preview node no longer shares — but --target is unambiguous regardless).
+#
+# Bundle is cardano-bean-030498a47 — the TIP-CURRENCY build. Root cause of the 100% orphan (RCA
+# 2026-07-04): bean forged on a STALE tip (median 52-slot gap) → self-reorg → orphan; and the multi-peer
+# follow (--peers) that would keep the tip current was CONWAY-ONLY (4 gates: MultiPeerFollower RollForward
+# + ns8Wrap, PeerHeaderValidator, SelectView) so on Dijkstra/pv-12 Musashi it adopted NOTHING (tip froze,
+# looked like a stale intersect + genesis re-sync). All 4 fixed to isParsed() (Conway||Dijkstra) — the
+# multi-peer follow now ADVANCES on Dijkstra + keeps the tip CURRENT (watchdog + fast-evict + pipeline +
+# #171 self-abandon + #110 k-guard). Plus --relay (below): pushes RBs to the 6-region fly relay for
+# PeerSharing + diffusion. --target kept (magic-164 + process marker). Resume-safe (0 storage change).
+# ROLLBACK: BUNDLE→cardano-bean-57c9fd735 (prior anti-wedge bundle, or d10ee5e6d for the pre-anti-wedge known-good).
+set -u
+BASE=/Users/angerman/bean
+LEIOS=$BASE/leios
+BUNDLE=$BASE/cardano-bean-b10d18f08-darwin-arm64        # b10d18f08: P1-P5 with the P4a header-validation regression FIXED. The 2026-08-01 a1df15c5a deploy froze the tip at 2717336 with 0 adoption and HEADER_CRYPTO on every next header. Root cause was NOT a stale volatile window: SettledNonceCheckpointer.advance folded a settled header only under `if (h.isConway())` (a #78 Conway-only-snapshot leftover) while its cursor advanced over ALL settled blocks, so on Dijkstra/pv-12 Musashi the eta fold stopped dead at the Conway hard fork - the checkpoint at slot 2666222 recorded epoch 3 when its own point is epoch 30, a 27-epoch skew. Now folds unconditionally (fastForwardThrough already skips only un-parsed pre-Conway eras), fails closed on cursor/fold skew, and FullNodeMain refuses to load a checkpoint whose recorded epoch is not its slot's epoch (so a poisoned on-disk praos-nonce cannot re-wedge a fixed node). Pinned by Regression_seed_checkpoint_state_matches_its_point (the old regression stayed green because its fixture chain is Conway-only). ROLLBACK: BUNDLE→cardano-bean-efdb9be7b-darwin-arm64. Gate B stays MONITOR - P5 is an undecided owner policy.
+JAVA=$BUNDLE/jdk/bin/java
+LIBN=$BUNDLE/lib-native
+KEYS=$BASE/keys-leios
+GEN=$LEIOS/shelley-genesis.json
+GEN_URL="https://book.play.dev.cardano.org/environments-pre/leios/shelley-genesis.json"
+LOG=$LEIOS/node.log
+MARK='leios-node.play.dev.cardano.org:3001:164'   # unique to THIS node (preview/preprod have no --target)
+cd "$LEIOS" || { echo "supervisor: cannot cd $LEIOS"; exit 1; }
+echo $$ > "$LEIOS/supervisor.pid"
+ts() { date '+%F %T'; }
+
+# 20 magic-164 pools (BEAN1-10 + JAVA0-9), same set the origin node forges.
+PK="$KEYS/BEAN1,$KEYS/BEAN2,$KEYS/BEAN3,$KEYS/BEAN4,$KEYS/BEAN5,$KEYS/BEAN6,$KEYS/BEAN7,$KEYS/BEAN8,$KEYS/BEAN9,$KEYS/BEAN10,$KEYS/JAVA0,$KEYS/JAVA1,$KEYS/JAVA2,$KEYS/JAVA3,$KEYS/JAVA4,$KEYS/JAVA5,$KEYS/JAVA6,$KEYS/JAVA7,$KEYS/JAVA8,$KEYS/JAVA9"
+
+# Resolve the producer main class from the bundle's own node-app jar — NEVER hardcode it (2026-08-03
+# outage: 6a62d5c hardcoded io.iog here without repointing BUNDLE; the mismatch was invisible until the
+# next restart turned a WEDGED preprod into a DOWN one, ClassNotFoundException every 30s). Order:
+#   1. Bean-Producer-Main-Class manifest attribute (bundles built from zw3rk master d0704d840+).
+#   2. Else PROBE the jar for whichever package it actually ships, io.iog then io.iohk (every bundle
+#      that predates the manifest attribute — i.e. every bundle currently on the box).
+#   3. Else FAIL CLOSED. A launcher that guesses is how this bug survives.
+# Prints the resolved class to stdout (for capture) and a route diagnostic to stderr (redirected to
+# $LOG at the call site so a launch failure is visible without re-running by hand). Resolved ONCE here,
+# not inside the loop: BUNDLE is fixed for the life of this script — a bundle swap means editing BUNDLE
+# above and redeploying, which re-runs this on the next process start.
+resolve_main_class() {
+  local bundle=$1 jar cls
+  jar=$(ls "$bundle"/lib/node-app-*.jar 2>/dev/null | head -n1)
+  if [ -z "$jar" ]; then
+    echo "resolve_main_class: FATAL — no node-app-*.jar under $bundle/lib" >&2
+    return 1
+  fi
+  cls=$(unzip -p "$jar" META-INF/MANIFEST.MF 2>/dev/null | tr -d '\r' \
+        | awk -F': ' '/^Bean-Producer-Main-Class:/{print $2}')
+  if [ -n "$cls" ]; then
+    echo "resolve_main_class: $cls (route=manifest, jar=$jar)" >&2
+    printf '%s' "$cls"; return 0
+  fi
+  if unzip -l "$jar" 2>/dev/null | grep -q 'com/zw3rk/bean/node/FullNodeMain\.class'; then
+    echo "resolve_main_class: com.zw3rk.bean.node.FullNodeMain (route=probe, jar=$jar)" >&2
+    printf '%s' com.zw3rk.bean.node.FullNodeMain; return 0
+  fi
+  if unzip -l "$jar" 2>/dev/null | grep -q 'com/zw3rk/bean/node/FullNodeMain\.class'; then
+    echo "resolve_main_class: com.zw3rk.bean.node.FullNodeMain (route=probe, jar=$jar)" >&2
+    printf '%s' com.zw3rk.bean.node.FullNodeMain; return 0
+  fi
+  echo "resolve_main_class: FATAL — neither io.iog nor io.iohk FullNodeMain.class found in $jar (bundle $bundle)" >&2
+  return 1
+}
+MAIN_CLASS="$(resolve_main_class "$BUNDLE" 2>>"$LOG")" || {
+  echo "[supervisor $(ts)] FATAL: cannot resolve producer main class for bundle $BUNDLE — refusing to start (see $LOG)" >> "$LOG"
+  exit 1
+}
+
+while true; do
+  # Genesis refresh (reset-aware). Musashi resets every couple of weeks (new systemStart) — on a
+  # change, wipe THIS node's chain data only (never touches preview/preprod) and re-sync.
+  if [ ! -f "$GEN" ] || [ -z "$(find "$GEN" -mmin -30 2>/dev/null)" ]; then
+    if curl -fsSL -m 30 --retry 4 --retry-delay 5 --retry-connrefused -o "$GEN.new" "$GEN_URL" 2>/dev/null \
+       && python3 -c "import json; json.load(open('$GEN.new'))" 2>/dev/null; then
+      newstart=$(python3 -c "import json;print(json.load(open('$GEN.new'))['systemStart'])" 2>/dev/null)
+      oldstart=$(cat "$LEIOS/.genesis-systemstart" 2>/dev/null || true)
+      mv -f "$GEN.new" "$GEN"
+      if [ -n "$oldstart" ] && [ "$newstart" != "$oldstart" ]; then
+        echo "[supervisor $(ts)] NETWORK RESET ($oldstart -> $newstart) — wiping leios chain data + re-sync" >> "$LOG"
+        pkill -f "$MARK" 2>/dev/null; sleep 3
+        rm -rf "$LEIOS/db/leios" 2>/dev/null
+      fi
+      [ -n "$newstart" ] && echo "$newstart" > "$LEIOS/.genesis-systemstart"
+    else
+      rm -f "$GEN.new" 2>/dev/null
+      echo "[supervisor $(ts)] genesis refresh failed (network?); using existing local genesis" >> "$LOG"
+    fi
+  fi
+  [ -f "$GEN" ] || { echo "[supervisor $(ts)] no genesis; retry 60s" >> "$LOG"; sleep 60; continue; }
+
+  # SINGLE-WRITER GUARD (multi-writer db corruption RCA a09faa6f). A redeploy/restart did NOT
+  # reliably reap the PREVIOUS bundle's JVM, so up to THREE leios producers wrote one db/leios at
+  # once — and each store-open wipes stray LSM runs (LsmUtxoStore.deleteRunFilesNotIn), so the
+  # writers raced to unlink each other's live run-*.idx → a 190× NoSuchFileException crash-loop and
+  # nobody could own :3003. Reap any orphan holding this db BEFORE we launch (the storage FileLock
+  # now also refuses a second writer fast, so this reaps the orphan → the fresh start gets the lock
+  # instead of crash-looping against it). $MARK is the UNIQUE magic-164 --target, so this can never
+  # touch the co-located preview/preprod JVMs.
+  pkill -f "$MARK" 2>/dev/null
+  sleep 3
+  rm -f "$LEIOS/db/leios/node.socket" 2>/dev/null
+  echo "[supervisor $(ts)] starting leios producer :3003 (load: $(uptime | sed 's/.*load/load/'))" >> "$LOG"
+  # GATE B IS BACK ON THE SHIPPED MONITOR DEFAULT (-Dcardano.bean.leios.eb.enforce=false; was true).
+  # Musashi announces EB k+1 on the very RB that certifies EB k, so certified EBs form a transaction
+  # DEPENDENCY CHAIN. A single body-only fold drops that EB's txs, so every later EB spending them
+  # fails phase-1 "input not found in UTxO" — a self-sustaining cascade (396 distinct EBs / 21644
+  # parks in one 18.7 h run, every missing input a #0). Under enforce each link burns the full 120 s
+  # park window before degrading to the SAME body-only fold; for a DETERMINISTIC phase-1 failure that
+  # window can never change the verdict, because the closure bytes and the base UTxO are both frozen
+  # while the node is blocked on that very block. Cost: ~13.5 h of an 18.7 h run — the producer sat
+  # 4 h behind the tip and kept losing ground, forging/voting nothing. MONITOR reaches the identical
+  # fold instantly, so the node follows, forges and votes again.
+  # This does NOT fix the underlying EB-tx divergence — it removes the stall that divergence causes.
+  # Re-flip to =true only after the cascade root cause is fixed and re-soaked.
+  # -Xmx5g + free-ratio/periodic-GC mirror the preprod node so 3 JVMs coexist on 16 GB.
+  # --db-dir db/leios ⇒ chain db + utxo + overlay + praos-nonce + socket all under ~/bean/leios/db/leios.
+  # MULTI-PEER FOLLOW (the fix for the single-peer follow-stall lag that orphans forged blocks): the
+  # `--target` single-peer NodeFollower.follow lacks stall recovery — one fragile upstream oscillates
+  # the tip 0-258s, so the producer forges on a stale fork → orphan. `--peers` routes the follow
+  # through MultiPeerFollower.followMultiPeer, which has the FollowStallWatchdog + fast per-peer
+  # eviction + pipelined ChainSync natively, AND the #171 equal-height self-abandon a producer still
+  # needs even with its owned relay: at equal height it abandons a private fork for the network's branch
+  # instead of stranding on a 100%-orphan strand. That abandon is DISABLED by default when a --relay is
+  # present (producerMode && relays.isEmpty()), so `--abandon-equal-height-fork` (#171 Lever 2, RCA
+  # a9cd5e67) is REQUIRED here to force it on — without it bean orphaned ~99% of its leios forges.
+  # --target is KEPT: it still
+  # supplies the magic-164 + the unique process marker `--target ...:164`, harmless on the multi-peer
+  # path (peers drive the follow). REQUIRES a bundle carrying the from-genesis multi-peer seed
+  # (followMultiPeer used to demand --snapshot; magic-164 is snapshot-less, so the per-peer header
+  # validators now seed from the producer's own from-genesis η-fold + live σ). The authoritative
+  # ouroboros-leios peer-snapshot.json bootstrap advertises ONE relay for 100% of stake
+  # (leios-node.play.dev.cardano.org:3001, hub-and-spoke), but the on-chain Dijkstra POOL
+  # REGISTRATIONS carry distinct SPO relays — the live follow discovers ~10-14 of them. #110
+  # --ledger-peer-min-distinct 5 FLOORS the all-ledger fill at 5 distinct upstreams so the
+  # from-genesis σ under-credit (P3.1) cannot collapse the sqrt-weighted sample back to one hub;
+  # a corroborating peer set makes bestCandidateBlockNo track the network's canonical tip.
+  # Main-class is $MAIN_CLASS, resolved from the bundle itself (resolve_main_class above, before the
+  # loop) — never hardcoded. See that function's header for why: a hardcoded string here caused the
+  # 2026-08-03 preprod outage on the sibling launcher.
+  "$JAVA" -Xmx3g -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 \
+    -XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent \
+    -XX:MaxMetaspaceSize=256m -XX:+ExitOnOutOfMemoryError \
+    --enable-native-access=ALL-UNNAMED --add-exports=java.base/sun.net.dns=ALL-UNNAMED \
+    -Dcardano.bean.libsodium.path="$LIBN/libsodium.23.dylib" \
+    -Dcardano.bean.libblst.path="$LIBN/libblst.dylib" \
+    -Dcardano.bean.libsecp256k1.path="$LIBN/libsecp256k1.dylib" \
+    -Dcardano.bean.peer.leadership.off=true \
+    -Dcardano.bean.leios.eb.enforce=false \
+    -Dcardano.bean.forge.partitionVeto=monitor \
+    -Dcardano.bean.forge.partitionVetoConfirmFires=1 \
+    -Dcardano.bean.mempool.bytes=134217728 \
+    -Dcardano.bean.freeze.perpool=true \
+    -cp "$BUNDLE/lib/*" \
+    "$MAIN_CLASS" \
+    --network leios --target leios-node.play.dev.cardano.org:3001:164 \
+    --peers leios-node.play.dev.cardano.org:3001 --ledger-peers 8 --follow-pipeline-depth 16 \
+    --ledger-peer-min-distinct 5 \
+    --abandon-equal-height-fork \
+    --db-dir db/leios \
+    --relay 149.248.207.219:4003 \
+    --relay-auth-skey "$BASE/relay-creds/leios/relay-auth.skey" \
+    --relay-auth-cert "$BASE/relay-creds/leios/relay-auth.cert" \
+    --shelley-genesis "$GEN" \
+    --producer --pool-keys "$PK" \
+    --leios-wire demo --leios-produce --protocol-major 12 --listen 3003 --inbound-forwarded \
+    --forge-spin-to-boundary --forge-spin-pre-boundary-ms 25 \
+    --forge-veto-ahead-fork enforce \
+    --leadership-ical db/leios/leadership \
+    --socket db/leios/node.socket >> "$LOG" 2>&1
+  echo "[supervisor $(ts)] node exited ($?); restarting in 20s" >> "$LOG"
+  sleep 20
+done
