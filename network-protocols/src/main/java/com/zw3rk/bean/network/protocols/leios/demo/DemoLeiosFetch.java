@@ -55,8 +55,8 @@ public sealed interface DemoLeiosFetch {
   /** Maximum EB references possible inside the 16 MiB mux message ceiling. */
   int MAX_BLOCK_REFERENCES = (MuxChannel.MAX_MESSAGE_BYTES - 7) / 35;
 
-  /** Maximum byte-string transactions possible inside the same mux message ceiling. */
-  int MAX_BLOCK_TRANSACTIONS = (MuxChannel.MAX_MESSAGE_BYTES - 16) / 2;
+  /** Maximum byte strings possible at their provable one-byte minimum (an empty definite bstr). */
+  int MAX_BLOCK_TRANSACTIONS = MuxChannel.MAX_MESSAGE_BYTES - 16;
 
   /** A bitmap chunk is Word16, so its key domain is a tighter bound than the mux byte ceiling. */
   int MAX_BITMAPS = 1 << 16;

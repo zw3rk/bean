@@ -100,6 +100,20 @@ final class DemoLeiosFetchTest {
   }
 
   @Test
+  void blockTxsRejectsDeclaredCountAboveTheOneBytePerItemMuxBound() {
+    com.zw3rk.bean.cbor.CborWriter w =
+        new com.zw3rk.bean.cbor.CborWriter().writeArrayHeader(4).writeUInt(3);
+    new DemoPoint(1, h(1)).encode(w);
+    w.beginIndefiniteMap()
+        .writeBreak()
+        .writeArrayHeader((long) DemoLeiosFetch.MAX_BLOCK_TRANSACTIONS + 1);
+
+    IllegalStateException ex =
+        assertThrows(IllegalStateException.class, () -> DemoLeiosFetch.decode(w.toByteArray()));
+    assertTrue(ex.getMessage().contains("transaction limit"), ex.getMessage());
+  }
+
+  @Test
   void doneRoundTrips() {
     assertInstanceOf(
         DemoLeiosFetch.Done.class, DemoLeiosFetch.decode(new DemoLeiosFetch.Done().encode()));
