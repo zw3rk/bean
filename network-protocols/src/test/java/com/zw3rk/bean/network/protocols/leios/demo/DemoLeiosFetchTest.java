@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.network.mux.MuxChannel;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -101,6 +102,10 @@ final class DemoLeiosFetchTest {
 
   @Test
   void blockTxsRejectsDeclaredCountAboveTheOneBytePerItemMuxBound() {
+    assertEquals(
+        MuxChannel.MAX_MESSAGE_BYTES - 16,
+        DemoLeiosFetch.MAX_BLOCK_TRANSACTIONS,
+        "an empty definite byte string proves the one-byte item minimum");
     com.zw3rk.bean.cbor.CborWriter w =
         new com.zw3rk.bean.cbor.CborWriter().writeArrayHeader(4).writeUInt(3);
     new DemoPoint(1, h(1)).encode(w);
