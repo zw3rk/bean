@@ -1,0 +1,358 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.consensus.leios;
+
+import com.zw3rk.bean.crypto.BlsVote;
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalInt;
+
+/**
+ * The {@code prototype-2026w32} Leios voting committee: an ordered vector of {@link Seat}s, each a
+ * weight plus an <b>optional</b> BLS verification key, selected from the stake distribution by
+ * cumulative-stake coverage.
+ *
+ * <p>This is the w32 replacement for {@link LeiosCommittee} and is reachable only behind {@link
+ * LeiosW32#ENFORCE_PROPERTY}. It is a faithful port of two upstream functions, cited inline:
+ *
+ * <ul>
+ *   <li>{@code selectCommitteeByStake} — {@code ouroboros-consensus@6dc84b8fe}, {@code
+ *       ouroboros-consensus/src/ouroboros-consensus/LeiosDemoTypes.hs:680-692}
+ *   <li>{@code mkLeiosCommittee} / {@code resolveLeiosSeat} / {@code getLeiosSeatId} — {@code
+ *       cardano-base@9c6078d9c39c542abcb5912d0d7c222b7ba8a03d}, {@code
+ *       cardano-crypto-leios/src/Cardano/Crypto/Leios.hs}
+ * </ul>
+ *
+ * <p>Call-site composition is {@code Shelley/Ledger/Ledger.hs:1020-1035}:
+ *
+ * <pre>{@code
+ * mkLeiosCommittee . V.fromList $
+ *   selectCommitteeByStake committeeStakeCoverage
+ *     [ (seatKey ips, ips.individualPoolStake) | ips <- Map.elems stakeDistribution ]
+ * }</pre>
+ *
+ * <p><b>Seat order is the whole protocol.</b> A vote carries only a {@code word16} seat index, so
+ * the index must resolve to the same key on every node. Three rules produce it and all three are
+ * load-bearing:
+ *
+ * <ol>
+ *   <li><b>Descending by σ.</b> {@code sortOn (Down . snd)} — the reverse of the pre-w32 {@code
+ *       sortOn voterWeight}.
+ *   <li><b>Ties in ascending pool-id order.</b> Haskell's {@code sortOn} is stable and its input is
+ *       {@code Map.elems}, i.e. pool-key-hash ascending. Java's {@code List.sort} is stable too, so
+ *       pre-sorting by pool id and then stably sorting on σ alone reproduces it exactly.
+ *   <li><b>Truncation is a prefix, tested <em>before</em> each take.</b> See {@link #select}.
+ * </ol>
+ */
+public final class LeiosSeatCommittee {
+
+  /**
+   * {@code committeeStakeCoverage} — the stake to be covered when selecting the committee, {@code
+   * 99 % 100} ({@code LeiosDemoTypes.hs:1161-1163}). Upstream marks the call site {@code TODO: take
+   * from pparams}, so this is a compiled constant on both sides today.
+   */
+  public static final long COVERAGE_NUMERATOR = 99;
+
+  /** Denominator of {@link #COVERAGE_NUMERATOR}. */
+  public static final long COVERAGE_DENOMINATOR = 100;
+
+  /** A vote's seat index is a CBOR {@code word16}; a larger committee cannot be addressed. */
+  public static final int MAX_SEATS = 0x1_0000;
+
+  /**
+   * One committee seat: a weight and an optional verification key — cardano-base's {@code LeiosSeat
+   * {seatWeight :: !Weight, seatVKey :: !(StrictMaybe LeiosVerificationKey)}}.
+   *
+   * <p>A {@code null} {@code verificationKey} is upstream's {@code SNothing}: the seat exists and
+   * still occupies its index (so it shifts nothing), but no vote can ever resolve to it — upstream
+   * returns {@code SignerHasNoKey}. {@code poolId} is bean-side provenance for logging and for
+   * "which of my pools is seated"; it is not part of upstream's seat and never affects resolution.
+   */
+  public record Seat(
+      long weightNumerator, long weightDenominator, byte[] verificationKey, byte[] poolId) {
+
+    public Seat {
+      Objects.requireNonNull(poolId, "poolId");
+      if (weightDenominator <= 0) {
+        throw new IllegalArgumentException("seat weight denominator must be positive");
+      }
+      verificationKey = verificationKey == null ? null : verificationKey.clone();
+      poolId = poolId.clone();
+    }
+
+    /** Whether this seat carries a usable key — upstream's {@code SJust} vs {@code SNothing}. */
+    public boolean keyed() {
+      return verificationKey != null;
+    }
+
+    /** WARNING: returns the internal array by reference (or {@code null}); do not mutate. */
+    @Override
+    public byte[] verificationKey() {
+      return verificationKey;
+    }
+
+    /** WARNING: returns the internal array by reference; do not mutate. */
+    @Override
+    public byte[] poolId() {
+      return poolId;
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof Seat s
+          && s.weightNumerator == weightNumerator
+          && s.weightDenominator == weightDenominator
+          && Arrays.equals(s.verificationKey, verificationKey)
+          && Arrays.equals(s.poolId, poolId);
+    }
+
+    @Override
+    public int hashCode() {
+      int h = Long.hashCode(weightNumerator);
+      h = 31 * h + Long.hashCode(weightDenominator);
+      h = 31 * h + Arrays.hashCode(verificationKey);
+      return 31 * h + Arrays.hashCode(poolId);
+    }
+  }
+
+  private final List<Seat> seats;
+
+  private LeiosSeatCommittee(List<Seat> seats) {
+    this.seats = seats;
+  }
+
+  /**
+   * Select the committee at the pinned {@code committeeStakeCoverage} of {@code 99/100}.
+   *
+   * @see #select(List, long, long)
+   */
+  public static LeiosSeatCommittee select(List<LeiosBlsStake> distribution) {
+    return select(distribution, COVERAGE_NUMERATOR, COVERAGE_DENOMINATOR);
+  }
+
+  /**
+   * {@code mkLeiosCommittee . V.fromList . selectCommitteeByStake target}.
+   *
+   * <p><b>The truncation rule, exactly.</b> Upstream is
+   *
+   * <pre>{@code
+   * selectCommitteeByStake target = go 0 . sortOn (Down . snd)
+   *  where
+   *   go _ [] = []
+   *   go acc (p : ps)
+   *     | acc >= target = []
+   *     | otherwise     = p : go (acc + snd p) ps
+   * }</pre>
+   *
+   * The guard tests the stake accumulated by the <em>preceding</em> seats, so entry {@code k} is
+   * taken iff {@code σ_0 + … + σ_{k-1} < target}. Two consequences that a "take until cumulative ≥
+   * target" reading gets wrong, and which this method reproduces:
+   *
+   * <ul>
+   *   <li>The selected prefix's cumulative stake <b>overshoots</b> the target — the entry that
+   *       crosses it is included, because the guard had not yet seen its weight.
+   *   <li>If the whole distribution sums to less than {@code target}, <b>every</b> entry is seated
+   *       — including entries with σ = 0, which contribute no coverage but are still reached while
+   *       {@code acc < target}. Zero-stake pools are therefore <em>not</em> filtered out; they are
+   *       simply sorted last. (The pre-w32 {@link LeiosCommittee} breaks out on the first
+   *       zero-stake pool, which is correct for its own rule and wrong for this one.)
+   * </ul>
+   *
+   * <p>Then {@code mkLeiosCommittee} turns the selected list into seats <em>in that order</em>,
+   * keying each seat only if its registered proof of possession verifies:
+   *
+   * <pre>{@code
+   * seatVKey = do
+   *   (vk, pop) <- mKeyPoP
+   *   case verifyPossessionProofDSIGN leiosSignContext vk pop of
+   *     Left _err -> SNothing
+   *     Right ()  -> SJust vk
+   * }</pre>
+   *
+   * A bad proof is dropped to keyless rather than rejected, "so one bad proof can't take down the
+   * committee" — and, just as importantly, so a bad registration does not shift every seat above
+   * it.
+   *
+   * @param distribution the {@code PoolDistr} entries; order is irrelevant (this method imposes the
+   *     pool-id-ascending tie order upstream inherits from {@code Map.elems})
+   * @param targetNumerator coverage target numerator (σ_c), in {@code (0, 1]}
+   * @param targetDenominator coverage target denominator
+   * @throws IllegalArgumentException if the target is outside {@code (0,1]}, if a pool id repeats,
+   *     or if the selected committee would exceed the {@code word16} seat space
+   */
+  public static LeiosSeatCommittee select(
+      List<LeiosBlsStake> distribution, long targetNumerator, long targetDenominator) {
+    Objects.requireNonNull(distribution, "distribution");
+    if (targetDenominator <= 0 || targetNumerator <= 0 || targetNumerator > targetDenominator) {
+      throw new IllegalArgumentException(
+          "committee coverage σ_c must be in (0,1], got "
+              + targetNumerator
+              + "/"
+              + targetDenominator);
+    }
+
+    // Upstream's input is `Map.elems stakeDistribution`, so it is pool-id ascending AND has no
+    // duplicate ids by construction. Reject a duplicate rather than invent a dedup rule upstream
+    // does not have: with a Map there is no "first wins", so any answer bean picked would be a
+    // guess about a state the network cannot be in.
+    List<LeiosBlsStake> ordered = new ArrayList<>(distribution);
+    ordered.sort((a, b) -> Arrays.compareUnsigned(a.poolId(), b.poolId()));
+    for (int i = 1; i < ordered.size(); i++) {
+      if (Arrays.equals(ordered.get(i - 1).poolId(), ordered.get(i).poolId())) {
+        throw new IllegalArgumentException(
+            "duplicate pool id in the Leios stake distribution: "
+                + java.util.HexFormat.of().formatHex(ordered.get(i).poolId()));
+      }
+    }
+
+    // `sortOn (Down . snd)`: compare on σ ALONE, descending. Java's sort is stable, so the
+    // pool-id-ascending pre-sort above survives as the tie order — upstream's stability over
+    // Map.elems. Comparing anything else here (e.g. adding pool id as a secondary key) would agree
+    // with upstream today and diverge the moment upstream's own tie order changed.
+    ordered.sort(Comparator.comparing(LeiosSeatCommittee::sigmaKey).reversed());
+
+    // go 0: take while the stake accumulated by the PRECEDING entries is below the target.
+    BigInteger accNum = BigInteger.ZERO;
+    BigInteger accDen = BigInteger.ONE;
+    BigInteger targetNum = BigInteger.valueOf(targetNumerator);
+    BigInteger targetDen = BigInteger.valueOf(targetDenominator);
+    List<Seat> selected = new ArrayList<>();
+    for (LeiosBlsStake entry : ordered) {
+      if (compareFractions(accNum, accDen, targetNum, targetDen) >= 0) {
+        break; // acc >= target
+      }
+      selected.add(seatFor(entry));
+      BigInteger[] sigma = entry.sigma();
+      BigInteger[] sum = addFractions(accNum, accDen, sigma[0], sigma[1]);
+      accNum = sum[0];
+      accDen = sum[1];
+    }
+
+    if (selected.size() > MAX_SEATS) {
+      // getLeiosSeatId errors on this; a committee this large is already malformed for the word16
+      // bitfield, so fail at construction rather than mint unaddressable seats.
+      throw new IllegalArgumentException(
+          "Leios committee of " + selected.size() + " seats exceeds the word16 seat space");
+    }
+    return new LeiosSeatCommittee(List.copyOf(selected));
+  }
+
+  /** {@code mkLeiosCommittee}'s per-seat rule: key the seat iff its PoP verifies. */
+  private static Seat seatFor(LeiosBlsStake entry) {
+    byte[] key = entry.blsPublicKey();
+    boolean keyed = key != null && BlsVote.verifyPossessionProof(key, entry.blsPossessionProof());
+    return new Seat(
+        entry.sigmaNumerator(), entry.sigmaDenominator(), keyed ? key : null, entry.poolId());
+  }
+
+  /** The seats in index order — index {@code i} is the {@code word16} a vote carries. */
+  public List<Seat> seats() {
+    return seats;
+  }
+
+  /** {@code leiosCommitteeSize} — the {@code N} the certificate bitfield is sized for. */
+  public int size() {
+    return seats.size();
+  }
+
+  /**
+   * {@code resolveLeiosSeat} — the seat a vote's index names, or empty if the index is past the
+   * committee bound (upstream's {@code V.!?}, which yields {@code SignerNotInCommittee}).
+   *
+   * <p>A resolved seat may still be keyless; that is a distinct rejection ({@code SignerHasNoKey}),
+   * so callers must check {@link Seat#keyed()} rather than treat this {@code Optional} as "the vote
+   * is verifiable".
+   */
+  public Optional<Seat> resolveSeat(int seatIndex) {
+    return (seatIndex >= 0 && seatIndex < seats.size())
+        ? Optional.of(seats.get(seatIndex))
+        : Optional.empty();
+  }
+
+  /**
+   * {@code getLeiosSeatId} — the seat index for a verification key, or empty if absent. Matches
+   * only <b>keyed</b> seats and returns the <b>smallest</b> matching index, upstream's {@code
+   * V.findIndex ((== SJust vk) . seatVKey)}.
+   */
+  public OptionalInt seatIdFor(byte[] verificationKey) {
+    if (verificationKey == null) {
+      return OptionalInt.empty();
+    }
+    for (int i = 0; i < seats.size(); i++) {
+      if (Arrays.equals(seats.get(i).verificationKey(), verificationKey)) {
+        return OptionalInt.of(i);
+      }
+    }
+    return OptionalInt.empty();
+  }
+
+  /**
+   * The seat index a pool occupies, if it is seated <b>and</b> its seat is keyed. Convenience for
+   * "can this local pool vote"; unlike {@link #seatIdFor} it does not need the key in hand, but it
+   * deliberately still refuses a keyless seat, because voting from one is impossible.
+   */
+  public OptionalInt keyedSeatIdForPool(byte[] poolId) {
+    for (int i = 0; i < seats.size(); i++) {
+      Seat s = seats.get(i);
+      if (s.keyed() && Arrays.equals(s.poolId(), poolId)) {
+        return OptionalInt.of(i);
+      }
+    }
+    return OptionalInt.empty();
+  }
+
+  // ---- exact rational helpers ------------------------------------------------------------------
+  //
+  // Upstream's Weight is Haskell's Rational, so the coverage comparison is exact. Doing it in
+  // double would collapse distinct σ at mainnet magnitudes and truncate the committee at a
+  // different pool than the rest of the network.
+
+  /** Sort key: σ as a comparable exact fraction. */
+  private static SigmaKey sigmaKey(LeiosBlsStake entry) {
+    return new SigmaKey(entry.sigmaNumerator(), entry.sigmaDenominator());
+  }
+
+  /** σ compared by cross-multiplication in {@link BigInteger} — never in {@code double}. */
+  private record SigmaKey(long numerator, long denominator) implements Comparable<SigmaKey> {
+    @Override
+    public int compareTo(SigmaKey other) {
+      return BigInteger.valueOf(numerator)
+          .multiply(BigInteger.valueOf(other.denominator))
+          .compareTo(BigInteger.valueOf(other.numerator).multiply(BigInteger.valueOf(denominator)));
+    }
+  }
+
+  /** {@code a/b + c/d}, reduced by gcd so repeated addition cannot blow the denominator up. */
+  private static BigInteger[] addFractions(BigInteger a, BigInteger b, BigInteger c, BigInteger d) {
+    BigInteger num = a.multiply(d).add(c.multiply(b));
+    BigInteger den = b.multiply(d);
+    BigInteger g = num.gcd(den);
+    return g.signum() == 0
+        ? new BigInteger[] {BigInteger.ZERO, BigInteger.ONE}
+        : new BigInteger[] {num.divide(g), den.divide(g)};
+  }
+
+  /** {@code sign(a/b - c/d)} for positive denominators. */
+  private static int compareFractions(BigInteger a, BigInteger b, BigInteger c, BigInteger d) {
+    return a.multiply(d).compareTo(c.multiply(b));
+  }
+}

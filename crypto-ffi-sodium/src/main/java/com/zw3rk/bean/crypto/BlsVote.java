@@ -281,6 +281,53 @@ public final class BlsVote {
     }
   }
 
+  // ---- Registered-key proof of possession (cardano-base DSIGNAggregatable) ----------------------
+  //
+  // Distinct from `makeLeiosPop`/`verifyLeiosPop` below, which implement the CIP-0164 reference
+  // `make_pop`/`check_pop` (the 96-byte `mu1 ‖ mu2` pair under the "Leios" DST). What travels
+  // on-chain in `pool_params.leios_key` — and what `mkLeiosCommittee` verifies before it will key a
+  // committee seat — is cardano-base's single 48-byte compressed-G1 proof:
+  //
+  //   createPossessionProofDSIGN ctx sk = signDSIGN ctx (rawEncodeFixedSized vk) sk
+  //   verifyPossessionProofDSIGN ctx vk pop = verifyDSIGN ctx vk (rawEncodeFixedSized vk) pop
+  //
+  // with ctx = minSigPoPDST and `rawEncodeFixedSized vk` the 96-byte COMPRESSED G2 key. Pinned to
+  // cardano-base 9c6078d9c39c542abcb5912d0d7c222b7ba8a03d,
+  // `cardano-crypto-class/src/Cardano/Crypto/DSIGN/BLS12381/Internal.hs:541-552`, the pin named by
+  // ouroboros-consensus 6dc84b8fe's cabal.project.
+
+  /** The registered-key proof-of-possession size (bytes): one compressed G1 point. */
+  public static final int POSSESSION_PROOF_SIZE = SIGNATURE_SIZE;
+
+  /**
+   * The <b>registered-key</b> proof of possession for {@code secretKey}: {@code sk ·
+   * H_POP_DST(pk96)} in G1, 48 bytes compressed, where {@code pk96} is this key's own compressed G2
+   * public key. This is cardano-base's {@code createPossessionProofDSIGN minSigPoPDST}, i.e. the
+   * exact value a pool registers as {@code pool_params.leios_key.leios_possessionproof}.
+   *
+   * <p>NOT {@link #makeLeiosPop}, which is the 96-byte CIP-0164 {@code mu1 ‖ mu2} form.
+   */
+  public static byte[] possessionProof(BigInteger secretKey) {
+    return signDemoVote(secretKey, publicKey(secretKey));
+  }
+
+  /**
+   * Verify a <b>registered-key</b> proof of possession — cardano-base's {@code
+   * verifyPossessionProofDSIGN minSigPoPDST}: the 48-byte G1 {@code proof} must be a signature by
+   * {@code publicKey}'s secret over {@code publicKey}'s own 96 compressed bytes. Returns {@code
+   * false} (never throws) on malformed input, so one bad registration cannot take a committee down
+   * — the upstream {@code mkLeiosCommittee} contract, which drops such a seat to keyless.
+   */
+  public static boolean verifyPossessionProof(byte[] publicKey, byte[] proof) {
+    if (publicKey == null
+        || proof == null
+        || publicKey.length != PUBLIC_KEY_SIZE
+        || proof.length != POSSESSION_PROOF_SIZE) {
+      return false;
+    }
+    return verifyDemoVote(publicKey, publicKey, proof);
+  }
+
   /**
    * Verify a certificate's aggregated message signature {@code Σ sigma_m} under the aggregate of
    * the signers' public keys over {@code (eid, message)} — the reference {@code

@@ -1,0 +1,251 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.leios;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.BlsVote;
+import java.io.IOException;
+import java.io.InputStream;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * A block producer's <b>operator BLS signing key</b> — bean's equivalent of the {@code
+ * cardano-node} {@code --shelley-bls-key} option introduced in {@code prototype-2026w32}.
+ *
+ * <p><b>Why this type exists.</b> Before w32 the prototype derived a pool's voting key from its
+ * pool id ({@code sk = blake2b224(coldVKey) ‖ 0x00000000} read big-endian, mod r). That derivation
+ * was deleted upstream ({@code ouroboros-consensus@49bb070ef}); the committee is now keyed by the
+ * BLS verification key a pool <em>registered on-chain</em> in {@code pool_params.leios_key}, and a
+ * node votes only if it was started with the matching signing key. Without one it is a non-voting
+ * relay — upstream's {@code topLevelConfigVotingKey = Nothing}.
+ *
+ * <h2>Key material</h2>
+ *
+ * The payload is a <b>32-byte big-endian scalar</b>, not a seed. That is cardano-base's {@code
+ * FixedSizeCodec (SignKeyDSIGN (BLS12381DSIGN curve))}: {@code rawEncodeFixedSized = scalarToBS}
+ * and {@code rawDecodeFixedSized = scalarFromBS}, where {@code scalarFromBS} is {@code
+ * blst_scalar_from_be_bytes} over exactly {@code CARDANO_BLST_SCALAR_SIZE = 32} bytes, and the zero
+ * scalar is then rejected (cardano-base@9c6078d9c, {@code
+ * Cardano/Crypto/DSIGN/BLS12381/Internal.hs:414-428}, {@code
+ * Cardano/Crypto/EllipticCurve/BLS12_381/Internal.hs:1073-1083}).
+ *
+ * <p>So this loader accepts {@code 0 < sk < r} and nothing else. In particular it is <b>not</b>
+ * {@link com.zw3rk.bean.consensus.leios.LeiosVotingKey}, whose {@code .skey} holds a 32-byte
+ * IETF {@code KeyGen} <em>ikm</em> that still has to be hashed into a scalar — feeding one of those
+ * files here would silently produce a different key and a vote nobody can verify.
+ *
+ * <h2>Where bean reads it from, and why</h2>
+ *
+ * bean runs many pools in one process (20 on Musashi), each from its own {@code --pool-keys}
+ * directory, whereas upstream's {@code --shelley-bls-key} is a single file for a single producer
+ * ("we vote with the first set of credentials that carries a BLS key"). A single global option
+ * therefore cannot express bean's case: each pool registers its <em>own</em> {@code leios_key}
+ * on-chain, so each needs its own signing key, and a shared one would seat at most one pool.
+ *
+ * <p><b>Choice: the key lives beside the pool it belongs to</b>, as {@code leios-bls.skey} inside
+ * that pool's {@code --pool-keys} directory ({@link #FILE_NAME}). The pool→key mapping is then
+ * structural — there is no side table to keep in sync with {@code --pool-keys}, no way to attach a
+ * key to the wrong pool by editing one list and not the other, and adding a pool needs no CLI
+ * change. It matches how {@code kes.skey} / {@code vrf.skey} / {@code opcert.cert} are already
+ * carried. The file is <b>optional</b>: a pool without it is simply non-voting, which is exactly
+ * upstream's behaviour for a producer started without {@code --shelley-bls-key}.
+ *
+ * @param secretKey the operator's BLS signing scalar, {@code 0 < sk < r}
+ */
+public record LeiosOperatorBlsKey(BigInteger secretKey) {
+
+  /** The per-pool file name inside a {@code --pool-keys} directory. */
+  public static final String FILE_NAME = "leios-bls.skey";
+
+  /** The scalar is exactly {@code CARDANO_BLST_SCALAR_SIZE} bytes, big-endian. */
+  public static final int SCALAR_LENGTH = 32;
+
+  /**
+   * The BLS12-381 group order {@code r}. {@code blst_scalar_from_be_bytes} fails for anything not
+   * below it, so a key at or above {@code r} is rejected rather than silently reduced — reducing
+   * would accept a file that upstream refuses and make bean sign under a key the operator never
+   * registered.
+   */
+  private static final BigInteger R =
+      new BigInteger("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001", 16);
+
+  private static final Pattern CBOR_HEX = Pattern.compile("\"cborHex\"\\s*:\\s*\"([0-9a-fA-F]+)\"");
+  private static final int MAX_ENVELOPE_BYTES = 8_192;
+
+  public LeiosOperatorBlsKey {
+    if (secretKey == null || secretKey.signum() <= 0 || secretKey.compareTo(R) >= 0) {
+      throw new IllegalArgumentException(
+          "Leios operator BLS signing key must be a scalar in (0, r)");
+    }
+  }
+
+  /** This key's Leios verification key: the 96-byte compressed G2 point registered on-chain. */
+  public byte[] verificationKey() {
+    return BlsVote.publicKey(secretKey);
+  }
+
+  /**
+   * The proof of possession to register alongside {@link #verificationKey()} — cardano-base's
+   * {@code createPossessionProofDSIGN}, 48 bytes. Registering this pair is what makes the pool's
+   * committee seat <em>keyed</em>; a seat whose proof does not verify is admitted keyless and can
+   * never vote.
+   */
+  public byte[] possessionProof() {
+    return BlsVote.possessionProof(secretKey);
+  }
+
+  /**
+   * Load the operator BLS key for one pool directory, or empty when the pool has no {@code
+   * leios-bls.skey} — a non-voting pool.
+   *
+   * <p>Absence is the only tolerated failure. A file that exists but is malformed, the wrong
+   * length, or out of range is a hard {@link IOException}: silently downgrading a misconfigured
+   * producer to non-voting would look exactly like the missing-key case an operator is trying to
+   * fix.
+   */
+  public static Optional<LeiosOperatorBlsKey> loadFromPoolDir(Path poolKeysDir) throws IOException {
+    Path file = poolKeysDir.resolve(FILE_NAME);
+    if (!Files.exists(file)) {
+      return Optional.empty();
+    }
+    return Optional.of(loadFile(file));
+  }
+
+  /**
+   * Load one operator BLS key file — the direct {@code --shelley-bls-key} analogue for callers that
+   * name the file explicitly.
+   *
+   * <p>The file is a cardano-style TextEnvelope whose {@code cborHex} is a CBOR byte string of the
+   * 32-byte big-endian scalar. The envelope's {@code type} string is <b>not</b> checked: bean's
+   * pinned sources (ouroboros-consensus@6dc84b8fe, cardano-base@9c6078d9c) define the key's binary
+   * form but not the envelope type {@code cardano-node} stamps on a {@code --shelley-bls-key} file,
+   * and that string is not in any source this was verified against. Rather than guess a constant
+   * and fail-closed on the real one, the payload is validated exactly and the type is ignored.
+   */
+  public static LeiosOperatorBlsKey loadFile(Path file) throws IOException {
+    final byte[] encoded;
+    try (InputStream input = Files.newInputStream(file)) {
+      encoded = input.readNBytes(MAX_ENVELOPE_BYTES + 1);
+    }
+    if (encoded.length == 0 || encoded.length > MAX_ENVELOPE_BYTES) {
+      throw new IOException("invalid or oversized Leios BLS key envelope " + file);
+    }
+    Matcher m = CBOR_HEX.matcher(new String(encoded, StandardCharsets.UTF_8));
+    if (!m.find()) {
+      throw new IOException("no cborHex in Leios BLS key envelope " + file);
+    }
+    final byte[] cbor;
+    try {
+      cbor = HexFormat.of().parseHex(m.group(1));
+    } catch (IllegalArgumentException malformedHex) {
+      throw new IOException("invalid cborHex in Leios BLS key envelope " + file, malformedHex);
+    }
+    final byte[] scalar;
+    try {
+      CborReader reader = new CborReader(MemorySegment.ofArray(cbor));
+      scalar = reader.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      if (reader.hasRemaining()) {
+        throw new IOException("trailing CBOR in Leios BLS key envelope " + file);
+      }
+    } catch (RuntimeException malformedCbor) {
+      throw new IOException("invalid CBOR byte string in Leios BLS key " + file, malformedCbor);
+    }
+    if (scalar.length != SCALAR_LENGTH) {
+      throw new IOException(
+          "Leios BLS signing key in "
+              + file
+              + " must be "
+              + SCALAR_LENGTH
+              + " bytes, got "
+              + scalar.length);
+    }
+    BigInteger sk = new BigInteger(1, scalar);
+    if (sk.signum() == 0) {
+      throw new IOException("Leios BLS signing key in " + file + " is the zero scalar");
+    }
+    if (sk.compareTo(R) >= 0) {
+      throw new IOException(
+          "Leios BLS signing key in " + file + " is not below the BLS12-381 group order");
+    }
+    return new LeiosOperatorBlsKey(sk);
+  }
+
+  /**
+   * The TextEnvelope bytes for this key — the canonical file {@link #loadFile} reads back. Provided
+   * so operators (and tests) can materialise a key without a second, divergent writer.
+   */
+  public byte[] toTextEnvelope() {
+    byte[] scalar = new byte[SCALAR_LENGTH];
+    byte[] be = secretKey.toByteArray();
+    // BigInteger#toByteArray is signed two's-complement: it may carry a leading 0x00 sign byte, and
+    // is short for small values. Right-align into the fixed 32-byte big-endian field either way.
+    int from = Math.max(0, be.length - SCALAR_LENGTH);
+    int len = be.length - from;
+    System.arraycopy(be, from, scalar, SCALAR_LENGTH - len, len);
+    String cborHex = HexFormat.of().formatHex(new CborWriter().writeBytes(scalar).toByteArray());
+    Arrays.fill(scalar, (byte) 0);
+    return ("{\n"
+                + "    \"type\": \"LeiosBlsSigningKey_bls12381\",\n"
+                + "    \"description\": \"Leios operator BLS signing key (32-byte big-endian"
+                + " scalar)\",\n"
+                + "    \"cborHex\": \""
+            + cborHex
+            + "\"\n}\n")
+        .getBytes(StandardCharsets.UTF_8);
+  }
+
+  /** Write {@link #toTextEnvelope()} to {@code file}, refusing to clobber an existing key. */
+  public void writeTo(Path file) throws IOException {
+    if (Files.exists(file)) {
+      throw new java.nio.file.FileAlreadyExistsException(
+          "refusing to clobber existing Leios BLS key " + file);
+    }
+    Path parent = file.getParent();
+    if (parent != null) {
+      Files.createDirectories(parent);
+    }
+    try {
+      Files.write(
+          file,
+          toTextEnvelope(),
+          java.nio.file.StandardOpenOption.CREATE_NEW,
+          java.nio.file.StandardOpenOption.WRITE);
+    } catch (NoSuchFileException missingParent) {
+      throw new IOException("cannot write Leios BLS key " + file, missingParent);
+    }
+  }
+
+  /** Redacts the secret material; the verification key is safe to print. */
+  @Override
+  public String toString() {
+    return "LeiosOperatorBlsKey[secret=redacted, vkey="
+        + HexFormat.of().formatHex(verificationKey())
+        + "]";
+  }
+}
