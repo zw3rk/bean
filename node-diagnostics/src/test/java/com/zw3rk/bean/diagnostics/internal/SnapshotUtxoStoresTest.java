@@ -296,6 +296,70 @@ final class SnapshotUtxoStoresTest {
   }
 
   @Test
+  void orphanedSelectionTemporaryIsSweptBeforeStrictValidation(@TempDir Path root)
+      throws Exception {
+    Path tables = Files.write(root.resolve("tables"), new byte[] {1});
+    Path baseCache = root.resolve("base-cache");
+    LedgerPoint base = new LedgerPoint(1, new byte[32]);
+    AtomicInteger builds = new AtomicInteger();
+    SnapshotUtxoStores.RawBaseFactory factory = contentFactory(builds);
+
+    try (SnapshotUtxoStores.Stores first =
+        SnapshotUtxoStores.build(
+            root.resolve("run-a"), baseCache, tables, 0, null, base, base, factory)) {
+      assertArrayEquals(new byte[] {1}, first.rawUtxo().get(new byte[32], 0).orElseThrow());
+    }
+    byte[] selection = Files.readAllBytes(baseCache.resolve(SnapshotGeneration.CURRENT));
+    Path orphan = Files.createTempFile(baseCache, SnapshotGeneration.CURRENT + ".", ".tmp");
+    Files.writeString(orphan, "partial selection");
+
+    try (SnapshotUtxoStores.Stores reopened =
+        SnapshotUtxoStores.build(
+            root.resolve("run-b"), baseCache, tables, 0, null, base, base, factory)) {
+      assertArrayEquals(new byte[] {1}, reopened.rawUtxo().get(new byte[32], 0).orElseThrow());
+    }
+    assertFalse(Files.exists(orphan), "the interrupted selection temporary is removed");
+    assertArrayEquals(
+        selection,
+        Files.readAllBytes(baseCache.resolve(SnapshotGeneration.CURRENT)),
+        "recovery retains the last complete selection");
+    assertEquals(1, builds.get(), "recovery reuses the selected complete generation");
+
+    Files.write(baseCache.resolve("foo.dat"), new byte[] {9});
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            SnapshotUtxoStores.build(
+                root.resolve("run-c"), baseCache, tables, 0, null, base, base, factory));
+  }
+
+  @Test
+  void selectionTemporarySymlinkIsRejectedWithoutDeletingItsTarget(@TempDir Path root)
+      throws Exception {
+    Path tables = Files.write(root.resolve("tables"), new byte[] {1});
+    Path baseCache = Files.createDirectory(root.resolve("base-cache"));
+    Path target = Files.write(root.resolve("outside"), new byte[] {9, 8, 7});
+    Path linkedTemporary = baseCache.resolve(SnapshotGeneration.CURRENT + ".123.tmp");
+    Files.createSymbolicLink(linkedTemporary, target);
+    LedgerPoint base = new LedgerPoint(1, new byte[32]);
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            SnapshotUtxoStores.build(
+                root.resolve("run"),
+                baseCache,
+                tables,
+                0,
+                null,
+                base,
+                base,
+                new RejectingBaseFactory()));
+    assertTrue(Files.isSymbolicLink(linkedTemporary));
+    assertArrayEquals(new byte[] {9, 8, 7}, Files.readAllBytes(target));
+  }
+
+  @Test
   void separateRawBaseCacheRejectsASymbolicLinkBeforeWriting(@TempDir Path root) throws Exception {
     Path tables = Files.write(root.resolve("tables"), new byte[] {1});
     Path outside = Files.createDirectory(root.resolve("outside"));

@@ -50,6 +50,8 @@ final class SnapshotGeneration {
   private static final int SCHEMA = 1;
   private static final int MAX_MANIFEST_BYTES = 4096;
   private static final Pattern ID = Pattern.compile("[0-9a-f]{64}");
+  private static final Pattern SELECTION_TEMPORARY =
+      Pattern.compile(Pattern.quote(CURRENT) + "\\.[0-9]+\\.tmp");
   private static final HexFormat HEX = HexFormat.of();
 
   enum FaultPoint {
@@ -185,6 +187,27 @@ final class SnapshotGeneration {
   static void removeCheckpoint(Path dbDir, Path checkpoint) throws IOException {
     if (Files.deleteIfExists(checkpoint)) {
       forceDirectory(dbDir);
+    }
+  }
+
+  /** Remove only regular temporaries left by an interrupted atomic {@code CURRENT} write. */
+  static void discardInterruptedSelectionWrites(Path root) throws IOException {
+    boolean changed = false;
+    try (var entries = Files.list(root)) {
+      for (Path entry : entries.toList()) {
+        if (!SELECTION_TEMPORARY.matcher(entry.getFileName().toString()).matches()) {
+          continue;
+        }
+        if (!Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(entry)) {
+          throw new IllegalArgumentException(
+              "raw UTxO base cache contains an unsafe selection temporary: " + entry);
+        }
+        Files.delete(entry);
+        changed = true;
+      }
+    }
+    if (changed) {
+      forceDirectory(root);
     }
   }
 

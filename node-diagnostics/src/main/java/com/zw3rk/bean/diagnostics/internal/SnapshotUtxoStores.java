@@ -282,6 +282,7 @@ public final class SnapshotUtxoStores {
       throw new IllegalArgumentException(
           "raw UTxO base cache escapes its declared parent: " + rawBaseDirectory);
     }
+    SnapshotGeneration.discardInterruptedSelectionWrites(normalized);
     Set<String> expected =
         Set.of("utxo.idx", "utxo.dat", SnapshotGeneration.CURRENT, SnapshotGeneration.GENERATIONS);
     try (var entries = Files.list(normalized)) {
