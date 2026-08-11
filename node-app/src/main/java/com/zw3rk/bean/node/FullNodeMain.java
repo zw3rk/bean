@@ -3508,7 +3508,19 @@ public final class FullNodeMain {
     final Map<String, Long> seedOcert;
     final long leadershipGateEpoch; // the static-stake leadership gate's reference epoch
     final PoolDistribution poolDistr;
-    final EpochSchedule epochs = EpochSchedule.forNetwork(network);
+    // The per-peer validator's epoch schedule MUST come from the shelley-genesis on a snapshot-less
+    // net, exactly like the forge seed (ProducerWiring `forgeEpochs`) and the leadership emitter
+    // (`scheduleEpochs`). EpochSchedule.forNetwork's named `leios` case is a fixed table entry; a
+    // create-testnet-data net re-spins with a NEW epochLength (the 2026-08-07 Musashi respin moved
+    // it 86400 -> 21600), and a stale length puts every epoch boundary in the wrong place. The
+    // symptom is exact and total: epoch 0 validates, then EVERY header from the first slot of
+    // epoch 1 fails VRF, because η is never rolled at the real boundary — the follow adopts to
+    // slot 21599 and stalls forever at 21601 (`HEADER_CRYPTO … failed KES/VRF/op-cert`). Same
+    // guard shape as the from-genesis branch below.
+    final EpochSchedule epochs =
+        (fromGenesisSeed != null && shelleyGenesis.isPresent())
+            ? EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength())
+            : EpochSchedule.forNetwork(network);
     final Ratio activeSlotCoeff = HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF; // f = 1/20 across nets
     final long stabilityWindow;
     final Point seedPoint;
