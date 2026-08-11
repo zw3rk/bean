@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
@@ -146,6 +147,84 @@ final class TxSubmission2Test {
         assertInstanceOf(
             TxSubmission2Message.RequestTxs.class, TxSubmission2.decode(reader(definite)));
     assertEquals(1, req.txIds().size());
+  }
+
+  @Test
+  void requestTxsAcceptsTheExactSemanticListLimit() {
+    CborWriter w =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(2)
+            .writeArrayHeader(TxSubmission2.MAX_TX_ID_LIST_ITEMS);
+    byte[] txId = new byte[32];
+    for (int i = 0; i < TxSubmission2.MAX_TX_ID_LIST_ITEMS; i++) {
+      w.writeArrayHeader(2).writeUInt(TxSubmission2.CONWAY_ERA).writeBytes(txId);
+    }
+
+    TxSubmission2Message.RequestTxs request =
+        assertInstanceOf(
+            TxSubmission2Message.RequestTxs.class, TxSubmission2.decode(reader(w.toByteArray())));
+    assertEquals(TxSubmission2.MAX_TX_ID_LIST_ITEMS, request.txIds().size());
+  }
+
+  @Test
+  void rejectsDefiniteListCountAboveTheSemanticLimitBeforeReadingItems() {
+    byte[] declaredTooLarge =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(2)
+            .writeArrayHeader((long) TxSubmission2.MAX_TX_ID_LIST_ITEMS + 1)
+            .toByteArray();
+
+    ProtocolException ex =
+        assertThrows(ProtocolException.class, () -> TxSubmission2.decode(reader(declaredTooLarge)));
+    assertTrue(ex.getMessage().contains("list item limit"), ex.getMessage());
+  }
+
+  @Test
+  void rejectsIndefiniteListAboveTheSemanticLimit() {
+    CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(2).beginIndefiniteArray();
+    byte[] txId = new byte[32];
+    for (int i = 0; i <= TxSubmission2.MAX_TX_ID_LIST_ITEMS; i++) {
+      w.writeArrayHeader(2).writeUInt(TxSubmission2.CONWAY_ERA).writeBytes(txId);
+    }
+    w.writeBreak();
+
+    ProtocolException ex =
+        assertThrows(ProtocolException.class, () -> TxSubmission2.decode(reader(w.toByteArray())));
+    assertTrue(ex.getMessage().contains("list item limit"), ex.getMessage());
+  }
+
+  @Test
+  void txIdsMustBeExactly32Bytes() {
+    for (int length : new int[] {31, 33}) {
+      byte[] wrongLength =
+          new CborWriter()
+              .writeArrayHeader(2)
+              .writeUInt(2)
+              .writeArrayHeader(1)
+              .writeArrayHeader(2)
+              .writeUInt(TxSubmission2.CONWAY_ERA)
+              .writeBytes(new byte[length])
+              .toByteArray();
+      ProtocolException ex =
+          assertThrows(ProtocolException.class, () -> TxSubmission2.decode(reader(wrongLength)));
+      assertTrue(ex.getMessage().contains("32 bytes"), ex.getMessage());
+    }
+
+    byte[] exact =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(2)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(TxSubmission2.CONWAY_ERA)
+            .writeBytes(new byte[32])
+            .toByteArray();
+    TxSubmission2Message.RequestTxs request =
+        assertInstanceOf(
+            TxSubmission2Message.RequestTxs.class, TxSubmission2.decode(reader(exact)));
+    assertEquals(32, request.txIds().getFirst().length);
   }
 
   @Test

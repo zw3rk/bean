@@ -782,4 +782,20 @@ final class DijkstraTxTest {
             .toByteArray();
     assertThrows(IllegalStateException.class, () -> DijkstraTx.decodeTransaction(tx));
   }
+
+  @Test
+  void rejectsFullWidthBodyKeyThatWouldAliasAfterAnIntCast() {
+    byte[] aliasedKey =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(0)
+            .writeUInt(0x1_0000_0017L) // 2^32 + 23 must not alias sub_transactions key 23
+            .writeArrayHeader(0)
+            .toByteArray();
+
+    IllegalStateException ex =
+        assertThrows(IllegalStateException.class, () -> DijkstraTx.decodeBody(aliasedKey));
+    assertTrue(ex.getMessage().contains("body key"), ex.getMessage());
+  }
 }

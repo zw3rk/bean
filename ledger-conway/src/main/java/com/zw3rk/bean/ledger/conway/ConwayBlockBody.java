@@ -222,7 +222,18 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
     // when the length is indefinite.
     long txCount = r.readArrayHeader(); // [*transaction]; -1 ⇒ indefinite-length
     boolean txIndefinite = txCount < 0;
-    List<BlockTransaction> transactions = new ArrayList<>(txIndefinite ? 8 : (int) txCount);
+    if (!txIndefinite && txCount > blockBody.length / 3L) {
+      // Even the smallest shape this loop can consume needs three bytes: a transaction array head,
+      // one body item, and one witness item. Reject an impossible declared count before narrowing
+      // it to int or using it as an ArrayList capacity.
+      throw new IllegalStateException(
+          "Dijkstra transaction count "
+              + txCount
+              + " exceeds the encoded block-body limit "
+              + (blockBody.length / 3L));
+    }
+    List<BlockTransaction> transactions =
+        new ArrayList<>(txIndefinite ? 8 : (int) Math.min(txCount, 1 << 16));
     for (int i = 0; txIndefinite ? !r.tryReadBreak() : i < txCount; i++) {
       long parts =
           r.readArrayHeader(); // [transaction_body, transaction_witness_set, aux/nil]; -1 ⇒

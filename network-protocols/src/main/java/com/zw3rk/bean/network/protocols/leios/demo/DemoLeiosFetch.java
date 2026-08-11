@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.leios.demo;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.network.mux.MuxChannel;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -42,15 +43,23 @@ import java.util.List;
  * offset {@code r} and the reader pops {@code countLeadingZeros} ({@code popLeftmostOffset}),
  * LeiosDemoLogic.hs:202-208,478-486. (An earlier bean reading was LSB-first — self-consistent
  * bean↔bean and masked by full-chunk requests, but wrong against a stock peer for any partial
- * bitmap.) A zero bitmap is a protocol error upstream — never emit an empty chunk. Decoded with
- * the lenient {@link DemoCbor}; encoded with bean's canonical {@code CborWriter} (cborg's
- * word16/word64 decoders accept canonical shorter ints). See {@code
- * lode/research/leios/respin-wire-2026-07.md}.
+ * bitmap.) A zero bitmap is a protocol error upstream — never emit an empty chunk. Decoded with the
+ * lenient {@link DemoCbor}; encoded with bean's canonical {@code CborWriter} (cborg's word16/word64
+ * decoders accept canonical shorter ints). See {@code lode/research/leios/respin-wire-2026-07.md}.
  */
 public sealed interface DemoLeiosFetch {
 
   /** Mux mini-protocol number on the testnet. */
   int MINI_PROTOCOL_ID = 19;
+
+  /** Maximum EB references possible inside the 16 MiB mux message ceiling. */
+  int MAX_BLOCK_REFERENCES = (MuxChannel.MAX_MESSAGE_BYTES - 7) / 35;
+
+  /** Maximum byte-string transactions possible inside the same mux message ceiling. */
+  int MAX_BLOCK_TRANSACTIONS = (MuxChannel.MAX_MESSAGE_BYTES - 16) / 2;
+
+  /** A bitmap chunk is Word16, so its key domain is a tighter bound than the mux byte ceiling. */
+  int MAX_BITMAPS = 1 << 16;
 
   /** One transaction reference inside an EB: its hash and serialized byte size. */
   record TxRef(byte[] txHash, long txSize) {
@@ -146,10 +155,10 @@ public sealed interface DemoLeiosFetch {
 
   /**
    * The <b>announced</b> {@code announced_eb_size} of an EB (header field 11's second element) —
-   * upstream's structured {@code leiosEbBytesSize} (LeiosDemoTypes.hs:634-649), NOT the byte
-   * length of the (fixed-width) wire body: {@code cborIntBytesSize(n) + Σ(34 +
-   * cborIntBytesSize(txSize))} where {@code cborIntBytesSize} is the MINIMAL uint head width
-   * (1/2/3/5 bytes) and 34 = a 32-byte hash's bytestring encoding (2-byte head + 32).
+   * upstream's structured {@code leiosEbBytesSize} (LeiosDemoTypes.hs:634-649), NOT the byte length
+   * of the (fixed-width) wire body: {@code cborIntBytesSize(n) + Σ(34 + cborIntBytesSize(txSize))}
+   * where {@code cborIntBytesSize} is the MINIMAL uint head width (1/2/3/5 bytes) and 34 = a
+   * 32-byte hash's bytestring encoding (2-byte head + 32).
    */
   public static long announcedEbSize(List<TxRef> references) {
     long size = cborIntBytesSize(references.size());
@@ -212,8 +221,8 @@ public sealed interface DemoLeiosFetch {
 
   /**
    * Select an arbitrary set of transaction indices — the proactive-closure-pull form (request
-   * exactly the still-missing txs). Chunks ascend; only non-empty chunks are emitted (a zero
-   * bitmap is a protocol error upstream). Indices must be non-negative.
+   * exactly the still-missing txs). Chunks ascend; only non-empty chunks are emitted (a zero bitmap
+   * is a protocol error upstream). Indices must be non-negative.
    */
   static List<ChunkBitmap> selectIndices(java.util.Collection<Integer> indices) {
     java.util.TreeMap<Integer, Long> chunks = new java.util.TreeMap<>();
@@ -231,10 +240,10 @@ public sealed interface DemoLeiosFetch {
   }
 
   /**
-   * The transaction indices a {@code TxBitmaps} selects, ascending (per ascending-chunk input):
-   * bit {@code 63-j} of chunk {@code c} ⇒ index {@code c*64+j} — the inverse of {@link
-   * #selectIndices} and the order an upstream peer streams the selected txs in ({@code
-   * popLeftmostOffset} pops offsets ascending within each chunk).
+   * The transaction indices a {@code TxBitmaps} selects, ascending (per ascending-chunk input): bit
+   * {@code 63-j} of chunk {@code c} ⇒ index {@code c*64+j} — the inverse of {@link #selectIndices}
+   * and the order an upstream peer streams the selected txs in ({@code popLeftmostOffset} pops
+   * offsets ascending within each chunk).
    */
   static List<Integer> selectedIndices(List<ChunkBitmap> bitmaps) {
     List<Integer> indices = new ArrayList<>();
@@ -291,9 +300,14 @@ public sealed interface DemoLeiosFetch {
       case 1 -> {
         int ebStart = r.position(); // capture the verbatim eb-map bytes for hashing
         long n = r.readMapLen(); // eb = map { txHash => size }
+        requireDeclaredCount(n, MAX_BLOCK_REFERENCES, "LeiosFetch EB reference");
         List<TxRef> refs = new ArrayList<>((int) Math.min(n, 1 << 16));
         for (long i = 0; i < n; i++) {
           byte[] hash = r.readBytes();
+          if (hash.length != 32) {
+            throw new IllegalStateException(
+                "LeiosFetch transaction id must be exactly 32 bytes, got " + hash.length);
+          }
           long size = r.readUInt();
           refs.add(new TxRef(hash, size));
         }
@@ -304,6 +318,7 @@ public sealed interface DemoLeiosFetch {
         DemoPoint p = DemoPoint.decode(r);
         List<ChunkBitmap> bitmaps = decodeBitmaps(r);
         long n = r.readArrayLen();
+        requireDeclaredCount(n, MAX_BLOCK_TRANSACTIONS, "LeiosFetch transaction");
         List<byte[]> txs = new ArrayList<>((int) Math.min(n, 1 << 16));
         for (long i = 0; i < n; i++) {
           txs.add(r.readBytes()); // tx = bytes(raw cbor)
@@ -330,13 +345,24 @@ public sealed interface DemoLeiosFetch {
     long n = r.readMapLen();
     if (n < 0) { // indefinite
       while (!r.tryBreak()) {
+        if (out.size() >= MAX_BITMAPS) {
+          throw new IllegalStateException(
+              "LeiosFetch bitmap limit exceeded: more than " + MAX_BITMAPS);
+        }
         out.add(new ChunkBitmap(Math.toIntExact(r.readUInt()), r.readUInt()));
       }
     } else {
+      requireDeclaredCount(n, MAX_BITMAPS, "LeiosFetch bitmap");
       for (long i = 0; i < n; i++) {
         out.add(new ChunkBitmap(Math.toIntExact(r.readUInt()), r.readUInt()));
       }
     }
     return out;
+  }
+
+  private static void requireDeclaredCount(long count, int max, String label) {
+    if (count < 0 || count > max) {
+      throw new IllegalStateException(label + " limit exceeded: " + count + " > " + max);
+    }
   }
 }

@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.txsubmission2;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.ValueLayout;
@@ -45,6 +46,15 @@ public final class TxSubmission2 {
 
   /** The HardFork era index for Dijkstra (Leios) — the tx era once a chain has crossed the fork. */
   public static final int DIJKSTRA_ERA = Era.DIJKSTRA.telescopeIndex();
+
+  // A decoder can also be called directly, outside MuxChannel. Keep its semantic list bounds tied
+  // to the same 721 KiB protocol ceiling. Seven bytes cover the outer two-element message and the
+  // largest list head. A 32-byte txid arm is 36 bytes; its [txid,size] pair is at least 38 bytes;
+  // the smallest tx arm is five bytes ([era, tag-24(empty bstr)]).
+  private static final int MAX_LIST_PAYLOAD_BYTES = MuxChannel.TX_SUBMISSION2_MAX_MESSAGE_BYTES - 7;
+  static final int MAX_TX_ID_LIST_ITEMS = MAX_LIST_PAYLOAD_BYTES / 36;
+  private static final int MAX_REPLY_TX_ID_LIST_ITEMS = MAX_LIST_PAYLOAD_BYTES / 38;
+  private static final int MAX_TX_LIST_ITEMS = MAX_LIST_PAYLOAD_BYTES / 5;
 
   // ----- encode -----
 
@@ -167,6 +177,7 @@ public final class TxSubmission2 {
         yield new TxSubmission2Message.ReplyTxIds(
             readList(
                 r,
+                MAX_REPLY_TX_ID_LIST_ITEMS,
                 rr -> {
                   rr.readArrayHeader(); // [txId, size]
                   byte[] txId = readTxId(rr);
@@ -175,11 +186,13 @@ public final class TxSubmission2 {
       }
       case 2 -> {
         if (arity != 2) throw new ProtocolException("RequestTxs: expected arity 2, got " + arity);
-        yield new TxSubmission2Message.RequestTxs(readList(r, TxSubmission2::readTxId));
+        yield new TxSubmission2Message.RequestTxs(
+            readList(r, MAX_TX_ID_LIST_ITEMS, TxSubmission2::readTxId));
       }
       case 3 -> {
         if (arity != 2) throw new ProtocolException("ReplyTxs: expected arity 2, got " + arity);
-        yield new TxSubmission2Message.ReplyTxs(readList(r, TxSubmission2::readTx));
+        yield new TxSubmission2Message.ReplyTxs(
+            readList(r, MAX_TX_LIST_ITEMS, TxSubmission2::readTx));
       }
       default -> throw new ProtocolException("unexpected TxSubmission2 message tag " + tag);
     };
@@ -189,7 +202,12 @@ public final class TxSubmission2 {
   private static byte[] readTxId(CborReader r) {
     r.readArrayHeader();
     requireDecodableEra(r.readUInt(), "txid");
-    return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] txId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    if (txId.length != 32) {
+      throw new ProtocolException(
+          "TxSubmission2 txid must be exactly 32 bytes, got " + txId.length);
+    }
+    return txId;
   }
 
   /** Read a {@code Word16} field, rejecting an over-range value instead of truncating it. */
@@ -223,11 +241,19 @@ public final class TxSubmission2 {
   }
 
   /** Read a CBOR list (definite or indefinite) applying {@code item} per element. */
-  private static <T> List<T> readList(CborReader r, Function<CborReader, T> item) {
-    List<T> out = new ArrayList<>();
+  private static <T> List<T> readList(CborReader r, int maxItems, Function<CborReader, T> item) {
     long n = r.readArrayHeader();
+    if (n > maxItems) {
+      throw new ProtocolException(
+          "TxSubmission2 list item limit exceeded: " + n + " > " + maxItems);
+    }
+    List<T> out = new ArrayList<>(n < 0 ? Math.min(maxItems, 16) : (int) n);
     if (n < 0) {
       while (!r.tryReadBreak()) {
+        if (out.size() >= maxItems) {
+          throw new ProtocolException(
+              "TxSubmission2 list item limit exceeded: more than " + maxItems);
+        }
         out.add(item.apply(r));
       }
     } else {

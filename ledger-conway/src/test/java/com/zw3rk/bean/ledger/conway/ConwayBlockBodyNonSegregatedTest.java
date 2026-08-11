@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -26,8 +27,8 @@ import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 
 /**
- * Task #184 (LF-5): {@link ConwayBlockBody#decodeNonSegregated} pairs the transactions of a Dijkstra
- * <b>non-segregated</b> {@code block_body} (CIP-176) — {@code [invalid_transactions/nil,
+ * Task #184 (LF-5): {@link ConwayBlockBody#decodeNonSegregated} pairs the transactions of a
+ * Dijkstra <b>non-segregated</b> {@code block_body} (CIP-176) — {@code [invalid_transactions/nil,
  * [*transaction], leios_certificate/nil, peras_certificate/nil]} where each {@code transaction =
  * [transaction_body, transaction_witness_set, auxiliary_data/nil]}. This is the tx-decode
  * counterpart to the non-segregated body-hash; without it, folding a post-fork Musashi block into
@@ -92,7 +93,8 @@ final class ConwayBlockBodyNonSegregatedTest {
             .toByteArray();
 
     ConwayBlockBody bb = ConwayBlockBody.decodeNonSegregated(body);
-    assertEquals(0, bb.transactions().size(), "an empty non-segregated body carries no transactions");
+    assertEquals(
+        0, bb.transactions().size(), "an empty non-segregated body carries no transactions");
   }
 
   @Test
@@ -127,5 +129,22 @@ final class ConwayBlockBodyNonSegregatedTest {
     ConwayBlockBody bb = ConwayBlockBody.decodeNonSegregated(w.toByteArray());
     assertEquals(1, bb.transactions().size());
     assertFalse(bb.transactions().get(0).valid(), "index 0 in invalid_transactions ⇒ not valid");
+  }
+
+  @Test
+  void rejectsHugeDeclaredTransactionCountBeforePreallocation() {
+    byte[] tinyHugeBody =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeNull()
+            .writeArrayHeader(0x1_0000_0003L)
+            .writeNull()
+            .writeNull()
+            .toByteArray();
+
+    IllegalStateException ex =
+        assertThrows(
+            IllegalStateException.class, () -> ConwayBlockBody.decodeNonSegregated(tinyHugeBody));
+    assertTrue(ex.getMessage().contains("transaction count"), ex.getMessage());
   }
 }

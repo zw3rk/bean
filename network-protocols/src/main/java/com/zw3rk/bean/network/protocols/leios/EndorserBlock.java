@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.leios;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.network.mux.MuxChannel;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
@@ -43,6 +44,10 @@ import java.util.List;
  * freeze.
  */
 public record EndorserBlock(List<TxRef> references) {
+
+  // A map entry is at least 35 bytes: a 32-byte id's two-byte bstr head plus the id, and a
+  // one-byte size. The five-byte map head is the largest possible below the mux message ceiling.
+  static final int MAX_REFERENCES = (MuxChannel.MAX_MESSAGE_BYTES - 5) / 35;
 
   /** A single transaction reference: the tx's hash and its serialized byte size. */
   public record TxRef(byte[] txHash, long txSize) {
@@ -124,9 +129,17 @@ public record EndorserBlock(List<TxRef> references) {
       throw new com.zw3rk.bean.cbor.CborException(
           "indefinite-length EB transaction_references map is not supported");
     }
-    List<TxRef> refs = new ArrayList<>((int) Math.min(pairs, 1 << 16));
+    if (pairs > MAX_REFERENCES) {
+      throw new com.zw3rk.bean.cbor.CborException(
+          "EB transaction reference limit exceeded: " + pairs + " > " + MAX_REFERENCES);
+    }
+    List<TxRef> refs = new ArrayList<>((int) pairs);
     for (long i = 0; i < pairs; i++) {
       byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      if (hash.length != 32) {
+        throw new com.zw3rk.bean.cbor.CborException(
+            "EB transaction id must be exactly 32 bytes, got " + hash.length);
+      }
       long size = r.readUInt();
       refs.add(new TxRef(hash, size));
     }

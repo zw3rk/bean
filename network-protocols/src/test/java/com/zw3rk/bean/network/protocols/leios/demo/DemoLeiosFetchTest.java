@@ -19,6 +19,8 @@ package com.zw3rk.bean.network.protocols.leios.demo;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -53,6 +55,48 @@ final class DemoLeiosFetchTest {
     assertEquals(2, back.references().size());
     assertEquals(256 + 16_777_216L, back.totalTxBytes());
     assertArrayEquals(h(2), back.references().get(0).txHash());
+  }
+
+  @Test
+  void blockRejectsDeclaredReferenceCountAboveTheMuxCap() {
+    com.zw3rk.bean.cbor.CborWriter w =
+        new com.zw3rk.bean.cbor.CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(1)
+            .writeMapHeader((long) DemoLeiosFetch.MAX_BLOCK_REFERENCES + 1);
+
+    IllegalStateException ex =
+        assertThrows(IllegalStateException.class, () -> DemoLeiosFetch.decode(w.toByteArray()));
+    assertTrue(ex.getMessage().contains("reference limit"), ex.getMessage());
+  }
+
+  @Test
+  void blockTransactionIdsMustBeExactly32Bytes() {
+    for (int length : new int[] {31, 33}) {
+      com.zw3rk.bean.cbor.CborWriter w =
+          new com.zw3rk.bean.cbor.CborWriter()
+              .writeArrayHeader(2)
+              .writeUInt(1)
+              .writeMapHeader(1)
+              .writeBytes(new byte[length])
+              .writeUInt(1);
+      IllegalStateException ex =
+          assertThrows(IllegalStateException.class, () -> DemoLeiosFetch.decode(w.toByteArray()));
+      assertTrue(ex.getMessage().contains("32 bytes"), ex.getMessage());
+    }
+
+    DemoLeiosFetch.Block exact =
+        assertInstanceOf(
+            DemoLeiosFetch.Block.class,
+            DemoLeiosFetch.decode(
+                new com.zw3rk.bean.cbor.CborWriter()
+                    .writeArrayHeader(2)
+                    .writeUInt(1)
+                    .writeMapHeader(1)
+                    .writeBytes(new byte[32])
+                    .writeUInt(1)
+                    .toByteArray()));
+    assertEquals(32, exact.references().getFirst().txHash().length);
   }
 
   @Test
@@ -113,8 +157,7 @@ final class DemoLeiosFetchTest {
     byte[] hash = new byte[32];
     java.util.Arrays.fill(hash, (byte) 0xAB);
     byte[] encoded =
-        new DemoLeiosFetch.BlockTxsRequest(
-                new DemoPoint(9, hash), DemoLeiosFetch.selectFirst(3))
+        new DemoLeiosFetch.BlockTxsRequest(new DemoPoint(9, hash), DemoLeiosFetch.selectFirst(3))
             .encode();
     byte[] expected = new byte[2 + 2 + 2 + 32 + 1 + 1 + 9 + 1];
     int i = 0;
@@ -176,8 +219,7 @@ final class DemoLeiosFetchTest {
     new DemoPoint(1, h(6)).encode(w);
     w.beginIndefiniteMap();
     w.writeEncoded(new byte[] {0x19, 0x00, 0x00}); // word16 chunk 0
-    w.writeEncoded(
-        new byte[] {0x1B, (byte) 0x80, 0, 0, 0, 0, 0, 0, 0}); // word64 bitmap: index 0
+    w.writeEncoded(new byte[] {0x1B, (byte) 0x80, 0, 0, 0, 0, 0, 0, 0}); // word64 bitmap: index 0
     w.writeBreak();
     var back =
         assertInstanceOf(
@@ -222,11 +264,9 @@ final class DemoLeiosFetchTest {
     // leiosEbBytesSize = cborIntBytesSize(n) + Σ(34 + cborIntBytesSize(size)) — MINIMAL int widths
     // (1/2/3/5), NOT the fixed-word32 wire-body length. Goldens across the width boundaries:
     // one ref of size 23 (1-byte int): 1 + (34 + 1) = 36.
-    assertEquals(
-        36, DemoLeiosFetch.announcedEbSize(List.of(new DemoLeiosFetch.TxRef(h(1), 23))));
+    assertEquals(36, DemoLeiosFetch.announcedEbSize(List.of(new DemoLeiosFetch.TxRef(h(1), 23))));
     // one ref of size 255 (2-byte int): 1 + (34 + 2) = 37.
-    assertEquals(
-        37, DemoLeiosFetch.announcedEbSize(List.of(new DemoLeiosFetch.TxRef(h(1), 255))));
+    assertEquals(37, DemoLeiosFetch.announcedEbSize(List.of(new DemoLeiosFetch.TxRef(h(1), 255))));
     // one ref of size 65_535 (3-byte int): 1 + (34 + 3) = 38.
     assertEquals(
         38, DemoLeiosFetch.announcedEbSize(List.of(new DemoLeiosFetch.TxRef(h(1), 65_535))));

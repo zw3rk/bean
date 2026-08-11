@@ -236,7 +236,12 @@ public final class DijkstraTx {
     long i = 0;
     while (indef ? !r.tryReadBreak() : i < n) {
       i++;
-      int key = (int) r.readUInt();
+      long wireKey = r.readUInt();
+      if (wireKey < 0 || wireKey > Integer.MAX_VALUE) {
+        throw new IllegalStateException(
+            "Dijkstra transaction body key out of range: " + Long.toUnsignedString(wireKey));
+      }
+      int key = (int) wireKey;
       // A sub_transaction_body forbids the fee + collateral keys (their single instance is the
       // parent's) by PRESENCE — an explicit `2: 0` is still a forbidden fee key. Reject before
       // reading the value so the level asymmetry is enforced exactly where upstream's picker does.

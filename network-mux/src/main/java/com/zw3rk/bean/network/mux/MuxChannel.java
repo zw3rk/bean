@@ -49,6 +49,9 @@ public final class MuxChannel {
    */
   public static final int MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 
+  /** TxSubmission2's protocol-specific inbound reassembly ceiling, including its 10% margin. */
+  public static final int TX_SUBMISSION2_MAX_MESSAGE_BYTES = 721_424;
+
   /**
    * Per-mini-protocol inbound reassembly cap (the un-decoded bytes a peer can make us hold before
    * we tear the channel down) for the <b>Node-to-Node</b> protocols — the ouroboros-network {@code
@@ -68,7 +71,7 @@ public final class MuxChannel {
       case 0 -> 5_760; // Handshake (N2N + N2C): 4 * 1440
       case 2 -> 462_000; // ChainSync
       case 3 -> 23_068_694; // BlockFetch
-      case 4 -> 721_424; // TxSubmission2
+      case 4 -> TX_SUBMISSION2_MAX_MESSAGE_BYTES;
       case 8 -> 1_408; // KeepAlive
       case 10 -> 5_760; // PeerSharing: 4 * 1440 (≤255 addrs * 16B, one TCP initial window)
       default -> MAX_MESSAGE_BYTES; // N2C (5/6/7/9) + unknown

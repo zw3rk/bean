@@ -94,6 +94,33 @@ final class LeiosCodecTest {
     assertThrows(RuntimeException.class, () -> EndorserBlock.decode(truncated));
   }
 
+  @Test
+  void endorserBlockRejectsDeclaredReferenceCountAboveTheMuxCap() {
+    byte[] tinyHugeMap =
+        new CborWriter().writeMapHeader((long) EndorserBlock.MAX_REFERENCES + 1).toByteArray();
+    CborException ex = assertThrows(CborException.class, () -> EndorserBlock.decode(tinyHugeMap));
+    assertTrue(ex.getMessage().contains("reference limit"), ex.getMessage());
+  }
+
+  @Test
+  void endorserBlockTransactionIdsMustBeExactly32Bytes() {
+    for (int length : new int[] {31, 33}) {
+      byte[] malformed =
+          new CborWriter()
+              .writeMapHeader(1)
+              .writeBytes(new byte[length])
+              .writeUInt(1)
+              .toByteArray();
+      CborException ex = assertThrows(CborException.class, () -> EndorserBlock.decode(malformed));
+      assertTrue(ex.getMessage().contains("32 bytes"), ex.getMessage());
+    }
+
+    EndorserBlock exact =
+        EndorserBlock.decode(
+            new CborWriter().writeMapHeader(1).writeBytes(new byte[32]).writeUInt(1).toByteArray());
+    assertEquals(32, exact.references().getFirst().txHash().length);
+  }
+
   // ---- LeiosVote ------------------------------------------------------------
 
   @Test
