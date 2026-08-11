@@ -117,6 +117,9 @@ public final class BlockFetchServer {
       // peer disconnected / channel closed (also a send after the peer left) — expected, quiet
     } catch (OwnerCallbackFailure ownerFailure) {
       // The owner capability failed. End this responder, but do not attribute it to the peer.
+    } catch (BodyDisappearedAfterPreflight localReorg) {
+      // The range was complete during preflight, but our local chain rolled back before the body
+      // stream read it. End this now-invalid batch without charging the requesting peer.
     } catch (RuntimeException violation) {
       // F1: malformed / out-of-protocol request from the untrusted peer — end cleanly (MUX-W2),
       // attributing the violation to the peer so it is logged + counted (peer de-peerable).
@@ -146,10 +149,7 @@ public final class BlockFetchServer {
         for (Point point : serve.points()) {
           byte[] block =
               owner(() -> reader.block(point))
-                  .orElseThrow(
-                      () ->
-                          new IllegalStateException(
-                              "block-fetch range body disappeared after preflight at " + point));
+                  .orElseThrow(() -> new BodyDisappearedAfterPreflight(point));
           // Egress guard: re-frame a non-segregated Dijkstra body's tx array to the canonical
           // framing so bean never forwards an indefinite-corrupted body (one byte short of its
           // header's committed hash) downstream. A no-op for Conway / segregated /
@@ -245,6 +245,13 @@ public final class BlockFetchServer {
   private static final class OwnerCallbackFailure extends RuntimeException {
     private OwnerCallbackFailure(RuntimeException cause) {
       super(cause);
+    }
+  }
+
+  /** Typed local-chain race: a rollback removed a body after a successful range preflight. */
+  private static final class BodyDisappearedAfterPreflight extends RuntimeException {
+    private BodyDisappearedAfterPreflight(Point point) {
+      super("block-fetch range body disappeared after preflight at " + point);
     }
   }
 }

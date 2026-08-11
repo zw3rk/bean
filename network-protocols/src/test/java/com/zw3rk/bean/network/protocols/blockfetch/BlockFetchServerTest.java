@@ -27,6 +27,7 @@ import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
+import com.zw3rk.bean.network.protocols.ProtocolViolationType;
 import com.zw3rk.bean.network.protocols.Tip;
 import java.io.IOException;
 import java.io.PipedInputStream;
@@ -36,6 +37,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -61,17 +65,26 @@ final class BlockFetchServerTest {
   }
 
   private BlockFetchClient connect(ChainReader chain) throws IOException {
+    startServer(chain, ProtocolViolationLog.shared());
+    return new BlockFetchClient(clientMux.channel(MiniProtocolId.BLOCK_FETCH));
+  }
+
+  private Thread startServer(ChainReader chain, ProtocolViolationLog violations)
+      throws IOException {
     PipedInputStream clientIn = new PipedInputStream(1 << 16);
     PipedInputStream serverIn = new PipedInputStream(1 << 16);
     clientMux = new Mux(new StreamBearer(clientIn, new PipedOutputStream(serverIn)));
     serverMux = new Mux(new StreamBearer(serverIn, new PipedOutputStream(clientIn)));
     clientMux.start();
     serverMux.start();
-    Thread.ofVirtual()
+    return Thread.ofVirtual()
         .start(
-            new BlockFetchServer(serverMux.responderChannel(MiniProtocolId.BLOCK_FETCH), chain)
+            new BlockFetchServer(
+                    serverMux.responderChannel(MiniProtocolId.BLOCK_FETCH),
+                    chain,
+                    "peer",
+                    violations)
                 ::run);
-    return new BlockFetchClient(clientMux.channel(MiniProtocolId.BLOCK_FETCH));
   }
 
   /** The wrapped on-the-wire form of an inner block, for comparison. */
@@ -217,21 +230,7 @@ final class BlockFetchServerTest {
           }
         };
     ProtocolViolationLog violations = ProtocolViolationLog.counting(ignored -> {});
-    PipedInputStream clientIn = new PipedInputStream(1 << 16);
-    PipedInputStream serverIn = new PipedInputStream(1 << 16);
-    clientMux = new Mux(new StreamBearer(clientIn, new PipedOutputStream(serverIn)));
-    serverMux = new Mux(new StreamBearer(serverIn, new PipedOutputStream(clientIn)));
-    clientMux.start();
-    serverMux.start();
-    Thread responder =
-        Thread.ofVirtual()
-            .start(
-                new BlockFetchServer(
-                        serverMux.responderChannel(MiniProtocolId.BLOCK_FETCH),
-                        failingOwner,
-                        "peer",
-                        violations)
-                    ::run);
+    Thread responder = startServer(failingOwner, violations);
 
     clientMux
         .channel(MiniProtocolId.BLOCK_FETCH)
@@ -240,6 +239,82 @@ final class BlockFetchServerTest {
 
     assertTrue(!responder.isAlive());
     assertEquals(0, violations.total());
+  }
+
+  @Test
+  @Timeout(15)
+  void bodyDisappearingAfterPreflightIsALocalReorgNotAPeerViolation() throws Exception {
+    FakeChain chain = new FakeChain(2);
+    CountDownLatch servingBody = new CountDownLatch(1);
+    CountDownLatch rollbackComplete = new CountDownLatch(1);
+    AtomicBoolean rolledBack = new AtomicBoolean();
+    ChainReader reorging =
+        new ChainReader() {
+          @Override
+          public Tip tip() {
+            return chain.tip();
+          }
+
+          @Override
+          public Optional<Point> findIntersect(List<Point> candidates) {
+            return chain.findIntersect(candidates);
+          }
+
+          @Override
+          public Optional<ServedHeader> nextHeader(Point cursor) {
+            return chain.nextHeader(cursor);
+          }
+
+          @Override
+          public Optional<byte[]> peekBlock(Point point) {
+            return chain.block(point); // preflight sees the complete range
+          }
+
+          @Override
+          public Optional<byte[]> block(Point point) {
+            servingBody.countDown(); // serveRange has completed preflight and sent StartBatch
+            try {
+              if (!rollbackComplete.await(2, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("test rollback was not released");
+              }
+            } catch (InterruptedException interrupted) {
+              Thread.currentThread().interrupt();
+              throw new IllegalStateException("test interrupted", interrupted);
+            }
+            return rolledBack.get() ? Optional.empty() : chain.block(point);
+          }
+        };
+
+    ProtocolViolationLog violations = ProtocolViolationLog.counting(ignored -> {});
+    Thread responder = startServer(reorging, violations);
+
+    clientMux
+        .channel(MiniProtocolId.BLOCK_FETCH)
+        .send(BlockFetch.requestRange(chain.point(0), chain.point(1)));
+    assertTrue(servingBody.await(2, TimeUnit.SECONDS), "serve is latched after preflight");
+    rolledBack.set(true); // local rollback removes the preflighted body
+    rollbackComplete.countDown();
+    responder.join(2_000);
+
+    assertTrue(!responder.isAlive(), "the invalidated local batch ends cleanly");
+    assertEquals(0, violations.total(), "a local reorg is never charged to the requesting peer");
+  }
+
+  @Test
+  @Timeout(15)
+  void malformedPeerRequestRemainsAChargedProtocolViolation() throws Exception {
+    FakeChain chain = new FakeChain(1);
+    ProtocolViolationLog violations = ProtocolViolationLog.counting(ignored -> {});
+    Thread responder = startServer(chain, violations);
+
+    clientMux
+        .channel(MiniProtocolId.BLOCK_FETCH)
+        .send(new CborWriter().writeArrayHeader(1).writeUInt(99).toByteArray());
+    responder.join(2_000);
+
+    assertTrue(!responder.isAlive());
+    assertEquals(1, violations.total());
+    assertEquals(1, violations.count(ProtocolViolationType.PROTOCOL_STATE));
   }
 
   /** A small in-memory chain of {@code n} blocks for the server to serve. */
