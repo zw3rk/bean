@@ -45,7 +45,8 @@ public record UtxoEntry(
     WitnessSet.NativeScriptWitness referenceNativeScript,
     byte[] referenceScriptHash,
     Transaction.Output.OutputDatum datum,
-    int refScriptSize) {
+    int refScriptSize,
+    Addresses.PaymentAddress paymentAddress) {
 
   /** An entry without staking/refscript/datum (the common pre-phase-2 form). */
   public UtxoEntry(long coin, Credential paymentCredential, MultiAsset assets) {
@@ -143,18 +144,32 @@ public record UtxoEntry(
       byte[] referenceScriptHash,
       Transaction.Output.OutputDatum datum,
       int refScriptSize) {
-    this.coin = coin;
-    this.paymentCredential = paymentCredential;
-    this.stakingCredential = stakingCredential;
-    this.assets = assets;
-    this.referenceScript = referenceScript;
-    this.referenceNativeScript = referenceNativeScript;
+    this(
+        coin,
+        paymentCredential,
+        stakingCredential,
+        assets,
+        referenceScript,
+        referenceNativeScript,
+        referenceScriptHash,
+        datum,
+        refScriptSize,
+        paymentCredential == null
+            ? Addresses.UNKNOWN_PAYMENT_ADDRESS
+            : new Addresses.PaymentAddress.Shelley(paymentCredential));
+  }
+
+  /**
+   * Full form with exact discriminated address-authorization fields for bootstrap validation.
+   * Legacy constructors synthesize a Shelley or unknown marker from their nullable credential; they
+   * do not reconstruct literal raw address bytes.
+   */
+  public UtxoEntry {
     // Defensive copy (CLAUDE.md byte[]-in-record rule); the referenceScriptHash() accessor returns
     // this internal array by reference and callers must treat it as read-only. Cloning here in the
     // canonical constructor protects every delegating constructor.
-    this.referenceScriptHash = referenceScriptHash == null ? null : referenceScriptHash.clone();
-    this.datum = datum;
-    this.refScriptSize = refScriptSize;
+    referenceScriptHash = referenceScriptHash == null ? null : referenceScriptHash.clone();
+    paymentAddress = paymentAddress == null ? Addresses.UNKNOWN_PAYMENT_ADDRESS : paymentAddress;
   }
 
   /** An entry with a coin but no resolved credential or assets (e.g. a synthetic test input). */

@@ -79,7 +79,8 @@ public final class LedgerDbBlockSink implements BlockSink {
                   out.referenceNativeScript(),
                   out.referenceScriptHash(),
                   out.datum(),
-                  out.refScriptSize()));
+                  out.refScriptSize(),
+                  Addresses.decodePaymentAddress(out.address())));
         }
       }
     }

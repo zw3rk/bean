@@ -16,9 +16,13 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborReader;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteOrder;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.zip.CRC32;
 
 /**
  * Extract the payment {@link Credential} from a Cardano address.
@@ -50,6 +54,155 @@ public final class Addresses {
   private static final int PAYMENT_SCRIPT_BIT = 0x10; // header bit 4
   private static final int NETWORK_NIBBLE = 0x0F; // header low nibble = network id
   private static final int BASE_ADDRESS_LEN = 57; // header + 28-byte payment + 28-byte stake
+
+  /**
+   * A discriminated payment-address decode. A valid bootstrap address can never be confused with
+   * short/malformed bytes or with an entry whose legacy constructor retained no address.
+   */
+  public sealed interface PaymentAddress
+      permits PaymentAddress.Shelley,
+          PaymentAddress.Bootstrap,
+          PaymentAddress.Malformed,
+          PaymentAddress.Unknown {
+
+    /** A valid Shelley output address and its payment credential. */
+    record Shelley(Credential credential) implements PaymentAddress {}
+
+    /** A CRC-valid Byron address with its exact root, attributes, type, and Shelley network id. */
+    record Bootstrap(byte[] root, byte[] attributesCbor, int addressType, int networkId)
+        implements PaymentAddress {
+      public Bootstrap {
+        root = root.clone();
+        attributesCbor = attributesCbor.clone();
+      }
+
+      @Override
+      public byte[] root() {
+        return root.clone();
+      }
+
+      @Override
+      public byte[] attributesCbor() {
+        return attributesCbor.clone();
+      }
+    }
+
+    /** Address bytes that are neither a valid Shelley output address nor a valid Byron address. */
+    record Malformed(byte[] raw, String reason) implements PaymentAddress {
+      public Malformed {
+        raw = raw.clone();
+      }
+
+      @Override
+      public byte[] raw() {
+        return raw.clone();
+      }
+    }
+
+    /** A legacy/synthetic UTxO entry whose constructor supplied no raw output address. */
+    record Unknown() implements PaymentAddress {}
+  }
+
+  /** Shared non-null marker for legacy/synthetic UTxO entries with no retained raw address. */
+  public static final PaymentAddress UNKNOWN_PAYMENT_ADDRESS = new PaymentAddress.Unknown();
+
+  /**
+   * Decode one raw output address without throwing. This is deliberately separate from {@link
+   * #paymentCredentialOf(byte[])}: the legacy accessor preserves its old nullable contract, while
+   * validation that needs Byron semantics consumes this exhaustive result.
+   */
+  public static PaymentAddress decodePaymentAddress(byte[] address) {
+    if (address == null || address.length == 0) {
+      return malformed(address, "address is empty");
+    }
+    if ((address[0] & 0xff) == 0x82) {
+      return decodeBootstrapAddress(address);
+    }
+    int type = (address[0] & 0xff) >>> 4;
+    boolean validLength =
+        switch (type) {
+          case 0, 1, 2, 3 -> address.length == BASE_ADDRESS_LEN;
+          case 4, 5 -> address.length >= 32;
+          case 6, 7 -> address.length == 29;
+          default -> false;
+        };
+    if (!validLength) {
+      return malformed(address, "invalid Shelley output address shape");
+    }
+    return new PaymentAddress.Shelley(paymentCredentialOf(address));
+  }
+
+  private static PaymentAddress decodeBootstrapAddress(byte[] address) {
+    try {
+      CborReader outer = new CborReader(MemorySegment.ofArray(address));
+      if (outer.readArrayHeader() != 2) {
+        throw new IllegalStateException("bootstrap address must contain two fields");
+      }
+      byte[] payload = outer.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
+      long encodedCrc = outer.readUInt();
+      if (Long.compareUnsigned(encodedCrc, 0xffff_ffffL) > 0 || outer.hasRemaining()) {
+        throw new IllegalStateException("invalid bootstrap address envelope");
+      }
+      CRC32 crc = new CRC32();
+      crc.update(payload);
+      if (crc.getValue() != encodedCrc) {
+        throw new IllegalStateException("bootstrap address CRC mismatch");
+      }
+
+      CborReader inner = new CborReader(MemorySegment.ofArray(payload));
+      if (inner.readArrayHeader() != 3) {
+        throw new IllegalStateException("bootstrap address payload must contain three fields");
+      }
+      byte[] root = inner.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      if (root.length != 28) {
+        throw new IllegalStateException("bootstrap address root must be 28 bytes");
+      }
+      byte[] attributes = inner.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      int networkId = bootstrapNetworkId(attributes);
+      long addressType = inner.readUInt();
+      if ((addressType != 0 && addressType != 2) || inner.hasRemaining()) {
+        throw new IllegalStateException("invalid bootstrap address type or trailing bytes");
+      }
+      return new PaymentAddress.Bootstrap(root, attributes, (int) addressType, networkId);
+    } catch (RuntimeException malformed) {
+      return malformed(
+          address,
+          malformed.getMessage() == null
+              ? malformed.getClass().getSimpleName()
+              : malformed.getMessage());
+    }
+  }
+
+  /** Mainnet has no network-magic attribute; key 2 identifies every Byron testnet address. */
+  private static int bootstrapNetworkId(byte[] attributes) {
+    CborReader reader = new CborReader(MemorySegment.ofArray(attributes));
+    long size = reader.readMapHeader();
+    int networkId = 1;
+    Set<Long> seen = new HashSet<>();
+    for (long index = 0; size < 0 ? !reader.tryReadBreak() : index < size; index++) {
+      long key = reader.readUInt();
+      if (Long.compareUnsigned(key, 0xffL) > 0 || !seen.add(key)) {
+        throw new IllegalStateException("invalid bootstrap address attribute key");
+      }
+      byte[] value = reader.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      if (key == 2) {
+        CborReader magic = new CborReader(MemorySegment.ofArray(value));
+        long protocolMagic = magic.readUInt();
+        if (Long.compareUnsigned(protocolMagic, 0xffff_ffffL) > 0 || magic.hasRemaining()) {
+          throw new IllegalStateException("invalid bootstrap network-magic attribute");
+        }
+        networkId = 0;
+      }
+    }
+    if (reader.hasRemaining()) {
+      throw new IllegalStateException("trailing bytes after bootstrap address attributes");
+    }
+    return networkId;
+  }
+
+  private static PaymentAddress.Malformed malformed(byte[] raw, String reason) {
+    return new PaymentAddress.Malformed(raw == null ? new byte[0] : raw, reason);
+  }
 
   /**
    * The network id in a CIP-19 address header's low nibble (0 = testnet, 1 = mainnet), or {@code

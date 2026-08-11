@@ -55,7 +55,8 @@ final class ConwayOutputCodec {
         o.referenceNativeScript(),
         o.referenceScriptHash(),
         o.datum(),
-        referenceScriptSize(conwayTxOut));
+        referenceScriptSize(conwayTxOut),
+        Addresses.decodePaymentAddress(o.address()));
   }
 
   /**

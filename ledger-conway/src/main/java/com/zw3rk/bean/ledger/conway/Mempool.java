@@ -617,6 +617,9 @@ public final class Mempool {
   // ADR-05/06/07 owner-gated posture, mirrored on every validator this mempool constructs.
   private boolean scriptPlanEnforce = ScriptPurposePlan.enforcementConfigured();
 
+  // ADR-04 owner-gated posture, mirrored on every validator this mempool constructs.
+  private boolean bootstrapWitnessEnforce = false;
+
   /**
    * The base UTxO the working overlay is layered over (POOL-1/POOL-4). In a full node this is the
    * <em>live</em> view kept current by followed blocks, so re-wrapping it on {@link #revalidate()}
@@ -852,6 +855,14 @@ public final class Mempool {
     }
   }
 
+  /** Enable or disable authoritative Byron/bootstrap witness checks (default: disabled). */
+  public synchronized void setBootstrapWitnessEnforce(boolean enforce) {
+    this.bootstrapWitnessEnforce = enforce;
+    if (validator != null) {
+      validator.setBootstrapWitnessEnforce(enforce);
+    }
+  }
+
   /**
    * Wire the live reward-account state (#204) used to enforce the withdrawal drain rule at
    * admission and on every revalidation pass. A node that admits withdrawal-bearing transactions
@@ -1034,6 +1045,7 @@ public final class Mempool {
             : new LedgerValidator(utxoView, params, networkId, slotTime);
     v.setRewardAccounts(rewardAccounts);
     v.setScriptPlanEnforce(scriptPlanEnforce);
+    v.setBootstrapWitnessEnforce(bootstrapWitnessEnforce);
     if (certStateRequired) {
       v.requireCertState();
     }

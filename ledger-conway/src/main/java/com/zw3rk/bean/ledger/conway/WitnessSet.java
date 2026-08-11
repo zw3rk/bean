@@ -16,6 +16,10 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.crypto.Sha3;
+import java.io.ByteArrayOutputStream;
 import java.util.List;
 
 /**
@@ -25,16 +29,19 @@ import java.util.List;
  *   transaction_witness_set =
  *     { 0: [* vkeywitness]
  *     , 1: [* native_script]
- *     , 2: [* plutus_v1_script]
- *     , 3: [* plutus_data]
- *     , 4: [* redeemer]
- *     , 5: [* plutus_v2_script]
- *     , 6: [* plutus_v3_script]
+ *     , 2: [* bootstrap_witness]
+ *     , 3: [* plutus_v1_script]
+ *     , 4: [* plutus_data]
+ *     , 5: redeemers
+ *     , 6: [* plutus_v2_script]
+ *     , 7: [* plutus_v3_script]
  *     , ... }
  * </pre>
  */
 public record WitnessSet(
     List<VkeyWitness> vkeyWitnesses,
+    List<BootstrapWitness> bootstrapWitnesses,
+    boolean bootstrapWitnessesPresent,
     List<NativeScriptWitness> nativeScripts,
     List<PlutusScript> plutusV1Scripts,
     List<PlutusScript> plutusV2Scripts,
@@ -42,14 +49,79 @@ public record WitnessSet(
     List<byte[]> plutusDatums, // raw CBOR Plutus Data; elements are read-only decoder references
     List<Redeemer> redeemers) {
 
+  /** Preserve key-2 presence and keep its newly retained decoded list immutable. */
+  public WitnessSet {
+    bootstrapWitnesses = List.copyOf(bootstrapWitnesses);
+  }
+
   /** Convenience: a witness set with only vkey witnesses. */
   public WitnessSet(List<VkeyWitness> vkeyWitnesses) {
-    this(vkeyWitnesses, List.of(), List.of(), List.of(), List.of(), List.of(), List.of());
+    this(
+        vkeyWitnesses,
+        List.of(),
+        false,
+        List.of(),
+        List.of(),
+        List.of(),
+        List.of(),
+        List.of(),
+        List.of());
   }
 
   /** Convenience: vkey + native scripts, no Plutus. */
   public WitnessSet(List<VkeyWitness> vkeyWitnesses, List<NativeScriptWitness> nativeScripts) {
-    this(vkeyWitnesses, nativeScripts, List.of(), List.of(), List.of(), List.of(), List.of());
+    this(
+        vkeyWitnesses,
+        List.of(),
+        false,
+        nativeScripts,
+        List.of(),
+        List.of(),
+        List.of(),
+        List.of(),
+        List.of());
+  }
+
+  /** Back-compatible full construction without bootstrap witnesses. */
+  public WitnessSet(
+      List<VkeyWitness> vkeyWitnesses,
+      List<NativeScriptWitness> nativeScripts,
+      List<PlutusScript> plutusV1Scripts,
+      List<PlutusScript> plutusV2Scripts,
+      List<PlutusScript> plutusV3Scripts,
+      List<byte[]> plutusDatums,
+      List<Redeemer> redeemers) {
+    this(
+        vkeyWitnesses,
+        List.of(),
+        nativeScripts,
+        plutusV1Scripts,
+        plutusV2Scripts,
+        plutusV3Scripts,
+        plutusDatums,
+        redeemers);
+  }
+
+  /** Full construction with bootstrap witnesses; a non-empty list represents a present key 2. */
+  public WitnessSet(
+      List<VkeyWitness> vkeyWitnesses,
+      List<BootstrapWitness> bootstrapWitnesses,
+      List<NativeScriptWitness> nativeScripts,
+      List<PlutusScript> plutusV1Scripts,
+      List<PlutusScript> plutusV2Scripts,
+      List<PlutusScript> plutusV3Scripts,
+      List<byte[]> plutusDatums,
+      List<Redeemer> redeemers) {
+    this(
+        vkeyWitnesses,
+        bootstrapWitnesses,
+        !bootstrapWitnesses.isEmpty(),
+        nativeScripts,
+        plutusV1Scripts,
+        plutusV2Scripts,
+        plutusV3Scripts,
+        plutusDatums,
+        redeemers);
   }
 
   /**
@@ -76,6 +148,88 @@ public record WitnessSet(
     public VkeyWitness {
       vkey = vkey.clone();
       signature = signature.clone();
+    }
+  }
+
+  /**
+   * A decoded witness-set key-2 item. Malformed items remain represented while the owner gate is
+   * off, so merely preserving the formerly-discarded field does not change established acceptance.
+   */
+  public sealed interface BootstrapWitness
+      permits BootstrapWitness.Valid, BootstrapWitness.Malformed {
+
+    /**
+     * A typed Shelley bootstrap witness: {@code [vkey32, signature64, chainCode, attributes]}.
+     *
+     * <p>The address root and signature domain follow cardano-ledger revision {@code
+     * 9edd1c664054803348e5f9edfa13529e4e844284}, {@code
+     * libs/cardano-ledger-core/src/Cardano/Ledger/Keys/Bootstrap.hs}. They compose the repository's
+     * existing Ed25519, SHA3-256, and Blake2b-224 primitives; no cryptographic primitive is
+     * implemented here.
+     */
+    record Valid(byte[] vkey, byte[] signature, byte[] chainCode, byte[] attributesCbor)
+        implements BootstrapWitness {
+
+      public Valid {
+        vkey = vkey.clone();
+        signature = signature.clone();
+        chainCode = chainCode.clone();
+        attributesCbor = attributesCbor.clone();
+      }
+
+      @Override
+      public byte[] vkey() {
+        return vkey.clone();
+      }
+
+      @Override
+      public byte[] signature() {
+        return signature.clone();
+      }
+
+      @Override
+      public byte[] chainCode() {
+        return chainCode.clone();
+      }
+
+      @Override
+      public byte[] attributesCbor() {
+        return attributesCbor.clone();
+      }
+
+      /** Verify Ed25519 over the exact 32-byte transaction-body hash. */
+      public boolean verifySignature(byte[] transactionBodyHash) {
+        return transactionBodyHash != null
+            && transactionBodyHash.length == 32
+            && Ed25519.verify(vkey, transactionBodyHash, signature);
+      }
+
+      /**
+       * Rebuild the Byron address root bound by this witness's vkey, chain code, and attributes.
+       */
+      public byte[] addressRoot() {
+        // CBOR [ATVerKey(0), VerKeyASD([0, XPub(vkey || chainCode)]), attributes].
+        // Pre-PV12 hashes the exact decoded chain-code bytes; PV>=12 constrains them to 32 bytes.
+        byte[] prefix = {(byte) 0x83, 0x00, (byte) 0x82, 0x00, 0x58, 0x40};
+        ByteArrayOutputStream preimage = new ByteArrayOutputStream();
+        preimage.writeBytes(prefix);
+        preimage.writeBytes(vkey);
+        preimage.writeBytes(chainCode);
+        preimage.writeBytes(attributesCbor);
+        return Blake2b.hash224(Sha3.hash256(preimage.toByteArray()));
+      }
+    }
+
+    /** A key-2 item that cannot be decoded as the four-field bootstrap witness record. */
+    record Malformed(byte[] raw, String reason) implements BootstrapWitness {
+      public Malformed {
+        raw = raw.clone();
+      }
+
+      @Override
+      public byte[] raw() {
+        return raw.clone();
+      }
     }
   }
 

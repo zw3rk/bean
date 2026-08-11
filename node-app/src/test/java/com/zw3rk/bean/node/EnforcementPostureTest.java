@@ -106,6 +106,16 @@ final class EnforcementPostureTest {
   }
 
   @Test
+  void bootstrapWitnessEnforcementRequiresGlobalAndOwnerGates() {
+    assertFalse(EnforcementPosture.resolveBootstrapWitnesses(true, null));
+    assertFalse(EnforcementPosture.resolveBootstrapWitnesses(true, "false"));
+    assertFalse(
+        EnforcementPosture.resolveBootstrapWitnesses(false, "true"),
+        "the global monitor posture still wins");
+    assertTrue(EnforcementPosture.resolveBootstrapWitnesses(true, "true"));
+  }
+
+  @Test
   void singularPeerIsGrammatical() {
     assertTrue(EnforcementPosture.banner(true, true, 1, true).contains("multi-peer (1 peer)"));
   }

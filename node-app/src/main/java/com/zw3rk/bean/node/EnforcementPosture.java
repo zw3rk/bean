@@ -80,6 +80,14 @@ public final class EnforcementPosture {
   }
 
   /**
+   * Bootstrap-witness enforcement changes transaction acceptance. It therefore requires both the
+   * global enforce posture and the explicit ADR-04 owner property, and is default-OFF.
+   */
+  public static boolean resolveBootstrapWitnesses(boolean enforce, String override) {
+    return enforce && override != null && Boolean.parseBoolean(override);
+  }
+
+  /**
    * Render the posture banner.
    *
    * @param enforce the {@code BEAN_ENFORCE_VALIDATION} / {@code --enforce-validation} flag

@@ -310,6 +310,9 @@ public final class FullNodeMain {
     boolean enforcePinnedSnapshotRoots =
         EnforcementPosture.resolvePinnedSnapshotRoots(
             enforceValidation, System.getProperty("cardano.bean.snapshot-roots.enforce"));
+    boolean enforceBootstrapWitnesses =
+        EnforcementPosture.resolveBootstrapWitnesses(
+            enforceValidation, System.getProperty("cardano.bean.bootstrap-witness.enforce"));
     List<String> peers = cfg.peers();
     // The configured --peers roots, captured before `peers` is reassigned to the governor sample
     // below (ledger-peer churn). The SHADOW-stage peer-governor treats these as local roots.
@@ -416,6 +419,7 @@ public final class FullNodeMain {
     // unset keeps the CIP-0164-pinned leios size (24_090_112) / the 4 MiB off-Leios default.
     mempoolBytes = FullNodeMain.overriddenMempoolBytes(mempoolBytes);
     Mempool mempool = Mempool.witnessesValid(mempoolBytes);
+    mempool.setBootstrapWitnessEnforce(enforceBootstrapWitnesses);
     // Fix 2 (tx-count shed-cap, ops/stress-test knob) — disabled (0, unbounded by count) unless an
     // operator sets -Dcardano.bean.mempool.txcount=<N>; a zero-behaviour-change default.
     mempool.setMaxTxCount(FullNodeMain.overriddenMempoolTxCount());
@@ -511,6 +515,7 @@ public final class FullNodeMain {
           snapshotUtxo.liveView(), pparams, networkId, SlotTime.forNetwork(network));
       blockValidator =
           new BlockValidator(snapshotUtxo.liveView(), pparams, networkId, enforceValidation);
+      blockValidator.setBootstrapWitnessEnforce(enforceBootstrapWitnesses);
       // Phase-2: convert validity-interval slots → POSIX time in the ScriptContext (the ledger's
       // unit) so time-checking validators agree with the network.
       blockValidator.setSlotTime(SlotTime.forNetwork(network));
@@ -3067,6 +3072,12 @@ public final class FullNodeMain {
                   : "OFF (set -D"
                       + StrictWireValidation.ENFORCE_PROPERTY
                       + "=true only after reject-differential clearance)"));
+      System.out.println(
+          " bootstrap-witness: "
+              + (enforceBootstrapWitnesses
+                  ? "ENFORCE (global + owner-gated Byron input authorization)"
+                  : "OFF (requires global enforce and"
+                      + " -Dcardano.bean.bootstrap-witness.enforce=true)"));
       System.out.println(
           " chain-extension: "
               + (enforceExactChainExtensions

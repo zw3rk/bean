@@ -18,8 +18,11 @@ package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -174,6 +177,76 @@ final class LedgerSnapshotTest {
         encoded,
         LedgerSnapshot.encode(tip, Map.of(in(0x10), decoded)),
         "native reference scripts retain deterministic v2 snapshot encoding");
+  }
+
+  @Test
+  void roundTripsBootstrapAuthorizationAddress() {
+    Addresses.PaymentAddress.Bootstrap address =
+        new Addresses.PaymentAddress.Bootstrap(
+            fill(28, 0x42), new byte[] {(byte) 0xa1, 0x02, 0x41, 0x00}, 0, 0);
+    UtxoEntry entry =
+        new UtxoEntry(1_000, null, null, MultiAsset.EMPTY, null, null, null, null, 0, address);
+    LedgerPoint tip = new LedgerPoint(302, fill(32, 0xED));
+
+    byte[] encoded = LedgerSnapshot.encode(tip, Map.of(in(0x11), entry));
+    UtxoEntry decoded = LedgerSnapshot.decode(encoded).utxo().get(in(0x11));
+    Addresses.PaymentAddress.Bootstrap decodedAddress =
+        assertInstanceOf(Addresses.PaymentAddress.Bootstrap.class, decoded.paymentAddress());
+
+    assertArrayEquals(address.root(), decodedAddress.root());
+    assertArrayEquals(address.attributesCbor(), decodedAddress.attributesCbor());
+    assertEquals(address.addressType(), decodedAddress.addressType());
+    assertEquals(address.networkId(), decodedAddress.networkId());
+    assertArrayEquals(encoded, LedgerSnapshot.encode(tip, Map.of(in(0x11), decoded)));
+  }
+
+  @Test
+  void legacySnapshotsReloadButBootstrapEnforcementFailsClosedWithoutAuthorizationFields() {
+    for (int version : new int[] {1, 2}) {
+      Transaction.Input input = in(0x12 + version);
+      CborWriter writer =
+          new CborWriter()
+              .writeArrayHeader(4)
+              .writeUInt(version)
+              .writeUInt(303)
+              .writeBytes(fill(32, 0xEC))
+              .writeArrayHeader(1)
+              .writeArrayHeader(version == 1 ? 6 : 7)
+              .writeBytes(input.txId())
+              .writeUInt(input.index())
+              .writeUInt(1_000)
+              .writeUInt(0)
+              .writeBytes(new byte[0])
+              .writeArrayHeader(0);
+      if (version == 2) {
+        writer
+            .writeArrayHeader(4)
+            .writeUInt(0)
+            .writeBytes(new byte[0])
+            .writeBytes(new byte[0])
+            .writeUInt(0);
+      }
+
+      LedgerSnapshot.Loaded loaded = LedgerSnapshot.decode(writer.toByteArray());
+      assertInstanceOf(
+          Addresses.PaymentAddress.Unknown.class, loaded.utxo().get(input).paymentAddress());
+      byte[] txId = fill(32, 0x44 + version);
+      byte[] outputAddress = fill(29, 0);
+      outputAddress[0] = 0x61;
+      Transaction spend =
+          new Transaction(
+              txId,
+              java.util.List.of(input),
+              java.util.List.of(
+                  new Transaction.Output(outputAddress, Transaction.Value.ada(1_000))),
+              0);
+      LedgerValidator validator = new LedgerValidator(loaded.utxo(), null, 1);
+      validator.setBootstrapWitnessEnforce(true);
+      assertThrows(
+          ValidationException.class,
+          () -> validator.applyTransaction(spend, new WitnessSet(java.util.List.of())),
+          "snapshot v" + version + " cannot silently authorize a null-credential input");
+    }
   }
 
   @Test

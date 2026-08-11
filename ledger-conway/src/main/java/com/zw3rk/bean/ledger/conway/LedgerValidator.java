@@ -125,9 +125,18 @@ public final class LedgerValidator {
   // explicit runtime/test seam. Default OFF until the settled-history differential is clear.
   private boolean scriptPlanEnforce = ScriptPurposePlan.enforcementConfigured();
 
+  // ADR-04 owner gate. Bootstrap witnesses and discriminated Byron addresses are always decoded,
+  // but they affect acceptance only when the node explicitly enables this gate.
+  private boolean bootstrapWitnessEnforce = false;
+
   /** Enable or disable the authoritative script-purpose acceptance checks (default: disabled). */
   public void setScriptPlanEnforce(boolean enforce) {
     this.scriptPlanEnforce = enforce;
+  }
+
+  /** Enable or disable authoritative Byron/bootstrap witness checks (default: disabled). */
+  public void setBootstrapWitnessEnforce(boolean enforce) {
+    this.bootstrapWitnessEnforce = enforce;
   }
 
   /** Wrap a (mutable) UTxO map — typically loaded from a snapshot. */
@@ -1287,29 +1296,38 @@ public final class LedgerValidator {
           "invalid vkey witness in tx " + id(tx),
           badVkeys.isEmpty() ? null : new ConwayApplyTxErr.InvalidWitnesses(badVkeys));
     }
+    Set<String> bootstrapNeededSigners =
+        requireBootstrapWitnesses(tx, witnessSet, bootstrapSpendableInputs(tx));
     HexFormat hex = HEX;
-    Set<String> signers = Witnessing.presentKeyHashHexes(witnessSet);
+    Set<String> nativeScriptSigners = Witnessing.presentKeyHashHexes(witnessSet);
     Map<String, NativeScript> nativeByHash = new HashMap<>();
     for (WitnessSet.NativeScriptWitness nsw : witnessSet.nativeScripts()) {
       nativeByHash.put(hex.formatHex(nsw.scriptHash()), nsw.script());
     }
     List<byte[]> requiredKeys = new ArrayList<>();
-    for (Transaction.Input input : spentInputs) {
+    List<Transaction.Input> neededKeyInputs =
+        bootstrapWitnessEnforce ? bootstrapSpendableInputs(tx) : spentInputs;
+    for (Transaction.Input input : neededKeyInputs) {
       UtxoEntry entry = utxo.get(input);
       if (entry == null) {
         continue; // unresolved (bare test input / not present)
       }
       Credential cred = entry.paymentCredential();
-      if (cred == null) {
-        continue; // Byron: not vkey-witnessed in the Shelley way
-      }
-      if (!cred.isScript()) {
+      if (cred != null && !cred.isScript()) {
         requiredKeys.add(cred.hash()); // key-locked input: its payment key must sign
-      } else {
+      }
+    }
+    for (Transaction.Input input : spentInputs) {
+      UtxoEntry entry = utxo.get(input);
+      if (entry == null) {
+        continue;
+      }
+      Credential cred = entry.paymentCredential();
+      if (cred != null && cred.isScript()) {
         NativeScript script = nativeByHash.get(hex.formatHex(cred.hash()));
         if (script != null
             && !script.satisfied(
-                signers, tx.validityInterval().start(), tx.validityInterval().end())) {
+                nativeScriptSigners, tx.validityInterval().start(), tx.validityInterval().end())) {
           // ScriptWitnessNotValidatingUTXOW (UTXOW Sum 4): the native script(s) that do not
           // validate — by their 28-byte script hash (#102).
           throw new ValidationException(
@@ -1328,26 +1346,28 @@ public final class LedgerValidator {
     // not
     // rejected, mirroring the script-locked-input treatment above.
     requireNativeScriptCredentials(
-        tx, mintPolicyHashes(tx), nativeByHash, signers, "minting policy");
+        tx, mintPolicyHashes(tx), nativeByHash, nativeScriptSigners, "minting policy");
     // TX-9: a script-credential reward account's native script must likewise be satisfied
     // (cardano-ledger getRewardingScriptsNeeded). The script hashes are the 28-byte tails of the
     // withdrawal reward accounts whose header carries the script bit (0x10); key-credential reward
     // accounts are handled via requiredKeyWitnesses below. Plutus/reference reward scripts defer.
     requireNativeScriptCredentials(
-        tx, rewardScriptHashes(tx), nativeByHash, signers, "reward account");
+        tx, rewardScriptHashes(tx), nativeByHash, nativeScriptSigners, "reward account");
     // TX-9: a script-credential certificate / governance voter / proposal-guardrail native script
     // must likewise be satisfied (cardano-ledger certifying/voting/proposing scripts needed). The
     // hashes are captured at decode (cert authorizing credentials, committee/DRep script voters,
     // parameter-change/treasury-withdrawal guardrail policies). Plutus/reference scripts defer.
     requireNativeScriptCredentials(
-        tx, scriptCredentialNeeds(tx), nativeByHash, signers, "script credential");
+        tx, scriptCredentialNeeds(tx), nativeByHash, nativeScriptSigners, "script credential");
     requiredKeys.addAll(tx.requiredSigners());
     // Reward-account, certificate and pool-owner key-credentials must also witness (H-2): a tx that
     // withdraws rewards, deregisters/delegates a key stake credential, or registers a pool must
     // carry those signatures. Script-credential authorizers are excluded at decode (script-locked,
     // deferred like script inputs).
     requiredKeys.addAll(tx.requiredKeyWitnesses());
-    List<String> missing = Witnessing.missingKeyHashHexes(signers, requiredKeys);
+    Set<String> neededKeySigners = new HashSet<>(nativeScriptSigners);
+    neededKeySigners.addAll(bootstrapNeededSigners);
+    List<String> missing = Witnessing.missingKeyHashHexes(neededKeySigners, requiredKeys);
     if (!missing.isEmpty()) {
       // MissingVKeyWitnessesUTXOW (UTXOW Sum 2): the NonEmptySet (KeyHash Witness) of required
       // verification-key hashes that did not sign (#102).
@@ -1356,6 +1376,91 @@ public final class LedgerValidator {
           "missing required vkey witness(es) " + String.join(", ", missing) + " in tx " + id(tx),
           new ConwayApplyTxErr.MissingSignatories(missingHashes));
     }
+  }
+
+  /**
+   * Enforce cardano-ledger's Shelley bootstrap-witness rules when the ADR-04 owner gate is on. The
+   * root binds the vkey, chain code, and exact address attributes; the signature binds the witness
+   * to the exact transaction-body hash.
+   */
+  private Set<String> requireBootstrapWitnesses(
+      Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
+    if (!bootstrapWitnessEnforce) {
+      return Set.of();
+    }
+    if (witnessSet.bootstrapWitnessesPresent() && witnessSet.bootstrapWitnesses().isEmpty()) {
+      throw new ValidationException("explicit empty bootstrap-witness set in tx " + id(tx));
+    }
+
+    // cardano-ledger@9edd1c6, Alonzo/TxWits.hs decodes protocol versions below 12 with
+    // Set.fromList. BootstrapWitness Ord compares only bootstrapWitKeyHash, so equal roots collapse
+    // to the later representative. Mirror that ordering before signature verification: rejecting a
+    // discarded item, or retaining the earlier one, would diverge from deployed (<12) Conway
+    // semantics.
+    Map<String, WitnessSet.BootstrapWitness.Valid> witnessesByRoot = new HashMap<>();
+    for (WitnessSet.BootstrapWitness witness : witnessSet.bootstrapWitnesses()) {
+      if (!(witness instanceof WitnessSet.BootstrapWitness.Valid valid)) {
+        throw new ValidationException("malformed bootstrap witness in tx " + id(tx));
+      }
+      if (valid.vkey().length != 32 || valid.signature().length != 64) {
+        throw new ValidationException("invalid bootstrap witness shape in tx " + id(tx));
+      }
+      String root = HEX.formatHex(valid.addressRoot());
+      witnessesByRoot.put(root, valid);
+    }
+    for (WitnessSet.BootstrapWitness.Valid valid : witnessesByRoot.values()) {
+      if (!valid.verifySignature(tx.txId())) {
+        throw new ValidationException("invalid bootstrap witness signature in tx " + id(tx));
+      }
+    }
+
+    for (Transaction.Input input : spentInputs) {
+      UtxoEntry entry = utxo.get(input);
+      if (entry == null) {
+        continue;
+      }
+      switch (entry.paymentAddress()) {
+        case Addresses.PaymentAddress.Shelley ignored -> {
+          // Shelley credentials are checked by the ordinary UTXOW path below.
+        }
+        case Addresses.PaymentAddress.Bootstrap bootstrap -> {
+          if (bootstrap.addressType() != 0) {
+            throw new ValidationException("bootstrap redeem address cannot be spent by " + input);
+          }
+          if (networkId >= 0 && bootstrap.networkId() != networkId) {
+            throw new ValidationException(
+                "bootstrap input network id "
+                    + bootstrap.networkId()
+                    + " does not match expected "
+                    + networkId
+                    + " for "
+                    + input);
+          }
+          String root = HEX.formatHex(bootstrap.root());
+          if (!witnessesByRoot.containsKey(root)) {
+            throw new ValidationException(
+                "missing bootstrap witness for root " + root + " and input " + input);
+          }
+        }
+        case Addresses.PaymentAddress.Malformed malformed ->
+            throw new ValidationException(
+                "malformed spent-input address for " + input + ": " + malformed.reason());
+        case Addresses.PaymentAddress.Unknown ignored -> {
+          if (entry.paymentCredential() == null) {
+            throw new ValidationException(
+                "spent input has no retained payment address or credential: " + input);
+          }
+        }
+      }
+    }
+    return Set.copyOf(witnessesByRoot.keySet());
+  }
+
+  /** Babbage {@code spendableInputsTxBodyF}: regular inputs union collateral inputs. */
+  private static List<Transaction.Input> bootstrapSpendableInputs(Transaction tx) {
+    LinkedHashSet<Transaction.Input> spendable = new LinkedHashSet<>(tx.inputs());
+    spendable.addAll(tx.collateral().inputs());
+    return List.copyOf(spendable);
   }
 
   /** The distinct hex-encoded policy ids (minting script hashes) in the tx's mint/burn bundle. */
@@ -1900,7 +2005,8 @@ public final class LedgerValidator {
         output.referenceNativeScript(),
         output.referenceScriptHash(),
         output.datum(),
-        output.refScriptSize());
+        output.refScriptSize(),
+        Addresses.decodePaymentAddress(output.address()));
   }
 
   private static String id(Transaction tx) {

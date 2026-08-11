@@ -101,6 +101,9 @@ public final class BlockValidator {
   // BlockValidator (monitor) never rejects until the wiring opts it in. See EnforcementPosture.
   private boolean phase2Enforce = false;
 
+  // ADR-04 owner gate. The global phase-1 posture remains the outer block-rejection gate.
+  private boolean bootstrapWitnessEnforce = false;
+
   // HE-B1 flip: when the recurring enactment is APPLYING (the served govActionDeposit tracks the
   // network), the ProposalDepositIncorrect carve-out below is removed and the check is enforced
   // like
@@ -164,6 +167,11 @@ public final class BlockValidator {
    */
   public void setPhase2Enforce(boolean phase2Enforce) {
     this.phase2Enforce = phase2Enforce;
+  }
+
+  /** Enable authoritative Byron/bootstrap witness checks inside this block validator. */
+  public void setBootstrapWitnessEnforce(boolean enforce) {
+    this.bootstrapWitnessEnforce = enforce;
   }
 
   /**
@@ -272,6 +280,7 @@ public final class BlockValidator {
       ProtocolParams effectiveProtocolParams) {
     BlockValidator fork = new BlockValidator(utxo, effectiveProtocolParams, networkId, enforce);
     fork.phase2Enforce = phase2Enforce;
+    fork.bootstrapWitnessEnforce = bootstrapWitnessEnforce;
     fork.ratifyEnact = ratifyEnact;
     fork.slotTime = slotTime;
     fork.rewardAccounts = accounts;
@@ -299,6 +308,7 @@ public final class BlockValidator {
     LedgerValidator validator =
         new LedgerValidator(
             new OverlayUtxoMap(liveView), pparams, networkId, govResolver, slotTime);
+    validator.setBootstrapWitnessEnforce(bootstrapWitnessEnforce);
     if (validationCertStateRequired) {
       validator.requireCertState();
     }

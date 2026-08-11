@@ -1185,6 +1185,8 @@ public final class ConwayTx {
 
   private static WitnessSet decodeWitnessSet(CborReader r) {
     List<WitnessSet.VkeyWitness> vkeyWitnesses = new ArrayList<>();
+    List<WitnessSet.BootstrapWitness> bootstrapWitnesses = new ArrayList<>();
+    boolean[] bootstrapWitnessesPresent = {false};
     List<WitnessSet.NativeScriptWitness> nativeScripts = new ArrayList<>();
     List<WitnessSet.PlutusScript> plutusV1 = new ArrayList<>();
     List<WitnessSet.PlutusScript> plutusV2 = new ArrayList<>();
@@ -1218,10 +1220,11 @@ public final class ConwayTx {
                             NativeScript.hashOf(raw), NativeScript.decode(raw), raw));
                   });
             }
-            case 2 -> { // bootstrap_witness (set) — Byron-address witnesses. Consumed (phase-1
-              // tracks the UTxO, not bootstrap witnesses) but decoded so the block parses.
+            case 2 -> { // bootstrap_witness (set) — preserve every typed/malformed key-2 item.
+              bootstrapWitnessesPresent[0] = true;
               if (r.peekMajorType() == 6) requireSetTag258(r);
-              forEachItem(r, () -> r.readRawItem());
+              forEachItem(
+                  r, () -> bootstrapWitnesses.add(decodeBootstrapWitness(bytes(r.readRawItem()))));
             }
             case 3 -> { // plutus_v1_script (set)
               if (r.peekMajorType() == 6) requireSetTag258(r);
@@ -1262,7 +1265,54 @@ public final class ConwayTx {
           }
         });
     return new WitnessSet(
-        vkeyWitnesses, nativeScripts, plutusV1, plutusV2, plutusV3, plutusDatums, redeemers);
+        vkeyWitnesses,
+        bootstrapWitnesses,
+        bootstrapWitnessesPresent[0],
+        nativeScripts,
+        plutusV1,
+        plutusV2,
+        plutusV3,
+        plutusDatums,
+        redeemers);
+  }
+
+  /**
+   * Decode one bootstrap witness in isolation. A malformed item remains discriminated in the typed
+   * witness list instead of changing acceptance while the owner gate is off.
+   */
+  private static WitnessSet.BootstrapWitness decodeBootstrapWitness(byte[] raw) {
+    try {
+      CborReader witness = new CborReader(MemorySegment.ofArray(raw));
+      long arity = witness.readArrayHeader();
+      if (arity != 4) {
+        throw new IllegalStateException(
+            "bootstrap witness must contain four fields, found " + arity);
+      }
+      byte[] vkey = bytes(witness.readByteString());
+      byte[] signature = bytes(witness.readByteString());
+      byte[] chainCode = bytes(witness.readByteString());
+      // At the pinned pre-PV12 decoder version, ChainCode accepts any byte-string length and the
+      // exact bytes enter bootstrapWitKeyHash. A future PV>=12 decoder must add the 32-byte check.
+      byte[] attributes = bytes(witness.readByteString());
+      if (witness.hasRemaining()) {
+        throw new IllegalStateException("trailing bytes after bootstrap witness");
+      }
+      if (vkey.length != 32) {
+        throw new IllegalStateException(
+            "bootstrap witness vkey must be 32 bytes, got " + vkey.length);
+      }
+      if (signature.length != 64) {
+        throw new IllegalStateException(
+            "bootstrap witness signature must be 64 bytes, got " + signature.length);
+      }
+      return new WitnessSet.BootstrapWitness.Valid(vkey, signature, chainCode, attributes);
+    } catch (RuntimeException malformed) {
+      return new WitnessSet.BootstrapWitness.Malformed(
+          raw,
+          malformed.getMessage() == null
+              ? malformed.getClass().getSimpleName()
+              : malformed.getMessage());
+    }
   }
 
   /**

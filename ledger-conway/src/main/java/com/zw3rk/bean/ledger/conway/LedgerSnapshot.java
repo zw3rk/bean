@@ -34,7 +34,7 @@ import java.util.Map;
  * re-encoding a reloaded snapshot yields byte-identical output.
  *
  * <pre>
- *   snapshot = [ 1(version), tipSlot, tipHash, [ entry* ] ]
+ *   snapshot = [ version, tipSlot, tipHash, [ entry* ] ]
  *   entry    = [ txId, index, coin, credTag, credHash, [ asset* ] ]
  *              credTag: 0 none, 1 key hash, 2 script hash; credHash empty if none
  *   asset    = [ policyId, assetName, quantity ]
@@ -42,6 +42,10 @@ import java.util.Map;
  *
  * <p>(This is our snapshot format, distinct from the upstream UTxO-HD MemPack tables we bootstrap
  * from; the off-heap streaming variant belongs to storage.)
+ *
+ * <p>Versions 1 and 2 did not persist bootstrap authorization fields. They remain readable, but a
+ * null-credential entry reloads as {@link Addresses.PaymentAddress.Unknown}; ADR-04 enforcement
+ * then fails closed. Operators must write a version-3 snapshot before enabling that owner gate.
  */
 public final class LedgerSnapshot {
 
@@ -57,14 +61,14 @@ public final class LedgerSnapshot {
 
     CborWriter w = new CborWriter();
     w.writeArrayHeader(4);
-    w.writeUInt(2); // version — 2 appends the reference-script tuple per entry (HE-C1)
+    w.writeUInt(3); // v2 reference scripts + v3 discriminated payment address
     w.writeUInt(tip.slot());
     w.writeBytes(tip.hash());
     w.writeArrayHeader(entries.size());
     for (Map.Entry<Transaction.Input, UtxoEntry> e : entries) {
       Transaction.Input in = e.getKey();
       UtxoEntry entry = e.getValue();
-      w.writeArrayHeader(7); // v2: +1 for the reference-script tuple
+      w.writeArrayHeader(8); // v2 reference-script tuple + v3 payment-address tuple
       w.writeBytes(in.txId());
       w.writeUInt(in.index());
       w.writeUInt(entry.coin());
@@ -85,6 +89,7 @@ public final class LedgerSnapshot {
         w.writeUInt(a.getValue().longValue()); // unsigned bits; UTxO asset quantities are uint64
       }
       writeRefScript(w, entry); // v2: the reference script (HE-C1) — so it survives a save/resume
+      writePaymentAddress(w, entry.paymentAddress());
     }
     return w.toByteArray();
   }
@@ -119,12 +124,35 @@ public final class LedgerSnapshot {
     }
   }
 
+  /** Persist the exact discriminated authorization fields needed by ADR-04 after a save/resume. */
+  private static void writePaymentAddress(CborWriter w, Addresses.PaymentAddress address) {
+    w.writeArrayHeader(5); // [tag, root-or-raw, attributes, addressType, networkId]
+    switch (address) {
+      case Addresses.PaymentAddress.Unknown ignored ->
+          w.writeUInt(0).writeBytes(new byte[0]).writeBytes(new byte[0]).writeUInt(0).writeUInt(0);
+      case Addresses.PaymentAddress.Shelley ignored ->
+          w.writeUInt(1).writeBytes(new byte[0]).writeBytes(new byte[0]).writeUInt(0).writeUInt(0);
+      case Addresses.PaymentAddress.Bootstrap bootstrap ->
+          w.writeUInt(2)
+              .writeBytes(bootstrap.root())
+              .writeBytes(bootstrap.attributesCbor())
+              .writeUInt(bootstrap.addressType())
+              .writeUInt(bootstrap.networkId());
+      case Addresses.PaymentAddress.Malformed malformed ->
+          w.writeUInt(3)
+              .writeBytes(malformed.raw())
+              .writeBytes(new byte[0])
+              .writeUInt(0)
+              .writeUInt(0);
+    }
+  }
+
   /** Decode a snapshot produced by {@link #encode}. */
   public static Loaded decode(byte[] bytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(bytes));
     r.readArrayHeader(); // [version, slot, hash, entries]
     long version = r.readUInt();
-    if (version != 1 && version != 2) {
+    if (version != 1 && version != 2 && version != 3) {
       throw new IllegalStateException("unknown ledger-snapshot version " + version);
     }
     LedgerPoint tip = new LedgerPoint(r.readUInt(), bytes(r.readByteString()));
@@ -155,6 +183,9 @@ public final class LedgerSnapshot {
       MultiAsset ma = assets.isEmpty() ? MultiAsset.EMPTY : new MultiAsset(assets);
       UtxoEntry entry =
           version >= 2 ? readEntryV2(r, coin, cred, ma) : new UtxoEntry(coin, cred, ma);
+      if (version >= 3) {
+        entry = withPaymentAddress(entry, readPaymentAddress(r, cred));
+      }
       utxo.put(new Transaction.Input(txId, index), entry);
     }
     return new Loaded(tip, utxo);
@@ -191,6 +222,43 @@ public final class LedgerSnapshot {
       }
       default -> throw new IllegalStateException("unknown reference-script tag " + tag);
     };
+  }
+
+  private static Addresses.PaymentAddress readPaymentAddress(CborReader r, Credential credential) {
+    if (r.readArrayHeader() != 5) {
+      throw new IllegalStateException("invalid payment-address snapshot tuple");
+    }
+    int tag = (int) r.readUInt();
+    byte[] rootOrRaw = bytes(r.readByteString());
+    byte[] attributes = bytes(r.readByteString());
+    int addressType = (int) r.readUInt();
+    int networkId = (int) r.readUInt();
+    return switch (tag) {
+      case 0 -> Addresses.UNKNOWN_PAYMENT_ADDRESS;
+      case 1 ->
+          credential == null
+              ? Addresses.UNKNOWN_PAYMENT_ADDRESS
+              : new Addresses.PaymentAddress.Shelley(credential);
+      case 2 ->
+          new Addresses.PaymentAddress.Bootstrap(rootOrRaw, attributes, addressType, networkId);
+      case 3 -> new Addresses.PaymentAddress.Malformed(rootOrRaw, "persisted malformed address");
+      default -> throw new IllegalStateException("unknown payment-address snapshot tag " + tag);
+    };
+  }
+
+  private static UtxoEntry withPaymentAddress(
+      UtxoEntry entry, Addresses.PaymentAddress paymentAddress) {
+    return new UtxoEntry(
+        entry.coin(),
+        entry.paymentCredential(),
+        entry.stakingCredential(),
+        entry.assets(),
+        entry.referenceScript(),
+        entry.referenceNativeScript(),
+        entry.referenceScriptHash(),
+        entry.datum(),
+        entry.refScriptSize(),
+        paymentAddress);
   }
 
   private static int compareInputs(
