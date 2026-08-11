@@ -19,7 +19,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Check retained node policy
-        run: make policy-check
+        run: make boundary-check policy-check
       - name: Boundary sentinel
         run: test "READY_ZW3RK_NODE_ONLY" = "READY_ZW3RK_NODE_ONLY"
 

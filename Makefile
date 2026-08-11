@@ -9,16 +9,20 @@ COLD_PROOF_INPUTS := $(addsuffix /gradle.lockfile,$(OWNER_PROJECTS)) \
 	buildSrc/gradle.lockfile \
 	gradle/verification-metadata.xml
 
-.PHONY: help policy-check cut-cold-preflight cut-cold-check build check publish release deploy materialize
+.PHONY: help boundary-check policy-check cut-cold-preflight cut-cold-check build check publish release deploy materialize
 
 help:
 	@printf '%s\n' \
+	  'boundary-check  Validate distribution closure and the diagnostics API boundary' \
 	  'policy-check  Validate the retained zw3rk node boundary' \
 	  'build/check  Build or test the retained node with exact artifact inputs' \
 	  'cut-cold-preflight/cut-cold-check  Strict empty-cache dependency and test proof' \
 	  'publish/release/deploy/materialize  Intentionally blocked'
 
-policy-check:
+boundary-check:
+	@scripts/test/node-boundary-check-test.sh
+
+policy-check: boundary-check
 	@test -f settings.gradle.kts
 	@test -f build.gradle.kts
 	@test -f flake.lock
