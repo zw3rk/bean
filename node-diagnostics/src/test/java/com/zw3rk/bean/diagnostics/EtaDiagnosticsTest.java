@@ -300,7 +300,7 @@ final class EtaDiagnosticsTest {
         new java.io.DataOutputStream(
             new java.io.BufferedOutputStream(Files.newOutputStream(index)))) {
       output.writeInt(0x42454932);
-      output.writeInt(1);
+      output.writeInt(2);
       output.writeInt(0);
       output.writeLong(0);
       output.writeLong(2);
