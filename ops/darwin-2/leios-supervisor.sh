@@ -27,7 +27,18 @@ JAVA=$BUNDLE/jdk/bin/java
 LIBN=$BUNDLE/lib-native
 KEYS=$BASE/keys-leios
 GEN=$LEIOS/shelley-genesis.json
-GEN_URL="https://book.play.dev.cardano.org/environments-pre/leios/shelley-genesis.json"
+# CANONICAL genesis for the magic-164 network, taken from the ouroboros-leios repo that AUTHORS the
+# testnet config (upstream's own testnet/pin-config.sh pins the whole set — alonzo/byron/config/
+# conway/dijkstra/peer-snapshot/shelley/topology — out of this same tree). We used to fetch
+#   https://book.play.dev.cardano.org/environments-pre/leios/shelley-genesis.json
+# which serves a DEPLOYED COPY on a path that kept pointing at the PREVIOUS network after the
+# 2026-08-07 respin to `prototype-2026w32` (systemStart 2026-08-07T00:00:00Z, epochLength 21600,
+# securityParam 108). That stale copy — unchanged since 2026-05-05, systemStart 2026-07-01T00:00:00Z,
+# epochLength 86400 — is the genesis this node folded for days: a different eta-0, so a different
+# chain, so nothing it forged could ever be adopted. Fetch from the source of truth, not from a
+# deployment mirror. (The two URLs happen to agree again as of 2026-08-11; that is not a reason to
+# go back — agreeing today is exactly what the mirror also did before 2026-08-07.)
+GEN_URL="https://raw.githubusercontent.com/input-output-hk/ouroboros-leios/main/testnet/config/shelley-genesis.json"
 LOG=$LEIOS/node.log
 MARK='leios-node.play.dev.cardano.org:3001:164'   # unique to THIS node (preview/preprod have no --target)
 cd "$LEIOS" || { echo "supervisor: cannot cd $LEIOS"; exit 1; }
@@ -77,24 +88,97 @@ MAIN_CLASS="$(resolve_main_class "$BUNDLE" 2>>"$LOG")" || {
   exit 1
 }
 
+# ── Genesis helpers — BSD userland ONLY, no python3 ──────────────────────────────────────────────
+# darwin-2's /usr/bin/python3 is the Xcode stub: in a GUI-less SSH session it exits non-zero with
+# "xcode-select: error: No developer tools were found". The refresh used to shell out to it twice (to
+# validate the JSON and to read systemStart), so EVERY refresh since at least 2026-08-01 failed into
+# the "genesis refresh failed (network?)" arm — a hard dependency failure logged as a benign network
+# blip, which is why nobody noticed the node was pinned to a dead network's genesis. Never reintroduce
+# a python3 (or jq, or any non-base) dependency here. Also note macOS ships NO `timeout(1)`: curl's own
+# -m/--retry are the only download timeout available, which is why they are on the curl call below.
+
+# The CHANGE DETECTOR for the genesis. This is deliberately a hash of the raw file BYTES, because that
+# is precisely what fixes the chain: eta-0 = Blake2b256(raw shelley-genesis file bytes) — see
+# consensus/src/main/java/com/zw3rk/bean/consensus/TPraosVrf.java `initialNonce`, "the hash is
+# over the exact on-disk genesis bytes; a reformatted/re-serialized copy yields a different eta-0".
+# So ANY byte difference is a DIFFERENT CHAIN and must force a wipe. sha256 is not eta-0 (BSD userland
+# has no Blake2b) but it does not need to be — it changes exactly when the input bytes change, which
+# is the only property this gate needs.
+genesis_sha() { shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'; }
+
+# First value of a top-level key in the pretty-printed genesis (one key per line, so no JSON parser
+# is warranted). genesis_str for "key": "string", genesis_num for "key": 1234.
+genesis_str() { sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$2" 2>/dev/null | head -n1; }
+genesis_num() { sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$2" 2>/dev/null | head -n1; }
+
+# Structural sanity for a freshly downloaded genesis — the replacement for python3's json.load, which
+# only ever proved "this parses". Echoes the reason the file is UNUSABLE and returns 1; echoes nothing
+# and returns 0 when it is usable. The networkMagic check is the guard that would have caught the
+# 2026-08-07 outage on the first refresh: this launcher's --target and $MARK are hardcoded to :164, so
+# a genesis for any other network is wrong BY CONSTRUCTION and must never be adopted.
+genesis_reject_reason() {
+  local f=$1 k magic
+  [ -s "$f" ] || { echo "empty or missing file"; return 1; }
+  case "$(tail -c 4 "$f" 2>/dev/null | tr -d '[:space:]')" in
+    *'}') : ;;
+    *) echo "truncated — does not end in '}'" ; return 1 ;;
+  esac
+  for k in systemStart networkMagic epochLength securityParam; do
+    grep -q "\"$k\"" "$f" || { echo "missing \"$k\""; return 1; }
+  done
+  magic=$(genesis_num networkMagic "$f")
+  [ "$magic" = 164 ] || { echo "networkMagic=${magic:-?}, not the magic-164 network this launcher targets"; return 1; }
+  return 0
+}
+
 while true; do
-  # Genesis refresh (reset-aware). Musashi resets every couple of weeks (new systemStart) — on a
-  # change, wipe THIS node's chain data only (never touches preview/preprod) and re-sync.
+  # Genesis refresh (reset-aware). Musashi resets every couple of weeks — on a change, wipe THIS
+  # node's chain data only (never touches preview/preprod) and re-sync.
+  # The change gate is the genesis HASH, not systemStart. It used to be systemStart, and that is the
+  # second half of the 2026-08-07 multi-day outage: eta-0 = Blake2b256(raw shelley-genesis bytes), so a
+  # respin that REUSES a systemStart — or that only moves epochLength/securityParam/genDelegs/initial
+  # funds and leaves systemStart alone — produces a completely different chain while looking IDENTICAL
+  # to a systemStart comparison. The node then keeps folding a chain built on the old genesis forever,
+  # with no wipe and no complaint. Compare the bytes. systemStart is still recorded, but for LOGGING
+  # ONLY — it must never again be the thing that decides whether we wipe.
   if [ ! -f "$GEN" ] || [ -z "$(find "$GEN" -mmin -30 2>/dev/null)" ]; then
-    if curl -fsSL -m 30 --retry 4 --retry-delay 5 --retry-connrefused -o "$GEN.new" "$GEN_URL" 2>/dev/null \
-       && python3 -c "import json; json.load(open('$GEN.new'))" 2>/dev/null; then
-      newstart=$(python3 -c "import json;print(json.load(open('$GEN.new'))['systemStart'])" 2>/dev/null)
+    genfail=""; genrc=0
+    curl -fsSL -m 30 --retry 4 --retry-delay 5 --retry-connrefused -o "$GEN.new" "$GEN_URL" 2>>"$LOG" || genrc=$?
+    if [ "$genrc" != 0 ]; then
+      genfail="download from $GEN_URL failed (curl exit $genrc)"
+    elif ! genreason=$(genesis_reject_reason "$GEN.new"); then
+      genfail="downloaded genesis from $GEN_URL REJECTED — $genreason"
+    fi
+    if [ -z "$genfail" ]; then
+      newsha=$(genesis_sha "$GEN.new")
+      newstart=$(genesis_str systemStart "$GEN.new")
+      oldsha=$(cat "$LEIOS/.genesis-sha256" 2>/dev/null || true)
       oldstart=$(cat "$LEIOS/.genesis-systemstart" 2>/dev/null || true)
+      # No hash marker yet (first run after this fix, or someone hand-placed a genesis on the box):
+      # seed the comparison from the genesis the node is ACTUALLY running on, never from the download.
+      # Trusting the download here would let the very first refresh swap a stale genesis out silently
+      # without wiping — precisely the failure this gate exists to catch. Empty (no local genesis at
+      # all) means a fresh install, and a fresh install has no chain data to wipe.
+      [ -n "$oldsha" ] || oldsha=$(genesis_sha "$GEN")
       mv -f "$GEN.new" "$GEN"
-      if [ -n "$oldstart" ] && [ "$newstart" != "$oldstart" ]; then
-        echo "[supervisor $(ts)] NETWORK RESET ($oldstart -> $newstart) — wiping leios chain data + re-sync" >> "$LOG"
+      if [ -n "$oldsha" ] && [ "$newsha" != "$oldsha" ]; then
+        echo "[supervisor $(ts)] NETWORK RESET — genesis BYTES changed, so eta-0 and the chain changed (sha256 $oldsha -> $newsha; systemStart ${oldstart:-none} -> ${newstart:-none}) — wiping leios chain data + re-sync" >> "$LOG"
         pkill -f "$MARK" 2>/dev/null; sleep 3
         rm -rf "$LEIOS/db/leios" 2>/dev/null
       fi
+      [ -n "$newsha" ] && echo "$newsha" > "$LEIOS/.genesis-sha256"
       [ -n "$newstart" ] && echo "$newstart" > "$LEIOS/.genesis-systemstart"
     else
-      rm -f "$GEN.new" 2>/dev/null
-      echo "[supervisor $(ts)] genesis refresh failed (network?); using existing local genesis" >> "$LOG"
+      # LOUD, and never again phrased as a benign fallback. The previous wording — "genesis refresh
+      # failed (network?); using existing local genesis" — is what let a hard, permanent, 100%-
+      # reproducible python3 failure sit in the log from 2026-08-01 reading like a transient blip.
+      # A failed refresh is NOT "no change": it means we do not KNOW whether the network moved, and
+      # the node is about to fold whatever happens to be on disk. Keep the rejected download for the
+      # postmortem instead of deleting the only evidence.
+      localsha=$(genesis_sha "$GEN"); localstart=$(genesis_str systemStart "$GEN")
+      mv -f "$GEN.new" "$GEN.rejected" 2>/dev/null || rm -f "$GEN.new" 2>/dev/null
+      echo "[supervisor $(ts)] !!! GENESIS REFRESH FAILED — $genfail" >> "$LOG"
+      echo "[supervisor $(ts)] !!! NOT VERIFIED AGAINST UPSTREAM. Continuing on the LOCAL genesis (sha256 ${localsha:-none}, systemStart ${localstart:-none}). If magic-164 was re-spun, this node is folding a DEAD chain and will forge nothing anyone adopts. Investigate now — this is not a transient network blip." >> "$LOG"
     fi
   fi
   [ -f "$GEN" ] || { echo "[supervisor $(ts)] no genesis; retry 60s" >> "$LOG"; sleep 60; continue; }
