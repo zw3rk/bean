@@ -32,6 +32,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
@@ -192,7 +193,7 @@ final class SnapshotGeneration {
 
   /** Remove only regular temporaries left by an interrupted atomic {@code CURRENT} write. */
   static void discardInterruptedSelectionWrites(Path root) throws IOException {
-    boolean changed = false;
+    List<Path> interrupted = new ArrayList<>();
     try (var entries = Files.list(root)) {
       var iterator = entries.iterator();
       while (iterator.hasNext()) {
@@ -204,11 +205,17 @@ final class SnapshotGeneration {
           throw new IllegalArgumentException(
               "raw UTxO base cache contains an unsafe selection temporary: " + entry);
         }
-        Files.delete(entry);
-        changed = true;
+        interrupted.add(entry);
       }
     }
-    if (changed) {
+    for (Path entry : interrupted) {
+      if (!Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(entry)) {
+        throw new IllegalArgumentException(
+            "raw UTxO base cache contains an unsafe selection temporary: " + entry);
+      }
+      Files.delete(entry);
+    }
+    if (!interrupted.isEmpty()) {
       forceDirectory(root);
     }
   }

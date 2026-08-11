@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
@@ -331,6 +332,35 @@ final class SnapshotUtxoStoresTest {
         () ->
             SnapshotUtxoStores.build(
                 root.resolve("run-c"), baseCache, tables, 0, null, base, base, factory));
+  }
+
+  @Test
+  void everyOrphanedSelectionTemporaryIsSweptBeforeOpening(@TempDir Path root) throws Exception {
+    Path tables = Files.write(root.resolve("tables"), new byte[] {1});
+    Path baseCache = root.resolve("base-cache");
+    LedgerPoint base = new LedgerPoint(1, new byte[32]);
+    AtomicInteger builds = new AtomicInteger();
+    SnapshotUtxoStores.RawBaseFactory factory = contentFactory(builds);
+
+    try (SnapshotUtxoStores.Stores ignored =
+        SnapshotUtxoStores.build(
+            root.resolve("run-a"), baseCache, tables, 0, null, base, base, factory)) {}
+    List<Path> orphans = new ArrayList<>();
+    for (int i = 0; i < 3; i++) {
+      Path orphan = Files.createTempFile(baseCache, SnapshotGeneration.CURRENT + ".", ".tmp");
+      Files.writeString(orphan, "partial selection " + i);
+      orphans.add(orphan);
+    }
+
+    try (SnapshotUtxoStores.Stores reopened =
+        SnapshotUtxoStores.build(
+            root.resolve("run-b"), baseCache, tables, 0, null, base, base, factory)) {
+      assertArrayEquals(new byte[] {1}, reopened.rawUtxo().get(new byte[32], 0).orElseThrow());
+    }
+    for (Path orphan : orphans) {
+      assertFalse(Files.exists(orphan), "every interrupted selection temporary is removed");
+    }
+    assertEquals(1, builds.get(), "recovery still reuses the complete generation");
   }
 
   @Test
