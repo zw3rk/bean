@@ -18,7 +18,7 @@ package com.zw3rk.bean.network.protocols.leios.demo;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -52,14 +52,14 @@ public sealed interface DemoLeiosFetch {
   /** Mux mini-protocol number on the testnet. */
   int MINI_PROTOCOL_ID = 19;
 
-  /** Maximum EB references possible inside the 16 MiB mux message ceiling. */
-  int MAX_BLOCK_REFERENCES = (MuxChannel.MAX_MESSAGE_BYTES - 7) / 35;
+  /** Pinned upstream decoded-resource ceiling for one EB. */
+  int MAX_BLOCK_REFERENCES = LeiosResourceLimits.MAX_TXS_PER_EB;
 
-  /** Maximum byte strings possible at their provable one-byte minimum (an empty definite bstr). */
-  int MAX_BLOCK_TRANSACTIONS = MuxChannel.MAX_MESSAGE_BYTES - 16;
+  /** Pinned upstream decoded-resource ceiling for one EB transaction reply. */
+  int MAX_BLOCK_TRANSACTIONS = LeiosResourceLimits.MAX_TXS_PER_EB;
 
-  /** A bitmap chunk is Word16, so its key domain is a tighter bound than the mux byte ceiling. */
-  int MAX_BITMAPS = 1 << 16;
+  /** Strictly ascending bitmap entries in the pinned upstream chunk domain. */
+  int MAX_BITMAPS = LeiosResourceLimits.MAX_BITMAP_ENTRIES;
 
   /** One transaction reference inside an EB: its hash and serialized byte size. */
   record TxRef(byte[] txHash, long txSize) {
@@ -99,6 +99,7 @@ public sealed interface DemoLeiosFetch {
    */
   record Block(List<TxRef> references, byte[] ebBytes) implements DemoLeiosFetch {
     public Block {
+      requireCollectionSize(references.size(), MAX_BLOCK_REFERENCES, "LeiosFetch EB reference");
       references = List.copyOf(references);
       ebBytes = ebBytes.clone();
     }
@@ -185,6 +186,7 @@ public sealed interface DemoLeiosFetch {
   /** {@code [2, point, bitmaps]} — request the EB's transactions selected by {@code bitmaps}. */
   record BlockTxsRequest(DemoPoint point, List<ChunkBitmap> bitmaps) implements DemoLeiosFetch {
     public BlockTxsRequest {
+      validateBitmaps(bitmaps);
       bitmaps = List.copyOf(bitmaps);
     }
   }
@@ -193,6 +195,8 @@ public sealed interface DemoLeiosFetch {
   record BlockTxs(DemoPoint point, List<ChunkBitmap> bitmaps, List<byte[]> txs)
       implements DemoLeiosFetch {
     public BlockTxs {
+      validateBitmaps(bitmaps);
+      requireCollectionSize(txs.size(), MAX_BLOCK_TRANSACTIONS, "LeiosFetch transaction");
       bitmaps = List.copyOf(bitmaps);
       List<byte[]> copy = new ArrayList<>(txs.size());
       for (byte[] t : txs) {
@@ -207,6 +211,7 @@ public sealed interface DemoLeiosFetch {
 
   /** Select transaction indices {@code 0 .. count-1} for download (MSB-first within each chunk). */
   static List<ChunkBitmap> selectFirst(int count) {
+    requireCollectionSize(count, MAX_BLOCK_TRANSACTIONS, "LeiosFetch transaction selection");
     List<ChunkBitmap> out = new ArrayList<>();
     for (int chunk = 0; chunk * 64 < count; chunk++) {
       int base = chunk * 64;
@@ -227,8 +232,9 @@ public sealed interface DemoLeiosFetch {
   static List<ChunkBitmap> selectIndices(java.util.Collection<Integer> indices) {
     java.util.TreeMap<Integer, Long> chunks = new java.util.TreeMap<>();
     for (int index : indices) {
-      if (index < 0) {
-        throw new IllegalArgumentException("tx index must be non-negative: " + index);
+      if (index < 0 || index >= MAX_BLOCK_TRANSACTIONS) {
+        throw new IllegalArgumentException(
+            "tx index must be in [0," + MAX_BLOCK_TRANSACTIONS + "): " + index);
       }
       chunks.merge(index >>> 6, 1L << (63 - (index & 63)), (a, b) -> a | b);
     }
@@ -246,6 +252,7 @@ public sealed interface DemoLeiosFetch {
    * offsets ascending within each chunk).
    */
   static List<Integer> selectedIndices(List<ChunkBitmap> bitmaps) {
+    validateBitmaps(bitmaps);
     List<Integer> indices = new ArrayList<>();
     for (ChunkBitmap cb : bitmaps) {
       for (int j = 0; j < 64; j++) {
@@ -254,7 +261,6 @@ public sealed interface DemoLeiosFetch {
         }
       }
     }
-    indices.sort(Integer::compareTo);
     return indices;
   }
 
@@ -332,6 +338,7 @@ public sealed interface DemoLeiosFetch {
 
   /** Encode TxBitmaps as an indefinite CBOR map {@code { word16 chunk => word64 bitmap }}. */
   private static void encodeBitmaps(CborWriter w, List<ChunkBitmap> bitmaps) {
+    validateBitmaps(bitmaps);
     w.beginIndefiniteMap();
     for (ChunkBitmap cb : bitmaps) {
       w.writeUInt(cb.chunk()).writeUInt(cb.bitmap());
@@ -349,12 +356,12 @@ public sealed interface DemoLeiosFetch {
           throw new IllegalStateException(
               "LeiosFetch bitmap limit exceeded: more than " + MAX_BITMAPS);
         }
-        out.add(new ChunkBitmap(Math.toIntExact(r.readUInt()), r.readUInt()));
+        addValidatedBitmap(out, Math.toIntExact(r.readUInt()), r.readUInt());
       }
     } else {
       requireDeclaredCount(n, MAX_BITMAPS, "LeiosFetch bitmap");
       for (long i = 0; i < n; i++) {
-        out.add(new ChunkBitmap(Math.toIntExact(r.readUInt()), r.readUInt()));
+        addValidatedBitmap(out, Math.toIntExact(r.readUInt()), r.readUInt());
       }
     }
     return out;
@@ -363,6 +370,42 @@ public sealed interface DemoLeiosFetch {
   private static void requireDeclaredCount(long count, int max, String label) {
     if (count < 0 || count > max) {
       throw new IllegalStateException(label + " limit exceeded: " + count + " > " + max);
+    }
+  }
+
+  private static void requireCollectionSize(int count, int max, String label) {
+    if (count < 0 || count > max) {
+      throw new IllegalArgumentException(label + " limit exceeded: " + count + " > " + max);
+    }
+  }
+
+  private static void addValidatedBitmap(List<ChunkBitmap> out, int chunk, long bitmap) {
+    validateBitmap(out.isEmpty() ? -1 : out.getLast().chunk(), chunk, bitmap);
+    out.add(new ChunkBitmap(chunk, bitmap));
+  }
+
+  private static void validateBitmaps(List<ChunkBitmap> bitmaps) {
+    requireCollectionSize(bitmaps.size(), MAX_BITMAPS, "LeiosFetch bitmap");
+    int previous = -1;
+    for (ChunkBitmap bitmap : bitmaps) {
+      validateBitmap(previous, bitmap.chunk(), bitmap.bitmap());
+      previous = bitmap.chunk();
+    }
+  }
+
+  private static void validateBitmap(int previous, int chunk, long bitmap) {
+    if (bitmap == 0) {
+      throw new IllegalStateException("LeiosFetch bitmap must be nonzero");
+    }
+    if (chunk < 0 || chunk > LeiosResourceLimits.MAX_BITMAP_CHUNK) {
+      throw new IllegalStateException(
+          "LeiosFetch bitmap chunk limit exceeded: "
+              + chunk
+              + " > "
+              + LeiosResourceLimits.MAX_BITMAP_CHUNK);
+    }
+    if (chunk <= previous) {
+      throw new IllegalStateException("LeiosFetch bitmap chunks must be strictly ascending");
     }
   }
 }

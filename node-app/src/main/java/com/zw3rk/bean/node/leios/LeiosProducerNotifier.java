@@ -21,6 +21,7 @@ import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.TransactionRef;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -60,7 +61,7 @@ public final class LeiosProducerNotifier {
    * The maximum tx references per EB — upstream {@code maxTxsPerEb} (the 500 KB {@code
    * maxMsgLeiosBlockBytesSize} EB-structure ceiling over the minimal 36-byte item; ≈13,888).
    */
-  static final int MAX_TXS_PER_EB = 13_888;
+  static final int MAX_TXS_PER_EB = LeiosResourceLimits.MAX_TXS_PER_EB;
 
   /** Bound concurrent, not-yet-expired announcements independently of mempool size. */
   private static final int MAX_ACTIVE_RESERVATIONS = 64;

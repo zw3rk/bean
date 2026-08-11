@@ -19,7 +19,6 @@ package com.zw3rk.bean.network.protocols.leios;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.network.mux.MuxChannel;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
@@ -45,9 +44,8 @@ import java.util.List;
  */
 public record EndorserBlock(List<TxRef> references) {
 
-  // A map entry is at least 35 bytes: a 32-byte id's two-byte bstr head plus the id, and a
-  // one-byte size. The five-byte map head is the largest possible below the mux message ceiling.
-  static final int MAX_REFERENCES = (MuxChannel.MAX_MESSAGE_BYTES - 5) / 35;
+  /** Pinned upstream decoded-resource ceiling for one EB. */
+  static final int MAX_REFERENCES = LeiosResourceLimits.MAX_TXS_PER_EB;
 
   /** A single transaction reference: the tx's hash and its serialized byte size. */
   public record TxRef(byte[] txHash, long txSize) {
@@ -79,6 +77,13 @@ public record EndorserBlock(List<TxRef> references) {
 
   /** Defensive copy: the references list is snapshotted so the EB is immutable. */
   public EndorserBlock {
+    if (references.size() > MAX_REFERENCES) {
+      throw new IllegalArgumentException(
+          "EB transaction reference limit exceeded: "
+              + references.size()
+              + " > "
+              + MAX_REFERENCES);
+    }
     references = List.copyOf(references);
   }
 

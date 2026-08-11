@@ -36,6 +36,12 @@ import java.util.Set;
  */
 public record ConwayBlockBody(List<BlockTransaction> transactions) {
 
+  /**
+   * Heap-safe decoded-item ceiling from pinned pre-freeze upstream {@code maxTxsPerEb} at {@code
+   * ouroboros-consensus@e013c2003613af1bf675350572fa0b6752ae56ea}.
+   */
+  static final int MAX_NON_SEGREGATED_TRANSACTIONS = 13_888;
+
   /** One transaction within a block, with its raw parts and validity flag. */
   public record BlockTransaction(
       Transaction tx,
@@ -222,6 +228,13 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
     // when the length is indefinite.
     long txCount = r.readArrayHeader(); // [*transaction]; -1 ⇒ indefinite-length
     boolean txIndefinite = txCount < 0;
+    if (!txIndefinite && txCount > MAX_NON_SEGREGATED_TRANSACTIONS) {
+      throw new IllegalStateException(
+          "Dijkstra transaction count "
+              + txCount
+              + " exceeds the decoded-item limit "
+              + MAX_NON_SEGREGATED_TRANSACTIONS);
+    }
     if (!txIndefinite && txCount > blockBody.length / 3L) {
       // Even the smallest shape this loop can consume needs three bytes: a transaction array head,
       // one body item, and one witness item. Reject an impossible declared count before narrowing
@@ -233,8 +246,13 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
               + (blockBody.length / 3L));
     }
     List<BlockTransaction> transactions =
-        new ArrayList<>(txIndefinite ? 8 : (int) Math.min(txCount, 1 << 16));
+        new ArrayList<>(txIndefinite ? 8 : (int) txCount);
     for (int i = 0; txIndefinite ? !r.tryReadBreak() : i < txCount; i++) {
+      if (i >= MAX_NON_SEGREGATED_TRANSACTIONS) {
+        throw new IllegalStateException(
+            "Dijkstra transaction count exceeds the decoded-item limit "
+                + MAX_NON_SEGREGATED_TRANSACTIONS);
+      }
       long parts =
           r.readArrayHeader(); // [transaction_body, transaction_witness_set, aux/nil]; -1 ⇒
       // indefinite

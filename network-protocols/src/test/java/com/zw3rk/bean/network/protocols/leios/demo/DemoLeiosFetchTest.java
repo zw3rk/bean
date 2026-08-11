@@ -22,7 +22,6 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.network.mux.MuxChannel;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -59,12 +58,13 @@ final class DemoLeiosFetchTest {
   }
 
   @Test
-  void blockRejectsDeclaredReferenceCountAboveTheMuxCap() {
+  void blockRejectsDeclaredReferenceCountAboveThePinnedEbBudget() {
+    assertEquals(13_888, DemoLeiosFetch.MAX_BLOCK_REFERENCES);
     com.zw3rk.bean.cbor.CborWriter w =
         new com.zw3rk.bean.cbor.CborWriter()
             .writeArrayHeader(2)
             .writeUInt(1)
-            .writeMapHeader((long) DemoLeiosFetch.MAX_BLOCK_REFERENCES + 1);
+            .writeMapHeader(13_889);
 
     IllegalStateException ex =
         assertThrows(IllegalStateException.class, () -> DemoLeiosFetch.decode(w.toByteArray()));
@@ -101,21 +101,61 @@ final class DemoLeiosFetchTest {
   }
 
   @Test
-  void blockTxsRejectsDeclaredCountAboveTheOneBytePerItemMuxBound() {
-    assertEquals(
-        MuxChannel.MAX_MESSAGE_BYTES - 16,
-        DemoLeiosFetch.MAX_BLOCK_TRANSACTIONS,
-        "an empty definite byte string proves the one-byte item minimum");
+  void blockTxsRejectsDeclaredCountAboveThePinnedEbBudget() {
+    assertEquals(13_888, DemoLeiosFetch.MAX_BLOCK_TRANSACTIONS);
     com.zw3rk.bean.cbor.CborWriter w =
         new com.zw3rk.bean.cbor.CborWriter().writeArrayHeader(4).writeUInt(3);
     new DemoPoint(1, h(1)).encode(w);
-    w.beginIndefiniteMap()
-        .writeBreak()
-        .writeArrayHeader((long) DemoLeiosFetch.MAX_BLOCK_TRANSACTIONS + 1);
+    w.beginIndefiniteMap().writeBreak().writeArrayHeader(13_889);
 
     IllegalStateException ex =
         assertThrows(IllegalStateException.class, () -> DemoLeiosFetch.decode(w.toByteArray()));
     assertTrue(ex.getMessage().contains("transaction limit"), ex.getMessage());
+  }
+
+  @Test
+  void blockTxsAcceptsTheExactPinnedEbBudget() {
+    com.zw3rk.bean.cbor.CborWriter w =
+        new com.zw3rk.bean.cbor.CborWriter().writeArrayHeader(4).writeUInt(3);
+    new DemoPoint(1, h(1)).encode(w);
+    w.beginIndefiniteMap().writeBreak().writeArrayHeader(13_888);
+    for (int i = 0; i < 13_888; i++) {
+      w.writeBytes(new byte[0]);
+    }
+
+    DemoLeiosFetch.BlockTxs decoded =
+        assertInstanceOf(DemoLeiosFetch.BlockTxs.class, DemoLeiosFetch.decode(w.toByteArray()));
+    assertEquals(13_888, decoded.txs().size());
+  }
+
+  @Test
+  void bitmapDecoderEnforcesPinnedChunkDomainAndOrdering() {
+    for (java.util.function.Consumer<com.zw3rk.bean.cbor.CborWriter> malformed :
+        List.<java.util.function.Consumer<com.zw3rk.bean.cbor.CborWriter>>of(
+            w -> w.writeUInt(0).writeUInt(0),
+            w -> w.writeUInt(1).writeUInt(1).writeUInt(1).writeUInt(2),
+            w -> w.writeUInt(1).writeUInt(1).writeUInt(0).writeUInt(2),
+            w -> w.writeUInt(218).writeUInt(1))) {
+      com.zw3rk.bean.cbor.CborWriter w =
+          new com.zw3rk.bean.cbor.CborWriter().writeArrayHeader(3).writeUInt(2);
+      new DemoPoint(1, h(1)).encode(w);
+      w.beginIndefiniteMap();
+      malformed.accept(w);
+      w.writeBreak();
+      IllegalStateException ex =
+          assertThrows(IllegalStateException.class, () -> DemoLeiosFetch.decode(w.toByteArray()));
+      assertTrue(ex.getMessage().contains("bitmap"), ex.getMessage());
+    }
+
+    com.zw3rk.bean.cbor.CborWriter exact =
+        new com.zw3rk.bean.cbor.CborWriter().writeArrayHeader(3).writeUInt(2);
+    new DemoPoint(1, h(1)).encode(exact);
+    exact.beginIndefiniteMap().writeUInt(217).writeUInt(1).writeBreak();
+    DemoLeiosFetch.BlockTxsRequest decoded =
+        assertInstanceOf(
+            DemoLeiosFetch.BlockTxsRequest.class,
+            DemoLeiosFetch.decode(exact.toByteArray()));
+    assertEquals(217, decoded.bitmaps().getFirst().chunk());
   }
 
   @Test

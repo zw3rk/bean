@@ -95,11 +95,20 @@ final class LeiosCodecTest {
   }
 
   @Test
-  void endorserBlockRejectsDeclaredReferenceCountAboveTheMuxCap() {
-    byte[] tinyHugeMap =
-        new CborWriter().writeMapHeader((long) EndorserBlock.MAX_REFERENCES + 1).toByteArray();
+  void endorserBlockRejectsDeclaredReferenceCountAboveThePinnedEbBudget() {
+    assertEquals(13_888, EndorserBlock.MAX_REFERENCES);
+    byte[] tinyHugeMap = new CborWriter().writeMapHeader(13_889).toByteArray();
     CborException ex = assertThrows(CborException.class, () -> EndorserBlock.decode(tinyHugeMap));
     assertTrue(ex.getMessage().contains("reference limit"), ex.getMessage());
+  }
+
+  @Test
+  void endorserBlockAcceptsTheExactPinnedEbBudget() {
+    CborWriter encoded = new CborWriter().writeMapHeader(13_888);
+    for (int i = 0; i < 13_888; i++) {
+      encoded.writeBytes(hash32(i)).writeUInt(1);
+    }
+    assertEquals(13_888, EndorserBlock.decode(encoded.toByteArray()).referenceCount());
   }
 
   @Test

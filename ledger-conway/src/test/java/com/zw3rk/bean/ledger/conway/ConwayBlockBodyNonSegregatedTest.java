@@ -147,4 +147,44 @@ final class ConwayBlockBodyNonSegregatedTest {
             IllegalStateException.class, () -> ConwayBlockBody.decodeNonSegregated(tinyHugeBody));
     assertTrue(ex.getMessage().contains("transaction count"), ex.getMessage());
   }
+
+  @Test
+  void rejectsDefiniteTransactionCountAboveTheDecodedItemBudget() {
+    byte[] body = minimalTransactions(13_889, false);
+    IllegalStateException ex =
+        assertThrows(IllegalStateException.class, () -> ConwayBlockBody.decodeNonSegregated(body));
+    assertTrue(ex.getMessage().contains("transaction count"), ex.getMessage());
+  }
+
+  @Test
+  void rejectsIndefiniteTransactionCountAboveTheDecodedItemBudget() {
+    byte[] body = minimalTransactions(13_889, true);
+    IllegalStateException ex =
+        assertThrows(IllegalStateException.class, () -> ConwayBlockBody.decodeNonSegregated(body));
+    assertTrue(ex.getMessage().contains("transaction count"), ex.getMessage());
+  }
+
+  @Test
+  void acceptsTheExactDecodedTransactionItemBudget() {
+    ConwayBlockBody decoded =
+        ConwayBlockBody.decodeNonSegregated(minimalTransactions(13_888, true));
+    assertEquals(13_888, decoded.transactions().size());
+  }
+
+  private static byte[] minimalTransactions(int count, boolean indefinite) {
+    CborWriter w = new CborWriter().writeArrayHeader(4).writeNull();
+    if (indefinite) {
+      w.beginIndefiniteArray();
+    } else {
+      w.writeArrayHeader(count);
+    }
+    byte[] emptyMap = new CborWriter().writeMapHeader(0).toByteArray();
+    for (int i = 0; i < count; i++) {
+      w.writeArrayHeader(2).writeEncoded(emptyMap).writeEncoded(emptyMap);
+    }
+    if (indefinite) {
+      w.writeBreak();
+    }
+    return w.writeNull().writeNull().toByteArray();
+  }
 }
