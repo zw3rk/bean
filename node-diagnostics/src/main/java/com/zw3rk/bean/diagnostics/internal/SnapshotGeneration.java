@@ -194,7 +194,9 @@ final class SnapshotGeneration {
   static void discardInterruptedSelectionWrites(Path root) throws IOException {
     boolean changed = false;
     try (var entries = Files.list(root)) {
-      for (Path entry : entries.toList()) {
+      var iterator = entries.iterator();
+      while (iterator.hasNext()) {
+        Path entry = iterator.next();
         if (!SELECTION_TEMPORARY.matcher(entry.getFileName().toString()).matches()) {
           continue;
         }
