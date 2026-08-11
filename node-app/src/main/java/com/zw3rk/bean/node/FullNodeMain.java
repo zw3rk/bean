@@ -3431,6 +3431,32 @@ public final class FullNodeMain {
   }
 
   /**
+   * The epoch schedule the follow path's per-peer {@link PeerHeaderValidator}s evolve η on —
+   * extracted as a pure seam so the one decision that wedged the 2026-08-07 Musashi respin is
+   * unit-testable without standing up a node.
+   *
+   * <p>On a snapshot-less net the schedule MUST come from the loaded {@code shelley-genesis},
+   * exactly like the forge seed (ProducerWiring {@code forgeEpochs}) and the leadership emitter
+   * ({@code scheduleEpochs}). {@link EpochSchedule#forNetwork}'s named {@code leios} case is a
+   * fixed table entry; a {@code create-testnet-data} net re-spins with a NEW {@code epochLength}
+   * (the respin moved it 86400 → 21600), and a stale length puts every epoch boundary in the wrong
+   * place. The symptom is exact and total: epoch 0 validates and adopts, then EVERY header from the
+   * first slot of epoch 1 fails VRF, because η is never rolled at the real boundary — the follow
+   * adopts to slot 21599 and stalls forever at 21601 ({@code HEADER_CRYPTO … failed
+   * KES/VRF/op-cert}).
+   *
+   * <p>The guard is an AND: without a from-genesis seed (or without a loaded genesis) a named
+   * network resolves through {@link EpochSchedule#forNetwork} unchanged, so preprod/preview/mainnet
+   * keep their per-magic anchors (which carry a Byron prefix {@code fromGenesis} cannot express).
+   */
+  static EpochSchedule followEpochSchedule(
+      boolean fromGenesisSeedPresent, Optional<ShelleyGenesis> shelleyGenesis, String network) {
+    return (fromGenesisSeedPresent && shelleyGenesis.isPresent())
+        ? EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength())
+        : EpochSchedule.forNetwork(network);
+  }
+
+  /**
    * Experimental multi-peer follow ({@code --peers}): run bean's own Praos fork choice across N
    * peers' candidate chains via {@link MultiPeerFollower}, each peer's headers enforce-validated by
    * its own {@link PeerHeaderValidator} seeded from the snapshot. Requires a snapshot (the
@@ -3508,19 +3534,11 @@ public final class FullNodeMain {
     final Map<String, Long> seedOcert;
     final long leadershipGateEpoch; // the static-stake leadership gate's reference epoch
     final PoolDistribution poolDistr;
-    // The per-peer validator's epoch schedule MUST come from the shelley-genesis on a snapshot-less
-    // net, exactly like the forge seed (ProducerWiring `forgeEpochs`) and the leadership emitter
-    // (`scheduleEpochs`). EpochSchedule.forNetwork's named `leios` case is a fixed table entry; a
-    // create-testnet-data net re-spins with a NEW epochLength (the 2026-08-07 Musashi respin moved
-    // it 86400 -> 21600), and a stale length puts every epoch boundary in the wrong place. The
-    // symptom is exact and total: epoch 0 validates, then EVERY header from the first slot of
-    // epoch 1 fails VRF, because η is never rolled at the real boundary — the follow adopts to
-    // slot 21599 and stalls forever at 21601 (`HEADER_CRYPTO … failed KES/VRF/op-cert`). Same
-    // guard shape as the from-genesis branch below.
+    // The per-peer validator's epoch schedule — genesis-derived on a snapshot-less net, per-magic
+    // table otherwise. See followEpochSchedule for the full rationale and the live failure it pins;
+    // same guard shape as the from-genesis branch below.
     final EpochSchedule epochs =
-        (fromGenesisSeed != null && shelleyGenesis.isPresent())
-            ? EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength())
-            : EpochSchedule.forNetwork(network);
+        followEpochSchedule(fromGenesisSeed != null, shelleyGenesis, network);
     final Ratio activeSlotCoeff = HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF; // f = 1/20 across nets
     final long stabilityWindow;
     final Point seedPoint;
