@@ -129,7 +129,10 @@ public record ShelleyGenesisInjection(
                 "staking.pools")));
   }
 
-  /** Total lovelace this genesis puts into circulation — {@code maxLovelaceSupply} minus reserves. */
+  /**
+   * Total lovelace this genesis puts into circulation — {@code maxLovelaceSupply} minus the
+   * genesis reserves.
+   */
   public long totalInitialFunds() {
     long total = 0L;
     for (long coin : initialFunds.values()) {

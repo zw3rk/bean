@@ -43,8 +43,9 @@ import org.junit.jupiter.api.io.TempDir;
  * <em>injection</em> layout: top-level {@code initialFunds} is {@code {}} and top-level {@code
  * staking} is {@code {"pools":{},"stake":{}}}, while the real data moved under {@code
  * extraConfig.initialFunds.data}, {@code extraConfig.stakeCredentials.data} and {@code
- * extraConfig.stakePools.data} (see {@code Cardano.Ledger.Shelley.Transition.resolveInjectionSource}
- * and {@code Cardano.Ledger.Shelley.Genesis.InjectionData}).
+ * extraConfig.stakePools.data} (see {@code
+ * Cardano.Ledger.Shelley.Transition.resolveInjectionSource} and {@code
+ * Cardano.Ledger.Shelley.Genesis.InjectionData}).
  *
  * <p>bean read only the top-level blocks and had <b>no else-branch</b>: against such a file it
  * silently produced a 0-entry genesis UTxO, an empty σ, and {@code reserves = maxLovelaceSupply −
@@ -59,7 +60,7 @@ final class Regression_extra_config_genesis_seeds_nothing {
   private static final LedgerPoint GENESIS = new LedgerPoint(0, new byte[32]);
   private static final HexFormat HEX = HexFormat.of();
 
-  /** The upstream re-pinned magic-164 genesis: {@code ShelleyGenesisHash} in its {@code config.json}. */
+  /** The re-pinned magic-164 genesis: {@code ShelleyGenesisHash} in its {@code config.json}. */
   private static final String GENESIS_HASH =
       "735d3f9f1f79066ead4ef7df4ac7e6ed25e8d78b7b9c7e5ec5ee1b88476e1c3f";
 

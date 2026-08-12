@@ -39,7 +39,8 @@ final class ShelleyGenesisInjectionTest {
   private static final String ADDRESS =
       "0066878003c80c68e610236f87f742f06c53f30e4b051720faeff49f855e81366cb6f3c0d14837614afcea669d"
           + "51b8be9519eaec4a237504f8";
-  private static final String CREDENTIAL = "5e81366cb6f3c0d14837614afcea669d51b8be9519eaec4a237504f8";
+  private static final String CREDENTIAL =
+      "5e81366cb6f3c0d14837614afcea669d51b8be9519eaec4a237504f8";
   private static final String POOL = "747aca09f322d2dfc56243b839e2d573ab92287684e5e37d66ec0f87";
   private static final String VRF =
       "d8252bd637a90ba4dbd2cf63afda20a19888b7895ede067081ce7fb7411a972b";
@@ -210,7 +211,8 @@ final class ShelleyGenesisInjectionTest {
             + "\"}}}}}";
     IllegalArgumentException e =
         assertThrows(IllegalArgumentException.class, () -> ShelleyGenesisInjection.parse(json));
-    assertTrue(e.getMessage().contains("staking.pools"), "names the legacy path: " + e.getMessage());
+    assertTrue(
+        e.getMessage().contains("staking.pools"), "names the legacy path: " + e.getMessage());
     assertTrue(
         e.getMessage().contains("extraConfig.stakePools"),
         "names the injected path: " + e.getMessage());
@@ -253,7 +255,8 @@ final class ShelleyGenesisInjectionTest {
         "{\"extraConfig\": {\"initialFunds\": {\"file\": [\"funds.json\"], \"hash\": \"00\"}}}";
     IllegalArgumentException e =
         assertThrows(IllegalArgumentException.class, () -> ShelleyGenesisInjection.parse(json));
-    assertTrue(e.getMessage().contains("\"file\""), "names the unsupported form: " + e.getMessage());
+    assertTrue(
+        e.getMessage().contains("\"file\""), "names the unsupported form: " + e.getMessage());
   }
 
   // (-) upstream's own FromJSON rejects both forms at once; so do we.
