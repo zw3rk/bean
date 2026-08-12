@@ -3868,10 +3868,14 @@ public final class FullNodeMain {
             // when not producing.
             .liveEpochNonce(liveEpochNonce)
             // #197: the network's block density (f / slot-seconds; 0.05 across the nets bean
-            // follows — 1 s slots) lets the stall response tell a WEDGE (zero blocks over a
-            // window expected to carry ~7.5 — the Cause-B all-peers ChainSync freeze) from a
-            // genuinely quiet stretch, and take the proven blunt reconnect on the FIRST
-            // watchdog fire instead of preserving diffusion for a second 150 s window.
+            // follows — 1 s slots) lets the stall response and the #23 liveness watch tell a WEDGE
+            // (zero blocks over a freeze whose expectation clears BLIND_RECOVERY_EXPECTED_BLOCKS —
+            // the Cause-B all-peers ChainSync freeze) from a genuinely quiet stretch, so a blunt
+            // reconnect / diffusion shed is taken only on evidence. Recalibrated 2026-08-12: the
+            // evidence is the expectation over the freeze ACTUALLY OBSERVED, not over the fixed
+            // 150 s window — the latter was the constant 7.5 on every net bean runs, which made the
+            // escalation unconditional and cost ~3.4 blunt reconnects/day on ordinary 154-217 s
+            // mainnet inter-block gaps.
             .activeSlotsPerSecond(
                 activeSlotCoeff.numerator().doubleValue()
                     / activeSlotCoeff.denominator().doubleValue())
