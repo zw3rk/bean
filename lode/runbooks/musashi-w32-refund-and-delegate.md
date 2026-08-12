@@ -121,13 +121,33 @@ chain on 2026-08-07; every prior registration is gone, and nothing has been subm
 (no submit tooling). So as of 2026-08-12 **no bean pool is registered** and a delegation naming
 one has nothing to delegate to.
 
-Two further risks that make an early attempt actively costly:
-- The delegation form may **share the ~24h per-requester limiter** with the funding form. If it
-  does, a wasted delegation request burns the grant window needed for the 20th pool's ~40 ADA.
 - Whether the limiter keys on source IP, cookie, or reCAPTCHA identity is **not established** —
   the error returns only `[secondsRemaining, address]`. Do not assume a different IP resets it.
 
 Correct order: **register (with `leios_key`) → delegate → verify σ > 0.**
+
+#### Measured 2026-08-12 — the delegation form ACCEPTS an unregistered pool id
+
+Attempted anyway, deliberately, for BEAN1 `pool1f888ynxw7n6vnehhjdv0r4hehp2dqdyzemyczercgxuq5xz3d5l`:
+
+```
+GET /delegate?g-recaptcha-response=…&poolid=pool1f888yn…&api_key=
+{"success":true,"txid":"e8de376bbc3023a0699a2eafd2bc0db39676b5bf303ec272d02e8f03fa6f1d31"}
+```
+
+Two things this establishes, and one it does not:
+
+1. **The delegation form did not refuse on rate-limit** while the funding form had been refusing.
+   That is *evidence* the two forms use separate limiters, but **not proof** — the funding cooldown
+   (86,258 s, measured earlier) may simply have expired by then. Do not record "separate limiters"
+   as fact until a delegation succeeds while a funding request is demonstrably still refused.
+2. **The faucet does not validate that the pool is registered.** It returned `success` for a pool
+   that does not exist on this chain.
+
+**`success` here means "the faucet submitted a transaction", not "the ledger accepted it".** A
+delegation naming an unregistered pool should be rejected by the DELEG rule
+(`DelegateeNotRegisteredDELEG`). Treat this txid as UNVERIFIED until checked on-chain. **Do not
+assume BEAN1 has stake because this call returned success.** Re-delegate after registration lands.
 
 **Do not** request funds to `base.addr` — use `payment.addr`. The base address carries the staking
 part and is the delegation target, not the funding target.
