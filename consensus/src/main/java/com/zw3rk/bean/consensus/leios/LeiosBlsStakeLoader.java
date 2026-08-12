@@ -1,0 +1,130 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.consensus.leios;
+
+import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.PoolParameters;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.function.Function;
+
+/**
+ * Joins bean's per-pool stake distribution with the {@code leios_key} each pool registered
+ * on-chain, producing the {@link LeiosBlsStake} list {@link LeiosSeatCommittee#select} consumes.
+ *
+ * <h2>Why bean needs a join at all</h2>
+ *
+ * {@code prototype-2026w32}'s breaking ledger change was to carry the BLS keys <em>inside</em> the
+ * stake distribution — {@code IndividualPoolStake} gained {@code individualPoolStakeBls}, so
+ * upstream's {@code getLeiosCommittee} builds the committee from a single traversal of {@code
+ * nesPd} ({@code ouroboros-consensus@6dc84b8fe}, {@code Shelley/Ledger/Ledger.hs:1010-1035}).
+ *
+ * <p>bean has both halves but in different structures: {@code PoolDistribution} carries σ and the
+ * VRF key hash, while the {@code leios_key} is captured verbatim into {@code PoolParameters} by the
+ * registration decoder. This class is where they meet.
+ *
+ * <h2>The invariant that matters</h2>
+ *
+ * <b>Every pool in the distribution produces exactly one entry.</b> A pool with no registered key —
+ * or one absent from the parameters map entirely — becomes a <em>keyless</em> entry, never a
+ * dropped one. Dropping it would shift every seat index above it, and a seat index is what a vote
+ * carries, so a single dropped pool makes every vote resolve to the wrong key in both directions.
+ * That failure is silent: bean's committee stays internally consistent and simply agrees with
+ * nobody. {@link LeiosSeatCommittee} already pins the no-shift property for a bad proof of
+ * possession; this class extends it through the join to a missing registration.
+ *
+ * <h2>Which parameters map to pass</h2>
+ *
+ * The caller supplies the lookup, deliberately. Upstream freezes the BLS key into the snapshot
+ * alongside σ; bean does not snapshot pool parameters at all, so a snapshot-consistent key is not
+ * available and the caller must choose. Passing {@code LedgerState::currentPoolParametersOf} is the
+ * consistent choice today, because {@code poolDistributionForEpoch} already takes each pool's VRF
+ * key hash from the <em>live</em> {@code registeredPools} map rather than from the frozen snapshot
+ * — so the join stays internally consistent with the distribution bean already serves.
+ *
+ * <p><b>Known divergence.</b> That is not identical to upstream. A pool that re-registers with a
+ * new {@code leios_key} mid-epoch is picked up here immediately, while a node reading a frozen
+ * {@code PoolDistr} keeps the old key until the snapshot rotates. Inside that window bean would
+ * seat a key the network does not, and that pool's votes would not verify for bean (and bean's
+ * would not verify for it, if it were one of bean's own). This has no fix at this layer — closing
+ * it means snapshotting the key with the stake, i.e. mirroring upstream's {@code PoolDistr} change
+ * into bean's {@code StakeSnapshot}. Recorded rather than papered over.
+ */
+public final class LeiosBlsStakeLoader {
+
+  private static final HexFormat HEX = HexFormat.of();
+
+  private LeiosBlsStakeLoader() {}
+
+  /**
+   * Join one epoch's distribution with the registered Leios keys.
+   *
+   * @param distribution the epoch's per-pool stake ({@code poolDistributionForEpoch})
+   * @param poolParametersByPoolIdHex the registration lookup, keyed by lowercase pool-id hex —
+   *     normally {@code ledgerState::currentPoolParametersOf}. Returning empty for a pool is
+   *     allowed and means "no registered key": that pool is still seated, keyless.
+   * @return one entry per distribution pool, in the distribution's own order (irrelevant to the
+   *     result — {@link LeiosSeatCommittee#select} imposes its own deterministic order)
+   * @throws com.zw3rk.bean.cbor.CborException if a captured {@code leios_key} is malformed
+   */
+  public static List<LeiosBlsStake> join(
+      PoolDistribution distribution,
+      Function<String, Optional<PoolParameters>> poolParametersByPoolIdHex) {
+    Objects.requireNonNull(distribution, "distribution");
+    Objects.requireNonNull(poolParametersByPoolIdHex, "poolParametersByPoolIdHex");
+    List<LeiosBlsStake> out = new ArrayList<>(distribution.pools().size());
+    for (PoolDistribution.PoolStake pool : distribution.pools()) {
+      out.add(entryFor(pool, poolParametersByPoolIdHex));
+    }
+    return List.copyOf(out);
+  }
+
+  private static LeiosBlsStake entryFor(
+      PoolDistribution.PoolStake pool,
+      Function<String, Optional<PoolParameters>> poolParametersByPoolIdHex) {
+    byte[] poolId = pool.poolId();
+    // A zero denominator would be a malformed distribution entry; PoolDistribution tolerates it,
+    // and LeiosBlsStake requires a positive one. Normalise to σ = 0/1 rather than throwing: the
+    // pool must keep its seat (see the class doc), and a pool with no representable stake is
+    // exactly a zero-weight seat.
+    long den = pool.stakeDenominator();
+    long num = pool.stakeNumerator();
+    if (den <= 0) {
+      num = 0;
+      den = 1;
+    }
+    Optional<PoolParameters> params =
+        Objects.requireNonNull(
+            poolParametersByPoolIdHex.apply(HEX.formatHex(poolId)),
+            "pool parameters lookup must not return null");
+    Optional<byte[]> rawLeiosKey = params.flatMap(PoolParameters::rawLeiosKey);
+    return LeiosBlsStake.fromRegistration(poolId, num, den, rawLeiosKey);
+  }
+
+  /**
+   * Join and select in one step, at the pinned {@code committeeStakeCoverage} of 99/100 — the whole
+   * w32 committee construction from the two things bean already has.
+   */
+  public static LeiosSeatCommittee committeeFor(
+      PoolDistribution distribution,
+      Function<String, Optional<PoolParameters>> poolParametersByPoolIdHex) {
+    return LeiosSeatCommittee.select(join(distribution, poolParametersByPoolIdHex));
+  }
+}
