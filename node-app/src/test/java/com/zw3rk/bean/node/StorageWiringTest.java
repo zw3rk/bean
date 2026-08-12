@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
@@ -72,5 +73,24 @@ final class StorageWiringTest {
     assertFalse(stores.overlayResumed(), "a first boot writes no checkpoint ⇒ a fresh overlay");
 
     stores.rawUtxo().close(); // release the mmap'd segments before @TempDir cleanup
+  }
+
+  @Test
+  void unreadableGenesisFailsLoudlyRatherThanSeedingNothing(@TempDir Path dbDir) throws Exception {
+    // A genesis matching NEITHER supported layout must stop the boot. The old reader matched the
+    // top-level shape with no else-branch, so anything unrecognised became a silent 0-entry base —
+    // the node then ran on an empty UTxO with no diagnostic at all.
+    Path genesisFile = dbDir.resolve("shelley-genesis.json");
+    Files.writeString(genesisFile, "{\"initialFunds\": \"see the sidecar\"}");
+
+    IllegalArgumentException failure =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                StorageWiring.buildLiveUtxo(
+                    dbDir, /* tablesFile= */ null, 0, genesisFile, null, GENESIS));
+    assertTrue(
+        failure.getMessage().contains("initialFunds"),
+        "the failure names the block it could not read: " + failure.getMessage());
   }
 }
