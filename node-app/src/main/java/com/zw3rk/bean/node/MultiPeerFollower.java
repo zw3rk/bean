@@ -1951,10 +1951,14 @@ public final class MultiPeerFollower {
         long ourTipBlockNo = chainDbTipView().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
         List<Long> candidateTips =
             registry.candidateTips().values().stream().map(SelectView::blockNo).toList();
-        // #197: how many blocks the network is EXPECTED to have produced over the frozen window.
-        // When zero observed is statistically implausible (≈7.5 expected on an f=0.05/1s net),
-        // the "quiet network" hypothesis is refuted and the first fire already escalates.
-        double expectedBlocksInWindow = activeSlotsPerSecond * (STALL_RECOVERY_MILLIS / 1000.0);
+        // #197 (recalibrated 2026-08-12): how many blocks the network is EXPECTED to have produced
+        // over the freeze we have ACTUALLY OBSERVED — one STALL_RECOVERY_MILLIS window per
+        // consecutive fire on the same frozen tip, so the evidence grows with the event. Feeding the
+        // FIXED window here made the value a per-network constant (0.05 × 150 = 7.5 on mainnet),
+        // which sat above the old bar for ever: the escalation was unconditional and the #136
+        // preserve-first path unreachable.
+        double expectedBlocksInWindow =
+            expectedBlocksInFrozenWindow(consecutiveQuietStalls, activeSlotsPerSecond);
         StallResponse response =
             stallResponse(
                 ourTipBlockNo, candidateTips, consecutiveQuietStalls, expectedBlocksInWindow);
@@ -1970,10 +1974,10 @@ public final class MultiPeerFollower {
                       + " escalating to reconnect (never-wedge fallback)%n",
                   consecutiveQuietStalls,
                   threads.size(),
-                  consecutiveQuietStalls <= STALL_PRESERVE_QUIET_WINDOWS
+                  blindRecoveryWarranted(expectedBlocksInWindow)
                       ? String.format(
-                          ", quiet implausible (~%.1f blocks expected, 0 seen — the Cause-B"
-                              + " all-peers ChainSync wedge, #197)",
+                          ", quiet implausible (~%.1f blocks expected over the observed freeze, 0"
+                              + " seen — the Cause-B all-peers ChainSync wedge, #197)",
                           expectedBlocksInWindow)
                       : ", no fresh peers");
           case PRESERVE_DIFFUSION ->
@@ -3170,6 +3174,57 @@ public final class MultiPeerFollower {
   }
 
   /**
+   * The evidence bar an action must clear when it is taken <b>blind</b> — with no positive evidence
+   * that any peer holds something we lack. 12 expected-but-unseen blocks ⇒ {@code P(zero) = e⁻¹² ≈
+   * 6.1e-6} per window; against mainnet's ~4300 inter-block gaps/day that is ~0.03 chance fires/day
+   * (one per ~34 days), versus the ~2/day the e⁻⁷ bar admits.
+   *
+   * <p><b>Why higher than {@link #QUIET_IMPLAUSIBLE_EXPECTED_BLOCKS} (2026-08-12 mainnet review).</b>
+   * The e⁻⁷ bar is calibrated for the partition watch, which is ALREADY gated on positive evidence
+   * (bean's own forges advanced the tip through the delivery drought) and so needs only to rule out
+   * a quiet net. A blind blunt reconnect / diffusion shed has no such gate: it is applied to a window
+   * SELECTED for being empty, where "0 blocks seen" carries no information, so it must clear the
+   * base rate on its own. It did not: on mainnet {@code f × 150 s = 7.5 ≥ 7.0} was a CONSTANT, the
+   * escalation was unconditional, and 26 of 27 fires over 8 days were ordinary 154-217 s gaps whose
+   * next block was minted 1-64 s after the reconnect had already torn down every warm bearer.
+   */
+  static final double BLIND_RECOVERY_EXPECTED_BLOCKS = 12.0;
+
+  /**
+   * How many blocks the network was expected to produce over the freeze we have <b>actually
+   * observed</b> — the evidence a blind recovery is judged on.
+   *
+   * <p>The stall watchdog restarts its window on every fire, so {@code consecutiveStallWindows}
+   * consecutive fires on the SAME frozen tip prove the tip has been frozen for at least that many
+   * {@link #STALL_RECOVERY_MILLIS} windows (an external {@code restartWindow} only ever delays a
+   * fire, so this is a strict lower bound — the estimate can never overstate the evidence).
+   *
+   * <p>This is the fix for the #197 base-rate defect: the response used to be judged on {@code f ×
+   * STALL_RECOVERY_MILLIS}, a per-network CONSTANT that carried no information about the event and
+   * made the escalation unconditional wherever it happened to sit above the bar. Scaling with the
+   * observed freeze makes the evidence grow with the event, exactly as a likelihood must.
+   *
+   * <p>Density unknown ({@code activeSlotsPerSecond ≤ 0}, the default) ⇒ 0.0, i.e. no evidence at
+   * all — preserving the pre-#197 behaviour bit-for-bit on a net whose density bean does not know.
+   */
+  static double expectedBlocksInFrozenWindow(
+      int consecutiveStallWindows, double activeSlotsPerSecond) {
+    if (activeSlotsPerSecond <= 0.0 || consecutiveStallWindows <= 0) {
+      return 0.0;
+    }
+    return activeSlotsPerSecond * (consecutiveStallWindows * (STALL_RECOVERY_MILLIS / 1000.0));
+  }
+
+  /**
+   * Is a blind recovery — one taken with no peer provably ahead — warranted by the observed
+   * blockless freeze alone? Judged against {@link #BLIND_RECOVERY_EXPECTED_BLOCKS}. Pure, so the
+   * policy is unit-testable ({@code Regression_197_mainnet_quiet_stall_not_a_constant}).
+   */
+  static boolean blindRecoveryWarranted(double expectedBlocksInFrozenWindow) {
+    return expectedBlocksInFrozenWindow >= BLIND_RECOVERY_EXPECTED_BLOCKS;
+  }
+
+  /**
    * Partition watch (the self-forge blind spot): is a <b>network-delivery drought</b> of {@code
    * droughtMillis} — zero peer-fetched blocks adopted — statistically implausible on this network,
    * given that bean itself forged {@code selfForgedInDrought} blocks over the same window?
@@ -3205,29 +3260,38 @@ public final class MultiPeerFollower {
 
   /**
    * As {@link #stallResponse(long, Collection, int)} but with the network-density evidence (#197):
-   * {@code expectedBlocksInWindow} is the block count the network was expected to produce over the
-   * frozen stall window ({@code activeSlotsPerSecond × window}). When that expectation makes a
-   * zero-block window implausible ({@link #quietWindowImplausible}), a no-peer-ahead stall is a
-   * WEDGE, not quiet — the live Cause-B shape: every followed peer's ChainSync silent from the same
-   * instant, keepalives alive, the candidate tips frozen WITH the stall so no peer can ever look
-   * "ahead" — and the response escalates to the (proven-effective) blunt reconnect on the FIRST
-   * fire instead of preserving diffusion for a second window. {@code 0.0} (unknown) keeps the
-   * pre-#197 preserve-first behaviour bit-for-bit.
+   * {@code expectedBlocksInFrozenWindow} is the block count the network was expected to produce over
+   * the freeze we have <b>observed so far</b> ({@link #expectedBlocksInFrozenWindow}). When that
+   * expectation clears the blind-recovery bar ({@link #blindRecoveryWarranted}), a no-peer-ahead
+   * stall is a WEDGE, not quiet — the live Cause-B shape: every followed peer's ChainSync silent
+   * from the same instant, keepalives alive, the candidate tips frozen WITH the stall so no peer can
+   * ever look "ahead" — and the response escalates to the (proven-effective) blunt reconnect at
+   * once. {@code 0.0} (unknown density) keeps the pre-#197 preserve-first behaviour bit-for-bit.
+   *
+   * <p><b>2026-08-12 recalibration.</b> The caller used to pass {@code f × STALL_RECOVERY_MILLIS} —
+   * a per-network constant, so on mainnet ({@code 0.05 × 150 = 7.5 ≥ 7.0}) this branch was taken on
+   * EVERY first fire and the #136 preserve-first path was unreachable. It cost ~3.4 blunt reconnects
+   * a day against ordinary 154-217 s inter-block gaps. Two changes fix it: the evidence now scales
+   * with the observed freeze, and a blind recovery must clear {@link
+   * #BLIND_RECOVERY_EXPECTED_BLOCKS} rather than the partition watch's e⁻⁷ bar.
    */
   static StallResponse stallResponse(
       long ourTipBlockNo,
       Collection<Long> candidateTipBlockNos,
       int consecutiveQuietStalls,
-      double expectedBlocksInWindow) {
+      double expectedBlocksInFrozenWindow) {
     for (long candidate : candidateTipBlockNos) {
       if (candidate > ourTipBlockNo) {
         return StallResponse.RECONNECT_PEER_AHEAD; // a peer has blocks beyond our tip — real stall
       }
     }
-    // #197: zero blocks over the whole frozen window on a dense net is not "quiet" — it is the
-    // all-peers ChainSync wedge (or a total upstream outage; either way only a reconnect helps,
-    // and it is proven cheap + effective). Escalate on the first fire.
-    if (quietWindowImplausible(expectedBlocksInWindow)) {
+    // #197 (recalibrated 2026-08-12): zero blocks over the freeze we have ACTUALLY OBSERVED — not
+    // over a fixed window — refutes the quiet-network hypothesis once the expectation clears the
+    // blind-recovery bar. Then this is the all-peers ChainSync wedge (or a total upstream outage;
+    // either way only a reconnect helps, and it is proven cheap + effective), so escalate without
+    // waiting for the #136 window count. Below the bar the freeze is indistinguishable from an
+    // ordinary inter-block gap and the blunt recovery would be a false positive.
+    if (blindRecoveryWarranted(expectedBlocksInFrozenWindow)) {
       return StallResponse.RECONNECT_ESCALATED;
     }
     // All caught up to us (quiet). Preserve the first window(s); escalate once it persists so a

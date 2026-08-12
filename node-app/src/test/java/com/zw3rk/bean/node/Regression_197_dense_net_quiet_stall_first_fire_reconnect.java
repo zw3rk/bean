@@ -45,11 +45,31 @@ import org.junit.jupiter.api.Test;
  * keeps the #136 preserve-first behaviour — the #177 lesson (a wall-clock trigger mis-firing on
  * ordinary inter-block gaps) stays honoured: this changes only the RESPONSE once the 150 s
  * watchdog has already fired, never the trigger.
+ *
+ * <p><b>2026-08-12 RECALIBRATION — read this before trusting the numbers above.</b> The original fix
+ * judged the evidence at {@code f × 150 s}, a per-network CONSTANT. On every net bean actually runs
+ * (f=0.05) that is 7.5, permanently above the old 7.0 bar, so the "first fire" escalation was
+ * <em>unconditional</em> and the #136 preserve-first branch was unreachable. Eight days of mainnet
+ * data settled it: 26 of 27 fires spanned CONTIGUOUS canonical block heights (real gaps 154-217 s)
+ * with the next block minted 1-64 s after the reconnect had already destroyed warm bearers of 6.5 h
+ * and 3.4 h. The base-rate error is that {@code (1−f)^150 ≈ 4.5e-4} is a PER-GAP probability and
+ * mainnet has ~4300 gaps/day, so ~2/day arise by chance — and the predicate was applied to a window
+ * SELECTED for being empty, where "0 blocks seen" carries no information. The evidence is now the
+ * expectation over the freeze ACTUALLY OBSERVED, judged against the higher {@link
+ * MultiPeerFollower#BLIND_RECOVERY_EXPECTED_BLOCKS} bar. The scenario below is unchanged and still
+ * escalates; what changed is that at f=0.05 it takes the second window to become conclusive. See
+ * {@code Regression_197_mainnet_quiet_stall_not_a_constant}.
  */
 final class Regression_197_dense_net_quiet_stall_first_fire_reconnect {
 
-  /** The live preview/preprod/leios density: f=0.05, 1 s slots, 150 s stall window. */
-  private static final double DENSE_EXPECTED_BLOCKS = 0.05 * 150; // 7.5 ⇒ P(quiet) ≈ 0.05%
+  /**
+   * A genuinely conclusive frozen window: 15 expected-but-unseen blocks ⇒ P(quiet) = e⁻¹⁵ ≈ 3e-7.
+   * On the live f=0.05 nets that is reached after two 150 s windows ({@code
+   * MultiPeerFollower.expectedBlocksInFrozenWindow(2, 0.05)}); on a net twice as dense, within the
+   * first. NOT {@code 0.05 × 150 = 7.5} — see the recalibration note above: that value is an
+   * ordinary mainnet inter-block gap, seen ~2×/day.
+   */
+  private static final double DENSE_EXPECTED_BLOCKS = 15.0;
 
   private static List<Long> caughtUpPeers(long ourTip, int n) {
     List<Long> tips = new ArrayList<>();
@@ -60,18 +80,30 @@ final class Regression_197_dense_net_quiet_stall_first_fire_reconnect {
   }
 
   /**
-   * The live stall shape (worked example: preview block 4477539 frozen ≥150 s while the network
-   * forged 4477540..4477549): first watchdog fire, no candidate ahead, dense net ⇒ reconnect NOW.
+   * The live stall shape (worked example: preview block 4477539 frozen while the network forged
+   * 4477540..4477549): no candidate ahead, and the evidence gathered over the freeze is conclusive
+   * ⇒ reconnect on that very fire, without waiting out another #136 window.
+   *
+   * <p>The 2026-08-12 recalibration changed only WHEN the evidence becomes conclusive at f=0.05 (the
+   * second 150 s window rather than the first); the response to conclusive evidence is unchanged, so
+   * the Cause-B wedge this regression exists for is still escalated rather than preserved. The
+   * complementary assertion — that the FIRST fire at f=0.05 must NOT escalate — lives in {@code
+   * Regression_197_mainnet_quiet_stall_not_a_constant}.
    */
   @Test
-  void denseNetQuietStallReconnectsOnFirstFire() {
+  void denseNetQuietStallReconnectsOnceEvidenceIsConclusive() {
     long ourTip = 4_477_539L;
     assertEquals(
         StallResponse.RECONNECT_ESCALATED,
         MultiPeerFollower.stallResponse(
             ourTip, caughtUpPeers(ourTip, 20), 1, DENSE_EXPECTED_BLOCKS),
-        "a ≥150s frozen tip on a dense net cannot be a quiet network (P≈0.05%) — the response"
-            + " must take the proven blunt reconnect on the FIRST fire, not preserve for 300s");
+        "a frozen tip with 15 expected-but-unseen blocks cannot be a quiet network (P ≈ 3e-7) —"
+            + " the response must take the proven blunt reconnect on that fire, not preserve");
+    assertEquals(
+        DENSE_EXPECTED_BLOCKS,
+        MultiPeerFollower.expectedBlocksInFrozenWindow(2, 0.05),
+        1e-9,
+        "and on the live f=0.05 nets that evidence is in hand after two 150 s windows");
   }
 
   /**
@@ -116,12 +148,23 @@ final class Regression_197_dense_net_quiet_stall_first_fire_reconnect {
         "a peer provably ahead reconnects as PEER_AHEAD exactly as before");
   }
 
-  /** The pure implausibility predicate: ≥7 expected blocks ⇒ zero observed is a wedge. */
+  /**
+   * The pure implausibility predicate the PARTITION watch uses: ≥7 expected blocks ⇒ zero observed
+   * is a wedge. That watch is separately gated on positive evidence (bean's own forges advanced the
+   * tip through the drought), so it keeps the e⁻⁷ bar; the blind quiet-stall response does not and
+   * must clear the higher bar — asserted alongside so the two calibrations stay visibly distinct.
+   */
   @Test
   void quietImplausibilityThreshold() {
     assertTrue(
         MultiPeerFollower.quietWindowImplausible(DENSE_EXPECTED_BLOCKS),
-        "7.5 expected blocks with zero observed ⇒ implausible quiet (P ≈ 0.05%)");
+        "15 expected blocks with zero observed ⇒ implausible quiet");
+    assertTrue(
+        MultiPeerFollower.quietWindowImplausible(7.5),
+        "the partition watch's e⁻⁷ bar is unchanged by the 2026-08-12 recalibration");
+    assertFalse(
+        MultiPeerFollower.blindRecoveryWarranted(7.5),
+        "…but a BLIND blunt reconnect on the same 7.5 is an ordinary mainnet gap, not evidence");
     assertFalse(
         MultiPeerFollower.quietWindowImplausible(3.0),
         "3 expected blocks ⇒ P(quiet) ≈ 5% — plausible; never blunt-reconnect on it");
