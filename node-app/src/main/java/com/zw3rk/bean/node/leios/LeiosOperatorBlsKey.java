@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.leios;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.ledger.conway.PoolParameters;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.foreign.MemorySegment;
@@ -121,6 +122,19 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
   }
 
   /**
+   * The verbatim {@code pool_params.leios_key} slot to put on-chain for this key — the CBOR {@code
+   * [bstr96, bstr48]} of {@link #verificationKey()} and {@link #possessionProof()}, ready for
+   * {@link com.zw3rk.bean.ledger.conway.PoolRegistrationCert#withRawLeiosKey}.
+   *
+   * <p>This is the only path from an operator key to a registration, and it goes through the shared
+   * encode boundary ({@link PoolParameters#encodeLeiosKey}) — so the 96-byte CIP-0164 proof form
+   * cannot reach the wire even by mistake.
+   */
+  public byte[] leiosKeyRegistrationSlot() {
+    return PoolParameters.encodeLeiosKey(verificationKey(), possessionProof());
+  }
+
+  /**
    * Load the operator BLS key for one pool directory, or empty when the pool has no {@code
    * leios-bls.skey} — a non-voting pool.
    *
@@ -211,10 +225,10 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
     String cborHex = HexFormat.of().formatHex(new CborWriter().writeBytes(scalar).toByteArray());
     Arrays.fill(scalar, (byte) 0);
     return ("{\n"
-                + "    \"type\": \"LeiosBlsSigningKey_bls12381\",\n"
-                + "    \"description\": \"Leios operator BLS signing key (32-byte big-endian"
-                + " scalar)\",\n"
-                + "    \"cborHex\": \""
+            + "    \"type\": \"LeiosBlsSigningKey_bls12381\",\n"
+            + "    \"description\": \"Leios operator BLS signing key (32-byte big-endian"
+            + " scalar)\",\n"
+            + "    \"cborHex\": \""
             + cborHex
             + "\"\n}\n")
         .getBytes(StandardCharsets.UTF_8);

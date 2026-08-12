@@ -23,8 +23,10 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.crypto.BlsVote;
 import java.io.IOException;
+import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
@@ -102,6 +104,26 @@ final class LeiosOperatorBlsKeyTest {
     assertEquals(96, key.verificationKey().length, "leios_pubkey is 96 bytes");
     assertEquals(48, key.possessionProof().length, "leios_possessionproof is 48 bytes");
     assertTrue(BlsVote.verifyPossessionProof(key.verificationKey(), key.possessionProof()));
+  }
+
+  /**
+   * (+) The operator key's on-chain registration slot is the CBOR {@code [bstr96, bstr48]} the
+   * ledger's {@code pool_params.leios_key} expects, and the proof inside it is the registered
+   * 48-byte {@code createPossessionProofDSIGN} form — verified against the key it travels with.
+   */
+  @Test
+  void producesTheOnChainRegistrationSlot() {
+    LeiosOperatorBlsKey key = new LeiosOperatorBlsKey(BigInteger.valueOf(0x5eed_1234L));
+    byte[] slot = key.leiosKeyRegistrationSlot();
+
+    CborReader r = new CborReader(MemorySegment.ofArray(slot));
+    assertEquals(2, r.readArrayHeader(), "leios_key is a 2-field group");
+    byte[] vkey = r.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+    byte[] pop = r.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+
+    assertArrayEquals(key.verificationKey(), vkey);
+    assertEquals(48, pop.length, "the registered proof is one compressed G1 point");
+    assertTrue(BlsVote.verifyPossessionProof(vkey, pop));
   }
 
   /**

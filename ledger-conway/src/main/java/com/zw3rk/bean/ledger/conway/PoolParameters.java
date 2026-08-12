@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.List;
@@ -213,15 +214,80 @@ public record PoolParameters(
     return new LeiosKeySlot(0, Optional.empty());
   }
 
+  /** {@code leios_pubkey} — a compressed BLS12-381 G2 point (min-sig verification key). */
+  public static final int LEIOS_PUBKEY_SIZE = 96;
+
+  /**
+   * {@code leios_possessionproof} — a <b>single</b> compressed G1 point: cardano-base's {@code
+   * createPossessionProofDSIGN minSigPoPDST sk = signDSIGN minSigPoPDST (rawEncodeFixedSized vk)
+   * sk}. This is <em>not</em> the 96-byte CIP-0164 {@code mu1 ‖ mu2} proof.
+   */
+  public static final int LEIOS_POSSESSION_PROOF_SIZE = 48;
+
+  /**
+   * Encode a {@code leios_key} slot — {@code [bstr96, bstr48]} — for a pool registration. The
+   * inverse of {@link #readOptionalLeiosKey}, and the single encode boundary for the key: {@link
+   * PoolRegistrationCert} routes every key it carries through here or through the shared validator
+   * below.
+   *
+   * <p><b>The 48-byte proof is not a formality.</b> There are two incompatible proof-of-possession
+   * forms in the Leios codebase: the CIP-0164 reference {@code make_pop} produces the 96-byte
+   * {@code mu1 ‖ mu2} pair ({@code BlsVote.makeLeiosPop}), while what goes on-chain — and what
+   * upstream's {@code mkLeiosCommittee} verifies before it will <em>key</em> a committee seat — is
+   * cardano-base's single 48-byte {@code createPossessionProofDSIGN} ({@code
+   * BlsVote.possessionProof}). Registering the 96-byte form is rejected here rather than written,
+   * because on-chain it fails silently: the ledger's {@code bytes .size 48} would refuse the
+   * transaction if it got that far, and any encoder lax enough to reshape it would leave the pool
+   * looking registered while its seat is admitted <b>keyless</b> — seated, never able to cast a
+   * verifiable vote, and with no error anywhere to explain why.
+   *
+   * @throws IllegalArgumentException if either component is not its exact registered length
+   */
+  public static byte[] encodeLeiosKey(byte[] leiosPubKey, byte[] leiosPossessionProof) {
+    java.util.Objects.requireNonNull(leiosPubKey, "leiosPubKey");
+    java.util.Objects.requireNonNull(leiosPossessionProof, "leiosPossessionProof");
+    if (leiosPubKey.length != LEIOS_PUBKEY_SIZE) {
+      throw new IllegalArgumentException(
+          "leios_pubkey must be "
+              + LEIOS_PUBKEY_SIZE
+              + " bytes (compressed G2) but found "
+              + leiosPubKey.length);
+    }
+    if (leiosPossessionProof.length == 2 * LEIOS_POSSESSION_PROOF_SIZE) {
+      throw new IllegalArgumentException(
+          "leios_possessionproof must be the "
+              + LEIOS_POSSESSION_PROOF_SIZE
+              + "-byte cardano-base createPossessionProofDSIGN proof"
+              + " (BlsVote.possessionProof), not the 96-byte CIP-0164 mu1||mu2 proof"
+              + " (BlsVote.makeLeiosPop): registering that form leaves the pool's committee seat"
+              + " KEYLESS — seated, silently unable to vote");
+    }
+    if (leiosPossessionProof.length != LEIOS_POSSESSION_PROOF_SIZE) {
+      throw new IllegalArgumentException(
+          "leios_possessionproof must be "
+              + LEIOS_POSSESSION_PROOF_SIZE
+              + " bytes (compressed G1) but found "
+              + leiosPossessionProof.length);
+    }
+    byte[] slot =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeBytes(leiosPubKey)
+            .writeBytes(leiosPossessionProof)
+            .toByteArray();
+    requireWellFormedLeiosKey(slot); // encoder and decoder share one structural gate
+    return slot;
+  }
+
   /** Require the captured slot to be exactly upstream's {@code [bstr96, bstr48]}. */
-  private static void requireWellFormedLeiosKey(byte[] raw) {
+  static void requireWellFormedLeiosKey(byte[] raw) {
     CborReader r = new CborReader(MemorySegment.ofArray(raw));
     long fields = r.readArrayHeader();
     if (fields != 2 && fields != -1) {
       throw new CborException("leios_key must contain exactly 2 items but array has " + fields);
     }
-    requireLeiosKeyBytes(r, 96, "verification key");
-    requireLeiosKeyBytes(r, 48, "possession proof");
+    requireLeiosKeyBytes(r, LEIOS_PUBKEY_SIZE, "verification key");
+    requireLeiosKeyBytes(r, LEIOS_POSSESSION_PROOF_SIZE, "possession proof");
     if (fields == -1 && !r.tryReadBreak()) {
       throw new CborException("indefinite leios_key must end after exactly 2 items");
     }

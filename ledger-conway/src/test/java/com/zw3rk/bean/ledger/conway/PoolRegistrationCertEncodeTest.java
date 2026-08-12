@@ -1,0 +1,329 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+/**
+ * {@link PoolRegistrationCert} — the {@code pool_registration} <b>encoder</b>, and the encode
+ * boundary for the optional Leios {@code leios_key}.
+ *
+ * <p>bean has decoded the on-chain key since the {@code prototype-2026w30} wedge ({@link
+ * com.zw3rk.bean.ledger.conway.regression.Regression_w30_pool_params_leios_key}); producing
+ * one is the other half. The spec these tests hold the encoder to is the round trip: every
+ * assertion about what was written is made by driving the bytes back through the
+ * <em>production</em> decoder ({@link StakeDelegationCerts#decodeCertificates}, {@link
+ * PoolParameters#readOptionalLeiosKey}), never by reading the encoder's own output structurally.
+ *
+ * <p><b>Ground truth by construction</b> (CLAUDE.md §"Synthetic ground truth"): the golden bytes
+ * below are hand-written in CDDL field order, so "byte-identical" means identical to a certificate
+ * spelled out independently of the encoder, not to the encoder's own idea of itself.
+ */
+final class PoolRegistrationCertEncodeTest {
+
+  private static byte[] filled(int n, int b) {
+    byte[] a = new byte[n];
+    Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  private static CborReader reader(byte[] bytes) {
+    return new CborReader(MemorySegment.ofArray(bytes));
+  }
+
+  private static final byte[] POOL_ID = filled(28, 0xAA);
+  private static final byte[] VRF = filled(32, 0xBB);
+  private static final byte[] OWNER_HI = filled(28, 0x99);
+  private static final byte[] OWNER_LO = filled(28, 0x11);
+  private static final byte[] REWARD_HASH = filled(28, 0x44);
+
+  /** BLS12-381 min-sig verification key — compressed G2, 96 bytes. */
+  private static final byte[] LEIOS_PUBKEY = filled(96, 0xC1);
+
+  /** {@code createPossessionProofDSIGN} — one compressed G1 point, 48 bytes. */
+  private static final byte[] LEIOS_POP = filled(48, 0xD2);
+
+  /** The CIP-0164 {@code make_pop} form, {@code mu1 ‖ mu2} — 96 bytes. THE TRAP. */
+  private static final byte[] CIP164_POP = filled(96, 0xD2);
+
+  private static final long PLEDGE = 1_000_000L;
+  private static final long COST = 340L;
+  private static final Ratio MARGIN = Ratio.of(1, 50);
+  private static final int NETWORK_ID = 0; // testnet
+
+  /** {@code [* relay]} — a single {@code single_host_addr} with an IPv4 and no IPv6. */
+  private static final byte[] RELAYS =
+      new CborWriter()
+          .writeArrayHeader(1)
+          .writeArrayHeader(4)
+          .writeUInt(0)
+          .writeUInt(3001)
+          .writeBytes(new byte[] {(byte) 203, 0, 113, 7})
+          .writeNull()
+          .toByteArray();
+
+  /**
+   * A registration with no Leios key — the 10-argument constructor takes no BLS argument at all.
+   */
+  private static PoolRegistrationCert baseRegistration() {
+    return new PoolRegistrationCert(
+        POOL_ID,
+        VRF,
+        PLEDGE,
+        COST,
+        MARGIN,
+        Credential.keyHash(REWARD_HASH),
+        NETWORK_ID,
+        List.of(Credential.keyHash(OWNER_HI), Credential.keyHash(OWNER_LO)),
+        RELAYS,
+        Optional.empty());
+  }
+
+  /**
+   * The certificate spelled out by hand, in CDDL field order, with the optional slot either omitted
+   * (the pre-w30 10-element form) or spliced in between {@code vrf_keyhash} and {@code pledge}.
+   */
+  private static byte[] golden(byte[] encodedLeiosKeySlot) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(encodedLeiosKeySlot == null ? 10 : 11);
+    w.writeUInt(3); // pool_registration discriminant
+    w.writeBytes(POOL_ID);
+    w.writeBytes(VRF);
+    if (encodedLeiosKeySlot != null) {
+      w.writeEncoded(encodedLeiosKeySlot);
+    }
+    w.writeUInt(PLEDGE);
+    w.writeUInt(COST);
+    w.writeTag(30).writeArrayHeader(2).writeUInt(1).writeUInt(50);
+    byte[] rewardAccount = new byte[29];
+    rewardAccount[0] = (byte) 0xE0; // 111 | key credential | network 0
+    System.arraycopy(REWARD_HASH, 0, rewardAccount, 1, 28);
+    w.writeBytes(rewardAccount);
+    w.writeTag(258).writeArrayHeader(2).writeBytes(OWNER_LO).writeBytes(OWNER_HI); // set order
+    w.writeEncoded(RELAYS);
+    w.writeNull(); // pool_metadata
+    return w.toByteArray();
+  }
+
+  private static byte[] leiosKeySlot() {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeBytes(LEIOS_PUBKEY)
+        .writeBytes(LEIOS_POP)
+        .toByteArray();
+  }
+
+  private static byte[] certificatesArray(byte[] cert) {
+    return new CborWriter().writeArrayHeader(1).writeEncoded(cert).toByteArray();
+  }
+
+  private static StakeDelegationCerts.PoolRegistration decodeOne(byte[] cert) {
+    return StakeDelegationCerts.decodeCertificates(reader(certificatesArray(cert)))
+        .poolRegistrations()
+        .get(0);
+  }
+
+  // ---- (+) the key survives the round trip, byte-exactly
+  // -----------------------------------------
+
+  @Test
+  @DisplayName("(+) a registration built WITH a key round-trips to exactly the 96/48 bytes put in")
+  void keyRoundTripsThroughTheProductionDecoder() {
+    PoolRegistrationCert cert = baseRegistration().withLeiosKey(LEIOS_PUBKEY, LEIOS_POP);
+    StakeDelegationCerts.PoolRegistration decoded = decodeOne(cert.encode());
+
+    byte[] slot = decoded.params().rawLeiosKey().orElseThrow();
+    CborReader r = reader(slot);
+    assertEquals(2, r.readArrayHeader(), "leios_key is a 2-field group");
+    assertArrayEquals(
+        LEIOS_PUBKEY,
+        r.readByteString().toArray(ValueLayout.JAVA_BYTE),
+        "the registered leios_pubkey must come back byte-for-byte");
+    assertArrayEquals(
+        LEIOS_POP,
+        r.readByteString().toArray(ValueLayout.JAVA_BYTE),
+        "the registered leios_possessionproof must come back byte-for-byte");
+  }
+
+  @Test
+  @DisplayName("(+) decode(encode(x)) == x — every pool_params field survives the round trip")
+  void everyFieldRoundTrips() {
+    PoolRegistrationCert cert = baseRegistration().withLeiosKey(LEIOS_PUBKEY, LEIOS_POP);
+    StakeDelegationCerts.PoolRegistration decoded = decodeOne(cert.encode());
+
+    assertArrayEquals(POOL_ID, decoded.poolId());
+    assertArrayEquals(VRF, decoded.vrfKeyHash());
+    assertEquals(PLEDGE, decoded.params().pledge());
+    assertEquals(COST, decoded.params().cost());
+    assertEquals(MARGIN, decoded.params().margin());
+    assertEquals(Credential.keyHash(REWARD_HASH), decoded.params().rewardAccount());
+    assertEquals(
+        List.of(Credential.keyHash(OWNER_LO), Credential.keyHash(OWNER_HI)),
+        decoded.params().owners(),
+        "pool_owners is a set: emitted in unsigned byte order, as upstream's Set serialises");
+    assertArrayEquals(RELAYS, decoded.params().rawRelays().orElseThrow());
+  }
+
+  @Test
+  @DisplayName("(+) re-encoding a registration read off-chain is byte-identical")
+  void reEncodingADecodedRegistrationIsByteIdentical() {
+    byte[] onChain = golden(leiosKeySlot());
+    StakeDelegationCerts.PoolRegistration decoded = decodeOne(onChain);
+    assertArrayEquals(
+        onChain,
+        PoolRegistrationCert.from(decoded, NETWORK_ID).encode(),
+        "a certificate read off-chain must re-encode to the same bytes");
+  }
+
+  @Test
+  @DisplayName("(+) re-encoding a key-less registration read off-chain is byte-identical too")
+  void reEncodingADecodedKeylessRegistrationIsByteIdentical() {
+    byte[] onChain = golden(null);
+    assertArrayEquals(onChain, PoolRegistrationCert.from(decodeOne(onChain), NETWORK_ID).encode());
+  }
+
+  // ---- field ORDER, proven by the production decoder, not by the encoder
+  // -------------------------
+
+  @Test
+  @DisplayName("the leios_key sits after vrf_keyhash and before pledge")
+  void leiosKeySlotSitsBetweenVrfKeyhashAndPledge() {
+    byte[] cert = baseRegistration().withLeiosKey(LEIOS_PUBKEY, LEIOS_POP).encode();
+
+    // Walk the certificate to exactly the position the ledger's optional slot occupies, then hand
+    // over to the PRODUCTION reader for that slot. If the encoder had put the key anywhere else,
+    // readOptionalLeiosKey would report an absent slot (consumed == 0) and the next uint would not
+    // be the pledge.
+    CborReader r = reader(cert);
+    assertEquals(11, r.readArrayHeader(), "the key-bearing cert is 11 elements");
+    assertEquals(3, r.readUInt(), "pool_registration discriminant");
+    assertArrayEquals(POOL_ID, r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+    assertArrayEquals(VRF, r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+
+    PoolParameters.LeiosKeySlot slot = PoolParameters.readOptionalLeiosKey(r);
+    assertEquals(1, slot.consumed(), "the slot must be present at position 3");
+    assertArrayEquals(leiosKeySlot(), slot.rawKey().orElseThrow());
+    assertEquals(PLEDGE, r.readUInt(), "pledge must follow the slot immediately");
+    assertEquals(COST, r.readUInt(), "cost must follow pledge");
+  }
+
+  // ---- (-) the encode boundary refuses the wrong proof form
+  // --------------------------------------
+
+  @Test
+  @DisplayName("(-) the 96-byte CIP-0164 mu1||mu2 proof is rejected, not silently written")
+  void cip164PossessionProofIsRejectedAtTheEncodeBoundary() {
+    IllegalArgumentException viaCert =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> baseRegistration().withLeiosKey(LEIOS_PUBKEY, CIP164_POP),
+            "PoolRegistrationCert must refuse the CIP-0164 proof form");
+    assertTrue(
+        viaCert.getMessage().contains("KEYLESS"),
+        "the message must name the silent failure mode, got: " + viaCert.getMessage());
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> PoolParameters.encodeLeiosKey(LEIOS_PUBKEY, CIP164_POP),
+        "the shared encode boundary must refuse it too");
+  }
+
+  @Test
+  @DisplayName("(-) any other wrong-length key or proof is rejected at the encode boundary")
+  void wrongLengthComponentsAreRejected() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> PoolParameters.encodeLeiosKey(filled(95, 0xC1), LEIOS_POP),
+        "a 95-byte verification key must be refused");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> PoolParameters.encodeLeiosKey(filled(192, 0xC1), LEIOS_POP),
+        "the 192-byte uncompressed key must be refused");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> PoolParameters.encodeLeiosKey(LEIOS_PUBKEY, filled(47, 0xD2)),
+        "a 47-byte proof must be refused");
+  }
+
+  @Test
+  @DisplayName("(-) a malformed pre-encoded leios_key slot cannot be attached either")
+  void malformedRawSlotIsRejected() {
+    assertThrows(
+        com.zw3rk.bean.cbor.CborException.class,
+        () ->
+            baseRegistration()
+                .withRawLeiosKey(
+                    Optional.of(
+                        new CborWriter()
+                            .writeArrayHeader(2)
+                            .writeBytes(LEIOS_PUBKEY)
+                            .writeBytes(CIP164_POP)
+                            .toByteArray())),
+        "the raw-slot path shares the decoder's structural gate");
+  }
+
+  // ---- (-) no key means no field
+  // ------------------------------------------------------------------
+
+  @Test
+  @DisplayName("(-) a registration built WITHOUT a key is the pre-w30 10-element form, byte-exact")
+  void keylessRegistrationIsUnchanged() {
+    byte[] encoded = baseRegistration().encode();
+    assertArrayEquals(
+        golden(null),
+        encoded,
+        "no slot, no nil placeholder — upstream's encoder omits the field entirely");
+    assertEquals(
+        (byte) 0x8A, encoded[0], "a key-less pool_registration is exactly 10 CBOR elements");
+    assertTrue(
+        decodeOne(encoded).params().rawLeiosKey().isEmpty(),
+        "the production decoder must see no key");
+  }
+
+  @Test
+  @DisplayName("attaching a key inserts the slot and changes nothing else")
+  void attachingAKeyInsertsOnlyTheSlot() {
+    byte[] without = baseRegistration().encode();
+    byte[] with = baseRegistration().withLeiosKey(LEIOS_PUBKEY, LEIOS_POP).encode();
+    byte[] slot = leiosKeySlot();
+
+    assertArrayEquals(golden(slot), with, "the key-bearing cert is the same cert plus the slot");
+    assertEquals(without.length + slot.length, with.length, "only the slot is added");
+    assertEquals((byte) 0x8B, with[0], "the array grows from 10 to 11 elements");
+  }
+
+  @Test
+  @DisplayName("removing the key returns exactly the key-less bytes")
+  void removingTheKeyRestoresTheKeylessForm() {
+    PoolRegistrationCert keyed = baseRegistration().withLeiosKey(LEIOS_PUBKEY, LEIOS_POP);
+    assertArrayEquals(
+        baseRegistration().encode(), keyed.withRawLeiosKey(Optional.empty()).encode());
+  }
+}
