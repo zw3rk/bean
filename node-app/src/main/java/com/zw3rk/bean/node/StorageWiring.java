@@ -18,17 +18,15 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.diagnostics.internal.SnapshotUtxoStores;
 import com.zw3rk.bean.diagnostics.internal.SnapshotUtxoStores.RawBaseFactory;
-import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.node.genesis.ShelleyGenesisInjection;
 import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
 import com.zw3rk.bean.node.replay.GenesisUtxo;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * Off-heap live-UTxO storage wiring for {@link FullNodeMain}: builds (or reopens) the sorted mmap
@@ -80,19 +78,19 @@ final class StorageWiring {
   }
 
   /**
-   * Read a {@code shelley-genesis.json}'s {@code initialFunds} (hex address → coin) and derive the
-   * genesis UTxO seed via {@link GenesisUtxo#fromShelleyInitialFunds} — the snapshot-less
+   * Read a {@code shelley-genesis.json}'s initial funds (hex address → coin) and derive the genesis
+   * UTxO seed via {@link GenesisUtxo#fromShelleyInitialFunds} — the snapshot-less
    * (create-testnet-data) bootstrap fed to {@link RawUtxoBootstrap#fromGenesis}.
+   *
+   * <p>{@link ShelleyGenesisInjection} reads both genesis layouts (top-level {@code initialFunds}
+   * and {@code extraConfig.initialFunds.data}) and <b>throws</b> on anything it does not recognise.
+   * This method used to match the top-level shape with no else-branch, so a genesis in the newer
+   * injection layout — which is what upstream re-pinned magic 164 to — seeded a 0-entry UTxO with
+   * no warning at all.
    */
   private static List<GenesisUtxo.ShelleyEntry> readShelleyGenesisSeed(Path shelleyGenesisFile)
       throws IOException {
-    Object root = DiagnosticsJson.parse(Files.readString(shelleyGenesisFile));
-    Map<String, Long> initialFunds = new LinkedHashMap<>();
-    if (root instanceof Map<?, ?> m && m.get("initialFunds") instanceof Map<?, ?> funds) {
-      for (Map.Entry<?, ?> e : funds.entrySet()) {
-        initialFunds.put(String.valueOf(e.getKey()), ((Number) e.getValue()).longValue());
-      }
-    }
-    return GenesisUtxo.fromShelleyInitialFunds(initialFunds);
+    return GenesisUtxo.fromShelleyInitialFunds(
+        ShelleyGenesisInjection.parse(Files.readString(shelleyGenesisFile)).initialFunds());
   }
 }

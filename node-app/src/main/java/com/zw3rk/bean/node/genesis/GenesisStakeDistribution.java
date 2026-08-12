@@ -22,11 +22,9 @@ import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
-import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
 import com.zw3rk.bean.node.replay.GenesisUtxo;
 import java.util.HashMap;
 import java.util.HexFormat;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -35,17 +33,22 @@ import java.util.Map;
  * <b>snapshot-less</b> block producer has σ from the very first slot (T1.5 #51 — the magic-164
  * Leios proto-devnet, where production was previously snapshot-only and silently disabled).
  *
- * <p>The genesis describes pre-delegated stake with two maps and the funding outputs:
+ * <p>The genesis describes pre-delegated stake with two maps and the funding outputs. Each block
+ * lives either at the legacy top level (named below) or, on a re-pinned network, under {@code
+ * extraConfig.<block>.data} — {@link ShelleyGenesisInjection} owns that choice for every reader:
  *
  * <ul>
- *   <li>{@code staking.pools} — {@code {poolIdHex => PoolParams}}; the {@code vrf} field is the
+ *   <li>{@code staking.pools} / {@code extraConfig.stakePools} — {@code {poolIdHex => PoolParams}};
+ *       the {@code vrf} field is the
  *       pool's VRF key hash (Blake2b-256 of its VRF vkey), needed so {@code StakeSnapshots
  *       .distributionOf} keeps the pool (a pool with no known VRF key is dropped from leader
  *       election). The map key is the pool id ({@code Blake2b-224(cold vkey)}).
- *   <li>{@code staking.stake} — {@code {stakeCredHashHex => poolIdHex}}; each staking <em>key</em>
+ *   <li>{@code staking.stake} / {@code extraConfig.stakeCredentials} — {@code {stakeCredHashHex =>
+ *       poolIdHex}}; each staking <em>key</em>
  *       hash credential delegates its stake to a pool (cardano-ledger {@code sgsStake}: raw key
  *       hashes only, no script/pointer credentials).
- *   <li>{@code initialFunds} — {@code {addressHex => coin}}; the funding UTxO. A <em>base</em>
+ *   <li>{@code initialFunds} / {@code extraConfig.initialFunds} — {@code {addressHex => coin}}; the
+ *       funding UTxO. A <em>base</em>
  *       address embeds a stake credential (bytes [29,57)); summing each base address's coin under
  *       its embedded stake credential gives the per-credential active stake. An enterprise address
  *       (no stake half) contributes to no pool — exactly the ledger's view (its UTxO stake is
@@ -68,9 +71,11 @@ import java.util.Map;
  * survives boundaries and the live freeze/rotation evolution takes over correctly from genesis.
  *
  * <p>Pure, side-effect-confined: the only mutation is the {@code seedXxx} calls on the supplied
- * {@link LedgerState}. Builds an empty-but-present distribution when {@code staking} is absent or
- * empty (never null/throws), so the producer wiring does not crash on a snapshot-less net with no
- * pre-delegated stake.
+ * {@link LedgerState}. Builds an empty-but-present distribution when the staking blocks are absent
+ * or genuinely empty, so the producer wiring does not crash on a snapshot-less net with no
+ * pre-delegated stake. A genesis that matches <em>neither</em> layout, however, raises out of
+ * {@link ShelleyGenesisInjection#parse} — an unreadable genesis must not masquerade as an empty
+ * one.
  */
 public final class GenesisStakeDistribution {
 
@@ -141,8 +146,7 @@ public final class GenesisStakeDistribution {
       String shelleyGenesisJson,
       long maxLovelaceSupply,
       RewardParams rewardParams) {
-    long circulating =
-        parse(shelleyGenesisJson).initialFunds.values().stream().mapToLong(Long::longValue).sum();
+    long circulating = ShelleyGenesisInjection.parse(shelleyGenesisJson).totalInitialFunds();
     ledgerState.seedRewardParams(rewardParams);
     ledgerState.seedPots(new Pots(0L, maxLovelaceSupply - circulating, 0L));
   }
@@ -155,64 +159,51 @@ public final class GenesisStakeDistribution {
       Map<String, Long> initialFunds) {}
 
   /**
-   * Assemble the genesis staking inputs from the parsed JSON: the per-credential stake (from {@code
-   * initialFunds} base addresses), the delegation map (from {@code staking.stake}), and the pool
-   * VRF key hashes (from {@code staking.pools}). Only credentials present in {@code staking.stake}
-   * carry a delegation; only their stake counts toward a pool's σ.
+   * Assemble the genesis staking inputs from the parsed JSON: the per-credential stake (from the
+   * initial funds' base addresses), the delegation map, and the pool VRF key hashes. Only
+   * credentials present in the delegation map carry a delegation; only their stake counts toward a
+   * pool's σ.
+   *
+   * <p>Which JSON blocks those three come from — the legacy top-level {@code initialFunds}/{@code
+   * staking} or the newer {@code extraConfig.*.data} injection layout — is {@link
+   * ShelleyGenesisInjection}'s single decision, shared with the off-heap UTxO seed so one file
+   * cannot be read two ways. A document matching neither layout raises there rather than yielding
+   * an empty σ.
    */
   private static GenesisStaking parse(String shelleyGenesisJson) {
-    Object root = DiagnosticsJson.parse(shelleyGenesisJson);
-    if (!(root instanceof Map<?, ?> m)) {
-      throw new IllegalArgumentException("shelley-genesis must be a JSON object");
-    }
+    ShelleyGenesisInjection genesis = ShelleyGenesisInjection.parse(shelleyGenesisJson);
 
-    // staking.pools: poolIdHex -> VRF key hash bytes (the `vrf` field).
+    // poolIdHex -> VRF key hash bytes.
     Map<String, byte[]> poolVrf = new HashMap<>();
-    Map<?, ?> staking = asObjectOrEmpty(m.get("staking"));
-    Map<?, ?> pools = asObjectOrEmpty(staking.get("pools"));
-    for (Map.Entry<?, ?> e : pools.entrySet()) {
-      String poolIdHex = String.valueOf(e.getKey());
-      if (e.getValue() instanceof Map<?, ?> params && params.get("vrf") instanceof String vrfHex) {
-        poolVrf.put(poolIdHex, HEX.parseHex(vrfHex));
-      }
-    }
+    genesis
+        .stakePoolVrfKeyHashes()
+        .forEach((poolIdHex, vrfHex) -> poolVrf.put(poolIdHex, HEX.parseHex(vrfHex)));
 
-    // staking.stake: stakeCredHashHex -> poolIdHex. The key is a raw staking KEY hash (sgsStake
-    // forbids script/pointer credentials), so the credential is a key-hash credential.
+    // stakeCredHashHex -> poolIdHex. The key is a raw staking KEY hash (sgsStake forbids
+    // script/pointer credentials), so the credential is a key-hash credential.
     Map<Credential, byte[]> delegations = new HashMap<>();
-    Map<?, ?> stake = asObjectOrEmpty(staking.get("stake"));
-    for (Map.Entry<?, ?> e : stake.entrySet()) {
-      Credential cred = Credential.keyHash(HEX.parseHex(String.valueOf(e.getKey())));
-      byte[] poolId = HEX.parseHex(String.valueOf(e.getValue()));
-      delegations.put(cred, poolId);
-    }
+    genesis
+        .stakeCredentials()
+        .forEach(
+            (credHex, poolIdHex) ->
+                delegations.put(
+                    Credential.keyHash(HEX.parseHex(credHex)), HEX.parseHex(poolIdHex)));
 
-    // initialFunds: addressHex -> coin. Sum each BASE address's coin under its embedded stake
-    // credential; non-base addresses (enterprise/pointer/reward/Byron) have no inline stake
-    // credential and so contribute to no pool's σ (their UTxO stake is undelegated). The raw
-    // address→coin map is also retained (insertion order) to seed the live UTxO stake.
+    // addressHex -> coin. Sum each BASE address's coin under its embedded stake credential;
+    // non-base addresses (enterprise/pointer/reward/Byron) have no inline stake credential and so
+    // contribute to no pool's σ (their UTxO stake is undelegated).
     Map<Credential, Long> stakeByCred = new HashMap<>();
-    Map<String, Long> rawInitialFunds = new LinkedHashMap<>();
-    Map<?, ?> initialFunds = asObjectOrEmpty(m.get("initialFunds"));
-    for (Map.Entry<?, ?> e : initialFunds.entrySet()) {
-      if (!(e.getValue() instanceof Number coin)) {
-        continue;
-      }
-      String addrHex = String.valueOf(e.getKey());
-      rawInitialFunds.put(addrHex, coin.longValue());
-      byte[] address = HEX.parseHex(addrHex);
-      Credential stakeCred = Addresses.stakeCredentialOf(address);
-      if (stakeCred == null) {
-        continue; // not a base address: no inline stake credential to delegate from
-      }
-      stakeByCred.merge(stakeCred, coin.longValue(), Long::sum);
-    }
+    genesis
+        .initialFunds()
+        .forEach(
+            (addrHex, coin) -> {
+              Credential stakeCred = Addresses.stakeCredentialOf(HEX.parseHex(addrHex));
+              if (stakeCred != null) {
+                stakeByCred.merge(stakeCred, coin, Long::sum);
+              }
+            });
 
-    return new GenesisStaking(stakeByCred, delegations, poolVrf, rawInitialFunds);
-  }
-
-  /** A JSON object, or an empty map for absent/null/non-object (so a missing block is harmless). */
-  private static Map<?, ?> asObjectOrEmpty(Object v) {
-    return v instanceof Map<?, ?> mm ? mm : Map.of();
+    // The raw address→coin map (in genesis order) also seeds the live UTxO stake.
+    return new GenesisStaking(stakeByCred, delegations, poolVrf, genesis.initialFunds());
   }
 }

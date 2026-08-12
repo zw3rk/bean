@@ -1,0 +1,254 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.genesis;
+
+import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * The three <em>injected</em> blocks of a {@code shelley-genesis.json} — the pre-funded outputs and
+ * the pre-delegated staking a {@code create-testnet-data} network starts with. This is the single
+ * reader for them; both consumers (the off-heap UTxO seed in {@code StorageWiring} and the σ/pots
+ * seed in {@link GenesisStakeDistribution}) go through it, so one file can never be understood two
+ * ways.
+ *
+ * <p>cardano-ledger accepts <b>two layouts</b> and this reader accepts exactly the same two:
+ *
+ * <ul>
+ *   <li><b>legacy</b> — top-level {@code initialFunds}, {@code staking.stake}, {@code
+ *       staking.pools}.
+ *   <li><b>injection</b> — {@code extraConfig.initialFunds}, {@code extraConfig.stakeCredentials},
+ *       {@code extraConfig.stakePools}, each an {@code InjectionData} object holding the map under
+ *       a {@code "data"} key.
+ * </ul>
+ *
+ * <p>The injection layout is what upstream {@code input-output-hk/ouroboros-leios} re-pinned the
+ * Musashi (magic 164) genesis to in commit {@code 91b9a643f} (2026-08-11): the top-level blocks are
+ * emptied to {@code {}} / {@code {"pools":{},"stake":{}}} and the real data moves under {@code
+ * extraConfig}. bean previously read only the top level and had no else-branch, so such a file gave
+ * a silent 0-entry genesis UTxO, an empty σ, and {@code reserves = maxLovelaceSupply − 0}.
+ *
+ * <p><b>Resolution mirrors {@code Cardano.Ledger.Shelley.Transition.resolveInjectionSource}</b>,
+ * per block and independently:
+ *
+ * <ol>
+ *   <li>no {@code extraConfig} object at all ⇒ the legacy block is the source (so every
+ *       pre-injection genesis, including one that is legitimately empty, reads exactly as before);
+ *   <li>{@code extraConfig} present but this block absent, {@code null}, or carrying neither {@code
+ *       "data"} nor {@code "file"} ({@code NoInjection}) ⇒ the legacy block is the source;
+ *   <li>{@code extraConfig.<block>.data} present and the legacy block empty ⇒ the injected data is
+ *       the source;
+ *   <li>{@code extraConfig.<block>.data} present <em>and</em> the legacy block non-empty ⇒ <b>throw
+ *       </b>. Upstream throws {@code InjectionConflictingSources} here without even comparing the
+ *       two, and so do we: with two populated sources there is no defensible way to pick, and
+ *       guessing would seed the wrong UTxO or the wrong σ.
+ * </ol>
+ *
+ * <p>Everything else that does not match either layout <b>throws</b> rather than degrading to an
+ * empty map: a non-object root, a block that is not a JSON object, an {@code InjectionData} that is
+ * not a JSON object, a coin that is not an exact integer, a delegation target that is not a string,
+ * or pool parameters without a string {@code vrf}. What stays <em>allowed</em> is a genuinely empty
+ * genesis: absent or {@code {}} blocks with no {@code extraConfig} to contradict them are a real
+ * configuration (a relay-only or fund-less net), not a parse failure.
+ *
+ * <p>{@code InjectionData}'s third form — {@code {"file": [...], "hash": "..."}}, an external
+ * hash-verified sidecar streamed by upstream's {@code foldInjectionData} — is <b>not supported</b>
+ * and is rejected with a named error. bean does not resolve genesis-relative sidecar paths, and
+ * silently treating an unread sidecar as "no funds" is the exact failure mode this class exists to
+ * prevent.
+ *
+ * <p>Only the {@code vrf} field of a genesis pool's parameters is consumed (the VRF key hash that
+ * keeps the pool in {@code StakeSnapshots.distributionOf}); every other field is ignored, so the
+ * {@code "leiosKey": null} that upstream now emits on {@code stakePools} entries — and any future
+ * optional field — is carried harmlessly.
+ *
+ * @param initialFunds {@code addressHex → coin}, in genesis order (the raw {@code serialiseAddr}
+ *     hex, the key {@code GenesisUtxo.fromShelleyInitialFunds} hashes into the pseudo TxIn)
+ * @param stakeCredentials {@code stakeKeyHashHex → poolIdHex}, the pre-delegation map
+ * @param stakePoolVrfKeyHashes {@code poolIdHex → vrfKeyHashHex} for every registered genesis pool
+ */
+public record ShelleyGenesisInjection(
+    Map<String, Long> initialFunds,
+    Map<String, String> stakeCredentials,
+    Map<String, String> stakePoolVrfKeyHashes) {
+
+  public ShelleyGenesisInjection {
+    initialFunds = ordered(initialFunds);
+    stakeCredentials = ordered(stakeCredentials);
+    stakePoolVrfKeyHashes = ordered(stakePoolVrfKeyHashes);
+  }
+
+  /**
+   * Read the funding and staking blocks of a {@code shelley-genesis.json}, from whichever of the
+   * two layouts the document uses.
+   *
+   * @throws IllegalArgumentException if the document matches neither layout, or populates one block
+   *     twice
+   */
+  public static ShelleyGenesisInjection parse(String shelleyGenesisJson) {
+    Object root = DiagnosticsJson.parse(shelleyGenesisJson);
+    if (!(root instanceof Map<?, ?> genesis)) {
+      throw new IllegalArgumentException("shelley-genesis must be a JSON object");
+    }
+    Map<?, ?> staking = objectOrEmpty(genesis, "staking", "staking");
+    Map<?, ?> extraConfig = optionalObject(genesis, "extraConfig", "extraConfig");
+    return new ShelleyGenesisInjection(
+        coins(
+            resolve(
+                extraConfig,
+                "initialFunds",
+                objectOrEmpty(genesis, "initialFunds", "initialFunds"),
+                "initialFunds")),
+        poolIds(
+            resolve(
+                extraConfig,
+                "stakeCredentials",
+                objectOrEmpty(staking, "stake", "staking.stake"),
+                "staking.stake")),
+        vrfKeyHashes(
+            resolve(
+                extraConfig,
+                "stakePools",
+                objectOrEmpty(staking, "pools", "staking.pools"),
+                "staking.pools")));
+  }
+
+  /** Total lovelace this genesis puts into circulation — {@code maxLovelaceSupply} minus reserves. */
+  public long totalInitialFunds() {
+    long total = 0L;
+    for (long coin : initialFunds.values()) {
+      total = Math.addExact(total, coin);
+    }
+    return total;
+  }
+
+  /**
+   * Pick the source for one block: the {@code extraConfig} injection when it carries data, else the
+   * legacy block. See the class doc — this is {@code resolveInjectionSource} verbatim.
+   */
+  private static Map<?, ?> resolve(
+      Map<?, ?> extraConfig, String name, Map<?, ?> legacy, String legacyPath) {
+    if (extraConfig == null) {
+      return legacy;
+    }
+    String path = "extraConfig." + name;
+    Map<?, ?> injection = optionalObject(extraConfig, name, path);
+    if (injection == null) {
+      return legacy; // NoInjection: the block is simply not declared under extraConfig
+    }
+    boolean fromFile = injection.get("file") != null;
+    Map<?, ?> data = optionalObject(injection, "data", path + ".data");
+    if (fromFile && data != null) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: " + path + " cannot specify both \"file\" and \"data\"");
+    }
+    if (fromFile) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: "
+              + path
+              + " uses external \"file\" injection, which bean does not read; inline the block"
+              + " under \"data\" instead");
+    }
+    if (data == null) {
+      return legacy; // NoInjection: an InjectionData object with neither "data" nor "file"
+    }
+    if (!legacy.isEmpty()) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: both "
+              + legacyPath
+              + " and "
+              + path
+              + ".data are populated; use only one source");
+    }
+    return data;
+  }
+
+  /** {@code addressHex → coin}. A coin must be an exact integer; a float would round lovelace. */
+  private static Map<String, Long> coins(Map<?, ?> funds) {
+    Map<String, Long> out = new LinkedHashMap<>(funds.size());
+    for (Map.Entry<?, ?> e : funds.entrySet()) {
+      String address = String.valueOf(e.getKey());
+      if (!(e.getValue() instanceof Long coin)) {
+        throw new IllegalArgumentException(
+            "shelley-genesis: initialFunds['" + address + "'] must be an exact integer coin");
+      }
+      out.put(address, coin);
+    }
+    return out;
+  }
+
+  /** {@code stakeKeyHashHex → poolIdHex}. */
+  private static Map<String, String> poolIds(Map<?, ?> delegations) {
+    Map<String, String> out = new LinkedHashMap<>(delegations.size());
+    for (Map.Entry<?, ?> e : delegations.entrySet()) {
+      String credential = String.valueOf(e.getKey());
+      if (!(e.getValue() instanceof String poolId)) {
+        throw new IllegalArgumentException(
+            "shelley-genesis: the stake delegation of '" + credential + "' must be a pool id hex");
+      }
+      out.put(credential, poolId);
+    }
+    return out;
+  }
+
+  /**
+   * {@code poolIdHex → vrfKeyHashHex}. A genesis pool without a readable {@code vrf} cannot be
+   * leader-validated and would be dropped from the distribution — silently losing its σ — so it is
+   * rejected here instead (upstream's {@code StakePoolParams} likewise requires the field). Every
+   * other field, {@code leiosKey} included, is optional and ignored.
+   */
+  private static Map<String, String> vrfKeyHashes(Map<?, ?> pools) {
+    Map<String, String> out = new LinkedHashMap<>(pools.size());
+    for (Map.Entry<?, ?> e : pools.entrySet()) {
+      String poolId = String.valueOf(e.getKey());
+      if (!(e.getValue() instanceof Map<?, ?> params)) {
+        throw new IllegalArgumentException(
+            "shelley-genesis: the parameters of genesis pool '" + poolId + "' must be an object");
+      }
+      if (!(params.get("vrf") instanceof String vrfKeyHash)) {
+        throw new IllegalArgumentException(
+            "shelley-genesis: genesis pool '" + poolId + "' has no string 'vrf' key hash");
+      }
+      out.put(poolId, vrfKeyHash);
+    }
+    return out;
+  }
+
+  /** A JSON object at {@code key}, or {@code null} when absent/{@code null}; never a wrong type. */
+  private static Map<?, ?> optionalObject(Map<?, ?> parent, String key, String path) {
+    Object value = parent.get(key);
+    if (value == null) {
+      return null;
+    }
+    if (!(value instanceof Map<?, ?> object)) {
+      throw new IllegalArgumentException("shelley-genesis: " + path + " must be a JSON object");
+    }
+    return object;
+  }
+
+  /** As {@link #optionalObject} but an absent block reads as empty — a legitimate genesis. */
+  private static Map<?, ?> objectOrEmpty(Map<?, ?> parent, String key, String path) {
+    Map<?, ?> object = optionalObject(parent, key, path);
+    return object == null ? Map.of() : object;
+  }
+
+  private static <V> Map<String, V> ordered(Map<String, V> source) {
+    return Collections.unmodifiableMap(new LinkedHashMap<>(source));
+  }
+}
