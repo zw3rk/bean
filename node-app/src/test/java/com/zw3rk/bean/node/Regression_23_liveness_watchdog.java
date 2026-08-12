@@ -55,12 +55,25 @@ import org.junit.jupiter.api.io.TempDir;
  * LivenessShedController} — until the tip advances, then resumes. Before the fix nothing consumed
  * those inputs; these tests drive the loop's {@link MultiPeerFollower#livenessTick} with a
  * synthetic clock (the exact pattern the adopt-stuck / partition regressions use).
+ *
+ * <p><b>2026-08-12: the incident's block evidence is now supplied explicitly.</b> {@code
+ * livenessTick} no longer fires on the window alone — a bare timer crosses ~110×/day on ordinary
+ * mainnet inter-block variance (see {@code Regression_23_liveness_requires_block_evidence}), so the
+ * fire is gated on {@link MultiPeerFollower#livenessCorroborated}. These tests therefore pass the
+ * peer-height evidence the ~50 tx/s incident actually had: the NETWORK kept producing ({@link
+ * #PEER_TIP} ahead of {@link #OUR_TIP}) while the starved producer adopted nothing. The assertions
+ * are unchanged; only the incident's inputs are now stated rather than assumed.
  */
 final class Regression_23_liveness_watchdog {
 
   // A short window for the tests: the timing decision is identical to the live 75 s window, just
   // crossed within one synthetic tick (mirrors the adopt-stuck / partition regressions' approach).
   private static final long TEST_WINDOW = 1_000;
+
+  // The incident's block evidence: bean's tip frozen at OUR_TIP while peers advertise validated
+  // chains 3 blocks beyond it — blocks that provably exist and that the starved node never adopted.
+  private static final long OUR_TIP = 100L;
+  private static final long PEER_TIP = 103L;
 
   /**
    * THE GAP (red before the fix): the adopted tip stays frozen while the mempool is non-empty
@@ -79,14 +92,14 @@ final class Regression_23_liveness_watchdog {
 
     // Within the window, busy (mempool 42 tx) ⇒ building, no fire, nothing published, no shed.
     assertFalse(
-        follower.livenessTick(wd, frozenTv, 42, TEST_WINDOW),
+        follower.livenessTick(wd, frozenTv, 42, OUR_TIP, PEER_TIP, TEST_WINDOW),
         "still within the sustained-stall window ⇒ no fire");
     assertNull(follower.livenessState(), "nothing published while the stall is still building");
     assertFalse(shed.shedding(), "diffusion still flowing while building");
 
     // Past the window, tip still frozen, mempool still non-empty ⇒ the liveness alarm FIRES.
     assertTrue(
-        follower.livenessTick(wd, frozenTv, 42, TEST_WINDOW + 1),
+        follower.livenessTick(wd, frozenTv, 42, OUR_TIP, PEER_TIP, TEST_WINDOW + 1),
         "tip frozen past the window while busy (42 tx) ⇒ LIVENESS fires");
     MultiPeerFollower.LivenessState s = follower.livenessState();
     assertNotNull(s, "the liveness gauge is published for external monitoring");
@@ -115,13 +128,14 @@ final class Regression_23_liveness_watchdog {
     long frozenTv = db.tipVersion();
     LivenessWatchdog wd = new LivenessWatchdog(TEST_WINDOW, frozenTv, 0L);
     assertTrue(
-        follower.livenessTick(wd, frozenTv, 10, TEST_WINDOW + 1), "engage the shed on the stall");
+        follower.livenessTick(wd, frozenTv, 10, OUR_TIP, PEER_TIP, TEST_WINDOW + 1),
+        "engage the shed on the stall");
     assertTrue(shed.shedding(), "shed engaged");
 
     // The tip advances (a fresh tipVersion) — consensus recovered. The shed must release.
     long advancedTv = frozenTv + 1;
     assertFalse(
-        follower.livenessTick(wd, advancedTv, 10, TEST_WINDOW + 2),
+        follower.livenessTick(wd, advancedTv, 10, OUR_TIP, PEER_TIP, TEST_WINDOW + 2),
         "tip advanced ⇒ not stalled this tick");
     assertFalse(shed.shedding(), "the shed is RELEASED once the tip advances — diffusion resumes");
     MultiPeerFollower.LivenessState s = follower.livenessState();
@@ -148,7 +162,7 @@ final class Regression_23_liveness_watchdog {
     // the ticks are far apart (10× the window) — never a fire, never a shed.
     for (int i = 1; i <= 5; i++) {
       assertFalse(
-          follower.livenessTick(wd, tv + i, 100, i * 10L * TEST_WINDOW),
+          follower.livenessTick(wd, tv + i, 100, OUR_TIP, PEER_TIP, i * 10L * TEST_WINDOW),
           "tip advancing under load ⇒ no fire on tick " + i);
     }
     assertFalse(shed.shedding(), "a healthy-under-load producer is never shed");
@@ -174,7 +188,7 @@ final class Regression_23_liveness_watchdog {
     // Tip frozen for ages but the mempool is empty (depth 0 ⇒ not busy) ⇒ never a self-inflicted
     // stall.
     assertFalse(
-        follower.livenessTick(wd, frozenTv, 0, 100 * TEST_WINDOW),
+        follower.livenessTick(wd, frozenTv, 0, OUR_TIP, PEER_TIP, 100 * TEST_WINDOW),
         "frozen tip but idle (empty mempool) ⇒ liveness stays silent");
     assertNull(follower.livenessState(), "no liveness gauge on the quiet/idle shape");
     assertFalse(shed.shedding(), "nothing shed on a quiet net");

@@ -50,9 +50,20 @@ package com.zw3rk.bean.node;
  * </ul>
  *
  * It fires once {@code busy} has held with the adopted tip frozen <em>continuously</em> for longer
- * than {@code windowMillis}; a tip advance or the mempool draining to empty restarts the window.
- * After a fire it re-arms so a sustained stall alarms at most once per window (no log storm), while
- * {@link #stalledForMillis} keeps reporting the true total freeze for the alarm.
+ * than {@code windowMillis} AND the caller has corroborating block evidence; a tip advance or the
+ * mempool draining to empty restarts the window. After a fire it re-arms so a sustained stall alarms
+ * at most once per window (no log storm), while {@link #stalledForMillis} keeps reporting the true
+ * total freeze for the alarm.
+ *
+ * <p><b>Why the window alone is not a detector (2026-08-12 mainnet review).</b> The elapsed-time
+ * window says only <em>when to look</em>. Mainnet inter-block gaps are exponential with a ~20.209 s
+ * mean, so {@code P(gap ≥ 75 s) ≈ 2.4%} and a producer whose mempool is never empty crosses the
+ * window {@code Σ⌊gap/75 s⌋ ≈ 110×/day} on ordinary variance — the plateau of 93-102 fires/day
+ * measured on the live producer. Worse, no threshold rescues it: ~1 false positive/day needs {@code
+ * T ≈ 170 s}, already above the 90 s incident this was built for. So the live loop must supply
+ * {@code corroborated} — evidence that the frozen tip means something (a peer provably holds a block
+ * we have not adopted, or the blockless freeze has become statistically implausible at the network's
+ * density). See {@code MultiPeerFollower.livenessCorroborated}.
  */
 final class LivenessWatchdog {
 
@@ -78,15 +89,31 @@ final class LivenessWatchdog {
   }
 
   /**
+   * The RAW window predicate — the state machine's own spec, with corroboration assumed. Retained
+   * for the state-machine unit tests; the live follow loop must use {@link #stalled(long, boolean,
+   * boolean, long)} so an ordinary inter-block gap cannot raise the alarm.
+   */
+  boolean stalled(long tipVersion, boolean busy, long nowMillis) {
+    return stalled(tipVersion, busy, true, nowMillis);
+  }
+
+  /**
    * Record one health tick. Returns {@code true} exactly when the node has been continuously busy
-   * with its adopted tip frozen for longer than the window — the signal to raise the loud liveness
-   * alarm and shed tx-diffusion.
+   * with its adopted tip frozen for longer than the window <em>and</em> the freeze is corroborated
+   * by block evidence — the signal to raise the loud liveness alarm and shed tx-diffusion.
+   *
+   * <p>An UNCORROBORATED window is suppressed without side effects: the freeze clock keeps running
+   * (so {@link #stalledForMillis} still reports the true total) and the re-arm is NOT spent, so the
+   * instant evidence does arrive the alarm fires on that very tick rather than waiting out another
+   * window. That is what keeps the never-wedge backstop's latency bounded.
    *
    * @param tipVersion the current adopted-tip version (advances whenever WE adopt)
    * @param busy whether the node is under diffusion load (a non-empty mempool)
+   * @param corroborated whether block evidence says the frozen tip is a real stall rather than
+   *     ordinary inter-block variance (see {@code MultiPeerFollower.livenessCorroborated})
    * @param nowMillis current wall-clock millis
    */
-  boolean stalled(long tipVersion, boolean busy, long nowMillis) {
+  boolean stalled(long tipVersion, boolean busy, boolean corroborated, long nowMillis) {
     if (tipVersion != lastTipVersion || !busy) {
       // The tip advanced (consensus IS progressing — healthy, even under load) OR the node is idle
       // (empty mempool — a quiet net, not a self-inflicted stall) → (re)start the run; no fire.
@@ -98,7 +125,7 @@ final class LivenessWatchdog {
     // then re-arm so a sustained stall alarms at most once per window (not every tick).
     boolean windowElapsed = nowMillis - busySinceMillis > windowMillis;
     boolean rearmed = lastFireMillis == Long.MIN_VALUE || nowMillis - lastFireMillis > windowMillis;
-    if (windowElapsed && rearmed) {
+    if (windowElapsed && rearmed && corroborated) {
       lastFireMillis = nowMillis;
       return true;
     }

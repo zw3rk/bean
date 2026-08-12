@@ -520,13 +520,22 @@ public final class MultiPeerFollower {
 
   /**
    * #23 the <b>liveness</b> watchdog window (see {@link LivenessWatchdog}): how long the adopted
-   * tip may stay frozen WHILE the node is busy (a non-empty mempool driving tx-diffusion) before
-   * the follow loop declares a self-inflicted consensus stall — raises the loud liveness alarm and
-   * sheds best-effort tx-diffusion. A ~50 tx/s flood wedged a live leios producer with tip +
-   * mempool frozen ~90 s; this window sits well below that yet comfortably above a normal
-   * inter-block gap (an f=0.05 / 1 s-slot net averages ~20 s between blocks, and rides out a run of
-   * empty slots), so it never fires on a healthy producer that keeps adopting. Overridable with
-   * {@code -Dcardano.bean.liveness.window.millis} for a deployment with an unusual block cadence.
+   * tip may stay frozen WHILE the node is busy (a non-empty mempool driving tx-diffusion) before the
+   * follow loop LOOKS for a self-inflicted consensus stall. A ~50 tx/s flood wedged a live leios
+   * producer with tip + mempool frozen ~90 s; this window sits below that so the alarm can still be
+   * raised in time. Overridable with {@code -Dcardano.bean.liveness.window.millis} for a deployment
+   * with an unusual block cadence.
+   *
+   * <p><b>The window is a schedule, not a detector (corrected 2026-08-12).</b> This comment used to
+   * claim the window "never fires on a healthy producer that keeps adopting" because it sits
+   * "comfortably above a normal inter-block gap". That is empirically FALSE. Block gaps are
+   * exponential, not bounded: the live mainnet producer's 28 552 adopted-block runs have a 20.209 s
+   * mean with {@code P(gap ≥ 75 s) = 0.02494} (modelled {@code e^(−75/20.209) = 0.02445} — a
+   * near-exact fit), so with a continuously non-empty mempool the window is crossed {@code
+   * Σ⌊gap/75 s⌋ = 738} times over 6.678 days: 110.5/day, and 442 fires were in fact recorded at a
+   * 93-102/day plateau. Nor can a larger window fix it — ~1 false positive/day needs {@code T ≈ 170
+   * s}, already above the 90 s incident. The fire is therefore gated on BLOCK evidence ({@link
+   * #livenessCorroborated}); this constant only decides when that evidence is first consulted.
    */
   static final long LIVENESS_STALL_WINDOW_MILLIS =
       Long.getLong("cardano.bean.liveness.window.millis", 75_000L);
@@ -2133,8 +2142,15 @@ public final class MultiPeerFollower {
       // serving — the ~50 tx/s flood that wedged leios with tip + mempool frozen ~90 s. It sheds
       // that load (pauses TxSubmission2 serving via livenessShed) until the tip advances, then
       // resumes. On a quiet net (empty mempool) it can never fire — that case is the drought
-      // watchdogs' (§livenessTick).
-      livenessTick(livenessWatchdog, stallTipVersion, mempoolDepth.getAsInt(), now);
+      // watchdogs' (§livenessTick). Gated on block evidence, not on elapsed time alone — a bare 75 s
+      // timer crosses ~110×/day on ordinary mainnet inter-block variance (§livenessCorroborated).
+      livenessTick(
+          livenessWatchdog,
+          stallTipVersion,
+          mempoolDepth.getAsInt(),
+          beanTipBlockNoNow,
+          bestPeerBlockNoNow,
+          now);
       // #28 (Track B) DELIVERY-DROUGHT WATCH (re-diversify rather than park on silent bearers; the
       // sixth, delivery-keyed watchdog and the ingress-side complement of #23). When the adopted
       // tip is frozen WHILE the node is busy (a non-empty mempool) and NO peer is ahead by height,
@@ -2395,15 +2411,35 @@ public final class MultiPeerFollower {
    * <p>Package-visible so a test can drive it directly with a synthetic clock (the exact pattern
    * the adopt-stuck / partition regressions use — the timing math is identical at test speed).
    *
+   * <p><b>The block-evidence gate (2026-08-12).</b> The window alone is not a detector: with a
+   * permanently non-empty mempool a 75 s timer crosses on ordinary mainnet inter-block variance
+   * ~110×/day (the measured 93-102/day plateau). So a fire additionally requires {@link
+   * #livenessCorroborated} — a peer provably ahead by height (blocks exist we have not adopted: the
+   * #23 shape, at the original 75 s latency), or a blockless freeze long enough to be implausible at
+   * this network's density (the never-wedge backstop, ≈240 s at f=0.05). An uncorroborated window is
+   * suppressed without spending the watchdog's re-arm, so evidence arriving later fires at once.
+   *
    * @param wd the (per-follow) liveness watchdog state machine
    * @param tipVersion the current adopted-tip version ({@code ChainDb.tipVersion()})
    * @param mempoolDepthNow the current mempool tx count (the "busy" signal; {@code > 0} ⇒ busy)
+   * @param ourTipBlockNo bean's adopted tip block number ({@link Long#MIN_VALUE} if none)
+   * @param bestPeerBlockNo the highest validated cross-peer candidate ({@link Long#MIN_VALUE} if
+   *     none) — the same non-inflatable signal #177 and {@link #stallResponse} read
    * @param now current wall-clock millis
    * @return whether the alarm fired on this tick
    */
-  boolean livenessTick(LivenessWatchdog wd, long tipVersion, int mempoolDepthNow, long now) {
+  boolean livenessTick(
+      LivenessWatchdog wd,
+      long tipVersion,
+      int mempoolDepthNow,
+      long ourTipBlockNo,
+      long bestPeerBlockNo,
+      long now) {
     boolean busy = mempoolDepthNow > 0;
-    boolean fired = wd.stalled(tipVersion, busy, now);
+    boolean corroborated =
+        livenessCorroborated(
+            ourTipBlockNo, bestPeerBlockNo, wd.stalledForMillis(now), activeSlotsPerSecond);
+    boolean fired = wd.stalled(tipVersion, busy, corroborated, now);
     if (fired) {
       // A self-inflicted stall: tip frozen while busy, past the window. Engage the shed
       // (idempotent)
@@ -3222,6 +3258,53 @@ public final class MultiPeerFollower {
    */
   static boolean blindRecoveryWarranted(double expectedBlocksInFrozenWindow) {
     return expectedBlocksInFrozenWindow >= BLIND_RECOVERY_EXPECTED_BLOCKS;
+  }
+
+  /**
+   * #23 (recalibrated 2026-08-12): is a frozen-and-busy liveness window corroborated by block
+   * evidence — i.e. does the frozen adopted tip mean anything at all?
+   *
+   * <p><b>The defect this closes.</b> The liveness watchdog was a bare {@link
+   * #LIVENESS_STALL_WINDOW_MILLIS} elapsed-time timer. Mainnet adopted-block gaps are exponential
+   * with a 20.209 s mean (measured over 28 552 runs; observed {@code P(gap ≥ 75 s) = 0.02494} vs
+   * modelled 0.02445), so a producer whose mempool is never empty crosses the window {@code
+   * Σ⌊gap/75 s⌋ = 738} times over 6.678 days — 110.5/day, matching the 93-102/day plateau actually
+   * observed. Raising the threshold cannot fix it: ~1 false positive/day needs {@code T ≈ 170 s},
+   * above the 90 s incident the watchdog exists for.
+   *
+   * <p><b>Two independent corroborations, either of which suffices.</b>
+   *
+   * <ul>
+   *   <li><b>Positive evidence</b> — a peer is ahead BY HEIGHT ({@link #peerAheadByHeight}), so a
+   *       block provably EXISTS that we have not adopted. That is the #23 failure shape itself
+   *       (consensus starved by our own tx-serving while the network moves on) and it keeps the
+   *       original 75 s latency. It cannot fire on an ordinary gap: during one there is no block for
+   *       any peer to be ahead with. It is also strictly stronger than a bare timer here, because
+   *       #177 has already force-reconnected on a sustained peer-ahead at 45 s — so a peer STILL
+   *       ahead at 75 s while our tip is frozen is anomalous by construction.
+   *   <li><b>Statistical evidence</b> — the blockless freeze has become implausible at this
+   *       network's density ({@link #blindRecoveryWarranted}: 12 expected blocks, ≈240 s at f=0.05).
+   *       This is the never-wedge backstop for a stall so total that the peers' candidate tips froze
+   *       with it, where no peer can ever look ahead. Density unknown ⇒ this path is off and only
+   *       positive evidence can fire, exactly as the other density-gated watchdogs behave.
+   * </ul>
+   *
+   * <p>Pure, so the gate is unit-testable ({@code Regression_23_liveness_requires_block_evidence}).
+   *
+   * @param ourTipBlockNo bean's adopted tip block number, or {@link Long#MIN_VALUE} if none
+   * @param bestPeerBlockNo the highest validated cross-peer candidate, or {@link Long#MIN_VALUE}
+   * @param frozenMillis how long the adopted tip has been continuously frozen while busy
+   * @param activeSlotsPerSecond the network's block density, or {@code ≤ 0} when unknown
+   */
+  static boolean livenessCorroborated(
+      long ourTipBlockNo, long bestPeerBlockNo, long frozenMillis, double activeSlotsPerSecond) {
+    if (peerAheadByHeight(ourTipBlockNo, bestPeerBlockNo)) {
+      return true;
+    }
+    if (activeSlotsPerSecond <= 0.0 || frozenMillis <= 0) {
+      return false;
+    }
+    return blindRecoveryWarranted(activeSlotsPerSecond * (frozenMillis / 1000.0));
   }
 
   /**
