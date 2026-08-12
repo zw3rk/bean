@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.perf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
 import com.zw3rk.bean.node.perf.LiveMetrics.Snapshot;
 import com.zw3rk.bean.observability.Cdf;
 import java.net.URI;
@@ -45,6 +46,32 @@ final class MetricsServerTest {
     assertTrue(text.contains("bean_noticed_to_adopted_ms{quantile=\"0.5\"} 30.000"), text);
     assertTrue(text.contains("bean_noticed_to_adopted_ms_count 2"), text);
     assertTrue(text.contains("# TYPE bean_noticed_to_adopted_ms summary"), text);
+  }
+
+  @Test
+  void perConnectionTxIngestIdleAgeIsExported() {
+    // The 2026-08-05 early warning: the producer took ZERO transactions for 50.5 h and nothing on
+    // the node reported it. Every live ingest session must appear, labelled by peer, so an operator
+    // can alert on max(bean_txsub2_ingest_idle_seconds) instead of reading a post-mortem drop log.
+    try (TxIngestActivity.Session wedged = TxIngestActivity.shared().open("in/20.0.0.11:3000")) {
+      String text = MetricsServer.renderPrometheus(sample());
+      assertTrue(text.contains("# TYPE bean_txsub2_ingest_idle_seconds gauge"), text);
+      assertTrue(
+          text.contains("bean_txsub2_ingest_idle_seconds{peer=\"in/20.0.0.11:3000\"}"), text);
+      assertTrue(
+          text.contains("bean_txsub2_ingest_offers_total{peer=\"in/20.0.0.11:3000\"} 0"), text);
+      wedged.noteOffer(4);
+      String fed = MetricsServer.renderPrometheus(sample());
+      assertTrue(fed.contains("bean_txsub2_ingest_offers_total{peer=\"in/20.0.0.11:3000\"} 1"), fed);
+      assertTrue(fed.contains("bean_txsub2_ingest_txids_total{peer=\"in/20.0.0.11:3000\"} 4"), fed);
+    }
+    // A closed session leaves no stale series behind.
+    assertTrue(!MetricsServer.renderPrometheus(sample()).contains("in/20.0.0.11:3000"));
+  }
+
+  @Test
+  void metricLabelsAreEscaped() {
+    assertEquals("a\\\\b\\\"c", MetricsServer.escapeLabel("a\\b\"c"));
   }
 
   @Test

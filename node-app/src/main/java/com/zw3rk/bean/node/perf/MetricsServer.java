@@ -18,11 +18,13 @@ package com.zw3rk.bean.node.perf;
 
 import com.sun.net.httpserver.HttpServer;
 import com.zw3rk.bean.node.perf.LiveMetrics.Snapshot;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
 import com.zw3rk.bean.observability.Cdf;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Locale;
 import java.util.function.Supplier;
 
@@ -99,7 +101,53 @@ public final class MetricsServer implements AutoCloseable {
     summaryMs(b, "bean_noticed_to_adopted_ms", "Noticed→Adopted latency", s.noticedToAdoptedNs());
     summaryMs(b, "bean_fetched_to_adopted_ms", "Fetched→Adopted latency", s.fetchedToAdoptedNs());
     gauge(b, "bean_heap_used_bytes", "JVM heap in use", s.heapUsedBytes());
+    txIngest(b);
     return b.toString();
+  }
+
+  /**
+   * Per-connection TxSubmission2 <b>ingest</b> ({@code tx.r}) liveness, labelled by peer. This is
+   * the early warning the 2026-08-05 incident asked for: the producer took ZERO transactions for
+   * 50.5 h because every peer's ingest responder was parked, and nothing on the node said so. An
+   * idle age climbing without bound on one peer while the others stay near zero IS the wedge; alert
+   * on {@code max(bean_txsub2_ingest_idle_seconds)}.
+   *
+   * <p>Read straight from the process-wide {@link TxIngestActivity#shared()} registry — the same
+   * singleton pattern as {@code ProtocolViolationLog.shared()} — so no call site needs wiring for
+   * the metric to appear.
+   */
+  private static void txIngest(StringBuilder b) {
+    List<TxIngestActivity.Sample> samples = TxIngestActivity.shared().samples();
+    if (samples.isEmpty()) {
+      return;
+    }
+    b.append("# HELP bean_txsub2_ingest_idle_seconds ")
+        .append("Seconds since this peer last answered our TxSubmission2 request\n");
+    b.append("# TYPE bean_txsub2_ingest_idle_seconds gauge\n");
+    for (TxIngestActivity.Sample s : samples) {
+      labelled(b, "bean_txsub2_ingest_idle_seconds", s.peer(), s.idleMillis() / 1000L);
+    }
+    b.append("# HELP bean_txsub2_ingest_offers_total ")
+        .append("TxSubmission2 requests this peer has answered (cumulative)\n");
+    b.append("# TYPE bean_txsub2_ingest_offers_total counter\n");
+    for (TxIngestActivity.Sample s : samples) {
+      labelled(b, "bean_txsub2_ingest_offers_total", s.peer(), s.offers());
+    }
+    b.append("# HELP bean_txsub2_ingest_txids_total ")
+        .append("Transaction ids this peer has advertised to us (cumulative)\n");
+    b.append("# TYPE bean_txsub2_ingest_txids_total counter\n");
+    for (TxIngestActivity.Sample s : samples) {
+      labelled(b, "bean_txsub2_ingest_txids_total", s.peer(), s.txIds());
+    }
+  }
+
+  private static void labelled(StringBuilder b, String name, String peer, long v) {
+    b.append(name).append("{peer=\"").append(escapeLabel(peer)).append("\"} ").append(v).append('\n');
+  }
+
+  /** Prometheus label values escape backslash, double quote and newline — and nothing else. */
+  static String escapeLabel(String value) {
+    return value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n");
   }
 
   /** A compact single-line operator summary (replaces the per-block printf). */

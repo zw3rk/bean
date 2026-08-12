@@ -43,6 +43,7 @@ import com.zw3rk.bean.network.protocols.peerselection.PeerMetrics;
 import com.zw3rk.bean.network.protocols.peerselection.PeerSelectionAction;
 import com.zw3rk.bean.network.protocols.peerselection.PeerSelectionTargets;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
 import com.zw3rk.bean.node.NodeConfig.PeerGovernorMode;
 import com.zw3rk.bean.node.n2n.ChainSyncPipeline;
 import com.zw3rk.bean.node.n2n.N2nFollowSession;
@@ -568,6 +569,36 @@ public final class MultiPeerFollower {
    * most this often (measurement is always on; the log is throttled so it does not spam).
    */
   private static final long TIP_LAG_LOG_MILLIS = 60_000;
+
+  /**
+   * Report a TxSubmission2 ingest ({@code tx.r}) session only once it has been silent this long.
+   * Well inside the idle deadline that ends such a session, so an operator sees the wedge forming
+   * and can act before the automatic recovery does — and far above any normal quiet spell, so a
+   * healthy node never logs this at all.
+   */
+  private static final long TX_INGEST_NOTICE_MILLIS = 120_000;
+
+  /**
+   * The tx-ingest early warning (2026-08-05 mainnet incident). The producer took ZERO transactions
+   * for 50.5 h because every peer's {@code tx.r} responder was parked in an unbounded receive, and
+   * <em>nothing on the node said so</em> — the wedge was only readable afterwards, from the mux drop
+   * log, once the peer had reset the connection. This prints the per-connection idle age of any
+   * ingest session that has gone quiet, on the same 60 s cadence as the tip-delivery summary.
+   *
+   * <p>Silent on a healthy node: the line appears only when some session has been silent longer than
+   * {@link #TX_INGEST_NOTICE_MILLIS}. The full gauge (every session, always) is on the Prometheus
+   * endpoint as {@code bean_txsub2_ingest_idle_seconds}.
+   */
+  private static void warnOnStalledTxIngest() {
+    List<TxIngestActivity.Sample> samples = TxIngestActivity.shared().samples();
+    if (samples.isEmpty() || samples.get(0).idleMillis() < TX_INGEST_NOTICE_MILLIS) {
+      return; // samples are most-idle first, so one comparison settles it
+    }
+    long stalled = samples.stream().filter(s -> s.idleMillis() >= TX_INGEST_NOTICE_MILLIS).count();
+    System.err.printf(
+        "⚠️ [tx-ingest] %d of %d peer(s) have answered no tx request recently — %s%n",
+        stalled, samples.size(), TxIngestActivity.shared().describe());
+  }
 
   /**
    * adoption-latency.md Part B / Increment 3: under {@code --peer-rank tip-delivery}, evict a peer
@@ -1846,6 +1877,7 @@ public final class MultiPeerFollower {
               "📊 [tip-delivery] %d peer(s) behind the field: p50=%.0f ms p95=%.0f ms (rank=%s)%n",
               p.peers(), p.p50Millis(), p.p95Millis(), peerRank);
         }
+        warnOnStalledTxIngest();
       }
       Set<String> evict = healthTick(health, peerTipHeights(), peerTipLags(), wanted, now);
       for (String peer : evict) {

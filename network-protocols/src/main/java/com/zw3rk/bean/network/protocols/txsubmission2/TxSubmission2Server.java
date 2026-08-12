@@ -42,6 +42,12 @@ import java.util.function.Supplier;
  * and protocol-correct, though it does not pipeline. The provider answers a blocking request with
  * at least one txid or {@link TxSubmission2Message.Done}; on Done we return. Run {@link #run} on
  * its own (virtual) thread.
+ *
+ * <p><b>The ingest path cannot wedge forever.</b> Every inbound wait is bounded — see {@link
+ * IdlePolicy} for how a peer that legitimately has nothing is told apart from a session that has
+ * died, and {@link TxIngestActivity} for the per-connection idle-age gauge that makes a recurrence
+ * visible. This is the fix for the 2026-08-05 mainnet incident, in which the unbounded receives
+ * here left the producer's mempool blank for 50.5 h.
  */
 public final class TxSubmission2Server {
 
@@ -68,8 +74,8 @@ public final class TxSubmission2Server {
    *       shortWait}); a breach is a peer fault and ends the session outright.
    *   <li>{@link #peerRelativeIdleNanos} bounds the <b>legitimately blocking</b> leg, but only
    *       together with positive evidence that the silence is anomalous: another live tx-ingest
-   *       session has been fed more recently than this one ({@link
-   *       TxIngestActivity.Session#fedLessRecentlyThanAnother()}). On a quiet network no session is
+   *       session was fed inside the very window we have been silent for ({@link
+   *       TxIngestActivity.Session#anotherSessionFedWithin(long)}). On a quiet network no session is
    *       fed, so this never fires and a quiet network costs nothing.
    *   <li>{@link #hardIdleNanos} is the last-resort backstop for the case the peer-relative rule
    *       cannot see: every session silent at once (or only one peer configured). It fires only for

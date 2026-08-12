@@ -553,7 +553,7 @@ immediate relayed-to-local serving.
 
 Checkpoint discovery follows symlinks, loading uses unbounded `Files.readAllBytes`, schema/version/
 cardinality/EOF are not fully validated, and parsing catches only `IOException`
-(`storage/src/main/java/com/zw3rk/bean/storage/SnapshotUtxoLsm.java:939-988`). Cap the small file,
+(`consensus/src/main/java/com/zw3rk/bean/consensus/utxo/SnapshotUtxoLsm.java:939-988`). Cap the small file,
 use no-follow regular-file checks, validate the exact schema/hash length/EOF, catch decoder failures,
 and force file/directory rename durability.
 
