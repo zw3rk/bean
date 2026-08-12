@@ -1,0 +1,426 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.regression;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.network.mux.MiniProtocolId;
+import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.mux.StreamBearer;
+import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Message;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Server;
+import java.io.IOException;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+/**
+ * Regression: the tx-ingest wedge that blanked the ZW3RK mainnet producer's mempool for 50.5 h
+ * (2026-08-05T18:11:26 → 2026-08-07T20:43:55), and a second session for 137 h.
+ *
+ * <p><b>What happened.</b> Every relay was healthy and ingesting 500–2300 txs/hour, but bean's
+ * {@code tx.r} responder — the INGEST path, {@code TxSubmission2Server} — sat silent. relay-3's
+ * session terminated as {@code tx.r r303/s301@199656514ms}: 55.46 h with no traffic, while
+ * KeepAlive on the same bearer was healthy at {@code ka.r r19812/s19812@277ms}. Recovery never came
+ * from bean; it came 55 h later when the <em>peer</em> reset the TCP connection, and the first
+ * mempool {@code INSERT} in 50.5 h landed 12 s after that reset.
+ *
+ * <p><b>Where the thread was parked.</b> {@link #aParkedReceiveIsReleasedByAConnectionResetButA
+ * ConsumerCallbackParkIsNot()} is the establishing evidence. Only a thread parked in {@code
+ * MuxChannel.receive} is released by a peer TCP reset — {@code MuxChannel.closeChannel} is the sole
+ * thing a reset can signal. A thread parked in the {@code consumer.receive(tx)} callback is not
+ * released by it at all, so a callback park could not have produced the observed "connection reset,
+ * then INSERT 12 s later" recovery. (Independently: every {@code MempoolTxConsumer} call is a
+ * {@code synchronized} Mempool method doing only heap work, so it can park only by waiting for the
+ * Mempool monitor — which is node-wide, would have frozen N2C submission and the forge too, and
+ * would have been released the instant any other INSERT succeeded.) The park was the unbounded
+ * {@code channel.receive(TxSubmission2::decode)} in {@code pull()}.
+ *
+ * <p><b>The bound.</b> TxSubmission2 legitimately blocks — see {@code
+ * TxSubmission2Server.IdlePolicy} — so the fix is not a bare timeout. A reply the peer already owes
+ * is bounded outright; the legitimately-blocking leg ends the session only on positive evidence
+ * that the silence is anomalous (another peer is being fed right now), with an absolute backstop
+ * that acts on one session at a time.
+ */
+final class Regression_txsub2_ingest_idle_deadline {
+
+  private static final long MS = 1_000_000L;
+
+  /** Bound the "peer already owes it" leg tightly; leave the blocking leg to the discriminator. */
+  private static final TxSubmission2Server.IdlePolicy PEER_RELATIVE =
+      new TxSubmission2Server.IdlePolicy(60_000 * MS, 300 * MS, 0L, 25 * MS);
+
+  private final List<Link> links = new ArrayList<>();
+
+  @AfterEach
+  void tearDown() {
+    for (Link link : links) {
+      link.close();
+    }
+  }
+
+  // -- the establishing evidence -------------------------------------------------------------
+
+  @Test
+  @Timeout(30)
+  void aParkedReceiveIsReleasedByAConnectionResetButAConsumerCallbackParkIsNot() throws Exception {
+    TxIngestActivity activity = new TxIngestActivity(System::nanoTime);
+
+    // (a) parked awaiting the peer's reply — the site we believe the live threads were at.
+    Link inReceive = link("in-receive", holdEverything(), activity, PEER_RELATIVE);
+    inReceive.provider.send(TxSubmission2.encode(new TxSubmission2Message.Init()));
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxIds.class, inReceive.provider.receive(TxSubmission2::decode));
+    // ...and now the peer says nothing, exactly as relay-3 did for 55.46 h.
+    inReceive.serverMux.close(); // the peer resets the TCP connection
+    inReceive.server.join(5_000);
+    assertFalse(
+        inReceive.server.isAlive(),
+        "a receive park IS released by a connection reset — this is the only park site that can"
+            + " produce the observed recovery 12 s after relay-3 reset the TCP connection");
+
+    // (b) parked inside the consumer callback, which a reset cannot touch.
+    CountDownLatch released = new CountDownLatch(1);
+    CountDownLatch entered = new CountDownLatch(1);
+    Link inCallback =
+        link(
+            "in-callback",
+            new TxConsumer() {
+              @Override
+              public boolean hasTx(byte[] txId) {
+                return false;
+              }
+
+              @Override
+              public void receive(byte[] tx) {
+                entered.countDown();
+                try {
+                  released.await();
+                } catch (InterruptedException interrupted) {
+                  Thread.currentThread().interrupt();
+                }
+              }
+            },
+            activity,
+            PEER_RELATIVE);
+    try {
+      byte[] tx = tx(7);
+      inCallback.provider.send(TxSubmission2.encode(new TxSubmission2Message.Init()));
+      assertInstanceOf(
+          TxSubmission2Message.RequestTxIds.class,
+          inCallback.provider.receive(TxSubmission2::decode));
+      inCallback.provider.send(
+          TxSubmission2.encode(new TxSubmission2Message.ReplyTxIds(List.of(idAndSize(tx)))));
+      assertInstanceOf(
+          TxSubmission2Message.RequestTxs.class, inCallback.provider.receive(TxSubmission2::decode));
+      inCallback.provider.send(
+          TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(List.of(tx))));
+      assertTrue(entered.await(5, TimeUnit.SECONDS), "the responder reaches the owner callback");
+
+      inCallback.serverMux.close(); // the same peer TCP reset
+      inCallback.server.join(1_000);
+      assertTrue(
+          inCallback.server.isAlive(),
+          "a consumer-callback park is NOT released by a connection reset, so it cannot explain the"
+              + " incident's recovery — the live park was in receive(), not in the mempool");
+    } finally {
+      released.countDown();
+    }
+  }
+
+  // -- the fix -------------------------------------------------------------------------------
+
+  @Test
+  @Timeout(60)
+  void aDeadIngestSessionCollapsesItsBearerWhileAnotherPeerIsStillDelivering() throws Exception {
+    TxIngestActivity activity = new TxIngestActivity(System::nanoTime);
+    AtomicBoolean feeding = new AtomicBoolean(true);
+
+    // The healthy peer: answers every request, as all three relays demonstrably were.
+    Link healthy = link("healthy", holdEverything(), activity, PEER_RELATIVE);
+    Thread feeder = feeder(healthy.provider, feeding);
+
+    // The wedged peer: opens the protocol, answers the first request, then goes silent forever.
+    Link wedged = link("wedged", holdEverything(), activity, PEER_RELATIVE);
+    wedged.provider.send(TxSubmission2.encode(new TxSubmission2Message.Init()));
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxIds.class, wedged.provider.receive(TxSubmission2::decode));
+    wedged.provider.send(
+        TxSubmission2.encode(new TxSubmission2Message.ReplyTxIds(List.of(idAndSize(tx(1))))));
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxs.class, wedged.provider.receive(TxSubmission2::decode));
+    wedged.provider.send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(List.of(tx(1)))));
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxIds.class, wedged.provider.receive(TxSubmission2::decode));
+
+    try {
+      assertTrue(
+          awaitClosed(wedged.serverMux, 20_000),
+          "a session that goes silent while another peer keeps delivering must collapse its bearer"
+              + " so the peer redials — instead of waiting 55 h for the peer to reset the TCP");
+      assertFalse(
+          healthy.serverMux.isClosed(), "the peer that is actually delivering is left alone");
+    } finally {
+      feeding.set(false);
+      feeder.join(5_000);
+    }
+  }
+
+  @Test
+  @Timeout(60)
+  void aQuietNetworkNeverCollapsesAnIngestSession() throws Exception {
+    // The guard on the fix. A blocking RequestTxIds against a peer with an empty mempool waits
+    // indefinitely BY DESIGN (ouroboros-network gives that state waitForever). Two peers that both
+    // legitimately have nothing must both stay connected however long they say nothing — a bare
+    // elapsed-time deadline here would disconnect healthy relays on a quiet network, and on a
+    // producer each collapse is a hole in the path a forged block diffuses out on.
+    TxIngestActivity activity = new TxIngestActivity(System::nanoTime);
+
+    Link a = link("quiet-a", holdEverything(), activity, PEER_RELATIVE);
+    a.provider.send(TxSubmission2.encode(new TxSubmission2Message.Init()));
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxIds.class, a.provider.receive(TxSubmission2::decode));
+
+    Thread.sleep(200); // open the second connection at a visibly different instant
+    Link b = link("quiet-b", holdEverything(), activity, PEER_RELATIVE);
+    b.provider.send(TxSubmission2.encode(new TxSubmission2Message.Init()));
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxIds.class, b.provider.receive(TxSubmission2::decode));
+
+    // Both peers now hold their blocking replies open — correctly — for many multiples of the
+    // peer-relative deadline (300 ms).
+    Thread.sleep(3_000);
+
+    assertFalse(a.serverMux.isClosed(), "a quiet peer must not be disconnected");
+    assertFalse(b.serverMux.isClosed(), "…nor the peer that merely connected at a different time");
+    assertTrue(a.server.isAlive());
+    assertTrue(b.server.isAlive());
+  }
+
+  @Test
+  @Timeout(60)
+  void aPeerThatAdvertisesTxIdsThenWithholdsTheBodiesIsBounded() throws Exception {
+    // The other unbounded receive. Once the peer has advertised txids it HOLDS those transactions,
+    // so the reply is owed now; upstream bounds this state too (ProtocolTimeLimits: shortWait).
+    // No discriminator is needed or wanted — this one is a peer fault outright.
+    TxIngestActivity activity = new TxIngestActivity(System::nanoTime);
+    TxSubmission2Server.IdlePolicy shortResponse =
+        new TxSubmission2Server.IdlePolicy(300 * MS, 0L, 0L, 25 * MS);
+
+    Link link = link("withholds-bodies", holdEverything(), activity, shortResponse);
+    link.provider.send(TxSubmission2.encode(new TxSubmission2Message.Init()));
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxIds.class, link.provider.receive(TxSubmission2::decode));
+    link.provider.send(
+        TxSubmission2.encode(new TxSubmission2Message.ReplyTxIds(List.of(idAndSize(tx(3))))));
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxs.class, link.provider.receive(TxSubmission2::decode));
+    // ...and the bodies never come.
+
+    assertTrue(
+        awaitClosed(link.serverMux, 20_000),
+        "a peer that advertises txids and then withholds the bodies must not park us forever");
+  }
+
+  @Test
+  @Timeout(60)
+  void theAbsoluteBackstopRecoversASessionEvenWhenEveryPeerIsSilent() throws Exception {
+    // The peer-relative rule cannot see anything when every session is silent at once (or when only
+    // one peer is configured). The absolute backstop is the last resort for that case; it acts on
+    // the idlest session only, so peers are recovered one at a time.
+    TxIngestActivity activity = new TxIngestActivity(System::nanoTime);
+    TxSubmission2Server.IdlePolicy shortHard =
+        new TxSubmission2Server.IdlePolicy(60_000 * MS, 0L, 500 * MS, 25 * MS);
+
+    Link only = link("alone", holdEverything(), activity, shortHard);
+    only.provider.send(TxSubmission2.encode(new TxSubmission2Message.Init()));
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxIds.class, only.provider.receive(TxSubmission2::decode));
+
+    assertTrue(
+        awaitClosed(only.serverMux, 20_000),
+        "even with no peer to compare against, ingest silence must eventually end the session"
+            + " rather than persist for 55 hours");
+  }
+
+  @Test
+  @Timeout(60)
+  void theIdleAgeOfEachIngestSessionIsObservableBeforeItBecomesAWedge() throws Exception {
+    // The early warning the RCA asked for: the wedge signature (one connection's idle age climbing
+    // without bound while another's stays near zero) must be readable from a live node.
+    TxIngestActivity activity = new TxIngestActivity(System::nanoTime);
+    AtomicBoolean feeding = new AtomicBoolean(true);
+
+    Link healthy = link("in/20.0.0.11:3000", holdEverything(), activity, PEER_RELATIVE);
+    Thread feeder = feeder(healthy.provider, feeding);
+
+    // A peer that never answers at all: its idle age is what an operator would have alerted on.
+    TxSubmission2Server.IdlePolicy neverCollapse =
+        new TxSubmission2Server.IdlePolicy(60_000 * MS, 0L, 0L, 25 * MS);
+    Link silent = link("in/20.0.0.12:3000", holdEverything(), activity, neverCollapse);
+    silent.provider.send(TxSubmission2.encode(new TxSubmission2Message.Init()));
+
+    try {
+      Thread.sleep(1_500);
+
+      List<TxIngestActivity.Sample> samples = activity.samples();
+      TxIngestActivity.Sample worst = samples.get(0); // most idle first
+      assertTrue(
+          worst.peer().equals("in/20.0.0.12:3000"),
+          "the wedged connection is the one surfaced first, by name: " + activity.describe());
+      assertTrue(
+          worst.idleMillis() >= 1_000,
+          "its idle age is reported and climbing: " + activity.describe());
+      assertTrue(worst.offers() == 0, "…with no offer ever answered on it");
+
+      TxIngestActivity.Sample fed =
+          samples.stream().filter(s -> s.peer().equals("in/20.0.0.11:3000")).findFirst().orElseThrow();
+      assertTrue(fed.offers() > 0, "the healthy connection is visibly being fed");
+      assertTrue(
+          fed.idleMillis() < worst.idleMillis(),
+          "and its idle age stays low, which is what makes the wedge stand out");
+    } finally {
+      feeding.set(false);
+      feeder.join(5_000);
+    }
+  }
+
+  // -- harness -------------------------------------------------------------------------------
+
+  /** A consumer that admits nothing and never blocks — the ingest sink is not what is under test. */
+  private static TxConsumer holdEverything() {
+    List<byte[]> sink = new CopyOnWriteArrayList<>();
+    return new TxConsumer() {
+      @Override
+      public boolean hasTx(byte[] txId) {
+        return false;
+      }
+
+      @Override
+      public void receive(byte[] tx) {
+        sink.add(tx);
+      }
+    };
+  }
+
+  /** A peer that answers every RequestTxIds promptly, i.e. a demonstrably live tx-ingest session. */
+  private static Thread feeder(MuxChannel provider, AtomicBoolean running) {
+    return Thread.ofVirtual()
+        .start(
+            () -> {
+              try {
+                provider.send(TxSubmission2.encode(new TxSubmission2Message.Init()));
+                int n = 0;
+                while (running.get()) {
+                  provider.receive(TxSubmission2::decode); // RequestTxIds
+                  provider.send(
+                      TxSubmission2.encode(
+                          new TxSubmission2Message.ReplyTxIds(List.of(idAndSize(tx(++n))))));
+                  provider.receive(TxSubmission2::decode); // RequestTxs
+                  provider.send(
+                      TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(List.of(tx(n)))));
+                  Thread.sleep(20);
+                }
+              } catch (RuntimeException | InterruptedException ended) {
+                // the test finished and closed the bearer
+              }
+            });
+  }
+
+  private static boolean awaitClosed(Mux mux, long millis) throws InterruptedException {
+    long deadline = System.nanoTime() + millis * MS;
+    while (System.nanoTime() < deadline) {
+      if (mux.isClosed()) {
+        return true;
+      }
+      Thread.sleep(25);
+    }
+    return false;
+  }
+
+  private record Link(Mux clientMux, Mux serverMux, MuxChannel provider, Thread server) {
+    void close() {
+      clientMux.close();
+      serverMux.close();
+    }
+  }
+
+  private Link link(
+      String peer, TxConsumer consumer, TxIngestActivity activity, TxSubmission2Server.IdlePolicy p)
+      throws IOException {
+    PipedInputStream clientIn = new PipedInputStream(1 << 16);
+    PipedInputStream serverIn = new PipedInputStream(1 << 16);
+    Mux clientMux = new Mux(new StreamBearer(clientIn, new PipedOutputStream(serverIn)));
+    Mux serverMux = new Mux(new StreamBearer(serverIn, new PipedOutputStream(clientIn)));
+    clientMux.start();
+    serverMux.start();
+    Thread server =
+        Thread.ofVirtual()
+            .name("serve-txsub-" + peer)
+            .start(
+                new TxSubmission2Server(
+                        serverMux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
+                        consumer,
+                        peer,
+                        ProtocolViolationLog.shared(),
+                        activity,
+                        p)
+                    ::run);
+    Link link =
+        new Link(clientMux, serverMux, clientMux.channel(MiniProtocolId.TX_SUBMISSION2), server);
+    links.add(link);
+    return link;
+  }
+
+  private static byte[] tx(int n) {
+    byte[] body = new CborWriter().writeMapHeader(1).writeUInt(0).writeUInt(n).toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(body)
+        .writeMapHeader(0)
+        .writeBool(true)
+        .writeNull()
+        .toByteArray();
+  }
+
+  private static TxSubmission2Message.TxIdAndSize idAndSize(byte[] tx) {
+    CborReader reader = new CborReader(MemorySegment.ofArray(tx));
+    reader.readArrayHeader();
+    byte[] txId = Blake2b.hash256(reader.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+    return new TxSubmission2Message.TxIdAndSize(txId, TxSubmission2.txWireSize(tx.length));
+  }
+}

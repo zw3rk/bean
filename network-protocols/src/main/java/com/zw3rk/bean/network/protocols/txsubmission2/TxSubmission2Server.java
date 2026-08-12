@@ -50,10 +50,76 @@ public final class TxSubmission2Server {
    */
   public static final int MAX_UNACKED = 10;
 
+  /**
+   * The idle-deadline policy for one tx-ingest session. All values are nanoseconds.
+   *
+   * <p><b>Why this is not one timeout.</b> TxSubmission2 legitimately blocks. A blocking {@code
+   * MsgRequestTxIds} against a peer whose mempool is empty waits indefinitely <em>by design</em> —
+   * ouroboros-network gives that very state {@code waitForever} in its {@code ProtocolTimeLimits},
+   * and there is no in-protocol probe available to us: once we have sent a blocking request the
+   * peer holds agency, and a non-blocking request with an empty unacked window is itself a protocol
+   * error ({@code ProtocolErrorRequestNonBlocking}). So a bare elapsed-time timeout cannot tell
+   * "this peer correctly has nothing" from "this session is dead", and would collapse healthy
+   * bearers on a quiet network. The two legs are therefore bounded differently:
+   *
+   * <ul>
+   *   <li>{@link #responseNanos} bounds a reply the peer <b>already owes us</b> — it just
+   *       advertised these txids, so it holds the bodies. Upstream bounds this state too ({@code
+   *       shortWait}); a breach is a peer fault and ends the session outright.
+   *   <li>{@link #peerRelativeIdleNanos} bounds the <b>legitimately blocking</b> leg, but only
+   *       together with positive evidence that the silence is anomalous: another live tx-ingest
+   *       session has been fed more recently than this one ({@link
+   *       TxIngestActivity.Session#fedLessRecentlyThanAnother()}). On a quiet network no session is
+   *       fed, so this never fires and a quiet network costs nothing.
+   *   <li>{@link #hardIdleNanos} is the last-resort backstop for the case the peer-relative rule
+   *       cannot see: every session silent at once (or only one peer configured). It fires only for
+   *       the idlest session ({@link TxIngestActivity.Session#isMostIdle()}), so peers are
+   *       recovered one at a time and a producer never loses every bearer together.
+   *   <li>{@link #pollNanos} is only the slice length the blocking wait is re-armed in; it is not a
+   *       deadline. A slice that expires with no verdict simply waits again — the partially
+   *       buffered message is untouched by a timed-out {@code receive}, so re-arming is free.
+   * </ul>
+   */
+  public record IdlePolicy(
+      long responseNanos, long peerRelativeIdleNanos, long hardIdleNanos, long pollNanos) {
+
+    /** A peer that advertised txids must deliver the bodies within this long. */
+    public static final long DEFAULT_RESPONSE_NANOS = 60L * 1_000_000_000L;
+
+    /** Silence this long, while another peer is being fed, means this session is dead. */
+    public static final long DEFAULT_PEER_RELATIVE_IDLE_NANOS = 10L * 60 * 1_000_000_000L;
+
+    /** Silence this long ends the idlest session even when every peer is equally silent. */
+    public static final long DEFAULT_HARD_IDLE_NANOS = 6L * 3600 * 1_000_000_000L;
+
+    /** How often an idle blocking wait re-checks the verdict (and refreshes the gauge). */
+    public static final long DEFAULT_POLL_NANOS = 30L * 1_000_000_000L;
+
+    /**
+     * The production policy, each value overridable with a {@code
+     * -Dcardano.bean.txsub2.ingest.<name>.seconds} system property so a live producer can retune
+     * without a rebuild. A non-positive value disables that bound.
+     */
+    public static IdlePolicy defaults() {
+      return new IdlePolicy(
+          seconds("response", DEFAULT_RESPONSE_NANOS),
+          seconds("peerIdle", DEFAULT_PEER_RELATIVE_IDLE_NANOS),
+          seconds("hardIdle", DEFAULT_HARD_IDLE_NANOS),
+          seconds("poll", DEFAULT_POLL_NANOS));
+    }
+
+    private static long seconds(String name, long fallbackNanos) {
+      Long override = Long.getLong("cardano.bean.txsub2.ingest." + name + ".seconds");
+      return override == null ? fallbackNanos : override * 1_000_000_000L;
+    }
+  }
+
   private final MuxChannel channel;
   private final TxConsumer consumer;
   private final String peer; // the connection label, for attributing a violation
   private final ProtocolViolationLog violations;
+  private final TxIngestActivity activity;
+  private final IdlePolicy policy;
 
   public TxSubmission2Server(MuxChannel channel, TxConsumer consumer) {
     this(channel, consumer, "?", ProtocolViolationLog.shared());
@@ -66,18 +132,55 @@ public final class TxSubmission2Server {
    */
   public TxSubmission2Server(
       MuxChannel channel, TxConsumer consumer, String peer, ProtocolViolationLog violations) {
+    this(channel, consumer, peer, violations, TxIngestActivity.shared(), IdlePolicy.defaults());
+  }
+
+  /**
+   * As above with an explicit ingest-activity registry and idle policy — the test seam for the
+   * ingest-wedge regression (it needs a private registry and sub-second deadlines). Production goes
+   * through the four-argument form, which uses {@link TxIngestActivity#shared()} and {@link
+   * IdlePolicy#defaults()}; no call site needs to be wired for the deadline to apply.
+   */
+  public TxSubmission2Server(
+      MuxChannel channel,
+      TxConsumer consumer,
+      String peer,
+      ProtocolViolationLog violations,
+      TxIngestActivity activity,
+      IdlePolicy policy) {
     this.channel = channel;
     this.consumer = consumer;
     this.peer = peer;
     this.violations = violations;
+    this.activity = activity;
+    this.policy = policy;
   }
 
-  /** Pull the peer's transactions until it is done or the channel closes. */
+  /** Pull the peer's transactions until it is done, the channel closes, or the session goes dead. */
   public void run() {
-    try {
-      pull();
+    try (TxIngestActivity.Session session = activity.open(peer)) {
+      pull(session);
     } catch (MuxException disconnected) {
       // peer disconnected / channel closed — expected, quiet
+    } catch (IngestWedged wedged) {
+      // The tx-ingest session is dead and cannot be revived in-protocol: the peer holds agency and
+      // we may not send, so there is no message that restarts the conversation. The ONLY recovery
+      // is to collapse the bearer and let the peer redial — which is exactly (but 55 hours sooner
+      // than) what ended the 2026-08-05 incident, when relay-3's own TCP reset finally released a
+      // tx.r that had been silent 55.46 h and the first mempool INSERT in 50.5 h landed 12 s later.
+      //
+      // This is deliberately NOT the peer-violation path. A bad tx from an untrusted peer must cost
+      // at most this mini-protocol (RelayServer runs us as a non-fatal responder for that reason),
+      // because the same bearer carries block diffusion. A dead ingest session is different in kind:
+      // leaving the bearer up preserves nothing — ingest on it is already gone — and costs the node
+      // its mempool. So here, and only here, we tear the connection down ourselves.
+      System.err.println(
+          "tx-submission2: ingest session with "
+              + peer
+              + " is dead ("
+              + wedged.getMessage()
+              + "); collapsing the bearer so the peer redials");
+      channel.mux().close();
     } catch (OwnerCallbackFailure ownerFailure) {
       // The owner capability failed. End this responder, but do not attribute it to the peer.
     } catch (RuntimeException violation) {
@@ -89,8 +192,48 @@ public final class TxSubmission2Server {
     }
   }
 
-  private void pull() {
-    TxSubmission2Message init = channel.receive(TxSubmission2::decode);
+  /**
+   * Wait for a message the peer may <em>legitimately</em> take forever to send (MsgInit, and the
+   * reply to a blocking MsgRequestTxIds), in {@link IdlePolicy#pollNanos()} slices. A slice that
+   * expires is not a verdict: the wait is simply re-armed — a timed-out {@code receive} consumes
+   * nothing, so the partially buffered message survives — until {@link #deadIngest} says the
+   * session is dead, or the channel really closes.
+   */
+  private TxSubmission2Message awaitPeer(TxIngestActivity.Session session, String expected) {
+    while (true) {
+      try {
+        return channel.receive(TxSubmission2::decode, policy.pollNanos());
+      } catch (MuxException nothingYet) {
+        if (!channel.isOpen()) {
+          throw nothingYet; // a real disconnect, not a slice expiry
+        }
+        if (deadIngest(session)) {
+          throw new IngestWedged(
+              "no " + expected + " for " + session.idleNanos() / 1_000_000_000L + "s");
+        }
+      }
+    }
+  }
+
+  /**
+   * Whether this session's silence is anomalous rather than a quiet network — see {@link
+   * IdlePolicy}. The peer-relative rule is the one that fires in practice; the hard backstop covers
+   * the case where every session is silent at once, and only for the idlest of them.
+   */
+  private boolean deadIngest(TxIngestActivity.Session session) {
+    long idleNanos = session.idleNanos();
+    if (policy.peerRelativeIdleNanos() > 0
+        && idleNanos >= policy.peerRelativeIdleNanos()
+        && session.anotherSessionFedWithin(policy.peerRelativeIdleNanos())) {
+      return true;
+    }
+    return policy.hardIdleNanos() > 0
+        && idleNanos >= policy.hardIdleNanos()
+        && session.isMostIdle();
+  }
+
+  private void pull(TxIngestActivity.Session session) {
+    TxSubmission2Message init = awaitPeer(session, "MsgInit");
     if (!(init instanceof TxSubmission2Message.Init)) {
       throw new ProtocolException(
           "expected TxSubmission2 MsgInit, got " + init.getClass().getSimpleName());
@@ -104,7 +247,9 @@ public final class TxSubmission2Server {
           TxSubmission2.encode(new TxSubmission2Message.RequestTxIds(true, ackNext, MAX_UNACKED)));
       ackNext = 0;
 
-      TxSubmission2Message reply = channel.receive(TxSubmission2::decode);
+      // The peer may legitimately hold this reply open indefinitely (its mempool may be empty), so
+      // this is the polled wait, not a deadline.
+      TxSubmission2Message reply = awaitPeer(session, "MsgReplyTxIds");
       if (reply instanceof TxSubmission2Message.Done) {
         return;
       }
@@ -124,6 +269,10 @@ public final class TxSubmission2Server {
                 + MAX_UNACKED);
       }
 
+      // The peer answered: this session is alive. Recorded before any consumer work, so the gauge
+      // and the cross-session discriminator measure the PEER's silence, never our own processing.
+      session.noteOffer(ids.txIds().size());
+
       List<TxSubmission2Message.TxIdAndSize> toRequest = new ArrayList<>();
       for (TxSubmission2Message.TxIdAndSize e : ids.txIds()) {
         if (!owner(() -> consumer.hasTx(e.txId()))) {
@@ -135,7 +284,23 @@ public final class TxSubmission2Server {
             TxSubmission2.encode(
                 new TxSubmission2Message.RequestTxs(
                     toRequest.stream().map(TxSubmission2Message.TxIdAndSize::txId).toList())));
-        TxSubmission2Message txsReply = channel.receive(TxSubmission2::decode);
+        // Unlike the txid request above, this reply is NOT legitimately open-ended: the peer has
+        // just told us it holds these transactions, so it owes them now. Upstream bounds this state
+        // too (ouroboros-network ProtocolTimeLimits: shortWait). A breach ends the session.
+        TxSubmission2Message txsReply;
+        try {
+          txsReply = channel.receive(TxSubmission2::decode, policy.responseNanos());
+        } catch (MuxException noBodies) {
+          if (!channel.isOpen()) {
+            throw noBodies;
+          }
+          throw new IngestWedged(
+              "peer advertised "
+                  + toRequest.size()
+                  + " txid(s) then sent no MsgReplyTxs within "
+                  + policy.responseNanos() / 1_000_000_000L
+                  + "s");
+        }
         if (!(txsReply instanceof TxSubmission2Message.ReplyTxs txs)) {
           throw new ProtocolException(
               "expected TxSubmission2 MsgReplyTxs, got " + txsReply.getClass().getSimpleName());
@@ -235,6 +400,18 @@ public final class TxSubmission2Server {
   private static final class OwnerCallbackFailure extends RuntimeException {
     private OwnerCallbackFailure(RuntimeException cause) {
       super(cause);
+    }
+  }
+
+  /**
+   * The tx-ingest session is dead — raised by the idle deadline, handled in {@link #run} by
+   * collapsing the bearer. Deliberately NOT a {@link MuxException} (which {@code run} treats as a
+   * quiet, already-gone connection) and NOT a {@code ProtocolException} (which would attribute a
+   * violation to a peer that may simply have crashed).
+   */
+  private static final class IngestWedged extends RuntimeException {
+    private IngestWedged(String reason) {
+      super(reason);
     }
   }
 }
