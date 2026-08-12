@@ -84,9 +84,24 @@ report the file at the end.
   you get one grant per ~24h regardless of which address you name.
 - **Both forms are reCAPTCHA-gated**, so this cannot be automated end-to-end. A human must tick the
   box for every single request. An agent can prepare the address and submit after the tick.
-- **Cost per pool = 502 ADA** (`poolDeposit` 500 + `keyDeposit` 2, from the w32 shelley-genesis
-  `protocolParams`; `minFeeA=44`, `minFeeB=155381`). So **one grant covers 19 pools**, leaving
-  ~462 ADA for fees. 20 pools need 10,040 ADA — about 40 short of a single grant.
+- **Cost per pool = 502 ADA** (`poolDeposit` 500 + `keyDeposit` 2). So **one grant covers 19
+  pools**, leaving ~462 ADA for fees. 20 pools need 10,040 ADA — about 40 short of a single grant.
+- **w32 protocol params, read from the LIVE node 2026-08-12** (`bean-pool-ops query-pparams
+  --socket <tunnel> --magic 164`), not from genesis — these are authoritative:
+
+  | param | lovelace | ADA |
+  |---|---|---|
+  | `minFeeA` | 44 | — |
+  | `minFeeB` | 155381 | — |
+  | `keyDeposit` | 2000000 | 2 |
+  | `poolDeposit` | 500000000 | 500 |
+  | **`minPoolCost`** | **170000000** | **170** |
+
+  `minPoolCost` is **not** a registration cost — it is the floor on the pool's declared fixed cost
+  per epoch, so it does not change the funding math. But the registration must declare
+  `cost >= 170 ADA` or it is invalid. Historic bean pool params are margin 100%, pledge 0,
+  `cost = minPoolCost` — which on this network now means **170 ADA**, not whatever the old
+  network's floor was.
 - **Get an API key.** The `api key(optional)` field on both forms is the intended path for an
   operator running 20 pools; ask the Leios team rather than pacing one grant per day. Do not let an
   agent enter the key — that is a credential.
