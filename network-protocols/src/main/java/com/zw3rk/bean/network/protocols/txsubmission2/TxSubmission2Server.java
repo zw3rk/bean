@@ -95,8 +95,15 @@ public final class TxSubmission2Server {
     /** Silence this long, while another peer is being fed, means this session is dead. */
     public static final long DEFAULT_PEER_RELATIVE_IDLE_NANOS = 10L * 60 * 1_000_000_000L;
 
-    /** Silence this long ends the idlest session even when every peer is equally silent. */
-    public static final long DEFAULT_HARD_IDLE_NANOS = 6L * 3600 * 1_000_000_000L;
+    /**
+     * Silence this long ends the idlest session even when every peer is equally silent — the case
+     * the peer-relative rule is blind to. Two hours is chosen against the producer's stake, not
+     * against network politeness: a 5-day epoch offers one elected slot, so a wedge that outlives
+     * it costs an empty forged block with no second chance. Because only the idlest session acts,
+     * the worst case on a genuinely transaction-free network is one staggered redial per peer per
+     * two hours; on mainnet, which is never silent for two hours, it never fires at all.
+     */
+    public static final long DEFAULT_HARD_IDLE_NANOS = 2L * 3600 * 1_000_000_000L;
 
     /** How often an idle blocking wait re-checks the verdict (and refreshes the gauge). */
     public static final long DEFAULT_POLL_NANOS = 30L * 1_000_000_000L;
@@ -206,6 +213,7 @@ public final class TxSubmission2Server {
    * session is dead, or the channel really closes.
    */
   private TxSubmission2Message awaitPeer(TxIngestActivity.Session session, String expected) {
+    long waitingSinceNanos = System.nanoTime();
     while (true) {
       try {
         return channel.receive(TxSubmission2::decode, policy.pollNanos());
@@ -213,9 +221,13 @@ public final class TxSubmission2Server {
         if (!channel.isOpen()) {
           throw nothingYet; // a real disconnect, not a slice expiry
         }
-        if (deadIngest(session)) {
-          throw new IngestWedged(
-              "no " + expected + " for " + session.idleNanos() / 1_000_000_000L + "s");
+        // Judge the PEER, never ourselves. The verdict uses the SHORTER of "how long the peer has
+        // been silent" and "how long we have actually been listening", because the session's idle
+        // clock also runs while we are busy in the consumer callback — and a peer must not be
+        // convicted for a stretch in which we were not even waiting for it to speak.
+        long idleNanos = Math.min(session.idleNanos(), System.nanoTime() - waitingSinceNanos);
+        if (deadIngest(session, idleNanos)) {
+          throw new IngestWedged("no " + expected + " for " + idleNanos / 1_000_000_000L + "s");
         }
       }
     }
@@ -226,8 +238,7 @@ public final class TxSubmission2Server {
    * IdlePolicy}. The peer-relative rule is the one that fires in practice; the hard backstop covers
    * the case where every session is silent at once, and only for the idlest of them.
    */
-  private boolean deadIngest(TxIngestActivity.Session session) {
-    long idleNanos = session.idleNanos();
+  private boolean deadIngest(TxIngestActivity.Session session, long idleNanos) {
     if (policy.peerRelativeIdleNanos() > 0
         && idleNanos >= policy.peerRelativeIdleNanos()
         && session.anotherSessionFedWithin(policy.peerRelativeIdleNanos())) {
