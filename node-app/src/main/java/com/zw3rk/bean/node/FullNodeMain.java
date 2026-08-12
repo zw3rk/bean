@@ -19,6 +19,8 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.TPraosVrf;
+import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
+import com.zw3rk.bean.consensus.leios.LeiosBlsStakeLoader;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.PoolStake;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
@@ -41,6 +43,7 @@ import com.zw3rk.bean.diagnostics.internal.SnapshotUtxoStores;
 import com.zw3rk.bean.ledger.conway.AdmissionMode;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
@@ -68,6 +71,7 @@ import com.zw3rk.bean.node.forge.ProducerService;
 import com.zw3rk.bean.node.genesis.GenesisStakeDistribution;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.leios.LeiosEbValidatingGate;
+import com.zw3rk.bean.node.leios.LeiosOperatorBlsKey;
 import com.zw3rk.bean.node.leios.LeiosParkFallbackTracker;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
@@ -4240,15 +4244,32 @@ public final class FullNodeMain {
       List<Path> keyDirs =
           poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
       List<byte[]> localPoolIds = new java.util.ArrayList<>();
+      java.util.Map<String, java.math.BigInteger> operatorBlsKeys = new java.util.HashMap<>();
       for (Path dir : keyDirs) {
         try {
-          localPoolIds.add(Blake2b.hash224(PoolKeys.loadFrom(dir).coldVerificationKey()));
+          byte[] poolId = Blake2b.hash224(PoolKeys.loadFrom(dir).coldVerificationKey());
+          localPoolIds.add(poolId);
+          // prototype-2026w32: the pool's own BLS voting key lives beside its other credentials.
+          // Absent ⇒ this pool is a non-voting producer, exactly as a stock node started without
+          // --shelley-bls-key. A PRESENT but unreadable file is fatal for that pool only, and is
+          // reported rather than silently downgraded to non-voting.
+          LeiosOperatorBlsKey.loadFromPoolDir(dir)
+              .ifPresent(
+                  key ->
+                      operatorBlsKeys.put(
+                          java.util.HexFormat.of().formatHex(poolId), key.secretKey()));
         } catch (Exception e) {
           System.err.println("🌿 --leios-produce: pool keys in " + dir + " not loaded: " + e);
         }
       }
       return LeiosProducerService.build(
-              distribution, localPoolIds, devnetLeiosParams(), mempool, new LeiosProducerStore())
+              distribution,
+              leiosW32Distribution(tracker, pd.get()),
+              operatorBlsKeys,
+              localPoolIds,
+              devnetLeiosParams(),
+              mempool,
+              new LeiosProducerStore())
           .orElse(null);
     } catch (RuntimeException e) {
       System.err.println("🌿 --leios-produce: Leios production disabled (build failed): " + e);
@@ -4267,6 +4288,32 @@ public final class FullNodeMain {
    * order the seats: σ and the total rank pools differently, so ordering by the total can give bean
    * a seat table that disagrees with the network's.
    */
+  /**
+   * The {@code prototype-2026w32} committee input: the epoch distribution joined with each pool's
+   * on-chain {@code leios_key} ({@link LeiosBlsStakeLoader#join}).
+   *
+   * <p>The parameters lookup is {@code currentPoolParametersOf} — the live registration map. That
+   * is consistent with the distribution it is joined against, whose per-pool VRF key hash also
+   * comes from the live {@code registeredPools} rather than the frozen snapshot; see {@link
+   * LeiosBlsStakeLoader} for the residual divergence from upstream's snapshot-frozen {@code
+   * PoolDistr}.
+   *
+   * <p>Computed unconditionally but <b>consumed only under the w32 gate</b> — {@link
+   * LeiosProducerService} ignores it otherwise. Returns an empty list on failure so a join problem
+   * degrades to the legacy committee rather than taking Leios production down.
+   */
+  private static List<LeiosBlsStake> leiosW32Distribution(
+      LedgerStateTracker tracker, PoolDistribution pd) {
+    try {
+      LedgerState ledger = tracker.ledgerState();
+      return LeiosBlsStakeLoader.join(pd, ledger::currentPoolParametersOf);
+    } catch (RuntimeException e) {
+      System.err.println(
+          "🌿 Leios w32: could not join leios_key with the stake distribution: " + e);
+      return List.of();
+    }
+  }
+
   private static List<PoolStake> toPoolStakes(PoolDistribution pd) {
     List<PoolStake> distribution = new java.util.ArrayList<>(pd.pools().size());
     for (PoolDistribution.PoolStake p : pd.pools()) {
@@ -4302,7 +4349,8 @@ public final class FullNodeMain {
                   if (epoch != lastRefreshedEpoch) {
                     Optional<PoolDistribution> pd = tracker.poolDistributionForEpoch(epoch);
                     if (pd.isPresent() && !pd.get().pools().isEmpty()) {
-                      if (producer.refreshCommittee(toPoolStakes(pd.get()))) {
+                      if (producer.refreshCommittee(
+                          toPoolStakes(pd.get()), leiosW32Distribution(tracker, pd.get()))) {
                         System.out.printf(
                             "🌿 Leios committee refreshed at epoch %d — %s%n",
                             epoch, producer.status());

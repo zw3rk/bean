@@ -220,7 +220,8 @@ public final class LeiosCommittee {
     // per-pool denominator, so sorting on the total can seat pools in an order the network does not
     // share. This pins the RULE to upstream's; it is not by itself a fix for any observed
     // divergence.
-    // #1010: DESCENDING reverses only the stake key — the pool-id tie-break stays ASCENDING, because
+    // #1010: DESCENDING reverses only the stake key — the pool-id tie-break stays ASCENDING,
+    // because
     // upstream's sort is stable over Map.elems (pool-id key order), so equal-stake pools keep that
     // order in both directions.
     Comparator<PoolStake> byRelativeStake =
@@ -233,6 +234,43 @@ public final class LeiosCommittee {
       committee.add(new Member(p.poolId(), p.stake(), committee.size()));
     }
     return new LeiosCommittee(List.copyOf(committee), total, cumulative);
+  }
+
+  /**
+   * Wrap an <b>already-ordered</b> seat list as a {@link LeiosCommittee}, without re-selecting or
+   * re-sorting anything.
+   *
+   * <p>The {@code prototype-2026w32} path ({@link LeiosSeatCommittee}) computes its own selection
+   * and seat order — descending σ, truncated at σ_c, keyless seats retained. This factory carries
+   * that result into the shape the rest of bean's Leios stack already consumes ({@link
+   * LeiosVoteTally}, the certifier, the bitfield), so w32 changes <em>which pools sit where and
+   * which key each seat holds</em> and changes nothing about tallying, quorum arithmetic, or
+   * certificate assembly.
+   *
+   * <p>{@code seats} is taken verbatim: element {@code i} becomes {@code voter_id} {@code i}. Each
+   * member's {@code voterId} must already equal its index — a mismatch means the caller re-ordered
+   * a list whose ids were assigned elsewhere, which is precisely the seat-shift bug this whole
+   * layer exists to prevent, so it is rejected rather than repaired.
+   *
+   * @param seats the seat order, index = {@code voter_id}
+   * @param totalActiveStake the quorum denominator — the WHOLE distribution's stake, not just the
+   *     seated pools' (τ is a fraction of total active stake, as in the pre-w32 path)
+   * @param committeeStake the seated pools' cumulative stake
+   */
+  public static LeiosCommittee ofSeats(
+      List<Member> seats, long totalActiveStake, long committeeStake) {
+    for (int i = 0; i < seats.size(); i++) {
+      if (seats.get(i).voterId() != i) {
+        throw new IllegalArgumentException(
+            "seat "
+                + i
+                + " carries voter_id "
+                + seats.get(i).voterId()
+                + "; seat order must be"
+                + " the voter_id order");
+      }
+    }
+    return new LeiosCommittee(List.copyOf(seats), totalActiveStake, committeeStake);
   }
 
   /** The committee members, in ascending-stake (voter_id) order. */

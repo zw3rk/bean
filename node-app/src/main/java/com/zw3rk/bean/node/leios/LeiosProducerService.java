@@ -16,9 +16,12 @@
  */
 package com.zw3rk.bean.node.leios;
 
+import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
 import com.zw3rk.bean.consensus.leios.LeiosCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
+import com.zw3rk.bean.consensus.leios.LeiosSeatCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
+import com.zw3rk.bean.consensus.leios.LeiosW32;
 import com.zw3rk.bean.consensus.leios.PoolStake;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.ledger.conway.Mempool;
@@ -34,8 +37,10 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
@@ -96,6 +101,31 @@ public final class LeiosProducerService {
    * consistent.
    */
   private volatile CommitteeState committeeState;
+
+  /**
+   * The {@code prototype-2026w32} owner gate, sampled ONCE at class load.
+   *
+   * <p>Sampled rather than re-read so a running node cannot change committee semantics between a
+   * build and a refresh, or between two refreshes: seat order is consensus-shared, and a mid-epoch
+   * flip would silently re-seat every pool while in-flight {@code RbContext}s still hold tallies
+   * bound to the old ordering. Absent/false — the default — is the pre-w32 behaviour exactly.
+   */
+  private static final boolean W32_ENFORCED = LeiosW32.enforcementConfigured();
+
+  /**
+   * The verification key stored for a <b>keyless</b> w32 seat: 96 zero bytes, which is not a valid
+   * compressed G2 point. {@link LeiosVoteTally} has no absent-key concept and its {@code
+   * List.copyOf} rejects {@code null}, so the seat needs a placeholder; a non-point fails every
+   * verification cleanly (bean's {@code validG2} rejects it and {@code verifyDemoVote} returns
+   * false without throwing) and can never collide with a real registered key.
+   */
+  private static final byte[] KEYLESS_SEAT_KEY = new byte[BlsVote.PUBLIC_KEY_SIZE];
+
+  /**
+   * This bean's operator BLS signing scalars by pool-id hex, retained so {@link #refreshCommittee}
+   * can rebuild local pools at an epoch boundary without re-reading key files.
+   */
+  private volatile Map<String, BigInteger> w32Operators = Map.of();
 
   /**
    * This bean's pool ids (cold-key hashes); retained so a refresh re-derives its committee pools.
@@ -258,7 +288,11 @@ public final class LeiosProducerService {
   private long lastStatusLogMillis;
 
   /** This bean's own pool: its id and its derived BLS voting secret key. */
-  private record LocalPool(byte[] poolId, BigInteger votingSecretKey) {}
+  // Package-private (not private) purely as a test seam: the w32 committee's seat ORDER and
+  // per-seat
+  // KEY are the two things that rework changes, and they are not observable through the public
+  // surface. Mirrors the existing LeiosCommittee.select(..., SeatOrder) seam.
+  record LocalPool(byte[] poolId, BigInteger votingSecretKey) {}
 
   /**
    * One epoch's committee snapshot: the selected {@link LeiosCommittee}, the public key of each
@@ -267,7 +301,7 @@ public final class LeiosProducerService {
    * #refreshCommittee} builds a whole new instance and swaps the {@code volatile} reference, so a
    * reader either sees the entire old or entire new committee, never a torn mix.
    */
-  private record CommitteeState(
+  record CommitteeState(
       LeiosCommittee committee, List<byte[]> committeeKeys, List<LocalPool> localPools) {}
 
   /**
@@ -430,15 +464,43 @@ public final class LeiosProducerService {
       LeiosParams params,
       Mempool mempool,
       LeiosProducerStore store) {
+    return build(distribution, List.of(), Map.of(), localPoolIds, params, mempool, store);
+  }
+
+  /**
+   * As {@link #build(List, List, LeiosParams, Mempool, LeiosProducerStore)}, additionally carrying
+   * the {@code prototype-2026w32} inputs: the distribution joined with each pool's registered
+   * {@code leios_key} ({@link LeiosBlsStakeLoader#join}) and this bean's operator BLS signing keys.
+   *
+   * <p>Both are <b>ignored unless {@link LeiosW32#ENFORCE_PROPERTY} is explicitly enabled</b>. With
+   * the gate off — the default — this behaves exactly as the five-argument form: the pre-w32
+   * committee, seat order and pool-id-derived keys, unchanged.
+   *
+   * @param w32Distribution the joined distribution; empty means "no w32 data available", which
+   *     forces the legacy path even when the gate is on
+   * @param operatorSecretsByPoolIdHex this bean's operator BLS signing scalars, keyed by pool-id
+   *     hex — a pool absent from this map cannot vote under w32
+   */
+  public static Optional<LeiosProducerService> build(
+      List<PoolStake> distribution,
+      List<LeiosBlsStake> w32Distribution,
+      Map<String, BigInteger> operatorSecretsByPoolIdHex,
+      List<byte[]> localPoolIds,
+      LeiosParams params,
+      Mempool mempool,
+      LeiosProducerStore store) {
     if (distribution.isEmpty() || localPoolIds.isEmpty()) {
       return Optional.empty();
     }
-    Optional<CommitteeState> initial = buildCommitteeState(distribution, localPoolIds, params);
+    Optional<CommitteeState> initial =
+        buildCommitteeState(
+            distribution, w32Distribution, operatorSecretsByPoolIdHex, localPoolIds, params);
     if (initial.isEmpty()) {
       return Optional.empty();
     }
     LeiosProducerService svc =
         new LeiosProducerService(initial.get(), localPoolIds, params, mempool, store);
+    svc.w32Operators = Map.copyOf(operatorSecretsByPoolIdHex);
     logCommittee("Leios producer", initial.get(), params);
     return Optional.of(svc);
   }
@@ -454,9 +516,38 @@ public final class LeiosProducerService {
    * key with no key exchange.
    */
   private static Optional<CommitteeState> buildCommitteeState(
-      List<PoolStake> distribution, List<byte[]> localPoolIds, LeiosParams params) {
+      List<PoolStake> distribution,
+      List<LeiosBlsStake> w32Distribution,
+      Map<String, BigInteger> operatorSecretsByPoolIdHex,
+      List<byte[]> localPoolIds,
+      LeiosParams params) {
+    return buildCommitteeState(
+        distribution,
+        w32Distribution,
+        operatorSecretsByPoolIdHex,
+        localPoolIds,
+        params,
+        W32_ENFORCED);
+  }
+
+  /**
+   * As above with the {@code prototype-2026w32} gate supplied explicitly — the test seam.
+   * Production always passes {@link #W32_ENFORCED}; only tests pass {@code true} directly, so no
+   * test can make a running node vote under w32 and no build can accidentally enable it.
+   */
+  static Optional<CommitteeState> buildCommitteeState(
+      List<PoolStake> distribution,
+      List<LeiosBlsStake> w32Distribution,
+      Map<String, BigInteger> operatorSecretsByPoolIdHex,
+      List<byte[]> localPoolIds,
+      LeiosParams params,
+      boolean w32Enforced) {
     if (distribution.isEmpty()) {
       return Optional.empty();
+    }
+    if (w32Enforced && !w32Distribution.isEmpty()) {
+      return buildW32CommitteeState(
+          distribution, w32Distribution, operatorSecretsByPoolIdHex, localPoolIds);
     }
     LeiosCommittee committee =
         LeiosCommittee.select(distribution, params.sigmaCNum(), params.sigmaCDen());
@@ -478,6 +569,94 @@ public final class LeiosProducerService {
   }
 
   /**
+   * Build one epoch's {@link CommitteeState} under {@code prototype-2026w32} semantics.
+   *
+   * <p>Two things change versus the legacy path, and only two:
+   *
+   * <ol>
+   *   <li><b>Which pools sit where.</b> {@link LeiosSeatCommittee} selects by descending σ and
+   *       truncates at σ_c = 99/100, keeping keyless seats in place. The resulting order is carried
+   *       verbatim into a {@link LeiosCommittee} via {@link LeiosCommittee#ofSeats}, so tallying,
+   *       quorum arithmetic and certificate assembly are the same proven code as before.
+   *   <li><b>Which key each seat holds.</b> The pool's registered, PoP-verified {@code leios_key}
+   *       instead of {@code demoVoteSecretKeyFromPoolId}.
+   * </ol>
+   *
+   * <p><b>Keyless seats.</b> A seat whose registration is absent or whose proof of possession fails
+   * is real and occupies its index, but can never vote. {@link LeiosVoteTally} has no notion of an
+   * absent key and its {@code List.copyOf} would reject a {@code null}, so such a seat carries
+   * {@link #KEYLESS_SEAT_KEY} — 96 zero bytes, which is not a valid G2 point and therefore fails
+   * every verification cleanly rather than throwing. That keeps the seat's index (the whole point)
+   * without inventing a key that could ever match.
+   *
+   * <p><b>Local pools fail closed.</b> bean votes for one of its own pools only when all three
+   * hold: the pool has a keyed seat, an operator signing key was loaded for it, and that key's
+   * verification key <em>equals the one registered on-chain</em>. A mismatch means the operator's
+   * file and the chain disagree; signing anyway would emit votes nobody can verify, so the pool is
+   * skipped and the reason logged.
+   */
+  private static Optional<CommitteeState> buildW32CommitteeState(
+      List<PoolStake> distribution,
+      List<LeiosBlsStake> w32Distribution,
+      Map<String, BigInteger> operatorSecretsByPoolIdHex,
+      List<byte[]> localPoolIds) {
+    LeiosSeatCommittee seatCommittee = LeiosSeatCommittee.select(w32Distribution);
+    if (seatCommittee.size() == 0) {
+      return Optional.empty();
+    }
+    // Absolute stake per pool, for the quorum weights the downstream tally already uses. The w32
+    // committee weights σ and bean's Σstake ≥ τ·total are the same predicate (σ = stake/total), so
+    // the quorum arithmetic is deliberately left untouched.
+    Map<String, Long> stakeByPoolHex = new java.util.HashMap<>();
+    long totalActiveStake = 0;
+    for (PoolStake p : distribution) {
+      stakeByPoolHex.put(HexFormat.of().formatHex(p.poolId()), p.stake());
+      totalActiveStake = Math.addExact(totalActiveStake, p.stake());
+    }
+
+    List<LeiosCommittee.Member> members = new ArrayList<>(seatCommittee.size());
+    List<byte[]> committeeKeys = new ArrayList<>(seatCommittee.size());
+    long committeeStake = 0;
+    for (int seat = 0; seat < seatCommittee.size(); seat++) {
+      LeiosSeatCommittee.Seat s = seatCommittee.seats().get(seat);
+      long stake = stakeByPoolHex.getOrDefault(HexFormat.of().formatHex(s.poolId()), 0L);
+      committeeStake = Math.addExact(committeeStake, stake);
+      members.add(new LeiosCommittee.Member(s.poolId(), stake, seat));
+      committeeKeys.add(s.keyed() ? s.verificationKey() : KEYLESS_SEAT_KEY.clone());
+    }
+    LeiosCommittee committee =
+        LeiosCommittee.ofSeats(List.copyOf(members), totalActiveStake, committeeStake);
+
+    List<LocalPool> locals = new ArrayList<>();
+    for (byte[] poolId : localPoolIds) {
+      String hex = HexFormat.of().formatHex(poolId);
+      OptionalInt seat = seatCommittee.keyedSeatIdForPool(poolId);
+      if (seat.isEmpty()) {
+        continue; // not seated, or seated keyless — either way it cannot vote
+      }
+      BigInteger secret = operatorSecretsByPoolIdHex.get(hex);
+      if (secret == null) {
+        System.err.printf(
+            "🌿 Leios w32: pool %s holds keyed seat %d but no operator BLS signing key was loaded"
+                + " — not voting for it%n",
+            hex, seat.getAsInt());
+        continue;
+      }
+      byte[] registered = seatCommittee.seats().get(seat.getAsInt()).verificationKey();
+      if (!Arrays.equals(BlsVote.publicKey(secret), registered)) {
+        System.err.printf(
+            "🌿 Leios w32: pool %s operator BLS key does NOT match its on-chain leios_key —"
+                + " not voting for it (votes would be unverifiable)%n",
+            hex);
+        continue;
+      }
+      locals.add(new LocalPool(poolId.clone(), secret));
+    }
+    return Optional.of(
+        new CommitteeState(committee, List.copyOf(committeeKeys), List.copyOf(locals)));
+  }
+
+  /**
    * Refresh the committee from a newly-observed stake distribution (the boot-epoch-0 freeze fix,
    * #116). Re-selects the committee + re-derives this bean's committee pools, and atomically swaps
    * the {@code volatile} committee state when the membership actually changed. Returns {@code true}
@@ -488,7 +667,19 @@ public final class LeiosProducerService {
    * seen after the swap use the new one.
    */
   public synchronized boolean refreshCommittee(List<PoolStake> distribution) {
-    Optional<CommitteeState> next = buildCommitteeState(distribution, localPoolIds, params);
+    return refreshCommittee(distribution, List.of());
+  }
+
+  /**
+   * As {@link #refreshCommittee(List)}, carrying the {@code prototype-2026w32} joined distribution.
+   * The operator signing keys are the ones this service was built with — they are per-pool
+   * credentials on disk, not epoch state, so a committee refresh must not silently change them.
+   * Ignored entirely unless {@link LeiosW32#ENFORCE_PROPERTY} is enabled.
+   */
+  public synchronized boolean refreshCommittee(
+      List<PoolStake> distribution, List<LeiosBlsStake> w32Distribution) {
+    Optional<CommitteeState> next =
+        buildCommitteeState(distribution, w32Distribution, w32Operators, localPoolIds, params);
     if (next.isEmpty()) {
       return false; // no stake yet — keep the current committee
     }
