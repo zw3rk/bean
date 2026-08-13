@@ -22,7 +22,29 @@
 set -u
 BASE=/Users/angerman/bean
 LEIOS=$BASE/leios
-BUNDLE=$BASE/cardano-bean-b10d18f08-darwin-arm64        # b10d18f08: P1-P5 with the P4a header-validation regression FIXED. The 2026-08-01 a1df15c5a deploy froze the tip at 2717336 with 0 adoption and HEADER_CRYPTO on every next header. Root cause was NOT a stale volatile window: SettledNonceCheckpointer.advance folded a settled header only under `if (h.isConway())` (a #78 Conway-only-snapshot leftover) while its cursor advanced over ALL settled blocks, so on Dijkstra/pv-12 Musashi the eta fold stopped dead at the Conway hard fork - the checkpoint at slot 2666222 recorded epoch 3 when its own point is epoch 30, a 27-epoch skew. Now folds unconditionally (fastForwardThrough already skips only un-parsed pre-Conway eras), fails closed on cursor/fold skew, and FullNodeMain refuses to load a checkpoint whose recorded epoch is not its slot's epoch (so a poisoned on-disk praos-nonce cannot re-wedge a fixed node). Pinned by Regression_seed_checkpoint_state_matches_its_point (the old regression stayed green because its fixture chain is Conway-only). ROLLBACK: BUNDLE→cardano-bean-efdb9be7b-darwin-arm64. Gate B stays MONITOR - P5 is an undecided owner policy.
+BUNDLE=$BASE/cardano-bean-9816c8b1a-darwin-arm64        # 9816c8b1a (2026-08-13): four fixes over b10d18f08.
+# (1) #55 GENESIS SHAPE — the motivating fix. Upstream moved the magic-164 genesis payload under
+#     `extraConfig.{initialFunds,stakeCredentials,stakePools}.data`; bean read only the top level with no
+#     else-branch and SILENTLY seeded ZERO outputs. Confirmed live in this node's own log: five boots
+#     "seeded off-heap UTxO from shelley-genesis: 2 initialFunds output(s)" then three at "0". The node kept
+#     following anyway because leadership is not asserted for followed headers (an empty sigma makes every
+#     issuer absent, so the threshold fails OPEN), BlockValidator is null without --snapshot, and
+#     SnapshotUtxoLsm.applyDiff tombstones spends with no existence precondition. So: no seed, no error, no
+#     symptom. *** THE FIX ALONE IS NOT ENOUGH: the raw-base cache key is sha256(genesis)+networkId+basePoint
+#     and does NOT include the bean version (SnapshotGeneration.java:86-121), so a fixed bean re-uses the
+#     cached 0-entry base. db/leios/utxo* generations MUST be discarded on the deploy that carries this. ***
+# (2) #53 TX-INGEST WEDGE — TxSubmission2Server had three unbounded channel.receive calls. On mainnet a
+#     session sat silent 55.46h (another 137h) while keepalive stayed healthy, recovering only when the PEER
+#     reset TCP. Now bounded three ways, ending a session only on cross-session evidence the network is
+#     delivering to others. Quiet-network cost: zero.
+# (3) #49/#48 WATCHDOGS — both escalated on ordinary Poisson block-gap variance. `f*150 >= 7.0` was a
+#     CONSTANT on mainnet (7.5), so the #136 preserve-first path was unreachable; the liveness watchdog was a
+#     bare 75s timer firing ~110/day by arithmetic. Both now gate on observed-vs-expected blocks.
+# (4) #204 withdrawal drain (already on mainnet since 413557e22).
+# Gate: `make check` (now forces --rerun-tasks --no-build-cache and fails unless JUnit XML proves tests ran)
+# — 90/90 tasks EXECUTED, 0 from cache, 7024 tests, 0 failures, 0 errors.
+# ROLLBACK: BUNDLE->cardano-bean-b10d18f08-darwin-arm64 (it is retained on the box, unmodified).
+# Superseded note — b10d18f08: P1-P5 with the P4a header-validation regression FIXED. The 2026-08-01 a1df15c5a deploy froze the tip at 2717336 with 0 adoption and HEADER_CRYPTO on every next header. Root cause was NOT a stale volatile window: SettledNonceCheckpointer.advance folded a settled header only under `if (h.isConway())` (a #78 Conway-only-snapshot leftover) while its cursor advanced over ALL settled blocks, so on Dijkstra/pv-12 Musashi the eta fold stopped dead at the Conway hard fork - the checkpoint at slot 2666222 recorded epoch 3 when its own point is epoch 30, a 27-epoch skew. Now folds unconditionally (fastForwardThrough already skips only un-parsed pre-Conway eras), fails closed on cursor/fold skew, and FullNodeMain refuses to load a checkpoint whose recorded epoch is not its slot's epoch (so a poisoned on-disk praos-nonce cannot re-wedge a fixed node). Pinned by Regression_seed_checkpoint_state_matches_its_point (the old regression stayed green because its fixture chain is Conway-only). ROLLBACK: BUNDLE→cardano-bean-efdb9be7b-darwin-arm64. Gate B stays MONITOR - P5 is an undecided owner policy.
 JAVA=$BUNDLE/jdk/bin/java
 LIBN=$BUNDLE/lib-native
 KEYS=$BASE/keys-leios
