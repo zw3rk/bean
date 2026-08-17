@@ -26,16 +26,31 @@ import java.util.Map;
  * each transaction's inputs and producing its outputs, keyed by {@code (txId, index)}. Seeded with
  * the AVVM genesis UTxO ({@link ByronGenesisUtxo}), it reconstructs the on-chain UTxO from genesis.
  *
- * <p>It enforces two structural ledger invariants per transaction:
+ * <p>It checks two structural ledger invariants per transaction, each reported as a <b>count</b> of
+ * violations for the caller to assert on — the same convention as the multi-era replay's {@code
+ * danglingInputs} / {@code conservationViolations} counters, and the reason a replay over a hostile
+ * alternate history can keep folding to a full report instead of aborting on the first bad
+ * transaction:
  *
  * <ul>
  *   <li><b>No dangling input</b> — every spent input must resolve to a UTxO entry (a prior tx's
- *       output or a genesis AVVM output). On mainnet Byron chunks 0–80 (811,102 txs) this holds for
- *       every input with zero exceptions, which is what pins the genesis derivation and tx decode.
+ *       output or a genesis AVVM output). Returned by {@link #apply} / {@link #applyBlock}. On
+ *       mainnet Byron chunks 0–80 (811,102 txs) this holds for every input with zero exceptions,
+ *       which is what pins the genesis derivation and tx decode.
  *   <li><b>Value conservation</b> — Byron has no minting, so {@code sum(input coins) >= sum(output
- *       coins)}; the surplus is the transaction fee. The running {@link #totalFees()} accumulates
- *       it.
+ *       coins)}; the surplus is the transaction fee, accumulated into {@link #totalFees()}. A
+ *       transaction that <em>creates</em> value is counted by {@link #conservationViolations()} and
+ *       contributes no fee; {@link #conservationChecked()} counts the transactions the rule could
+ *       be decided on (a dangling input leaves the input sum understated, so conservation is
+ *       undecidable and only the dangling count is reported).
  * </ul>
+ *
+ * <p>Coin arithmetic is overflow-safe. A Byron coin is a CBOR {@code u64}, so a hostile value &ge;
+ * 2<sup>63</sup> reaches this fold as a negative {@code long} and a plain {@code +} would wrap both
+ * sums — turning a value-creating transaction into an apparently conserved one. Sums that leave the
+ * representable range make the transaction a counted conservation violation instead (see {@link
+ * CoinSum}); the entire Ada supply is 45 &times; 10<sup>15</sup> lovelace, three orders of
+ * magnitude below 2<sup>63</sup>, so no chain-valid transaction can reach that range.
  *
  * <p>Witness and signature validation (Byron's PKWitness/RedeemWitness scheme) is a further ledger
  * layer; this replay establishes the UTxO transition itself.
@@ -53,9 +68,31 @@ public final class ByronUtxoReplay {
    */
   private record OutRef(ByteBuffer txId, long index) {}
 
+  /**
+   * A running coin sum that never wraps. {@code representable} goes false — and stays false — as
+   * soon as an added coin is outside {@code 0 .. 2^63-1} (a {@code u64} &ge; 2<sup>63</sup> arrives
+   * as a negative {@code long}) or the addition would overflow, so a wrapped sum can never be
+   * compared as if it were a real value.
+   */
+  private record CoinSum(long total, boolean representable) {
+
+    static final CoinSum ZERO = new CoinSum(0, true);
+
+    static final CoinSum UNREPRESENTABLE = new CoinSum(0, false);
+
+    CoinSum plus(long coin) {
+      if (!representable || coin < 0 || total > Long.MAX_VALUE - coin) {
+        return UNREPRESENTABLE;
+      }
+      return new CoinSum(total + coin, true);
+    }
+  }
+
   private final Map<OutRef, Long> utxo = new HashMap<>();
   private long txCount;
-  private long totalFees;
+  private CoinSum fees = CoinSum.ZERO;
+  private long conservationChecked;
+  private long conservationViolations;
 
   /** Seed the genesis UTxO with the AVVM (and any non-AVVM) balances. */
   public void seed(List<ByronGenesisUtxo.GenesisEntry> genesis) {
@@ -92,29 +129,47 @@ public final class ByronUtxoReplay {
     return dangling;
   }
 
-  /** Apply one transaction; returns the count of its dangling (unresolved) inputs. */
+  /**
+   * Apply one transaction; returns the count of its dangling (unresolved) inputs. A value-creating
+   * transaction is still applied (the fold keeps going, as it does for a dangling input) but is
+   * counted by {@link #conservationViolations()} and contributes no fee.
+   */
   public long apply(ByronTx tx) {
     txCount++;
-    long inputSum = 0;
     long dangling = 0;
+    CoinSum inputs = CoinSum.ZERO;
     for (ByronTx.Input in : tx.inputs()) {
       Long coin = utxo.remove(ref(in));
       if (coin == null) {
         dangling++;
       } else {
-        inputSum += coin;
+        inputs = inputs.plus(coin);
       }
     }
-    long outputSum = 0;
     List<ByronTx.Output> outs = tx.outputs();
+    CoinSum outputs = CoinSum.ZERO;
+    for (ByronTx.Output out : outs) {
+      outputs = outputs.plus(out.coin());
+    }
     for (int i = 0; i < outs.size(); i++) {
       utxo.put(new OutRef(ByteBuffer.wrap(tx.txId()), i), outs.get(i).coin());
-      outputSum += outs.get(i).coin();
     }
-    // Fee only well-defined when all inputs resolved (otherwise inputSum understates the true
-    // value).
+    // Conservation is only decidable when every input resolved: otherwise the input sum understates
+    // the true consumed value and any tx would read as value creation.
     if (dangling == 0) {
-      totalFees += inputSum - outputSum;
+      conservationChecked++;
+      CoinSum surplus =
+          inputs.representable() && outputs.representable() && inputs.total() >= outputs.total()
+              ? fees.plus(inputs.total() - outputs.total())
+              : CoinSum.UNREPRESENTABLE;
+      if (surplus.representable()) {
+        fees = surplus;
+      } else {
+        // Byron has no minting: outputs above inputs create value, which upstream rejects outright.
+        // An unrepresentable sum lands here too — it can only come from a coin no valid chain
+        // carries, and a wrapped comparison would be worse than a reported violation.
+        conservationViolations++;
+      }
     }
     return dangling;
   }
@@ -129,9 +184,30 @@ public final class ByronUtxoReplay {
     return txCount;
   }
 
-  /** The accumulated transaction fees (input − output surplus) over all fully-resolved txs. */
+  /**
+   * The accumulated transaction fees (input − output surplus) over every fully-resolved,
+   * value-conserving tx. Never negative: a value-creating tx is counted by {@link
+   * #conservationViolations()} rather than folded in as a negative "fee".
+   */
   public long totalFees() {
-    return totalFees;
+    return fees.total();
+  }
+
+  /**
+   * How many transactions the value-conservation rule could be decided on — i.e. those whose every
+   * input resolved. The companion denominator for {@link #conservationViolations()}.
+   */
+  public long conservationChecked() {
+    return conservationChecked;
+  }
+
+  /**
+   * How many of the {@link #conservationChecked()} transactions violated value conservation:
+   * outputs exceeding inputs (Byron cannot mint), or a coin sum outside the representable {@code
+   * u64} range. A well-formed chain replayed from genesis yields {@code 0}.
+   */
+  public long conservationViolations() {
+    return conservationViolations;
   }
 
   private static OutRef ref(ByronTx.Input in) {

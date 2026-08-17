@@ -255,4 +255,36 @@ final class CborCodecTest {
     assertTrue(r2.readBool());
     assertFalse(r2.hasRemaining(), "all items decoded from captured bytes");
   }
+
+  // ── reader window & raw-byte copies ───────────────────────────────────────
+
+  @Test
+  void readsWithinAWindowOfTheSegment() {
+    // [offset, limit) selects one item out of a larger buffer — the mux receive path's shape.
+    MemorySegment seg = MemorySegment.ofArray(hex("ff01ff"));
+    CborReader r = new CborReader(seg, 1, 2);
+    assertEquals(1, r.readUInt());
+    assertFalse(r.hasRemaining(), "the window ends at the limit, not at the segment end");
+  }
+
+  @Test
+  void rejectsAnOutOfBoundsWindow() {
+    // The window used to be taken on trust, so a bad one surfaced as an IndexOutOfBoundsException
+    // from the first read — outside this module's exception taxonomy, and outside the
+    // catch (CborException) guards that wrap decoding.
+    MemorySegment seg = MemorySegment.ofArray(hex("010203"));
+    assertThrows(CborException.class, () -> new CborReader(seg, -1, 3), "negative offset");
+    assertThrows(CborException.class, () -> new CborReader(seg, 2, 1), "limit below offset");
+    assertThrows(CborException.class, () -> new CborReader(seg, 0, 4), "limit past the segment");
+    assertThrows(CborException.class, () -> new StrictCborReader(seg, 0, 4), "strict reader too");
+  }
+
+  @Test
+  void copyBytesRejectsAnInvalidRangeAsACborException() {
+    CborReader r = reader(hex("010203"));
+    assertArrayEquals(hex("0203"), r.copyBytes(1, 3));
+    assertThrows(CborException.class, () -> r.copyBytes(-1, 2));
+    assertThrows(CborException.class, () -> r.copyBytes(2, 1));
+    assertThrows(CborException.class, () -> r.copyBytes(0, 4));
+  }
 }

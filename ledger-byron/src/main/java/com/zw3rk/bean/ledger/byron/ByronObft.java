@@ -47,12 +47,32 @@ import java.util.Optional;
  * is a 32-byte Ed25519 key ‖ 32-byte chain code; only the key half signs/verifies). Cracked +
  * confirmed {@code true} against real preprod Byron main blocks.
  *
- * <p>{@link #verify} is the full OBFT check: (a) the delegate signed the block, (b) the genesis key
- * {@code issuerVK} authorized that delegate (the heavyweight cert), (c) {@code issuerVK} is a
- * registered genesis delegate, and (d) it is the round-robin slot leader (the genesis key at sorted
- * index {@code absSlot mod N}). {@link #verifyBlockSignature} is the genesis-free subset (a)+(b).
- * EBBs carry no such signature (deterministic boundary blocks) and verify trivially. All four
- * checks confirmed against real preprod Byron main blocks.
+ * <p>{@link #verify} is the full OBFT check: (a) the header's genesis key matches the carried
+ * certificate's issuer and the certificate is not future-dated, (b) the delegate signed the block,
+ * (c) the genesis key authorized that delegate (the heavyweight cert), (d) the genesis key is a
+ * registered genesis delegate, and (e) it is the round-robin slot leader (the genesis key at sorted
+ * index {@code absSlot mod N}). {@link #verifyBlockSignature} is the genesis-free subset
+ * (a)+(b)+(c). EBBs carry no such signature (deterministic boundary blocks) and verify trivially.
+ * All of these checks are confirmed against real preprod Byron main blocks.
+ *
+ * <p>The genesis key is taken from the <b>header's own</b> {@code consensusData} field ({@code
+ * headerGenesisKey}), which is also what the {@code SignBlock} tag is built from — the block merely
+ * <em>carries</em> the certificate, so reading the issuer out of the certificate and signing under
+ * that would let a header name one genesis key while the signature is checked against another.
+ *
+ * <p><b>Limitation — ledger delegation state is not tracked.</b> This class validates the
+ * delegation certificate the block itself carries; it does not consult a delegation map folded from
+ * the chain. A Byron heavyweight certificate is superseded when the same genesis key issues a later
+ * one, and nothing here can observe that: a block from before a re-delegation, whose certificate is
+ * still cryptographically valid, verifies here forever, while a validator carrying the delegation
+ * map rejects it because the {@code (genesis, delegate)} pair is no longer in the map. The two
+ * parts of that rule that need no such state are enforced — the header genesis key must equal the
+ * certificate's issuer, and the certificate's epoch must not be later than the block's epoch (a
+ * certificate takes effect from its own epoch, so it cannot authorize an earlier block). Folding
+ * every delegation payload from genesis into a map and checking the pair against it is the
+ * remaining work; until then {@link #verify} must not be relied on to reject a re-delegated genesis
+ * key's superseded history — which matters when serving or evaluating a hostile alternate history
+ * during a from-genesis sync.
  */
 public final class ByronObft {
 
@@ -61,7 +81,8 @@ public final class ByronObft {
   /**
    * The outcome of a Byron OBFT check — the distinct decode/consensus verdicts kept apart rather
    * than collapsed into one boolean: a {@link Malformed} block, a {@link Valid} one (incl. an EBB),
-   * an {@link InvalidSignature} chain, or an issuer that is {@link NotSlotLeader}.
+   * an {@link InvalidSignature} chain, an {@link InvalidDelegation} certificate binding, or an
+   * issuer that is {@link NotSlotLeader}.
    */
   public sealed interface ObftResult {
     /**
@@ -74,6 +95,14 @@ public final class ByronObft {
 
     /** The delegate signature or the heavyweight delegation certificate is invalid. */
     record InvalidSignature() implements ObftResult {}
+
+    /**
+     * The carried heavyweight certificate does not authorize this header: its issuer is not the
+     * genesis key the header names, or its epoch is later than the block's (a certificate cannot
+     * authorize a block from before it takes effect). Kept apart from {@link InvalidSignature}
+     * because the cryptography can be perfectly valid while the binding is wrong.
+     */
+    record InvalidDelegation() implements ObftResult {}
 
     /**
      * The issuer is not this slot's round-robin genesis slot-leader (or not a genesis delegate).
@@ -98,20 +127,33 @@ public final class ByronObft {
       byte[] certificate,
       byte[] signature) {}
 
-  /** A Byron block parsed for OBFT verification: its to-sign bytes, signature, and epoch/slot. */
+  /**
+   * A Byron block parsed for OBFT verification: its to-sign bytes, the genesis key the header
+   * itself names, the carried signature, and the epoch/slot.
+   */
   private record Parsed(
-      boolean ebb, byte[] toSign, BlockSignature sig, long epoch, long slotInEpoch) {}
+      boolean ebb,
+      byte[] toSign,
+      byte[] headerGenesisKey,
+      BlockSignature sig,
+      long epoch,
+      long slotInEpoch) {}
+
+  /** A Byron extended public key: 32-byte Ed25519 key ‖ 32-byte chain code. */
+  private static final int XPUB_BYTES = 64;
 
   /**
    * Full OBFT verification of a Byron block — the consensus check a from-genesis mainnet sync
    * needs:
    *
    * <ol>
+   *   <li>the carried certificate authorizes this header: its issuer is the genesis key the header
+   *       names, and its epoch is not later than the block's (see {@link #verifyBlockSignature});
    *   <li>the delegate's block signature is valid (see {@link #verifyBlockSignature});
    *   <li>the heavyweight delegation certificate is valid ({@link #verifyCertificate});
-   *   <li>the issuer ({@code dlg.issuer}) is a registered genesis delegate — its key hash {@code
-   *       Blake2b224(SHA3-256(CBOR(issuerXPub)))} is in {@code sortedGenesisKeyHashes};
-   *   <li>that issuer is the round-robin <b>slot leader</b>: the genesis key at sorted index {@code
+   *   <li>the header's genesis key is a registered genesis delegate — its key hash {@code
+   *       Blake2b224(SHA3-256(CBOR(genesisXPub)))} is in {@code sortedGenesisKeyHashes};
+   *   <li>that genesis key is the round-robin <b>slot leader</b>: the key at sorted index {@code
    *       absSlot mod N} (ouroboros-consensus PBFT {@code n mod numCoreNodes}).
    * </ol>
    *
@@ -135,10 +177,11 @@ public final class ByronObft {
     if (p.ebb()) {
       return new ObftResult.Valid();
     }
-    if (!verifySignatureChain(p, protocolMagic)) {
-      return new ObftResult.InvalidSignature();
+    ObftResult chain = checkSignatureChain(p, protocolMagic);
+    if (!chain.isValid()) {
+      return chain;
     }
-    byte[] issuerHash = genesisKeyHash(p.sig().issuerVk());
+    byte[] issuerHash = genesisKeyHash(p.headerGenesisKey());
     int n = sortedGenesisKeyHashes.size();
     if (n == 0) {
       // A configuration error (no genesis delegates supplied), NOT a consensus-invalid block: fail
@@ -148,16 +191,18 @@ public final class ByronObft {
     }
     long absSlot = p.epoch() * byronSlotsPerEpoch + p.slotInEpoch();
     byte[] leader = sortedGenesisKeyHashes.get((int) Math.floorMod(absSlot, n));
-    // (3) issuer is a genesis delegate AND (4) it is this slot's round-robin leader.
+    // The header's genesis key is a registered genesis delegate AND it is this slot's round-robin
+    // leader.
     boolean isLeader =
         java.util.Arrays.equals(issuerHash, leader) && contains(sortedGenesisKeyHashes, issuerHash);
     return isLeader ? new ObftResult.Valid() : new ObftResult.NotSlotLeader();
   }
 
   /**
-   * Verify only a Byron block's signature chain — the delegate signed it and the genesis key
-   * authorized that delegate — without the genesis (so no membership / slot-leader check). EBBs →
-   * {@code true}. Use {@link #verify} for the full OBFT check.
+   * Verify only a Byron block's signature chain — the certificate authorizes this header, the
+   * delegate signed it, and the genesis key authorized that delegate — without the genesis (so no
+   * membership / slot-leader check). EBBs → {@link ObftResult.Valid}. Use {@link #verify} for the
+   * full OBFT check.
    */
   public static ObftResult verifyBlockSignature(byte[] rawBlock, long protocolMagic) {
     Optional<Parsed> parsed = parse(rawBlock);
@@ -168,21 +213,39 @@ public final class ByronObft {
     if (p.ebb()) {
       return new ObftResult.Valid();
     }
-    return verifySignatureChain(p, protocolMagic)
-        ? new ObftResult.Valid()
-        : new ObftResult.InvalidSignature();
+    return checkSignatureChain(p, protocolMagic);
   }
 
-  /** (a) the delegate signed the to-sign under SignBlock(issuer), and (b) the cert is valid. */
-  private static boolean verifySignatureChain(Parsed p, long protocolMagic) {
+  /**
+   * (a) the carried certificate authorizes this header, (b) the delegate signed the to-sign under
+   * {@code SignBlock(headerGenesisKey)}, and (c) the certificate itself is valid.
+   */
+  private static ObftResult checkSignatureChain(Parsed p, long protocolMagic) {
     BlockSignature bs = p.sig();
+    // The header names its genesis key; the block only carries a certificate. A certificate issued
+    // by some other genesis key says nothing about this header, and building the SignBlock tag from
+    // the certificate would verify the mismatch and then attribute the block to the wrong key.
+    if (!java.util.Arrays.equals(p.headerGenesisKey(), bs.issuerVk())) {
+      return new ObftResult.InvalidDelegation();
+    }
+    // A certificate takes effect from its own epoch, so it cannot authorize an earlier block.
+    // Unsigned comparison: both epochs come from an unbounded CBOR uint.
+    if (Long.compareUnsigned(bs.delegationEpoch(), p.epoch()) > 0) {
+      return new ObftResult.InvalidDelegation();
+    }
     byte[] blockTag =
-        concat(new byte[] {0x30, 0x31}, bs.issuerVk(), new byte[] {0x09}, cborUInt(protocolMagic));
+        concat(
+            new byte[] {0x30, 0x31},
+            p.headerGenesisKey(),
+            new byte[] {0x09},
+            cborUInt(protocolMagic));
     if (!Ed25519.verify(
         ed25519Key(bs.delegateVk()), concat(blockTag, p.toSign()), bs.signature())) {
-      return false;
+      return new ObftResult.InvalidSignature();
     }
-    return verifyCertificate(bs, protocolMagic);
+    return verifyCertificate(bs, protocolMagic)
+        ? new ObftResult.Valid()
+        : new ObftResult.InvalidSignature();
   }
 
   /** Parse a Byron block's header into its to-sign, signature, and decoded epoch/slot. */
@@ -193,7 +256,7 @@ public final class ByronObft {
     }
     long tag = r.readUInt();
     if (tag == 0) {
-      return Optional.of(new Parsed(true, null, null, 0, 0));
+      return Optional.of(new Parsed(true, null, null, null, 0, 0));
     }
     if (tag != 1) {
       return Optional.empty();
@@ -213,15 +276,23 @@ public final class ByronObft {
     byte[] consensus = bytes(hr.readRawItem());
     byte[] extra = bytes(hr.readRawItem());
 
-    // consensusData = [slotid, pubkey, difficulty, blocksig]
+    // consensusData = [slotid, genesisKey, difficulty, blocksig]. The second field is the genesis
+    // key this header claims to be led by — not the delegate, which comes from the certificate.
     CborReader cr = new CborReader(MemorySegment.ofArray(consensus));
     cr.readArrayHeader();
     byte[] slot = bytes(cr.readRawItem()); // verbatim slotid (for the to-sign)
-    cr.readByteString(); // leader pubkey (the delegate; taken from the cert below)
+    byte[] headerGenesisKey = bytes(cr.readByteString());
     byte[] difficulty = bytes(cr.readRawItem());
     Optional<BlockSignature> sig = readHeavyweightSignature(cr);
     if (sig.isEmpty()) {
       return Optional.empty(); // only heavyweight delegation ([2, …]) occurs on real Byron chains
+    }
+    if (headerGenesisKey.length != XPUB_BYTES
+        || sig.get().issuerVk().length != XPUB_BYTES
+        || sig.get().delegateVk().length != XPUB_BYTES) {
+      // A short key is not a Byron verification key at all; reject it as malformed rather than let
+      // the 32-byte extraction below run off the end of the array.
+      return Optional.empty();
     }
 
     // slotid = [epoch, slot] — decode for the round-robin leader index
@@ -231,7 +302,7 @@ public final class ByronObft {
     long slotInEpoch = sr.readUInt();
 
     byte[] toSign = concat(new byte[] {(byte) 0x85}, prev, proof, slot, difficulty, extra);
-    return Optional.of(new Parsed(false, toSign, sig.get(), epoch, slotInEpoch));
+    return Optional.of(new Parsed(false, toSign, headerGenesisKey, sig.get(), epoch, slotInEpoch));
   }
 
   /** The genesis-key hash: {@code Blake2b224(SHA3-256(CBOR(xpub)))} (Byron {@code hashKey}). */

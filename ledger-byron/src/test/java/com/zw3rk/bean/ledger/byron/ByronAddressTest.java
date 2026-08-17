@@ -22,6 +22,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
+import java.util.Arrays;
+import java.util.zip.CRC32;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -95,5 +98,46 @@ final class ByronAddressTest {
   void rejectsNonByronCbor() {
     // A bare CBOR integer is not a 2-element Byron address envelope.
     assertThrows(IllegalArgumentException.class, () -> ByronAddress.decode(new byte[] {0x01}));
+  }
+
+  @Test
+  void rejectsTrailingBytesAfterTheAddress() {
+    // Trailing bytes were never checked, so they ended up in `raw`: `toCbor()` returned the
+    // junk-bearing bytes while `encode()` re-serialized the clean two-element form, and the two
+    // disagreed for what decode had called a valid address. An address is exactly its own bytes.
+    byte[] valid = ByronAddress.fromBase58(YOROI_MAINNET).toCbor();
+    byte[] withJunk = Arrays.copyOf(valid, valid.length + 1);
+    withJunk[valid.length] = 0x01; // one extra CBOR item after the address
+    assertThrows(IllegalArgumentException.class, () -> ByronAddress.decode(withJunk));
+    // The unmodified bytes are still accepted (the check must not reject a real address).
+    assertArrayEquals(valid, ByronAddress.decode(valid).toCbor());
+  }
+
+  @Test
+  void rejectsTrailingBytesInsideTheTagPayload() {
+    // Same class inside the tag-24 payload: junk after [root, attributes, addrType] is covered by
+    // the CRC yet dropped by any re-encode.
+    ByronAddress a = ByronAddress.fromBase58(YOROI_MAINNET);
+    byte[] payload =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeBytes(a.root())
+            .writeEncoded(a.attributesCbor())
+            .writeUInt(a.addrType())
+            .writeUInt(1) // junk after the 3-element payload
+            .toByteArray();
+    byte[] address =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeCborInCbor(payload)
+            .writeUInt(crc32(payload)) // a CRC that matches, so only the arity/trailing check bites
+            .toByteArray();
+    assertThrows(IllegalArgumentException.class, () -> ByronAddress.decode(address));
+  }
+
+  private static long crc32(byte[] data) {
+    CRC32 crc = new CRC32();
+    crc.update(data);
+    return crc.getValue();
   }
 }

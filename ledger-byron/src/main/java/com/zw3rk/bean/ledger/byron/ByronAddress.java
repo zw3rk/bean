@@ -59,7 +59,9 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
   }
 
   /**
-   * Decode a Byron address from its CBOR bytes, validating the embedded CRC32.
+   * Decode a Byron address from its CBOR bytes, validating the embedded CRC32. The bytes must be
+   * <em>exactly</em> one address — trailing bytes are rejected, so {@link #toCbor()} and {@link
+   * #encode()} always agree for a decoded address.
    *
    * @throws IllegalArgumentException if the bytes are not a CRC-valid Byron address
    */
@@ -71,6 +73,12 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
       }
       byte[] payload = r.readCborInCbor().toArray(ValueLayout.JAVA_BYTE); // tag-24 bstr content
       long crc = r.readUInt();
+      if (r.hasRemaining()) {
+        // A Byron address is exactly the 2-element array; trailing bytes are not part of it. Left
+        // unchecked, they were kept in `raw` — so `toCbor()` returned the junk-bearing bytes while
+        // `encode()` re-serialized the clean form, and the two disagreed for the same address.
+        throw new IllegalArgumentException("trailing bytes after a Byron address");
+      }
       long recomputed = crc32(payload);
       if (recomputed != crc) {
         throw new IllegalArgumentException(
@@ -90,6 +98,11 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
       }
       byte[] attributes = p.readRawItem().toArray(ValueLayout.JAVA_BYTE);
       int addrType = Math.toIntExact(p.readUInt());
+      if (p.hasRemaining()) {
+        // Same reason inside the tag-24 payload: junk after `[root, attributes, addrType]` would be
+        // covered by the CRC yet dropped by any re-encode.
+        throw new IllegalArgumentException("trailing bytes after a Byron address payload");
+      }
       return new ByronAddress(cbor, root, attributes, addrType, crc);
     } catch (IllegalArgumentException e) {
       throw e;

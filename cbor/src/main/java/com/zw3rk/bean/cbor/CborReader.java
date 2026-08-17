@@ -20,6 +20,10 @@ import java.io.ByteArrayOutputStream;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
@@ -40,6 +44,10 @@ import java.util.Arrays;
  * chain-following decoder must accept what {@code cborg} produces — the same leniency rationale as
  * non-canonical integers (an earlier reject of indefinite-length strings, audit item CBOR-5, wedged
  * the follower on that block; see {@code Regression_cbor_indefinite_length_strings}).
+ *
+ * <p>The leniency is about <em>length form</em> only. Where {@code cborg} itself rejects, this
+ * reader rejects: invalid UTF-8 in a text string fails the decode rather than being repaired into
+ * U+FFFD replacement characters (see {@link #readTextString()}).
  */
 public final class CborReader {
 
@@ -51,7 +59,17 @@ public final class CborReader {
     this(src, 0, src.byteSize());
   }
 
+  /**
+   * A reader over {@code [offset, limit)} of {@code src}. The window is validated here rather than
+   * left to fail later inside a slice: an out-of-bounds window would otherwise surface as an {@link
+   * IndexOutOfBoundsException} from the first read, escaping the {@code catch (CborException)}
+   * guards that decoding call sites rely on.
+   */
   public CborReader(MemorySegment src, long offset, long limit) {
+    if (offset < 0 || limit < offset || limit > src.byteSize()) {
+      throw new CborException(
+          "invalid CBOR window [" + offset + ", " + limit + ") over " + src.byteSize() + " bytes");
+    }
     this.src = src;
     this.pos = offset;
     this.limit = limit;
@@ -65,13 +83,17 @@ public final class CborReader {
   /**
    * Copy the original encoded bytes in {@code [start, end)}. Callers use this after decoding a data
    * item when hashes must be computed over the exact inbound representation rather than a canonical
-   * re-encoding.
+   * re-encoding. Every rejection is a {@link CborException} — a slice wider than a {@code byte[]}
+   * can hold included, so no caller sees a raw {@link ArithmeticException} from this module.
    */
   public byte[] copyBytes(long start, long end) {
     if (start < 0 || end < start || end > limit) {
       throw new CborException("invalid CBOR byte slice [" + start + ", " + end + ")");
     }
-    int len = Math.toIntExact(end - start);
+    long len = end - start;
+    if (len > Integer.MAX_VALUE) {
+      throw new CborException("CBOR byte slice of " + len + " bytes exceeds the array limit");
+    }
     return src.asSlice(start, len).toArray(ValueLayout.JAVA_BYTE);
   }
 
@@ -174,21 +196,74 @@ public final class CborReader {
   }
 
   /**
-   * Read a definite-length UTF-8 text string.
+   * Read a UTF-8 text string (major type 3), definite- or indefinite-length.
+   *
+   * <p><b>Invalid UTF-8 is rejected, not repaired</b> (audit item A-HIGH-02). {@code new String(…,
+   * UTF_8)} silently substitutes U+FFFD for every malformed or unmappable byte sequence, but
+   * Cardano's wire decoder (Haskell {@code cborg}, whose {@code decodeString} produces a {@code
+   * Text}) <em>fails the whole decode</em> on invalid UTF-8. Substituting would make bean accept —
+   * and, as a block producer, forge — a transaction the network rejects, and would additionally
+   * corrupt any length check taken on the decoded string: one malformed byte becomes a 3-byte
+   * U+FFFD, so a Cardano tx-metadata text just under the 64-byte limit can be inflated past it (or
+   * an over-limit one shrunk under it). We therefore decode through a {@link CharsetDecoder} with
+   * {@link CodingErrorAction#REPORT} and raise {@link CborException} — same idiom as {@code
+   * consensus/…/leios/LeiosVotingKey} for the TextEnvelope read.
+   *
+   * <p>Note that {@link #skipValue()} does <em>not</em> validate the UTF-8 of a text string it
+   * passes over: it never materialises the text, and a skipped item is by construction one bean
+   * does not interpret.
    *
    * <p>Copies bytes into a {@code byte[]} for charset decoding — unlike {@link #readByteString()},
-   * zero-copy via {@link MemorySegment#asSlice} is not used here because {@link String}
-   * construction requires a {@code byte[]} (or equivalent) input.
+   * zero-copy via {@link MemorySegment#asSlice} is not used here because charset decoding requires
+   * a {@code byte[]} (or equivalent) input.
    */
   public String readTextString() {
     if (atIndefiniteString(3)) { // 0x7F … chunks … 0xFF
-      return new String(readIndefiniteString(3), StandardCharsets.UTF_8);
+      // Validity is decided on the concatenation of the chunks. RFC 8949 §3.2.3 additionally
+      // requires each chunk to end on a character boundary, so a character split across two chunks
+      // is ill-formed by the letter of the spec; we do not enforce that, because we have not
+      // established on primary sources whether cborg rejects it, and a chain-following decoder that
+      // rejects what the network accepts forks the node off (the CBOR-5 lesson above). The
+      // concatenation is the strictly wider set, so accepting it cannot cause that — and no Cardano
+      // encoder emits indefinite-length text at all: cborg's encodeString is definite-length.
+      return decodeUtf8(readIndefiniteString(3));
     }
     long len = readLength(3);
     long start = pos;
     advance(len);
-    byte[] bytes = src.asSlice(start, len).toArray(ValueLayout.JAVA_BYTE);
-    return new String(bytes, StandardCharsets.UTF_8);
+    return decodeUtf8(src.asSlice(start, len).toArray(ValueLayout.JAVA_BYTE));
+  }
+
+  /**
+   * Lazily created strict UTF-8 decoder for {@link #readTextString()}. A {@link CharsetDecoder} is
+   * stateful and must not be shared between threads; one per reader is safe for the same reason the
+   * {@code pos} cursor is — a reader is used by a single thread — and avoids re-allocating a
+   * decoder for every text string in a metadata-heavy transaction.
+   */
+  private CharsetDecoder utf8Decoder;
+
+  /**
+   * Decode {@code bytes} as UTF-8, throwing {@link CborException} on malformed or unmappable input
+   * rather than substituting U+FFFD. See {@link #readTextString()} for why.
+   */
+  private String decodeUtf8(byte[] bytes) {
+    CharsetDecoder decoder = utf8Decoder;
+    if (decoder == null) {
+      decoder =
+          StandardCharsets.UTF_8
+              .newDecoder()
+              .onMalformedInput(CodingErrorAction.REPORT)
+              .onUnmappableCharacter(CodingErrorAction.REPORT);
+      utf8Decoder = decoder;
+    }
+    try {
+      // CharsetDecoder.decode(ByteBuffer) resets the decoder itself, so a decoder left mid-error by
+      // a previous rejected string is safe to reuse.
+      return decoder.decode(ByteBuffer.wrap(bytes)).toString();
+    } catch (CharacterCodingException malformedUtf8) {
+      throw new CborException(
+          "invalid UTF-8 in CBOR text string (" + bytes.length + " byte(s))", malformedUtf8);
+    }
   }
 
   /** Read an array header: element count, or {@code -1} for indefinite length. */

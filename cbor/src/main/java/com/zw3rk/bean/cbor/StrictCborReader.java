@@ -81,10 +81,13 @@ public final class StrictCborReader {
   // ────────────────────────── checked integer-domain readers ──────────────────────────
 
   /**
-   * Read a {@code uint .size 2} (0 .. 65535), e.g. a transaction-input index. Rejects any major-0
-   * value whose <em>full</em> 64-bit argument exceeds 65535 — including a large uint whose low 16
-   * bits would alias an in-range index. Throws {@link CborException} on a wrong major type or an
-   * out-of-domain value.
+   * Read a {@code uint .size 2} (0 .. 65535). Rejects any major-0 value whose <em>full</em> 64-bit
+   * argument exceeds 65535 — including a large uint whose low 16 bits would alias an in-range
+   * value. Throws {@link CborException} on a wrong major type or an out-of-domain value.
+   *
+   * <p>Use it only where a CDDL rule genuinely says {@code .size 2}. In particular it is <b>not</b>
+   * the reader for a transaction-input index: upstream's {@code TxIn} index is far wider than 16
+   * bits, so enforcing this domain there would reject transactions cardano-node accepts.
    */
   public int readUInt16Exact() {
     long v = reader.readUInt();
