@@ -186,7 +186,7 @@ public final class SnapshotUtxoStores {
           SnapshotGeneration.openOrBuild(
               utxoDir,
               tablesFile,
-              "tables",
+              SnapshotGeneration.SOURCE_KIND_TABLES,
               networkId,
               basePoint,
               rawBaseFactory,
@@ -202,7 +202,10 @@ public final class SnapshotUtxoStores {
           SnapshotGeneration.openOrBuild(
               utxoDir,
               shelleyGenesisFile,
-              "shelley-genesis",
+              // A reader-semantics token, NOT the literal "shelley-genesis": the genesis bytes are
+              // already in the key via their digest, but a change in what bean reads out of
+              // unchanged bytes is invisible to it. See SnapshotGeneration.SOURCE_KIND_GENESIS.
+              SnapshotGeneration.SOURCE_KIND_GENESIS,
               networkId,
               genesisPoint,
               rawBaseFactory,

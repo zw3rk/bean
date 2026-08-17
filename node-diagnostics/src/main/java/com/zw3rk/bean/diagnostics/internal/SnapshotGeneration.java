@@ -47,6 +47,40 @@ final class SnapshotGeneration {
   static final String MANIFEST = "generation.manifest";
   static final String OVERLAY_IDENTITY = "utxo-overlay-generation";
 
+  /**
+   * Reader-semantics token for a {@code shelley-genesis.json}-seeded raw base — part of the cache
+   * key, so it is what lets a reader change invalidate an already-published generation.
+   *
+   * <p>The rest of the key is (network id, base point, source digest). The source digest is a hash
+   * of the genesis <b>bytes</b>: it detects a changed file, but it cannot detect a change in what
+   * bean <em>reads out of</em> unchanged bytes. That gap is not hypothetical — before {@code
+   * 1319f3eb2} the reader matched only the top-level {@code initialFunds}/{@code staking} layout
+   * with no else-branch, so a genesis in cardano-ledger's {@code extraConfig} injection layout
+   * (which is what upstream re-pinned magic 164 to) published a <b>0-entry</b> raw base with no
+   * warning. A warm boot of the fixed bean re-derived the very same key from the very same bytes,
+   * matched its own poisoned manifest, and reused it — the fixed reader never ran. Worse
+   * asymmetrically: {@code GenesisStakeDistribution} re-parses on every boot and does read {@code
+   * extraConfig}, so σ and reserves came out correct against an empty UTxO base.
+   *
+   * <p><b>BUMP THIS</b> (v2 → v3 → …) in the same commit as any change to which genesis layouts
+   * {@code ShelleyGenesisInjection} (and any other reader behind {@code RawBaseFactory.fromGenesis})
+   * accepts, or to how an accepted layout maps onto UTxO entries. A bump makes every previously
+   * published genesis generation mismatch by construction, so it is rebuilt on the next boot; the
+   * operational cost is one genesis re-seed, which is why this is a token and not the bean version
+   * (a version would force a rebuild on every release).
+   *
+   * <p>{@code v2} = the {@code 1319f3eb2} reader: legacy top-level <i>or</i> {@code
+   * extraConfig.<block>.data}, resolved per block, throwing on anything else.
+   */
+  static final String SOURCE_KIND_GENESIS = "shelley-genesis-v2";
+
+  /**
+   * Reader-semantics token for a Mithril-snapshot {@code tables}-seeded raw base. Unversioned
+   * because no reader change has invalidated it; the same bump rule applies the moment {@code
+   * RawUtxoBootstrap.fromTables} changes what it extracts from unchanged tables bytes.
+   */
+  static final String SOURCE_KIND_TABLES = "tables";
+
   private static final int MAGIC = 0x4253474e; // BSGN
   private static final int SCHEMA = 1;
   private static final int MAX_MANIFEST_BYTES = 4096;

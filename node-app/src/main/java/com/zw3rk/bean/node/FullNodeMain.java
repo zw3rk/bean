@@ -1317,7 +1317,11 @@ public final class FullNodeMain {
       // the Praos leadership validation will consume past the snapshot epoch (removing the header
       // monitor's epoch-boundary pause) and the epoch reward engine. Seeding the incremental stake
       // scans the snapshot UTxO once (O(n)); gated to Preview/Preprod (linear epoch schedule, f =
-      // 1/20). Defensive: any seeding failure disables the tracker, never the node.
+      // 1/20). Defensive: a SNAPSHOT seeding failure disables the tracker, never the node. A
+      // from-genesis seeding failure does NOT (BEAN-ADR-20260817-06): --shelley-genesis was
+      // supplied, so it throws — on a warm boot nothing else parses the genesis, and the
+      // snapshot-less boot's relaxed mempool means requireProducerValidationStateSource below
+      // cannot catch a null tracker either.
       LedgerStateTracker ledgerStateTracker =
           buildLedgerStateTracker(
               snapshotStateBytes,
@@ -3594,12 +3598,58 @@ public final class FullNodeMain {
    * <p>The guard is an AND: without a from-genesis seed (or without a loaded genesis) a named
    * network resolves through {@link EpochSchedule#forNetwork} unchanged, so preprod/preview/mainnet
    * keep their per-magic anchors (which carry a Byron prefix {@code fromGenesis} cannot express).
+   *
+   * <p><b>BEAN-ADR-20260817-18.</b> The guard keys off the boot mode, so nothing stopped a
+   * snapshot-less producer on a <b>Byron-era</b> named network from taking the from-genesis branch:
+   * {@code fromGenesis(432_000)} would answer {@code epochOf(4_492_800) = 10} where mainnet's real
+   * schedule answers 208, η would never roll at a real boundary, and every followed header would
+   * fail VRF. No in-repo launcher does this ({@code ops/darwin-2/leios-supervisor.sh} is the only
+   * one, and it runs {@code --network leios}, which has no Byron prefix), but nothing in {@code
+   * NodeConfig} rejects the combination either, so it is reachable from the command line.
+   *
+   * <p>It is fixed here by <b>failing closed</b>, not by flipping this branch onto {@code
+   * forNetwork}. A from-genesis boot has no Byron-prefix representation <em>anywhere</em>: {@code
+   * FromGenesisEpochNonce}, the leadership emitter's {@code scheduleEpochs}, and {@code
+   * ProducerWiring}'s {@code forgeEpochs} all derive {@code fromGenesis(epochLength)} under the same
+   * guard. Sending only the follow path to the per-magic table would put the follow validators on a
+   * different schedule from the chain the producer forges — reinstating exactly the follow/forge skew
+   * {@code 8a19231de} removed. Refusing the boot keeps the two in agreement and turns an unelectable
+   * node into a startup error. An <b>unrecognised</b> network name is unaffected: it has no named
+   * anchor to contradict the genesis, and this seam must not introduce a new crash for it.
    */
   static EpochSchedule followEpochSchedule(
       boolean fromGenesisSeedPresent, Optional<ShelleyGenesis> shelleyGenesis, String network) {
-    return (fromGenesisSeedPresent && shelleyGenesis.isPresent())
-        ? EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength())
-        : EpochSchedule.forNetwork(network);
+    if (!(fromGenesisSeedPresent && shelleyGenesis.isPresent())) {
+      return EpochSchedule.forNetwork(network);
+    }
+    requireNoByronPrefixForFromGenesis(network);
+    return EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength());
+  }
+
+  /**
+   * Refuse a from-genesis boot on a network whose own schedule carries a Byron prefix — the one
+   * shape {@link EpochSchedule#fromGenesis} cannot express (BEAN-ADR-20260817-18). Unknown network
+   * names have no anchor to contradict and pass through untouched.
+   */
+  private static void requireNoByronPrefixForFromGenesis(String network) {
+    final EpochSchedule named;
+    try {
+      named = EpochSchedule.forNetwork(network);
+    } catch (IllegalArgumentException unnamedNetwork) {
+      return; // a create-testnet-data devnet with no per-magic anchor: nothing to contradict
+    }
+    if (named.hasByronPrefix()) {
+      throw new IllegalStateException(
+          "refusing a from-genesis boot on "
+              + network
+              + ": its schedule has a Byron prefix (Shelley starts at slot "
+              + named.shelleyFirstSlot()
+              + " = epoch "
+              + named.shelleyFirstEpoch()
+              + ") which the genesis-derived schedule cannot express, so every epoch boundary — and"
+              + " therefore η and every followed header's VRF — would land in the wrong place."
+              + " Boot it with --snapshot instead of --shelley-genesis");
+    }
   }
 
   /**
