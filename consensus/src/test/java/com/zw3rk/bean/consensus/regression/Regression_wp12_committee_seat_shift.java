@@ -39,9 +39,9 @@ import org.junit.jupiter.api.Test;
  * cl-leios {@code Cardano/Ledger/State/SnapShots.hs}) seats every snapshot pool with {@code
  * spssNumDelegators > 0} even at stake 0, and {@code mkCommitteeEveryoneVotes}
  * ({@code LeiosDemoTypes.hs}) applies NO truncation — every {@code nesPd} entry is a voter. The
- * live epoch-13/14 Musashi committee proves it: KleioScan seats pool {@code 7a8cb6ab…} (BIKES) at
- * seat 0 with {@code active_stake = 0}. Dropping it shifted every equal-stake bean pool down one
- * seat — the observed {@code JAVA9 6→7} class.
+ * live epoch-13/14 testnet committee proves it: the testnet explorer seats pool
+ * {@code 7a8cb6ab…} (BIKES) at seat 0 with {@code active_stake = 0}. Dropping it shifted every
+ * equal-stake bean pool down one seat — the observed {@code JAVA9 6→7} class.
  */
 final class Regression_wp12_committee_seat_shift {
 
@@ -49,7 +49,7 @@ final class Regression_wp12_committee_seat_shift {
     return new PoolStake(HexFormat.of().parseHex(poolIdHex), stake);
   }
 
-  /** The live Musashi committee (KleioScan {@code /pools}, 41 seats incl. the stake-0 seat 0). */
+  /** The live testnet committee (the explorer's pool list, 41 seats incl. the stake-0 seat 0). */
   private static List<PoolStake> liveDistribution() {
     return List.of(
         seat(0, "7a8cb6ab5728fcd73f4713714d5683f475e2c7fc91bc90a309df6572", 0L),
@@ -96,13 +96,13 @@ final class Regression_wp12_committee_seat_shift {
   }
 
   /**
-   * The live 41-seat Musashi committee reproduces EXACTLY (every voter_id == the explorer's
+   * The live 41-seat Leios-testnet committee reproduces EXACTLY (every voter_id == the explorer's
    * committee_seat) from the nesPd-shaped distribution — including the stake-0 seat 0. The 12
    * registered pools with NO delegators have no nesPd entry and are absent from the input (not
    * zero-filtered here).
    */
   @Test
-  void liveMusashi41SeatCommitteeReproducesExactly() {
+  void liveLeiosTestnet41SeatCommitteeReproducesExactly() {
     List<PoolStake> distribution = liveDistribution();
     // Shuffle the input order (the committee must not depend on it — upstream reads a Map).
     List<PoolStake> shuffled = new ArrayList<>(distribution);

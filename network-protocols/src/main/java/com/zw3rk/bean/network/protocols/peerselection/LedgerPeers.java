@@ -161,7 +161,7 @@ public final class LedgerPeers {
    * <p><b>Upstream-diversity primitive (#110).</b> The stake-weighted samplers weight a pool by
    * {@code sqrt(σ)} (ALL) or {@code σ} (BIG), so a pool with {@code σ == 0} is drawn with
    * probability zero and never contributes a relay. On a <em>from-genesis</em> Dijkstra net
-   * (magic-164 / Musashi) the stake fold can under-credit SPO stake — the documented σ≈0 storm
+   * (magic-164) the stake fold can under-credit SPO stake — the documented σ≈0 storm
    * (EB-carried delegations dropped on the RB-only fold) — so the sqrt-weighted sample collapses
    * toward the few pools that happen to carry non-zero σ, degenerating the "multi-peer" follow to a
    * single upstream. Enumerating the DISTINCT registered relays regardless of stake gives the

@@ -120,8 +120,9 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   private final ChainReader reader;
   private final TxConsumer txConsumer; // nullable: when set, pull peers' txs via TxSubmission2
   // Per-peer reader decorator (default identity): a caller can wrap the served ChainReader per
-  // connection — node-app uses this for diffusion logging/timing; the sentry passes identity. This
-  // is the one seam that kept RelayServer in node-app; injecting it lets RelayServer be shared.
+  // connection — node-app uses this for diffusion logging/timing; a passive observer passes
+  // identity. This is the one seam that kept RelayServer in node-app; injecting it lets
+  // RelayServer be shared.
   private final BiFunction<ChainReader, String, ChainReader> perPeerReader;
   // Connection lifecycle callbacks (default no-op): notified with the peer label when a connection
   // finishes the handshake and starts serving (onPeerConnected) and when it tears down
@@ -139,13 +140,13 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   // eclipse cap would wrongly throttle the whole legitimate inbound surface. When set, the per-IP
   // cap is waived (bounded only by the global {@link #maxConnections}), exactly as loopback is.
   private final boolean forwardedInbound;
-  // #96: when true, this listener sits behind the fly edge proxy with the PROXY protocol handler on
-  // (fly.toml `handlers = ["proxy_proto"]`), so a forwarded external peer arrives with a PROXY
-  // header carrying its REAL client IP. serve() reads that header before the mux handshake and uses
-  // the real IP as the peer LABEL/identity (the #89 external-vs-6PN gauge). Direct 6PN swarm
-  // siblings + loopback tunnel peers reach the SAME listener without a header, so an absent header
-  // falls back to the socket address unchanged; a present-but-malformed header is rejected. Off ⇒
-  // the label is the socket address, exactly as before (the WG/socat/test paths).
+  // #96: when true, this listener sits behind a load balancer configured to prepend a PROXY v2
+  // header, so a forwarded external peer arrives with its REAL client IP in that header. serve()
+  // reads the header before the mux handshake and uses the real IP as the peer LABEL/identity (the
+  // #89 external-vs-sibling gauge). Direct private-network siblings + loopback tunnel peers reach
+  // the SAME listener without a header, so an absent header falls back to the socket address
+  // unchanged; a present-but-malformed header is rejected. Off ⇒ the label is the socket address,
+  // exactly as before (the WG/socat/test paths).
   private final boolean expectProxyHeader;
   private volatile LeiosRelayStore leiosStore; // nullable: when set, also serve the Leios layer
   private final Semaphore connectionSlots;
@@ -256,7 +257,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   /**
    * As above, plus a per-peer reader decorator {@code (base, peer) -> reader}: the caller wraps the
    * served {@link ChainReader} per connection (e.g. node-app's diffusion logging/timing). The
-   * default is identity — the sentry, which serves an empty chain, passes it.
+   * default is identity — a passive observer, which serves an empty chain, passes it.
    */
   public RelayServer(
       int port,
@@ -297,9 +298,9 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
 
   /**
    * As the 7-arg overload, plus #96 {@code expectProxyHeader}: expect a PROXY protocol header on
-   * the accept path (this listener sits behind the fly edge proxy with {@code handlers =
-   * ["proxy_proto"]}) so a forwarded peer's real client IP becomes its label. Because every proxied
-   * external peer then shares the one fly-proxy socket source, the per-IP eclipse cap is waived for
+   * the accept path (this listener sits behind a load balancer configured to prepend one) so a
+   * forwarded peer's real client IP becomes its label. Because every proxied external peer then
+   * shares the one balancer socket source, the per-IP eclipse cap is waived for
    * this listener (the same waiver a WG/SSH forwarder gets); the global cap still bounds the total.
    * {@code false} is identical to the 7-arg overload.
    */
@@ -361,7 +362,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
    * registered relays are not squeezed out; {@code forwardedInbound} (#63) waives the per-IP
    * eclipse cap when the inbound surface arrives behind a WG/SSH forwarder that collapses every
    * peer to one source IP (the same waiver loopback already gets). {@code expectProxyHeader} (#96)
-   * turns on PROXY-protocol parsing at accept, so a fly-edge-proxied external peer's real client IP
+   * turns on PROXY-protocol parsing at accept, so a balancer-proxied external peer's real client IP
    * becomes its peer label. All default ({@code 256}, {@code false}, {@code false}) via the
    * back-compat overloads above, so every existing caller is unchanged.
    */
@@ -620,7 +621,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
    * bearer that also carries block diffusion (ChainSync/BlockFetch): <b>TxSubmission2</b> (a
    * mempool-pull) and the <b>Leios relay</b> responders (LeiosNotify 18 / LeiosFetch 19). A bad
    * message from an untrusted peer ends that loop, but it must cost us at most that mini-protocol on
-   * this connection — NEVER block diffusion (on a live Leios/Musashi producer this bearer is the
+   * this connection — NEVER block diffusion (on a live Leios-testnet producer this bearer is the
    * egress path forged blocks travel out on). So this responder simply stops, leaving the bearer and
    * its essential responders serving. The bearer still collapses as a unit when an ESSENTIAL
    * responder or the peer ends it (MUX-W2 via {@link #startResponder}).
@@ -663,10 +664,10 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       // below once a version is agreed, so steady-state idle (ChainSync at tip) is not torn down.
       socket.setSoTimeout(handshakeTimeoutMillis);
       InputStream muxInput = socket.getInputStream();
-      // #96: on the fly-proxied fan-out, read the PROXY protocol header (v1/v2) before the mux
+      // #96: on a load-balanced fan-out, read the PROXY protocol header (v1/v2) before the mux
       // handshake and recover the real client IP for the peer label — otherwise every external peer
-      // arrives from the fly edge proxy's private 6PN address, indistinguishable from a swarm
-      // sibling (the #89 gauge blind spot). A direct 6PN sibling / loopback peer reaches the same
+      // arrives from the balancer's private-network address, indistinguishable from a sibling (the
+      // #89 gauge blind spot). A direct private-network sibling / loopback peer reaches the same
       // listener with no header ⇒ Absent (bytes pushed back) ⇒ keep the socket address; a
       // malformed/truncated header ⇒ reject this connection, logged.
       if (expectProxyHeader) {
@@ -678,7 +679,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
             // the `/ip:port` rendering RelayPeerRegistry.hostKey parses (no hostname component).
             peer = "inbound:/" + proxied.source().getHostAddress() + ":" + proxied.sourcePort();
           }
-          // Local (UNKNOWN/LOCAL health check) or Absent (un-proxied 6PN sibling / loopback): keep
+          // Local (UNKNOWN/LOCAL health check) or Absent (un-proxied sibling / loopback): keep
           // the socket address as the identity, exactly as an un-proxied listener does.
         } catch (ProxyProtocolException e) {
           System.err.println(
@@ -723,7 +724,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         System.out.printf(
             "🤝 [diffuse] %s handshake OK (v%d) — serving our chain%n", peer, accepted.version());
         // Per-peer reader decorator (default identity): lets a caller wrap the served reader per
-        // connection — node-app logs/times diffusion here; the sentry passes identity.
+        // connection — node-app logs/times diffusion here; a passive observer passes identity.
         ChainReader peerReader = perPeerReader.apply(reader, peer);
         // #48: now a tracked chain consumer (handshake done, about to serve). Keyed by the peer
         // label (the connection/session id) — never the IP, which is 127.0.0.1 for every tunnelled

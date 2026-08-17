@@ -27,7 +27,7 @@ import java.util.function.LongSupplier;
 /**
  * The process-wide register of live <b>tx-ingest</b> sessions — one per {@link TxSubmission2Server}
  * (the {@code tx.r} responder that pulls a peer's mempool into ours). It exists for two reasons,
- * both from the 2026-08-05 ZW3RK mainnet incident in which the producer's mempool was blank for
+ * both from the 2026-08-05 mainnet incident in which the producer's mempool was blank for
  * 50.5 h because every peer's {@code tx.r} was parked in an unbounded {@code MuxChannel.receive}:
  *
  * <ol>

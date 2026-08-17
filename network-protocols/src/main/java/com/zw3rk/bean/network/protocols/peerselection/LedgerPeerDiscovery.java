@@ -111,7 +111,7 @@ public final class LedgerPeerDiscovery {
    * distinct-relay enumeration ({@link LedgerPeers#distinctRelays}) until it reaches {@code
    * minDistinct} or the registered relays are exhausted.
    *
-   * <p>Why: on a from-genesis Dijkstra net (magic-164 / Musashi) the σ fold can under-credit SPO
+   * <p>Why: on a from-genesis Dijkstra net (magic-164) the σ fold can under-credit SPO
    * stake, so {@link LedgerPeers#selectAll}'s {@code sqrt(σ)} weighting draws {@code count} copies
    * of the one pool that carries the stake — the resolved set collapses to a single upstream and
    * the "multi-peer" follow has no corroborating peer to reveal the canonical tip. The floor

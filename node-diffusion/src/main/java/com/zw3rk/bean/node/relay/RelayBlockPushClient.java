@@ -83,7 +83,7 @@ public final class RelayBlockPushClient {
         BlockSource.Next n = next.get();
         cursor = n.version();
         // Egress guard (#199): re-frame a non-segregated Dijkstra body's tx array to the framing
-        // its header committed before pushing it to the fly relay — the same healer
+        // its header committed before pushing it to the relay — the same healer
         // BlockFetch-serve and LocalChainSync-serve apply, so the trusted push never forwards an
         // indefinite-corrupted body downstream. A no-op for Conway / segregated /
         // already-consistent

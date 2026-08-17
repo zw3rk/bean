@@ -53,7 +53,7 @@ import org.junit.jupiter.api.Timeout;
  * never returns; {@code serve()} never reaches its {@code finally}, and the connection slot (and
  * per-IP slot) leaks forever. Since an empty-store relay's notify responder blocks on <b>every</b>
  * peer that ever asks for notifications, this would exhaust {@code MAX_CONNECTIONS} under ordinary
- * Musashi churn.
+ * Leios-testnet churn.
  *
  * <p>The fix interrupts the notify thread before joining it on teardown ({@code
  * RelayServer.serve()}); {@link

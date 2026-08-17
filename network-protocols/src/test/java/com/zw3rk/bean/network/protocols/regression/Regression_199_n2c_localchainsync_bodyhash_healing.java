@@ -52,7 +52,7 @@ import org.junit.jupiter.api.Timeout;
 /**
  * Regression #199 (serve-fidelity, task #25) — the N2C {@code LocalChainSync} serve ({@link
  * LocalChainSyncServer}) must route the whole block it streams to a local client (cardano-cli /
- * cardano-db-sync / bean-wallet) through the same accept-either body-hash healer ({@link
+ * cardano-db-sync, a wallet backend) through the same accept-either body-hash healer ({@link
  * BlockView#canonicalBareBlock}) that {@code BlockFetchServer#serveRange} already applies. Before
  * this fix, {@link LocalChainSyncServer}'s {@code wrappedBlock} CBOR-in-CBOR wrapped {@link
  * ChainReader#block} verbatim, so a corrupted (definite-committed but wire-reframed-indefinite,

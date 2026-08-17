@@ -25,7 +25,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * Tests for {@link LeiosCommittee} — σ_c coverage selection + the quorum check, with the Musashi
+ * Tests for {@link LeiosCommittee} — σ_c coverage selection + the quorum check, with the testnet
  * respin {@code voter_id} order (stake ASCENDING, ties in ascending pool-id byte order, duplicates
  * dropped keeping the first — the upstream {@code mkCommitteeEveryoneVotes}). Pure,
  * freeze-independent; covers the happy path, deterministic ordering, and adversarial inputs.
@@ -105,7 +105,7 @@ final class LeiosCommitteeTest {
   void zeroStakePoolsAreSeatedUnderEveryoneVotesButNotUnderTruncation() {
     // WP12: under σ_c = 1/1 (everyone votes) EVERY nesPd entry is seated — nesPd DOES carry
     // zero-stake entries (calculatePoolDistr' seats any snapshot pool with numDelegators > 0;
-    // the live Musashi committee's seat 0 has active_stake = 0). Weight 0 sorts first.
+    // the live testnet committee's seat 0 has active_stake = 0). Weight 0 sorts first.
     LeiosCommittee c = LeiosCommittee.select(List.of(pool(1, 100), pool(2, 0)), 1, 1);
     assertEquals(2, c.size());
     assertEquals(0, c.voterId(pid(2)).orElseThrow(), "the zero-stake pool takes the lowest seat");
@@ -165,7 +165,7 @@ final class LeiosCommitteeTest {
   }
 
   /**
-   * The Musashi seat-ordering defect (leios voting): upstream {@code getLeiosCommittee} sorts on
+   * The upstream seat-ordering defect (leios voting): upstream {@code getLeiosCommittee} sorts on
    * {@code individualPoolStake} — the pool's RELATIVE stake σ — while bean sorted on the absolute
    * lovelace total. Those rank differently, so bean's committee disagreed with the network's and
    * every received vote had to be brute-force recovered (3,619 recoveries observed live). Order
@@ -184,7 +184,7 @@ final class LeiosCommitteeTest {
   }
 
   /**
-   * The live shape: bean's 8 Musashi pools all carried an identical absolute total
+   * The live shape: bean's 8 testnet pools all carried an identical absolute total
    * (1_000_000_000_000) — an 8-way tie under the old rule — while their σ differed, so the network
    * ordered them strictly. σ ordering must break what the absolute total ties.
    */

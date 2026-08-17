@@ -441,7 +441,7 @@ public final class ForgeLoop {
       slot -> Optional.empty();
 
   /**
-   * Musashi respin (prototype-2026w27) — the <b>one-shot certify</b> decision consulted on every v2
+   * Leios respin (prototype-2026w27) — the <b>one-shot certify</b> decision consulted on every v2
    * (12-field-header) Dijkstra forge. Only the direct child of the announcing RB can certify: the
    * forge hands over the parent (the block being extended — its hash and slot) and the slot being
    * forged; the decision returns the encoded {@code leios_certificate = [signers_bitfield, 48B
@@ -467,7 +467,7 @@ public final class ForgeLoop {
   private volatile LeiosCertifySource leiosCertifySource = LeiosCertifySource.NONE;
 
   /**
-   * Musashi respin — the <b>EB announcement</b> source consulted on every v2 (12-field-header)
+   * Leios-testnet respin — the <b>EB announcement</b> source consulted on every v2 (12-field-header)
    * Dijkstra forge that is NOT certifying (cert XOR announce, w28). Consulted AFTER the body
    * snapshot: the announcing RB carries a full normal tx body (rbCap); the EB carries only the
    * mempool OVERFLOW beyond it (NodeKernel.hs:885-931 at the pin) — so the provider forges the EB
@@ -978,7 +978,7 @@ public final class ForgeLoop {
     // Conway major (9..11) keeps the unchanged arm-7 path. The producer-spine refuse gate
     // (ProducerWiring) has already ensured the enacted major is one bean can forge, but we resolve
     // here independently so the forged bytes always match the major we stamp into the header.
-    // Resolved BEFORE the body build because the Musashi-respin (prototype-2026w27) ties the BODY
+    // Resolved BEFORE the body build because the Leios respin (prototype-2026w27) ties the BODY
     // format to the same verdict as the header: a 12-field (v2) Leios header pairs with the
     // 4-element NON-SEGWIT block_body, a 10-field header keeps the deployed 6-segment segwit body.
     int protocolMajor = protocolMajorForForge.getAsInt();
@@ -1063,8 +1063,8 @@ public final class ForgeLoop {
         // always
         // nil here. The block_body_hash binds over all six segments (DijkstraBlock.bodyHash).
         // The no-cert leios_cert form is the dijkstra.cddl `leios_certificate/ nil`: CBOR null
-        // (0xf6), the form every real magic-164 (Musashi) SPO emits (encodeNullStrictMaybe) and
-        // KleioScan reads as has_leios_cert=false. Emitting the empty array [] (0x80) is a wire
+        // (0xf6), the form every real magic-164 SPO emits (encodeNullStrictMaybe) and
+        // an explorer reads as has_leios_cert=false. Emitting the empty array [] (0x80) is a wire
         // divergence (#158) — explorers mis-flag it as a present cert, and a decodeNullStrictMaybe
         // decoder rejects [] as an invalid leios_certificate. Both absent forms come from
         // DijkstraBlock so the forge and the decoder agree on the shape.

@@ -75,7 +75,7 @@ public final class LoggingChainReader implements ChainReader {
 
   /**
    * A1: as above, but tags every announce/pull with an explicit {@link DiffusionPath} — use {@link
-   * DiffusionPath#RELAY_EGRESS} when wrapping the producer→fly-relay upstream serve so the tracker
+   * DiffusionPath#RELAY_EGRESS} when wrapping the producer→relay upstream serve so the tracker
    * attributes it to the {@code relay_announce_ms}/{@code relay_n_pulls} columns.
    */
   public LoggingChainReader(

@@ -42,13 +42,13 @@ public final class LeiosSpecPin {
       "0b74bfffc8f21cb317f82d0edb015f2ad6afcbf701a035f7ddabd31132676d47";
 
   /**
-   * The {@code ouroboros-consensus} {@code leios-prototype} commit the deployed Musashi net speaks —
+   * The {@code ouroboros-consensus} {@code leios-prototype} commit the deployed testnet speaks —
    * the pin the consensus wire codecs (header/body/vote/cert) actually chase
    * ({@code lode/research/leios/respin-wire-2026-07.md}).
    */
   public static final String CONSENSUS_WIRE_COMMIT = "e013c2003613af1bf675350572fa0b6752ae56ea";
 
-  /** Mirror of the canonical {@code LeiosSpecPin.NETWORK_MAGIC} (Musashi magic 164). */
+  /** Mirror of the canonical {@code LeiosSpecPin.NETWORK_MAGIC} (Leios testnet magic 164). */
   public static final long NETWORK_MAGIC = 164L;
 
   /** Mirror of the canonical Dijkstra era arm in the BlockFetch {@code cardanoBlock} union (8). */

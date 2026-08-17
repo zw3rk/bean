@@ -264,7 +264,7 @@ final class PeerSelectionLoopTest {
 
   @Test
   void coolOffMapStaysBoundedUnderAnUnboundedTailOfDeadPeers() {
-    // Regression (sentry OOM): the per-peer cool-off maps grew with every distinct dead address a
+    // Regression (observer OOM): the per-peer cool-off maps grew with every distinct dead address a
     // node dials over time (×3 networks) — the memory leak. They are now hard-capped
     // (MAX_COOLOFF_ENTRIES, evicting the oldest), so a long churn of dead peers cannot grow them.
     int n = PeerSelectionLoop.MAX_COOLOFF_ENTRIES + 250;

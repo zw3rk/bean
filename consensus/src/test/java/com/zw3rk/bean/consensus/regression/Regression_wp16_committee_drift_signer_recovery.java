@@ -56,7 +56,7 @@ import org.junit.jupiter.api.Test;
  * for the cert bitfield — so bean reaches quorum (76.0%) AND assembles a certificate that verifies
  * against the network's committee.
  *
- * <p>The fixture is the live epoch-14 committee (KleioScan {@code /api/musashi/leios/committee}) —
+ * <p>The fixture is the live epoch-14 committee (the testnet explorer's Leios committee API) —
  * network seat order + weights — paired with bean's drifted per-pool stakes from the node log.
  */
 final class Regression_wp16_committee_drift_signer_recovery {

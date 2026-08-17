@@ -49,7 +49,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * Regression: the tx-ingest wedge that blanked the ZW3RK mainnet producer's mempool for 50.5 h
+ * Regression: the tx-ingest wedge that blanked the mainnet producer's mempool for 50.5 h
  * (2026-08-05T18:11:26 → 2026-08-07T20:43:55), and a second session for 137 h.
  *
  * <p><b>What happened.</b> Every relay was healthy and ingesting 500–2300 txs/hour, but bean's

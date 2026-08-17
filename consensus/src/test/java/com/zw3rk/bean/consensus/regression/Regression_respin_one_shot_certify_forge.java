@@ -43,7 +43,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Regression (Musashi respin) — the <b>one-shot certify</b> mechanics on the v2 forge path ({@code
+ * Regression (testnet respin) — the <b>one-shot certify</b> mechanics on the v2 forge path ({@code
  * lode/research/leios/respin-wire-2026-07.md} §"The certify rule", upstream {@code
  * Shelley/Ledger/Forge.hs decideCertify}): the {@link ForgeLoop.LeiosCertifySource} is consulted
  * with the PARENT block being extended (its hash + slot); when it returns a cert, the forged block

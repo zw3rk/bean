@@ -53,7 +53,7 @@ import java.util.Optional;
  * leios_certificate / nil}, {@code peras_certificate / nil}): a no-cert block carries CBOR {@code
  * nil} ({@code 0xf6}) for both {@code leios_cert} and {@code peras_cert}, else the field's raw
  * bytes. The stock node encodes each with {@code encodeNullStrictMaybe}, so an absent certificate is
- * {@code nil} — the form every real magic-164 (Musashi) SPO emits and KleioScan reads as {@code
+ * {@code nil} — the form every real magic-164 SPO emits and a chain explorer reads as {@code
  * has_leios_cert=false} (#158). (The earlier {@code leios_cert = []} empty-array placeholder,
  * {@code 0x80}, was the <em>superseded</em> {@code play.dev} prototype form of #125.) Their
  * <em>inner</em> shape is still a pre-freeze prototype field (the testnet Leios certificate is
@@ -182,9 +182,9 @@ public record DijkstraBlock(
    * The no-certificate {@code leios_cert} body segment — canonical CBOR {@code nil} ({@code 0xf6}),
    * the dijkstra.cddl {@code leios_certificate/ nil} absent arm.
    *
-   * <p>On the live magic-164 <b>Musashi</b> net the stock node encodes this field with {@code
+   * <p>On the live magic-164 net the stock node encodes this field with {@code
    * encodeNullStrictMaybe encodeLeiosCert}, so an absent certificate is {@code nil} — the form every
-   * real SPO emits and KleioScan reads as {@code has_leios_cert=false} (verified live: real-SPO
+   * real SPO emits and an explorer reads as {@code has_leios_cert=false} (verified live: real-SPO
    * no-cert RB #134985 ⇒ false; a bean RB emitting {@code []} ⇒ true). A present cert is a populated
    * array. Emitting the empty array {@code []} ({@code 0x80}) instead is a wire divergence (#158):
    * explorers mis-flag it as a present cert, and a node decoding with {@code decodeNullStrictMaybe

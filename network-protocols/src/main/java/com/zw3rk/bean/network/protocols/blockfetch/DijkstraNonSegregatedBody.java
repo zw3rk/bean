@@ -45,7 +45,7 @@ import java.util.Optional;
  *
  * <ul>
  *   <li><b>{@link Framing#DEFINITE}</b> — a definite-length array ({@code 0x99 <hi> <lo>} for 330
- *       txs). For magic-164 (Musashi) block 67555 (330 transactions) this yields a
+ *       txs). For magic-164 block 67555 (330 transactions) this yields a
  *       <b>66007</b>-byte preimage hashing to {@code 18246303…c47} — the value that block's header
  *       actually commits, and the framing the <b>progressing</b> chain (top block 67776, built on
  *       67555) accepts.
@@ -59,7 +59,7 @@ import java.util.Optional;
  * {@code 0x9f} + break {@code 0xff} (2 bytes), for a &gt;23-tx block.
  *
  * <p><b>The convention is genuinely MIXED on the live chain — so VERIFY is ACCEPT-EITHER.</b> The
- * magic-164 (Musashi) chain carries <em>both</em> conventions at once: bean forges
+ * magic-164 chain carries <em>both</em> conventions at once: bean forges
  * <b>definite</b>-committed blocks, while the Haskell node forges <b>indefinite</b>-committed ones
  * (its {@code encodeSeq}/verbatim {@code MemoBytes} rule — {@code Dijkstra/BlockBody/Internal.hs}).
  * A single fixed framing therefore <em>cannot</em> verify the whole chain: canonicalising every

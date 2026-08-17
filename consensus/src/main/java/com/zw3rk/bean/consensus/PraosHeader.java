@@ -25,7 +25,7 @@ import java.util.Optional;
 /**
  * A decoded <b>Praos</b> block header (Babbage onward, incl. Conway/Dijkstra — genesis-sync plan
  * M8.2/M8.3). A Praos {@code header = [header_body, kes_signature]} where {@code header_body} is a
- * <b>10-field</b> array (Conway and current Musashi Dijkstra) — vs TPraos's 15: it has <b>one</b>
+ * <b>10-field</b> array (Conway and current Dijkstra testnet) — vs TPraos's 15: it has <b>one</b>
  * VRF result (not two certs) and <b>nests</b> the operational cert + protocol version instead of
  * inlining them:
  *
@@ -48,9 +48,9 @@ import java.util.Optional;
  * header hash. Both upstreams keep the 10-field form <em>backwards-compatible</em> by array length
  * (10 ⇒ no Leios ext, 12 ⇒ present). This decoder mirrors that: it accepts BOTH lengths, reading
  * {@code leiosCertified} / {@code leiosAnnouncement} only when the array has 12 elements. Following
- * the wire is thus safe whichever form Musashi runs. Verified against the ouroboros-consensus #2102
- * {@code Header_Dijkstra} golden (12-field) and the live Musashi {@code rb-81117} header
- * (10-field).
+ * the wire is thus safe whichever form the testnet runs. Verified against the
+ * ouroboros-consensus #2102 {@code Header_Dijkstra} golden (12-field) and the live testnet
+ * {@code rb-81117} header (10-field).
  *
  * <p>This is the structural decode used by the replay chain-spine ({@code ChainIntegrity}) and the
  * complement of {@link TPraosHeader}; bean's {@code HeaderValidator} does the full Praos
@@ -91,7 +91,7 @@ public record PraosHeader(
 
   /**
    * Decode a Praos header from its CBOR bytes ({@code [header_body, kes_signature]}) — a 10-field
-   * (pre-Leios / current Musashi) or 12-field (Dijkstra Leios extension, #167) {@code header_body}.
+   * (pre-Leios / current testnet) or 12-field (Dijkstra Leios extension, #167) {@code header_body}.
    *
    * @throws IllegalArgumentException if the bytes are not a 10- or 12-field Praos header
    */

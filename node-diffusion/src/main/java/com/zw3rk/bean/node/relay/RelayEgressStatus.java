@@ -20,7 +20,7 @@ import java.util.Locale;
 
 /**
  * P3.2 (6.3): the <b>producer-side relay-egress health</b> for one configured {@code --relay}. The
- * producer dials its fly relay ({@link RelayUpstreamClient}) and serves its chain over that
+ * producer dials its relay ({@link RelayUpstreamClient}) and serves its chain over that
  * upstream link; this shared, thread-safe holder makes the link's liveness answerable from a log
  * line instead of a {@code netstat} hunt — the exact blind spot behind P0.2 (a rejected v1 cert
  * leaves the egress silently dead, so forged blocks never fan out through the relay swarm).

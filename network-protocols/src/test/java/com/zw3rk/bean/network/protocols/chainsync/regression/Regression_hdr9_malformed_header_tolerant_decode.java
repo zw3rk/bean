@@ -26,16 +26,16 @@ import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
- * SENTRY-9 (2026-07-13 deep review §E): the header follow path was not decode-tolerant like the tx
+ * HDR-9: the header follow path was not decode-tolerant like the tx
  * path — a genuinely malformed header CBOR threw out of {@code followChain} and tore down the whole
  * connection (a full reconnect per bad header, dropping in-flight capture). Unknown <em>eras</em>
  * were already handled via the unparsed sentinel; genuinely malformed bytes were not.
  *
  * <p>{@link BlockHeader#tryDecode} makes the decode tolerant: malformed CBOR yields empty (skip),
- * while a valid header — parsed era or unparsed-era sentinel — is returned. Both sentry follow stacks
+ * while a valid header — parsed era or unparsed-era sentinel — is returned. Both follow stacks
  * call it and {@code continue} on empty rather than propagating the throw.
  */
-final class Regression_sentry9_malformed_header_tolerant_decode {
+final class Regression_hdr9_malformed_header_tolerant_decode {
 
   private static byte[] filled(int n, int b) {
     byte[] a = new byte[n];

@@ -47,7 +47,7 @@ import org.junit.jupiter.api.io.TempDir;
  * leios_certificate} body segment as the <b>canonical {@code nil} ({@code 0xf6})</b>, NOT the empty
  * CBOR array {@code []} ({@code 0x80}).
  *
- * <p><b>Root cause.</b> On the live magic-164 <b>Musashi</b> Leios testnet the Dijkstra block body's
+ * <p><b>Root cause.</b> On the live magic-164 Leios testnet the Dijkstra block body's
  * {@code leios_certificate} field is, per the authoritative {@code dijkstra.cddl}
  * ({@code cardano-ledger@leios-prototype}), {@code leios_certificate : leios_certificate/ nil}.
  * The stock node encodes it with cborg's {@code encodeNullStrictMaybe encodeLeiosCert} — so a
@@ -55,13 +55,13 @@ import org.junit.jupiter.api.io.TempDir;
  * real {@code leios_certificate} is a populated {@code [signers, aggregated_signature]} array. bean
  * instead emitted the empty array {@code []} ({@code 0x80}) — a placeholder that only existed on the
  * <em>superseded</em> {@code leios-node.play.dev.cardano.org} prototype (the {@code leios_cert = []}
- * form of #125). Consequences of the {@code []} divergence on Musashi:
+ * form of #125). Consequences of the {@code []} divergence on the Leios testnet:
  *
  * <ul>
- *   <li><b>Explorer mis-flag.</b> KleioScan (and any decoder that treats only {@code nil} as absent)
+ *   <li><b>Explorer mis-flag.</b> An explorer (and any decoder that treats only {@code nil} as absent)
  *       reads bean's {@code []} as a <em>present</em> certificate, so it marks bean's RBs {@code
  *       has_leios_cert=true} while real-SPO no-cert RBs (which emit {@code nil}) are {@code false}.
- *       Verified live (2026-07-05, KleioScan block API): real-SPO no-cert RB #134985
+ *       Verified live (2026-07-05, the testnet explorer's block API): real-SPO no-cert RB #134985
  *       ({@code Pool-563b55bc…}) ⇒ {@code has_leios_cert=false}; bean's no-cert RB #134982
  *       ({@code Pool-49ce724c…} = BEAN1) ⇒ {@code has_leios_cert=true}.
  *   <li><b>Latent adoption hazard.</b> A canonical node decoding {@code leios_certificate} with
@@ -117,7 +117,7 @@ final class Regression_158_leios_nil_cert {
   }
 
   /**
-   * A KleioScan-style "is a certificate present?" predicate: a {@code leios_certificate} field is
+   * An explorer-style "is a certificate present?" predicate: a {@code leios_certificate} field is
    * absent iff it is CBOR {@code nil} ({@code 0xf6}). This is exactly the semantics that flagged
    * bean's {@code []} as {@code has_leios_cert=true} (#158).
    */
@@ -127,7 +127,7 @@ final class Regression_158_leios_nil_cert {
 
   @Test
   void forgedNoCertLeiosSegmentIsCanonicalNil(@TempDir Path dir) throws IOException {
-    // Forge an empty (no-EB) arm-8 Dijkstra ranking block — the common case bean produces on Musashi.
+    // Forge an empty (no-EB) arm-8 Dijkstra ranking block — the common case bean forges on the net.
     ForgeLoop loop = freshLoop(dir, Era.DIJKSTRA.protocolMajorLow());
     Ratio one = Ratio.of(1, 1); // f = sigma = 1 ⇒ leads every slot
     ForgeLoop.Forged forged = loop.forgeSlot(12_345, bytes(4, 32), one, one).orElseThrow();
@@ -137,7 +137,7 @@ final class Regression_158_leios_nil_cert {
     byte[] leiosCert = segs.get(4);
     byte[] perasCert = segs.get(5);
 
-    // leios_cert MUST be the canonical Musashi `leios_certificate/ nil` no-cert form: CBOR null
+    // leios_cert MUST be the canonical testnet `leios_certificate/ nil` no-cert form: CBOR null
     // (0xf6) — byte-identical to a real magic-164 no-cert RB. NOT the old play.dev [] (0x80).
     assertArrayEquals(
         new byte[] {(byte) CBOR_NIL},
@@ -146,7 +146,7 @@ final class Regression_158_leios_nil_cert {
     // peras_cert stays nil (0xf6), as on every observed magic-164 RB.
     assertArrayEquals(new byte[] {(byte) CBOR_NIL}, perasCert, "peras_cert is nil (0xf6)");
 
-    // A KleioScan-style decoder now reads bean's RB as NO cert (clearing the #158 false-positive).
+    // An explorer-style decoder now reads bean's RB as NO cert (clearing the #158 false-positive).
     assertFalse(
         readsAsPresentCert(leiosCert), "nil leios_cert reads as has_leios_cert=false (like real SPOs)");
 
@@ -163,7 +163,7 @@ final class Regression_158_leios_nil_cert {
     byte[] emptyArray = {(byte) CBOR_EMPTY_ARRAY};
     byte[] nil = {(byte) CBOR_NIL};
 
-    // (1) A KleioScan-style decoder mis-reads [] as a PRESENT certificate (has_leios_cert=true),
+    // (1) An explorer-style decoder mis-reads [] as a PRESENT certificate (has_leios_cert=true),
     // while nil is correctly absent — the exact divergence #158 fixes.
     assertTrue(readsAsPresentCert(emptyArray), "[] is mis-flagged as a present cert (the #158 bug)");
     assertFalse(readsAsPresentCert(nil), "nil is correctly read as no cert");

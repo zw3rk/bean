@@ -36,7 +36,7 @@ import org.junit.jupiter.api.Test;
  * rather than through a never-closed thread-local confined arena — so per-connection virtual-thread
  * churn cannot leak native memory. A confined arena frees its native pages only on {@code close()};
  * the previous design never closed the per-thread arena, so every dead per-connection thread leaked
- * its scratch on a churning relay/sentry.
+ * its scratch on a churning relay or passive observer.
  *
  * <p>Two invariants are pinned. (1) <b>Byte-identical output</b>: the virtual-thread path (fresh
  * arena) produces the same verify verdict / hash bytes as the pooled platform-thread path (reused

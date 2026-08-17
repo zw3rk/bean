@@ -38,7 +38,7 @@ import java.util.List;
  * </pre>
  *
  * Decoded with the lenient {@link DemoCbor} (the testnet emits fixed-width ints); encoded with
- * bean's canonical {@code CborWriter} (cborg accepts canonical). Musashi respin
+ * bean's canonical {@code CborWriter} (cborg accepts canonical). Leios-testnet respin
  * (prototype-2026w27, PR #2086): a vote is {@code leios_vote = [announcing_rb_hash: bytes32,
  * voter_id: word16, signature: bytes48]} — no slot, no eb_hash; it binds the <b>announcing RB
  * header hash</b>. The server sends singleton vote lists; the codec permits longer lists. See
@@ -81,7 +81,7 @@ public sealed interface DemoLeiosNotify {
   }
 
   /**
-   * A committee vote (Musashi respin, PR #2086): {@code leios_vote = [announcing_rb_hash: bytes32,
+   * A committee vote (testnet respin, PR #2086): {@code leios_vote = [announcing_rb_hash: bytes32,
    * voter_id: word16, signature: bytes48]}. The vote binds the <b>announcing RB header hash</b> —
    * the Blake2b-256 of the ranking-block header that announced the EB being endorsed — not a
    * slot/EB pair; the BLS preimage is the CBOR bytes-encoding of that hash ({@code 0x58 0x20 ‖

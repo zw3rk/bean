@@ -35,7 +35,7 @@ import java.util.function.BooleanSupplier;
  * a {@link LeiosRelayStore} is what lets bean <em>re-serve</em> what it followed (follow → store →
  * serve).
  *
- * <p><b>Proactive closure pull (Musashi respin, WP4).</b> On w27+ a peer sends {@code
+ * <p><b>Proactive closure pull (Leios-testnet respin, WP4).</b> On w27+ a peer sends {@code
  * MsgLeiosBlockTxsOffer} downstream ONLY once its own DB completed that EB's closure ({@code
  * AcquiredEbTxs}); consumers are expected to PULL missing txs via {@code MsgLeiosBlockTxsRequest}
  * (MSB-first tx bitmaps) and ingest the reply — on a degraded net where nobody completes closures
@@ -94,9 +94,9 @@ public final class LeiosEbFollower {
    *
    * <p><b>Why dedicated.</b> The live Leios relay withholds {@code LeiosNotify} when the same
    * connection also runs continuous chain-sync / block-fetch (see {@code testnet-wire.md}); the EB
-   * layer must dial its own link, separate from the ledger follow. Extracted here from the
-   * bean-index B.1 follower so the node-app producer and bean-index share one implementation (the
-   * protocol mechanics already live in {@link #followInto}).
+   * layer must dial its own link, separate from the ledger follow. Extracted here from an
+   * external-indexer follower so the node-app producer and that indexer share one implementation
+   * (the protocol mechanics already live in {@link #followInto}).
    *
    * <p>The caller re-serves / folds what lands in {@code store} (a {@link LeiosRelayStore} fans
    * each {@code putEb}/{@code putTxs}/{@code putVotes} out to its subscribers), so this method only

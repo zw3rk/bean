@@ -45,7 +45,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * Regression (Musashi respin, WP4) — the <b>offer-driven follower starves when peers never offer
+ * Regression (testnet respin, WP4) — the <b>offer-driven follower starves when peers never offer
  * txs</b>. On w27+ a peer sends {@code MsgLeiosBlockTxsOffer} downstream ONLY once its own DB has
  * completed that EB's closure ({@code AcquiredEbTxs}, LeiosDemoTypes.hs:425-455) — on a degraded
  * net where nobody completes closures, the offer never arrives, so bean's old offer-driven EB

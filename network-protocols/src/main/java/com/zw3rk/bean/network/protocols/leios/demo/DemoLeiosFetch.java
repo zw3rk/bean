@@ -95,7 +95,7 @@ public sealed interface DemoLeiosFetch {
   /**
    * {@code [1, { txHash => size }]} — the EB body: its ordered transaction references plus the
    * <b>verbatim</b> CBOR bytes of the {@code eb} map as received ({@code ebBytes}). The EB hash is
-   * taken over those exact bytes (never a re-encoding — CLAUDE.md), so they are preserved.
+   * taken over those exact bytes (never a re-encoding), so they are preserved.
    */
   record Block(List<TxRef> references, byte[] ebBytes) implements DemoLeiosFetch {
     public Block {

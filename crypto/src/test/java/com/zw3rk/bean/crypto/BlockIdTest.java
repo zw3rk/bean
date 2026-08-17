@@ -28,8 +28,8 @@ import org.junit.jupiter.api.Test;
 /**
  * {@link BlockId} — the Cardano block/header hash = {@code Blake2b-256(block-header CBOR)}. The
  * hash is computed over the ORIGINAL tag-24-wrapped header bytes the caller supplies (never a
- * re-encoding — see CLAUDE.md "CBOR-in-CBOR"); this type only guarantees the identity is {@code
- * Blake2b-256} of exactly those bytes.
+ * re-encoding: with CBOR nested in CBOR the original bytes must be preserved for hashing); this
+ * type only guarantees the identity is {@code Blake2b-256} of exactly those bytes.
  */
 final class BlockIdTest {
 

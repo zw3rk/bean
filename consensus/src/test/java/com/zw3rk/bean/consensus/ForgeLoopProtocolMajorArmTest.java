@@ -203,7 +203,7 @@ final class ForgeLoopProtocolMajorArmTest {
     // The header stamps protocol-version major 12 — the enacted Dijkstra major.
     assertEquals(12, headerProtocolMajor(forged.header()), "the header stamps protocol-major 12");
 
-    // leios_cert (body segment 4) = the canonical Musashi `leios_certificate/ nil` no-cert form:
+    // leios_cert (body segment 4) = the canonical testnet `leios_certificate/ nil` no-cert form:
     // CBOR null (0xf6, #158 — the form every real SPO emits; the [] empty-array was #125's
     // superseded play.dev prototype); peras_cert (body segment 5) = nil (0xf6).
     List<byte[]> segs = dijkstraBodySegments(cardanoBlock);

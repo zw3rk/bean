@@ -55,7 +55,7 @@ public final class RelayUpstreamClient {
   // s,
   // drop after 2 unanswered (≈3 s), so a truly TCP-dead relay (mode A: the host vanished, no
   // FIN/RST) is reaped in seconds instead of SO_KEEPALIVE's ≈2 h. Producer-only opt-in; the OS knob
-  // canNOT see an app-level black hole where the fly proxy still ACKs (mode B) — the app-level
+  // canNOT see an app-level black hole where the edge proxy still ACKs (mode B) — the app-level
   // KeepAlive prober below is that detector.
   private static final int AGGRESSIVE_KEEPALIVE_SECONDS = 1;
   // #92: producer→relay app-level liveness prober. The producer already ANSWERS the relay's probes
@@ -232,7 +232,7 @@ public final class RelayUpstreamClient {
               networkMagic);
           // Serve our chain and neutral transaction endpoints so the relay follows and fans out.
           N2nDuplex.start(mux, served, transactions);
-          // #92: probe the relay ourselves so a silently black-holed backhaul (mode B — the fly
+          // #92: probe the relay ourselves so a silently black-holed backhaul (mode B — the edge
           // proxy still ACKs, so OS keepalive can't see it) is caught in ~1–2 s. On any miss/exit
           // the prober closes the mux, tripping the park loop below into a re-dial. This mirrors
           // the

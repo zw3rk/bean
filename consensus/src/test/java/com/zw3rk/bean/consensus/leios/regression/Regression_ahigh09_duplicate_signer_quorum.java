@@ -44,8 +44,8 @@ import org.junit.jupiter.api.Test;
  * aggregate signature really does verify, so it is clear that the cryptography is not what refuses
  * the certificate — the distinctness check is.
  *
- * <p>Latent today (the live Musashi path is the bitfield {@code LeiosVoteTally.verify}, which cannot
- * express a duplicate) but this is the published CIP-0164 §5 verification API.
+ * <p>Latent today (the live testnet path is the bitfield {@code LeiosVoteTally.verify}, which
+ * cannot express a duplicate) but this is the published CIP-0164 §5 verification API.
  */
 final class Regression_ahigh09_duplicate_signer_quorum {
 

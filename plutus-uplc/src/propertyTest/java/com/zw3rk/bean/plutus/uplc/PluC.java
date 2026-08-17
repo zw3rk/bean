@@ -49,18 +49,17 @@ final class PluC {
     private static final Pattern BUDGET =
         Pattern.compile("cpu:\\s*(\\d+)\\s*\\|\\s*mem:\\s*(\\d+)");
 
-    /** Locate the PluC binary, or {@code null} if none is available. */
+    /**
+     * Locate the PluC binary, or {@code null} if none is available.
+     *
+     * <p>{@code PLUC_BIN} is the only source. There is deliberately no filesystem fallback: this is
+     * an optional external differential oracle, so a machine-specific default would both hard-code
+     * one developer's layout and make an unset environment look like a pass rather than a skip.
+     */
     static Path resolve() {
         String env = System.getenv("PLUC_BIN");
         if (env != null && Files.isExecutable(Path.of(env))) {
             return Path.of(env);
-        }
-        String home = System.getProperty("user.home");
-        for (String name : new String[] {"bin/pluc", "bin/pluc-debug"}) {
-            Path p = Path.of(home, "Projects", "zw3rk", "pluc-claude-code", name);
-            if (Files.isExecutable(p)) {
-                return p;
-            }
         }
         return null;
     }

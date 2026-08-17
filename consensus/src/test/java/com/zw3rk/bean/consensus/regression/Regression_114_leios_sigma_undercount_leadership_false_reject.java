@@ -34,13 +34,13 @@ import org.junit.jupiter.api.Test;
  * Regression for the Leios σ under-count → {@code HEADER_CRYPTO} leadership false-reject (#114 /
  * #158; RCA: {@code lode/research/leios/sigma-undercount-header-false-reject.md}).
  *
- * <p>Live (2026-07-05, magic-164 Musashi, Dijkstra / pv-12): the leios producer 100 %-orphaned and
+ * <p>Live (2026-07-05, magic-164 testnet, Dijkstra / pv-12): the leios producer 100 %-orphaned and
  * <b>froze</b> because {@link HeaderValidator#verify} <b>false-rejected the canonical block 130853 @
- * slot 3043010</b> (issuer {@code crimsonpool.com}, pool {@code 6f33bff1…}, a registered Musashi SPO
- * with pledge) ~20,280×, logging {@code type=HEADER_CRYPTO detail=… KES/VRF/op-cert crypto chain}.
+ * slot 3043010</b> (pool {@code 6f33bff1…}, a registered third-party testnet SPO with pledge)
+ * ~20,280×, logging {@code type=HEADER_CRYPTO detail=… KES/VRF/op-cert crypto chain}.
  * The {@code -Dcardano.bean.header.diag=true} trace pinned the failing sub-check as {@code [hdr-diag]
  * REJECT slot 3043010 LEADERSHIP} — the leader-σ threshold (step 4), <b>not</b> VRF/η, KES, or the
- * op-cert. bean's stake distribution σ <b>under-counts</b> crimsonpool, so the threshold {@code 1 −
+ * op-cert. bean's stake distribution σ <b>under-counts</b> that pool, so the threshold {@code 1 −
  * (1 − f)^σ} is too small and the pool's <em>valid</em> VRF leader value is rejected. Because bean
  * could never follow past 3043010, as a {@code --producer} it forged its own continuation on the
  * last block it held (slot 3043001) → 204 orphaned blocks, stranded on its own fork. The mitigation
@@ -49,7 +49,8 @@ import org.junit.jupiter.api.Test;
  * #158/#114) is deferred.
  *
  * <p>This pins the <b>σ → leadership-verdict coupling</b> with <b>synthetic ground truth</b> and no
- * external oracle (the CLAUDE.md principle): forge a <em>real</em> header (valid VRF/KES/op-cert)
+ * external oracle — every expected value is derived inside the test, never read from a live
+ * service: forge a <em>real</em> header (valid VRF/KES/op-cert)
  * whose VRF leader value lands, <b>by construction</b>, in the band between the under-counted and the
  * true σ thresholds, then assert the full triple. {@code f} and σ are synthetic — chosen wide so the
  * leader-value band is generous and the VRF search is cheap; the <em>mechanism</em>, not the
@@ -58,7 +59,7 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_114_leios_sigma_undercount_leadership_false_reject {
 
-  private static final long SLOTS_PER_KES_PERIOD = 129_600; // Preview/Musashi; slots stay in period 0
+  private static final long SLOTS_PER_KES_PERIOD = 129_600; // Preview/testnet; slots stay in period 0
 
   /**
    * A synthetic active-slot coefficient (0.9) — deliberately far from the real 1/20 so the leader
@@ -67,7 +68,7 @@ final class Regression_114_leios_sigma_undercount_leadership_false_reject {
   private static final Ratio F = Ratio.of(9, 10);
 
   /**
-   * crimsonpool's <em>true</em> relative stake (0.6) → threshold {@code 1 − 0.1^0.6 ≈ 0.749}: a
+   * The pool's <em>true</em> relative stake (0.6) → threshold {@code 1 − 0.1^0.6 ≈ 0.749}: a
    * genuine leader for a leader value below ~0.749.
    */
   private static final Ratio SIGMA_TRUE = Ratio.of(6, 10);

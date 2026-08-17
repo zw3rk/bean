@@ -297,8 +297,8 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * {@code GetUTxOByAddress}: the outputs paying any of the queried addresses ({@code Set Addr}).
    *
    * <p><b>Performance:</b> an O(n) scan of the snapshot base table plus the overlay's settled live
-   * entries plus the volatile layers — there is no by-address index yet (a future {@code
-   * bean-index} projection, ADR-0011/0022 L3).
+   * entries plus the volatile layers — there is no by-address index yet (a future
+   * external-indexer projection, ADR-0011/0022 L3).
    */
   public byte[] byAddress(byte[] addressSetCbor) {
     Set<AddrKey> wanted = decodeAddressSet(addressSetCbor);

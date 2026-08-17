@@ -30,7 +30,7 @@ import java.lang.foreign.MemorySegment;
 import org.junit.jupiter.api.Test;
 
 /**
- * Live Musashi (magic-164) nodes — and any newer leios-era cardano-node — propose N2N versionData
+ * Leios-testnet (magic-164) nodes — and any newer leios-era cardano-node — propose N2N versionData
  * with a fifth trailing element. Bean's serve path rejected the WHOLE handshake with
  * "versionData: expected arity 2 or 4, got 5", so no modern node could ever connect, fetch our
  * chain, or adopt our forged blocks (observed fleet-wide on the relay fan-outs and the leios

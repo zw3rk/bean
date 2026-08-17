@@ -25,33 +25,32 @@ import java.util.Arrays;
 
 /**
  * The <a href="https://www.haproxy.org/download/1.8/doc/proxy-protocol.txt">HAProxy PROXY
- * protocol</a> header a load balancer (here, the fly.io edge proxy) prepends to a forwarded TCP
- * connection so the terminating server can recover the <b>real client endpoint</b> — otherwise lost
- * because the balancer is the TCP source. On the {@code bean-relays} fan-out, an external pool
- * reaching the fly anycast is forwarded from a machine's private {@code fdaa::/16} 6PN address, so
- * without this header it is indistinguishable from our own swarm siblings (that is the whole #89
- * blind spot).
+ * protocol</a> header a load balancer prepends to a forwarded TCP connection so the terminating
+ * server can recover the <b>real client endpoint</b> — otherwise lost because the balancer is the
+ * TCP source. On a load-balanced relay fan-out, an external pool reaching the balancer's shared
+ * address is forwarded from a private-network address, so without this header it is
+ * indistinguishable from the relay's own private-network siblings (that is the whole #89 blind
+ * spot).
  *
  * <p>This is the <b>accept-side reader</b>: it consumes <em>exactly</em> the header bytes off the
  * socket stream (never over-reading into the mux frames that follow) and yields the source
- * endpoint. It supports both wire formats fly emits:
+ * endpoint. It supports both wire formats a balancer may emit:
  *
  * <ul>
  *   <li><b>v1</b> — the human-readable line {@code "PROXY TCP4 <src> <dst> <sport> <dport>\r\n"}
- *       (or {@code TCP6}); the default fly {@code proxy_proto} format.
- *   <li><b>v2</b> — the 16-byte binary header + address block (fly {@code proxy_proto_options = {
- *       version = "v2" }}).
+ *       (or {@code TCP6}); the common default format.
+ *   <li><b>v2</b> — the 16-byte binary header + address block.
  * </ul>
  *
- * <p><b>Detection + fallback (the 6PN-sibling reality).</b> The relay's fan-out listener receives
- * <em>both</em> proxied external peers (through the fly edge proxy, header present) and direct 6PN
- * swarm siblings / loopback tunnel peers (bypassing the proxy, <em>no</em> header). {@link #parse}
- * peeks the leading bytes: if they carry a PROXY signature it parses it (a malformed/truncated body
- * ⇒ {@link ProxyProtocolException}, which the relay rejects); if they carry no signature it pushes
- * the peeked bytes back and returns {@link Absent} so the caller falls back to the raw socket
- * address — leaving the swarm-sibling and loopback paths working unchanged. A {@code PROXY UNKNOWN}
- * / v2 {@code LOCAL} header (fly health checks) is a valid header with no client endpoint ⇒ {@link
- * Local}, likewise handled by socket-address fallback.
+ * <p><b>Detection + fallback (the mixed-listener reality).</b> The relay's fan-out listener
+ * receives <em>both</em> proxied external peers (through the balancer, header present) and direct
+ * private-network siblings / loopback tunnel peers (bypassing the balancer, <em>no</em> header).
+ * {@link #parse} peeks the leading bytes: if they carry a PROXY signature it parses it (a
+ * malformed/truncated body ⇒ {@link ProxyProtocolException}, which the relay rejects); if they
+ * carry no signature it pushes the peeked bytes back and returns {@link Absent} so the caller
+ * falls back to the raw socket address — leaving the sibling and loopback paths working unchanged.
+ * A {@code PROXY UNKNOWN} / v2 {@code LOCAL} header (a balancer health check) is a valid header
+ * with no client endpoint ⇒ {@link Local}, likewise handled by socket-address fallback.
  *
  * <p>Idiomatic Java: {@link #parse} returns a sealed result the caller matches exhaustively; there
  * is no mutable state and the reader is a pure function of the stream prefix.
@@ -71,9 +70,9 @@ public sealed interface ProxyProtocolHeader
   record Local() implements ProxyProtocolHeader {}
 
   /**
-   * No PROXY signature was present on the stream — a direct (un-proxied) connection: a 6PN swarm
-   * sibling, the loopback tunnel, or a test peer. The peeked bytes have been pushed back, so the
-   * caller can proceed to the mux handshake and keep the socket address.
+   * No PROXY signature was present on the stream — a direct (un-proxied) connection: a
+   * private-network sibling, the loopback tunnel, or a test peer. The peeked bytes have been
+   * pushed back, so the caller can proceed to the mux handshake and keep the socket address.
    */
   record Absent() implements ProxyProtocolHeader {}
 

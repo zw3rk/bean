@@ -51,8 +51,8 @@ import org.junit.jupiter.api.TestFactory;
  *
  * <p>What remains has teeth: on the ~900 success cases that use neither a
  * stale feature nor a C≠E builtin, an independent C implementation must agree
- * with bean to the ex-unit. Gated on the PluC binary being present
- * ({@code PLUC_BIN} env var, else {@code ~/Projects/zw3rk/pluc-claude-code/bin/}).
+ * with bean to the ex-unit. Gated on the PluC binary being present, which is configured solely by
+ * the {@code PLUC_BIN} environment variable — the whole suite skips when it is unset.
  */
 class PluCDifferentialTest {
 

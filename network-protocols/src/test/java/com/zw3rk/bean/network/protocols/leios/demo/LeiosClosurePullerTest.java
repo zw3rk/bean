@@ -73,7 +73,7 @@ final class LeiosClosurePullerTest {
   void productionLadderIsFrontLoadedForTheVoteWindow() {
     // Upstream LeiosVoting.hs:84-91: lHdrWaitSlots = 3, lVoteWindowSlots = 4; :170,175: a vote is
     // TooLate iff currentSlot > announce+lHdrWait+lVoteWindow — i.e. votable through the END of
-    // slot announce+7. Musashi slots are 1 s and the BlockOffer arrives ≈ the announce slot (the
+    // slot announce+7. Testnet slots are 1 s and the BlockOffer arrives ≈ the announce slot (the
     // upstream persists + offers the EB before the announcing header diffuses).
     long lHdrWaitSlots = 3;
     long lVoteWindowSlots = 4;

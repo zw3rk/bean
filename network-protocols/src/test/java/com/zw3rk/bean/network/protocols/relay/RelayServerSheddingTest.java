@@ -31,7 +31,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * The RelayServer is the memory governor's actuator on a 256 MB fly microVM: under RSS pressure the
+ * The RelayServer is the memory governor's actuator on a 256 MB microVM: under RSS pressure the
  * governor lowers the effective inbound cap AND actively sheds the excess so the freed
  * per-connection native socket + mux buffers (the dominant off-heap driver) are released now, not
  * merely capped for future accepts. These tests pin that contract: {@link

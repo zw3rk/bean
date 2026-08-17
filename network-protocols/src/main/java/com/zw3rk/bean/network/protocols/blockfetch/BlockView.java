@@ -67,7 +67,7 @@ public record BlockView(
    * A Dijkstra block whose body is the <b>CIP-176 non-segregated</b> {@code block_body} — a
    * <em>single</em> element after the header ({@code [header, block_body]}), where {@code
    * block_body = [invalid_transactions/nil, [*transaction], leios_certificate/nil,
-   * peras_certificate/nil]}. This is the shape the respun magic-164 (Musashi) net forges after the
+   * peras_certificate/nil]}. This is the shape the respun magic-164 net forges after the
    * Conway→Dijkstra fork.
    *
    * <p>Distinguished from the legacy segregated Leios ranking block ({@code [header, seg₀ … seg₅]},
@@ -102,8 +102,8 @@ public record BlockView(
    * Fail loudly if this is not a parsed era (neither Conway nor Dijkstra). {@link #decode} returns
    * an un-parsed era as a sentinel (era index only, empty header/segments) so a follower can
    * recognise and skip it; the header/body hashes below are meaningless then, so they assert a
-   * parsed era first (CLAUDE.md: assert the era, fail loudly otherwise). The message names the era
-   * when the registry knows it.
+   * parsed era first: assert the era and fail loudly rather than reading meaningless fields. The
+   * message names the era when the registry knows it.
    */
   public void requireParsed() {
     if (!isParsed()) {
@@ -258,7 +258,7 @@ public record BlockView(
    * Haskell node indefinite-committed ones). For Conway / legacy segregated Leios ranking blocks it
    * is the exact merkle-of-segments equality ({@link #computedBodyHash()}), unchanged.
    *
-   * <p>The block-fetch verifier, the follow path, the sentry capture flag, and the indexer all
+   * <p>The block-fetch verifier, the follow path, the observer capture flag, and the indexer all
    * route their body-hash check through this one method, so bean accepts a block iff its body
    * hashes to the header under either framing — and never over-accepts a body carrying different
    * transactions (that matches neither framing). Mirrors ouroboros-consensus {@code 93a137b61}

@@ -41,12 +41,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * Acceptance test for the #96 {@code expectProxyHeader} accept path: on the fly-proxied fan-out the
+ * Acceptance test for the #96 {@code expectProxyHeader} accept path: on a load-balanced fan-out the
  * {@link RelayServer} must recover a forwarded peer's <b>real client IP</b> from the PROXY protocol
  * header and use it as the peer label handed to the connect callback (the identity the #89
- * external-vs-6PN gauge keys on), while an <em>un-proxied</em> direct connection (no header — a 6PN
- * swarm sibling / loopback tunnel peer on the same listener) still works and keeps its socket
- * address. A present-but-malformed header is rejected before the handshake.
+ * external-vs-sibling gauge keys on), while an <em>un-proxied</em> direct connection (no header — a
+ * private-network sibling / loopback tunnel peer on the same listener) still works and keeps its
+ * socket address. A present-but-malformed header is rejected before the handshake.
  */
 final class RelayServerProxyProtocolTest {
 
@@ -117,7 +117,7 @@ final class RelayServerProxyProtocolTest {
       try (Socket socket = new Socket()) {
         socket.connect(new InetSocketAddress("localhost", relay.port()), 5_000);
         socket.setTcpNoDelay(true);
-        // The fly edge proxy prepends this before the mux bytes; the client is loopback but the
+        // The load balancer prepends this before the mux bytes; the client is loopback but the
         // header advertises the real external pool IP.
         OutputStream out = socket.getOutputStream();
         out.write(
@@ -138,8 +138,9 @@ final class RelayServerProxyProtocolTest {
   @Test
   @Timeout(20)
   void anUnproxiedDirectConnectionStillWorksAndKeepsItsSocketAddress() throws Exception {
-    // A 6PN swarm sibling / loopback peer reaches the SAME proxied listener with NO header. It must
-    // NOT be rejected (that would break the swarm + zero the internal gauge) — the absent header
+    // A private-network sibling / loopback peer reaches the SAME proxied listener with NO header. It
+    // must NOT be rejected (that would break the sibling mesh + zero the internal gauge) — the
+    // absent header
     // falls back to the socket address, exactly as an un-proxied listener behaves.
     AtomicReference<String> captured = new AtomicReference<>();
     try (RelayServer relay = proxiedRelay(captured)) {

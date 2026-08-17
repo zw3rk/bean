@@ -59,7 +59,7 @@ public record LeiosParams(
   }
 
   /**
-   * The forge-side minimum announcement→certification slot gap of the Musashi respin
+   * The forge-side minimum announcement→certification slot gap of the Leios-testnet respin
    * (prototype-2026w27): a block may certify its parent's EB announcement only when {@code
    * currentSlot − parentSlot > 10} ({@code LeiosDemoTypes.hs minCertificationGap} — an upstream
    * constant, not a governance parameter, hence a constant here too). See {@code

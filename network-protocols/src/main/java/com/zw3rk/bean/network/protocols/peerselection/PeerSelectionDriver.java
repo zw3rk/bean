@@ -44,11 +44,11 @@ import java.util.Set;
  * bounded stand-in for the upstream exponential back-off). The async job loop, timed churn cadence,
  * and peer-quality metrics are documented refinements (see {@code peer-selection-governor.md}).
  *
- * <p><b>SENTRY-4:</b> {@link #admitShared} caps PeerSharing admission at the known target — a
+ * <p><b>PEER-4:</b> {@link #admitShared} caps PeerSharing admission at the known target — a
  * peer is asked for {@code amount} addresses but is free to answer with more, so the cap is
  * checked at insert time rather than trusted to the request size (mirrors the live async {@code
  * PeerSelectionLoop.completePeerShare}'s PS-3 gate; see the {@code regression} package's {@code
- * Regression_sentry4_known_peer_set_bounded}).
+ * Regression_peer4_known_peer_set_bounded}).
  */
 public final class PeerSelectionDriver {
 
@@ -178,7 +178,7 @@ public final class PeerSelectionDriver {
   }
 
   /**
-   * Admit PeerSharing replies into {@code known}, capped at the known target (SENTRY-4 — cf. the
+   * Admit PeerSharing replies into {@code known}, capped at the known target (PEER-4 — cf. the
    * live async {@code PeerSelectionLoop.completePeerShare}'s PS-3 gate): checked at insert time,
    * so a peer that is asked for {@code amount} addresses but answers with far more cannot inflate
    * {@code known} past target regardless of the reply size.

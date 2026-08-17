@@ -59,8 +59,8 @@ public final class RelayBlockPush {
      */
     record Push(byte[] header, byte[] block) implements Request {
       public Push {
-        // Defensively copy — these become the window's long-lived, verbatim-served bytes
-        // (CLAUDE.md).
+        // Defensively copy — these become the window's long-lived, verbatim-served bytes, so a
+        // caller must not be able to mutate them after construction.
         header = header.clone();
         block = block.clone();
       }

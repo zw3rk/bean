@@ -36,8 +36,8 @@ import org.junit.jupiter.api.io.TempDir;
  * {@link LsmUtxoStore#open} discards any run not in the manifest — so a second writer's open
  * deletes the first writer's <b>live</b> runs, and each process races to unlink the others' {@code
  * run-*.idx}/{@code .dat}/{@code .bloom} → a {@code NoSuchFileException} crash-loop that nobody can
- * recover. On darwin-2 an orphaned old-bundle leios JVM (never killed on redeploy) plus two fresh
- * ones drove exactly this against one {@code db/leios/utxo-overlay-lsm}.
+ * recover. On one deployment host an orphaned old-bundle leios JVM (never killed on redeploy) plus
+ * two fresh ones drove exactly this against one {@code db/leios/utxo-overlay-lsm}.
  *
  * <p>The durable fix is an OS advisory {@link java.nio.channels.FileLock} on {@code <dir>/LOCK}
  * acquired at every store-open (create/open/bootstrap) and held for the store's lifetime: a second

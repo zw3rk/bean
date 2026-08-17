@@ -45,7 +45,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Regression (Musashi respin, prototype-2026w27/w28) — the Dijkstra RB <b>body</b> format change.
+ * Regression (testnet respin, prototype-2026w27/w28) — the Dijkstra RB <b>body</b> format change.
  * Per {@code lode/research/leios/respin-wire-2026-07.md}: when bean forges the 12-field (v2) Leios
  * header, the block body must be the <b>4-element NON-SEGWIT</b> array
  *

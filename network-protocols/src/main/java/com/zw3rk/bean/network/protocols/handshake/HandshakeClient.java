@@ -26,7 +26,7 @@ public final class HandshakeClient {
 
   /**
    * Highest N2N version we currently know how to encode. Advanced 14 → 16 (T24) to match the
-   * current network: the leios-prototype (Musashi, magic 164) node and Conway mainnet offer {@code
+   * current network: the leios-prototype (magic 164) node and Conway mainnet offer {@code
    * NodeToNodeV_14 / V_15 / V_16}. All three map to the same {@code CardanoNodeToNodeVersion2}
    * (identical block/era codec), so this only changes which version is <em>named</em> at handshake,
    * never the block wire — but it stops a v16 peer negotiating <em>down</em> to v14. V_15 adds SRV

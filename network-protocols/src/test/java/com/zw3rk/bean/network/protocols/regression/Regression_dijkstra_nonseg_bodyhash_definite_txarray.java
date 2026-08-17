@@ -32,7 +32,7 @@ import java.util.HexFormat;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression: bean stranded one block behind the magic-164 (Musashi) chain, rejecting a block the
+ * Regression: bean stranded one block behind the magic-164 chain, rejecting a block the
  * network built on with a body-hash mismatch.
  *
  * <p><b>The byte.</b> The header commits {@code block_body_hash} / {@code block_body_size} over the

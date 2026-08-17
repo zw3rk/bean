@@ -20,7 +20,7 @@ package com.zw3rk.bean.node;
  * How a forged block reaches the network — the serve path a {@link DiffusionObserver} event travels
  * over. A block can diffuse over more than one path at once; the node's diffusion tracker buckets
  * the timings so the forge PDF stays truthful as we retire the {@code socat} forwarder and lean on
- * the {@code bean-relays} fly app (see {@code lode/plan/relay-metrics-tracking.md} §A).
+ * the relay fleet.
  *
  * <p>Only {@link #RELAY_EGRESS} is broken out in {@code forge-diffusion-<net>.csv} (the trailing
  * {@code relay_announce_ms}/{@code relay_n_pulls} columns); the two direct-peer paths ({@link
@@ -41,7 +41,7 @@ public enum DiffusionPath {
   OUTBOUND_BIDIRECTIONAL,
 
   /**
-   * The {@code bean-relays} fly app being served our chain over the producer→relay upstream link
+   * The relay fleet being served our chain over the producer→relay upstream link
    * ({@code RelayUpstreamClient}, {@code :4001}/{@code :4002}). This is the egress that had no
    * diffusion hooks, so a relay-only forge logged {@code announce=blank,n_pulls=0} even though the
    * block landed — the gap A1 closes.

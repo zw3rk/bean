@@ -24,7 +24,8 @@ import java.util.Objects;
  * A Cardano <b>transaction id</b> — {@code Blake2b-256(transaction body CBOR)} — as a content-
  * identity value (32 bytes, defensive copy in/out, content equality, cached hash; see {@link
  * ContentBytes}). This is the "real Cardano identity, not a raw SHA-256" type the D2/D3 cloud fix
- * needs: the coordinator/sentry must verify a stored body against <em>this</em> id before serving
+ * needs: the coordinator or a passive observer must verify a stored body against <em>this</em> id
+ * before serving
  * it as canonical (the 2026-07-15 CLOUD-01/D2 finding).
  *
  * <p>A {@code TxId} is a distinct type from a bare {@link Hash32}: it never compares equal to a
@@ -32,8 +33,8 @@ import java.util.Objects;
  * another kind of hash when used as a map key.
  *
  * <p><b>Byte provenance:</b> {@code ofBody} hashes exactly the bytes it is given; the caller must
- * pass the canonical transaction-body CBOR (the original bytes, never a re-encoding — see CLAUDE.md
- * "CBOR-in-CBOR: preserve the original bytes for hashing").
+ * pass the canonical transaction-body CBOR — the original bytes, never a re-encoding: with CBOR
+ * nested in CBOR the original bytes must be preserved for hashing.
  */
 public final class TxId extends ContentBytes {
 

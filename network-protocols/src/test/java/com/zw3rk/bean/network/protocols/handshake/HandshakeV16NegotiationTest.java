@@ -36,7 +36,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * T24 — bean must negotiate the N2N handshake version the current leios-prototype (Musashi, magic
+ * T24 — bean must negotiate the N2N handshake version the current leios-prototype (magic
  * 164) node uses. That node offers {@code NodeToNodeV_14 / V_15 / V_16} (all mapped to the same
  * {@code CardanoNodeToNodeVersion2}, so the block/era codec is identical; V_15 = SRV support, V_16
  * = experimental Peras); verified against IntersectMBO/ouroboros-network pin {@code 4b3ab7664} —
@@ -51,7 +51,7 @@ import org.junit.jupiter.api.Timeout;
  */
 final class HandshakeV16NegotiationTest {
 
-  private static final long MAGIC = 164L; // Musashi / leios-prototype network magic
+  private static final long MAGIC = 164L; // leios-prototype network magic
 
   private Mux clientMux;
   private Mux serverMux;

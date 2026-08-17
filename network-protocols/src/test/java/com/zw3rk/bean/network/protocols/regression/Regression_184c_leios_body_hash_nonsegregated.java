@@ -32,7 +32,7 @@ import java.io.InputStream;
 import org.junit.jupiter.api.Test;
 
 /**
- * Task #184 (LF-5): the respun magic-164 <b>Musashi</b> testnet crosses the Conway→Dijkstra hard
+ * Task #184 (LF-5): the respun magic-164 testnet crosses the Conway→Dijkstra hard
  * fork into a Dijkstra era whose ranking block uses the <b>CIP-176 non-segregated block body</b> —
  * {@code [8, [header, block_body]]} where {@code block_body = [invalid_transactions/nil,
  * [*transaction], leios_certificate/nil, peras_certificate/nil]} is a <em>single</em> element and

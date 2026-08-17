@@ -26,7 +26,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * The Musashi-respin on-chain {@code leios_certificate = [signers: bytes, aggregated_signature:
+ * The testnet-respin on-chain {@code leios_certificate = [signers: bytes, aggregated_signature:
  * bytes .size 48]} ({@code dijkstra.cddl:897-904}) and its MSB-first signers bitfield ({@code
  * Cardano.Crypto.Leios}): exactly {@code ⌈committeeSize/8⌉} bytes, voter {@code i} ↔ bit {@code
  * 7-(i mod 8)} of byte {@code i div 8}. Golden vectors for committee sizes 5/8/9 (byte lengths

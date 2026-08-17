@@ -27,7 +27,7 @@ import java.util.Optional;
 import java.util.TreeMap;
 
 /**
- * The Musashi-respin per-announcing-RB <b>vote tally</b> — collects {@code [rbHash, voterId,
+ * The testnet-respin per-announcing-RB <b>vote tally</b> — collects {@code [rbHash, voterId,
  * sig48]} committee votes for ONE announcing RB and assembles the real on-chain {@link LeiosCert}
  * {@code [signers_bitfield, 48B aggregate]} once the signers' cumulative normalized weight reaches
  * the certification threshold (τ = 3/4 on the respin net). Mirrors the upstream {@code
@@ -364,7 +364,7 @@ public final class LeiosVoteTally {
    * names the NETWORK seats (the {@code voter_id}s the votes asserted) so a verifier resolves each
    * bit against ITS committee back to the signing pool (WP16).
    *
-   * <p><b>Fail closed.</b> bean emitted an invalid certificate onto the Musashi respin net (block
+   * <p><b>Fail closed.</b> bean emitted an invalid certificate onto the testnet respin net (block
    * 98458, slot 2802185) and every honest node rejected it. The cause is that the bitfield asserts
    * "the key at seat i signed this", but WP16 identity recovery accepts a vote whose signature
    * verifies under a DIFFERENT seat's key than the {@code voter_id} it claims, and the bit is set

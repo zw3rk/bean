@@ -109,7 +109,7 @@ public final class UtxoBlockDiff {
       try {
         applyEndorserTx(ebTx, diff);
       } catch (RuntimeException notApplicable) {
-        // #172-B: a synthetic / non-Conway EB payload (the magic-164 "Musashi" prototype injects
+        // #172-B: a synthetic / non-Conway EB payload (the magic-164 Leios prototype injects
         // load transactions that hash-verify against the EB references but never parse as Conway)
         // must NEVER propagate out of the fold — else one poison EB tx wedges the follower in a
         // crash → 5 s-reconnect → re-crash loop (it resumes at the same still-un-applied block),

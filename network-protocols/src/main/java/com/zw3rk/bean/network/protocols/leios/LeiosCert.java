@@ -27,7 +27,7 @@ import java.util.Collection;
 import java.util.List;
 
 /**
- * The Musashi-respin (prototype-2026w27) on-chain Leios certificate — the REAL cert that replaced
+ * The testnet respin (prototype-2026w27) on-chain Leios certificate — the REAL cert that replaced
  * the pre-respin {@code trustNoVerify} placeholder, pinned to {@code dijkstra.cddl:897-904} and
  * {@code cardano-base}'s {@code Cardano.Crypto.Leios} ({@code LeiosCert}/{@code BitField}):
  *

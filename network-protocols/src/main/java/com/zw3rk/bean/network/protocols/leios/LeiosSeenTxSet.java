@@ -27,8 +27,9 @@ import java.util.Set;
  * multiple divergent ledger states is the protocol's central cost; this set is the work-reuse
  * shortcut.
  *
- * <p><b>Mutable, confined</b> (not thread-safe; guard externally), per CLAUDE.md. Pure, freeze-
- * independent — it keys on transaction hashes only.
+ * <p><b>Mutable, confined</b>: mutable state is permitted only when it stays confined to one owner,
+ * so this type is not thread-safe and callers must guard it externally. Pure, freeze-independent —
+ * it keys on transaction hashes only.
  */
 public final class LeiosSeenTxSet {
 

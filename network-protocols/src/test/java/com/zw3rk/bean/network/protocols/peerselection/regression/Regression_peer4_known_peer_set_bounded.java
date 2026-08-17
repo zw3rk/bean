@@ -32,16 +32,14 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
- * Ports SENTRY-4 (lode/reports/2026-07-13-node-relay-sentry-deep-review.md §E) onto the surviving
- * outbound peer-selection surface. The original regression ({@code
- * Regression_sentry4_peerpool_known_bounded}, sentry-protocol module) guarded {@code
- * PeerPool.known}: a dedup set of every distinct address ever offered by PeerSharing gossip,
- * which grew one entry per distinct peer ever seen — a slow unbounded leak on a long-running
- * sentry under PeerSharing churn — because the candidate-backlog cap bounded only the untried
- * queue, not the dedup set itself. {@code PeerPool} belonged to a different owner and was
- * retired wholesale during the three-owner split (commit ef9fb5a77, "refactor(split): retire
- * legacy sentry outbound"); the test was deleted with it and never re-created on this side of
- * the split (2026-07-30 audit, task #9). Same defect shape, same fix shape, different collection.
+ * PEER-4: an unbounded PeerSharing dedup set. The defect first appeared on an earlier outbound
+ * peer-selection surface that has since been retired: a {@code known} dedup set of every distinct
+ * address ever offered by PeerSharing gossip grew one entry per distinct peer ever seen — a slow
+ * unbounded leak on a long-running passive observer under PeerSharing churn — because the
+ * candidate-backlog cap bounded only the untried queue, not the dedup set itself. That surface
+ * was removed wholesale and its regression went with it; this test ports the same property onto
+ * the controller this repository still ships. Same defect shape, same fix shape, different
+ * collection.
  *
  * <p>This repository has <em>two</em> outbound peer-selection controllers built on the same
  * {@link com.zw3rk.bean.network.protocols.peerselection.PeerSelectionGovernor}: the live,
@@ -53,7 +51,7 @@ import org.junit.jupiter.api.Test;
  * production wiring references it). {@code PeerSelectionDriver.requestPeerShare} had <b>no such
  * gate</b>: {@code known.addAll(c.sharePeers(amount))} admitted whatever the asked peer returned,
  * unconditionally — {@code amount} only bounds what we <em>request</em>, not what a peer is free
- * to <em>send</em>. Exactly the SENTRY-4 shape: "dormant in production... but real" on a controller
+ * to <em>send</em>. Exactly the PEER-4 shape: "dormant in production... but real" on a controller
  * this module still ships, compiles, and tests.
  *
  * <p>Confirmed by construction (this test failed red against the pre-fix driver, restored to a
@@ -65,10 +63,10 @@ import org.junit.jupiter.api.Test;
  * PeerSelectionDriver#step()} call's {@code ForgetCold} would have a chance to trim it back down.
  * A test that only inspected the state after {@code runUntilQuiescent} would miss this: the
  * governor's own excess-shedding eventually mops up any overshoot, but the overshoot itself — an
- * unbounded {@code known.addAll} of an attacker-sized reply — is the SENTRY-4 defect, not merely
+ * unbounded {@code known.addAll} of an attacker-sized reply — is the PEER-4 defect, not merely
  * its eventual correction.
  */
-final class Regression_sentry4_known_peer_set_bounded {
+final class Regression_peer4_known_peer_set_bounded {
 
   /** The operator-configured bootstrap root — the only address this test ever dials. */
   private static PeerAddress root() {

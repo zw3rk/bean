@@ -61,7 +61,7 @@ public final class LocalChainSyncServer {
             .block(point)
             .orElseThrow(() -> new MuxException("LocalChainSync: no block at " + point));
     // Egress guard (#199): re-frame a non-segregated Dijkstra body's tx array to the framing its
-    // header committed, so an N2C client (cardano-cli / cardano-db-sync / bean-wallet) never
+    // header committed, so an N2C client (cardano-cli, cardano-db-sync, a wallet backend) never
     // receives an indefinite-corrupted body over LocalChainSync — the same healer BlockFetch-serve
     // applies (BlockFetchServer#serveRange). A no-op for Conway / segregated / already-consistent
     // blocks. See BlockView#canonicalBareBlock.

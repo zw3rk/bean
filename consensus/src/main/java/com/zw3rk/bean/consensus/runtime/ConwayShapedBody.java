@@ -32,7 +32,7 @@ import java.util.List;
  *   <li><b>Legacy segregated Leios ranking block</b> (arm 8, six segments) → the first four
  *       Conway-shaped segments; the trailing leios/peras cert segments carry no transactions.
  *   <li><b>CIP-176 non-segregated Dijkstra body</b> (arm 8, a single {@code block_body} element) →
- *       {@link ConwayBlockBody#decodeNonSegregated} — the shape the respun magic-164 (Musashi) net
+ *       {@link ConwayBlockBody#decodeNonSegregated} — the shape the respun magic-164 net
  *       forges after the fork. Decoding it as segregated segments {@code subList(0, 4)} threw
  *       {@code IndexOutOfBounds} (one element), which — once the fork-boundary block finally
  *       verified — would have re-wedged catch-up in the (rethrowing) reorg sink.

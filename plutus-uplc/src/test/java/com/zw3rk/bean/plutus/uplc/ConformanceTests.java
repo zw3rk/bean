@@ -61,13 +61,15 @@ public final class ConformanceTests {
   private ConformanceTests() {}
 
   /**
-   * Legacy fallback corpus path (the external PluC snapshot), used only when the
-   * {@code pluc.conformance.dir} system property is unset — e.g. an ad-hoc IDE
-   * run. The Gradle build always sets that property to the vendored upstream
-   * corpus, so this fallback is not the normal default.
+   * Fallback corpus path, used only when the {@code pluc.conformance.dir} system property is unset
+   * — e.g. an ad-hoc IDE run. The Gradle build always sets that property to the vendored upstream
+   * corpus, so this is not the normal default.
+   *
+   * <p>Deliberately empty rather than a machine-specific directory: a hard-coded developer layout
+   * both leaks that layout and resolves nowhere on any other machine, which turns an ad-hoc run into
+   * a silent skip that asserts nothing. Empty makes the missing property visible instead.
    */
-  private static final String DEFAULT_PLUC_DIR =
-      System.getProperty("user.home") + "/Projects/zw3rk/pluc-claude-code/data/conformance-tests/uplc/evaluation";
+  private static final String DEFAULT_PLUC_DIR = "";
 
   /** A single conformance test case. */
   public record Case(

@@ -46,7 +46,7 @@ import java.util.function.BooleanSupplier;
  *       throwaway socket — never the standing notify stream.
  *   <li><b>Front-loaded retry ladder.</b> Rung offsets are shaped by the vote window (upstream
  *       {@code LeiosVoting.hs:84-91,170}: {@code lHdrWaitSlots=3}, {@code lVoteWindowSlots=4},
- *       TooLate iff {@code now > announce+7}; Musashi slots are 1 s): the early rungs can still
+ *       TooLate iff {@code now > announce+7}; Leios-testnet slots are 1 s): the early rungs can still
  *       make the vote window, the late rungs salvage certify-at-child-slot + fold + serve. The
  *       ladder is bounded — a dead upstream never wedges anything and is never redialed
  *       unboundedly.

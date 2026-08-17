@@ -214,9 +214,9 @@ public final class Mux implements AutoCloseable {
 
   /**
    * One shared daemon scheduler arms every egress write watchdog (MUX-W1). A single {@code static
-   * final} timer is deliberate, justified infrastructure (per CLAUDE.md's allowance for documented
-   * shared state with a performance rationale): scheduling — then cancelling on completion — a
-   * lightweight timeout on one shared queue costs far less than spawning a thread per message or
+   * final} timer is deliberate, justified infrastructure — shared state is allowed only with a
+   * documented performance rationale, and this is it: scheduling — then cancelling on completion —
+   * a lightweight timeout on one shared queue costs far less than spawning a thread per message or
    * per connection, and a watchdog only ever <em>fires</em> on a genuinely stalled write (rare).
    * {@code removeOnCancelPolicy} keeps the queue from accumulating the cancelled timeouts of the
    * overwhelming majority of writes that complete in microseconds. The reference is final and the

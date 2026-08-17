@@ -79,7 +79,8 @@ public final class SodiumEd25519 implements Ed25519.Backend {
    * its {@link ThreadLocal} {@code Scratch} — becomes unreachable. Confined to the owning thread,
    * so no synchronization is needed and the buffers are never shared.
    *
-   * <p>Per-connection <em>virtual</em> threads (the churning relay/sentry path) do <b>not</b> use
+   * <p>Per-connection <em>virtual</em> threads (the churning relay / passive-observer path) do
+   * <b>not</b> use
    * this scratch — see {@link #verify}: they allocate a fresh confined arena per call and free it
    * deterministically, so a flood of short-lived connections cannot accumulate native scratch.
    */

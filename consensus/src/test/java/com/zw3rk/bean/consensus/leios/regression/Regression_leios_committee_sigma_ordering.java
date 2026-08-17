@@ -64,7 +64,7 @@ final class Regression_leios_committee_sigma_ordering {
   }
 
   /**
-   * σ comparison must be exact. At Musashi magnitudes a {@code double} mantissa collapses distinct
+   * σ comparison must be exact. At testnet magnitudes a {@code double} mantissa collapses distinct
    * σ values, which would silently reintroduce the ties this ordering exists to break.
    */
   @Test

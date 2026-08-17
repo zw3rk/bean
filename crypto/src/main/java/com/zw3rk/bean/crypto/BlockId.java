@@ -31,9 +31,9 @@ import java.util.Objects;
  * never compares equal to either even with identical bytes.
  *
  * <p><b>Byte provenance:</b> {@code ofHeader} hashes exactly the bytes it is given; the caller must
- * pass the ORIGINAL tag-24-wrapped header CBOR, never a re-encoding (CLAUDE.md "CBOR-in-CBOR:
- * preserve the original bytes for hashing" — block/header hashes are over the original wrapped
- * bytes).
+ * pass the ORIGINAL tag-24-wrapped header CBOR, never a re-encoding: with CBOR nested in CBOR the
+ * original bytes must be preserved for hashing, because block/header hashes are taken over exactly
+ * those wrapped bytes and any re-encoding can change them.
  */
 public final class BlockId extends ContentBytes {
 

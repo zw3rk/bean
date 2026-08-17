@@ -126,7 +126,7 @@ public record BlockHeader(
    * Fail loudly if this is not a Conway header. {@link #decode} deliberately returns a non-Conway
    * header un-parsed (era index only) so the follower can recognise and <em>skip</em> it (we only
    * fully parse Conway); but the Conway-only fields/hash are meaningless then, so any code that
-   * consumes them must assert Conway first (CLAUDE.md: assert Conway, fail loudly). The message
+   * consumes them must assert Conway first and fail loudly otherwise. The message
    * names the era when the registry knows it (e.g. Dijkstra) rather than printing a bare index.
    */
   public void requireConway() {
@@ -196,7 +196,7 @@ public record BlockHeader(
   }
 
   /**
-   * Decode-tolerant variant of {@link #decode} (SENTRY-9): returns empty when the header CBOR is
+   * Decode-tolerant variant of {@link #decode} (HDR-9): returns empty when the header CBOR is
    * <em>malformed</em> rather than throwing. An unparsed <em>era</em> is <b>not</b> malformed — it
    * decodes to the era sentinel and is returned present (the caller skips it via {@link #isParsed}).
    * A follow loop must call this and {@code continue} on empty, so a single garbage header does not

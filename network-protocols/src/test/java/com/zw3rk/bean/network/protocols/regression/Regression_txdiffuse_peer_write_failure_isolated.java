@@ -65,7 +65,7 @@ import org.junit.jupiter.api.Timeout;
  * TxSubmission2Client#run} caught a {@link MuxException} on the <em>receive</em> side but left the
  * three {@code channel.send(...)} calls (Init / ReplyTxIds / ReplyTxs) unguarded, so a write
  * failure propagated out uncaught and killed the thread. With the single {@code --target} follow
- * that one thread <em>is</em> the producer's diffusion path, so the tx never reached a Musashi
+ * that one thread <em>is</em> the producer's diffusion path, so the tx never reached a testnet
  * forger.
  *
  * <p>The fix is transport-failure isolation, per peer, with no change to diffusion semantics: a

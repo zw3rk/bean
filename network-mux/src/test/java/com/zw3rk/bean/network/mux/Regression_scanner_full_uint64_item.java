@@ -28,7 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * Regression (Musashi respin, WP4) — {@code receiveItem()}'s lenient CBOR scanner rejected any
+ * Regression (Leios-testnet respin, WP4) — {@code receiveItem()}'s lenient CBOR scanner rejected any
  * <b>value</b> argument with the top bit set ({@code 0x1B FFFFFFFFFFFFFFFF} = {@code 2^64-1},
  * negative as a signed long) as "exceeds signed 64-bit scanner bound". But for the value-only
  * majors (0 uint / 1 nint / 7 simple, and a tag number) any unsigned 64-bit argument is perfectly

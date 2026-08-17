@@ -86,7 +86,7 @@ final class Regression_168_header_format_autodetect {
     assertTrue(h12.isDijkstra());
     assertTrue(h12.hasLeiosHeaderExtension(), "a 12-field Dijkstra header IS a 12-field adopt");
 
-    // Negative — the live Musashi rb-81117 10-field header, ns8-wrapped as the follow path sees it.
+    // Negative — the live testnet rb-81117 10-field header, ns8-wrapped as the follow path sees it.
     byte[] ns8_10 =
         new CborWriter()
             .writeArrayHeader(2)

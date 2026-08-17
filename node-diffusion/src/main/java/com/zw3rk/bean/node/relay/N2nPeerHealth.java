@@ -33,15 +33,15 @@ import java.util.stream.Collectors;
 
 /**
  * Unified relay-fleet health probe — package C of the relay-metrics plan ({@code
- * lode/plan/relay-metrics-tracking.md} §C). It replaces the relay app's ad-hoc "one {@code fly ssh}
- * at a time" probe workflow with a first-class, reusable probe: for a set of relay endpoints (per
+ * lode/plan/relay-metrics-tracking.md} §C). It replaces the relay app's ad-hoc "one remote shell at
+ * a time" probe workflow with a first-class, reusable probe: for a set of relay endpoints (per
  * network, per machine) it reports reachability, negotiated version, the served tip, the lag
  * against the fleet-leading tip, and — when supplied — the real external-peer count, then renders a
  * one-screen fleet table.
  *
  * <p>Anycast is misleading (a single dedicated IP routes to the nearest machine), so the fleet is
  * probed the correct way: each machine's own {@code localhost} ports are probed <em>on that
- * machine</em> (over {@code fly ssh}) and the per-machine results are aggregated here. The two
+ * machine</em> (over a remote shell) and the per-machine results are aggregated here. The two
  * halves are:
  *
  * <ul>
@@ -54,9 +54,9 @@ import java.util.stream.Collectors;
  *       the collected {@code ROW} lines from stdin, computes each machine's lag against the per-net
  *       leading tip, prints the fleet table, then a {@code ⑂ FORK} section ({@link #detectForks} —
  *       two or more relays on the same net reporting the <em>same</em> block number with
- *       <em>different</em> tip hashes). Non-{@code ROW} noise (fly ssh banners, blanks) is ignored.
- *       Exits {@value #FORK_EXIT_CODE} when a fork is detected, so {@code make relay-fork-check} /
- *       CI can gate on it.
+ *       <em>different</em> tip hashes). Non-{@code ROW} noise (login banners, blanks) is ignored.
+ *       Exits {@value #FORK_EXIT_CODE} when a fork is detected, so a CI or make gate can key on
+ *       it.
  * </ul>
  *
  * <p>The transport is {@link RelayHealthCheck#probe} verbatim (the same handshake + one ChainSync
@@ -211,7 +211,7 @@ public class N2nPeerHealth {
 
   /**
    * Parse a {@code ROW}-tagged TSV line back to a {@link HealthRow}; {@link Optional#empty()} for
-   * any non-{@code ROW}, blank, or malformed line so fly-ssh banners never become fleet rows.
+   * any non-{@code ROW}, blank, or malformed line so login banners never become fleet rows.
    */
   public static Optional<HealthRow> parseTsv(String line) {
     if (line == null || !line.startsWith(ROW_TAG + "\t")) {
@@ -270,7 +270,7 @@ public class N2nPeerHealth {
    */
   public static String renderTable(List<HealthRow> rows) {
     if (rows.isEmpty()) {
-      return "no relay machines responded — is the fleet up? (make relay-fly-status)\n";
+      return "no relay machines responded — is the relay fleet up and reachable?\n";
     }
     List<HealthRow> sorted = new ArrayList<>(rows);
     sorted.sort(Comparator.comparing(HealthRow::net).thenComparing(HealthRow::region));

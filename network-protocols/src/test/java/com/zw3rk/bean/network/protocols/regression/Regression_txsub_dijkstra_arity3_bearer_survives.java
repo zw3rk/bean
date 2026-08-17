@@ -75,7 +75,7 @@ import org.junit.jupiter.api.Timeout;
  *       <em>additive</em> mempool-pull multiplexed onto the same bearer that carries bean's block
  *       diffusion (ChainSync + BlockFetch). A bad tx from a peer ended the tx-sub responder, and
  *       {@code RelayServer}'s MUX-W2 supervisor then closed the <em>whole</em> mux — killing block
- *       diffusion on that connection. On a live Musashi/Leios producer this destroyed the very
+ *       diffusion on that connection. On a live Leios-testnet producer this destroyed the very
  *       egress path that had delivered bean's one leios block to the network. A tx-submission2
  *       error must drop only the tx-submission2 mini-protocol, never the bearer.
  * </ol>

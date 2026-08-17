@@ -361,22 +361,18 @@ class OnChainScriptDifferentialTest {
         || d.contains("deserial");
   }
 
-  /** Locate the on-chain script corpus (PluC's validation benchmarks), or null. */
+  /**
+   * Locate the on-chain script corpus, or null when it is not configured.
+   *
+   * <p>{@code -Donchain.corpus=<dir>} is the only source. There is deliberately no filesystem
+   * fallback: a machine-specific default would hard-code one developer's layout and resolve nowhere
+   * else, so an unconfigured run would look like a pass instead of the skip it is.
+   */
   private static Path corpusRoot() {
     String override = System.getProperty("onchain.corpus");
     if (override != null && Files.isDirectory(Path.of(override))) {
       return Path.of(override);
     }
-    String home = System.getProperty("user.home");
-    Path bench =
-        Path.of(
-            home,
-            "Projects",
-            "zw3rk",
-            "pluc-claude-code",
-            "data",
-            "plutus-benchmark",
-            "plutus-bench");
-    return Files.isDirectory(bench) ? bench : null;
+    return null;
   }
 }

@@ -21,7 +21,8 @@ import java.io.IOException;
 /**
  * A PROXY protocol header was present on the stream but malformed or truncated. Distinct from
  * {@link ProxyProtocolHeader.Absent} (no header at all): a present-but-broken header is an
- * adversarial or corrupt signal on a listener that expects the fly edge proxy, so the relay rejects
+ * adversarial or corrupt signal on a listener that expects a PROXY-protocol balancer, so the relay
+ * rejects
  * that connection. Extends {@link IOException} so it flows through the accept path's I/O handling,
  * but is caught explicitly before the generic peer-disconnect handling so the rejection is logged.
  */

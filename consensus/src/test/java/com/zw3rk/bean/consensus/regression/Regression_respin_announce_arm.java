@@ -44,7 +44,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Regression (Musashi respin, WP6) — the <b>EB announce arm</b>: header field 11 {@code
+ * Regression (Leios-testnet respin, WP6) — the <b>EB announce arm</b>: header field 11 {@code
  * leios_announcement = [announced_eb(hash32), announced_eb_size(uint32)] / nil} was hard-coded nil
  * (pre-#115), so bean could never put an EB on-chain. A v2 (12-field-header) NON-certifying forge
  * now consults the {@link ForgeLoop.LeiosAnnounceSource} — which forges the EB from the mempool

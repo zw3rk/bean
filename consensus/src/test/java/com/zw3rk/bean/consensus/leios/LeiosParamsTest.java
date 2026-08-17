@@ -72,7 +72,7 @@ final class LeiosParamsTest {
 
   @Test
   void respinVoteWindowIsAnnouncePlus3ToPlus7Inclusive() {
-    // The live Musashi respin parameters (lode/research/leios/respin-wire-2026-07.md): L_hdr=1 ⇒
+    // The live testnet respin parameters (lode/research/leios/respin-wire-2026-07.md): L_hdr=1 ⇒
     // voting opens at announce+3 (lHdrWaitSlots=3), L_vote=4 ⇒ the deadline is announce+7 —
     // upstream LeiosVoting.hs: deadlineSlot = aw + lHdrWaitSlots + lVoteWindowSlots, TooLate when
     // currentSlot > deadlineSlot (i.e. +7 is still IN the window).

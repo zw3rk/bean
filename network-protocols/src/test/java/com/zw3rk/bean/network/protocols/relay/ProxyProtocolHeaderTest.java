@@ -188,7 +188,7 @@ final class ProxyProtocolHeaderTest {
 
   @Test
   void v2LocalCommandIsAddressless() throws Exception {
-    // A v2 LOCAL header (command nibble 0) with an empty address block — a fly health check.
+    // A v2 LOCAL header (command nibble 0) with an empty address block — a balancer health check.
     byte[] meta = {0x20, 0x00, 0x00, 0x00}; // ver=2, cmd=LOCAL, AF_UNSPEC, len=0
     byte[] header = concat(ProxyProtocolHeader.V2_SIGNATURE, meta);
     assertInstanceOf(ProxyProtocolHeader.Local.class, ProxyProtocolHeader.parse(stream(header)));
@@ -214,7 +214,7 @@ final class ProxyProtocolHeaderTest {
 
   @Test
   void aStreamWithoutAPROXYSignatureIsAbsentAndBytesArePushedBack() throws Exception {
-    // A raw mux frame (no PROXY prefix) — a direct 6PN swarm sibling / loopback tunnel peer.
+    // A raw mux frame (no PROXY prefix) — a direct private-network sibling / loopback tunnel peer.
     byte[] mux = {0x00, 0x0F, 0x42, 0x40, 0x00, 0x00, 0x00, 0x2A, 0x11, 0x22, 0x33, 0x44, 0x55};
     PushbackInputStream in = stream(mux);
 

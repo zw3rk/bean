@@ -22,7 +22,8 @@ import java.util.function.BooleanSupplier;
  * The periodic KeepAlive prober every long-lived follow connection runs on its own virtual thread:
  * sleep, then (if still running) rotate a probe, until {@code running} goes false or the connection
  * drops (the probe throws). It exists to single-source the {@code periodicKeepAlive} loop that the
- * relay's three follow shells (and, later, the node + sentry follows) each hand-rolled identically
+ * relay's three follow shells (and, later, the node + observer follows) each hand-rolled
+ * identically
  * (#58 W2.3).
  *
  * <p>The per-connection condition is supplied as {@code running}: an accept-side follow that should

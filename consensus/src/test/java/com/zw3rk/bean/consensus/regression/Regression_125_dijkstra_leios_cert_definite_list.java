@@ -46,14 +46,14 @@ import org.junit.jupiter.api.io.TempDir;
  *
  * <p><b>Format change (updated for #158).</b> This invariant is unchanged; the <em>correct byte</em>
  * that satisfies it changed when the net moved from the {@code leios-node.play.dev.cardano.org}
- * prototype to the live magic-164 <b>Musashi</b> testnet.
+ * prototype to the live magic-164 testnet.
  *
  * <ul>
  *   <li><b>play.dev (original #125).</b> {@code dijkstra.cddl} was {@code leios_cert = []}; the stock
  *       node decoded the field with cborg's {@code decodeListLen}, so the no-cert form had to be an
  *       <b>empty CBOR array</b> ({@code 0x80}) and a bare {@code null} ({@code 0xf6}) threw {@code
  *       "expected list len"}. bean's fix at the time emitted {@code []}.
- *   <li><b>Musashi (current, #158).</b> {@code dijkstra.cddl@leios-prototype} is {@code
+ *   <li><b>The Leios testnet (current, #158).</b> {@code dijkstra.cddl@leios-prototype} is {@code
  *       leios_certificate : leios_certificate/ nil}; the stock node encodes/decodes it with {@code
  *       encodeNullStrictMaybe} / {@code decodeNullStrictMaybe decodeLeiosCert}. So the no-cert form
  *       is now CBOR {@code null} ({@code 0xf6}) — the form every real SPO emits — and a non-{@code
@@ -63,9 +63,9 @@ import org.junit.jupiter.api.io.TempDir;
  *
  * <p>This pins that a bean-forged no-cert arm-8 ranking block emits {@code leios_cert} as the
  * canonical {@code nil} ({@code 0xf6}) and {@code peras_cert} as {@code nil} — the form a stock
- * Musashi node's {@code decodeNullStrictMaybe} reads as "no certificate" — so a stock node can
+ * testnet node's {@code decodeNullStrictMaybe} reads as "no certificate" — so a stock node can
  * block-fetch bean's RBs. (The {@code strictMaybe}-lenient decoder still accepts a legacy {@code []}
- * too, so following an old peer stays robust; see #158 for the canonical-form / KleioScan angle.)
+ * too, so following an old peer stays robust; see #158 for the canonical-form / explorer angle.)
  */
 final class Regression_125_dijkstra_leios_cert_definite_list {
 
@@ -117,7 +117,7 @@ final class Regression_125_dijkstra_leios_cert_definite_list {
     byte[] leiosCert = segs.get(4);
     byte[] perasCert = segs.get(5);
 
-    // leios_cert MUST be the canonical Musashi `leios_certificate/ nil` no-cert form: CBOR null
+    // leios_cert MUST be the canonical testnet `leios_certificate/ nil` no-cert form: CBOR null
     // (0xf6), which a stock node's `decodeNullStrictMaybe` reads as SNothing (no cert). NOT the old
     // play.dev empty-array [] (0x80), which is routed to `decodeLeiosCert` and rejected (#158).
     assertEquals(1, leiosCert.length, "leios_cert is a single byte");

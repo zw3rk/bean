@@ -40,7 +40,7 @@ import org.junit.jupiter.api.Test;
  * is indefinite — block 67555) left the leios producer STILL stuck one block behind, now
  * VERIFY-failing an <b>INDEFINITE-committed</b> block (block 66035's class).
  *
- * <p><b>The mixed chain.</b> magic-164 (Musashi) is mixed-convention: bean forges
+ * <p><b>The mixed chain.</b> magic-164 is mixed-convention: bean forges
  * <em>definite</em>-committed blocks; the Haskell node forges <em>indefinite</em>-committed ones
  * (its {@code encodeSeq}/verbatim {@code MemoBytes} rule, threshold 23). A definite-only verify —
  * canonicalise the wire body to definite, then compare to the committed header hash — accepts

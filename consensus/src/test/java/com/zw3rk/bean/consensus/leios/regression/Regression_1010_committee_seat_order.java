@@ -44,8 +44,9 @@ import org.junit.jupiter.api.Test;
  * <p><b>Why the default must stay ASCENDING.</b> {@code voter_id} names a pool positionally, so a
  * direction disagreement makes bean's votes resolve to the wrong key at every peer and vice versa —
  * nothing verifies in either direction. #1010's PRs were still OPEN and unmerged on 2026-08-08, so
- * live Musashi runs the ascending rule; flipping unconditionally would break voting today. The flag
- * exists so the flip is a deploy-time decision taken in lockstep with the testnet rollout.
+ * the live testnet runs the ascending rule; flipping unconditionally would break voting today.
+ * The flag exists so the flip is a deploy-time decision taken in lockstep with the testnet
+ * rollout.
  */
 final class Regression_1010_committee_seat_order {
 
@@ -71,7 +72,7 @@ final class Regression_1010_committee_seat_order {
   }
 
   @Test
-  @DisplayName("(+) default is ASCENDING — unchanged from what live Musashi runs today")
+  @DisplayName("(+) default is ASCENDING — unchanged from what the live testnet runs today")
   void defaultSeatOrderIsAscendingAndUnchanged() {
     assertEquals(
         SeatOrder.ASCENDING,

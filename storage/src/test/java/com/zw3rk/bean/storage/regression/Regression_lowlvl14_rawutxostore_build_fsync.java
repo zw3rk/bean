@@ -36,8 +36,9 @@ import org.junit.jupiter.api.io.TempDir;
  * to the physical medium is <i>not</i> observable in-process (only a real power loss distinguishes
  * page-cache from platter), and a force-counter/spy would need a production seam that exceeds the
  * conservative "add the missing fsync only" scope (and, for a static factory, would introduce
- * mutable static state — banned by CLAUDE.md). So this is the closest deterministic proxy: it pins
- * the durability <i>post-condition</i> the fsync hardens — that when {@code build} returns, both
+ * mutable static state, which this codebase does not allow). So this is the closest deterministic
+ * proxy: it pins the durability <i>post-condition</i> the fsync hardens — that when {@code build}
+ * returns, both
  * files are already fully written on disk (exact sizes for the fixed record layout) and re-openable
  * byte-exact. The fsync call itself is verified by parity with the reviewed {@code UtxoRun.build}
  * reference; this test guards that build never returns a short/partial store.

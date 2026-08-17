@@ -27,14 +27,14 @@ import java.util.OptionalInt;
 
 /**
  * The Leios voting committee for an epoch. Selection covers the coverage target {@code σ_c} by
- * cumulative stake (the Fait-Accompli truncation — with {@code σ_c = 1/1}, the live Musashi respin
+ * cumulative stake (the Fait-Accompli truncation — with {@code σ_c = 1/1}, the live testnet respin
  * setting, <b>every</b> {@code nesPd} entry is on the committee, zero-stake entries included: the
  * upstream "everyone votes" scheme, {@code mkCommitteeEveryoneVotes} over {@code nesPd}, applies no
  * truncation and {@code calculatePoolDistr'} seats any snapshot pool with {@code spssNumDelegators
  * > 0} even at stake 0 — WP12). There is <b>no per-EB lottery</b> — selection is deterministic from
  * the epoch-boundary stake distribution.
  *
- * <p><b>voter_id order (Musashi respin, prototype-2026w27).</b> A member's {@code voter_id} is its
+ * <p><b>voter_id order (testnet respin, prototype-2026w27).</b> A member's {@code voter_id} is its
  * index in the committee sorted <b>ASCENDING by the RELATIVE stake σ</b> — the ledger's {@code
  * individualPoolStake} out of {@code nesPd}, NOT the absolute lovelace total, which is a different
  * quantity that ranks pools differently — ties in ascending unsigned pool-id byte order: the
@@ -96,7 +96,7 @@ public final class LeiosCommittee {
    * seated</b> — the upstream "everyone votes" scheme applies NO truncation over {@code nesPd}
    * ({@code mkCommitteeEveryoneVotes}), and {@code nesPd} DOES carry zero-stake entries: {@code
    * calculatePoolDistr'} seats every snapshot pool with {@code spssNumDelegators > 0} even at stake
-   * 0 (WP12 — the live Musashi committee's seat 0 is a pool with {@code active_stake = 0}; dropping
+   * 0 (WP12 — the live testnet committee's seat 0 is a pool with {@code active_stake = 0}; dropping
    * it shifted every positional {@code voter_id} above it and no vote verified in either
    * direction). {@code distribution} need not be sorted; duplicate pool ids (⇒ duplicate derived
    * voting vkeys) are dropped keeping the <b>first occurrence</b> (upstream {@code nubBy}, first
@@ -119,7 +119,7 @@ public final class LeiosCommittee {
    * <ul>
    *   <li><b>ASCENDING</b> — relative stake ascending, ties by ascending unsigned pool id. The
    *       pre-#1010 rule, mirroring upstream's {@code sortOn voterWeight} over a pool-id-ordered
-   *       map. <b>This is what live Musashi runs today</b> and is the compiled default.
+   *       map. <b>This is what the live testnet runs today</b> and is the compiled default.
    *   <li><b>DESCENDING</b> — relative stake descending, same tie-break. ouroboros-leios#1010
    *       replaces {@code mkCommitteeEveryoneVotes} with {@code selectCommitteeByStake}, which is
    *       {@code sortOn (Down . snd)} and takes the shortest prefix reaching σ_c; the resulting

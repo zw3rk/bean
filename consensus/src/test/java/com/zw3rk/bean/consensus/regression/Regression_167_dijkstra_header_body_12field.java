@@ -56,7 +56,7 @@ import org.junit.jupiter.api.io.TempDir;
  * <p>This pins the <b>safe-prep</b> contract:
  *
  * <ul>
- *   <li>(a) the decoder accepts BOTH the live-Musashi 10-field header AND the #2102 12-field
+ *   <li>(a) the decoder accepts BOTH the live-testnet 10-field header AND the #2102 12-field
  *       golden;
  *   <li>(b) the 12-field {@code header_body} re-encodes byte-exact vs the #2102 golden;
  *   <li>(c) FLAG OFF (the default): a forged Dijkstra header is a 10-field header, byte-identical
@@ -67,8 +67,9 @@ import org.junit.jupiter.api.io.TempDir;
  *       10-field forge.
  * </ul>
  *
- * <p>Goldens: {@code header-dijkstra-10field.cbor} (the live Musashi {@code rb-81117} ranking-block
- * header) and {@code header-dijkstra-12field*.cbor} (ported from the ouroboros-consensus #2102
+ * <p>Goldens: {@code header-dijkstra-10field.cbor} (the live testnet {@code rb-81117}
+ * ranking-block header) and {@code header-dijkstra-12field*.cbor} (ported from the
+ * ouroboros-consensus #2102
  * {@code CardanoNodeToNodeVersion2/Header_Dijkstra} golden — {@code leios_certified = true}, a
  * present {@code leios_announcement = [hash32, 123]}).
  */
@@ -92,7 +93,7 @@ final class Regression_167_dijkstra_header_body_12field {
 
   @Test
   void decodesBothTheOld10FieldAndTheNew12FieldDijkstraHeader() throws IOException {
-    // 10-field — the live Musashi rb-81117 ranking-block header. No Leios extension.
+    // 10-field — the live testnet rb-81117 ranking-block header. No Leios extension.
     PraosHeader h10 = PraosHeader.decode(fixture("/leios/header-dijkstra-10field.cbor"));
     assertEquals(448, h10.kesSignature().length, "Sum6KES signature is 448 bytes");
     assertFalse(h10.leiosCertified(), "10-field header has no leios_certified (default false)");
@@ -240,7 +241,7 @@ final class Regression_167_dijkstra_header_body_12field {
     assertFalse(
         Arrays.equals(hbOn, hbOff), "the 12-field header_body differs from the 10-field one");
     assertEquals(0x8a, hbOff[0] & 0xFF);
-    // The shared identity fields are unchanged (same forge inputs). NB (Musashi respin,
+    // The shared identity fields are unchanged (same forge inputs). NB (Leios-testnet respin,
     // lode/research/leios/respin-wire-2026-07.md): the 12-field header now PAIRS with the
     // 4-element non-segwit block_body — so block_body_size and block_body_hash legitimately
     // differ from the flag-OFF (segwit) forge; compare the remaining fields structurally.

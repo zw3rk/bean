@@ -49,7 +49,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * Regression (observed live, ZW3RK mainnet cutover 2026-07-19): stock cardano-node relays advertise
+ * Regression (observed live, mainnet cutover 2026-07-19): stock cardano-node relays advertise
  * a transaction's {@code SizeInBytes} counting the <b>HardFork era arm</b> {@code [eraIndex,
  * #6.24(bstr .cbor tx)]} — 2 bytes more (array header + small-int era index) than bean's model
  * {@code txWireSize = innerLen + tag-24 overhead}, which deliberately excludes the arm (see

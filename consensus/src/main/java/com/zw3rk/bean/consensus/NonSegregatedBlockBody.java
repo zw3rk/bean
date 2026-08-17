@@ -47,7 +47,7 @@ import java.util.Optional;
  * StrictMaybe}, absent ⇒ CBOR {@code nil}). An earlier bean model omitted {@code leios_certificate}
  * (a 3-field body); this now matches upstream so a non-segregated Dijkstra body round-trips its
  * trailing {@code peras_certificate : nil}. NB: this is the forward non-segregated shape; the live
- * Musashi forge still emits the segregated 6-segment ranking block ({@link
+ * Leios-testnet forge still emits the segregated 6-segment ranking block ({@link
  * com.zw3rk.bean.consensus.leios.DijkstraBlock}), which already carries both cert slots.
  *
  * <p>The transactions are <b>not segregated</b> into parallel witness arrays — each {@code

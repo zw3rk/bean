@@ -351,7 +351,7 @@ public final class TxSubmission2Server {
 
   /**
    * The HardFork era arm {@code [eraIndex, …]} around a tx on the wire: 1-byte array header + the
-   * 1-byte small-int era index. Stock cardano-nodes (observed 10.7/11.0, all three ZW3RK mainnet
+   * 1-byte small-int era index. Stock cardano-nodes (observed 10.7/11.0, all three upstream mainnet
    * relays, 2026-07-19) advertise the tx {@code SizeInBytes} <em>including</em> this arm — exactly
    * {@link TxSubmission2#txWireSize} + 2 — while bean's model excludes it (the #127 ledger
    * accounting). Both are accepted as exact.
@@ -379,7 +379,7 @@ public final class TxSubmission2Server {
       long arity = reader.readArrayHeader();
       // A standalone transaction is either the Conway 4-element [body, witness_set, is_valid,
       // auxiliary_data/null] or the Dijkstra 3-element [body, witness_set, auxiliary_data/null].
-      // Dijkstra (pv-12, e.g. the live Musashi/Leios net) dropped the top-level is_valid bool to
+      // Dijkstra (pv-12, e.g. the live Leios-testnet net) dropped the top-level is_valid bool to
       // the block-level invalid_transactions. transaction_body is the FIRST element in BOTH, so the
       // txid Blake2b256(body) is identical across the fork. Accept both arities so a live Dijkstra
       // peer's arity-3 tx is handled per its era, not mis-treated as a (fatal) protocol violation.

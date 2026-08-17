@@ -158,7 +158,7 @@ final class DijkstraBlockTest {
     assertEquals(1689116, rb.header().slot(), "slot from the Praos header");
     assertEquals(0, rb.transactionCount(), "block 81117 carries no transactions");
     // This golden is a real capture from the *superseded* play.dev prototype, whose no-cert form was
-    // `leios_cert = []` (0x80): seg4 here is 0x80, seg5 (peras_cert) is nil (0xf6). (Musashi later
+    // `leios_cert = []` (0x80): seg4 here is 0x80, seg5 (peras_cert) is nil (0xf6). (The testnet later
     // moved to the canonical `leios_certificate/ nil`, so bean now forges nil — #158.) The lenient
     // strictMaybe decoder maps both `[]` and nil to "no cert", so carriesLeiosCert() is false for
     // this legacy [] too. (The EB announcement is in the Praos header, not the body — see

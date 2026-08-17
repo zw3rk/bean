@@ -28,7 +28,7 @@ import java.util.Optional;
  * --relay-auth-cert} hex files.
  *
  * <p><b>RELAY-4 (robustness).</b> The relay-auth cert gates <em>only</em> relay egress: the
- * producer dialing its fly relays to serve its chain ({@link RelayUpstreamClient}). It is
+ * producer dialing its relays to serve its chain ({@link RelayUpstreamClient}). It is
  * orthogonal to forging, chain-follow and the N2C surface. So a stale / garbage / legacy-v1 cert —
  * the documented lockstep-deploy footgun, a bundle that needs a v2 cert meeting a v1 cert on disk —
  * must never take the whole producer down. Yet {@link RelayAuthCert#decode} throws on such a cert,
@@ -38,8 +38,7 @@ import java.util.Optional;
  * <p>{@link #load} therefore catches every load/decode/hex/config failure, emits a loud 🔐 ALARM
  * naming the reason, and returns {@link Optional#empty()} rather than throwing — so the caller
  * skips egress and keeps the node up. This mirrors the relay side, which already
- * rejects-and-continues on a bad cert (making the producer side symmetric). See {@code
- * lode/reports/2026-07-13-node-relay-sentry-deep-review.md} (RELAY-4).
+ * rejects-and-continues on a bad cert (making the producer side symmetric).
  *
  * <p>The secret is defensively copied on construction and access. It is passed only to the egress
  * serve path and never logged.

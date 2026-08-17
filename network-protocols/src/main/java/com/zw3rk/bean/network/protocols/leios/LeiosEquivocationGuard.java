@@ -30,7 +30,8 @@ import java.util.Set;
  * from the split.
  *
  * <p>This tracks the EB hashes seen per slot and answers "is this slot equivocated?" / "should I
- * relay this EB?". <b>Mutable, confined</b> (not thread-safe; guard externally), per CLAUDE.md.
+ * relay this EB?". <b>Mutable, confined</b>: mutable state is permitted only when it stays
+ * confined to one owner, so this type is not thread-safe and callers must guard it externally.
  * Pure, freeze-independent.
  */
 public final class LeiosEquivocationGuard {

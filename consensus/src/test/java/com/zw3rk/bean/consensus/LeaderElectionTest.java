@@ -128,7 +128,7 @@ final class LeaderElectionTest {
 
   @Test
   void leaderProbabilityMatchesTheDocumentedSigma114Thresholds() {
-    // Cross-checks Regression_114's own worked numbers for crimsonpool (F = 9/10): the true σ =
+    // Cross-checks Regression_114's own worked numbers for that pool (F = 9/10): the true σ =
     // 6/10 gives p ≈ 0.749; the under-counted σ = 1/10 gives p ≈ 0.206 — the exact band the #114
     // false-reject lived in.
     Ratio f = Ratio.of(9, 10);

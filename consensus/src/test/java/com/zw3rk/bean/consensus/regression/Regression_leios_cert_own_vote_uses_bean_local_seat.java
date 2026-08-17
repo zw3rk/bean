@@ -35,10 +35,10 @@ import java.util.function.ToLongFunction;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression (Musashi network-wide crash, 2026-08-02T10:23:05Z) — <b>bean embedded a Leios
+ * Regression (Leios-testnet-wide crash, 2026-08-02T10:23:05Z) — <b>bean embedded a Leios
  * certificate whose signers bitfield mixes TWO committee index spaces, so the aggregate verifies
  * under NO committee. Upstream {@code LedgerDB.Forker.applyBlock} hit a hard {@code error} on the
- * resulting {@code InvalidSignature} and every Musashi node crashed on chain selection.</b>
+ * resulting {@code InvalidSignature} and every Leios-testnet node crashed on chain selection.</b>
  *
  * <p>Offending block: {@code 98458}, slot {@code 2802185}, hash {@code 0e564d4ef4f7ee10…},
  * certifying announcing RB {@code 5a0e1dfeaff0…} (slot 2802151) from a tally of 22 signers, 6 of
@@ -249,7 +249,7 @@ final class Regression_leios_cert_own_vote_uses_bean_local_seat {
     // Before the fix the bitfield was a chimera of bean's LOCAL seat 0 (naming N3 on the network, a
     // pool that never signed) and NETWORK seats, giving [0,3,4,5,6,7,8,9,10,11]. The network's
     // verifier aggregated N3's key against a sum lacking N3's signature — InvalidSignature, the
-    // hard error that crashed every Musashi node. That is block 98458 exactly.
+    // hard error that crashed every Leios-testnet node. That is block 98458 exactly.
     //
     // Recovery firing proves the two orderings differ here, so bean's own seat is not a network
     // seat and that one bit is dropped. Every remaining bit came off the wire in network space, so

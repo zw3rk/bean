@@ -63,8 +63,8 @@ final class EpochScheduleTest {
   }
 
   @Test
-  void leiosMusashiIsAFromGenesisSchedule() {
-    // magic-164 "Musashi Dojo" is a from-genesis Praos testnet: no Byron prefix, 86400-slot epochs
+  void leiosTestnetIsAFromGenesisSchedule() {
+    // The magic-164 Leios testnet is a from-genesis Praos testnet: no Byron prefix, 86400-slot epochs
     // from slot 0 (its shelley-genesis epochLength = 86400), so its named schedule is byte-identical
     // to fromGenesis(86400). Restored after the B3 refactor dropped the "leios" case — the drop
     // crashed the from-genesis producer, which builds a LeadershipScheduleProvider via
