@@ -49,7 +49,7 @@ public final class LivenessShedController {
   /** How many times the shed has been engaged (observability — a monotone incident count). */
   private final AtomicLong engagements = new AtomicLong();
 
-  /** Wall-clock millis of the most recent engagement (0 until first engaged). */
+  /** The watchdog-clock instant of the most recent engagement (0 until first engaged). */
   private volatile long engagedAtMillis;
 
   /** Whether tx-diffusion is currently being shed (read by every {@code MempoolTxProvider}). */
@@ -88,7 +88,11 @@ public final class LivenessShedController {
     return engagements.get();
   }
 
-  /** Wall-clock millis of the most recent engagement, or 0 if never engaged (observability). */
+  /**
+   * The watchdog-clock instant of the most recent engagement, or 0 if never engaged
+   * (observability). Whatever clock the follow loop drives the liveness watchdog on — monotonic
+   * millis since BEAN-ADR-20260817-20 — so it is a relative instant, not a timestamp.
+   */
   public long engagedAtMillis() {
     return engagedAtMillis;
   }

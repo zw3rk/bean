@@ -21,8 +21,8 @@ package com.zw3rk.bean.node;
  * advancing <em>while the node is otherwise busy</em> — a non-empty mempool driving wall-to-wall
  * TxSubmission2 diffusion — so consensus is starved by best-effort work rather than by any
  * network-delivery problem. A ~57 tx/s flood froze a live leios producer's follow/adoption this way
- * while the log was wall-to-wall {@code [txsub]}. NEITHER
- * pre-existing follow watchdog fired — the {@link FollowStallWatchdog} / partition watch key on
+ * while the log was wall-to-wall {@code [txsub]}. NEITHER pre-existing follow watchdog fired — the
+ * {@link FollowStallWatchdog} / partition watch key on
  * <em>delivery droughts</em> (no peer offering, or zero network deliveries), and {@link
  * AdoptStuckWatchdog} keys on <em>peers-ahead-but-cannot-adopt</em>. This is the missing THIRD
  * class: the node is neither in a drought nor unable to adopt — it is too busy diffusing to make
@@ -102,7 +102,9 @@ final class LivenessWatchdog {
    * @param windowMillis how long the tip may stay frozen WHILE the node is busy before a
    *     self-inflicted stall is declared
    * @param tipVersion the current {@code ChainDb.tipVersion()} baseline
-   * @param nowMillis the current wall-clock millis baseline
+   * @param nowMillis the monotonic watchdog-clock baseline (see {@code
+   *     MultiPeerFollower.watchdogNowMillis}) — NOT the wall clock: this window feeds a statistical
+   *     claim about the network, so an NTP step must not be able to manufacture or disarm a stall
    */
   LivenessWatchdog(long windowMillis, long tipVersion, long nowMillis) {
     this.windowMillis = windowMillis;
@@ -133,7 +135,7 @@ final class LivenessWatchdog {
    * @param busy whether the node is under diffusion load (a non-empty mempool)
    * @param corroborated whether block evidence says the frozen tip is a real stall rather than
    *     ordinary inter-block variance (see {@code MultiPeerFollower.livenessCorroborated})
-   * @param nowMillis current wall-clock millis
+   * @param nowMillis the monotonic watchdog clock (see {@code MultiPeerFollower.watchdogNowMillis})
    */
   boolean stalled(long tipVersion, boolean busy, boolean corroborated, long nowMillis) {
     if (tipVersion != lastTipVersion || !busy) {

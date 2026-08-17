@@ -1800,7 +1800,7 @@ public final class MultiPeerFollower {
     // force-reconnect to break it (the BEAN6 4400466 wedge sat ~6 min frozen this way).
     FollowStallWatchdog watchdog =
         new FollowStallWatchdog(
-            STALL_RECOVERY_MILLIS, chainDb.tipVersion(), System.currentTimeMillis());
+            STALL_RECOVERY_MILLIS, chainDb.tipVersion(), watchdogNowMillis());
     // #177 (recalibrated to peer-ahead-by-height): a SECOND, faster watchdog that fires only when
     // the frozen tip is ALSO behind a peer BY HEIGHT — a validated peer candidate is at a strictly
     // greater block number than our adopted tip, so blocks exist we are not fetching. This is the
@@ -1815,7 +1815,7 @@ public final class MultiPeerFollower {
     // Reuses the exact FollowStallWatchdog state machine.
     FollowStallWatchdog fastPeerAheadWatchdog =
         new FollowStallWatchdog(
-            STALL_PEER_AHEAD_RECOVERY_MILLIS, chainDb.tipVersion(), System.currentTimeMillis());
+            STALL_PEER_AHEAD_RECOVERY_MILLIS, chainDb.tipVersion(), watchdogNowMillis());
     // The adopt-stuck watchdog — DISTINCT from the reconnect watchdogs above (which key on delivery
     // droughts). This one fires when peers ARE ahead but we cannot ADOPT their chain (a body-hash
     // VERIFY-FAIL / CANNOT_FETCH), the class that stranded a leios producer ~223 blocks behind with
@@ -1833,7 +1833,7 @@ public final class MultiPeerFollower {
     // mempool depth, a signal none of the other watchdogs look at, so the classes never mask.
     LivenessWatchdog livenessWatchdog =
         new LivenessWatchdog(
-            LIVENESS_STALL_WINDOW_MILLIS, chainDb.tipVersion(), System.currentTimeMillis());
+            LIVENESS_STALL_WINDOW_MILLIS, chainDb.tipVersion(), watchdogNowMillis());
     // #28 (Track B) the delivery-drought-while-busy watchdog — the SIXTH stall class, DISTINCT from
     // the five above. It reuses the FollowStallWatchdog state machine (like #177's fast watchdog),
     // but its gate is "busy + no-peer-ahead + fresh spares reachable" and its action is an ADDITIVE
@@ -1844,7 +1844,7 @@ public final class MultiPeerFollower {
     // spares exist to reach for).
     FollowStallWatchdog deliveryDroughtWatchdog =
         new FollowStallWatchdog(
-            STALL_DELIVERY_DROUGHT_MILLIS, chainDb.tipVersion(), System.currentTimeMillis());
+            STALL_DELIVERY_DROUGHT_MILLIS, chainDb.tipVersion(), watchdogNowMillis());
     // #88: tick on the fast HEALTH cadence (seconds), not the slow reconcile cadence. Each tick
     // evicts peers that fell behind the field / went silent and tops up at once; the full
     // re-select still runs every reconcileMillis; the 150 s watchdog is now only a global backstop.
@@ -1885,6 +1885,10 @@ public final class MultiPeerFollower {
     while (running.getAsBoolean()) {
       reconcileTicks.incrementAndGet(); // FOLLOW-9: recovery-loop liveness heartbeat
       long now = System.currentTimeMillis();
+      // BEAN-ADR-20260817-20: the tip-freeze WINDOWS run on a monotonic clock. `now` above stays
+      // wall-clock for log stamps and for the cross-thread delivery/adopt stamps (see
+      // watchdogNowMillis for why those cannot move yet).
+      long watchdogNow = watchdogNowMillis();
       // adoption-latency.md Part B / Increment 1: emit the field's tip-delivery p50/p95 at most
       // once
       // per TIP_LAG_LOG_MILLIS — always on (measurement), so operators can watch whether the lag is
@@ -1968,7 +1972,7 @@ public final class MultiPeerFollower {
       // forceReconnectAll and tear down every follow + diffusion session during the height race.
       boolean peerAheadForAFullTick = peerAheadPersisted(peerAhead, prevFastPeerAhead);
       prevFastPeerAhead = peerAhead;
-      if (watchdog.stalled(stallTipVersion, !threads.isEmpty(), now)) {
+      if (watchdog.stalled(stallTipVersion, !threads.isEmpty(), watchdogNow)) {
         // #136: prefer preserving diffusion over the blunt reconnect — a blanket reconnect on a
         // quiet stall (every peer caught up to us) gets nothing new and tears down our outbound
         // diffusion duplexes, so a forge right after lands 0-pull → born-orphan. BUT a quiet stall
@@ -2059,7 +2063,7 @@ public final class MultiPeerFollower {
       // that reconnect-thrashed on ordinary gaps. Runs independently of the generic watchdog above
       // (its own frozen-window state), so a reconnect it takes advances the tip and resets both.
       if (fastPeerAheadWatchdog.stalled(
-          stallTipVersion, !threads.isEmpty() && peerAheadForAFullTick, now)) {
+          stallTipVersion, !threads.isEmpty() && peerAheadForAFullTick, watchdogNow)) {
         System.err.printf(
             "[multipeer] STALL(peer-ahead): tip block %d frozen >=%ds while a peer holds a"
                 + " validated chain at block %d — the network moved past us; forcing reconnect to"
@@ -2148,8 +2152,8 @@ public final class MultiPeerFollower {
           // One recovery per drought window: restart this window, and give the tipVersion-keyed
           // watchdogs a fresh window too so the blunt recoveries never stack within a few ticks.
           lastNetworkDelivery = new NetworkDeliveryStamp(now, beanTipBlockNoNow);
-          watchdog.restartWindow(now);
-          fastPeerAheadWatchdog.restartWindow(now);
+          watchdog.restartWindow(watchdogNow);
+          fastPeerAheadWatchdog.restartWindow(watchdogNow);
         }
       }
       // ADOPT-STUCK WATCH (the peers-advance-while-we-cannot-adopt class; the fourth, adopt-keyed
@@ -2185,7 +2189,7 @@ public final class MultiPeerFollower {
           mempoolDepth.getAsInt(),
           beanTipBlockNoNow,
           bestPeerBlockNoNow,
-          now);
+          watchdogNow);
       // #28 (Track B) DELIVERY-DROUGHT WATCH (re-diversify rather than park on silent bearers; the
       // sixth, delivery-keyed watchdog and the ingress-side complement of #23). When the adopted
       // tip is frozen WHILE the node is busy (a non-empty mempool) and NO peer is ahead by height,
@@ -2210,11 +2214,15 @@ public final class MultiPeerFollower {
           deliveryDroughtWatchdog,
           stallTipVersion,
           mempoolDepth.getAsInt() > 0,
+          // Deliberately the RAW sample, not the FOLLOW-4-filtered one the two reconnect gates take
+          // (BEAN-ADR-20260817-07). Here peer-ahead appears NEGATED (`!peerAhead` is a precondition),
+          // so the raw sample is the STRICTER input: a transient lead resets this window and
+          // suppresses a top-up, whereas filtering would let the gate hold more often and fire MORE.
           peerAhead,
           connectedNow > 0,
           connectedNow,
           spareNow,
-          now)) {
+          watchdogNow)) {
         // Force the next reconcile cycle (≤ one health tick away) to top up NOW — reaching for the
         // reachable spares — instead of waiting out the reconcile cadence, so a collapsed follow
         // re-diversifies promptly. Purely additive: reconcile only STARTS threads for spares not
@@ -2465,7 +2473,7 @@ public final class MultiPeerFollower {
    * @param ourTipBlockNo bean's adopted tip block number ({@link Long#MIN_VALUE} if none)
    * @param bestPeerBlockNo the highest validated cross-peer candidate ({@link Long#MIN_VALUE} if
    *     none) — the same non-inflatable signal #177 and {@link #stallResponse} read
-   * @param now current wall-clock millis
+   * @param now the monotonic watchdog clock ({@link #watchdogNowMillis}), not the wall clock
    * @return whether the alarm fired on this tick
    */
   boolean livenessTick(
@@ -2593,7 +2601,7 @@ public final class MultiPeerFollower {
    * @param connectedCount the connected follow-peer count (for the gauge/alarm)
    * @param spareCount the number of reachable fresh spares not currently followed (banned/cooling
    *     excluded)
-   * @param now current wall-clock millis
+   * @param now the monotonic watchdog clock ({@link #watchdogNowMillis}), not the wall clock
    * @return whether a re-diversifying top-up should be forced this tick
    */
   boolean deliveryDroughtTick(
@@ -3582,6 +3590,41 @@ public final class MultiPeerFollower {
     return consecutiveQuietStalls > STALL_PRESERVE_QUIET_WINDOWS
         ? StallResponse.RECONNECT_ESCALATED
         : StallResponse.PRESERVE_DIFFUSION;
+  }
+
+  /**
+   * BEAN-ADR-20260817-20: the clock the tip-freeze watchdog WINDOWS are measured on — monotonic, so a
+   * window is a duration and not a difference between two wall-clock readings.
+   *
+   * <p><b>The hazard this closes.</b> Every watchdog window used {@code System.currentTimeMillis()}.
+   * That is tolerable for a bare timer and is not for {@link #livenessCorroborated}, which converts
+   * the elapsed value into a <em>statistical claim about the network</em>: a forward NTP step of
+   * ≥ 240 s with a non-empty mempool makes {@code f × frozenSeconds ≥ 12} true and logs a 240 s
+   * consensus stall that never happened, engaging the shed. A backward step is the mirror image — it
+   * disarms the 75 s #23 window and the 150 s stall watchdog for its duration. This repository has
+   * already lost an epoch's block to wall-clock gating (#201), and the txsub2 path is the in-repo model
+   * to copy ({@code TxIngestActivity} takes {@code System::nanoTime}).
+   *
+   * <p><b>Scope, and what deliberately still uses the wall clock.</b> The four tip-freeze windows
+   * (#69/#136, #177, #23, #28) are driven entirely from the follow loop, so moving them is
+   * self-contained. Two clocks are NOT moved here:
+   *
+   * <ul>
+   *   <li>the partition watch and its forge-veto anchor, because {@code NetworkDeliveryStamp.atMillis}
+   *       is written from the peer threads AND read by {@link ForgeSyncGate#aheadOnPrivateFork} against
+   *       a caller-supplied wall-clock now — a forge-veto contract that has to move in one piece, with
+   *       its own tests;
+   *   <li>{@link AdoptStuckWatchdog}, whose tick compares the same wall-clock {@code AdoptOutcomeStamp}
+   *       written by the peer threads. Its action is an alarm, never a reconnect, so a clock step
+   *       misreports rather than misacts.
+   * </ul>
+   *
+   * <p>Log stamps stay on the wall clock, which is what they are for. No expression mixes the two:
+   * the loop keeps {@code now} for stamps and logs and {@code watchdogNow} for windows, and nothing
+   * subtracts one from the other.
+   */
+  static long watchdogNowMillis() {
+    return System.nanoTime() / 1_000_000L;
   }
 
   /**
