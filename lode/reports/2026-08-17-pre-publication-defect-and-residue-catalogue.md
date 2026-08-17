@@ -35,14 +35,16 @@ confirming read before the fix. Severity: **Blocker** = corrupts chain state / l
 a secret; **High** = reachable correctness/liveness/consensus defect; **Medium** = needs unusual
 conditions; **Low** = hygiene.
 
-**Coverage gap (must re-run):** three reviewers hit the provider session limit before delivering —
-**node-app boot/config** (`FullNodeMain`, `NodeConfig`, `localclient/` N2C server), **ledger-conway**
-(the 98k-line Conway tx/value/fee/cert/deposit/governance validator — the single largest consensus
-surface), and **plutus-uplc** (CEK machine, cost model / ExBudget, flat decoder). The Conway *nonce*
-evolution and *UtxoBlockDiff* paths were cross-checked by the consensus and storage reviewers and are
-clean; the Conway *duplicate-map-key* guard was confirmed present by the Dijkstra reviewer; the Plutus
-*secp256k1 ECDSA* builtin is A-HIGH-01 below. But the bulk of Conway phase-1 validation and the Plutus
-evaluator/cost model are **unreviewed** — re-run those three after the limit resets before publishing.
+**Coverage.** Three reviewers initially died on the provider session limit and were resumed; two have
+since delivered (ledger-conway, node-app boot/config + localclient). **Still outstanding:**
+
+- **plutus-uplc** — CEK machine, cost model / ExBudget, flat decoder: **review in flight**, not yet
+  reported. The only Plutus finding so far is A-HIGH-01 (found from the crypto side).
+- **ledger-conway `src/test` vacuity sweep** — the sub-reviewer's report was lost with the session
+  that died; re-run. Also unreviewed in that module: `Mempool` beyond the admission/validate path,
+  `LedgerSnapshotCodec`/`Reader`, `HardForkApplyTxErrCodec`, `ScriptContextBuilder`,
+  `LedgerIndexingProjection`, `RatifyLoop`/`GovernanceEnactment`.
+- **node-app `p2p/` (9 files), `relay/`, `bench/`, `genesis/`** — delegated, never returned.
 
 ## A.1 New findings — High (consensus / liveness reachable)
 
@@ -69,6 +71,35 @@ Leios/Dijkstra/Musashi path** (flag- or testnet-gated today, but ships in the ar
   URL), `Governance.java:590` (anchor URL). Bean can admit/forge a tx the network rejects. **Fix:**
   decode with a strict `CharsetDecoder` (`REPORT`) and throw `CborException` on malformed input; add an
   invalid-UTF-8 reject test (none exists in `cbor/src/test`).
+
+- **A-HIGH-12 [V] — every Conway credential decoder treats an unknown type tag as a *key* credential
+  and ignores the array arity.** `ConwayTx.readCredentialValue:760-765` (`r.readArrayHeader();` return
+  discarded; `new Credential(type == 1, hash)` ⇒ tags `2 … 2^64-1` all become key-hash), replicated at
+  `DelegationCerts.java:173-178`, `StakeDelegationCerts.java:581-586`, `Governance.java:533-537`,
+  `SnapshotGovStateLoader.java:307`, `SnapshotLoader.java:1296`. Upstream
+  `Credential.hs:289-297` ends in `k -> Plain.invalidKey k` and `matchSize` enforces arity exactly, so
+  cardano-node **fails the whole tx decode**. A stake_deregistration with credential `[2, <28B>]` is
+  admitted by bean, routed into `requiredKeyWitnesses`, and re-diffused; a 3-element `[0, h, x]` leaves
+  `x` to be eaten by the cert-level `skipItems` drain, silently mis-parsing the certificate stream.
+  **Mainnet-reachable via ordinary stake certificates** — this is the same defect class the Dijkstra
+  reviewer found (A-MED-15), and the coordinator's follow-up question confirmed Conway shares it. It is
+  the one unguarded tag in a file whose every sibling discriminant (`readDRep`, voter/proposal types,
+  `Role.of`, `Vote.of`) throws on an unknown value. **Fix all six sites together.**
+
+- **A-HIGH-13 [V] — a treasury-withdrawal sum overflows and false-rejects a chain-valid block.**
+  `Governance.decodeTreasuryWithdrawals:513,520` accumulates into a plain `long` (`total[0] += coin`,
+  no `addExact`), and `CborReader.readUInt:96-104` has **no range check** — its own javadoc states
+  values ≥ 2^63 "appear as negative longs" (contrast `readInt:119-121`, which throws). Two entries of
+  `0x8000000000000000` wrap the total to exactly `0`; upstream's unbounded-`Integer` `Coin` sums to 2^64
+  and accepts the proposal on chain. `requireGovernanceProposals` then throws `ZeroTreasuryWithdrawals`
+  — and I verified it is called from **`applyBlockTransaction`** (private method at `:472`, call at
+  `:536`), not merely mempool admission (`:1210`). So the block carrying the proposal is **rejected by
+  bean and accepted by the network**: the live BP forks off. Attacker cost is one `govActionDeposit`. A
+  single entry ≥ 2^63 also yields a negative `totalWithdrawal` and a negative coin in the Plutus V3
+  `txInfoProposalProcedures` map. Note `requireValueConservation` was explicitly hardened against
+  exactly this class (unsigned `BigInteger` `u64()` sums, with a regression); the governance path never
+  got the same treatment. **Fix:** unsigned-`BigInteger` accumulation, and reject uint64 ≥ 2^63 at the
+  coin decode boundary.
 
 ### Tier 2 — network-follow / sync path (bean is a live mainnet producer here)
 
@@ -123,6 +154,35 @@ Leios/Dijkstra/Musashi path** (flag- or testnet-gated today, but ships in the ar
   budget uses a this-run counter (0) while the header stream resumes at the ChainDb tip, so turbo folds
   `H−S` blocks into the reorgable volatile window and seeds follower validators with η derived from
   volatile headers. No restart-resume test exists.
+
+- **A-HIGH-14 [V] — a failed `HeaderMonitor` construction is swallowed to `null` while the startup
+  banner still claims enforcement, and the producer silently self-maintains η.**
+  `FullNodeMain.java:586-588` catches `RuntimeException` into `System.err` and leaves
+  `headerMonitor = null`; construction is additionally skipped entirely for any magic outside
+  {1, 2, 764824073} (`if (systemStart.isPresent())` at `:565`). `EnforcementPosture.banner:102` computes
+  `headerSingle = enforce ? "enforce (halts)" : "monitor"` **without ever consulting whether the monitor
+  exists**. Consequences on a live single-`--target` producer, all silent: no Praos header validation on
+  the follow path; the G3 tip-divergence forge gate skipped (`ProducerWiring:1275`); and
+  `resolveFollowEpochNonce(null, …)` returns null so `BlockProducer:191` takes the self-maintained-η
+  branch, folding only bean's own blocks — **every forged block then carries a wrong η and is
+  rejected**, while the operator reads "enforce (halts)". Same overclaim shape for `blockValidator`
+  (null unless three snapshot inputs are all present, `:514`, banner still prints "phase-1 : follow
+  enforce"). This is the [[leadership-schedule-eta-fail-open-201]] failure mode reachable from a
+  swallowed exception. **Fix:** fail closed when `enforceValidation` and the monitor cannot be built;
+  make the banner report actual wiring.
+
+- **A-HIGH-15 [V] — `--peers ""` silently stops the producer forging, forever.**
+  `NodeConfig.java:495`: `case "--peers" -> peers = List.of(args[++i].split(","));` with no blank
+  filtering. Java's `String.split` returns a one-element array containing the empty string for empty
+  input, so `peers.isEmpty()` is **false**: the node takes the multi-peer path with one unconnectable
+  peer `""`, passes `null` instead of `headerMonitor` to the producer (`:2721`), and installs
+  `LiveEpochNonce` as the η source (`:2452`). No peer can ever be dialed, so no adoption publishes an η
+  → `forEpoch()` returns null → `NO_ETA` → **nothing is ever forged**, with no error, on an invocation
+  that would have forged normally on the single-peer path. Realistic trigger: `--peers "$PEERS"` in a
+  supervisor script where the variable is unset. The adjacent `--pool-keys` (`:501`) filters
+  `isBlank()`, so the need was understood and applied to one of four comma-list flags (`--relay`,
+  `--relay-health` share the shape; `--relay-health ""` additionally arms a gate whose failure path
+  calls `System.exit(1)`). **Fix:** blank-filter all comma-list flags; reject an all-blank `--peers`.
 
 ### Tier 3 — Leios / Dijkstra / Musashi path (gated today; ships in the artifact)
 
@@ -237,6 +297,66 @@ Leios/Dijkstra/Musashi path** (flag- or testnet-gated today, but ships in the ar
   the CDDL admits only `[0,keyhash]/[1,script_hash]`. `[2,hash]` → accepted as key-hash; `[0,hash,junk]`
   → desync. Musashi-only. (Same `type==1` pattern exists in ledger-conway — out of the reviewed scope,
   worth a look when that module is re-run.)
+- **A-MED-17 [A] — two live-fold accounting omissions in `LedgerState`, each with a correct twin in the
+  same module.** (a) `applyTransaction:758-800` never moves a transaction's `treasury_donation`
+  (tx_body key 22) into the treasury pot, though `ConwayTx` decodes it and `requireValueConservation`
+  charges it — so the live follow's treasury drifts permanently low by Σ donations, while
+  `api/LedgerAccountingProvider.java:689` does it correctly (`pendingTreasuryDonation`). (b)
+  `applyInvalidTransactionCollateral:813-828` never accrues collected collateral into the fees pot, so
+  the epoch reward pot is under-funded by the collateral of every phase-2-failed tx and **every pool is
+  under-paid**; `LedgerAccountingProvider.java:729-731` gets it right (`accrueFees(collateralFee)`).
+  Two in-repo paths, one correct each time ⇒ wiring omissions, not design choices.
+- **A-MED-18 [A] — a duplicate key in the `withdrawals` map is summed instead of rejected.**
+  `ConwayTx.sumWithdrawals:918-940` has no `seen` set (contrast `decodeInputs`, which does), so
+  `{A: 10, A: 10}` yields two `Withdrawal` entries and a conserved total of 20. Upstream's `Withdrawals`
+  newtype derives `DecCBOR` from `Map`, and `decodeMap` selects `decodeMapEnforceNoDuplicates` at
+  decoder version ≥ 9 (Conway is 9) — so cardano-node **drops the tx at decode**. Bean admits and
+  diffuses it. `ConwayCbor.forEachMapEntryNoDuplicateKeys`'s javadoc explicitly scopes itself away from
+  value maps "where the node's decoder is not SparseKeyed"; that rationale is **wrong for withdrawals**.
+- **A-MED-19 [V] — the metrics server binds all interfaces while telling the operator it is on
+  localhost.** `perf/MetricsServer.java:45` uses `HttpServer.create(new InetSocketAddress(port), 0)` —
+  the wildcard-address constructor — so `--metrics-port 9100` exposes the producer's tip/adoption/
+  propagation telemetry unauthenticated on every network the host is on, while `FullNodeMain:1006`
+  prints `📈 live metrics on http://localhost:%d/metrics`, inviting the operator to skip a firewall
+  rule. **Fix:** bind `InetAddress.getLoopbackAddress()` (or make the bind address explicit and say so).
+- **A-MED-20 [A] — `parseIntEnv` swallows `NumberFormatException` and silently degrades the node.**
+  `NodeConfig.java:617-626` returns the default with no log or throw, while the identical CLI flag uses
+  a throwing `Integer.parseInt` (`:489`). `BEAN_METRICS_PORT` malformed (`"9100/tcp"`, an unexpanded
+  `${PORT}`) ⇒ `0` ⇒ `LiveMetrics`/`MetricsServer`/summary loop are never constructed and **no line says
+  so** (the confirmation printf is inside the `if`) — a Prometheus scraper silently sees a down target
+  on a live BP. Same silence for pipeline depth, ledger-peer floor, churn interval, forge-slots-behind.
+  The file's own `AdmissionMode.parse` javadoc states the opposite policy ("fails loudly rather than
+  silently running the wrong policy"). Related: `NodeConfig` does no range validation, so `--listen 0`
+  silently skips the inbound `RelayServer` and every forged block orphans (`:488`, Low).
+- **A-MED-21 [A] — the N2C server accepts and admits transactions ~2000 lines before the settled
+  replay completes.** `FullNodeMain:983` calls `localClient.start()`; `ParallelSettledReplay.rebuild`
+  runs at `:3125` (historically ~28 min) and `seedMempoolReadiness` only at `:3157`. A tx submitted in
+  that window is phase-1-validated against a pre-replay UTxO view, so an output already spent in the
+  settled residue still resolves — the tx is admitted, N2N-diffused, and can be forged into a block
+  every stock node rejects. The code states the invariant precisely at `:3153` and leaves the submission
+  surface open across the interval in which it does not hold.
+- **A-MED-22 [A] — shutdown hook has no exception isolation.** `FullNodeMain:1010-1053` runs five
+  failure-capable steps unguarded; a transient `persistUpTo` throw (which the periodic path at `:926-929`
+  explicitly guards and retries) kills the hook thread so `chainDb.close()`, `ebTxStore.close()` and
+  `rawUtxo.close()` never run — unclean ImmutableDb close, unflushed last-k sidecar and #193 EB sidecar,
+  staler resume next boot. Related Low: multiple unordered shutdown hooks (`:1479`, `Main:103`) let the
+  Mithril signer read a closing `ImmutableDb`.
+- **A-MED-23 [A] — `NodeToClientServer:128` deletes whatever sits at the socket path** with no
+  socket-type check (`Files.deleteIfExists`), and the path is *derived* from `--db-dir` when `--socket`
+  is absent (`FullNodeMain:367`) — so a crossed path variable silently destroys a settled chunk file.
+- **A-MED-24 [A] — N2C staking queries read live mutating ledger state with no lock.**
+  `SnapshotNodeQueryState` (tags 10/16/17/19/20/22/37), `ChainNodeQueryState`, `LedgerStakeQueries`
+  read `LedgerState`/`StakeSnapshots` from per-connection virtual threads while the follow thread folds;
+  `LedgerStateTracker.ledgerState():637` synchronizes only the *reference* fetch, and both classes
+  document "not thread-safe" / "locking is the caller's responsibility". `query stake-snapshots` during
+  a `rotate()` can return a torn mark/set/go triple as authoritative stake; `stake-distribution` can
+  throw `ConcurrentModificationException` or report an inconsistent distribution; `stake-address-info`
+  can report a registered credential as **unregistered** during a map resize. The governance path shows
+  the correct pattern (synchronized getters over copy-on-write immutables).
+- **A-MED-25 [A] — Leios/Dijkstra N2C edges:** `MempoolTxMonitor:34` hardcodes the Conway era index so
+  `tx-exists` answers **false** for a held Dijkstra tx on magic-164; `LeiosDualLedgerState.certify:152-167`
+  prunes losing EB forks but never removes them from `ebForkByHash`, so `hasEb()` lies (misleading
+  `unknown parent fork` failure) and the map grows unbounded for the process lifetime.
 - **A-MED-16 [A] — replay/diagnostic Mediums:** `MultiEraReplay.java:487` silently absorbs unresolved
   segwit-era inputs with no `danglingInputs++` (the σ-7 detection channel reports 0 while the UTxO
   diverges); `OverlayLeadership.java:110` epoch-first-slot wrong on Byron-prefixed nets (mainnet offset
@@ -262,7 +382,16 @@ readUInt16Exact` doc still invites the SPEC-UNSOUND uint16 TxIn-index check (no 
 not genesis 62 (liveness only). Follow: empty-suffix "SWITCHED" counted as a real delivery; WP11 heal
 gap-skips past `MAX_HEAL_BLOCKS` with a success log; RollBackward-to-ORIGIN silently ignored; non-watchdog
 wall-clock policy sites. Build: `ci.yml` tautological boundary sentinel; orphaned governance scripts;
-dangling `.git/hooks` symlinks; gitleaks never run in CI.
+dangling `.git/hooks` symlinks; gitleaks never run in CI. Conway: `readUnitIntervalAsDouble:802-810`
+converts pool `margin` through IEEE-754 and maps a zero denominator to `0.0` (most operator-favourable)
+instead of rejecting — harmless today because the exact `Ratio` reader feeds the reward path, but the
+lossy and exact readers sit in one file for one wire field; `Governance.readUnitInterval:545` and
+`RatifyThresholds.readUnitInterval:140` disagree on tag-30 strictness, so only one can match the node.
+N2C: `networkId` published non-volatile *after* the volatile ledger bind, so a boot-race
+`query pool-params` can emit a testnet-flagged reward address (`0xE0` on mainnet) — free fix, reorder;
+`UtxoCodec` and `OverlayCheckpoint` are dead code shadowing the live private duplicates in
+`SnapshotUtxoLsm:1108-1176` (a fix to the visible file would change nothing); definite-length map header
+breaks byte-exactness vs the stock node above 23 entries.
 
 ## A.4 Test-integrity findings
 
@@ -274,6 +403,25 @@ duplicate-key/signer test** (A-HIGH-09/-10). The serial-vs-parallel replay fold 
 zero-transaction 3-block fixture. `cbor/src/test` has **no invalid-UTF-8 case** (A-HIGH-02). These are
 not vacuous-by-construction (the earlier `falsePositiveBudget…` class) but vacuous-by-coverage: the guard
 exists, the test never reaches it. Each fix in Part A must add the missing case (TDD, per project rule).
+
+Two more of the same shape: `StrictTxArityCheckHarnessIT:260-274` **builds the envelopes it then
+asserts are accepted** — `reconstructEnvelope` hardcodes `writeArrayHeader(4)`, so every input is
+arity-4 by construction, only the acceptance branch is reachable, and the test would pass unchanged if
+the arity band were widened to anything containing 4; its "zero divergence over settled history" claim
+rests on a 1092-byte one-block corpus. And no test covers any of A-HIGH-14/-15 or A-MED-20/-22
+(`N2cWiringTest` has exactly one test).
+
+## A.4b Cross-cutting pattern worth naming
+
+Five separate findings share one shape: **a guard exists and is correct, but its default or its
+wiring turns it off, while an operator-facing string still claims it is on.** A-HIGH-03 (blockNo
+succession behind a default-OFF flag), A-HIGH-14 (null monitor, banner says "enforce"), A-MED-01
+(Mithril pinned root default-OFF, log says "verified to the pinned vkey"), A-MED-03 (native-access gate
+wired to nothing, header says "mechanically enforced"), A-MED-19 (wildcard bind, message says
+localhost). Individually each is defensible as staged enforcement; collectively they mean **the
+node's own startup output is not evidence of its posture**, which is exactly what an operator and a
+publication reviewer will read it as. Recommend one pass that makes every posture string derive from
+the actual wired object, plus an explicit decision record for each default-OFF gate.
 
 ## A.5 Cleared areas (examined, sound)
 
@@ -293,6 +441,23 @@ system's cold-cut/artifact-ledger/exclusiveContent chain and the 30 distribution
 itself is sound; demo-wire votes are forgeable because the secret is derived from the public pool id,
 reachable only on the magic-164 demo wire, and the production CIP-0164 and registered-key PoP paths are
 separate and unaffected.
+
+From the ledger-conway review, the highest-stakes Conway machinery came back **sound and matched
+against pinned upstream**: value/asset conservation (unsigned-`BigInteger`, so the 2^64 false-balance is
+genuinely closed), the LED-10 in-tx pool-deposit dedup, Conway-strict `positive_coin`/`nonZeroInt64` and
+policy/asset-name bounds, all wrong-length-hash rejections, `decodeInputs` duplicate handling and the
+`decodeSet`/tag-258 strictness, redeemer last-wins dedup, `requireExUnits` ordered *before* phase-2 (so a
+declared 2^63 budget cannot spin the CEK), the full Babbage collateral rule set part-for-part, exact
+`Ratio` reward arithmetic with correct guard ordering and denominators, epoch-boundary SNAP-before-
+POOLREAP ordering, the #156 POOLREAP delegation cleanup, `StakeSnapshots.distributionOf` (σ-7/WP12 —
+denominator summed before the pool filter, matching `calculatePoolDistr'`), `IncrementalStake`'s
+symmetric produce/consume (so the σ-7 duplicate-outRef class cannot recur here), the complete
+`LedgerState` undo journal, LED-2 wire-order cert folding, the #204 withdrawal-drain rule (fails
+closed), witness/script-needs collection, CIP-19 address handling, and the whole governance ratification
+stack (vote tallies, thresholds, bootstrap phase, enactment). On the boot side: the N2C server's
+hostile-local-peer robustness (protocol-id framing, connection semaphore, race-free handshake watchdog),
+Mithril verification's layered fail-closed posture, the `--protocol-major` public-network refusal, and
+the fail-fast paths for malformed retention/genesis/network specs.
 
 ## A.0 Prior findings: all 28 have staged fixes, none merged
 
