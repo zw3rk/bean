@@ -1200,7 +1200,11 @@ public final class FullNodeMain {
       // the Praos leadership validation will consume past the snapshot epoch (removing the header
       // monitor's epoch-boundary pause) and the epoch reward engine. Seeding the incremental stake
       // scans the snapshot UTxO once (O(n)); gated to Preview/Preprod (linear epoch schedule, f =
-      // 1/20). Defensive: any seeding failure disables the tracker, never the node.
+      // 1/20). Defensive: a SNAPSHOT seeding failure disables the tracker, never the node. A
+      // from-genesis seeding failure does NOT (BEAN-ADR-20260817-06): --shelley-genesis was
+      // supplied, so it throws — on a warm boot nothing else parses the genesis, and the
+      // snapshot-less boot's relaxed mempool means requireProducerValidationStateSource below
+      // cannot catch a null tracker either.
       LedgerStateTracker ledgerStateTracker =
           buildLedgerStateTracker(
               snapshotStateBytes,

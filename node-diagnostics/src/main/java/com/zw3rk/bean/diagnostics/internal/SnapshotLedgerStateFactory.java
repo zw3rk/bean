@@ -98,7 +98,18 @@ public final class SnapshotLedgerStateFactory {
    * Build the live tracker from a validated checkpoint, genesis seed, or Mithril snapshot.
    *
    * <p>Restore failure falls through to the snapshot seed. Optional snapshot substructures remain
-   * fail-soft exactly as in production; failure of the core seed logs and returns null.
+   * fail-soft exactly as in production; failure of the core <i>snapshot</i> seed logs and returns
+   * null.
+   *
+   * <p><b>The genesis seed is the exception: it fails closed</b> (BEAN-ADR-20260817-06). A caller
+   * reaches the genesis branch only by having supplied a {@code GenesisBootstrap}, i.e. an operator
+   * passed {@code --shelley-genesis} and asked for a seeded tracker. Swallowing that failure into a
+   * null tracker was silent in exactly the configuration that matters: on a <b>cold</b> boot {@code
+   * StorageWiring} parses the genesis first and the process dies loudly, but on a <b>warm</b> boot
+   * the cached raw base means {@code StorageWiring} never parses, so this was the only reader — and
+   * the snapshot-less boot's mempool starts relaxed, so {@code
+   * FullNodeMain.requireProducerValidationStateSource} does not fire either. The node came up with
+   * no σ, was never elected, and said so in one line on stderr.
    */
   public static LedgerStateTracker build(
       byte[] snapshotStateBytes,
@@ -153,8 +164,14 @@ public final class SnapshotLedgerStateFactory {
             bootstrap.epochLength(),
             bootstrap.maxLovelaceSupply());
       } catch (RuntimeException e) {
-        System.err.println("from-genesis ledger-state tracker disabled: " + e);
-        return null;
+        // Fail closed: --shelley-genesis was supplied, so a seed failure is a boot failure, not a
+        // silently degraded node. The old `return null` here was reachable on a warm boot only —
+        // the very boot on which nothing else parses the genesis. See the class javadoc above.
+        throw new IllegalStateException(
+            "from-genesis ledger-state tracker could not be seeded from the supplied"
+                + " shelley-genesis: "
+                + e,
+            e);
       }
     }
     if (snapshotStateBytes == null || snapshotUtxo == null || !snapshotNetworkSupported) {
