@@ -1,0 +1,39 @@
+# gitleaks configuration for the retained zw3rk bean node.
+#
+# Why this file exists. This repository is KNOWN to have leaked a live PoolTool API key, and the
+# secret scan that certifies "tracked tree clean" could not detect it: the key is a bare UUID, and
+# gitleaks' default ruleset has no rule that matches one. The gate was therefore structurally blind
+# to the exact secret this repository is on record as having exposed — the same defect class as a
+# boundary check that greps a sample consumer instead of the real one.
+#
+# It was not a hypothetical blind spot. The runbook written to DOCUMENT that exposure
+# (lode/runbooks/owner-gated-publication-actions.md) quoted the key in full inside the very table
+# cell asserting that no tracked file contained it, and `make secret-scan` passed on that tree.
+#
+# The rule below therefore matches the SHAPE IN CONTEXT rather than the compromised value. Pinning
+# the value itself would reproduce the exposure in the scanner config — and would also protect
+# nothing after rotation, which is the point of rotating. Matching the shape catches the old key,
+# the new key, and any successor pasted into a tracked file by anyone.
+title = "cardano-bean secret scan"
+
+# Keep every default rule; this file ADDS to them rather than replacing them. Without this, passing
+# --config would silently narrow the scan to the single rule below — a config that "adds a check"
+# while removing every other one is precisely the fail-open shape the scan exists to prevent.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "uuid-api-key-in-context"
+description = "A UUID used as an API key, token, or PoolTool credential"
+# A UUID is high-entropy but structurally indistinguishable from a harmless identifier, so the
+# keyword prefix is what makes this precise instead of noisy: it fires only where the surrounding
+# text says the value is a credential. Bounded lookahead (0-40 chars) keeps a keyword from matching
+# an unrelated UUID far below it on the same line.
+regex = '''(?i)(pooltool|api[_-]?key|apikey|api[_-]?token|access[_-]?token|secret[_-]?key)[^\n]{0,40}?\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b'''
+tags = ["api-key", "uuid", "pooltool"]
+
+# Deliberately NO allowlist for "obviously synthetic" values (all-zeros and friends). A finding on a
+# synthetic test key is not noise to be silenced here — routing it through .gitleaksignore records
+# the review AND pins its exact bytes in .gitleaksignore.sha256, so if that constant is ever swapped
+# for a real credential the digest stops matching and the gate fires. Exempting the shape in this
+# file would throw that protection away to save one allow-list row.

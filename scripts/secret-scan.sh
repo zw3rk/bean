@@ -86,7 +86,18 @@ REPORT="$TMP/report.json"
 # that must NOT be read as "no findings" — swallowing it would be exactly the fail-open shape
 # this script exists to prevent.
 set +e
+# --config: the repository ruleset (.gitleaks.toml) extends gitleaks' defaults with a rule for a
+# UUID used as an API key. The default ruleset cannot match a bare UUID, so without this the scan is
+# blind to the exact secret this repository is on record as having leaked. A missing config must
+# fail the scan rather than silently fall back to the defaults, because that fallback would restore
+# the blind spot while still printing a green.
+CONFIG="$ROOT/.gitleaks.toml"
+if [[ ! -f "$CONFIG" ]]; then
+  printf '✗ missing %s — refusing to scan with the default ruleset alone\n' "$CONFIG" >&2
+  exit 1
+fi
 gitleaks detect --no-banner --no-git --source "$TRACKED" \
+  --config "$CONFIG" \
   --gitleaks-ignore-path "$TMP" \
   --report-format json --report-path "$REPORT" >/dev/null
 gitleaks_status=$?

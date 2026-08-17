@@ -24,16 +24,30 @@ Everything else in that catalogue is fixed and verified; these are the residue.
 
 | Question | Answer |
 |---|---|
-| Full key in any tracked file at HEAD? | **No.** `git grep -c 'POOLTOOL_API_KEY_REMOVED'` → 0 |
-| Commits whose trees contain it | **6** (`git log --all -S'<key>'`) |
+| Full key in any tracked file at HEAD? | **No** — but only since `2026-08-18`; see the correction below. Verify with `git grep -c "$KEY"` after reading the value out of `39665d1d1`; do not paste it into a tracked file to run the check. |
+| Commits whose trees contain it | **6** (`git log --all -S"$KEY"`) |
 | First introduced | `39665d1d1` |
 | Survived the boundary split | yes, `ee45c36b1` |
 | Replaced with a synthetic UUID | `c74b7131d` (the branch point of this work) |
 
-Two tracked files still mention a **truncated** `e28ba300-…` — this runbook's sibling reports. That is
-an identifier prefix, deliberately kept so the key can be recognised against history; it is not the
+Tracked files mention a **truncated** `e28ba300-…` — this runbook and its sibling reports. That is an
+identifier prefix, deliberately kept so the key can be recognised against history; it is not the
 secret. One of them originally quoted the value in full and was redacted in `7357d926f`, because
 quoting a live credential to report that it is exposed reproduces the exposure.
+
+> **Correction — this runbook made the same mistake it warns about.** The table cell above quoted the
+> key IN FULL, inside the very row asserting that no tracked file contained it. So the row was
+> self-refuting from the moment it was written (`4861d6be4`), and this file was the one tracked file
+> at HEAD holding the complete value. Redacted `2026-08-18`.
+>
+> `make secret-scan` passed the whole time, which is the more important half. The key is a bare UUID
+> and gitleaks' default ruleset has no rule that matches one, so the gate certifying "tracked tree
+> clean" was structurally blind to the exact secret this repository is on record as having leaked —
+> and it was not blind in theory but on this very file. Closed by `.gitleaks.toml`, which extends the
+> defaults with a rule for a UUID in credential context, matching the SHAPE rather than the value:
+> pinning the value would reproduce the exposure inside the scanner config and would protect nothing
+> once the key is rotated. It now also catches the successor key, which is the part that outlives
+> step 1 below.
 
 ### Why nothing here can close it
 
@@ -92,22 +106,30 @@ Note the three files that arrived here as unreviewed scope creep on the tx-inges
 
 ## 3. Enforce the diagnostics boundary against external consumers
 
-**Status: PARTLY CLOSED here; the remainder is a design decision that changes the published surface.**
+**Status: CLOSED (`768e26cd6`). No owner action remains; this section is kept for the record.**
 
-What was fixed: the gate audited one checked-in sample consumer and never the consumer this repository
-actually builds, so it could not fail for the reason it existed. It now diffs `node-app`'s real imports
-against a declared manifest in both directions (`ad542ec4d`).
+What was fixed first: the gate audited one checked-in sample consumer and never the consumer this
+repository actually builds, so it could not fail for the reason it existed. It now diffs `node-app`'s
+real coupling against a declared manifest in both directions (`ad542ec4d`), and auditing that coupling
+turned up a 21st coupled type an import-only diff could not see — `node-app`'s own `MithrilMerkle`
+reaches this module's by fully-qualified name to dodge the simple-name clash — so qualified uses are
+audited too.
 
-What that surfaced, and prints on every run: **8 of the 20 declared types are in `internal` packages**,
-imported across ~30 sites. They are the de facto API and the package name is wrong for them.
+The remainder was **the package split**, taken in preference to JPMS: this repository is
+pre-publication, so there is no compatibility burden yet and no external consumer to bind. The 7
+mislabelled types moved to `json`, `phase2` and `snapshot`, siblings of the `checkpoint` and `mithril`
+packages that already held node-facing types. **No visibility changed in the move** — every type kept
+its exact access modifier, and the snapshot cluster's package-private seams stayed package-private by
+keeping their only callers in the same package. That is why the soak cluster moved with them: leaving
+`RealDbSoakRunner` behind would have forced `SnapshotUtxoStores`' package-local build seam public,
+widening the very surface the split exists to narrow.
 
-### Do this — pick one
+`scripts/check-node-diagnostics-type-visibility.sh` now asserts the structural property the manifest
+diff cannot — every `public` type accounts for itself, and nothing outside the module names an
+`internal` package — with 12 fixtures including a newly `public` internal class with no caller.
 
-- **JPMS.** Give `node-diagnostics` a `module-info.java` exporting only the supported API. This is the
-  only option that binds an *external* consumer, because Java has no module-internal visibility tier
-  without it.
-- **Package split.** Promote the genuinely-shared types into an exported API package and leave the rest
-  internal, then extend the gate to assert nothing outside the API packages is public.
-
-Making the eight package-private is **not** available while the node imports them — it breaks the
-build. That is why this is not sweep work.
+**Residual, enumerated rather than latent:** three types are `public` only because Java has no
+module-internal tier without JPMS; each has a cross-package caller inside the module and none outside,
+listed with per-type reasons in `config/architecture/node-diagnostics-module-private-types.txt`. A
+`module-info` would have to export all three, so it would bind external consumers without reducing
+that count — which is why JPMS was not the better option here.

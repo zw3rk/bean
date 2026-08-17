@@ -34,6 +34,11 @@ new_fixture_repo() {
   mkdir -p "$dir/scripts" "$dir/src"
   cp "$SCANNER_SRC" "$dir/scripts/secret-scan.sh"
   chmod +x "$dir/scripts/secret-scan.sh"
+  # The scanner refuses to run without the repository ruleset (falling back to gitleaks' defaults
+  # would silently restore the blind spot .gitleaks.toml exists to close), so every fixture gets the
+  # REAL config — not a stub. A stub here would let the fixtures pass while the shipped rules were
+  # broken, which is the failure mode these fixtures exist to rule out.
+  cp "$ROOT/.gitleaks.toml" "$dir/.gitleaks.toml"
   git -C "$dir" init -q
   git -C "$dir" config user.email fixture@example.invalid
   git -C "$dir" config user.name fixture
@@ -121,6 +126,59 @@ elif [[ "$out" == *"NEW/UNREVIEWED"* ]]; then
   note_pass "a finding with no allow-list entry is rejected as new/unreviewed"
 else
   note_fail "rejected but without the expected 'NEW/UNREVIEWED' message: $out"
+fi
+
+# 5) THE BLIND-SPOT CASE: a UUID used as an API key. This is the shape of the PoolTool key this
+#    repository actually leaked, and gitleaks' DEFAULT ruleset does not match a bare UUID — so
+#    before .gitleaks.toml the scan passed a tree containing it. It passed on a real one: the
+#    runbook documenting the exposure quoted the key in full while asserting no tracked file did.
+#    Assembled from parts for the same reason as FAKE_KEY above.
+uuid_head='e7f3a91c-4b2d'
+uuid_tail='-4e18-9c77-2a5b6d0f8e34'
+FAKE_UUID_KEY="${uuid_head}${uuid_tail}"
+
+repo="$TMP/uuidkey"
+new_fixture_repo "$repo"
+printf 'pooltool_api_key=%s\n' "$FAKE_UUID_KEY" >"$repo/src/ops.env"
+: >"$repo/.gitleaksignore"
+printf 'fingerprint\tsha256\n' >"$repo/.gitleaksignore.sha256"
+commit_all "$repo"
+if out=$(cd "$repo" && ./scripts/secret-scan.sh 2>&1); then
+  note_fail "a UUID API key should be REJECTED but passed — the blind spot is back"
+elif [[ "$out" == *"NEW/UNREVIEWED"* ]]; then
+  note_pass "a UUID used as an API key is caught (the shape the default ruleset misses)"
+else
+  note_fail "rejected but without the expected 'NEW/UNREVIEWED' message: $out"
+fi
+
+# 6) PRECISION, the other direction: a bare UUID with NO credential context is NOT a finding. A
+#    rule that flagged every UUID would bury the gate in noise and get itself allow-listed away,
+#    so the keyword context is load-bearing and must be pinned as such.
+repo="$TMP/bareuuid"
+new_fixture_repo "$repo"
+printf 'run identifier: %s\n' "$FAKE_UUID_KEY" >"$repo/src/run.txt"
+: >"$repo/.gitleaksignore"
+printf 'fingerprint\tsha256\n' >"$repo/.gitleaksignore.sha256"
+commit_all "$repo"
+if out=$(cd "$repo" && ./scripts/secret-scan.sh 2>&1); then
+  note_pass "a bare UUID with no credential context is not flagged"
+else
+  note_fail "bare UUID should not be a finding, but the scan failed: $out"
+fi
+
+# 7) FAIL-CLOSED: the ruleset itself goes missing. Falling back to gitleaks' defaults would put the
+#    blind spot back while still printing a green, so its absence must abort the scan.
+repo="$TMP/noconfig"
+new_fixture_repo "$repo"
+rm -f "$repo/.gitleaks.toml"
+printf 'nothing interesting here\n' >"$repo/src/plain.txt"
+: >"$repo/.gitleaksignore"
+printf 'fingerprint\tsha256\n' >"$repo/.gitleaksignore.sha256"
+commit_all "$repo"
+if out=$(cd "$repo" && ./scripts/secret-scan.sh 2>&1); then
+  note_fail "a missing .gitleaks.toml should abort the scan but it passed"
+else
+  note_pass "a missing ruleset fails the scan instead of falling back to the defaults"
 fi
 
 if [ "$fails" -ne 0 ]; then
