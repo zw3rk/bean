@@ -20,6 +20,7 @@ import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
@@ -35,6 +36,7 @@ import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingClient;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Server;
 import java.time.Duration;
 import java.time.Instant;
@@ -903,9 +905,18 @@ public final class OutboundN2nCaptureTransport
                 newTasks.add(
                     task(
                         "capture-transactions",
+                        // BEAN-ADR-20260817-16: a capture session must not inherit the producer's
+                        // disconnect policy, nor the "?" placeholder label. observeOnly() keeps the
+                        // bounded poll but disables every idle verdict — forensic capture flags, it
+                        // does not terminate — and captureLabel names the peer, so two concurrent
+                        // capture sessions can never publish the same metric label set.
                         new TxSubmission2Server(
                                 mux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
-                                new CaptureTxConsumer(peer, capture))
+                                new CaptureTxConsumer(peer, capture),
+                                captureLabel(peer),
+                                ProtocolViolationLog.shared(),
+                                TxIngestActivity.shared(),
+                                TxSubmission2Server.IdlePolicy.observeOnly())
                             ::run)));
         if (settings.peerSharingWilling()) {
           newTasks.add(
@@ -1223,6 +1234,28 @@ public final class OutboundN2nCaptureTransport
   private static void requireText(String value, String field) {
     if (value == null || value.isBlank()) {
       throw new IllegalArgumentException(field + " must not be blank");
+    }
+  }
+
+  /**
+   * A capture session's tx-ingest label, e.g. {@code capture/1.2.3.4:3001} — BEAN-ADR-20260817-16.
+   *
+   * <p>The two-argument {@code TxSubmission2Server} constructor labels the session {@code "?"}, and
+   * that label is published as {@code bean_txsub2_ingest_idle_seconds{peer="?"}}. Two concurrent
+   * capture sessions therefore emitted the same label set in one scrape, which Prometheus rejects
+   * outright — costing <em>every</em> bean metric from that process, not just this family. Naming the
+   * peer removes the collision at the source; the {@code capture/} prefix also keeps a capture
+   * session distinguishable from the {@code in }/{@code out } ingest sessions a producer publishes.
+   */
+  private static String captureLabel(PeerDeliveryObserver.Peer peer) {
+    try {
+      return "capture/"
+          + java.net.InetAddress.getByAddress(peer.address()).getHostAddress()
+          + ":"
+          + peer.port();
+    } catch (java.net.UnknownHostException impossible) {
+      throw new IllegalStateException(
+          "Peer already rejects any address but 4 or 16 bytes", impossible);
     }
   }
 

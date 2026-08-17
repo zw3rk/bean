@@ -94,6 +94,34 @@ final class TxSubmission2ServerPolicyTest {
         () -> new TxSubmission2Server.IdlePolicy(60L, 60L, 60L, -1L));
   }
 
+  // -- the forensic-capture policy (BEAN-ADR-20260817-16) --------------------------------------
+
+  @Test
+  void theCapturePolicyDisablesEveryIdleVerdictThatTheProductionPolicyEnables() {
+    // A capture session records what a peer sends; it must never decide that a peer sending nothing
+    // is a fault, because the standing directive is to capture all traffic and flag, never
+    // terminate. Inheriting defaults() tore a quiet peer's own capture session down after ten
+    // minutes, so the two policies must differ in exactly these two components.
+    TxSubmission2Server.IdlePolicy capture = TxSubmission2Server.IdlePolicy.observeOnly();
+    assertEquals(0L, capture.peerRelativeIdleNanos(), "no peer-relative verdict on a capture link");
+    assertEquals(0L, capture.hardIdleNanos(), "and no absolute backstop either");
+
+    TxSubmission2Server.IdlePolicy production = TxSubmission2Server.IdlePolicy.defaults();
+    assertTrue(production.peerRelativeIdleNanos() > 0, "which the production policy does enable");
+    assertTrue(production.hardIdleNanos() > 0);
+  }
+
+  @Test
+  void theCapturePolicyStillBoundsEveryWaitItLeavesEnabled() {
+    // The POSITIVE half, and a deliberate deviation from the report's "all deadlines disabled":
+    // responseNanos is KEPT. It bounds only a reply the peer already owes us after advertising those
+    // txids, and a non-positive value there would restore an unbounded park — the failure this whole
+    // family exists to remove. A live poll slice is likewise required (see -15).
+    TxSubmission2Server.IdlePolicy capture = TxSubmission2Server.IdlePolicy.observeOnly();
+    assertTrue(capture.responseNanos() > 0, "an owed reply stays bounded even on a capture link");
+    assertTrue(capture.pollNanos() > 0, "and no wait is ever unbounded");
+  }
+
   @Test
   void eachOfTheThreeDeadlinesMayStillBeDisabledWithANonPositiveValue() {
     // The POSITIVE case: disabling a DEADLINE is a documented, load-bearing configuration — the

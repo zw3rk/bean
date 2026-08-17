@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.txsubmission2;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -123,11 +124,25 @@ public final class TxIngestActivity {
    * A snapshot of every live tx-ingest session, most-idle first — the per-connection {@code tx.r}
    * idle-age gauge. An entry whose {@link Sample#idleNanos()} is climbing without bound while other
    * entries stay near zero is the wedge signature from the 2026-08-05 incident.
+   *
+   * <p><b>Every sample carries a distinct peer label</b> — BEAN-ADR-20260817-16. These labels become
+   * {@code bean_txsub2_ingest_*{peer="…"}}, and a scrape that repeats one label set is rejected by
+   * Prometheus <em>in full</em>: one duplicate costs every bean metric from the process, not just
+   * this family. Two sessions can share a label whenever the caller has no identity to give (the
+   * {@code "?"} placeholder of {@code TxSubmission2Server}'s two-argument form and of {@code
+   * Mux.peerLabel} before a label is set) or when a redial overlaps the old session's close. The
+   * earliest-registered session keeps the bare label and any later collision is suffixed with its
+   * registration sequence, so the common case stays byte-identical for existing dashboards.
    */
   public List<Sample> samples() {
-    List<Sample> out = new ArrayList<>(live.size());
-    for (Session s : live) {
-      out.add(new Sample(s.peer, s.idleNanos(), s.offers.get(), s.txIds.get()));
+    List<Session> sessions = new ArrayList<>(live);
+    sessions.sort(Comparator.comparingLong(s -> s.seq));
+    Set<String> used = new HashSet<>();
+    List<Sample> out = new ArrayList<>(sessions.size());
+    for (Session s : sessions) {
+      String label = used.add(s.peer) ? s.peer : s.peer + "#" + s.seq;
+      used.add(label);
+      out.add(new Sample(label, s.idleNanos(), s.offers.get(), s.txIds.get()));
     }
     out.sort(Comparator.comparingLong(Sample::idleNanos).reversed());
     return List.copyOf(out);

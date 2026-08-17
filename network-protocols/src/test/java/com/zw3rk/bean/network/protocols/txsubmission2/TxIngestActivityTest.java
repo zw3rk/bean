@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 
@@ -86,6 +87,44 @@ final class TxIngestActivityTest {
     assertEquals("", activity.describe());
     a.close(); // idempotent
     assertEquals(0, activity.samples().size());
+  }
+
+  @Test
+  void twoSessionsSharingAPeerLabelAreStillPublishedAsDistinctSeries() {
+    // BEAN-ADR-20260817-16, the NEGATIVE case. These labels become
+    // bean_txsub2_ingest_*{peer="…"}, and Prometheus rejects a scrape that repeats one label set
+    // OUTRIGHT — losing every bean metric from the process, not just this family. Two sessions share
+    // a label whenever the caller had no identity to give: TxSubmission2Server's two-argument form
+    // and Mux.peerLabel both default to "?", which the capture transport used for every session.
+    TxIngestActivity.Session first = activity.open("?");
+    TxIngestActivity.Session second = activity.open("?");
+    first.noteOffer(1);
+    advance(5);
+    second.noteOffer(1);
+
+    List<String> labels = activity.samples().stream().map(TxIngestActivity.Sample::peer).toList();
+    assertEquals(2, labels.size());
+    assertEquals(
+        2,
+        Set.copyOf(labels).size(),
+        "one scrape must never repeat a label set; labels were " + labels);
+    assertTrue(labels.contains("?"), "the earliest session keeps the bare label: " + labels);
+  }
+
+  @Test
+  void aPeerLabelThatIsAlreadyUniqueIsPublishedVerbatim() {
+    // The POSITIVE case, and the reason the suffix is conditional: operator dashboards and
+    // MetricsServerTest both match the label exactly, so the ordinary one-session-per-peer scrape
+    // must stay byte-identical.
+    TxIngestActivity.Session a = activity.open("in/20.0.0.11:3000");
+    TxIngestActivity.Session b = activity.open("capture/20.0.0.12:3001");
+    a.noteOffer(2);
+    advance(3);
+    b.noteOffer(1);
+
+    List<String> labels = activity.samples().stream().map(TxIngestActivity.Sample::peer).toList();
+    assertEquals(List.of("in/20.0.0.11:3000", "capture/20.0.0.12:3001"), labels);
+    assertTrue(activity.describe().contains("in/20.0.0.11:3000 idle=3s offers=1 txids=2"));
   }
 
   // --- the discriminator -------------------------------------------------------------------

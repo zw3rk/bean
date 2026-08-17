@@ -156,6 +156,23 @@ public final class TxSubmission2Server {
           seconds("poll", DEFAULT_POLL_NANOS));
     }
 
+    /**
+     * The forensic-capture policy: a live poll slice, and every idle verdict disabled —
+     * BEAN-ADR-20260817-16. A capture session exists to RECORD what a peer sends, so it must never
+     * conclude that a peer sending nothing is a fault; the standing directive is to capture all
+     * traffic and flag, never to terminate. Inheriting {@link #defaults()} meant a capture session on
+     * a peer that had pushed transactions and then went quiet tore its own capture responder down
+     * after ten minutes.
+     *
+     * <p>{@link #responseNanos} is deliberately kept. It bounds only a reply the peer already owes
+     * us, having just advertised those txids; disabling it would restore an unbounded park (see the
+     * compact constructor above for why that is never a good default here). A breach ends the capture
+     * session with a named, logged reason instead of parking it silently for hours.
+     */
+    public static IdlePolicy observeOnly() {
+      return new IdlePolicy(DEFAULT_RESPONSE_NANOS, 0L, 0L, DEFAULT_POLL_NANOS);
+    }
+
     private static long seconds(String name, long fallbackNanos) {
       Long override = Long.getLong("cardano.bean.txsub2.ingest." + name + ".seconds");
       return override == null ? fallbackNanos : override * 1_000_000_000L;
