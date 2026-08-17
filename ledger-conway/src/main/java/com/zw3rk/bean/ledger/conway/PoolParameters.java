@@ -279,7 +279,20 @@ public record PoolParameters(
     return slot;
   }
 
-  /** Require the captured slot to be exactly upstream's {@code [bstr96, bstr48]}. */
+  /**
+   * Require the captured slot to be exactly upstream's {@code [bstr96, bstr48]} — <b>one</b>
+   * complete CBOR item and nothing after it.
+   *
+   * <p>The trailing-byte check is not pedantry. {@link PoolRegistrationCert#writeTo} splices this
+   * slot into the certificate with {@code writeEncoded} — verbatim — while the certificate's array
+   * header counts it as a single element. So a slot carrying a well-formed {@code [bstr96, bstr48]}
+   * followed by junk would produce a certificate whose header says 11 elements while the array
+   * actually holds 12: malformed on the wire, and traceable to nothing. The decode path cannot
+   * deliver such a slot ({@link #readOptionalLeiosKey} captures it with {@code readRawItem}, which
+   * is exactly one item), so the reachable producer is {@link
+   * PoolRegistrationCert#withRawLeiosKey}. Mirrors {@code LeiosOperatorBlsKey.loadFile}, which
+   * already refuses trailing CBOR after the key's byte string.
+   */
   static void requireWellFormedLeiosKey(byte[] raw) {
     CborReader r = new CborReader(MemorySegment.ofArray(raw));
     long fields = r.readArrayHeader();
@@ -290,6 +303,9 @@ public record PoolParameters(
     requireLeiosKeyBytes(r, LEIOS_POSSESSION_PROOF_SIZE, "possession proof");
     if (fields == -1 && !r.tryReadBreak()) {
       throw new CborException("indefinite leios_key must end after exactly 2 items");
+    }
+    if (r.hasRemaining()) {
+      throw new CborException("leios_key must be exactly [bstr96, bstr48] with no trailing bytes");
     }
   }
 

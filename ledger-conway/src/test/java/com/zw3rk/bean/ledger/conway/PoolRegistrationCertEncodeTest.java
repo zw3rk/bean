@@ -289,6 +289,73 @@ final class PoolRegistrationCertEncodeTest {
         "the raw-slot path shares the decoder's structural gate");
   }
 
+  // ---- BEAN-ADR-20260817-25: the slot is ONE item and nothing after it
+  // ------------------------
+
+  /**
+   * (-) A well-formed {@code [bstr96, bstr48]} followed by trailing junk must be refused. Before
+   * the fix {@code requireWellFormedLeiosKey} read both byte strings and returned without checking
+   * {@code hasRemaining()}, so the slot validated and {@code writeTo} spliced all of it in
+   * verbatim: the certificate's array header said 11 elements while the array carried 12.
+   */
+  @Test
+  @DisplayName("(-) a leios_key slot with trailing bytes is refused, header/arity cannot disagree")
+  void trailingBytesAfterTheLeiosKeySlotAreRefused() {
+    byte[] slot = leiosKeySlot();
+    byte[] withJunk = Arrays.copyOf(slot, slot.length + 1);
+    withJunk[slot.length] = 0x18; // a further CBOR item: uint(24)'s head
+
+    assertThrows(
+        com.zw3rk.bean.cbor.CborException.class,
+        () -> baseRegistration().withRawLeiosKey(Optional.of(withJunk)),
+        "a slot carrying more than the [bstr96, bstr48] item must not be attachable");
+
+    // Exhaustive on the shape that actually reaches the wire: a whole second slot appended.
+    byte[] doubled = new byte[slot.length * 2];
+    System.arraycopy(slot, 0, doubled, 0, slot.length);
+    System.arraycopy(slot, 0, doubled, slot.length, slot.length);
+    assertThrows(
+        com.zw3rk.bean.cbor.CborException.class,
+        () -> baseRegistration().withRawLeiosKey(Optional.of(doubled)),
+        "two concatenated slots are not one slot");
+  }
+
+  /**
+   * (+) The exact slot — the only shape the decoder can ever hand back — still validates, attaches,
+   * and re-emits, so the trailing-byte check cannot have narrowed the accepted set.
+   */
+  @Test
+  @DisplayName("(+) the exact [bstr96, bstr48] slot is still accepted and re-emitted unchanged")
+  void theExactSlotIsStillAccepted() {
+    byte[] slot = leiosKeySlot();
+    byte[] cert = baseRegistration().withRawLeiosKey(Optional.of(slot)).encode();
+
+    assertArrayEquals(golden(slot), cert, "the valid slot must still produce the same certificate");
+    assertArrayEquals(
+        slot,
+        decodeOne(cert).params().rawLeiosKey().orElseThrow(),
+        "and still round-trip through the production decoder");
+  }
+
+  /**
+   * (+) The indefinite-length array form the decoder tolerates is still accepted — the new check
+   * runs after the break, not instead of it.
+   */
+  @Test
+  @DisplayName("(+) an indefinite-length leios_key slot with no trailing bytes is still accepted")
+  void indefiniteSlotWithoutTrailingBytesIsStillAccepted() {
+    byte[] indefinite =
+        new CborWriter()
+            .beginIndefiniteArray()
+            .writeBytes(LEIOS_PUBKEY)
+            .writeBytes(LEIOS_POP)
+            .writeBreak()
+            .toByteArray();
+    assertTrue(
+        baseRegistration().withRawLeiosKey(Optional.of(indefinite)).leiosKey().isPresent(),
+        "the indefinite form the decoder tolerates must remain attachable");
+  }
+
   // ---- (-) no key means no field
   // ------------------------------------------------------------------
 
