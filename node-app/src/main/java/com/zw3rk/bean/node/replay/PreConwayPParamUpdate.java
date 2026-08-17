@@ -36,9 +36,13 @@ import java.util.Optional;
  *   protocol_param_update = { uint =&gt; value }     ; param index =&gt; new value
  * </pre>
  *
- * and an update is <b>adopted</b> at the target epoch boundary iff at least {@code updateQuorum}
- * genesis keys proposed the <em>identical</em> {@code protocol_param_update} (the Shelley UPEC
- * rule). This class is the era-agnostic <em>mechanism</em>: decode the proposals, find the quorum
+ * <p>An update is <b>adopted</b> — iff at least {@code updateQuorum} genesis keys proposed the
+ * <em>identical</em> {@code protocol_param_update} (the Shelley UPEC rule, upstream {@code
+ * Upec.votedValue}) — at the boundary that <b>ends</b> the epoch named by the {@code epoch} field,
+ * so the adopted value is in force from {@code epoch + 1}. See {@link Proposals#voteEpoch()} for
+ * why that field is not the epoch the change takes effect in.
+ *
+ * <p>This class is the era-agnostic <em>mechanism</em>: decode the proposals, find the quorum
  * winner, and extract its scalar deltas via a supplied per-era index→cli-key map (P3 grounds the
  * actual per-era maps — the index sets differ Shelley vs Alonzo vs Babbage).
  */
@@ -56,10 +60,20 @@ public final class PreConwayPParamUpdate {
   private static final int COST_MODELS_KEY = 18;
 
   /**
-   * The {@code update} field: each genesis key's raw {@code protocol_param_update}, + the target
-   * epoch.
+   * The {@code update} field: each genesis key's raw {@code protocol_param_update}, + the update's
+   * {@code epoch} field.
+   *
+   * @param byGenesisKey genesis key hash (hex) → that key's verbatim {@code protocol_param_update}
+   * @param voteEpoch the update's {@code epoch} field — the epoch the proposal <b>votes in</b>, not
+   *     the epoch the change takes effect in. Upstream {@code Shelley.Rules.Ppup} requires {@code
+   *     currentEpoch == te} for a proposal submitted before {@code firstSlotNextEpoch - 2 *
+   *     stabilityWindow} (it joins {@code proposals}) and {@code currentEpoch + 1 == te} after it
+   *     (it waits in {@code futureProposals} and is promoted by {@code Newpp.updatePpup} at the
+   *     next boundary) — otherwise the transaction fails with {@code PPUpdateWrongEpoch}. Either
+   *     way UPEC tallies the proposal at the boundary that <em>ends</em> epoch {@code voteEpoch},
+   *     so an adopted update is in force from {@code voteEpoch + 1}.
    */
-  public record Proposals(Map<String, byte[]> byGenesisKey, long targetEpoch) {
+  public record Proposals(Map<String, byte[]> byGenesisKey, long voteEpoch) {
     public Proposals {
       byGenesisKey = Map.copyOf(byGenesisKey);
     }
@@ -86,8 +100,8 @@ public final class PreConwayPParamUpdate {
             r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // raw, for quorum grouping
         byKey.put(HEX.formatHex(genesisKey), ppupdate);
       }
-      long targetEpoch = r.readUInt();
-      return Optional.of(new Proposals(byKey, targetEpoch));
+      long voteEpoch = r.readUInt();
+      return Optional.of(new Proposals(byKey, voteEpoch));
     }
     return Optional.empty();
   }

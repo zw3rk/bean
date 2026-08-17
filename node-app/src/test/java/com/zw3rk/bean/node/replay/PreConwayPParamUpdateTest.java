@@ -51,12 +51,12 @@ final class PreConwayPParamUpdateTest {
     minFee50(body); // key 2: {0:50}  (identical → these two agree)
     body.writeBytes(filled(28, 0x33));
     body.writeMapHeader(2).writeUInt(0).writeUInt(99).writeUInt(3).writeUInt(16000); // key 3: differs
-    body.writeUInt(200); // target epoch
+    body.writeUInt(200); // the update's `epoch` field — the epoch this proposal votes in
 
     PreConwayPParamUpdate.Proposals p =
         PreConwayPParamUpdate.decode(body.toByteArray()).orElseThrow();
     assertEquals(3, p.byGenesisKey().size());
-    assertEquals(200L, p.targetEpoch());
+    assertEquals(200L, p.voteEpoch());
 
     // Quorum 2: keys 1 + 2 proposed the identical {0:50} → adopted.
     byte[] winner = PreConwayPParamUpdate.quorumWinner(p, 2).orElseThrow();

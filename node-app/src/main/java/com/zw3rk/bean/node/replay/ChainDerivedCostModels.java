@@ -72,8 +72,9 @@ import java.util.TreeMap;
  *       the live follow uses), so the Conway-onward models are byte-exact and fully chain-derived.
  *   <li><b>Pre-Conway on-chain {@code update} PPUs.</b> Should a Shelley→Babbage block carry a
  *       {@code protocol_param_update} with a {@code cost_models} entry (txbody key 6 → update; key
- *       18 = cost_models), the genesis-quorum (UPEC) winner is applied at its target epoch boundary
- *       ({@link PreConwayPParamUpdate}). The mechanism is correct for any network; empirically
+ *       18 = cost_models), the genesis-quorum (UPEC) winner is applied at the boundary that ends
+ *       the epoch the proposal votes in — so it is in force from {@code voteEpoch + 1} ({@link
+ *       PreConwayPParamUpdate}). The mechanism is correct for any network; empirically
  *       preprod's pre-Conway cost-model changes are delivered by the hard fork (a node-config
  *       constant), not by on-chain updates, so this fold finds none there (the {@code update} field
  *       only carries the HF trigger (key 14) + the {@code d} parameter (key 12)) — see {@code
@@ -130,9 +131,10 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
   private final Map<Integer, long[]> stableV1V2;
 
   /**
-   * The pre-Conway on-chain {@code cost_models} updates accumulated by target epoch — each maps the
-   * proposing genesis key's verbatim {@code protocol_param_update} bytes, for the UPEC quorum
-   * grouping at the boundary. Bounded: entries are removed as their epoch is applied.
+   * The pre-Conway on-chain {@code cost_models} updates accumulated by the epoch they take
+   * <b>effect</b> in — each maps the proposing genesis key's verbatim {@code protocol_param_update}
+   * bytes, for the UPEC quorum grouping at the boundary. Bounded: entries are removed as their
+   * epoch is applied.
    */
   private final Map<Long, Map<String, byte[]>> pendingCostModelUpdates = new HashMap<>();
 
@@ -267,7 +269,14 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
 
   /**
    * Accumulate a pre-Conway block's {@code cost_models} {@code update} (txbody key 6, ppupdate key
-   * 18) by its target epoch. A no-op for blocks proposing no cost-model change.
+   * 18) by the epoch it takes <b>effect</b> in. A no-op for blocks proposing no cost-model change.
+   *
+   * <p>That epoch is {@code voteEpoch + 1}: the update's {@code epoch} field is the epoch the
+   * proposal <em>votes in</em> (upstream {@code Shelley.Rules.Ppup}), and UPEC tallies it at the
+   * boundary that ends that epoch — see {@link PreConwayPParamUpdate.Proposals#voteEpoch()} and
+   * {@code GenesisStakingReplay.foldPreConwayUpdates}. Keying it by the field itself made a
+   * cost-model change active <em>inside</em> the epoch that merely proposed it, so the remaining
+   * blocks of that epoch were phase-2-evaluated under a cost model the chain had not yet enacted.
    */
   private void foldPreConwayCostModelUpdate(SegwitBlock block) {
     for (byte[] body : ConwayTx.rawItems(block.segments().get(0))) {
@@ -276,7 +285,7 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
               p -> {
                 // Group the verbatim ppupdate bytes (UPEC quorum is over the whole update), but
                 // only
-                // track this target epoch if at least one proposal carries a cost_models (key 18).
+                // track this epoch if at least one proposal carries a cost_models (key 18).
                 Map<String, byte[]> withCm = new LinkedHashMap<>();
                 for (var e : p.byGenesisKey().entrySet()) {
                   if (PreConwayPParamUpdate.costModelsDelta(e.getValue()).isPresent()) {
@@ -285,7 +294,7 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
                 }
                 if (!withCm.isEmpty()) {
                   pendingCostModelUpdates
-                      .computeIfAbsent(p.targetEpoch(), k -> new LinkedHashMap<>())
+                      .computeIfAbsent(p.voteEpoch() + 1, k -> new LinkedHashMap<>())
                       .putAll(withCm);
                 }
               });
@@ -295,9 +304,9 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
   /**
    * Advance the pre-Conway cost-model state across every epoch boundary up to {@code targetEpoch}:
    * at each boundary, seed/override V1/V2 (Alonzo-genesis V1 from the Alonzo HF; the
-   * snapshot-stable V1/V2) and apply any pre-Conway on-chain cost-model update targeting this epoch
-   * (the genesis-quorum winner). The inner Conway tracker advances its own boundaries via {@link
-   * #applyBlock}.
+   * snapshot-stable V1/V2) and apply any pre-Conway on-chain cost-model update that takes effect
+   * entering this epoch (the genesis-quorum winner). The inner Conway tracker advances its own
+   * boundaries via {@link #applyBlock}.
    */
   private void advanceEpochTo(long targetEpoch) {
     if (currentEpoch < 0) {
@@ -341,16 +350,16 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
     }
   }
 
-  /** Apply every pending pre-Conway cost-model update whose target epoch is ≤ {@code epoch}. */
+  /** Apply every pending pre-Conway cost-model update whose effective epoch is ≤ {@code epoch}. */
   private void applyPendingUpdatesThrough(long epoch) {
-    // Ascending target-epoch order so a later update wins over an earlier one.
-    for (Long target : new TreeMap<>(pendingCostModelUpdates).keySet()) {
-      if (target > epoch) {
+    // Ascending effective-epoch order so a later update wins over an earlier one.
+    for (Long effective : new TreeMap<>(pendingCostModelUpdates).keySet()) {
+      if (effective > epoch) {
         break;
       }
-      Map<String, byte[]> proposals = pendingCostModelUpdates.remove(target);
+      Map<String, byte[]> proposals = pendingCostModelUpdates.remove(effective);
       PreConwayPParamUpdate.quorumWinner(
-              new PreConwayPParamUpdate.Proposals(proposals, target), updateQuorum)
+              new PreConwayPParamUpdate.Proposals(proposals, effective - 1), updateQuorum)
           .flatMap(PreConwayPParamUpdate::costModelsDelta)
           .ifPresent(cm -> cm.byLanguage().forEach(activePreConway::put));
     }

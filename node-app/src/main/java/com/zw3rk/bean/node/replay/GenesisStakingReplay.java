@@ -48,7 +48,9 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.function.Supplier;
 
 /**
@@ -140,14 +142,15 @@ public final class GenesisStakingReplay {
   private final Map<Credential, Credential> committeeHotKeys =
       new HashMap<>(); // cold → authorized hot
 
-  // Pre-Conway pparam updates (P2): accumulate update_proposals by target epoch across the
-  // pre-Conway
-  // replay; at each epoch boundary apply the genesis-quorum winner's scalar delta into
-  // preConwayScalarUpdates (last-write-wins). The self-contained Conway seed is then finalized from
-  // the genesis-derived state PLUS these updates at the first recurring-enactment boundary — so it
-  // reflects the deployed Babbage-era values (e.g. maxBlockBodySize 90112, minPoolCost 170000000),
-  // not the Shelley-genesis defaults that no Conway gov action ever changes.
-  private final Map<Long, Map<String, byte[]>> pendingPreConwayUpdates = new HashMap<>();
+  // Pre-Conway pparam updates (P2): accumulate update_proposals by the epoch they take EFFECT in
+  // (the update's `epoch` field + 1 — see foldPreConwayUpdates) across the pre-Conway replay; at
+  // each epoch boundary apply the genesis-quorum winner's scalar delta into preConwayScalarUpdates
+  // (last-write-wins). The self-contained Conway seed is then finalized from the genesis-derived
+  // state PLUS these updates at the first recurring-enactment boundary — so it reflects the
+  // deployed Babbage-era values (e.g. maxBlockBodySize 90112, minPoolCost 170000000), not the
+  // Shelley-genesis defaults that no Conway gov action ever changes. Sorted so a boundary can drain
+  // everything due at/before it in ascending order (a later adoption wins over an earlier one).
+  private final NavigableMap<Long, Map<String, byte[]>> pendingPreConwayUpdates = new TreeMap<>();
   private final Map<String, Long> preConwayScalarUpdates = new HashMap<>();
   private long updateQuorum; // ShelleyGenesis update quorum (genesis-key threshold for adoption)
   private PParamsState seedState; // genesis-derived base seed, before pre-Conway updates
@@ -207,11 +210,24 @@ public final class GenesisStakingReplay {
   }
 
   /**
-   * Accumulate a pre-Conway block's {@code update_proposals} (tx body key 6) by their target epoch
-   * (the genesis-key → proposed-pparam-update map, merged across the epoch's blocks). The
-   * genesis-quorum winner is applied at the epoch boundary ({@link #advanceEpochTo}). A no-op for
-   * Conway+ blocks (which carry no {@code update} field — governance replaced it) and when the
-   * recurring enactment is not armed.
+   * Accumulate a pre-Conway block's {@code update_proposals} (tx body key 6) by the epoch they take
+   * <b>effect</b> in (the genesis-key → proposed-pparam-update map, merged across the blocks that
+   * share an effective epoch). The genesis-quorum winner is applied at that epoch's boundary
+   * ({@link #advanceEpochTo}). A no-op for Conway+ blocks (which carry no {@code update} field —
+   * governance replaced it) and when the recurring enactment is not armed.
+   *
+   * <p><b>Effective epoch = {@code voteEpoch + 1}, in both submission windows.</b> The update's
+   * {@code epoch} field is the epoch the proposal <em>votes in</em>, not the epoch it takes effect
+   * in ({@link PreConwayPParamUpdate.Proposals#voteEpoch()}). Upstream {@code Shelley.Rules.Ppup}
+   * admits exactly two windows — before {@code firstSlotNextEpoch - 2*stabilityWindow} the field
+   * must equal the current epoch and the proposal joins {@code proposals}; after it the field must
+   * equal the next epoch and the proposal waits in {@code futureProposals}, which {@code
+   * Newpp.updatePpup} promotes into {@code proposals} at the next boundary. UPEC ({@code
+   * Upec.votedValue}) therefore tallies it at the boundary that <em>ends</em> epoch {@code
+   * voteEpoch} in either case, and {@code Shelley.Rules.Epoch} installs the winner as the new
+   * {@code curPParams} for {@code voteEpoch + 1}. Keying by {@code voteEpoch + 1} thus needs no
+   * {@code stabilityWindow} and no window discrimination: the two windows differ only in how long
+   * the proposal waits, not in when it lands.
    */
   private void foldPreConwayUpdates(byte[] rawBlock) {
     if (seedState == null) {
@@ -226,7 +242,7 @@ public final class GenesisStakingReplay {
           .ifPresent(
               p ->
                   pendingPreConwayUpdates
-                      .computeIfAbsent(p.targetEpoch(), k -> new HashMap<>())
+                      .computeIfAbsent(p.voteEpoch() + 1, k -> new HashMap<>())
                       .putAll(p.byGenesisKey()));
     }
   }
@@ -433,23 +449,35 @@ public final class GenesisStakingReplay {
   }
 
   /**
-   * Apply the pre-Conway pparam updates that take effect entering {@code epoch}: the genesis-quorum
-   * winner among the proposals targeting it (≥ {@link #updateQuorum} genesis keys submitting an
-   * identical {@code protocol_param_update}), folded as a scalar delta into {@link
-   * #preConwayScalarUpdates} (last-write-wins across epochs). The seed picks these up at the first
-   * recurring-enactment boundary ({@link #runEnactment}).
+   * Apply the pre-Conway pparam updates that take effect entering {@code epoch} — i.e. those the
+   * chain adopted at the boundary just crossed: the genesis-quorum winner among the proposals that
+   * voted in {@code epoch - 1} (≥ {@link #updateQuorum} genesis keys submitting an identical
+   * {@code protocol_param_update}), folded as a scalar delta into {@link #preConwayScalarUpdates}
+   * (last-write-wins across epochs). The seed picks these up at the first recurring-enactment
+   * boundary ({@link #runEnactment}).
+   *
+   * <p>Drains everything due at <em>or before</em> {@code epoch}, oldest first, so the map stays
+   * bounded even if a chain were to carry a proposal whose effective epoch has already passed
+   * (which upstream's {@code PPUpdateWrongEpoch} check makes impossible on a valid chain) and so a
+   * later adoption always wins over an earlier one.
+   *
+   * <p>Applied <b>after</b> the snapshot rotation in {@link #advanceEpochTo}, matching upstream
+   * {@code Shelley.Rules.Epoch}: SNAP runs with the pre-adoption {@code pp} ({@code SnapEnv ls pp})
+   * and only then does UPEC install {@code pp'}, so the boundary's snapshot never sees the new
+   * values.
    */
   private void applyPreConwayUpdatesAt(long epoch) {
-    Map<String, byte[]> proposals = pendingPreConwayUpdates.remove(epoch);
-    if (proposals == null) {
-      return;
+    NavigableMap<Long, Map<String, byte[]>> due = pendingPreConwayUpdates.headMap(epoch, true);
+    while (!due.isEmpty()) {
+      Map.Entry<Long, Map<String, byte[]>> adopted = due.pollFirstEntry();
+      PreConwayPParamUpdate.quorumWinner(
+              new PreConwayPParamUpdate.Proposals(adopted.getValue(), adopted.getKey() - 1),
+              updateQuorum)
+          .ifPresent(
+              ppupdate ->
+                  preConwayScalarUpdates.putAll(
+                      PreConwayPParamUpdate.scalarDelta(ppupdate, PRECONWAY_UPDATE_KEY)));
     }
-    PreConwayPParamUpdate.quorumWinner(
-            new PreConwayPParamUpdate.Proposals(proposals, epoch), updateQuorum)
-        .ifPresent(
-            ppupdate ->
-                preConwayScalarUpdates.putAll(
-                    PreConwayPParamUpdate.scalarDelta(ppupdate, PRECONWAY_UPDATE_KEY)));
   }
 
   /**
