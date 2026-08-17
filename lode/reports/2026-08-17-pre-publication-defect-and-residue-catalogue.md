@@ -444,6 +444,22 @@ Leios/Dijkstra/Musashi path** (flag- or testnet-gated today, but ships in the ar
   throws; `node-diagnostics` "supported API" gate can't constrain real consumers (public `internal.*`
   classes ship in the jar).
 
+  > **CORRECTION (2026-08-17, established while fixing, commit `e5e19b80a`).** The "make the
+  > `internal.*` classes package-private" remedy is **not achievable as stated**: all nine have a
+  > genuine cross-module (`node-app`) or same-module cross-package caller, and Java has no
+  > module-internal visibility tier without JPMS, so hiding them breaks the build. What was done is
+  > the achievable subset (13 `REF_*` constants, 8 of 10 cost-vector fields and 3 of 4 accessors in
+  > `AuthoritativeCostModels`; two dead-public constants in `EpochCostModelTable`).
+  > **The architectural finding therefore stands OPEN:** the gate still cannot stop a real downstream
+  > consumer from importing internal wiring types. Closing it needs either a JPMS `module-info.java`
+  > for `node-diagnostics`, or moving the genuinely-shared types into a published API package and the
+  > rest behind a boundary the gate can enforce — a design decision, not a visibility edit.
+  >
+  > Also corrected: the suggested predicate-4 case ("a settled tip beyond the checkpoint's successor
+  > with a store gap") is **structurally unreachable** through a real `ChainDb`, because
+  > `ImmutableDb.append` hard-rejects a non-contiguous append. The added test pins the reachable
+  > failure mode instead — a settled store that has not yet reached the claimed point.
+
 ## A.3 New findings — Low (selected; full list in the per-module review outputs)
 
 Crypto: `SodiumEd25519.verify` catches `Throwable→false` (OOM on a valid witness → "invalid"; consider
