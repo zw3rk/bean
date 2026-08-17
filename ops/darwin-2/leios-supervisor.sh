@@ -284,6 +284,14 @@ while true; do
     --forge-veto-ahead-fork enforce \
     --leadership-ical db/leios/leadership \
     --socket db/leios/node.socket >> "$LOG" 2>&1
-  echo "[supervisor $(ts)] node exited ($?); restarting in 20s" >> "$LOG"
+  # CAPTURE $? ON ITS OWN LINE. This used to be `node exited ($?)` inline, and `$(ts)` in the same
+  # string runs FIRST, resetting $? before it is read — so EVERY exit was logged as a clean (0).
+  # That destroyed the highest-value triage signal a producer has: 143 (SIGTERM, e.g. a second
+  # supervisor reaping this JVM), 137 (OOM killer), 3 (-XX:+ExitOnOutOfMemoryError, set above) and
+  # 127 (missing JVM) all read identically. Comments do not touch $?, so this block is safe here;
+  # no COMMAND may be inserted between the JVM above and the assignment below. Pinned by
+  # scripts/test/leios-supervisor-guard-test.sh, which executes these two lines with a known exit.
+  rc=$?
+  echo "[supervisor $(ts)] node exited ($rc); restarting in 20s" >> "$LOG"
   sleep 20
 done

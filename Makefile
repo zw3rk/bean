@@ -9,11 +9,12 @@ COLD_PROOF_INPUTS := $(addsuffix /gradle.lockfile,$(OWNER_PROJECTS)) \
 	buildSrc/gradle.lockfile \
 	gradle/verification-metadata.xml
 
-.PHONY: help boundary-check policy-check cut-cold-preflight cut-cold-check build check test-report publish release deploy materialize
+.PHONY: help boundary-check ops-supervisor-check policy-check cut-cold-preflight cut-cold-check build check test-report publish release deploy materialize
 
 help:
 	@printf '%s\n' \
 	  'boundary-check  Validate distribution closure and the diagnostics API boundary' \
+	  'ops-supervisor-check  Execute the ops/darwin-2 supervisor guards (exit status, single-instance, reap)' \
 	  'policy-check  Validate the retained zw3rk node boundary' \
 	  'build/check  Build or test the retained node with exact artifact inputs' \
 	  'check  Forces re-execution and fails unless the JUnit XML proves tests ran' \
@@ -24,7 +25,12 @@ help:
 boundary-check:
 	@scripts/test/node-boundary-check-test.sh
 
-policy-check: boundary-check
+ops-supervisor-check:
+	@scripts/test/leios-supervisor-guard-test.sh
+
+# ops-supervisor-check is listed first deliberately: it needs base userland only, so it still runs
+# in a shell without a JDK, where boundary-check's fixture `jar` cannot.
+policy-check: ops-supervisor-check boundary-check
 	@test -f settings.gradle.kts
 	@test -f build.gradle.kts
 	@test -f flake.lock
