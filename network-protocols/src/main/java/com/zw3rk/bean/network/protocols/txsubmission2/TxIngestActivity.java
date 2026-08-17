@@ -222,9 +222,16 @@ public final class TxIngestActivity {
     }
 
     /**
-     * Record that the peer answered our request with {@code txIdCount} txids. ANY answer counts as
-     * ingest liveness — even an empty one — because the discriminator asks "is this session still
-     * moving?", not "how much is it delivering".
+     * Record that the peer answered our request with {@code txIdCount} txids: the session's liveness
+     * stamp, plus the two gauge counters. Every call stamps liveness, whatever the count — the
+     * question this answers is "is this session still moving?", not "how much is it delivering".
+     *
+     * <p>Which answers are reported at all is the caller's policy, and {@code TxSubmission2Server}
+     * does not report an EMPTY one (BEAN-ADR-20260817-04). An empty reply to a blocking request is a
+     * protocol fault, and one to a non-blocking request delivers nothing; counting either as ingest
+     * let a peer hold a session at zero throughput forever while this gauge read healthy — and made
+     * its refreshed clock the false evidence {@link #anotherSessionFedWithin(long)} used against
+     * genuinely quiet, healthy sessions.
      */
     public void noteOffer(int txIdCount) {
       offers.incrementAndGet();

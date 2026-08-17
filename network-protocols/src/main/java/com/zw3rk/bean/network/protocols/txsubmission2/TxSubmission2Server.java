@@ -40,8 +40,8 @@ import java.util.function.Supplier;
  * before the next request acknowledges it, so no more than {@code MAX_UNACKED} txids are ever
  * outstanding and every request is blocking (nothing remains outstanding after the ack) — simple
  * and protocol-correct, though it does not pipeline. The provider answers a blocking request with
- * at least one txid or {@link TxSubmission2Message.Done}; on Done we return. Run {@link #run} on
- * its own (virtual) thread.
+ * at least one txid or {@link TxSubmission2Message.Done} — enforced, see {@link
+ * #checkOfferedTxIds}; on Done we return. Run {@link #run} on its own (virtual) thread.
  *
  * <p><b>The ingest path cannot wedge forever.</b> Every inbound wait is bounded — see {@link
  * IdlePolicy} for how a peer that legitimately has nothing is told apart from a session that has
@@ -55,6 +55,15 @@ public final class TxSubmission2Server {
    * Maximum unacknowledged txids in flight — matches cardano-node's {@code txSubmissionMaxUnacked}.
    */
   public static final int MAX_UNACKED = 10;
+
+  /**
+   * Every {@code MsgRequestTxIds} this responder sends is blocking: process-then-acknowledge leaves
+   * nothing outstanding, so our unacked window is always empty when we ask — and a non-blocking
+   * request with an empty window is itself a protocol error. Named, rather than inlined as {@code
+   * true}, because the rules a reply must satisfy depend on this flag: see {@link
+   * #checkOfferedTxIds}.
+   */
+  private static final boolean BLOCKING_REQUESTS = true;
 
   /**
    * The idle-deadline policy for one tx-ingest session. All values are nanoseconds.
@@ -308,6 +317,46 @@ public final class TxSubmission2Server {
         && session.claimHardBackstop(policy.hardIdleNanos());
   }
 
+  /**
+   * Validate a {@code MsgReplyTxIds} against the request it answers, before any of it counts as
+   * ingest liveness.
+   *
+   * <p><b>Over-window</b> (N2N-5) has always been rejected: without it the provider can hand us up
+   * to ~hundreds of thousands of txids in one round (bounded only by the 16 MiB mux message),
+   * forcing unbounded per-round fetch and validation work.
+   *
+   * <p><b>Empty in reply to a blocking request</b> is rejected too — BEAN-ADR-20260817-04. This
+   * class's contract already states that the provider answers a blocking request with at least one
+   * txid or {@code MsgDone}, so an empty answer is outside the protocol; and it was the single input
+   * that defeated the whole anti-wedge design. {@code noteOffer} refreshed the session's liveness
+   * clock on any answer, so a peer could reply {@code ReplyTxIds([])} forever: one round-trip per
+   * iteration with no backoff, zero transactions ingested, and an idle gauge reading healthy — the
+   * exact 50.5 h outcome this file exists to prevent, reached through the mechanism meant to detect
+   * it. It also poisoned the cross-session discriminator: that refreshed clock is the evidence
+   * {@link TxIngestActivity.Session#anotherSessionFedWithin(long)} reads, so one empty-spinning peer
+   * made every genuinely quiet, healthy session look convictable.
+   *
+   * <p>An empty reply to a <b>non-blocking</b> request stays legal — the peer has nothing new and is
+   * not obliged to wait for any — it is simply not counted as ingest liveness.
+   *
+   * <p>Both cases are peer faults, so both are {@link ProtocolException}: logged with the peer's
+   * identity and counted, exactly as the over-window case already was.
+   */
+  static void checkOfferedTxIds(boolean blocking, int txIdCount) {
+    if (txIdCount > MAX_UNACKED) {
+      throw new ProtocolException(
+          "provider replied with "
+              + txIdCount
+              + " txids, exceeding the requested window "
+              + MAX_UNACKED);
+    }
+    if (blocking && txIdCount == 0) {
+      throw new ProtocolException(
+          "provider answered a blocking MsgRequestTxIds with an empty MsgReplyTxIds; a blocking"
+              + " request must be answered with at least one txid, or MsgDone");
+    }
+  }
+
   private void pull(TxIngestActivity.Session session) {
     TxSubmission2Message init = awaitPeer(session, "MsgInit");
     if (!(init instanceof TxSubmission2Message.Init)) {
@@ -320,7 +369,8 @@ public final class TxSubmission2Server {
       // Acknowledge last round's batch (already processed), then request a fresh window. With
       // everything acked, nothing is outstanding, so the request is blocking.
       channel.send(
-          TxSubmission2.encode(new TxSubmission2Message.RequestTxIds(true, ackNext, MAX_UNACKED)));
+          TxSubmission2.encode(
+              new TxSubmission2Message.RequestTxIds(BLOCKING_REQUESTS, ackNext, MAX_UNACKED)));
       ackNext = 0;
 
       // The peer may legitimately hold this reply open indefinitely (its mempool may be empty), so
@@ -333,21 +383,16 @@ public final class TxSubmission2Server {
         throw new ProtocolException(
             "expected TxSubmission2 MsgReplyTxIds, got " + reply.getClass().getSimpleName());
       }
-      // N2N-5: the provider must not exceed the window we requested. Without this it can flood us
-      // with up to ~hundreds of thousands of txids per round (bounded only by the 16 MiB mux
-      // message), forcing unbounded per-round fetch/validation work. A breach is a protocol
-      // violation → tear the connection down.
-      if (ids.txIds().size() > MAX_UNACKED) {
-        throw new ProtocolException(
-            "provider replied with "
-                + ids.txIds().size()
-                + " txids, exceeding the requested window "
-                + MAX_UNACKED);
-      }
+      // N2N-5 (over-window) and BEAN-ADR-20260817-04 (empty answer to a blocking request): both are
+      // peer faults that must be caught before the reply is treated as ingest.
+      checkOfferedTxIds(BLOCKING_REQUESTS, ids.txIds().size());
 
-      // The peer answered: this session is alive. Recorded before any consumer work, so the gauge
-      // and the cross-session discriminator measure the PEER's silence, never our own processing.
-      session.noteOffer(ids.txIds().size());
+      // The peer offered us something: this session is alive. Recorded before any consumer work, so
+      // the gauge and the cross-session discriminator measure the PEER's silence, never our own
+      // processing. An EMPTY offer is deliberately not recorded — see checkOfferedTxIds.
+      if (!ids.txIds().isEmpty()) {
+        session.noteOffer(ids.txIds().size());
+      }
 
       List<TxSubmission2Message.TxIdAndSize> toRequest = new ArrayList<>();
       for (TxSubmission2Message.TxIdAndSize e : ids.txIds()) {

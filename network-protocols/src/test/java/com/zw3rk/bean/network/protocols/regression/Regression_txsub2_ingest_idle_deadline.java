@@ -16,8 +16,10 @@
  */
 package com.zw3rk.bean.network.protocols.regression;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
@@ -26,6 +28,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
@@ -316,6 +319,69 @@ final class Regression_txsub2_ingest_idle_deadline {
             + " poll slice of it; the gap was "
             + gapMillis
             + " ms");
+  }
+
+  @Test
+  @Timeout(60)
+  void aPeerAnsweringEveryBlockingRequestWithAnEmptyListIsNotTreatedAsLiveIngest() throws Exception {
+    // BEAN-ADR-20260817-04, the NEGATIVE case. Pre-fix this was the way to reach the incident's
+    // outcome THROUGH the fix: any answer refreshed the session's liveness clock, so a peer that
+    // replied ReplyTxIds([]) to every blocking request kept idleNanos near zero, was never
+    // convicted, delivered zero transactions, and span one round-trip per iteration with no
+    // backoff. The idle policy here cannot convict anyone (both idle bounds disabled), so the only
+    // thing that can end this session is the reply check itself.
+    TxIngestActivity activity = new TxIngestActivity(System::nanoTime);
+    TxSubmission2Server.IdlePolicy neverConvicts =
+        new TxSubmission2Server.IdlePolicy(60_000 * MS, 0L, 0L, 25 * MS);
+
+    Link link = link("empty-spinner", holdEverything(), activity, neverConvicts);
+    link.provider.send(TxSubmission2.encode(new TxSubmission2Message.Init()));
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxIds.class, link.provider.receive(TxSubmission2::decode));
+
+    link.provider.send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxIds(List.of())));
+
+    assertThrows(
+        MuxException.class,
+        () -> link.provider.receive(TxSubmission2::decode, 2_000 * MS),
+        "an empty answer to a blocking request must not earn another request — that free spin is"
+            + " what let a peer hold the session at zero ingest indefinitely");
+    link.server.join(5_000);
+    assertFalse(
+        link.server.isAlive(),
+        "…and the session ends as the peer fault it is, instead of looping forever");
+  }
+
+  @Test
+  @Timeout(60)
+  void aNonEmptyReplyIsStillAcceptedAndCountsAsIngestLiveness() throws Exception {
+    // BEAN-ADR-20260817-04, the POSITIVE case: ordinary ingest — the whole point of the responder —
+    // is untouched. The peer offers one txid, we fetch the body, the offer is counted on the gauge,
+    // and the next round begins.
+    TxIngestActivity activity = new TxIngestActivity(System::nanoTime);
+    TxSubmission2Server.IdlePolicy neverConvicts =
+        new TxSubmission2Server.IdlePolicy(60_000 * MS, 0L, 0L, 25 * MS);
+
+    Link link = link("in/20.0.0.11:3000", holdEverything(), activity, neverConvicts);
+    link.provider.send(TxSubmission2.encode(new TxSubmission2Message.Init()));
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxIds.class, link.provider.receive(TxSubmission2::decode));
+    link.provider.send(
+        TxSubmission2.encode(new TxSubmission2Message.ReplyTxIds(List.of(idAndSize(tx(1))))));
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxs.class,
+        link.provider.receive(TxSubmission2::decode),
+        "the offer is accepted and the body requested");
+    link.provider.send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(List.of(tx(1)))));
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxIds.class,
+        link.provider.receive(TxSubmission2::decode),
+        "…and the next round is requested, so ingest continues");
+
+    TxIngestActivity.Sample sample = activity.samples().get(0);
+    assertEquals(1L, sample.offers(), "the non-empty offer counts as liveness");
+    assertEquals(1L, sample.txIds());
+    assertTrue(link.server.isAlive());
   }
 
   @Test
