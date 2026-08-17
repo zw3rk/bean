@@ -91,6 +91,15 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   private static final int POINT_HASH_BYTES = 32;
   private static final int MAX_CHECKPOINT_BYTES = 1024;
 
+  /**
+   * The length above which cardano-ledger's {@code encodeMap} switches from a definite map header to
+   * the indefinite form ({@code Cardano.Ledger.Binary.Encoding.Encoder}) — confirmed byte-for-byte
+   * against a stock cardano-node 11.0.1's LSQ goldens (#98 I6) and already applied to the staking
+   * replies by {@code StakingQueryCodec.writeMapHeader}. Mirrored here so the {@code UTxO} map a
+   * {@code query utxo} reply carries is byte-exact at any size.
+   */
+  private static final int LENGTH_THRESHOLD = 23;
+
   private final Path
       tables; // the snapshot UTxO-HD table, scanned by-address; null without a snapshot
   private final int networkId;
@@ -1105,14 +1114,30 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     }
   }
 
-  /** Assemble a {@code UTxO} CBOR map {@code { [txid, ix] => txOut }}. */
+  /**
+   * Assemble a {@code UTxO} CBOR map {@code { [txid, ix] => txOut }} in the <b>stock node's</b>
+   * container form: a definite {@code map(n)} up to {@link #LENGTH_THRESHOLD} entries, an indefinite
+   * map closed by a break above it. A definite header for a larger map encodes the same value in
+   * different bytes, which breaks the byte-exactness a differential comparison of {@code query
+   * utxo} replies relies on — and 23 entries is a single wallet address away.
+   */
   private static byte[] encodeUtxoMap(Map<Transaction.Input, byte[]> utxo) {
-    CborWriter w = new CborWriter().writeMapHeader(utxo.size());
+    int size = utxo.size();
+    boolean indefinite = size > LENGTH_THRESHOLD;
+    CborWriter w = new CborWriter();
+    if (indefinite) {
+      w.beginIndefiniteMap(); // 0xbf …
+    } else {
+      w.writeMapHeader(size);
+    }
     utxo.forEach(
         (in, txOut) -> {
           w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index()); // TxIn key
           w.writeEncoded(txOut); // TxOut value (verbatim)
         });
+    if (indefinite) {
+      w.writeBreak(); // … 0xff
+    }
     return w.toByteArray();
   }
 

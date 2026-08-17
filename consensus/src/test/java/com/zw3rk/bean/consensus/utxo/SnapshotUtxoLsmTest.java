@@ -84,8 +84,25 @@ class SnapshotUtxoLsmTest {
     return new CborWriter().writeTag(258).writeArrayHeader(1).writeBytes(addr).toByteArray();
   }
 
+  /**
+   * The number of entries in a served UTxO map — counted, not read off the header, because the
+   * served form is definite only up to 23 entries and indefinite above it (the stock node's switch,
+   * {@link SnapshotUtxoLsm}'s {@code encodeUtxoMap}); the header alone reads {@code -1} for the
+   * indefinite form.
+   */
   private static int mapSize(byte[] utxoMapCbor) {
-    return (int) new CborReader(MemorySegment.ofArray(utxoMapCbor)).readMapHeader();
+    CborReader r = new CborReader(MemorySegment.ofArray(utxoMapCbor));
+    long n = r.readMapHeader();
+    if (n >= 0) {
+      return (int) n;
+    }
+    int entries = 0;
+    while (!r.tryReadBreak()) {
+      r.skipValue(); // the TxIn key
+      r.skipValue(); // the TxOut value
+      entries++;
+    }
+    return entries;
   }
 
   /** A block: one valid tx spending {@code (spendTxid, 0)} and creating {@code newTxOut}. */

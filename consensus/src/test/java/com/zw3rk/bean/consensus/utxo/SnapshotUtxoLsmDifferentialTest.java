@@ -354,8 +354,12 @@ final class SnapshotUtxoLsmDifferentialTest {
   private static Map<Transaction.Input, byte[]> decodeUtxoMap(byte[] cbor) {
     Map<Transaction.Input, byte[]> m = new LinkedHashMap<>();
     CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    // Either container form: the served map is definite up to 23 entries and indefinite above,
+    // matching the stock node (SnapshotUtxoLsm.encodeUtxoMap) — a definite-only reader silently
+    // decoded a >23-entry reply as EMPTY.
     long n = r.readMapHeader();
-    for (long i = 0; i < n; i++) {
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
       r.readArrayHeader();
       byte[] tx = r.readByteString().toArray(JAVA_BYTE);
       long ix = r.readUInt();

@@ -56,8 +56,9 @@ public final class MithrilSignerService {
    * Assemble and start the signer loop iff {@code enabled}. On any missing/invalid configuration
    * (blank aggregator/party-id, no pool keys, a party-id that does not match the loaded opcert's cold
    * key) this <b>logs the reason and returns empty</b> without starting anything — the node is
-   * unaffected. The returned loop, if present, should be {@link MithrilSignerLoop#stop() stopped} on
-   * shutdown.
+   * unaffected. The returned loop, if present, should be {@link
+   * MithrilSignerLoop#stopAndJoin(java.time.Duration) stopped and joined} on shutdown, before
+   * anything closes the stores a tick reads.
    *
    * @param enabled the {@code --mithril-sign} flag.
    * @param aggregatorBaseUrl {@code --mithril-aggregator} (e.g. {@code

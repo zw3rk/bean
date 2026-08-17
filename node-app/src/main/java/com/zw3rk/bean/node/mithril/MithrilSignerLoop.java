@@ -113,6 +113,15 @@ public final class MithrilSignerLoop {
    */
   private static final long SIGNER_RECORDING_OFFSET = 1;
 
+  /**
+   * The node-shutdown bound for {@link #stopAndJoin(Duration)}: long enough for an interrupted tick
+   * to unwind its store read (the HTTP calls abort on the interrupt; only the local digest/fold
+   * tail remains), short enough that the seven shutdown steps after it — the final UTxO and settled
+   * ledger checkpoints, then the store closes — still finish inside a SIGTERM grace window. Matches
+   * the bound {@code AsyncForgeTelemetry.close} already uses for its drain join.
+   */
+  public static final Duration SHUTDOWN_JOIN_TIMEOUT = Duration.ofSeconds(5);
+
   /** The remaining live inputs, behind a seam so the loop is mock-drivable offline. */
   public interface SignerContext {
     /** Current KES period = settled-tip slot / slotsPerKESPeriod (genesis params). */
@@ -255,7 +264,10 @@ public final class MithrilSignerLoop {
     this.config = config;
   }
 
-  /** Start the loop on an isolated virtual thread. Idempotent; {@link #stop()} to end it. */
+  /**
+   * Start the loop on an isolated virtual thread. Idempotent; {@link #stopAndJoin(Duration)} to end
+   * it.
+   */
   public synchronized void start() {
     if (thread != null) {
       return;
@@ -277,12 +289,60 @@ public final class MithrilSignerLoop {
                 });
   }
 
-  /** Stop the loop thread. */
-  public synchronized void stop() {
-    if (thread != null) {
-      thread.interrupt();
-      thread = null;
+  /**
+   * Stop the loop thread and <b>wait</b>, bounded by {@code timeout}, for it to actually exit.
+   *
+   * <p>An interrupt only <em>requests</em> that the loop stop, and a bare interrupt returns while a
+   * tick already inside {@link SignerContext#cardanoDatabaseMerkleRoot} is still reading the {@link
+   * com.zw3rk.bean.storage.ImmutableDb}. This is step 1 of the node's ordered shutdown,
+   * several steps ahead of the final checkpoints and the store closes, so the step has to join —
+   * otherwise the very race the ordering was introduced to remove survives inside step 1.
+   *
+   * <p>The wait is <b>bounded</b>, never indefinite: the signer must not be able to hold shutdown
+   * (the final UTxO/settled-ledger checkpoints still have to run inside the SIGTERM grace window).
+   * A tick blocked in HTTP unwinds on the interrupt; only local work — a fold/digest — can outlast
+   * it, and a tick that outlasts the bound is logged and abandoned, exactly the pre-join behaviour
+   * plus visibility.
+   *
+   * @param timeout how long to wait for the tick thread to exit; must be positive.
+   * @return {@code true} if no loop thread is running when this returns (it exited, or none was
+   *     started); {@code false} if the bound elapsed with the tick still in flight — the caller's
+   *     signal that a later store close may still race it.
+   */
+  public boolean stopAndJoin(Duration timeout) {
+    Thread running;
+    synchronized (this) {
+      running = thread;
+      if (running == null) {
+        return true;
+      }
+      running.interrupt();
     }
+    boolean exited;
+    try {
+      exited = running.join(timeout);
+    } catch (InterruptedException e) {
+      // The shutdown thread itself was interrupted: give up the wait, keep the flag, report truth.
+      Thread.currentThread().interrupt();
+      exited = !running.isAlive();
+    }
+    if (exited) {
+      // Only now is the loop really stopped; leaving the field set on a timeout keeps start() from
+      // spawning a second signer alongside a tick that is still running.
+      synchronized (this) {
+        if (thread == running) {
+          thread = null;
+        }
+      }
+    } else {
+      LOG.log(
+          Level.WARNING,
+          () ->
+              "mithril: signer tick still in flight after "
+                  + timeout
+                  + " — abandoning the wait (a later store close may race it)");
+    }
+    return exited;
   }
 
   /**

@@ -1,0 +1,181 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.consensus.utxo;
+
+import static java.lang.foreign.ValueLayout.JAVA_BYTE;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.storage.BloomFilter;
+import com.zw3rk.bean.storage.LsmUtxoStore;
+import com.zw3rk.bean.storage.RawUtxoStore;
+import java.lang.foreign.MemorySegment;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * The {@code UTxO} map a {@code query utxo} reply carries ({@code GetUTxOByTxIn} /
+ * {@code GetUTxOByAddress}) must be <b>byte-exact</b> against the stock node, and the stock encoder
+ * switches container form at 23 entries: definite ({@code 0xa0|n}) up to and including 23,
+ * indefinite ({@code 0xbf … 0xff}) above — the rule {@code StakingQueryCodec.writeMapHeader}
+ * already implements for the staking replies. A definite {@code map(n)} header for a 24-entry reply
+ * is a different byte string for the same value, so a differential byte comparison against the
+ * stock node fails on any wallet-sized query.
+ */
+class SnapshotUtxoLsmUtxoMapCborTest {
+
+  private static final int BPK = BloomFilter.DEFAULT_BITS_PER_KEY;
+  private static final HexFormat HEX = HexFormat.of();
+
+  /** CBOR's small-argument ceiling: the largest length encodable in the header byte itself. */
+  private static final int LENGTH_THRESHOLD = 23;
+
+  private static byte[] txId(int seed) {
+    byte[] id = new byte[32];
+    id[0] = (byte) (seed >>> 8);
+    id[31] = (byte) seed;
+    return id;
+  }
+
+  /** A Conway ada-only TxOut {@code {0: address, 1: coin}}. */
+  private static byte[] conwayTxOut(byte[] addr, long coin) {
+    return new CborWriter()
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(addr)
+        .writeUInt(1)
+        .writeUInt(coin)
+        .toByteArray();
+  }
+
+  private static byte[] enterpriseAddr(int fill) {
+    byte[] a = new byte[29];
+    a[0] = 0x60; // enterprise, testnet
+    java.util.Arrays.fill(a, 1, 29, (byte) fill);
+    return a;
+  }
+
+  private static byte[] addrQuery(byte[] addr) {
+    return new CborWriter().writeTag(258).writeArrayHeader(1).writeBytes(addr).toByteArray();
+  }
+
+  private static byte[] txInSetQuery(List<Transaction.Input> inputs) {
+    CborWriter w = new CborWriter().writeTag(258).writeArrayHeader(inputs.size());
+    for (Transaction.Input in : inputs) {
+      w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index());
+    }
+    return w.toByteArray();
+  }
+
+  /** The two {@code query utxo} replies over a base of {@code n} outputs paying one address. */
+  private record Replies(
+      byte[] byTxIn, byte[] byAddress, Map<Transaction.Input, String> expected) {}
+
+  private static Replies serve(Path dir, int n) throws Exception {
+    byte[] addr = enterpriseAddr(0xAA);
+    List<RawUtxoStore.Entry> base = new ArrayList<>();
+    List<Transaction.Input> inputs = new ArrayList<>();
+    Map<Transaction.Input, String> expected = new LinkedHashMap<>();
+    for (int i = 1; i <= n; i++) {
+      byte[] id = txId(i);
+      byte[] txOut = conwayTxOut(addr, 1_000_000L + i);
+      base.add(new RawUtxoStore.Entry(id, 0, txOut));
+      inputs.add(new Transaction.Input(id, 0));
+      expected.put(new Transaction.Input(id, 0), HEX.formatHex(txOut));
+    }
+    try (RawUtxoStore raw = RawUtxoStore.build(dir.resolve("base"), base.iterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
+      SnapshotUtxoLsm utxo =
+          new SnapshotUtxoLsm(null, 0, raw, overlay, new LedgerPoint(50, new byte[32]), 2160, null);
+      return new Replies(
+          utxo.byTxIn(txInSetQuery(inputs)), utxo.byAddress(addrQuery(addr)), expected);
+    }
+  }
+
+  /**
+   * Decode a UTxO map reply, definite <b>or</b> indefinite, and require it to consume the reply
+   * exactly — no trailing bytes after a definite map, no missing break after an indefinite one.
+   */
+  private static Map<Transaction.Input, String> decodeUtxoMap(byte[] cbor) {
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    long n = r.readMapHeader();
+    boolean indefinite = n < 0;
+    Map<Transaction.Input, String> m = new LinkedHashMap<>();
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      r.readArrayHeader(); // [txid, ix]
+      byte[] txid = r.readByteString().toArray(JAVA_BYTE);
+      long ix = r.readUInt();
+      m.put(new Transaction.Input(txid, ix), HEX.formatHex(r.readRawItem().toArray(JAVA_BYTE)));
+    }
+    assertFalse(
+        r.hasRemaining(), "the reply decodes exactly — no trailing bytes, no stray break");
+    return m;
+  }
+
+  @Test
+  void moreThan23EntriesEmitAnIndefiniteMap(@TempDir Path dir) throws Exception {
+    Replies replies = serve(dir, LENGTH_THRESHOLD + 1); // 24
+    for (byte[] reply : List.of(replies.byTxIn(), replies.byAddress())) {
+      assertEquals(
+          0xbf,
+          reply[0] & 0xff,
+          "a 24-entry UTxO map must open with the indefinite header 0xbf, not a definite map(24)");
+      assertEquals(
+          0xff, reply[reply.length - 1] & 0xff, "an indefinite map must be closed by a break byte");
+      assertEquals(
+          replies.expected(),
+          decodeUtxoMap(reply),
+          "the indefinite form round-trips to the same entries");
+    }
+  }
+
+  @Test
+  void exactly23EntriesKeepTheDefiniteMap(@TempDir Path dir) throws Exception {
+    Replies replies = serve(dir, LENGTH_THRESHOLD); // 23 — still the definite form
+    for (byte[] reply : List.of(replies.byTxIn(), replies.byAddress())) {
+      assertEquals(
+          0xa0 | LENGTH_THRESHOLD,
+          reply[0] & 0xff,
+          "23 entries stay definite: the one-byte map(23) header 0xb7");
+      assertEquals(
+          replies.expected(),
+          decodeUtxoMap(reply),
+          "the definite form round-trips to the same entries");
+    }
+  }
+
+  @Test
+  void anEmptyReplyIsTheOneByteEmptyMap(@TempDir Path dir) throws Exception {
+    Replies replies = serve(dir, 0);
+    // Both queries short-circuit an empty query set, so both must still emit map(0) = 0xa0.
+    assertArrayEquals(
+        new byte[] {(byte) 0xa0}, replies.byTxIn(), "an empty GetUTxOByTxIn reply is map(0)");
+    assertArrayEquals(
+        new byte[] {(byte) 0xa0}, replies.byAddress(), "an empty GetUTxOByAddress reply is map(0)");
+  }
+}

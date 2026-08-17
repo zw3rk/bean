@@ -1596,7 +1596,13 @@ public final class FullNodeMain {
         // of registering a second hook. Independent hooks run concurrently, so a
         // "mithril-signer-shutdown" thread could still be reading the ImmutableDb while
         // node-shutdown closes it; sequenced here, the signer stops before any store is touched.
-        mithrilSigner.ifPresent(loop -> mithrilSignerStop.set(loop::stop));
+        // stopAndJoin, not a bare interrupt: an interrupt only ASKS the loop to stop, so an
+        // in-flight tick would keep reading the ImmutableDb while the later steps checkpoint and
+        // close it. Bounded (SHUTDOWN_JOIN_TIMEOUT) so a wedged tick cannot hold up the rest.
+        mithrilSigner.ifPresent(
+            loop ->
+                mithrilSignerStop.set(
+                    () -> loop.stopAndJoin(MithrilSignerLoop.SHUTDOWN_JOIN_TIMEOUT)));
       }
 
       // Wire the live staking ledger into the N2C query state so GetStakePools /
