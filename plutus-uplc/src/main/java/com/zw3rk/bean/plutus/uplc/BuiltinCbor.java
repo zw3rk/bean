@@ -724,11 +724,31 @@ final class BuiltinCbor {
   /**
    * Classifies a CBOR-encoded Data value.
    *
+   * <p>Exhaustive over the five real Plutus {@code Data} constructors ({@code Constr}/{@code
+   * Map}/{@code List}/{@code I}/{@code B}) — every shape below is one of those, matching upstream's
+   * exhaustive {@code case d of Constr{} -> ...; Map{} -> ...; List{} -> ...; I{} -> ...; B{} ->
+   * ...} pattern match ({@code IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4},
+   * {@code plutus-core/plutus-core/src/PlutusCore/Default/Builtins.hs:1726-1732}), which has no
+   * default case because upstream's {@code Data} is a validated ADT, never raw bytes. bean instead
+   * stores {@code Data} as unvalidated CBOR (see {@code UplcFlatDecoder}'s {@code DATA} case /
+   * {@code UplcParser.parseDataValue}), so a crafted {@code con data #<hex>} literal can reach this
+   * classifier with a byte sequence that is <em>not</em> a valid Data shape (CBOR major type 3
+   * text-string, major type 7 bool/float/simple, or an unrecognised major-type-6 tag). Upstream's
+   * {@code decodeData}/{@code decodeConstr} ({@code PlutusCore/Data.hs:194-208,270-286}) reject
+   * exactly those same shapes with a hard decode failure — and {@code Data}'s {@code Flat} instance
+   * is derived {@code via FlatViaSerialise} ({@code PlutusCore/FlatInstances.hs:126}), so upstream
+   * runs that validating decode the moment such a literal is flat-decoded, failing the whole
+   * script's decode before evaluation ever starts. bean cannot reject that early within this method
+   * (decode-time Data validation is a separate, broader change — out of scope here), but it must
+   * still fail the evaluation rather than silently misclassifying the malformed bytes as an integer
+   * (BEAN-AR-20260818-06).
+   *
    * @return index into the branch array: 1 = constr, 2 = map, 3 = list, 4 = integer, 5 = bytestring
+   * @throws CekMachine.CekException if {@code cbor} is not a well-formed Plutus Data CBOR shape
    */
   static int classifyData(byte[] cbor) {
     if (cbor.length == 0) {
-      return 4; // default to integer
+      throw new CekMachine.CekException("classifyData: empty CBOR is not a valid Data shape");
     }
     int initial = cbor[0] & 0xFF;
     int majorType = initial >> 5;
@@ -751,7 +771,8 @@ final class BuiltinCbor {
         } else if (additional == 25 && cbor.length > 2) {
           tag = ((long) (cbor[1] & 0xFF) << 8) | (cbor[2] & 0xFF);
         } else {
-          yield 4; // unrecognised tag encoding
+          throw new CekMachine.CekException(
+              "classifyData: truncated/unrecognised CBOR tag encoding is not a valid Data shape");
         }
         if (tag == 2 || tag == 3) {
           yield 4; // bignum → integer
@@ -759,9 +780,12 @@ final class BuiltinCbor {
         if ((tag >= 121 && tag <= 127) || (tag >= 1280 && tag <= 1400) || tag == 102) {
           yield 1; // Constr
         }
-        yield 4; // unknown tag — default
+        throw new CekMachine.CekException(
+            "classifyData: CBOR tag " + tag + " is not a valid Data Constr/bignum tag");
       }
-      default -> 4;
+      default ->
+          throw new CekMachine.CekException(
+              "classifyData: CBOR major type " + majorType + " is not a valid Data shape");
     };
   }
 

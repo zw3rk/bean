@@ -758,21 +758,29 @@ public final class CekMachine {
       case CHOOSE_DATA -> {
         if (args.size() != 6) throw new CekException("chooseData expects 6 args");
         var data = forceToConst(args.get(0), costModel, reentryDepth);
-        if (data instanceof UplcAst.Const.DataValue dv) {
-          // Classify by the *Plutus* Data shape, not the raw CBOR major type. The earlier inline
-          // classifier routed ALL major-type-6 values (including bignums 0xC2/0xC3 = CBOR tag 2/3)
-          // to the Constr branch — but a bignum is a Plutus Integer, so `unConstrData` on it failed
-          // "not a constructor (tag 2)". `Builtins.classifyData` reads the CBOR tag and maps tag
-          // 2/3
-          // → integer, the Constr tags (121-127 / 1280-1400 / 102) → constr. Its return value IS
-          // the
-          // branch index: 1=Constr, 2=Map, 3=List, 4=Integer, 5=ByteString — so the args layout
-          // [data, fConstr, fMap, fList, fInteger, fByteString] = args[0..5] maps directly (this is
-          // exactly how the shadowed Builtins.chooseData routes). See
-          // lode/research/plutus/choosedata-bignum-misclassify.md.
-          return args.get(Builtins.classifyData(dv.cbor()));
-        }
-        return args.get(1); // fallback (non-Data first arg — should not happen for chooseData)
+        // Upstream (IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4,
+        // plutus-core/plutus-core/src/PlutusCore/Default/Builtins.hs:1724-1734) types this builtin
+        // as `chooseDataDenotation :: Data -> a -> a -> a -> a -> a -> a` — the first argument is
+        // unlifted AS Data. A constant that is not of the `data` universe fails unlifting, which is
+        // a BuiltinResult error, i.e. evaluation failure. Every sibling choice builtin already
+        // enforces this (CHOOSE_UNIT above, CHOOSE_LIST below); chooseData must too, rather than
+        // silently defaulting to the Constr branch (BEAN-AR-20260818-06).
+        if (!(data instanceof UplcAst.Const.DataValue dv))
+          throw new CekException("chooseData first arg must be Data");
+        // Classify by the *Plutus* Data shape, not the raw CBOR major type. The earlier inline
+        // classifier routed ALL major-type-6 values (including bignums 0xC2/0xC3 = CBOR tag 2/3)
+        // to the Constr branch — but a bignum is a Plutus Integer, so `unConstrData` on it failed
+        // "not a constructor (tag 2)". `Builtins.classifyData` reads the CBOR tag and maps tag
+        // 2/3
+        // → integer, the Constr tags (121-127 / 1280-1400 / 102) → constr. Its return value IS
+        // the
+        // branch index: 1=Constr, 2=Map, 3=List, 4=Integer, 5=ByteString — so the args layout
+        // [data, fConstr, fMap, fList, fInteger, fByteString] = args[0..5] maps directly (this is
+        // exactly how the shadowed Builtins.chooseData routes). See
+        // lode/research/plutus/choosedata-bignum-misclassify.md. classifyData itself now throws
+        // (rather than defaulting) on a CBOR shape that isn't one of the five real Data
+        // constructors — see BuiltinCbor.classifyData.
+        return args.get(Builtins.classifyData(dv.cbor()));
       }
       default -> {
         // not special — fall through to the generic const-argument path below
