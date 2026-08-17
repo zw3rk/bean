@@ -90,6 +90,30 @@ final class MetricsServerTest {
   }
 
   /**
+   * BEAN-ADR-20260817-22 (negative). Once sessions are labelled by something stable across a redial,
+   * two connections from one peer share a label — and one line per session would then put a
+   * DUPLICATE label set in a single scrape, which Prometheus rejects outright. They must aggregate to
+   * one series carrying the worst idle age and the summed counters.
+   */
+  @Test
+  void severalSessionsSharingALabelCollapseIntoOneSeries() {
+    try (TxIngestActivity.Session first = TxIngestActivity.shared().open("inbound:/20.0.0.77");
+        TxIngestActivity.Session second = TxIngestActivity.shared().open("inbound:/20.0.0.77")) {
+      first.noteOffer(3);
+      second.noteOffer(5);
+      String text = MetricsServer.renderPrometheus(sample());
+      assertEquals(
+          1,
+          occurrences(text, "bean_txsub2_ingest_idle_seconds{peer=\"inbound:/20.0.0.77\"}"),
+          text);
+      assertTrue(
+          text.contains("bean_txsub2_ingest_offers_total{peer=\"inbound:/20.0.0.77\"} 2"), text);
+      assertTrue(
+          text.contains("bean_txsub2_ingest_txids_total{peer=\"inbound:/20.0.0.77\"} 8"), text);
+    }
+  }
+
+  /**
    * BEAN-ADR-20260817-09, over a private registry so the values are exact. The state after a wedge
    * has been recovered by collapsing the bearer — no live session, but work and a termination in the
    * past — must render as numbers an alert can evaluate, not as an empty query result.
@@ -97,7 +121,7 @@ final class MetricsServerTest {
   @Test
   void aRecoveredWedgeRendersAsNumbersNotAsAnAbsentFamily() {
     TxIngestActivity ingest = new TxIngestActivity(System::nanoTime);
-    TxIngestActivity.Session session = ingest.open("inbound:/20.0.0.11:51234");
+    TxIngestActivity.Session session = ingest.open("inbound:/20.0.0.11:51234", "inbound:/20.0.0.11");
     session.noteOffer(4);
     session.close();
 
@@ -107,14 +131,18 @@ final class MetricsServerTest {
     assertTrue(text.contains("\nbean_txsub2_ingest_offers_all_total 1\n"), text);
     assertTrue(text.contains("\nbean_txsub2_ingest_txids_all_total 4\n"), text);
     // No stale per-peer series for a session that is gone.
-    assertTrue(!text.contains("{peer=\"inbound:/20.0.0.11:51234\"}"), text);
+    assertTrue(!text.contains("{peer=\"inbound:/20.0.0.11\"}"), text);
   }
 
-  /** The healthy path (positive): a live, fed session still exports its per-peer detail. */
+  /**
+   * The healthy path (positive). A live, fed session still exports its per-peer idle age and
+   * counters — under its stable label — and the aggregates agree with it.
+   */
   @Test
-  void healthyIngestStillExportsPerPeerDetail() {
+  void healthyIngestStillExportsPerPeerDetailUnderItsStableLabel() {
     TxIngestActivity ingest = new TxIngestActivity(System::nanoTime);
-    try (TxIngestActivity.Session session = ingest.open("inbound:/20.0.0.11:51234")) {
+    try (TxIngestActivity.Session session =
+        ingest.open("inbound:/20.0.0.11:51234", "inbound:/20.0.0.11")) {
       session.noteOffer(7);
       String text = MetricsServer.renderPrometheus(sample(), ingest);
       assertTrue(text.contains("\nbean_txsub2_ingest_sessions 1\n"), text);
@@ -122,15 +150,20 @@ final class MetricsServerTest {
       assertTrue(text.contains("\nbean_txsub2_ingest_offers_all_total 1\n"), text);
       assertTrue(text.contains("\nbean_txsub2_ingest_txids_all_total 7\n"), text);
       assertTrue(
-          text.contains("bean_txsub2_ingest_idle_seconds{peer=\"inbound:/20.0.0.11:51234\"} 0"),
-          text);
+          text.contains("bean_txsub2_ingest_idle_seconds{peer=\"inbound:/20.0.0.11\"} 0"), text);
       assertTrue(
-          text.contains("bean_txsub2_ingest_offers_total{peer=\"inbound:/20.0.0.11:51234\"} 1"),
-          text);
+          text.contains("bean_txsub2_ingest_offers_total{peer=\"inbound:/20.0.0.11\"} 1"), text);
       assertTrue(
-          text.contains("bean_txsub2_ingest_txids_total{peer=\"inbound:/20.0.0.11:51234\"} 7"),
-          text);
+          text.contains("bean_txsub2_ingest_txids_total{peer=\"inbound:/20.0.0.11\"} 7"), text);
     }
+  }
+
+  private static int occurrences(String haystack, String needle) {
+    int n = 0;
+    for (int i = haystack.indexOf(needle); i >= 0; i = haystack.indexOf(needle, i + 1)) {
+      n++;
+    }
+    return n;
   }
 
   @Test

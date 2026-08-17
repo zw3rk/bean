@@ -24,8 +24,9 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.Supplier;
 
 /**
@@ -114,24 +115,31 @@ public final class MetricsServer implements AutoCloseable {
   }
 
   /**
-   * Per-connection TxSubmission2 <b>ingest</b> ({@code tx.r}) liveness, labelled by peer. This is
-   * the early warning the 2026-08-05 incident asked for: the producer took ZERO transactions for
-   * 50.5 h because every peer's ingest responder was parked, and nothing on the node said so. An
-   * idle age climbing without bound on one peer while the others stay near zero IS the wedge; alert
-   * on {@code max(bean_txsub2_ingest_idle_seconds)}.
+   * TxSubmission2 <b>ingest</b> ({@code tx.r}) liveness. This is the early warning the 2026-08-05
+   * incident asked for: the producer took ZERO transactions for 50.5 h because every peer's ingest
+   * responder was parked, and nothing on the node said so. An idle age climbing without bound on one
+   * peer while the others stay near zero IS the wedge; alert on {@code
+   * max(bean_txsub2_ingest_idle_seconds)}.
    *
    * <p><b>Every family here is emitted unconditionally</b>, including with no session live at all
-   * (BEAN-ADR-20260817-09). A registry-derived metric rendered only when the registry is non-empty
-   * disappears at exactly the moment the subsystem it watches dies: a responder that dies
-   * deregisters itself on every exit path of {@code TxSubmission2Server.run}, including the two
-   * silent ones, so total ingest death used to produce no series at all. {@code max(...)} over no
-   * series is <em>no data</em>, not a high value — the dashboard reads clean and no alert can fire.
-   * The alertable statements are therefore {@code bean_txsub2_ingest_sessions == 0} (ingest is
-   * gone), {@code rate(bean_txsub2_ingest_sessions_closed_total) > 0} with a flat session count
-   * (ingest is churning — each redial presents a fresh session whose own counters restart at zero,
-   * which is why no per-session series can show this), and {@code
-   * rate(bean_txsub2_ingest_offers_all_total) == 0} (ingest is delivering nothing, stated positively
-   * rather than as an empty query).
+   * (BEAN-ADR-20260817-09). A registry-derived metric that is only rendered when the registry is
+   * non-empty disappears at exactly the moment the subsystem it watches dies: a responder that dies
+   * deregisters itself on every exit path of {@code TxSubmission2Server.run}, including the silent
+   * ones, so total ingest death used to produce no series at all. {@code max(...)} over no series is
+   * <em>no data</em>, not a high value — the dashboard reads clean and no alert can fire. The
+   * alertable statements are therefore {@code bean_txsub2_ingest_sessions == 0} (ingest is gone),
+   * {@code rate(bean_txsub2_ingest_sessions_closed_total) > 0} with a flat session count (ingest is
+   * churning — each redial presents a fresh session whose own counters restart at zero, which is why
+   * no per-session series can show this), and {@code rate(bean_txsub2_ingest_offers_all_total) == 0}
+   * (ingest is delivering nothing, stated positively rather than as an empty query).
+   *
+   * <p>The per-peer families are labelled by the session's bounded-cardinality {@link
+   * TxIngestActivity.Sample#label()}, not by its full connection identity, and several sessions
+   * sharing a label are AGGREGATED into one series — worst (largest) idle age, summed counters.
+   * Emitting one line per session would put duplicate label sets in a single scrape, which is a hard
+   * parse error, and per-connection labels would grow without bound (BEAN-ADR-20260817-22). The full
+   * per-connection detail stays in {@link TxIngestActivity#describe()}, which the operator log
+   * prints.
    */
   private static void txIngest(StringBuilder b, TxIngestActivity ingest) {
     TxIngestActivity.Totals totals = ingest.totals();
@@ -156,24 +164,53 @@ public final class MetricsServer implements AutoCloseable {
         "Transaction ids advertised to us across all sessions, terminated ones included",
         totals.txIds());
 
-    List<TxIngestActivity.Sample> samples = ingest.samples();
-    b.append("# HELP bean_txsub2_ingest_idle_seconds ")
-        .append("Seconds since this peer last answered our TxSubmission2 request\n");
-    b.append("# TYPE bean_txsub2_ingest_idle_seconds gauge\n");
-    for (TxIngestActivity.Sample s : samples) {
-      labelled(b, "bean_txsub2_ingest_idle_seconds", s.peer(), s.idleMillis() / 1000L);
+    // label -> {worst idle seconds, offers, txids}, in most-idle-first order (samples() is sorted).
+    Map<String, long[]> byLabel = new LinkedHashMap<>();
+    for (TxIngestActivity.Sample s : ingest.samples()) {
+      long[] agg = byLabel.computeIfAbsent(s.label(), k -> new long[3]);
+      agg[0] = Math.max(agg[0], s.idleMillis() / 1000L);
+      agg[1] += s.offers();
+      agg[2] += s.txIds();
     }
-    b.append("# HELP bean_txsub2_ingest_offers_total ")
-        .append("TxSubmission2 requests this peer has answered (cumulative)\n");
-    b.append("# TYPE bean_txsub2_ingest_offers_total counter\n");
-    for (TxIngestActivity.Sample s : samples) {
-      labelled(b, "bean_txsub2_ingest_offers_total", s.peer(), s.offers());
-    }
-    b.append("# HELP bean_txsub2_ingest_txids_total ")
-        .append("Transaction ids this peer has advertised to us (cumulative)\n");
-    b.append("# TYPE bean_txsub2_ingest_txids_total counter\n");
-    for (TxIngestActivity.Sample s : samples) {
-      labelled(b, "bean_txsub2_ingest_txids_total", s.peer(), s.txIds());
+    labelledFamily(
+        b,
+        "bean_txsub2_ingest_idle_seconds",
+        "gauge",
+        "Seconds since this peer last answered our TxSubmission2 request",
+        byLabel,
+        0);
+    labelledFamily(
+        b,
+        "bean_txsub2_ingest_offers_total",
+        "counter",
+        "TxSubmission2 requests this peer has answered (cumulative)",
+        byLabel,
+        1);
+    labelledFamily(
+        b,
+        "bean_txsub2_ingest_txids_total",
+        "counter",
+        "Transaction ids this peer has advertised to us (cumulative)",
+        byLabel,
+        2);
+  }
+
+  /**
+   * Emit one peer-labelled family, taking each series' value from column {@code column} of the
+   * aggregate. The HELP/TYPE header is written even when there is no series, so the family is
+   * declared as present-and-empty rather than looking like a metric that was never implemented.
+   */
+  private static void labelledFamily(
+      StringBuilder b,
+      String name,
+      String type,
+      String help,
+      Map<String, long[]> byLabel,
+      int column) {
+    b.append("# HELP ").append(name).append(' ').append(help).append('\n');
+    b.append("# TYPE ").append(name).append(' ').append(type).append('\n');
+    for (Map.Entry<String, long[]> e : byLabel.entrySet()) {
+      labelled(b, name, e.getKey(), e.getValue()[column]);
     }
   }
 

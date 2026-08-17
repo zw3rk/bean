@@ -124,6 +124,37 @@ final class TxIngestActivityTest {
     assertEquals(1L, activity.totals().closedSessions());
   }
 
+  // --- the bounded-cardinality metric label (BEAN-ADR-20260817-22) -------------------------
+
+  @Test
+  void theMetricLabelDropsAnEphemeralPortAndNothingElse() {
+    // What RelayServer hands us for an inbound peer, IPv4 and PROXY-recovered.
+    assertEquals("inbound:/20.0.0.11", TxIngestActivity.stableLabel("inbound:/20.0.0.11:51234"));
+    assertEquals("relay-3/20.0.0.11", TxIngestActivity.stableLabel("relay-3/20.0.0.11:3000"));
+    // Bracketed IPv6 keeps its address intact.
+    assertEquals(
+        "inbound:/[2001:db8::1]", TxIngestActivity.stableLabel("inbound:/[2001:db8::1]:51234"));
+    // A label with no trailing port group is left exactly as it is.
+    assertEquals("?", TxIngestActivity.stableLabel("?"));
+    assertEquals("inbound:/20.0.0.11", TxIngestActivity.stableLabel("inbound:/20.0.0.11"));
+    assertEquals("/2001:db8::1", TxIngestActivity.stableLabel("/2001:db8::1"));
+    assertEquals("in/20.0.0.11:", TxIngestActivity.stableLabel("in/20.0.0.11:"));
+  }
+
+  /** {@link TxIngestActivity#open(String)} labels by the peer itself — the label is opt-in. */
+  @Test
+  void aSessionKeepsItsFullIdentityAlongsideItsSeriesLabel() {
+    TxIngestActivity.Session plain = activity.open("in/20.0.0.11:3000");
+    assertEquals("in/20.0.0.11:3000", plain.peer());
+    assertEquals("in/20.0.0.11:3000", plain.label());
+
+    TxIngestActivity.Session labelled = activity.open("in/20.0.0.12:51234", "in/20.0.0.12");
+    assertEquals("in/20.0.0.12:51234", labelled.peer());
+    assertEquals("in/20.0.0.12", labelled.label());
+    // describe() reports the connection, not the series.
+    assertTrue(activity.describe().contains("in/20.0.0.12:51234"), activity.describe());
+  }
+
   // --- the discriminator -------------------------------------------------------------------
 
   @Test
