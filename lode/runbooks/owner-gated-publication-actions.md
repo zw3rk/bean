@@ -1,0 +1,113 @@
+---
+type: Runbook
+title: "Owner-gated publication actions"
+date: 2026-08-18
+status: open
+audience: repository owner
+---
+
+# Owner-gated publication actions
+
+Three items from `lode/reports/2026-08-17-pre-publication-defect-and-residue-catalogue.md` cannot be
+closed from inside this repository. This runbook states each precisely, so the remaining work is
+specified rather than remembered, and records exactly what *was* done so nobody redoes it.
+
+Everything else in that catalogue is fixed and verified; these are the residue.
+
+---
+
+## 1. Rotate the exposed PoolTool API key (catalogue S-2)
+
+**Status: OPEN. Needs credentials this repository does not and must not hold.**
+
+### What is exposed, measured rather than assumed
+
+| Question | Answer |
+|---|---|
+| Full key in any tracked file at HEAD? | **No.** `git grep -c 'POOLTOOL_API_KEY_REMOVED'` → 0 |
+| Commits whose trees contain it | **6** (`git log --all -S'<key>'`) |
+| First introduced | `39665d1d1` |
+| Survived the boundary split | yes, `ee45c36b1` |
+| Replaced with a synthetic UUID | `c74b7131d` (the branch point of this work) |
+
+Two tracked files still mention a **truncated** `e28ba300-…` — this runbook's sibling reports. That is
+an identifier prefix, deliberately kept so the key can be recognised against history; it is not the
+secret. One of them originally quoted the value in full and was redacted in `7357d926f`, because
+quoting a live credential to report that it is exposed reproduces the exposure.
+
+### Why nothing here can close it
+
+The value is in history. Removing it from history means rewriting it, which is Phase 4 fresh-root work
+in the migration plan, not a fix — and the plan is explicit that the old repository is retained as the
+restricted provenance archive, so the key will remain recoverable *there* by design. The only action
+that actually revokes it is rotation at PoolTool.
+
+### Do this
+
+1. Rotate the key in the PoolTool account. Treat the old value as compromised from `39665d1d1`
+   onward, not from the day it was noticed.
+2. Supply the new value only through the environment. The surface is now vendor-neutral
+   (`BEAN_TIP_SINK_API_KEY`; see [[tip-sink-rename-is-a-cross-repo-contract]] for the full old→new
+   mapping) and env-first precedence is deliberate — passing it as `--tip-sink-api-key` exposes it in
+   `ps`.
+3. Do not add the new value to any tracked file, including a test. `NodeConfigTest` uses an obviously
+   synthetic UUID for exactly this reason.
+
+---
+
+## 2. Delete `ops/darwin-2/` (catalogue P-1)
+
+**Status: OPEN, and the reason is narrower than the catalogue first stated.**
+
+### Correcting the stated blocker
+
+The catalogue said deleting this "destroys the only copy". That is **wrong**, and worth correcting: the
+files are in git history and this repository is the restricted provenance archive, so deletion from
+HEAD loses nothing recoverable.
+
+The real blocker is operational. Two files remain:
+
+- `ops/darwin-2/leios-supervisor.sh` — the launcher that runs the **live** Leios producer
+- `ops/darwin-2/README.md` — its operating notes
+
+Deleting them removes the *tracked source* of live tooling, and the standing rule is that these
+scripts are never hand-edited on the box (see [[darwin2-ops-git-tracked]]). So deletion must not
+precede the tooling having a tracked home in the Bean Ops repository — otherwise the next change is
+made on the producer by hand, which is the failure mode the rule exists to prevent.
+
+Note the three files that arrived here as unreviewed scope creep on the tx-ingest branch
+(`Blake2b256.java`, `rereg-leios-metadata.sh`, `leios-pool-metadata.tsv`) **were** removed, in
+`28fd08ffc` — they were recoverable from an unmerged branch and they invoked a removed product.
+
+### Do this
+
+1. Import both files into Bean Ops, reconciling against the versions already there (the migration plan
+   requires a semantic merge, not a copy — both sides have diverged).
+2. Confirm the operator's deploy path reads from Bean Ops.
+3. Then delete `ops/darwin-2/` here. **Before deploying a supervisor built from the imported copy,
+   read [[leios-supervisor-lock-path-changed]]** — the single-instance lock moved to a directory, so an
+   old-script and a new-script supervisor cannot see each other and the changeover is stop-then-start.
+
+---
+
+## 3. Enforce the diagnostics boundary against external consumers
+
+**Status: PARTLY CLOSED here; the remainder is a design decision that changes the published surface.**
+
+What was fixed: the gate audited one checked-in sample consumer and never the consumer this repository
+actually builds, so it could not fail for the reason it existed. It now diffs `node-app`'s real imports
+against a declared manifest in both directions (`ad542ec4d`).
+
+What that surfaced, and prints on every run: **8 of the 20 declared types are in `internal` packages**,
+imported across ~30 sites. They are the de facto API and the package name is wrong for them.
+
+### Do this — pick one
+
+- **JPMS.** Give `node-diagnostics` a `module-info.java` exporting only the supported API. This is the
+  only option that binds an *external* consumer, because Java has no module-internal visibility tier
+  without it.
+- **Package split.** Promote the genuinely-shared types into an exported API package and leave the rest
+  internal, then extend the gate to assert nothing outside the API packages is public.
+
+Making the eight package-private is **not** available while the node imports them — it breaks the
+build. That is why this is not sweep work.
