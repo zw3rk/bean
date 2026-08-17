@@ -121,6 +121,19 @@ public record LeiosBlsStake(
    * definite and indefinite array forms are accepted, matching what bean's registration decoder
    * lets through.
    *
+   * <p><b>Why the indefinite form stays accepted</b> (2026-08-17 review, A-LOW). cardano-ledger's
+   * encoder emits a definite 2-element array, so it is tempting to demand exactly that here. The
+   * indefinite form is nevertheless reachable on chain: upstream decodes records through {@code
+   * decodeRecordNamed}, which reads {@code decodeListLenOrIndef} and accepts the indefinite encoding
+   * as long as it is terminated by a break (cardano-ledger {@code
+   * Cardano/Ledger/Binary/Decoding/Decoder.hs}), so a submitter may register one and the network will
+   * take it. bean's own registration decoder ({@code PoolParameters.requireWellFormedLeiosKey}) takes
+   * it too, and this method reads the <em>verbatim bytes that decoder already stored</em> — so
+   * tightening only this side would let bean accept the registration into its ledger and then throw
+   * here while building the committee, which is strictly worse than accepting. If this is ever
+   * tightened it must be tightened at the ledger decode boundary, in lockstep, and only after
+   * upstream is shown to reject the form.
+   *
    * @param rawLeiosKey the captured slot, or empty for a pool that registered no key
    * @throws com.zw3rk.bean.cbor.CborException if the captured slot is not {@code [bstr96,
    *     bstr48]}

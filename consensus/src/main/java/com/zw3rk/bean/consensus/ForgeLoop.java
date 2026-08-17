@@ -1419,17 +1419,36 @@ public final class ForgeLoop {
    * failure mode, where every led slot skipped on {@code keyPeriod ≥ maxKesEvolutions} and nothing
    * surfaced until a led slot actually hit. {@code expired} also flags a future-dated opcert
    * ({@code keyPeriod < 0}, e.g. a preprod opcert mistakenly loaded by the lower-slot preview).
+   *
+   * <p>{@code keyPeriod}/{@code periodsRemaining} are <b>saturating</b> reports of a {@code long}
+   * computation (see {@link #kesStatus}): the flags are always computed from the exact values, so an
+   * absurd period difference reads as a clamped extreme rather than wrapping into the healthy window.
    */
   public record KesStatus(
       int keyPeriod, int maxPeriods, int periodsRemaining, boolean expired, boolean expiringSoon) {}
 
-  /** Compute the {@link KesStatus} for {@code slot} from the opcert's KES window. */
+  /**
+   * Compute the {@link KesStatus} for {@code slot} from the opcert's KES window.
+   *
+   * <p>The period arithmetic is done in {@code long}, exactly as the forge path does it — this line
+   * used to narrow {@code blockKesPeriod - opcert.kesPeriod()} with an unchecked {@code (int)} cast,
+   * so a wildly mis-dated opcert (a wrong-network key, a corrupt {@code kesPeriod}) could wrap the
+   * difference back into {@code [0, maxKesEvolutions)} and print "opcert ok" for a key that cannot
+   * sign anything. The verdicts below are therefore computed from the un-narrowed values; only the
+   * reported numbers are saturated into the record's {@code int} fields (telemetry, and the record's
+   * shape is public API), so a wrapped period can never masquerade as a healthy one.
+   */
   public KesStatus kesStatus(long slot) {
     long blockKesPeriod = Math.floorDiv(slot, slotsPerKesPeriod);
-    int keyPeriod = (int) (blockKesPeriod - opcert.kesPeriod());
-    int remaining = maxKesEvolutions - keyPeriod;
+    long keyPeriod = blockKesPeriod - opcert.kesPeriod();
+    long remaining = maxKesEvolutions - keyPeriod;
     boolean expired = keyPeriod < 0 || keyPeriod >= maxKesEvolutions;
     boolean expiringSoon = !expired && remaining <= KES_WARN_PERIODS;
-    return new KesStatus(keyPeriod, maxKesEvolutions, remaining, expired, expiringSoon);
+    return new KesStatus(
+        Math.clamp(keyPeriod, Integer.MIN_VALUE, Integer.MAX_VALUE),
+        maxKesEvolutions,
+        Math.clamp(remaining, Integer.MIN_VALUE, Integer.MAX_VALUE),
+        expired,
+        expiringSoon);
   }
 }

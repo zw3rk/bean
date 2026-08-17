@@ -105,6 +105,29 @@ final class ForgeLoopTest {
     assertTrue(loop.kesStatus(p * 100).expired()); // far past (the preprod keyPeriod=99 case)
   }
 
+  /**
+   * A-LOW (2026-08-17 review) — {@link ForgeLoop#kesStatus} must not narrow the period difference
+   * with an unchecked {@code (int)} cast the way it used to, unlike the forge path which keeps it
+   * {@code long}. At a period difference of exactly {@code 2^32} the truncation yielded {@code 0}, so
+   * the KES health line operators read to catch a stale opcert printed "opcert ok — 0/64 periods
+   * used" for a key ~4 billion periods past expiry — the line that exists because the preprod expiry
+   * stayed silent for ~55 days.
+   */
+  @Test
+  void kesStatusDoesNotWrapAHugePeriodDifferenceIntoAHealthyWindow(@TempDir Path dir)
+      throws IOException {
+    ForgeLoop loop = freshLoop(dir); // opcert kesPeriod 0, maxKesEvolutions 64
+    long wrapSlot = SLOTS_PER_KES_PERIOD * (1L << 32); // keyPeriod = 2^32; (int) 2^32 == 0
+    ForgeLoop.KesStatus wrapped = loop.kesStatus(wrapSlot);
+    assertTrue(wrapped.expired(), "a key 2^32 periods past its window is expired, not 'ok'");
+    assertFalse(wrapped.expiringSoon());
+    assertTrue(wrapped.keyPeriod() > 0, "the reported period saturates high, never back to 0");
+    assertTrue(wrapped.periodsRemaining() < 0, "and nothing remains");
+    // The honest neighbours still read exactly as before.
+    assertFalse(loop.kesStatus(0).expired());
+    assertEquals(0, loop.kesStatus(0).keyPeriod());
+  }
+
   private static final long SLOTS_PER_KES_PERIOD = 129_600; // Preview
 
   private static byte[] bytes(int b, int n) {

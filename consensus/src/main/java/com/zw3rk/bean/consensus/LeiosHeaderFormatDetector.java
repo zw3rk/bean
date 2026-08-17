@@ -40,6 +40,11 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>Only adopted <em>canonical</em> headers are observed — never a peer's candidate/fork header —
  * so a 10-field block the (now 12-field) network itself rejects never enters the window.
+ * <b>Adoption is not final under Praos</b>, though: an adopted header can be rolled back by a reorg,
+ * and a rolled-off 12-field run must not keep the forge on v2 (A-MED-14). The follow path therefore
+ * calls {@link #rollback(int)} with the number of headers a reorg drops, which un-observes them and
+ * returns the verdict to the conservative v1 form until genuinely canonical 12-field adopts refill
+ * the window.
  *
  * <p>Thread-safe and lock-free: the window is an immutable snapshot behind a single {@link
  * AtomicReference}, written from the follow thread(s) and read from the forge thread.
@@ -92,6 +97,29 @@ public final class LeiosHeaderFormatDetector {
             new State(
                 ((s.recent() << 1) | (twelveField ? 1L : 0L)) & mask,
                 Math.min(s.observed() + 1, window)));
+  }
+
+  /**
+   * Un-observe the {@code rolledBack} newest adopts, because a reorg dropped them from the canonical
+   * chain (A-MED-14). Without this, {@code K} adopted-then-reorged 12-field headers latch {@link
+   * #shouldForgeV2()} true and the producer forges born-orphan v2 headers that a still-10-field
+   * canonical chain rejects, until unrelated adopts happen to scroll the window clear.
+   *
+   * <p>Rolling back shifts the window right, so <b>zeros</b> (the conservative 10-field form) enter
+   * behind the dropped bits and the observed count drops with them: the detector never invents
+   * history it no longer holds, and it needs that many genuinely canonical 12-field adopts again
+   * before it will switch the forge. A count at or above {@code window} is a full reset. Zero (or a
+   * negative, a caller that has nothing to drop) is a no-op.
+   *
+   * @param rolledBack how many previously observed adopts the reorg removed
+   */
+  public void rollback(int rolledBack) {
+    if (rolledBack <= 0) {
+      return;
+    }
+    int drop = Math.min(rolledBack, window);
+    state.updateAndGet(
+        s -> new State((s.recent() >>> drop) & mask, Math.max(0, s.observed() - rolledBack)));
   }
 
   /**

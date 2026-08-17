@@ -97,6 +97,41 @@ final class LeiosVotingLoopTest {
     assertEquals(2, loop.votedCount());
   }
 
+  /**
+   * A-LOW (2026-08-17 review) — the at-most-one-vote dedup keys on {@code (electionId, ebHash)}, not
+   * on {@code ebHash} alone.
+   *
+   * <p>(−) Keying on the EB hash alone silently refused a vote for the same EB legitimately
+   * re-elected in a later round. (+) Within one election a repeat is still refused — the signature
+   * binds both values ({@code LeiosVoter.vote} signs over {@code (electionId, ebHash)}), so two votes
+   * across two elections are two distinct statements and cannot be replayed against each other.
+   */
+  @Test
+  void theSameEbReElectedInALaterRoundGetsAVoteButARepeatInOneRoundDoesNot() {
+    LeiosVotingLoop loop = new LeiosVotingLoop(committee(), params());
+    byte[] poolId = pid(2);
+    BigInteger sk = BlsVote.secretKeyFromSeed(poolId);
+    byte[] eb = new byte[32];
+    byte[] round1 = new byte[8];
+    byte[] round2 = new byte[8];
+    round2[7] = 1;
+
+    assertTrue(loop.maybeVote(poolId, sk, round1, eb, 0, 100).isPresent(), "round 1 votes");
+    assertTrue(
+        loop.maybeVote(poolId, sk, round1, eb, 0, 100).isEmpty(),
+        "a repeat inside round 1 is still refused — that is the equivocation rule");
+    Optional<LeiosVote> reElected = loop.maybeVote(poolId, sk, round2, eb, 0, 100);
+    assertTrue(reElected.isPresent(), "the same EB re-elected in round 2 may be voted for");
+    LeiosVote.Persistent p = (LeiosVote.Persistent) reElected.get();
+    assertTrue(
+        BlsVote.verifyPersistentVote(BlsVote.publicKey(sk), round2, eb, p.voteSignature()),
+        "and that vote is bound to round 2, so it is not a replay of round 1");
+    assertFalse(
+        BlsVote.verifyPersistentVote(BlsVote.publicKey(sk), round1, eb, p.voteSignature()),
+        "the round-2 signature does not verify as a round-1 vote");
+    assertEquals(2, loop.votedCount());
+  }
+
   @Test
   void onCommitteeReflectsMembership() {
     LeiosVotingLoop loop = new LeiosVotingLoop(committee(), params());

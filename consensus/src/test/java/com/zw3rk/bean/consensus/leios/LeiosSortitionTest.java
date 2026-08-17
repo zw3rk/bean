@@ -43,10 +43,22 @@ final class LeiosSortitionTest {
     return b;
   }
 
+  /**
+   * A-MED-13 — the denominator is <b>pinned</b> at 125, not repaired to {@code 2^127}. The reference
+   * {@code sig_to_rational} writes {@code 2u128 ^ 127u128}, and Rust {@code ^} is bitwise XOR, so
+   * upstream divides by {@code 2 XOR 127} = 125. It is almost certainly a typo for {@code
+   * 2u128.pow(127)}, but it is the value the live prototype uses to decide non-persistent voter
+   * eligibility: "fixing" it here would make bean disagree with the network about who is on the
+   * committee. The assertion below is what makes such a well-meant repair fail loudly; it may only
+   * change in lockstep with an upstream fix.
+   */
   @Test
   void denominatorReplicatesTheUpstreamXorLiteral() {
     // The reference's `2u128 ^ 127u128` is XOR (= 125), not 2^127 — replicated + flagged.
     assertEquals(125, LeiosSortition.SIG_RATIONAL_DENOM.intValueExact());
+    assertTrue(
+        LeiosSortition.SIG_RATIONAL_DENOM.compareTo(BigInteger.TWO.pow(127)) != 0,
+        "the denominator must NOT be 2^127 while upstream computes 2 XOR 127");
   }
 
   @Test

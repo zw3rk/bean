@@ -448,6 +448,36 @@ final class LeiosSeatCommitteeTest {
     assertEquals(OptionalInt.of(0), committee.seatIdFor(vkey));
   }
 
+  /**
+   * (+) A-LOW (2026-08-17 review) — the INDEFINITE-length {@code leios_key} array is accepted, and
+   * yields the same key as the definite form.
+   *
+   * <p>This is a deliberate pin, not an oversight. cardano-ledger's encoder emits a definite
+   * 2-element array, but its decoder ({@code decodeRecordNamed} → {@code decodeListLenOrIndef})
+   * accepts the indefinite encoding, and so does bean's own registration decoder ({@code
+   * PoolParameters.requireWellFormedLeiosKey}) — which is what captured the verbatim bytes this
+   * bridge reads. Tightening only this side would accept the registration into the ledger and then
+   * throw while building the committee. The two decoders must move together; this test fails loudly if
+   * one of them is tightened alone.
+   */
+  @Test
+  void anIndefiniteLengthLeiosKeyIsAcceptedLikeTheDefiniteForm() {
+    BigInteger secret = sk(21);
+    byte[] vkey = BlsVote.publicKey(secret);
+    byte[] pop = BlsVote.possessionProof(secret);
+    byte[] definite = rawLeiosKey(vkey, pop);
+    byte[] indefinite = new byte[definite.length + 1];
+    indefinite[0] = (byte) 0x9F; // array(*)
+    System.arraycopy(definite, 1, indefinite, 1, definite.length - 1);
+    indefinite[indefinite.length - 1] = (byte) 0xFF; // break
+
+    LeiosBlsStake entry =
+        LeiosBlsStake.fromRegistration(pid(21), 1, 2, java.util.Optional.of(indefinite));
+    assertTrue(entry.hasRegisteredKey());
+    assertArrayEquals(vkey, entry.blsPublicKey(), "same key as the definite encoding");
+    assertArrayEquals(pop, entry.blsPossessionProof());
+  }
+
   /** (+) An absent slot is upstream's {@code SNothing} — a keyless pool, not an error. */
   @Test
   void anAbsentLeiosKeySlotIsAKeylessPool() {

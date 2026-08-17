@@ -20,10 +20,13 @@ import com.zw3rk.bean.consensus.FixedPoint;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.network.protocols.leios.LeiosCertificate;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Verifies a Leios {@link LeiosCertificate} against an epoch {@link LeiosCommittee} — the
@@ -33,6 +36,7 @@ import java.util.Optional;
  * <ol>
  *   <li>it claims the expected {@code election_id} and {@code endorser_block_hash};
  *   <li>every persistent signer index is a committee member (bounds);
+ *   <li>no signer is named twice (the list must be a set — see {@link #DUPLICATE_PERSISTENT});
  *   <li>the signers' cumulative stake meets the quorum threshold {@code τ} of total active stake;
  *   <li>the {@code aggregated_vote_sig} verifies, under the aggregate of the signers' public keys,
  *       over {@code (election_id, eb_hash)} ({@link BlsVote#fastAggregateVerifyLeios} — the real
@@ -52,6 +56,21 @@ import java.util.Optional;
 public final class EbCertVerifier {
 
   private EbCertVerifier() {}
+
+  /**
+   * A-HIGH-09 — the certificate's signer set must be a <b>set</b>. {@code persistent_voters} is a
+   * CBOR list and {@code LeiosCertificate.decode} imposes no uniqueness, while both the quorum
+   * weight ({@link LeiosCommittee#signedStake}) and the BLS aggregate accumulate <em>per
+   * element</em> — so one member with stake {@code s < τ·total} could name its own id {@code k}
+   * times and submit {@code aggregated_vote_sig = k·σ₁}. The weight would reach {@code k·s} and the
+   * pairing check would still hold ({@code e(k·σ₁, g₂) = e(H(m), k·pk)}), letting a SINGLE member
+   * forge a quorum certificate. Distinctness is therefore checked before either accumulation.
+   */
+  private static final String DUPLICATE_PERSISTENT = "certificate names a duplicate signer";
+
+  /** As {@link #DUPLICATE_PERSISTENT}, for the non-persistent leg (one pool named twice). */
+  private static final String DUPLICATE_NONPERSISTENT =
+      "certificate names a duplicate non-persistent signer";
 
   /** The outcome of verifying a certificate: valid, or invalid with a human-readable reason. */
   public record Result(boolean valid, String reason) {
@@ -107,6 +126,9 @@ public final class EbCertVerifier {
     if (!committee.allMembers(signers)) {
       return Result.fail("certificate names a non-member signer");
     }
+    if (!distinct(signers)) {
+      return Result.fail(DUPLICATE_PERSISTENT);
+    }
     if (!committee.reachesQuorum(signers, tauNum, tauDen)) {
       return Result.fail(
           "signed stake "
@@ -136,6 +158,8 @@ public final class EbCertVerifier {
    *
    * <ol>
    *   <li>it claims the expected {@code election_id} and {@code endorser_block_hash};
+   *   <li>no persistent id and no non-persistent pool is named twice ({@link
+   *       #DUPLICATE_PERSISTENT});
    *   <li>every persistent signer id resolves to a registered persistent voter;
    *   <li>every non-persistent signer's pool is a registered non-persistent committee candidate
    *       <b>and</b> wins {@link LeiosSortition sortition} on its eligibility signature ({@code
@@ -182,6 +206,14 @@ public final class EbCertVerifier {
     if (persistent.isEmpty() && nonPersistent.isEmpty()) {
       return Result.fail("certificate names no signers");
     }
+    if (!distinct(persistent)) {
+      return Result.fail(DUPLICATE_PERSISTENT);
+    }
+    if (!distinctPools(nonPersistent)) {
+      return Result.fail(DUPLICATE_NONPERSISTENT);
+    }
+    // A pool cannot be counted on both legs: the Fait-Accompli split partitions the registry, so a
+    // persistent pool has no nonPersistentStakeFraction and is rejected by the loop below.
 
     // allPks feeds the message leg (a plain sum, order-independent). signedStake accumulates the
     // quorum weight. Persistent first, then non-persistent, matching the reference's pk ordering.
@@ -244,6 +276,22 @@ public final class EbCertVerifier {
       return Result.fail("aggregate BLS signature does not verify");
     }
     return Result.ok();
+  }
+
+  /** Whether every named signer id occurs at most once (A-HIGH-09). */
+  private static boolean distinct(List<Integer> signerIds) {
+    return new HashSet<>(signerIds).size() == signerIds.size();
+  }
+
+  /** Whether every named non-persistent signer names a distinct pool (A-HIGH-09). */
+  private static boolean distinctPools(List<LeiosCertificate.NonPersistentSigner> signers) {
+    Set<ByteBuffer> seen = new HashSet<>();
+    for (LeiosCertificate.NonPersistentSigner s : signers) {
+      if (!seen.add(ByteBuffer.wrap(s.poolId()))) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /** {@code value/total ≥ num/den}, exact via BigInteger (no overflow). */

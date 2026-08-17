@@ -48,10 +48,20 @@ public final class LeiosSortition {
   private LeiosSortition() {}
 
   /**
-   * The reference denominator from {@code sig_to_rational}: {@code 2u128 ^ 127u128} = {@code 2 XOR
-   * 127} = 125 (see the class note — a suspected upstream typo for {@code 2^127}).
+   * The reference denominator from {@code sig_to_rational}: the literal {@code 2u128 ^ 127u128}
+   * evaluates to {@code 2 XOR 127} = <b>125</b> (see the class note — a suspected upstream typo for
+   * {@code 2^127}).
+   *
+   * <p><b>Do not "correct" this to {@code 2^127}.</b> The value is deliberately pinned to what
+   * upstream computes, because it decides non-persistent voter eligibility and any divergence makes
+   * bean disagree with the network about who is on the committee. It was previously written as the
+   * Java expression {@code BigInteger.valueOf(2 ^ 127)} — which is Java's XOR too, so it happened to
+   * give the same 125 — but that reads like exponentiation and invites exactly the well-meant repair
+   * that would fork bean off the live prototype. It is spelled out as a literal instead, with the
+   * upstream form quoted above, and pinned by a test (A-MED-13). Change it only in lockstep with an
+   * upstream fix.
    */
-  static final BigInteger SIG_RATIONAL_DENOM = BigInteger.valueOf(2 ^ 127);
+  static final BigInteger SIG_RATIONAL_DENOM = BigInteger.valueOf(125);
 
   /**
    * Map an eligibility signature to a probability {@code p ∈ [0,1)}: {@code (SHA256(sigma_eid) mod

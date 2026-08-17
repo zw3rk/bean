@@ -33,8 +33,9 @@ import java.util.Optional;
  * bodies to BlockFetch once the chain is chosen.
  *
  * <p>The fragment hangs off an <b>anchor</b> hash (the intersection with our chain). A header is
- * admitted only if it links to the current tip (its {@code prevHash} matches) <em>and</em> passes
- * the injected {@link HeaderVerifier} (the Praos header validation — wired to {@code HeaderMonitor}
+ * admitted only if it links to the current tip (its {@code prevHash} matches), <em>succeeds that
+ * tip's block number</em> (A-HIGH-03 — see {@link #extend}), <em>and</em> passes the injected {@link
+ * HeaderVerifier} (the Praos header validation — wired to {@code HeaderMonitor}
  * in Stage C2; injected here so the fragment bookkeeping is testable without the crypto/nonce
  * state). The fragment is a sliding window bounded to {@code maxLength} headers (~{@code k}): a
  * reorg is bounded by {@code k}, so headers older than that are never needed; when the window
@@ -136,8 +137,10 @@ public final class CandidateFragment {
   }
 
   /**
-   * Construct a fragment with an authoritative anchor position. Exact contextual enforcement is
-   * owner-gated; legacy constructors keep it off and preserve their prior hash-link-only posture.
+   * Construct a fragment with an authoritative anchor position. {@code
+   * enforceExactChainExtensions} is the owner gate on <em>slot progression</em> only; exact
+   * block-number succession is unconditional wherever the parent's position is known (see {@link
+   * #extend}), which for a positioned anchor is every admitted header.
    */
   public CandidateFragment(
       ChainExtension.Parent anchorParent,
@@ -162,9 +165,25 @@ public final class CandidateFragment {
 
   /**
    * Admit {@code header} to the fragment on a RollForward. Returns {@code false} (leaving the
-   * fragment unchanged) if it does not link to the current tip or fails the verifier — a peer that
-   * sends such a header is offering an invalid/forked candidate. On success the bounded window
-   * slides: an overflowing oldest header is dropped and the anchor advances to it.
+   * fragment unchanged) if it does not link to the current tip, does not succeed its parent's block
+   * number, or fails the verifier — a peer that sends such a header is offering an invalid/forked
+   * candidate. On success the bounded window slides: an overflowing oldest header is dropped and
+   * the anchor advances to it.
+   *
+   * <p><b>Block-number succession is NOT owner-gated</b> (2026-08-17 review, A-HIGH-03). {@code
+   * block_number} is the FIRST fork-choice clause ({@link ChainOrder#preferCandidate}) yet no
+   * cryptographic check covers it — {@code HeaderValidator} decodes and discards field 0, and
+   * {@link SelectView#from} copies it verbatim. A single-elected-slot adversary could therefore
+   * offer a KES/VRF-valid header that links to the honest tip but stamps {@code block_number = tip
+   * + 10^6}: it would win clause 1 against every honest successor at {@code tip+1, tip+2, …} and
+   * pin bean forever on a one-block fork. {@code parent.blockNo + 1} is a contextual rule every
+   * honest Praos header satisfies, so it is enforced here whenever the parent's position is known —
+   * always for a header extending an in-fragment tip (the tip header IS the authority), and at the
+   * anchor whenever the caller supplied a positioned {@link ChainExtension.Parent}. A hash-only
+   * anchor ({@link ChainExtension.Parent#hashOnly}) carries no block number to succeed, so those
+   * legacy/snapshot-start callers keep their hash-link-only admission for the FIRST header off the
+   * anchor and are held to exact succession from the second header on. Slot progression stays on
+   * the owner gate ({@code enforceExactChainExtensions}) — that posture is unchanged here.
    */
   public synchronized boolean extend(BlockHeader header) {
     Entry tip = entries.peekLast();
@@ -178,7 +197,7 @@ public final class CandidateFragment {
         header.slot(),
         header.prevHash(),
         enforceExactChainExtensions,
-        enforceExactChainExtensions)) {
+        /* requireExactBlockNo= */ parent.positioned())) {
       return false; // does not contextually extend the candidate tip
     }
     if (!verifier.verify(header)) {

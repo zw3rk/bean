@@ -33,8 +33,10 @@ import java.util.concurrent.ConcurrentHashMap;
  *   <li>the {@code 3·L_hdr} equivocation-detection window has elapsed ({@link
  *       LeiosParams#votingOpen}), so the whole network has had time to spot a producer that diffused
  *       two EBs for one slot;
- *   <li>this loop has not already voted for that EB (at most one vote per EB — a member that signs
- *       two votes for one EB equivocates and would be slashed/ignored).
+ *   <li>this loop has not already voted for that EB <em>in that election</em> (at most one vote per
+ *       EB per election — a member that signs two votes for one EB in one election equivocates and
+ *       would be slashed/ignored; a re-election of the same EB is a different, legitimate vote,
+ *       since the signature binds the election id too).
  * </ul>
  *
  * <p>The cryptographic step is {@link LeiosVoter#vote} (a verifiable persistent {@link LeiosVote});
@@ -51,7 +53,10 @@ public final class LeiosVotingLoop {
   private final LeiosCommittee committee;
   private final LeiosParams params;
 
-  /** EB hashes (hex) this loop has already voted for — enforces at-most-one-vote-per-EB. */
+  /**
+   * {@code (election_id, eb_hash)} pairs (hex) this loop has already voted for — enforces
+   * at-most-one-vote-per-EB <em>within an election</em> (see {@link #dedupKey}).
+   */
   private final Set<String> voted = ConcurrentHashMap.newKeySet();
 
   public LeiosVotingLoop(LeiosCommittee committee, LeiosParams params) {
@@ -89,9 +94,9 @@ public final class LeiosVotingLoop {
     if (!onCommittee(poolId)) {
       return Optional.empty(); // not a committee member this epoch
     }
-    String key = HEX.formatHex(ebHash);
+    String key = dedupKey(electionId, ebHash);
     if (!voted.add(key)) {
-      return Optional.empty(); // already voted for this EB — do not equivocate
+      return Optional.empty(); // already voted for this EB in this election — do not equivocate
     }
     Optional<LeiosVote> vote =
         LeiosVoter.vote(committee, poolId, votingSecretKey, electionId, ebHash);
@@ -101,7 +106,18 @@ public final class LeiosVotingLoop {
     return vote;
   }
 
-  /** The number of distinct EBs this loop has voted for. */
+  /**
+   * The dedup key: the election id AND the EB hash. Keying on {@code ebHash} alone refused a vote
+   * for an EB that a later election legitimately re-elected, even though the signature binds both
+   * ({@link LeiosVoter#vote} signs over {@code (electionId, ebHash)}) — so two votes for one EB in
+   * two elections are two distinct, non-equivocating statements. Within one election the key is
+   * unchanged, which is where the at-most-one-vote rule actually bites.
+   */
+  private static String dedupKey(byte[] electionId, byte[] ebHash) {
+    return HEX.formatHex(electionId) + ':' + HEX.formatHex(ebHash);
+  }
+
+  /** The number of distinct {@code (election, EB)} pairs this loop has voted for. */
   public int votedCount() {
     return voted.size();
   }

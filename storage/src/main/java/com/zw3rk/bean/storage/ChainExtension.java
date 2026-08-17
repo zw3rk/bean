@@ -34,7 +34,12 @@ public final class ChainExtension {
       hash = hash.clone();
     }
 
-    /** A legacy/default-OFF anchor for which only the identity hash is known. */
+    /**
+     * A legacy/default-OFF anchor for which only the identity hash is known — a snapshot/fallback
+     * start point whose local block number and slot bean cannot infer. {@code positioned()} is
+     * {@code false}, which is the precondition callers test before asking for a contextual rule
+     * that needs the parent's position (see {@link ChainExtension#isExtension}).
+     */
     public static Parent hashOnly(byte[] hash) {
       return new Parent(0L, 0L, hash, false);
     }
@@ -44,6 +49,15 @@ public final class ChainExtension {
    * Check one child against {@code parent}. Linkage is always checked. Slot progression and exact
    * block-number succession can be selected independently so legacy/default-OFF callers preserve
    * their existing acceptance posture while all strict callers share this same rule.
+   *
+   * <p><b>The positioned precondition.</b> Either strict rule needs {@code parent.positioned()}: an
+   * unpositioned {@link Parent#hashOnly} anchor carries no block number or slot to compare against,
+   * so asking for one over it is refused outright (returns {@code false}) rather than answered from
+   * the placeholder zeros. Callers that must enforce succession without stranding their hash-only
+   * anchors therefore derive the flag from {@code parent.positioned()} — that is exactly what
+   * candidate admission does for block numbers (A-HIGH-03; {@code
+   * CandidateFragment.extend}), enforcing {@code parent.blockNo + 1} on the default path wherever
+   * the position is authoritative and falling back to hash-linkage only where it is not.
    */
   public static boolean isExtension(
       Parent parent,
