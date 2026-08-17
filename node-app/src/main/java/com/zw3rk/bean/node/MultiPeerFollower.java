@@ -2004,17 +2004,33 @@ public final class MultiPeerFollower {
                       + " reconnect to break a keepalive-masked ChainSync fetch-stall%n",
                   STALL_RECOVERY_MILLIS / 1000, threads.size());
           case RECONNECT_ESCALATED ->
+              // BEAN-ADR-20260817-17: name the arm that actually DECIDED, not merely the arm that
+              // happened to be true. On f=0.05 the density arm never decides (see escalationCause),
+              // and the old wording credited it on every escalation while the one actionable reason —
+              // "no fresh peers" — was unreachable.
               System.err.printf(
                   "[multipeer] STALL: tip frozen for %d quiet window(s) with %d peer(s)%s —"
                       + " escalating to reconnect (never-wedge fallback)%n",
                   consecutiveQuietStalls,
                   threads.size(),
-                  blindRecoveryWarranted(expectedBlocksInWindow)
-                      ? String.format(
-                          ", quiet implausible (~%.1f blocks expected over the observed freeze, 0"
-                              + " seen — the Cause-B all-peers ChainSync wedge, #197)",
-                          expectedBlocksInWindow)
-                      : ", no fresh peers");
+                  switch (escalationCause(consecutiveQuietStalls, expectedBlocksInWindow)) {
+                    case DENSITY_IMPLAUSIBLE ->
+                        String.format(
+                            ", quiet implausible (~%.1f blocks expected over the observed freeze, 0"
+                                + " seen — the density evidence decided this, the Cause-B all-peers"
+                                + " ChainSync wedge, #197)",
+                            expectedBlocksInWindow);
+                    case OVER_DETERMINED ->
+                        String.format(
+                            ", no fresh peers AND quiet implausible (~%.1f blocks expected over the"
+                                + " observed freeze, 0 seen) — the freeze count alone would have"
+                                + " escalated, so the #197 density evidence decided nothing here",
+                            expectedBlocksInWindow);
+                    case QUIET_WINDOWS_PERSISTED ->
+                        String.format(
+                            ", no fresh peers (density evidence below the bar: ~%.1f expected < %.1f)",
+                            expectedBlocksInWindow, BLIND_RECOVERY_EXPECTED_BLOCKS);
+                  });
           case PRESERVE_DIFFUSION ->
               System.err.printf(
                   "[multipeer] STALL: tip frozen >%ds but all %d peer(s) caught up to us —"
@@ -3293,6 +3309,81 @@ public final class MultiPeerFollower {
   }
 
   /**
+   * Which arm of {@link #stallResponse} actually decided a {@link StallResponse#RECONNECT_ESCALATED}
+   * — the answer an operator reading the escalation log needs (BEAN-ADR-20260817-17).
+   */
+  enum EscalationCause {
+    /**
+     * The density arm alone: the observed blockless freeze is implausible at this network's density
+     * and the freeze has NOT yet outlived the #136 preserve window. This is the only case in which
+     * the #197 recalibration changes an outcome.
+     */
+    DENSITY_IMPLAUSIBLE,
+    /**
+     * The #136 count alone: the frozen tip outlived {@link #STALL_PRESERVE_QUIET_WINDOWS} windows
+     * while the density evidence stayed below the bar (or the density is unknown).
+     */
+    QUIET_WINDOWS_PERSISTED,
+    /**
+     * Both arms hold, so the reconnect is over-determined and the density evidence decided
+     * <b>nothing</b> — the freeze count alone would have escalated identically. This is the case on
+     * every f=0.05 bean network, and the log must say so rather than credit the predicate.
+     */
+    OVER_DETERMINED
+  }
+
+  /**
+   * Attribute an escalation to the arm that decided it. Pure, so the log's honesty is unit-testable.
+   *
+   * <p><b>Why this exists.</b> The escalation log used to select its wording with {@code
+   * blindRecoveryWarranted(expectedBlocksInWindow)} alone, so whenever the density arm happened to be
+   * true it printed "quiet implausible …" and credited the density evidence — even when the #136
+   * window count had already made the same decision. On the four bean networks that is <em>always</em>
+   * the case, and the consequence is worse than cosmetic: the {@code ", no fresh peers"} wording is
+   * unreachable at f=0.05, so the one reason an operator could act on is the one never printed.
+   *
+   * <p><b>The density arm is inert on every bean network.</b> With {@link
+   * #STALL_PRESERVE_QUIET_WINDOWS} = 1, {@link #BLIND_RECOVERY_EXPECTED_BLOCKS} = 12 and {@link
+   * #STALL_RECOVERY_MILLIS} = 150 s, {@code expectedBlocksInFrozenWindow(n, f) = 150 f n}:
+   *
+   * <ul>
+   *   <li>{@code n = 1} at f=0.05 ⇒ 7.5 &lt; 12, density false, count false ⇒ PRESERVE.
+   *   <li>{@code n ≥ 2} at f=0.05 ⇒ density true, but {@code n > 1} is true too ⇒ OVER_DETERMINED.
+   * </ul>
+   *
+   * The arms therefore agree for every n, and diverge only at {@code n = 1} when {@code f ≥ 0.08},
+   * which no bean network uses (all four run f = 0.05). The arm is kept rather than deleted because it
+   * IS load-bearing on a denser net and the #197 regressions pin that behaviour; what is fixed is the
+   * claim the log made about it. Deleting it would have been the alternative, and would have required
+   * deleting those dense-net assertions — the wrong trade for a predicate that is dormant, not wrong.
+   *
+   * @param consecutiveQuietStalls consecutive watchdog fires on the current frozen tip
+   * @param expectedBlocksInFrozenWindow see {@link #expectedBlocksInFrozenWindow}
+   * @throws IllegalArgumentException if neither arm holds — then the response is PRESERVE_DIFFUSION
+   *     and there is no escalation to attribute
+   */
+  static EscalationCause escalationCause(
+      int consecutiveQuietStalls, double expectedBlocksInFrozenWindow) {
+    boolean density = blindRecoveryWarranted(expectedBlocksInFrozenWindow);
+    boolean persisted = consecutiveQuietStalls > STALL_PRESERVE_QUIET_WINDOWS;
+    if (density && persisted) {
+      return EscalationCause.OVER_DETERMINED;
+    }
+    if (density) {
+      return EscalationCause.DENSITY_IMPLAUSIBLE;
+    }
+    if (persisted) {
+      return EscalationCause.QUIET_WINDOWS_PERSISTED;
+    }
+    throw new IllegalArgumentException(
+        "no escalation to attribute: neither arm holds (windows="
+            + consecutiveQuietStalls
+            + ", expected="
+            + expectedBlocksInFrozenWindow
+            + ")");
+  }
+
+  /**
    * #23 (recalibrated 2026-08-12): is a frozen-and-busy liveness window corroborated by block
    * evidence — i.e. does the frozen adopted tip mean anything at all?
    *
@@ -3424,6 +3515,14 @@ public final class MultiPeerFollower {
    * a day against ordinary 154-217 s inter-block gaps. Two changes fix it: the evidence now scales
    * with the observed freeze, and a blind recovery must clear {@link
    * #BLIND_RECOVERY_EXPECTED_BLOCKS} rather than the partition watch's e⁻⁷ bar.
+   *
+   * <p><b>And the arm is now DORMANT on every bean network (BEAN-ADR-20260817-17).</b> The
+   * recalibration succeeded so completely that at f = 0.05 the density arm can no longer change an
+   * outcome: it is false on the first window (7.5 &lt; 12) and, from the second window on, the #136
+   * count has already escalated. It first diverges at {@code n = 1} with {@code f ≥ 0.08}, which no
+   * bean network uses. Keep reading it as a dense-net safeguard, not as the thing deciding the live
+   * escalations — {@link #escalationCause} is what the log must consult so that distinction reaches
+   * the operator.
    */
   static StallResponse stallResponse(
       long ourTipBlockNo,
