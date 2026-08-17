@@ -165,7 +165,9 @@ public final class Phase2Validator {
         // flat-decode. (The old "looks flat" heuristic — first bytes ≤ 8 — mis-routed wrapped
         // scripts, whose first byte is a CBOR byte-string header (0x58/0x59/0x5a), to the textual
         // parser; that was the dominant live phase-2 divergence — see phase2-live-differential.md.)
-        UplcAst.Program program = UplcFlatDecoder.decode(peelToFlat(script.cbor()));
+        UplcAst.Program program =
+            UplcFlatDecoder.decode(
+                peelToFlat(script.cbor()), decodeLanguage(script.language()), protocolMajor);
 
         // Build the ScriptContext and apply it under the language's calling convention
         // (V1/V2 spend = 3 args, mint/cert/reward = 2; V3 = 1). See ScriptContextBuilder.
@@ -267,7 +269,9 @@ public final class Phase2Validator {
         return false; // unresolved — the restricting path marks this invalid too
       }
       try {
-        UplcAst.Program program = UplcFlatDecoder.decode(peelToFlat(script.cbor()));
+        UplcAst.Program program =
+            UplcFlatDecoder.decode(
+                peelToFlat(script.cbor()), decodeLanguage(script.language()), protocolMajor);
         UplcAst.Term applied =
             ScriptContextBuilder.apply(
                 program,
@@ -368,6 +372,21 @@ public final class Phase2Validator {
       case V2 -> CostModels.PLUTUS_V2;
       case V3 -> CostModels.PLUTUS_V3;
     };
+  }
+
+  /**
+   * The script's ledger language as the decoder's builtin-availability gate names it.
+   *
+   * <p>Upstream applies {@code builtinsAvailableIn ll pv} inside script deserialisation, so a script
+   * naming a builtin its (language, protocol-version) pair does not yet enable is rejected there. The
+   * gate is only worth anything if the CONSENSUS decode passes both — decoding through the ungated
+   * overload leaves it inert, which is how it first landed.
+   */
+  private static CostModelParamOrder.PlutusLanguage decodeLanguage(
+      WitnessSet.PlutusScript.Language language) {
+    int id = costModelLanguageId(language);
+    return CostModelParamOrder.PlutusLanguage.forId(id)
+        .orElseThrow(() -> new IllegalStateException("no param order for language id " + id));
   }
 
   /**
