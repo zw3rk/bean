@@ -35,13 +35,15 @@ Migration does not authorize publication of any repository.
 
 ## Authoritative repositories
 
-Identify repositories by Git identity, not their misleading local directory names.
+Identify repositories by Git identity. The local directory names were renamed to match their
+remotes on 2026-08-18 (`bitgongjakso/cardano-bean` → `bean-ops`, `kalxas/cardano-bean` →
+`bitgongjakso/kalxas`); earlier notes may still quote the old, misleading paths.
 
 | Role | Local checkout | Git identity |
 |---|---|---|
 | Source Cardano Bean | `/Users/angerman/Projects/iohk/cardano-bean` | Current private source repository |
-| Bean Ops | `/Users/angerman/Projects/bitgongjakso/cardano-bean` | `git@github.com:bitgongjakso/bean-ops.git` |
-| Kalxas | `/Users/angerman/Projects/kalxas/cardano-bean` | `git@github.com:bitgongjakso/kalxas.git` |
+| Bean Ops | `/Users/angerman/Projects/bitgongjakso/bean-ops` | `git@github.com:bitgongjakso/bean-ops.git` |
+| Kalxas | `/Users/angerman/Projects/bitgongjakso/kalxas` | `git@github.com:bitgongjakso/kalxas.git` |
 | Bean Pool Ops donor | `/Users/angerman/Projects/iohk/bean-pool-ops` | Frozen, read-only source; no remote configured |
 
 `bean-pool-ops` is not `bean-ops`. It is a frozen source donor only. Do not modify it and do not
