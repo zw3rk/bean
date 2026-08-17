@@ -105,8 +105,10 @@ public final class MuxChannel {
   private static final int SHRINK_THRESHOLD = 1024 * 1024;
 
   /**
-   * Lenient receiveItem() scanner nesting guard. It accepts non-canonical widths for Leios peers,
-   * but it must still reject depth bombs before recursive scanning consumes unbounded stack/CPU.
+   * Lenient receiveItem() framing nesting guard. It accepts non-canonical widths for Leios peers,
+   * but it must still reject depth bombs before scanning consumes unbounded stack/CPU. (The framing
+   * is iterative since BEAN-AR-20260818-02, so the bound is on its container stack rather than on
+   * JVM recursion; the accepted nesting depth is unchanged.)
    */
   private static final int MAX_CBOR_SCAN_DEPTH = 512;
 
@@ -233,16 +235,11 @@ public final class MuxChannel {
     lock.lock();
     try {
       while (true) {
-        if (writePos > readPos) {
-          CborReader reader = new CborReader(MemorySegment.ofArray(buf), readPos, writePos);
-          try {
-            T message = decoder.decode(reader);
-            readPos = (int) reader.position();
-            compact();
-            return message;
-          } catch (CborUnderflowException needMoreBytes) {
-            // Incomplete prefix: fall through and wait for more SDUs.
-          }
+        Object message = attemptDecode(decoder);
+        if (message != INCOMPLETE) {
+          @SuppressWarnings("unchecked")
+          T typed = (T) message;
+          return typed;
         }
         if (closed) {
           throw new MuxException("mux channel " + protocolId + " closed");
@@ -253,6 +250,93 @@ public final class MuxChannel {
       lock.unlock();
     }
   }
+
+  /** Sentinel returned by {@link #attemptDecode} / {@link #attemptItem} when nothing is ready. */
+  private static final Object INCOMPLETE = new Object();
+
+  /**
+   * One non-blocking reassembly step: decode the next inbound message if the buffered bytes already
+   * frame a complete one, else return {@link #INCOMPLETE}. Both {@link #receive} forms are exactly
+   * this step under their wait loop. Caller must hold {@link #lock}.
+   */
+  private Object attemptDecode(CborDecoder<?> decoder) {
+    // BEAN-AR-20260818-02: gate the decode on the incremental framer, so the decoder is entered once
+    // per message rather than once per arriving SDU. The reader still spans the whole buffered
+    // window, so what a decoder may read is exactly what it could read before.
+    if (!advanceFrame(MAX_CBOR_FRAME_DEPTH)) {
+      return INCOMPLETE;
+    }
+    CborReader reader = new CborReader(MemorySegment.ofArray(buf), readPos, writePos);
+    try {
+      Object message = decoder.decode(reader);
+      readPos = (int) reader.position();
+      compact(); // re-bases the framing cursor at the new readPos
+      return message;
+    } catch (CborUnderflowException needMoreBytes) {
+      // The framer had one complete CBOR item but this decoder wants more than one (or read past the
+      // item's extent). Extend the frame by one further item and wait for it — framing progress is
+      // kept, so the total stays linear in the buffered bytes.
+      requireOneMoreFramedItem();
+      return INCOMPLETE;
+    }
+  }
+
+  /**
+   * One non-blocking reassembly step for the lenient {@link #receiveItem} path: the raw bytes of the
+   * next complete CBOR item, or {@link #INCOMPLETE}. Caller must hold {@link #lock}.
+   */
+  private Object attemptItem() {
+    if (!advanceFrame(MAX_CBOR_SCAN_DEPTH)) {
+      return INCOMPLETE;
+    }
+    byte[] out = Arrays.copyOfRange(buf, readPos, frameEnd);
+    readPos = frameEnd;
+    compact(); // re-bases the framing cursor at the new readPos
+    return out;
+  }
+
+  /**
+   * Test seam (package-private): perform exactly one reassembly step, without blocking — the step
+   * {@link #receive} runs on each wakeup. Returns {@code true} when it produced a message. Lets a
+   * regression drive reassembly deterministically, with no threads, and so pin how much decode work
+   * a given SDU split costs (BEAN-AR-20260818-02).
+   */
+  boolean tryReceiveForTest(CborDecoder<?> decoder) {
+    lock.lock();
+    try {
+      return attemptDecode(decoder) != INCOMPLETE;
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /** Test seam (package-private): {@link #tryReceiveForTest} for the lenient item path. */
+  boolean tryReceiveItemForTest() {
+    lock.lock();
+    try {
+      return attemptItem() != INCOMPLETE;
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /**
+   * Test seam (package-private): how many CBOR item heads the inbound framing has parsed on this
+   * channel. The framing work a peer can buy per delivered byte is the whole of
+   * BEAN-AR-20260818-02, and this counts it directly — for {@code n} items delivered one per SDU it
+   * is {@code O(n)} once framing progress is kept across arrivals, and {@code O(n²)} while every
+   * arrival restarts the scan from the beginning of the buffered prefix.
+   */
+  long cborHeadsScannedForTest() {
+    lock.lock();
+    try {
+      return cborHeadsScanned;
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  private long cborHeadsScanned;
 
   /**
    * As {@link #receive(CborDecoder)} but bounded by a per-message response deadline: if a complete
@@ -276,16 +360,11 @@ public final class MuxChannel {
       // every spurious wakeup / partial delivery, so the total wait is bounded by timeoutNanos.
       long deadline = System.nanoTime() + timeoutNanos;
       while (true) {
-        if (writePos > readPos) {
-          CborReader reader = new CborReader(MemorySegment.ofArray(buf), readPos, writePos);
-          try {
-            T message = decoder.decode(reader);
-            readPos = (int) reader.position();
-            compact();
-            return message;
-          } catch (CborUnderflowException needMoreBytes) {
-            // Incomplete prefix: fall through and wait for more SDUs (subject to the deadline).
-          }
+        Object message = attemptDecode(decoder);
+        if (message != INCOMPLETE) {
+          @SuppressWarnings("unchecked")
+          T typed = (T) message;
+          return typed;
         }
         if (closed) {
           throw new MuxException("mux channel " + protocolId + " closed");
@@ -353,14 +432,9 @@ public final class MuxChannel {
     lock.lock();
     try {
       while (true) {
-        if (writePos > readPos) {
-          int len = cborItemLength(buf, readPos, writePos);
-          if (len > 0) {
-            byte[] out = Arrays.copyOfRange(buf, readPos, readPos + len);
-            readPos += len;
-            compact();
-            return out;
-          }
+        Object item = attemptItem();
+        if (item != INCOMPLETE) {
+          return (byte[]) item;
         }
         if (closed) {
           throw new MuxException("mux channel " + protocolId + " closed");
@@ -389,14 +463,9 @@ public final class MuxChannel {
     try {
       long deadline = System.nanoTime() + timeoutNanos;
       while (true) {
-        if (writePos > readPos) {
-          int len = cborItemLength(buf, readPos, writePos);
-          if (len > 0) {
-            byte[] out = Arrays.copyOfRange(buf, readPos, readPos + len);
-            readPos += len;
-            compact();
-            return out;
-          }
+        Object item = attemptItem();
+        if (item != INCOMPLETE) {
+          return (byte[]) item;
         }
         if (closed) {
           throw new MuxException("mux channel " + protocolId + " closed");
@@ -424,117 +493,207 @@ public final class MuxChannel {
     }
   }
 
-  /** Byte length of the first complete CBOR item in {@code b[off,limit)}, or -1 if incomplete. */
-  private static int cborItemLength(byte[] b, int off, int limit) {
-    int end = scanItem(b, off, limit, 0);
-    return end < 0 ? -1 : end - off;
+  // ---- Incremental inbound framing (BEAN-AR-20260818-02) ---------------------------------------
+  //
+  // The reassembly buffer is framed ONCE, forward-only. Before this, every arriving SDU re-ran the
+  // full CBOR decode (receive) or the full recursive item scan (receiveItem) over the ENTIRE
+  // buffered prefix and discarded all of that progress on CborUnderflowException — there was no
+  // incremental decode state at all. A peer that trickled one well-formed-but-incomplete message
+  // therefore bought O(prefix) CPU per SDU, i.e. O(B²) for B buffered bytes, with B up to 462 kB
+  // (ChainSync), 23 MB (BlockFetch) or 16 MiB (Leios / N2C). Unauthenticated, and multiplied across
+  // the connection budget. The framer below keeps its cursor and its container stack across
+  // arrivals, so a message costs O(its bytes) to frame however it is split, and the CBOR decoder is
+  // entered once per message instead of once per SDU.
+  //
+  // The framer is the same LENIENT grammar the previous recursive scanner accepted (non-canonical
+  // integer widths and all), just iterative and resumable — so it also removes the recursion a
+  // hostile nesting depth used to drive.
+
+  /** Container-stack sentinel: an indefinite-length array / string, terminated by a break (0xFF). */
+  private static final long INDEFINITE_ITEMS = -1L;
+
+  /** Container-stack sentinel: an indefinite-length map — each round is a key/value PAIR. */
+  private static final long INDEFINITE_PAIRS = -2L;
+
+  /**
+   * Nesting bound for the strict {@link #receive} framing path. Deliberately the {@code CborReader}
+   * skip-stack bound (2^16): framing runs <em>ahead</em> of the decoder, so a tighter cap here would
+   * reject messages the decoder itself accepts — a peer-visible narrowing this fix must not make.
+   * The lenient {@link #receiveItem} path keeps its own, tighter {@link #MAX_CBOR_SCAN_DEPTH}.
+   */
+  private static final int MAX_CBOR_FRAME_DEPTH = 1 << 16;
+
+  /** Forward-only framing cursor into {@link #buf} (absolute; shifted whenever the buffer is). */
+  private int framePos;
+
+  /** Remaining item counts per open container; the sentinels above mark break-terminated ones. */
+  private long[] frameStack = new long[16];
+
+  private int frameDepth;
+
+  /** Absolute end offset of the framed item once one is complete, or -1 while still incomplete. */
+  private int frameEnd = -1;
+
+  /** Whether {@link #frameStack} has been primed for the message that starts at {@link #readPos}. */
+  private boolean frameStarted;
+
+  /** Re-base the framer on the message that now starts at {@link #readPos}, discarding its state. */
+  private void resetFrame() {
+    framePos = readPos;
+    frameDepth = 0;
+    frameEnd = -1;
+    frameStarted = false;
   }
 
-  /** Lenient single-item CBOR scan: returns the end offset, or -1 if more bytes are needed. */
-  private static int scanItem(byte[] b, int p, int limit, int depth) {
-    if (depth > MAX_CBOR_SCAN_DEPTH) {
-      throw new MuxException("CBOR item exceeds lenient scanner nesting depth");
-    }
-    if (p >= limit) {
-      return -1;
-    }
-    int ib = b[p++] & 0xFF;
-    int major = ib >>> 5;
-    int ai = ib & 0x1F;
-
-    if (ai == 31) { // indefinite-length container (array/map/string) — items until a break (0xFF)
-      return switch (major) {
-        case 2, 3, 4 -> scanUntilBreak(b, p, limit, false, depth + 1);
-        case 5 -> scanUntilBreak(b, p, limit, true, depth + 1); // map: key+value pairs
-        default ->
-            throw new MuxException("unexpected break/indefinite (major " + major + ") in scan");
-      };
-    }
-    if (ai == 28 || ai == 29 || ai == 30) {
-      throw new MuxException("reserved CBOR additional-info " + ai + " in lenient scan");
-    }
-    long arg;
-    if (ai < 24) {
-      arg = ai;
-    } else if (ai == 24) {
-      if (p + 1 > limit) return -1;
-      arg = b[p] & 0xFFL;
-      p += 1;
-    } else if (ai == 25) {
-      if (p + 2 > limit) return -1;
-      arg = beLong(b, p, 2);
-      p += 2;
-    } else if (ai == 26) {
-      if (p + 4 > limit) return -1;
-      arg = beLong(b, p, 4);
-      p += 4;
-    } else { // ai == 27
-      if (p + 8 > limit) return -1;
-      arg = beLong(b, p, 8);
-      p += 8;
-    }
-    // Value-only majors: the argument IS the value, not a length — any unsigned 64-bit argument
-    // is legal CBOR and consumes no further bytes. The live Leios wire carries exactly this: a
-    // full 64-tx chunk bitmap encodes as word64 2^64-1 (top bit set ⇒ negative as a signed long);
-    // rejecting it as an "argument bound" killed the receiving channel (WP4 regression). A tag
-    // number is likewise value-only; one tagged item follows.
-    if (major == 0 || major == 1 || major == 7) {
-      return p; // integer / simple+float (arg bytes already consumed)
-    }
-    if (major == 6) {
-      return scanItem(b, p, limit, depth + 1); // tag, then one tagged item
-    }
-    // Majors 2..5 use the argument as a LENGTH/COUNT: a value ≥ 2^63 can never be satisfied — an
-    // unsatisfiable protocol bomb, rejected rather than parked forever waiting for more bytes.
-    if (arg < 0) {
-      throw new MuxException("CBOR length/count exceeds signed 64-bit scanner bound");
-    }
-    switch (major) {
-      case 2, 3:
-        { // byte/text string
-          if (arg > limit - p) return -1;
-          return (int) (p + arg);
-        }
-      case 4:
-        { // array
-          for (long i = 0; i < arg; i++) {
-            p = scanItem(b, p, limit, depth + 1);
-            if (p < 0) return -1;
-          }
-          return p;
-        }
-      case 5:
-        { // map
-          if (arg > Long.MAX_VALUE / 2) {
-            throw new MuxException("CBOR map pair count exceeds scanner bound");
-          }
-          for (long i = 0; i < 2 * arg; i++) {
-            p = scanItem(b, p, limit, depth + 1);
-            if (p < 0) return -1;
-          }
-          return p;
-        }
-      default:
-        throw new MuxException("invalid CBOR major " + major + " in lenient scan");
+  /** Shift the framing cursors by {@code delta} bytes, in step with a buffer compaction. */
+  private void shiftFrame(int delta) {
+    framePos -= delta;
+    if (frameEnd >= 0) {
+      frameEnd -= delta;
     }
   }
 
   /**
-   * Scan an indefinite-length container's items until the break marker (0xFF); {@code pairs} for
-   * maps.
+   * After a decoder reported underflow on an already-complete framed item: require one FURTHER
+   * top-level item before the next decode attempt (a message that is more than one CBOR item). The
+   * cursor stays where it is, so no byte is re-scanned.
    */
-  private static int scanUntilBreak(byte[] b, int p, int limit, boolean pairs, int depth) {
-    while (true) {
-      if (p >= limit) return -1;
-      if ((b[p] & 0xFF) == 0xFF) return p + 1; // consume the break
-      p = scanItem(b, p, limit, depth);
-      if (p < 0) return -1;
-      if (pairs) {
-        if (p >= limit) return -1;
-        p = scanItem(b, p, limit, depth); // the value of this map pair
-        if (p < 0) return -1;
-      }
+  private void requireOneMoreFramedItem() {
+    frameEnd = -1;
+    pushFrame(1, MAX_CBOR_FRAME_DEPTH);
+  }
+
+  private void pushFrame(long count, int maxDepth) {
+    // frameDepth counts the top-level item requirement too, so `> maxDepth` here permits exactly the
+    // `maxDepth` nesting levels the previous recursive scanner did — no narrowing, no widening.
+    if (frameDepth > maxDepth) {
+      throw new MuxException("CBOR item exceeds lenient scanner nesting depth");
     }
+    if (frameDepth == frameStack.length) {
+      frameStack = Arrays.copyOf(frameStack, Math.min(frameStack.length * 2, maxDepth + 1));
+    }
+    frameStack[frameDepth++] = count;
+  }
+
+  /**
+   * Resume framing the message at {@link #readPos} over the bytes buffered so far. Returns {@code
+   * true} once a complete CBOR item is framed — {@link #frameEnd} then holds its end offset — and
+   * {@code false} when more bytes are needed, having consumed no more than the newly arrived ones.
+   * Caller must hold {@link #lock}.
+   *
+   * @throws MuxException on ill-formed CBOR, an unsatisfiable length/count, or excess nesting
+   */
+  private boolean advanceFrame(int maxDepth) {
+    if (frameEnd >= 0) {
+      return true; // already framed, not yet consumed
+    }
+    if (!frameStarted) {
+      framePos = readPos;
+      frameDepth = 0;
+      pushFrame(1, maxDepth); // one top-level item wanted
+      frameStarted = true;
+    }
+    int p = framePos;
+    final int limit = writePos;
+    while (frameDepth > 0) {
+      long remaining = frameStack[frameDepth - 1];
+      if (remaining == 0) {
+        frameDepth--; // this container is complete
+        continue;
+      }
+      if (remaining == INDEFINITE_ITEMS || remaining == INDEFINITE_PAIRS) {
+        if (p >= limit) {
+          framePos = p;
+          return false;
+        }
+        if ((buf[p] & 0xFF) == 0xFF) {
+          p++; // consume the break
+          frameDepth--;
+          continue;
+        }
+        // Not a break: one more element (a key/value pair for an indefinite map) is due.
+        pushFrame(remaining == INDEFINITE_PAIRS ? 2 : 1, maxDepth);
+        continue;
+      }
+
+      // --- one item head, at p ---
+      int q = p;
+      if (q >= limit) {
+        framePos = p;
+        return false;
+      }
+      cborHeadsScanned++;
+      int ib = buf[q++] & 0xFF;
+      int major = ib >>> 5;
+      int ai = ib & 0x1F;
+      long arg = 0;
+      boolean indefinite = ai == 31;
+      if (!indefinite) {
+        if (ai == 28 || ai == 29 || ai == 30) {
+          throw new MuxException("reserved CBOR additional-info " + ai + " in lenient scan");
+        }
+        if (ai < 24) {
+          arg = ai;
+        } else {
+          int width = switch (ai) {
+            case 24 -> 1;
+            case 25 -> 2;
+            case 26 -> 4;
+            default -> 8;
+          };
+          if (q + width > limit) {
+            framePos = p; // re-parse this 1..9-byte head next time: O(1), never the whole prefix
+            return false;
+          }
+          arg = beLong(buf, q, width);
+          q += width;
+        }
+      }
+      // Majors 2..5 use the argument as a LENGTH/COUNT, so a value ≥ 2^63 can never be satisfied —
+      // an unsatisfiable protocol bomb, rejected rather than parked forever waiting for more bytes.
+      // A definite string's payload must additionally be fully buffered before the item counts as
+      // consumed. Every check that can fail runs BEFORE the container stack is mutated, so a resumed
+      // scan sees exactly the state it left behind.
+      if (!indefinite && (major == 2 || major == 3)) {
+        if (arg < 0) {
+          throw new MuxException("CBOR length/count exceeds signed 64-bit scanner bound");
+        }
+        if (arg > limit - q) {
+          framePos = p;
+          return false;
+        }
+        q = (int) (q + arg);
+      }
+      if (!indefinite && (major == 4 || major == 5)) {
+        if (arg < 0) {
+          throw new MuxException("CBOR length/count exceeds signed 64-bit scanner bound");
+        }
+        if (major == 5 && arg > Long.MAX_VALUE / 2) {
+          throw new MuxException("CBOR map pair count exceeds scanner bound");
+        }
+      }
+      if (indefinite && major != 2 && major != 3 && major != 4 && major != 5) {
+        throw new MuxException("unexpected break/indefinite (major " + major + ") in scan");
+      }
+
+      // Committed: this item's own bytes are consumed; its children (if any) are pushed.
+      frameStack[frameDepth - 1] = remaining - 1;
+      p = q;
+      if (indefinite) {
+        pushFrame(major == 5 ? INDEFINITE_PAIRS : INDEFINITE_ITEMS, maxDepth);
+      } else if (major == 4) {
+        pushFrame(arg, maxDepth); // array: `arg` items
+      } else if (major == 5) {
+        pushFrame(2 * arg, maxDepth); // map: `arg` key/value pairs
+      } else if (major == 6) {
+        pushFrame(1, maxDepth); // tag, then one tagged item
+      }
+      // majors 0, 1, 7: value-only — the argument IS the value (a full uint64 bitmap is legal on the
+      // live Leios wire), nothing further follows.
+    }
+    framePos = p;
+    frameEnd = p;
+    return true;
   }
 
   private static long beLong(byte[] b, int p, int n) {
@@ -560,6 +719,7 @@ public final class MuxChannel {
       // Reclaim already-consumed prefix before growing.
       if (readPos > 0) {
         System.arraycopy(buf, readPos, buf, 0, writePos - readPos);
+        shiftFrame(readPos); // keep the framing cursor on the same bytes it had reached
         writePos -= readPos;
         readPos = 0;
       }
@@ -575,6 +735,10 @@ public final class MuxChannel {
     writePos += len;
   }
 
+  /**
+   * Called after a message has been consumed: keep the active window compact and re-base the
+   * incremental framer (BEAN-AR-20260818-02) on whatever message now starts at {@link #readPos}.
+   */
   private void compact() {
     if (readPos == writePos) {
       readPos = 0;
@@ -593,5 +757,6 @@ public final class MuxChannel {
       writePos -= readPos;
       readPos = 0;
     }
+    resetFrame(); // the framed item is gone; frame the next message from the new readPos
   }
 }

@@ -30,6 +30,19 @@ public final class HandshakeServer {
 
   private HandshakeServer() {}
 
+  /**
+   * BEAN-AR-20260818-03 — <b>total wall-clock budget for receiving a peer's proposal</b>, used by
+   * every overload that does not name its own. A socket read timeout cannot bound this: {@code
+   * SO_TIMEOUT} restarts on any read that returns ≥ 1 byte, so a peer dribbling one byte per window
+   * never trips it and holds its inbound connection slot until the reassembly cap tears the link
+   * (≈ 15.8 h on the 5 760-byte handshake cap) — instantly renewable, and only 8 source IPs are
+   * needed to park all 256 slots. The proposal is the peer's <em>first</em> message and it is sent
+   * immediately on connect, so the honest cost is one network round trip: upstream
+   * ouroboros-network allows 10 s for the whole handshake, and 60 s here is 6× that — no conforming
+   * peer can need it, while the adversarial hold drops from hours to a minute.
+   */
+  public static final long DEFAULT_PROPOSAL_TIMEOUT_NANOS = 60_000_000_000L;
+
   /** Respond over the full known version range {@code [MIN_VERSION, MAX_VERSION]}. */
   public static HandshakeResult respond(MuxChannel handshakeChannel, long networkMagic) {
     return respond(
@@ -44,6 +57,22 @@ public final class HandshakeServer {
         peerSharing);
   }
 
+  /**
+   * As {@link #respond(MuxChannel, long, int)} but with an explicit total wall-clock budget for
+   * receiving the peer's proposal — what an untrusted inbound listener must pass
+   * (BEAN-AR-20260818-03).
+   */
+  public static HandshakeResult respond(
+      MuxChannel handshakeChannel, long networkMagic, int peerSharing, long proposalTimeoutNanos) {
+    return respond(
+        handshakeChannel,
+        networkMagic,
+        Handshake.MIN_VERSION,
+        HandshakeClient.MAX_VERSION,
+        peerSharing,
+        proposalTimeoutNanos);
+  }
+
   /** Respond accepting a version in {@code [minVersion, maxVersion]}. */
   public static HandshakeResult respond(
       MuxChannel handshakeChannel, long networkMagic, int minVersion, int maxVersion) {
@@ -55,8 +84,30 @@ public final class HandshakeServer {
   public static HandshakeResult respond(
       MuxChannel handshakeChannel, long networkMagic, int minVersion, int maxVersion,
       int peerSharing) {
+    return respond(
+        handshakeChannel,
+        networkMagic,
+        minVersion,
+        maxVersion,
+        peerSharing,
+        DEFAULT_PROPOSAL_TIMEOUT_NANOS);
+  }
+
+  /**
+   * As above, with an explicit total wall-clock budget for receiving the peer's proposal
+   * (BEAN-AR-20260818-03). A non-positive {@code proposalTimeoutNanos} waits indefinitely — never
+   * pass that for an untrusted inbound peer; see {@link #DEFAULT_PROPOSAL_TIMEOUT_NANOS} for why a
+   * per-read socket timeout is not a substitute.
+   *
+   * @throws com.zw3rk.bean.network.mux.MuxException if the proposal is not complete within the
+   *     budget (the caller's teardown then frees the connection slot), or if the channel closes
+   *     first
+   */
+  public static HandshakeResult respond(
+      MuxChannel handshakeChannel, long networkMagic, int minVersion, int maxVersion,
+      int peerSharing, long proposalTimeoutNanos) {
     NavigableMap<Integer, VersionData> proposal =
-        handshakeChannel.receive(Handshake::decodeProposal);
+        handshakeChannel.receive(Handshake::decodeProposal, proposalTimeoutNanos);
     // Prefer the highest mutually-supported version with a matching network magic.
     for (int version = maxVersion; version >= minVersion; version--) {
       VersionData offered = proposal.get(version);

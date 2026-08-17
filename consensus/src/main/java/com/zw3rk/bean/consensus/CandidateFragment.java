@@ -86,6 +86,40 @@ public final class CandidateFragment {
    */
   private static final int CATCHUP_RETENTION_MULTIPLIER = 64;
 
+  /**
+   * BEAN-AR-20260818-01 — <b>hard ceiling on a candidate header's slot.</b> The header validator
+   * wired in as the {@link HeaderVerifier} evolves its epoch nonce to the header's epoch <em>before
+   * any cryptography runs</em> (one Blake2b {@code PraosNonces.tickEpoch} per epoch crossed), so an
+   * unbounded slot is an unbounded pre-authentication loop: a single 9-byte {@code uint} of {@code
+   * 2^62} costs {@code epochOf(2^62)} ≈ 10¹³ hash+allocate iterations — days of one carrier thread
+   * at 100% CPU, held under this fragment's monitor (see {@link #extend}), per adversarial peer.
+   *
+   * <p>{@code 2^31} slots is ≈ 68 years at the 1-second Shelley-onward slot length: the live
+   * networks are at slot ≈ 1.7·10⁸ (mainnet, 2026), so this is ~12× the largest slot any network has
+   * reached and no conforming peer can produce a header above it this century. It bounds the tick
+   * loop to {@code 2^31 / epochLength} iterations (≈ 5·10³ on mainnet's 432 000-slot epochs) even
+   * for the first header off an unpositioned anchor, where no parent slot is available to bound
+   * against.
+   */
+  static final long MAX_HEADER_SLOT = 1L << 31;
+
+  /**
+   * BEAN-AR-20260818-01 — <b>largest slot advance one candidate header may make over its parent</b>
+   * (enforced whenever the parent's position is authoritative, which after the first admitted header
+   * is always). 4 320 000 slots is 50 days at the 1-second slot length — ten mainnet epochs — so it
+   * bounds the pre-crypto epoch-tick loop to ≤ 11 iterations per header on mainnet.
+   *
+   * <p><b>Headroom against conforming traffic.</b> The fragment walks a peer's chain header by
+   * header, so this bounds the gap between <em>consecutive blocks</em>, never how far behind the
+   * fragment is: a node resuming after months off still receives its anchor's immediate successor
+   * first. On mainnet ({@code f = 0.05}) a 50-day empty-slot run has probability {@code 0.95^(4.32e6)}
+   * — indistinguishable from zero, and a chain halted that long is dead regardless. The generous 50
+   * days (rather than one epoch) is for the dev/test networks bean also follows, where a devnet
+   * genuinely can be stopped for weeks and then resume the same chain with a wall-clock-sized slot
+   * gap.
+   */
+  static final long MAX_SLOT_ADVANCE_OVER_PARENT = 4_320_000L;
+
   private final HeaderVerifier verifier;
   private final int maxLength;
   private final Deque<Entry> entries = new ArrayDeque<>();
@@ -184,6 +218,14 @@ public final class CandidateFragment {
    * legacy/snapshot-start callers keep their hash-link-only admission for the FIRST header off the
    * anchor and are held to exact succession from the second header on. Slot progression stays on
    * the owner gate ({@code enforceExactChainExtensions}) — that posture is unchanged here.
+   *
+   * <p><b>The far-future-slot bound is NOT owner-gated either</b> (BEAN-AR-20260818-01). The header
+   * validator wired in as the verifier evolves its epoch nonce up to the header's epoch
+   * <em>before</em> it checks any signature, so the header's slot alone decides how much work an
+   * unauthenticated peer can buy — and this method holds the fragment's monitor across that verify,
+   * so the spin blocks this fragment's rollback/snapshot/teardown too. {@link #MAX_HEADER_SLOT} and
+   * {@link #MAX_SLOT_ADVANCE_OVER_PARENT} are therefore checked <em>first</em>: before linkage, and
+   * before the verifier is ever entered.
    */
   public synchronized boolean extend(BlockHeader header) {
     Entry tip = entries.peekLast();
@@ -191,6 +233,9 @@ public final class CandidateFragment {
         tip == null
             ? anchorParent
             : new ChainExtension.Parent(tip.header().blockNo(), tip.header().slot(), tip.hash());
+    if (!plausiblySlotted(header.slot(), parent)) {
+      return false; // implausibly-far-future slot — refused before any pre-crypto epoch evolution
+    }
     if (!ChainExtension.isExtension(
         parent,
         header.blockNo(),
@@ -230,6 +275,32 @@ public final class CandidateFragment {
     }
     tipSnapshot = SelectView.from(header); // #124: publish the new tip lock-free for readers
     return true;
+  }
+
+  /**
+   * BEAN-AR-20260818-01 — is {@code slot} a plausible date for a header extending {@code parent}?
+   *
+   * <p>Two bounds, both pure and both cheap enough to run ahead of the hash-linkage compare:
+   *
+   * <ol>
+   *   <li>an absolute ceiling ({@link #MAX_HEADER_SLOT}) that also covers the first header off an
+   *       unpositioned ({@link ChainExtension.Parent#hashOnly}) anchor, where there is no parent slot
+   *       to measure against; and
+   *   <li>a bound on the advance over the parent ({@link #MAX_SLOT_ADVANCE_OVER_PARENT}) wherever the
+   *       parent's slot is authoritative — which, after the first admitted header, is always.
+   * </ol>
+   *
+   * <p>Negative slots are refused too: the header decoder's own {@code slot < 0} check runs inside
+   * the verifier, i.e. after the epoch evolution this guard exists to bound.
+   */
+  private static boolean plausiblySlotted(long slot, ChainExtension.Parent parent) {
+    if (slot < 0 || slot > MAX_HEADER_SLOT) {
+      return false;
+    }
+    // Clamped so the subtraction cannot overflow for any parent a caller could hand us; `slot` is
+    // already bounded above, so the difference always fits.
+    long parentSlot = Math.max(0L, parent.slotNo());
+    return !parent.positioned() || slot - parentSlot <= MAX_SLOT_ADVANCE_OVER_PARENT;
   }
 
   /**

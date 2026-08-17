@@ -96,6 +96,27 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   private volatile int handshakeTimeoutMillis = 10_000;
 
   /**
+   * BEAN-AR-20260818-03 — <b>total wall-clock deadline for completing the handshake</b>, alongside
+   * (not instead of) the per-read {@link #handshakeTimeoutMillis} above.
+   *
+   * <p>{@code SO_TIMEOUT} bounds one {@code read()}; any read returning ≥ 1 byte restarts the
+   * window. So a peer sending one byte every 9.9 s never trips the 10 s read timeout and holds a
+   * global + per-IP connection slot until the handshake channel's 5 760-byte reassembly cap tears
+   * the link — ≈ 15.8 h, and instantly renewable. Eight source IPs × {@link
+   * #MAX_CONNECTIONS_PER_IP} then park all {@link #MAX_CONNECTIONS} slots and every legitimate
+   * inbound peer is refused; where the per-IP cap is waived (loopback / the reverse-SSH tunnel that
+   * carries production inbound, {@code forwardedInbound}) a <b>single</b> source holds the whole
+   * surface. The field's javadoc above claimed such peers were "dropped rather than parking an
+   * ingress thread"; only a deadline actually does that.
+   *
+   * <p>30 s is three times the per-read window and 3× upstream ouroboros-network's 10 s budget for
+   * the whole handshake. The peer's proposal is its first message, sent immediately on connect, so
+   * the honest cost is one round trip — no conforming peer can need 30 s, and the adversarial hold
+   * drops from ~15.8 h to 30 s (≈ 1900×).
+   */
+  private volatile int handshakeDeadlineMillis = 30_000;
+
+  /**
    * Steady-state read timeout (ms) applied <em>after</em> a successful handshake (HS-2). A peer
    * that completes the handshake then goes silently dead (no FIN/RST — it just stops) otherwise
    * held its global + per-IP slot until OS {@code SO_KEEPALIVE} fired (≈2 h default); this bounds
@@ -212,6 +233,11 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   /** Shorten the handshake read timeout (ms) — package-private, for tests. */
   void handshakeTimeoutMillis(int ms) {
     this.handshakeTimeoutMillis = ms;
+  }
+
+  /** Shorten the total handshake deadline (ms) — package-private, for tests. */
+  void handshakeDeadlineMillis(int ms) {
+    this.handshakeDeadlineMillis = ms;
   }
 
   /** Shorten the steady-state (post-handshake) read timeout (ms) — package-private, for tests. */
@@ -711,11 +737,15 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       // #131: advertise our PeerSharing willingness (1 when a peerSource is configured, else 0) —
       // captured once here so the advertise and the responder agree for this connection.
       final IntFunction<List<PeerAddress>> sharing = this.peerSource;
+      // BEAN-AR-20260818-03: bound the handshake by a TOTAL deadline, not only the per-read
+      // SO_TIMEOUT set above — a peer that dribbles one byte per read window restarts that timeout
+      // forever and parks a global + per-IP slot for hours. See handshakeDeadlineMillis.
       HandshakeResult handshake =
           HandshakeServer.respond(
               mux.responderChannel(MiniProtocolId.HANDSHAKE),
               networkMagic,
-              sharing != null ? 1 : 0);
+              sharing != null ? 1 : 0,
+              handshakeDeadlineMillis * 1_000_000L);
       if (handshake instanceof HandshakeResult.Accepted accepted) {
         // HS-2: bound how long a now-silent peer may hold this slot (was 0 = infinite). A
         // protocol-compliant peer sends periodic KeepAlives, so a healthy idle peer is not torn
