@@ -1,0 +1,39 @@
+# node-diagnostics types that are `public` ONLY because Java cannot say "module-internal".
+#
+# Every other `public` type in this module earns the modifier by being consumed outside it: the five
+# external facades in node-diagnostics-supported-api.txt, and the node-app coupling in
+# node-diagnostics-internal-consumers.txt. The types below have no consumer outside node-diagnostics
+# at all. They are `public` for one reason: their caller lives in a DIFFERENT package of the same
+# module, and without a JPMS `module-info` Java offers no visibility tier between package-private and
+# world-readable. So they ship in the published jar, and an external consumer can bind to them.
+#
+# That is the residual of the diagnostics API-boundary item, and this file is the point of it: the
+# set is enumerated and gated instead of being an unbounded accident.
+# scripts/check-node-diagnostics-type-visibility.sh asserts, for every entry:
+#
+#   * the type exists in node-diagnostics main and is in fact `public`;
+#   * some node-diagnostics source in a DIFFERENT package references it — otherwise the modifier buys
+#     nothing and the type must become package-private;
+#   * NOTHING outside node-diagnostics references it — otherwise it is real API and belongs in
+#     node-diagnostics-internal-consumers.txt with a package name that says so.
+#
+# It also fails on any `public` type that appears in none of the three manifests, so this list cannot
+# be grown by omission. Shrinking it is the goal: co-locating a type with its only caller, as the
+# snapshot cluster does for BoundedPathTree, SnapshotGeneration, and SnapshotRawUtxoBootstrap, turns
+# an entry here into a package-private class. Closing it entirely needs either a JPMS `module-info`
+# (which still has to export these three, so it binds external consumers without relabelling
+# anything) or a caller move that Java's one-package-one-scope rule currently blocks:
+#
+#   * checkpoint.LedgerCheckpointSoakEngine — called only by snapshot.RealDbSoakRunner.
+#   * internal.BoundedFileReader — called from two packages, `diagnostics` and `snapshot`, so no
+#     single package can hold it privately. `internal` is its honest label and this is all it holds.
+#   * snapshot.RealDbSoakRunner — the implementation behind CheckpointDiagnostics.runRealDbSoak. It
+#     sits with the snapshot cluster because it drives that cluster's package-private build seam;
+#     moving it beside its `diagnostics` caller instead would force that seam public, which is a
+#     strictly worse trade.
+#
+# Sorted; one fully-qualified type per line; `#` comments and blank lines ignored.
+
+com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointSoakEngine
+com.zw3rk.bean.diagnostics.internal.BoundedFileReader
+com.zw3rk.bean.diagnostics.snapshot.RealDbSoakRunner

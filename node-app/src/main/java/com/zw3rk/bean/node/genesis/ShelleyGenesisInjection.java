@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.node.genesis;
 
-import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;

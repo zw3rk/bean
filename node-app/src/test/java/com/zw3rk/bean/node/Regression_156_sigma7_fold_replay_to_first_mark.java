@@ -23,7 +23,7 @@ import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
-import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.IncrementalStake;

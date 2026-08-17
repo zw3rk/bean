@@ -33,6 +33,8 @@ boundary-check:
 	@scripts/test/node-boundary-check-test.sh
 	@scripts/test/node-diagnostics-internal-consumers-test.sh
 	@scripts/check-node-diagnostics-internal-consumers.sh
+	@scripts/test/node-diagnostics-type-visibility-test.sh
+	@scripts/check-node-diagnostics-type-visibility.sh
 	@scripts/test/policy-check-forbidden-pattern-test.sh
 	@scripts/test/native-access-check-test.sh
 	@scripts/test/license-headers-check-test.sh

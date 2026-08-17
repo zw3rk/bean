@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.diagnostics.mithril;
 
-import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;

@@ -99,7 +99,7 @@ final class Regression_extra_config_genesis_seeds_nothing {
   // outputs; before the fix the top-level-only read produced a silent 0-entry base.
   @Test
   void extraConfigInitialFundsSeedTheOffHeapBase(@TempDir Path dbDir) throws Exception {
-    com.zw3rk.bean.diagnostics.internal.SnapshotUtxoStores.Stores stores =
+    com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores.Stores stores =
         StorageWiring.buildLiveUtxo(
             dbDir, /* tablesFile= */ null, 0, genesisFile(dbDir), null, GENESIS);
     try {

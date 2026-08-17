@@ -17,7 +17,7 @@
 package com.zw3rk.bean.node.genesis;
 
 import com.zw3rk.bean.ledger.byron.ByronAddress;
-import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;

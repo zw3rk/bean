@@ -19,7 +19,7 @@ package com.zw3rk.bean.node.genesis;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.network.protocols.era.Era;
-import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.time.Instant;

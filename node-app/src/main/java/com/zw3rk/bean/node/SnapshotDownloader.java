@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
-import com.zw3rk.bean.diagnostics.internal.SnapshotBundleLoader;
+import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
 import com.zw3rk.bean.node.mithril.AncillaryManifest;
 import com.zw3rk.bean.node.mithril.CardanoDatabaseDigests;
 import com.zw3rk.bean.node.mithril.MithrilAggregatorClient;

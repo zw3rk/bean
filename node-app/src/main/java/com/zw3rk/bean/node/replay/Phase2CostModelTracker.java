@@ -30,7 +30,7 @@ import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.node.genesis.ByronGenesis;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
-import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import java.util.Map;
 
 /**

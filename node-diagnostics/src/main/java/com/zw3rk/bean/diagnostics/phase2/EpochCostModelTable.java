@@ -14,11 +14,11 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.diagnostics.internal.phase2;
+package com.zw3rk.bean.diagnostics.phase2;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
-import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
 import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.Enact;

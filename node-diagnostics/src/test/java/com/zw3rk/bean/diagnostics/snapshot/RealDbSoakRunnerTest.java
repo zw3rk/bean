@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.diagnostics.internal;
+package com.zw3rk.bean.diagnostics.snapshot;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -39,7 +39,7 @@ final class RealDbSoakRunnerTest {
           "zw3rk",
           "bean",
           "diagnostics",
-          "internal",
+          "snapshot",
           "RealDbSoakRunner.java");
   private static final Path PROJECT_SOURCE =
       Path.of(
@@ -50,7 +50,7 @@ final class RealDbSoakRunnerTest {
           "zw3rk",
           "bean",
           "diagnostics",
-          "internal",
+          "snapshot",
           "RealDbSoakRunner.java");
 
   @Test

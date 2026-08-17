@@ -18,7 +18,7 @@ package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Ratio;
-import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;

@@ -8,7 +8,7 @@
  *
  *     http://www.apache.org/licenses/LICENSE-2.0
  */
-package com.zw3rk.bean.diagnostics.internal;
+package com.zw3rk.bean.diagnostics.snapshot;
 
 import java.io.IOException;
 import java.nio.file.Files;

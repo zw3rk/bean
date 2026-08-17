@@ -17,7 +17,7 @@
 package com.zw3rk.bean.node.mithril;
 
 import com.zw3rk.bean.crypto.Ed25519;
-import com.zw3rk.bean.diagnostics.internal.SnapshotBundleLoader;
+import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;

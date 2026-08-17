@@ -14,8 +14,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.diagnostics.internal;
+package com.zw3rk.bean.diagnostics.snapshot;
 
+import com.zw3rk.bean.diagnostics.internal.BoundedFileReader;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.Point;

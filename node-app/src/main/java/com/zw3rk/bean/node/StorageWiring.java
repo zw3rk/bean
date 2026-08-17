@@ -16,8 +16,8 @@
  */
 package com.zw3rk.bean.node;
 
-import com.zw3rk.bean.diagnostics.internal.SnapshotUtxoStores;
-import com.zw3rk.bean.diagnostics.internal.SnapshotUtxoStores.RawBaseFactory;
+import com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores;
+import com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores.RawBaseFactory;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.node.genesis.ShelleyGenesisInjection;
 import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;

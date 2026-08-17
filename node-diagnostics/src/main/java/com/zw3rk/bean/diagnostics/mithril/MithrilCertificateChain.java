@@ -17,7 +17,7 @@
 package com.zw3rk.bean.diagnostics.mithril;
 
 import com.zw3rk.bean.crypto.Ed25519;
-import com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson;
+import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HexFormat;

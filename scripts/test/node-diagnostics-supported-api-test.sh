@@ -110,9 +110,28 @@ expect_failure "extra direct dependency" "$extra_dependency" \
 
 internal_allowlist=$(fresh_fixture internal-allowlist)
 printf '%s\n' \
-  'com.zw3rk.bean.diagnostics.internal.SnapshotBundleLoader' \
+  'com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader' \
   >>"$internal_allowlist/config/architecture/node-diagnostics-supported-api.txt"
 expect_failure "internal allowlist entry" "$internal_allowlist" \
   "allowlist may contain only direct diagnostics facade types"
+
+# A fully-qualified reach into a subpackage leaves the import list untouched, so the import-equality
+# assertion above cannot see it. The subpackage guard must, and it must do so for a package added after
+# the guard was written — enumerating (checkpoint|internal|mithril) would have let json, phase2, and
+# snapshot through unremarked.
+qualified_subpackage=$(fresh_fixture qualified-subpackage)
+consumer=$(
+  find "$qualified_subpackage/architecture-tests/external-consumer-node-diagnostics/src/main/java" \
+    -type f -name '*.java' -print -quit
+)
+sed -i.bak \
+  's|private NodeDiagnosticsConsumer() {}|private NodeDiagnosticsConsumer() {}\
+\
+  static final Class<?> REACHED =\
+      com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader.class;|' \
+  "$consumer"
+rm "$consumer.bak"
+expect_failure "qualified subpackage reach" "$qualified_subpackage" \
+  "external consumer reaches a diagnostics subpackage"
 
 printf 'PASS: node-diagnostics supported API policy fixtures\n'

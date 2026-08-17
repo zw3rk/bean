@@ -18,7 +18,7 @@ package com.zw3rk.bean.diagnostics;
 
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpoint;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointStore;
-import com.zw3rk.bean.diagnostics.internal.RealDbSoakRunner;
+import com.zw3rk.bean.diagnostics.snapshot.RealDbSoakRunner;
 import com.zw3rk.bean.network.protocols.Point;
 import java.io.IOException;
 import java.io.PrintStream;

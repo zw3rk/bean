@@ -63,6 +63,32 @@ by itself evidence):
   README artifact tuple, all **99 dangling `lode` links**, and the policy gates: **A-MED-02**
   (`policy-check` fail-open), **A-MED-03** (native-access gate wired), the tautological CI sentinel,
   version provenance, `make install-hooks`, `make secret-scan`.
+- **diagnostics API boundary** — closed in two halves. The *gate* half: the old check audited one
+  checked-in sample consumer and never the consumer this repository actually builds, so it could not
+  fail for the reason it existed; it now diffs `node-app`'s real coupling against a manifest **both
+  ways**. Auditing that coupling turned up a 21st coupled type the import-only diff could not see —
+  `node-app`'s own `MithrilMerkle` reaches this module's by fully-qualified name because the simple
+  names clash — so fully-qualified uses are audited too, and that type is declared.
+  The *architectural* half: 8 of the then-20 declared types sat in `internal` packages while being
+  the de facto API. They moved to `json`, `phase2`, and `snapshot`, siblings of the `checkpoint` and
+  `mithril` packages that already held node-facing types. **No visibility changed in the move** —
+  every type kept its exact access modifier, and the snapshot cluster's package-private seams stayed
+  package-private by keeping their only callers in the same package. `internal` now holds one class
+  and, enforceably, has no consumer outside the module.
+  A new sibling gate, `scripts/check-node-diagnostics-type-visibility.sh`, asserts the structural
+  property the manifest diff cannot: every `public` type must account for itself as an external
+  facade, a declared `node-app` coupling, or an enumerated module-private type, and nothing outside
+  the module may name an `internal` package. Its 12 fixtures pin the rejections, including a newly
+  `public` internal class — the case a gate that cannot fail would miss. The external-consumer gate
+  also stopped naming forbidden packages in a list (which would have let `json`/`phase2`/`snapshot`
+  through unremarked) and now rejects any subpackage reach by shape.
+  **Residual, now enumerated instead of latent:** three types are `public` only because Java has no
+  module-internal tier without JPMS — their callers live in another package of the same module.
+  They are listed with per-type reasons in
+  `config/architecture/node-diagnostics-module-private-types.txt`, and the gate fails if that set
+  grows, if an entry loses its cross-package caller, or if anything outside the module binds one.
+  A `module-info` would still have to export all three, so it would bind external consumers without
+  changing that count.
 
 ## Corrections to this catalogue, established while fixing
 
@@ -79,7 +105,6 @@ the `node-diagnostics` internal classes — and were correctly refused.
 |---|---|
 | **A-MED-09** pre-Conway pparam epoch boundary | Diagnosed, fix drafted, deliberately not applied: it must be ratified against a pinned upstream `Ppup.hs`/`Upec.hs`, and the local cardano-ledger checkout is the stale 2023 branch. σ-affecting — not a path to guess on. |
 | **A-MED-26** per-language builtin availability gate | Needs authoritative upstream availability data plus a cross-module decode API change. Bean's own param order over-includes, so guessing the table would fail-close valid scripts. |
-| diagnostics API boundary | **PARTLY CLOSED.** The gate defect is fixed: it audited one checked-in fixture and never the consumer this repository actually builds, so it could not fail for the reason it existed. There is now a manifest of the exact node-diagnostics types `node-app` may import, diffed against the real imports **both ways** — an undeclared import fails, and so does a manifest entry nobody pruned — with six fixtures including the case the old gate was structurally blind to. That listing also states the architectural finding plainly rather than hiding it: **8 of the 20 declared types are in `internal` packages**, imported across ~30 sites, so they are the de facto API and the package name is wrong for them. What remains open is only the EXTERNAL consumer, which needs a JPMS `module-info` or an API/internal package split — and neither is available while the node imports those types, so both are owner decisions rather than sweep work. |
 | **A.0** seven ADR branches | See `2026-08-17-adr-branch-premerge-review.md`: branch 1 is red and reopens the wedge it fixes, branch 7 must be dropped (it silently reverts `-18`), and C1 needs a hand-merge. Two owner decisions gate branch 2. |
 | **P-2..P-5** architecture TSVs | **NOT blocked after all — this row was wrong.** The plan asks for a neutral provider-only manifest with the combined inventories kept "only in the restricted migration archive", and this repository IS that archive because it retains full history. Only columns 4-6 (`consumer_owner`/`consumer_project`/`consumer_path`) carry owner identity. Being derived now, together with the coupled `NetworkProviderMigrationLedgerTest` rewrite and the denylist→allowlist conversion. |
 | **P-1** `ops/darwin-2` | Open, but for a **narrower reason than first stated**: NOT "destroys the only copy" (the files are in history, and this repo is the provenance archive). The real blocker is that `leios-supervisor.sh` is the tracked source of LIVE producer tooling, and the standing rule is that it is never hand-edited on the box — so deletion must not precede Bean Ops having it. The three unreviewed scope-creep files added to that directory **were** removed (`28fd08ffc`). See `lode/runbooks/owner-gated-publication-actions.md`. |

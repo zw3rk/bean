@@ -35,12 +35,13 @@ fixture() {
   repo="$WORK/$1"
   imports=$2
   manifest=$3
+  body=${4:-}
   rm -rf "$repo"
   mkdir -p "$repo/config/architecture" "$repo/node-app/src/main/java/x"
   {
     printf '%s\n' 'package x;'
     printf '%s\n' "$imports"
-    printf '%s\n' 'class C {}'
+    printf 'class C {%s}\n' "$body"
   } >"$repo/node-app/src/main/java/x/C.java"
   printf '%s\n' "$manifest" >"$repo/config/architecture/node-diagnostics-internal-consumers.txt"
   git -C "$repo" init -q
@@ -99,6 +100,29 @@ $D.UtxoDiagnostics
 # A static import of a nested member is still a coupling and must be accounted for.
 expect REJECT 'a static import is not a blind spot' \
   "$(fixture staticimport "import static $D.internal.Sneaky.HELPER;" "$D.UtxoDiagnostics")"
+
+# A fully-qualified use has no import line to grep, and a consumer only needs a simple-name clash to
+# produce one. That is how a real coupling — node-app's own MithrilMerkle naming this module's — stayed
+# undeclared while an import-only gate reported PASS.
+expect REJECT 'a fully-qualified use is not a blind spot' \
+  "$(fixture qualified "import $D.UtxoDiagnostics;" "$D.UtxoDiagnostics" \
+    " Object o = $D.mithril.Undeclared.helper(); ")"
+
+# The converse direction must not overcorrect: a type the node reaches ONLY by fully-qualified name is
+# coupled, so declaring it must not then be reported as an entry nobody pruned.
+expect ACCEPT 'a declared type reached only by qualified name is not stale' \
+  "$(fixture qualifiedonly "import $D.UtxoDiagnostics;" \
+    "$D.UtxoDiagnostics
+$D.mithril.OnlyQualified" \
+    " Object o = $D.mithril.OnlyQualified.helper(); ")"
+
+# A qualified use of a nested member couples to its top-level type; it is not a separate fourth type
+# that the manifest has to spell out twice.
+expect ACCEPT 'a qualified nested member folds to its top-level type' \
+  "$(fixture nested "import $D.UtxoDiagnostics;" \
+    "$D.UtxoDiagnostics
+$D.snapshot.Outer" \
+    " $D.snapshot.Outer.Nested n = null; ")"
 
 if [ "$failures" -ne 0 ]; then
   printf '%s\n' "DIAGNOSTICS_CONSUMER_GATE_SELFTEST_FAILED ($failures case(s))" >&2

@@ -97,10 +97,14 @@ dependency_lines=$(
 [[ "$dependency_lines" == *':node-diagnostics:'* ]] \
   || fail "external consumer's sole dependency must be node-diagnostics"
 
+# Any subpackage is out of bounds, named by shape rather than by a list. Enumerating the packages
+# (checkpoint|internal|mithril) meant that adding one — as the json/phase2/snapshot split did — made it
+# reachable by an external consumer with no gate objecting. A lower-case segment after `diagnostics.`
+# is a package by Java convention; the supported facades are types, so they start upper-case.
 if grep -R -nH -E \
-  'com[.]zw3rk[.]bean[.]diagnostics[.](checkpoint|internal|mithril)([.]|;)' \
+  'com[.]zw3rk[.]bean[.]diagnostics[.][a-z][A-Za-z0-9_]*([.]|;)' \
   "$FIXTURE/src" 2>/dev/null; then
-  fail "external consumer reaches an unsupported diagnostics package"
+  fail "external consumer reaches a diagnostics subpackage; only the facade package is supported"
 fi
 
 printf 'PASS: node-diagnostics supported API allowlist and consumer policy\n'
