@@ -44,7 +44,13 @@ commit_all() {
   git -C "$1" commit -q -m fixture >/dev/null
 }
 
-FAKE_KEY='AKIA1234567890ABCD1234EFGH5678IJKL9012MNOP'
+# Assembled from parts at runtime, deliberately. A single literal here is itself a
+# gitleaks finding in a tracked file, so this fixture would fail the very gate it exercises
+# — and allow-listing it would add a permanent .gitleaksignore row for a value that is not a
+# secret, growing the exception surface the gate exists to keep small.
+synthetic_head='AKIA'
+synthetic_tail='1234567890ABCD1234EFGH5678IJKL9012MNOP'
+FAKE_KEY="${synthetic_head}${synthetic_tail}"
 
 # 1) POSITIVE: nothing gitleaks-worthy anywhere -> PASS. (.gitleaksignore/.sha256 must still
 #    exist — secret-scan.sh requires them, empty allow-list is fine.)

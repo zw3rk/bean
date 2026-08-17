@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.EbTxStore;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import com.zw3rk.bean.storage.Pruner;
 import com.zw3rk.bean.storage.RetentionPolicy;
@@ -89,18 +90,39 @@ public final class HistoryRetention {
       ChainDb chainDb,
       LongSupplier safeCheckpointSlot,
       BooleanSupplier running) {
+    return startPruner(policy, chainDb, null, safeCheckpointSlot, running);
+  }
+
+  /**
+   * As {@link #startPruner(RetentionPolicy, ChainDb, LongSupplier, BooleanSupplier)} but also pruning
+   * the Leios EB transaction sidecar on the same horizon.
+   *
+   * <p>{@code ebTxStore} is {@code null} off a Leios network. When present it is append-only and its
+   * in-memory {@code (slot, ebHash) -> offset} index grows one entry per record for the process
+   * lifetime, so without this it is the one store that never sheds history while {@link ChainDb} does
+   * — disk and heap climb monotonically on a long-running Leios node. Driving both from one horizon
+   * keeps the sidecar aligned with the settled chain it annotates.
+   */
+  public static Thread startPruner(
+      RetentionPolicy policy,
+      ChainDb chainDb,
+      EbTxStore ebTxStore,
+      LongSupplier safeCheckpointSlot,
+      BooleanSupplier running) {
     if (policy.archival()) {
       System.out.println("📦 history retention: archival (keeping the full settled chain)");
       return null;
     }
     System.out.printf(
-        "📦 history retention: keep ~%d slots; pruning settled blocks below the horizon%n",
-        policy.windowSlots().getAsLong());
+        "📦 history retention: keep ~%d slots; pruning settled blocks%s below the horizon%n",
+        policy.windowSlots().getAsLong(), ebTxStore == null ? "" : " and EB transactions");
     Pruner pruner =
         new Pruner(
             policy,
             () -> chainDb.tip().map(StoredBlock::slotNo).orElse(0L),
-            chainDb::pruneBelow,
+            horizon ->
+                chainDb.pruneBelow(horizon)
+                    + (ebTxStore == null ? 0L : ebTxStore.pruneBelow(horizon)),
             safeCheckpointSlot,
             PRUNE_INTERVAL);
     return pruner.start(running);

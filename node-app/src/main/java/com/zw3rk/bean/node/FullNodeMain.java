@@ -993,6 +993,10 @@ public final class FullNodeMain {
     HistoryRetention.startPruner(
         HistoryRetention.policy(cfg.historyRetention(), target),
         chainDb,
+        // The Leios EB tx sidecar shares the chain's retention horizon (null off a Leios net).
+        // Without this it is the one store that never sheds history while the chain does, so its
+        // file and its per-record in-memory index grow monotonically for the process lifetime.
+        ebTxStore,
         () ->
             overlayForPrune != null && overlayForPrune.currentPoint() != null
                 ? overlayForPrune.currentPoint().slot()
