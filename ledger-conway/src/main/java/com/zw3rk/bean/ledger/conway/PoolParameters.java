@@ -241,6 +241,15 @@ public record PoolParameters(
    * looking registered while its seat is admitted <b>keyless</b> — seated, never able to cast a
    * verifiable vote, and with no error anywhere to explain why.
    *
+   * <p><b>This gate is structural only, by design.</b> It checks that the proof is 48 bytes; it
+   * does <em>not</em> check that those 48 bytes are a valid proof of possession for {@code
+   * leiosPubKey}. It cannot: verification needs {@code BlsVote} from the {@code crypto-ffi-sodium}
+   * module, and {@code ledger-conway} deliberately depends only on {@code :crypto}. A well-sized
+   * wrong-scheme proof — {@code mu1} alone is exactly 48 bytes — therefore passes here and produces
+   * a pool that is seated and permanently mute. <b>Callers assembling a real registration must go
+   * through {@code LeiosOperatorBlsKey.verifiedRegistrationSlot} (node-app)</b>, which applies this
+   * gate and then verifies the proof cryptographically.
+   *
    * @throws IllegalArgumentException if either component is not its exact registered length
    */
   public static byte[] encodeLeiosKey(byte[] leiosPubKey, byte[] leiosPossessionProof) {
@@ -279,7 +288,20 @@ public record PoolParameters(
     return slot;
   }
 
-  /** Require the captured slot to be exactly upstream's {@code [bstr96, bstr48]}. */
+  /**
+   * Require the captured slot to be exactly upstream's {@code [bstr96, bstr48]} — <b>one</b>
+   * complete CBOR item and nothing after it.
+   *
+   * <p>The trailing-byte check is not pedantry. {@link PoolRegistrationCert#writeTo} splices this
+   * slot into the certificate with {@code writeEncoded} — verbatim — while the certificate's array
+   * header counts it as a single element. So a slot carrying a well-formed {@code [bstr96, bstr48]}
+   * followed by junk would produce a certificate whose header says 11 elements while the array
+   * actually holds 12: malformed on the wire, and traceable to nothing. The decode path cannot
+   * deliver such a slot ({@link #readOptionalLeiosKey} captures it with {@code readRawItem}, which
+   * is exactly one item), so the reachable producer is {@link
+   * PoolRegistrationCert#withRawLeiosKey}. Mirrors {@code LeiosOperatorBlsKey.loadFile}, which
+   * already refuses trailing CBOR after the key's byte string.
+   */
   static void requireWellFormedLeiosKey(byte[] raw) {
     CborReader r = new CborReader(MemorySegment.ofArray(raw));
     long fields = r.readArrayHeader();
@@ -290,6 +312,9 @@ public record PoolParameters(
     requireLeiosKeyBytes(r, LEIOS_POSSESSION_PROOF_SIZE, "possession proof");
     if (fields == -1 && !r.tryReadBreak()) {
       throw new CborException("indefinite leios_key must end after exactly 2 items");
+    }
+    if (r.hasRemaining()) {
+      throw new CborException("leios_key must be exactly [bstr96, bstr48] with no trailing bytes");
     }
   }
 

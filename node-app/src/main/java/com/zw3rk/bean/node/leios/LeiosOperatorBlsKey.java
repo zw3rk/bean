@@ -25,13 +25,22 @@ import java.io.InputStream;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
+import java.nio.file.OpenOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -126,12 +135,54 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
    * [bstr96, bstr48]} of {@link #verificationKey()} and {@link #possessionProof()}, ready for
    * {@link com.zw3rk.bean.ledger.conway.PoolRegistrationCert#withRawLeiosKey}.
    *
-   * <p>This is the only path from an operator key to a registration, and it goes through the shared
-   * encode boundary ({@link PoolParameters#encodeLeiosKey}) — so the 96-byte CIP-0164 proof form
-   * cannot reach the wire even by mistake.
+   * <p>This is the only path from an operator key to a registration, and it goes through {@link
+   * #verifiedRegistrationSlot} — so neither the 96-byte CIP-0164 proof form nor a proof that simply
+   * does not verify can reach the wire, even by mistake.
    */
   public byte[] leiosKeyRegistrationSlot() {
-    return PoolParameters.encodeLeiosKey(verificationKey(), possessionProof());
+    return verifiedRegistrationSlot(verificationKey(), possessionProof());
+  }
+
+  /**
+   * Encode a {@code leios_key} slot for a pool registration, refusing a proof of possession that
+   * does not <b>verify</b> against the key.
+   *
+   * <p><b>Why this is not in the ledger encoder.</b> {@link PoolParameters#encodeLeiosKey} is the
+   * shared structural gate: it pins {@code [bstr96, bstr48]} and rejects the 96-byte CIP-0164
+   * {@code mu1 ‖ mu2} form outright. What it cannot do is check that the proof is a proof at all —
+   * {@code BlsVote} lives in {@code crypto-ffi-sodium} while {@code ledger-conway} depends on
+   * {@code :crypto}, and that layering is deliberate ("ledger production remains independent of
+   * network protocols"). So the cryptographic half of the boundary belongs at the call site that
+   * assembles a registration, which has both modules on its classpath. This is that call site.
+   *
+   * <p><b>Why length is not enough.</b> {@code mu1} alone — the first half of the CIP-0164 proof —
+   * is 48 bytes: the right length, the wrong scheme. It passes every structural check, registers
+   * cleanly, and then upstream's {@code mkLeiosCommittee} refuses to key the seat, so the pool is
+   * <em>seated and permanently mute</em> with no error anywhere to explain why. A pool registration
+   * is an irreversible on-chain write, and this is the one cheap check that catches that.
+   *
+   * <p>The proof must be cardano-base's 48-byte {@code createPossessionProofDSIGN} ({@link
+   * BlsVote#possessionProof}) over the key's own 96 compressed bytes — the exact predicate {@link
+   * BlsVote#verifyPossessionProof} evaluates, and the one upstream's committee construction
+   * applies.
+   *
+   * @param leiosPubKey the 96-byte compressed G2 verification key to register
+   * @param leiosPossessionProof the 48-byte {@code createPossessionProofDSIGN} proof for it
+   * @return the verbatim {@code [bstr96, bstr48]} slot
+   * @throws IllegalArgumentException if either component is the wrong length, or if the proof does
+   *     not verify against the key
+   */
+  public static byte[] verifiedRegistrationSlot(byte[] leiosPubKey, byte[] leiosPossessionProof) {
+    // Structural gate first, so the specific "that is the CIP-0164 form" diagnostic survives.
+    byte[] slot = PoolParameters.encodeLeiosKey(leiosPubKey, leiosPossessionProof);
+    if (!BlsVote.verifyPossessionProof(leiosPubKey, leiosPossessionProof)) {
+      throw new IllegalArgumentException(
+          "leios_possessionproof does not verify against leios_pubkey: it must be the 48-byte"
+              + " cardano-base createPossessionProofDSIGN proof (BlsVote.possessionProof) over the"
+              + " key's own compressed bytes. Registering an unverifiable proof leaves the pool's"
+              + " committee seat KEYLESS — seated, silently unable to vote");
+    }
+    return slot;
   }
 
   /**
@@ -234,7 +285,17 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
         .getBytes(StandardCharsets.UTF_8);
   }
 
-  /** Write {@link #toTextEnvelope()} to {@code file}, refusing to clobber an existing key. */
+  /**
+   * Write {@link #toTextEnvelope()} to {@code file}, refusing to clobber an existing key.
+   *
+   * <p>The file is created <b>owner-only ({@code 0600})</b> rather than with the ambient umask,
+   * which typically yields {@code 0644}. This file is a BLS signing scalar: anyone who can read it
+   * can forge this pool's Leios votes for as long as the key is registered on-chain. The
+   * permissions are requested at {@code CREATE_NEW} time so the key is never briefly world-readable
+   * between creation and a chmod. On a filesystem with no POSIX view the request is dropped and the
+   * umask applies — best effort, matching {@code MithrilSignerKeyStore}, which already does this
+   * for a key its own comment calls low-value.
+   */
   public void writeTo(Path file) throws IOException {
     if (Files.exists(file)) {
       throw new java.nio.file.FileAlreadyExistsException(
@@ -244,16 +305,31 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
     if (parent != null) {
       Files.createDirectories(parent);
     }
+    byte[] envelope = toTextEnvelope();
+    Set<OpenOption> opts = Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
     try {
-      Files.write(
-          file,
-          toTextEnvelope(),
-          java.nio.file.StandardOpenOption.CREATE_NEW,
-          java.nio.file.StandardOpenOption.WRITE);
+      if (file.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+        FileAttribute<Set<PosixFilePermission>> ownerOnly =
+            PosixFilePermissions.asFileAttribute(
+                EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+        try (SeekableByteChannel channel = Files.newByteChannel(file, opts, ownerOnly)) {
+          channel.write(ByteBuffer.wrap(envelope));
+        }
+      } else {
+        // No POSIX permissions to request (e.g. a plain Windows filesystem): the umask/ACL applies.
+        Files.write(file, envelope, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+      }
     } catch (NoSuchFileException missingParent) {
       throw new IOException("cannot write Leios BLS key " + file, missingParent);
     }
   }
+
+  /**
+   * The permissions {@link #writeTo} creates a key file with, where the filesystem has POSIX
+   * permissions: {@code 0600}. Exposed so a test asserts the contract rather than a literal.
+   */
+  static final Set<PosixFilePermission> KEY_FILE_PERMISSIONS =
+      Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
 
   /** Redacts the secret material; the verification key is safe to print. */
   @Override

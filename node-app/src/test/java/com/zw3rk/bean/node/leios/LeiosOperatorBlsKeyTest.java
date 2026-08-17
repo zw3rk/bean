@@ -126,6 +126,149 @@ final class LeiosOperatorBlsKeyTest {
     assertTrue(BlsVote.verifyPossessionProof(vkey, pop));
   }
 
+  // ---- BEAN-ADR-20260817-26: a signing key is not written with the bare umask
+  // -----------------
+
+  /**
+   * (-) The key file must be owner-only. Before the fix {@code writeTo} used {@code
+   * Files.write(..., CREATE_NEW, WRITE)} with no permission attribute, so it inherited the ambient
+   * umask — typically {@code 0644}. This file is a BLS signing scalar: anyone who can read it can
+   * forge this pool's Leios votes for as long as the key is registered on-chain.
+   *
+   * <p>Asserted as "no group or other bit is set", not as an exact literal, so the test states the
+   * property rather than restating the constant.
+   */
+  @Test
+  void theKeyFileIsNotReadableByGroupOrOther(@TempDir Path dir) throws IOException {
+    org.junit.jupiter.api.Assumptions.assumeTrue(
+        dir.getFileSystem().supportedFileAttributeViews().contains("posix"),
+        "POSIX permissions are the thing under test");
+
+    Path file = dir.resolve(LeiosOperatorBlsKey.FILE_NAME);
+    new LeiosOperatorBlsKey(BigInteger.valueOf(0x5eed_1234L)).writeTo(file);
+
+    java.util.Set<java.nio.file.attribute.PosixFilePermission> actual =
+        Files.getPosixFilePermissions(file);
+    for (java.nio.file.attribute.PosixFilePermission p : actual) {
+      assertFalse(
+          p.name().startsWith("GROUP_") || p.name().startsWith("OTHERS_"),
+          "a Leios BLS signing key must not be " + p + " — it forges this pool's votes");
+    }
+    assertEquals(
+        LeiosOperatorBlsKey.KEY_FILE_PERMISSIONS, actual, "the key file must be exactly 0600");
+  }
+
+  /**
+   * (+) Hardening the permissions must not change what is written: the key still loads back to the
+   * identical scalar, and the clobber guard still fires.
+   */
+  @Test
+  void theHardenedKeyFileStillLoadsAndStillRefusesToBeClobbered(@TempDir Path dir)
+      throws IOException {
+    BigInteger secret = BigInteger.valueOf(0x5eed_1234L);
+    Path file = dir.resolve(LeiosOperatorBlsKey.FILE_NAME);
+    LeiosOperatorBlsKey key = new LeiosOperatorBlsKey(secret);
+    key.writeTo(file);
+
+    assertArrayEquals(
+        key.toTextEnvelope(), Files.readAllBytes(file), "the envelope bytes are unchanged");
+    assertEquals(secret, LeiosOperatorBlsKey.loadFile(file).secretKey(), "and still load back");
+    assertThrows(
+        FileAlreadyExistsException.class,
+        () -> key.writeTo(file),
+        "the clobber guard must still fire");
+  }
+
+  // ---- BEAN-ADR-20260817-13: the registration boundary verifies the proof, not just its length
+  // ---
+
+  /**
+   * (-) The whole point of the finding: {@code mu1} — the first half of the CIP-0164 {@code
+   * makeLeiosPop} proof — is exactly 48 bytes. It is the right LENGTH and the wrong SCHEME, so
+   * every structural check passes and the ledger encoder writes it. On-chain that pool is seated
+   * and permanently mute.
+   *
+   * <p>{@link PoolParameters#encodeLeiosKey} still accepts it (it cannot verify — wrong module),
+   * which is asserted here too so the layering gap is explicit rather than assumed. The verifying
+   * boundary is what must refuse it.
+   */
+  @Test
+  void aWellSizedButUnverifiableProofIsRefusedAtTheRegistrationBoundary() {
+    BigInteger sk = BigInteger.valueOf(0x5eed_1234L);
+    byte[] vkey = BlsVote.publicKey(sk);
+    byte[] mu1 = java.util.Arrays.copyOf(BlsVote.makeLeiosPop(sk, vkey), 48);
+
+    assertEquals(48, mu1.length, "the right length — that is precisely the trap");
+    assertFalse(
+        BlsVote.verifyPossessionProof(vkey, mu1),
+        "and the wrong scheme: upstream's mkLeiosCommittee would never key this seat");
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> LeiosOperatorBlsKey.verifiedRegistrationSlot(vkey, mu1),
+        "the registration boundary must refuse a proof that does not verify");
+
+    // The ledger encoder cannot catch it — crypto-ffi-sodium is not on ledger-conway's classpath.
+    // Pinned so the reason the verifying check lives in node-app stays visible, and so a future
+    // attempt to move it into ledger-conway shows up here.
+    assertEquals(
+        149,
+        com.zw3rk.bean.ledger.conway.PoolParameters.encodeLeiosKey(vkey, mu1).length,
+        "the structural encoder still accepts it: 1 array head + 2+96 + 2+48");
+  }
+
+  /**
+   * (-) A proof that is a perfectly valid possession proof for a DIFFERENT key must be refused too:
+   * length and scheme are both right, only the binding is wrong.
+   */
+  @Test
+  void aValidProofForAnotherKeyIsRefused() {
+    BigInteger mine = BigInteger.valueOf(0x5eed_1234L);
+    BigInteger theirs = BigInteger.valueOf(0x5eed_9999L);
+    byte[] myKey = BlsVote.publicKey(mine);
+    byte[] theirProof = BlsVote.possessionProof(theirs);
+
+    assertEquals(
+        48, theirProof.length, "a real createPossessionProofDSIGN proof — for another key");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> LeiosOperatorBlsKey.verifiedRegistrationSlot(myKey, theirProof),
+        "a proof must be bound to the key it is registered with");
+  }
+
+  /** (-) The 96-byte CIP-0164 form is still refused by the structural gate, before verification. */
+  @Test
+  void theCip164ProofIsStillRefusedAtTheRegistrationBoundary() {
+    BigInteger sk = BigInteger.valueOf(0x5eed_1234L);
+    byte[] vkey = BlsVote.publicKey(sk);
+    byte[] cipPop = BlsVote.makeLeiosPop(sk, vkey);
+    assertEquals(2 * BlsVote.SIGNATURE_SIZE, cipPop.length, "mu1 ‖ mu2");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> LeiosOperatorBlsKey.verifiedRegistrationSlot(vkey, cipPop));
+  }
+
+  /**
+   * (+) A genuine pair still encodes to exactly the same slot the structural encoder produces — the
+   * verification is an added gate, not a changed encoding. And the operator key's own path, the
+   * only production producer of a registration, goes through it.
+   */
+  @Test
+  void aGenuinePairStillProducesTheSameSlot() {
+    LeiosOperatorBlsKey key = new LeiosOperatorBlsKey(BigInteger.valueOf(0x5eed_1234L));
+    byte[] vkey = key.verificationKey();
+    byte[] pop = key.possessionProof();
+
+    assertArrayEquals(
+        com.zw3rk.bean.ledger.conway.PoolParameters.encodeLeiosKey(vkey, pop),
+        LeiosOperatorBlsKey.verifiedRegistrationSlot(vkey, pop),
+        "verification must not change the bytes a valid pair encodes to");
+    assertArrayEquals(
+        LeiosOperatorBlsKey.verifiedRegistrationSlot(vkey, pop),
+        key.leiosKeyRegistrationSlot(),
+        "the operator key's own registration path routes through the verifying boundary");
+  }
+
   /**
    * (+) The payload is a 32-byte BIG-ENDIAN scalar. Pinned explicitly because the wrong endianness
    * round-trips perfectly through bean's own writer and reader while producing a key nobody else

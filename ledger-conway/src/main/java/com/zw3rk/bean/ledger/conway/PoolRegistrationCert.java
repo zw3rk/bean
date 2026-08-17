@@ -63,14 +63,39 @@ import java.util.Optional;
  * {@code relays}, {@code pool_metadata} and {@code leios_key} are carried as the exact bytes that
  * go on the wire, for the same reason {@link PoolParameters} captures them on the way in: bean's
  * normalised {@link Relay} model is lossy, and re-encoding it would not reproduce a registration
- * read off-chain. {@link #from(StakeDelegationCerts.PoolRegistration, int)} therefore re-encodes a
- * decoded registration byte-identically.
+ * read off-chain.
  *
- * <p><b>Encode boundary.</b> Any {@code leios_key} this record carries has been validated as
- * exactly {@code [bstr96, bstr48]} by the same {@link PoolParameters} validator the decoder uses —
- * so the 96-byte CIP-0164 {@code mu1 ‖ mu2} proof ({@code BlsVote.makeLeiosPop}) can never be
- * written into a registration. Registering that form would leave the pool seated but <b>keyless</b>
- * upstream: it would look registered and never cast a verifiable vote, with no error anywhere.
+ * <p><b>What {@link #from(StakeDelegationCerts.PoolRegistration, int)} guarantees, exactly.</b> It
+ * re-encodes a decoded registration byte-identically <em>when that registration's {@code
+ * pool_owners} is canonical</em> — {@code 258}-tagged, definite-length, in unsigned byte order, no
+ * duplicates. That is what upstream's {@code encodeSet} emits at encoding version ≥ 9, so it is the
+ * shape of every Conway-era registration.
+ *
+ * <p>{@code pool_owners} is deliberately <b>not</b> captured verbatim like the three fields above,
+ * and the difference is not an oversight. Those three are captured because bean's <em>model</em> of
+ * them is lossy. {@code pool_owners} is fully modelled by {@link Credential}, and this class
+ * encodes a certificate bean is about to <b>submit</b>: {@link #writeOwnerSet} therefore emits the
+ * canonical form every other node emits. bean's decoder is more tolerant on purpose — legacy
+ * untagged arrays must still decode ({@code lode/research/cbor-cddl/cbor-notes.md}) — so a
+ * pre-Conway registration with an untagged or unsorted owner set decodes fine and is re-emitted
+ * <em>canonically</em>, which changes the bytes (the {@code 258} tag adds 3, an unsorted set is
+ * reordered). Round-tripping such a set verbatim into a new transaction would make bean the only
+ * node encoding a shape Conway's {@code encodeSet} does not. Both directions are pinned by {@code
+ * PoolRegistrationCertEncodeTest.aCanonicalOwnerSetReEncodesByteIdentically} and {@code
+ * …aNonCanonicalOwnerSetIsNormalisedNotPreserved}.
+ *
+ * <p><b>Encode boundary.</b> Every field a caller supplies is checked here against its CDDL type,
+ * because a certificate is an irreversible on-chain write: hash widths, the reward-account network
+ * nibble, {@code coin} non-negativity, {@code margin} as a real {@code unit_interval} ({@code 0 <=
+ * num <= den} — {@link Ratio} alone permits a negative numerator, which {@code writeTo} would emit
+ * as CBOR major type 1), and {@code pool_owners} as a real <em>set</em> (no duplicate key hash;
+ * {@link #writeOwnerSet} sorts but cannot deduplicate).
+ *
+ * <p>Any {@code leios_key} this record carries has been validated as exactly {@code [bstr96,
+ * bstr48]} by the same {@link PoolParameters} validator the decoder uses — so the 96-byte CIP-0164
+ * {@code mu1 ‖ mu2} proof ({@code BlsVote.makeLeiosPop}) can never be written into a registration.
+ * Registering that form would leave the pool seated but <b>keyless</b> upstream: it would look
+ * registered and never cast a verifiable vote, with no error anywhere.
  *
  * @param poolId {@code operator} — the 28-byte cold-key hash
  * @param vrfKeyHash the 32-byte VRF key hash
@@ -128,6 +153,23 @@ public record PoolRegistrationCert(
     if (pledge < 0 || cost < 0) {
       throw new IllegalArgumentException("pledge and cost are coin (non-negative)");
     }
+    // margin is a unit_interval — #6.30([uint, uint]) with 0 <= num <= den. Ratio normalises the
+    // denominator positive and reduces by gcd but permits a NEGATIVE numerator, and writeTo emits
+    // both with writeInteger, which encodes a negative as CBOR major type 1. That is not a
+    // unit_interval: the cert would be structurally wrong on the wire (upstream reads both terms
+    // with a uint decoder). num > den is equally malformed — an operator cut above 100%.
+    if (margin.numerator().signum() < 0) {
+      throw new IllegalArgumentException(
+          "margin is a unit_interval: the numerator must be non-negative but found "
+              + margin.numerator());
+    }
+    if (margin.numerator().compareTo(margin.denominator()) > 0) {
+      throw new IllegalArgumentException(
+          "margin is a unit_interval: numerator must not exceed denominator but found "
+              + margin.numerator()
+              + "/"
+              + margin.denominator());
+    }
     if ((networkId & ~0x0f) != 0) {
       throw new IllegalArgumentException(
           "network id must fit the header's low nibble: " + networkId);
@@ -136,6 +178,10 @@ public record PoolRegistrationCert(
       throw new IllegalArgumentException(
           "reward_account credential must be " + KEY_HASH_SIZE + " bytes");
     }
+    // pool_owners is a SET. writeOwnerSet sorts but does not deduplicate, so a repeated owner would
+    // be emitted as a 258-tagged "set" containing the same key hash twice — which upstream's
+    // decodeSet rejects as a duplicate, and which silently misstates who pledges.
+    java.util.SortedSet<byte[]> distinctOwners = new java.util.TreeSet<>(UNSIGNED_BYTES);
     for (Credential owner : owners) {
       if (owner.isScript()) {
         throw new IllegalArgumentException(
@@ -143,6 +189,10 @@ public record PoolRegistrationCert(
       }
       if (owner.hash().length != KEY_HASH_SIZE) {
         throw new IllegalArgumentException("pool owner must be " + KEY_HASH_SIZE + " bytes");
+      }
+      if (!distinctOwners.add(owner.hash())) {
+        throw new IllegalArgumentException(
+            "pool_owners is a set: duplicate owner key hash cannot be registered");
       }
     }
     if (relays.length == 0 || (relays[0] & 0xE0) != 0x80) {
@@ -194,6 +244,12 @@ public record PoolRegistrationCert(
    * <p>{@code leiosPossessionProof} must be the <b>48-byte</b> cardano-base {@code
    * createPossessionProofDSIGN} proof ({@code BlsVote.possessionProof}); see {@link
    * PoolParameters#encodeLeiosKey}, which rejects the 96-byte CIP-0164 form outright.
+   *
+   * <p><b>The proof is not verified here</b> — this module cannot verify it (see {@link
+   * PoolParameters#encodeLeiosKey}). A well-sized wrong-scheme proof registers cleanly and leaves
+   * the pool seated and permanently mute. Assemble a real registration through {@code
+   * LeiosOperatorBlsKey.verifiedRegistrationSlot} (node-app) and attach it with {@link
+   * #withRawLeiosKey}; reach for this overload only with a pair already known good.
    */
   public PoolRegistrationCert withLeiosKey(byte[] leiosPubKey, byte[] leiosPossessionProof) {
     return withRawLeiosKey(
@@ -296,7 +352,15 @@ public record PoolRegistrationCert(
   /**
    * {@code pool_owners = set<addr_keyhash>} as a {@code 258}-tagged definite array in unsigned
    * lexicographic order — upstream's {@code encodeSet}, and the order a {@code Set KeyHash}
-   * serialises in, so a registration read off-chain re-encodes byte-identically.
+   * serialises in.
+   *
+   * <p>This <b>normalises</b>: it always writes the tag and always sorts, whatever shape the owners
+   * arrived in. So it re-encodes a registration read off-chain byte-identically only when that
+   * registration was itself canonical — true for every Conway-era one, not for a pre-Conway
+   * untagged or unsorted set. See the class doc for why normalising is the right choice for a
+   * certificate being submitted, and {@code
+   * PoolRegistrationCertEncodeTest.aNonCanonicalOwnerSetIsNormalisedNotPreserved} for the pinned
+   * boundary. Duplicates cannot reach here — the compact constructor refuses them.
    */
   private void writeOwnerSet(CborWriter w) {
     List<byte[]> hashes = new ArrayList<>(owners.size());

@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -287,6 +288,279 @@ final class PoolRegistrationCertEncodeTest {
                             .writeBytes(CIP164_POP)
                             .toByteArray())),
         "the raw-slot path shares the decoder's structural gate");
+  }
+
+  // ---- BEAN-ADR-20260817-14: what "byte-identical re-emission" does and does not cover
+  // ----------
+
+  /**
+   * The same certificate with {@code pool_owners} spelled in one of the four shapes bean's decoder
+   * tolerates. Only the first is what a Conway node's {@code encodeSet} emits.
+   *
+   * @param tagged prefix the owner array with the {@code 258} set tag
+   * @param sorted emit the owners in unsigned byte order (else reversed)
+   */
+  private static byte[] goldenWithOwnerSet(boolean tagged, boolean sorted) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(10);
+    w.writeUInt(3);
+    w.writeBytes(POOL_ID);
+    w.writeBytes(VRF);
+    w.writeUInt(PLEDGE);
+    w.writeUInt(COST);
+    w.writeTag(30).writeArrayHeader(2).writeUInt(1).writeUInt(50);
+    byte[] rewardAccount = new byte[29];
+    rewardAccount[0] = (byte) 0xE0;
+    System.arraycopy(REWARD_HASH, 0, rewardAccount, 1, 28);
+    w.writeBytes(rewardAccount);
+    if (tagged) {
+      w.writeTag(258);
+    }
+    w.writeArrayHeader(2);
+    if (sorted) {
+      w.writeBytes(OWNER_LO).writeBytes(OWNER_HI);
+    } else {
+      w.writeBytes(OWNER_HI).writeBytes(OWNER_LO);
+    }
+    w.writeEncoded(RELAYS);
+    w.writeNull();
+    return w.toByteArray();
+  }
+
+  /**
+   * (+) The class contract, stated precisely: {@code from()} re-encodes byte-identically for a
+   * registration whose {@code pool_owners} is <b>canonical</b> — {@code 258}-tagged, definite, in
+   * unsigned byte order, no duplicates. That is what upstream's {@code encodeSet} emits at encoding
+   * version ≥ 9 (Conway), so it is the shape of every Conway-era registration.
+   */
+  @Test
+  @DisplayName("(+) a canonical owner set re-encodes byte-identically")
+  void aCanonicalOwnerSetReEncodesByteIdentically() {
+    byte[] onChain = goldenWithOwnerSet(true, true);
+    assertArrayEquals(
+        onChain,
+        PoolRegistrationCert.from(decodeOne(onChain), NETWORK_ID).encode(),
+        "the canonical shape is the one the contract covers");
+  }
+
+  /**
+   * (-) And the boundary of that contract, pinned so it can never be discovered by surprise: the
+   * three <em>non</em>-canonical owner-set shapes bean's decoder tolerates are re-emitted
+   * <b>canonically</b>, which changes the bytes. An untagged set grows the certificate by the
+   * 3-byte {@code 258} tag; an unsorted one is reordered.
+   *
+   * <p>This is deliberate, not a regression to fix here. {@code relays} / {@code pool_metadata} /
+   * {@code leios_key} are captured verbatim because bean's models of them are lossy; {@code
+   * pool_owners} is not, because this class encodes a certificate bean is about to <b>submit</b>,
+   * and a Conway node's {@code encodeSet} emits the {@code 258} tag (encoding version ≥ 9 — {@code
+   * lode/research/ouroboros-network/localtxsubmission-reject-reason.md}). Re-emitting a pre-Conway
+   * untagged owner set verbatim into a new transaction would make bean the only node encoding that
+   * shape. Legacy untagged arrays must still <em>decode</em> ({@code
+   * lode/research/cbor-cddl/cbor-notes.md}) — which is exactly why the decoder tolerates what the
+   * encoder normalises.
+   */
+  @Test
+  @DisplayName("(-) a non-canonical owner set is re-emitted canonically, so the bytes change")
+  void aNonCanonicalOwnerSetIsNormalisedNotPreserved() {
+    byte[] canonical = goldenWithOwnerSet(true, true);
+
+    byte[] taggedUnsorted = goldenWithOwnerSet(true, false);
+    byte[] reTaggedUnsorted =
+        PoolRegistrationCert.from(decodeOne(taggedUnsorted), NETWORK_ID).encode();
+    assertFalse(
+        Arrays.equals(taggedUnsorted, reTaggedUnsorted),
+        "an unsorted owner set does NOT round-trip byte-identically");
+    assertArrayEquals(reTaggedUnsorted, canonical, "it is reordered into unsigned byte order");
+    assertEquals(taggedUnsorted.length, reTaggedUnsorted.length, "same length, different order");
+
+    for (boolean sorted : new boolean[] {true, false}) {
+      byte[] untagged = goldenWithOwnerSet(false, sorted);
+      byte[] reUntagged = PoolRegistrationCert.from(decodeOne(untagged), NETWORK_ID).encode();
+      assertFalse(
+          Arrays.equals(untagged, reUntagged),
+          "an untagged owner set does NOT round-trip byte-identically (sorted=" + sorted + ")");
+      assertArrayEquals(reUntagged, canonical, "it gains the 258 set tag");
+      assertEquals(
+          untagged.length + 3, reUntagged.length, "the 258 tag is 3 bytes (0xD9 0x01 0x02)");
+    }
+  }
+
+  // ---- BEAN-ADR-20260817-19: margin is a unit_interval, pool_owners is a set
+  // ------------------
+
+  private static PoolRegistrationCert withMargin(Ratio margin) {
+    return new PoolRegistrationCert(
+        POOL_ID,
+        VRF,
+        PLEDGE,
+        COST,
+        margin,
+        Credential.keyHash(REWARD_HASH),
+        NETWORK_ID,
+        List.of(Credential.keyHash(OWNER_HI), Credential.keyHash(OWNER_LO)),
+        RELAYS,
+        Optional.empty());
+  }
+
+  /**
+   * (-) {@code margin} is {@code unit_interval = #6.30([uint, uint])}. {@link Ratio} normalises the
+   * denominator positive and reduces by gcd but permits a negative numerator, and {@code writeTo}
+   * emits it with {@code writeInteger} — which encodes a negative as CBOR major type 1, not a uint.
+   * Before the fix the compact constructor only null-checked {@code margin}, so that reached the
+   * wire.
+   */
+  @Test
+  @DisplayName("(-) a negative margin numerator cannot leave the encode boundary as major type 1")
+  void negativeMarginNumeratorIsRejected() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> withMargin(Ratio.of(-1, 50)),
+        "a negative numerator is not a unit_interval");
+    // The denominator-negative spelling normalises to the same value, so it must be refused too.
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> withMargin(Ratio.of(1, -50)),
+        "Ratio moves the sign to the numerator — the check must see through that");
+  }
+
+  /** (-) {@code numerator <= denominator}: an operator cut above 100% is not a unit interval. */
+  @Test
+  @DisplayName("(-) a margin above 1 is rejected")
+  void marginAboveOneIsRejected() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> withMargin(Ratio.of(51, 50)),
+        "51/50 is not a unit_interval");
+  }
+
+  /** (+) The whole legal range still encodes: 0, 1, and a normal operator cut. */
+  @Test
+  @DisplayName("(+) margin 0/1, 1/1 and 1/50 are still accepted and still encode as uints")
+  void theLegalMarginRangeIsStillAccepted() {
+    assertEquals(Ratio.of(0, 1), withMargin(Ratio.of(0, 1)).margin(), "0% is legal");
+    assertEquals(Ratio.of(1, 1), withMargin(Ratio.of(1, 1)).margin(), "100% is legal");
+    assertArrayEquals(
+        golden(null), withMargin(MARGIN).encode(), "1/50 must still produce the same certificate");
+    // Proven through the production decoder, which reads both terms with a uint decoder.
+    assertEquals(Ratio.of(1, 1), decodeOne(withMargin(Ratio.of(1, 1)).encode()).params().margin());
+    assertEquals(Ratio.of(0, 1), decodeOne(withMargin(Ratio.of(0, 1)).encode()).params().margin());
+  }
+
+  /**
+   * (-) {@code pool_owners} is a set. {@code writeOwnerSet} sorts but does not deduplicate, so a
+   * repeated owner was emitted as a {@code 258}-tagged "set" carrying the same key hash twice.
+   */
+  @Test
+  @DisplayName("(-) a duplicated pool owner cannot be registered as a set")
+  void duplicateOwnerIsRejected() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new PoolRegistrationCert(
+                POOL_ID,
+                VRF,
+                PLEDGE,
+                COST,
+                MARGIN,
+                Credential.keyHash(REWARD_HASH),
+                NETWORK_ID,
+                List.of(
+                    Credential.keyHash(OWNER_HI),
+                    Credential.keyHash(OWNER_LO),
+                    Credential.keyHash(OWNER_HI)),
+                RELAYS,
+                Optional.empty()),
+        "a 258-tagged set must not carry a repeated key hash");
+  }
+
+  /** (+) Distinct owners — including none at all — are unaffected. */
+  @Test
+  @DisplayName("(+) distinct owners, and an empty owner set, are still accepted")
+  void distinctOwnersAreStillAccepted() {
+    assertArrayEquals(golden(null), baseRegistration().encode(), "two distinct owners, unchanged");
+    assertEquals(
+        0,
+        new PoolRegistrationCert(
+                POOL_ID,
+                VRF,
+                PLEDGE,
+                COST,
+                MARGIN,
+                Credential.keyHash(REWARD_HASH),
+                NETWORK_ID,
+                List.of(),
+                RELAYS,
+                Optional.empty())
+            .owners()
+            .size(),
+        "an empty set is legal (a pool may pledge nothing)");
+  }
+
+  // ---- BEAN-ADR-20260817-25: the slot is ONE item and nothing after it
+  // ------------------------
+
+  /**
+   * (-) A well-formed {@code [bstr96, bstr48]} followed by trailing junk must be refused. Before
+   * the fix {@code requireWellFormedLeiosKey} read both byte strings and returned without checking
+   * {@code hasRemaining()}, so the slot validated and {@code writeTo} spliced all of it in
+   * verbatim: the certificate's array header said 11 elements while the array carried 12.
+   */
+  @Test
+  @DisplayName("(-) a leios_key slot with trailing bytes is refused, header/arity cannot disagree")
+  void trailingBytesAfterTheLeiosKeySlotAreRefused() {
+    byte[] slot = leiosKeySlot();
+    byte[] withJunk = Arrays.copyOf(slot, slot.length + 1);
+    withJunk[slot.length] = 0x18; // a further CBOR item: uint(24)'s head
+
+    assertThrows(
+        com.zw3rk.bean.cbor.CborException.class,
+        () -> baseRegistration().withRawLeiosKey(Optional.of(withJunk)),
+        "a slot carrying more than the [bstr96, bstr48] item must not be attachable");
+
+    // Exhaustive on the shape that actually reaches the wire: a whole second slot appended.
+    byte[] doubled = new byte[slot.length * 2];
+    System.arraycopy(slot, 0, doubled, 0, slot.length);
+    System.arraycopy(slot, 0, doubled, slot.length, slot.length);
+    assertThrows(
+        com.zw3rk.bean.cbor.CborException.class,
+        () -> baseRegistration().withRawLeiosKey(Optional.of(doubled)),
+        "two concatenated slots are not one slot");
+  }
+
+  /**
+   * (+) The exact slot — the only shape the decoder can ever hand back — still validates, attaches,
+   * and re-emits, so the trailing-byte check cannot have narrowed the accepted set.
+   */
+  @Test
+  @DisplayName("(+) the exact [bstr96, bstr48] slot is still accepted and re-emitted unchanged")
+  void theExactSlotIsStillAccepted() {
+    byte[] slot = leiosKeySlot();
+    byte[] cert = baseRegistration().withRawLeiosKey(Optional.of(slot)).encode();
+
+    assertArrayEquals(golden(slot), cert, "the valid slot must still produce the same certificate");
+    assertArrayEquals(
+        slot,
+        decodeOne(cert).params().rawLeiosKey().orElseThrow(),
+        "and still round-trip through the production decoder");
+  }
+
+  /**
+   * (+) The indefinite-length array form the decoder tolerates is still accepted — the new check
+   * runs after the break, not instead of it.
+   */
+  @Test
+  @DisplayName("(+) an indefinite-length leios_key slot with no trailing bytes is still accepted")
+  void indefiniteSlotWithoutTrailingBytesIsStillAccepted() {
+    byte[] indefinite =
+        new CborWriter()
+            .beginIndefiniteArray()
+            .writeBytes(LEIOS_PUBKEY)
+            .writeBytes(LEIOS_POP)
+            .writeBreak()
+            .toByteArray();
+    assertTrue(
+        baseRegistration().withRawLeiosKey(Optional.of(indefinite)).leiosKey().isPresent(),
+        "the indefinite form the decoder tolerates must remain attachable");
   }
 
   // ---- (-) no key means no field
