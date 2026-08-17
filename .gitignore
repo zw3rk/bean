@@ -20,3 +20,25 @@ result-*
 .env.*
 credentials.*
 secrets.*
+
+# Operator key material. These patterns must stay in the committed ignore file, not in a
+# per-clone .git/info/exclude: a fresh clone or worktree has no exclude file, so `git add -A`
+# in one would otherwise stage a live signing key.
+/keys/
+/wallet/
+*.skey
+*.vkey.enc
+
+# Local runtime state and generated evidence. Not source; never committed.
+/.cache/
+/snapshots
+/devnet/
+/reports/
+/config/mainnet/
+/config/preprod/
+/config/preview/
+node-app/db
+/node-app/relay-diffusion-*.csv
+lode/runbooks/*.ipynb
+lode/runbooks/.ipynb_checkpoints/
+lode/runbooks/.jupyter/
