@@ -10,7 +10,8 @@ COLD_PROOF_INPUTS := $(addsuffix /gradle.lockfile,$(OWNER_PROJECTS)) \
 	gradle/verification-metadata.xml
 
 .PHONY: help boundary-check policy-check cut-cold-preflight cut-cold-check build check test-report \
-  test-pairing-check tech-debt-check secret-scan install-hooks publish release deploy materialize
+  test-report-selftest test-pairing-check tech-debt-check secret-scan install-hooks \
+  publish release deploy materialize
 
 help:
 	@printf '%s\n' \
@@ -19,6 +20,7 @@ help:
 	  'build/check  Build or test the retained node with exact artifact inputs' \
 	  'check  Forces re-execution and fails unless the JUnit XML proves tests ran' \
 	  'test-report  Count what the JUnit XML says actually EXECUTED (not the console)' \
+	  'test-report-selftest  Prove that gate REJECTS unreadable/empty/failing evidence' \
 	  'cut-cold-preflight/cut-cold-check  Strict empty-cache dependency and test proof' \
 	  'test-pairing-check  Advisory: report production classes without a matching test (never fails)' \
 	  'tech-debt-check  Fails when a tech-debt sweep is due; advisory only via the pre-push hook' \
@@ -100,26 +102,19 @@ build:
 	$(GRADLE) --no-daemon --max-workers=1 --dependency-verification strict build
 
 check:
-	@find . -path '*/build/test-results/*' -name 'TEST-*.xml' -delete 2>/dev/null || true
+	@# Prune .claude: an agent worktree's build/ results are not this run's evidence,
+	@# and deleting them would destroy someone else's proof (BEAN-ADR-20260817-24).
+	@find . -name .claude -prune -o \
+	  -path '*/build/test-results/*' -name 'TEST-*.xml' -delete 2>/dev/null || true
 	$(GRADLE) --no-daemon --max-workers=1 --dependency-verification strict \
 	  check --rerun-tasks --no-build-cache
 	@$(MAKE) --no-print-directory test-report
 
-test-report:
-	@files=$$(find . -path '*/build/test-results/*' -name 'TEST-*.xml' 2>/dev/null | wc -l | tr -d ' '); \
-	if [ "$$files" -eq 0 ]; then \
-	  printf '%s\n' 'NO_TESTS_EXECUTED — zero JUnit XML files. A green here is not evidence.' >&2; \
-	  exit 1; \
-	fi; \
-	stats=$$(find . -path '*/build/test-results/*' -name 'TEST-*.xml' 2>/dev/null -exec cat {} \; \
-	  | grep -o 'tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*" errors="[0-9]*"' \
-	  | awk -F'"' '{t+=$$2; s+=$$4; f+=$$6; e+=$$8} END {printf "%d %d %d %d", t, s, f, e}'); \
-	set -- $$stats; \
-	printf 'EXECUTED  classes=%s tests=%s skipped=%s failures=%s errors=%s\n' "$$files" "$$1" "$$2" "$$3" "$$4"; \
-	if [ "$$3" -gt 0 ] || [ "$$4" -gt 0 ]; then \
-	  printf '%s\n' 'TEST_FAILURES_PRESENT' >&2; \
-	  exit 1; \
-	fi
+test-report-selftest:
+	@scripts/test/junit-evidence-check-test.sh
+
+test-report: test-report-selftest
+	@scripts/test/junit-evidence-check.sh
 
 # Advisory (rule 8): reports production classes with no matching test. Always exits 0 — the
 # script itself never fails the build; it is a heuristic nudge, not a gate. Not part of

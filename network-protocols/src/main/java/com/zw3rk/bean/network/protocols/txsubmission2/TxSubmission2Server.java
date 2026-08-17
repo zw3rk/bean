@@ -171,7 +171,12 @@ public final class TxSubmission2Server {
 
   /** Pull the peer's transactions until it is done, the channel closes, or the session goes dead. */
   public void run() {
-    try (TxIngestActivity.Session session = activity.open(peer)) {
+    // The session keeps the full peer identity (with the ephemeral port) for the operator log and
+    // for violation attribution, but is EXPORTED under a port-stripped label: a metric label that is
+    // unique per accepted connection mints a new time series on every redial, so cardinality grows
+    // without bound and nothing is continuous across the reconnect (BEAN-ADR-20260817-22).
+    try (TxIngestActivity.Session session =
+        activity.open(peer, TxIngestActivity.stableLabel(peer))) {
       pull(session);
     } catch (MuxException disconnected) {
       // peer disconnected / channel closed — expected, quiet
