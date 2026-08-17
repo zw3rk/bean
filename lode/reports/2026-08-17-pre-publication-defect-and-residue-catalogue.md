@@ -35,16 +35,45 @@ confirming read before the fix. Severity: **Blocker** = corrupts chain state / l
 a secret; **High** = reachable correctness/liveness/consensus defect; **Medium** = needs unusual
 conditions; **Low** = hygiene.
 
-**Coverage.** Three reviewers initially died on the provider session limit and were resumed; two have
-since delivered (ledger-conway, node-app boot/config + localclient). **Still outstanding:**
+**Coverage.** All 13 subsystem reviews have now delivered; the three that died on the provider session
+limit were resumed and completed (ledger-conway, node-app boot/config + localclient, plutus-uplc).
+**Residual gaps, all narrower than a whole module:**
 
-- **plutus-uplc** — CEK machine, cost model / ExBudget, flat decoder: **review in flight**, not yet
-  reported. The only Plutus finding so far is A-HIGH-01 (found from the crypto side).
 - **ledger-conway `src/test` vacuity sweep** — the sub-reviewer's report was lost with the session
   that died; re-run. Also unreviewed in that module: `Mempool` beyond the admission/validate path,
   `LedgerSnapshotCodec`/`Reader`, `HardForkApplyTxErrCodec`, `ScriptContextBuilder`,
   `LedgerIndexingProjection`, `RatifyLoop`/`GovernanceEnactment`.
 - **node-app `p2p/` (9 files), `relay/`, `bench/`, `genesis/`** — delegated, never returned.
+
+**The phase-2 DoS question deferred by the 2026-07-15 review is now closed** (see A.5): the cost model
+came out clean on both the undercharge and overcharge axes, with each of the three plausible
+DoS/split vectors traced to a concrete bound and quantified. A-MED-26 is a *decode-gate* gap the cost
+model is currently masking, not a cost-model defect.
+
+## A.1a New findings — BLOCKER
+
+- **A-BLOCK-01 [V] — `sliceByteString` overflows its bounds check and crashes, rejecting a transaction
+  the network accepts.** `plutus-uplc/Builtins.java:398-429` narrows both arbitrary-precision index
+  arguments with truncating `BigInteger.longValue()` (`:404-405`), then bounds-checks with
+  `if (start + count > bs.length)` (`:422`) — **signed overflow**. For
+  `sliceByteString 1 9223372036854775807 <13-byte bs>`: `1 + (2^63−1)` wraps to `Long.MIN_VALUE`,
+  which is not `> 13`, so `count` survives unclamped and `new byte[(int) count]` (`:426`) becomes
+  `new byte[-1]` → `NegativeArraySizeException`. That is a `RuntimeException`, so
+  `CekMachine:628-630` → `CekState.Error` → `Phase2Validator:197-218` marks the redeemer **failed**,
+  while the reference evaluator (arbitrary-precision `Integer`) clamps to the tail and the script
+  **succeeds**. Bean therefore computes `is_valid = false` for a transaction the network accepts —
+  block rejection / chain split. A second divergence from the same root: `start = 2^64` truncates to
+  `0`, so bean slices from offset 0 where the reference returns the empty bytestring.
+  **Reachability: the cheapest of any finding in this review** — one three-argument builtin call with
+  one large integer literal, no special context, from any Plutus script on mainnet. **No test covers
+  it**: `BuiltinsTest:373-407` uses only `1/2`, `-1/2`, `1/100`, and conformance `sliceByteString-05`
+  uses a value below 2^63 that short-circuits at the `start >= length` check.
+  **This exact discipline already exists in the same module** — `BuiltinBitwise.java:95-102` compares
+  the full `BigInteger` before narrowing, with a comment naming this bug class ("a silent
+  accept↔reject flip on a live V3 chain"); `sliceByteString` was missed by that sweep, and it is the
+  sole remaining narrowing site (`indexArray`, `dropList`, `indexByteString`, `integerToByteString`,
+  `replicateByte` were all audited clean). **Fix:** compare `BigInteger`s before narrowing, per the
+  `BuiltinBitwise` pattern; add the overflow and ≥2^64 cases as tests.
 
 ## A.1 New findings — High (consensus / liveness reachable)
 
@@ -100,6 +129,26 @@ Leios/Dijkstra/Musashi path** (flag- or testnet-gated today, but ships in the ar
   exactly this class (unsigned `BigInteger` `u64()` sums, with a regression); the governance path never
   got the same treatment. **Fix:** unsigned-`BigInteger` accumulation, and reject uint64 ≥ 2^63 at the
   coin decode boundary.
+
+- **A-HIGH-16 [V] — the flat decoder accepts `Constr`/`Case` with no UPLC-version gate ⇒ bean accepts a
+  script the node rejects.** `UplcFlatDecoder.java:244-262` handles tags 8/9 unconditionally, and
+  `decodeProgram:75-76` reads the version then **never passes it** to term decoding
+  (`decodeTermBody(FlatReader, boolean)` takes no version). A flat `(program 1.0.0 (constr 0))` is
+  rejected by cardano-node at script deserialization; bean decodes it, charges the finite
+  `cekConstrCost` leaf present in every deployed V3 vector, evaluates to a `ConstrApp`, and — since a
+  validator succeeds iff it evaluates without error and the ledger never inspects the result value
+  (`Phase2Validator:185-187`) — returns **valid**. Fail-open divergence. The rule is known and
+  implemented on the *textual* path (`UplcParser.java:1228-1232`: "constr requires UPLC version >=
+  1.1.0"), just absent from the on-chain path — and `decode` takes bytes only, with both
+  `Phase2Validator` call sites (`:168`, `:270`) passing no language/version. **Fix:** thread the
+  decoded version (and the script's Plutus language) into term decoding and reject 1.1.0-only terms.
+- **A-HIGH-17 [A] — a legal `Word64` `Constr` tag is rejected ⇒ bean rejects a valid transaction.**
+  `UplcFlatDecoder.java:245` decodes the tag via `readNaturalLong`, which throws above 63 bits
+  (`:140-150`). Upstream's `Constr` tag is a `Word64`, so `(program 1.1.0 (constr 18446744073709551615))`
+  evaluates fine upstream and dies at decode in bean → redeemer failed → tx invalid → chain split. The
+  `U-7` comment justifying the 63-bit bound lists de Bruijn index / builtin index / version — all
+  genuinely small — and the `Constr` tag inherited a bound one bit too narrow. `UplcAst.java:90` already
+  models the tag as an unbounded `BigInteger`, so only the decoder's guard blocks it.
 
 ### Tier 2 — network-follow / sync path (bean is a live mainnet producer here)
 
@@ -357,6 +406,17 @@ Leios/Dijkstra/Musashi path** (flag- or testnet-gated today, but ships in the ar
   `tx-exists` answers **false** for a held Dijkstra tx on magic-164; `LeiosDualLedgerState.certify:152-167`
   prunes losing EB forks but never removes them from `ebForkByHash`, so `hasEb()` lies (misleading
   `unknown parent fork` failure) and the map grows unbounded for the process lifetime.
+- **A-MED-26 [A] — no per-language builtin-availability gate; a cost-vector length accident is the only
+  thing preventing a wrong verdict.** `UplcFlatDecoder.decodeBuiltinIndex:452-462` accepts any canonical
+  tag `0..100` regardless of the script's Plutus language version, so a **V1** script referencing tag 51
+  (`serialiseData`, V2+) or 54 (`bls12_381_G1_add`) is rejected by cardano-node at deserialization but
+  decoded and evaluated by bean. The verdicts coincide *today* only because bean's V1 param order carries
+  332 names while mainnet deploys a shorter V1 vector, so those leaves are `MAX_BOUND`-padded silently
+  (`CostModelFromFlat.java:366-373`), the cost saturates, and `BudgetExhausted` fails the redeemer. If a
+  deployed V1/V2 vector ever supplies those positions with finite values, bean returns **valid** where the
+  node rejects. Nothing validates vector length or asserts which leaves were padded, and no test uses a
+  short vector. (Measured: for a 166-length V1 vector the padded tail begins exactly at the V2+ builtins.)
+  **Fix:** gate builtin availability by language at decode, and fail loudly on an unexpected vector length.
 - **A-MED-16 [A] — replay/diagnostic Mediums:** `MultiEraReplay.java:487` silently absorbs unresolved
   segwit-era inputs with no `danglingInputs++` (the σ-7 detection channel reports 0 while the UTxO
   diverges); `OverlayLeadership.java:110` epoch-first-slot wrong on Byron-prefixed nets (mainnet offset
@@ -411,6 +471,26 @@ the arity band were widened to anything containing 4; its "zero divergence over 
 rests on a 1092-byte one-block corpus. And no test covers any of A-HIGH-14/-15 or A-MED-20/-22
 (`N2cWiringTest` has exactly one test).
 
+## A.4a Recommended fix order
+
+1. **A-BLOCK-01** (`sliceByteString`) — cheapest to trigger of anything here, no test coverage, and the
+   fix pattern already exists three files away in `BuiltinBitwise`.
+2. **A-HIGH-13** (treasury overflow) and **A-HIGH-12** (credential type tag) — both mainnet-reachable
+   consensus divergences in ledger-conway; -13 forks the live producer, -12 spans six sites.
+3. **A-HIGH-14 / A-HIGH-15** — silent producer-liveness failures on the box that is currently forging.
+4. **A-HIGH-02** (invalid UTF-8) and **A-HIGH-16 / A-HIGH-17** (flat decoder version gate and `Word64`
+   tag) — decode-boundary accept/reject splits; -02 and -16 are fail-open, -17 is fail-closed.
+5. **A-HIGH-01** (ECDSA key length) — one-line guard plus tests.
+6. **A-HIGH-03** (blockNo succession) — needs a posture decision, not just a patch: flip the flag or
+   enforce unconditionally.
+7. Everything else by tier, with the A.4b posture-string pass folded into whichever change touches
+   each site.
+
+Note that items 1–5 are all **decode/evaluate boundary** defects of one family: an arbitrary-precision
+or unbounded wire value narrowed, truncated, or leniently accepted at a boundary where the reference
+implementation is strict. A single focused sweep over every remaining narrowing and lenient-accept site
+at the wire boundary would be a better investment than six independent patches.
+
 ## A.4b Cross-cutting pattern worth naming
 
 Five separate findings share one shape: **a guard exists and is correct, but its default or its
@@ -441,6 +521,32 @@ system's cold-cut/artifact-ledger/exclusiveContent chain and the 30 distribution
 itself is sound; demo-wire votes are forgeable because the secret is derived from the public pool id,
 reachable only on the magic-164 demo wire, and the production CIP-0164 and registered-key PoP paths are
 separate and unaffected.
+
+**plutus-uplc — the phase-2 cost model is clean on both axes** (this closes the "phase-2 DoS"
+territory deferred by the 2026-07-15 review). Quantified, not asserted: the cost-model reconstruction is
+structurally exact (V1/V2 = 332 names ↔ 332 leaves, V3 = 350 ↔ 350, zero orphans either way, so no
+chain-supplied coefficient is discarded and no leaf silently keeps a vendored default); the zero-cost
+builtin fallback is unreachable (all five variant JSONs carry exactly 101 entries, and the
+bean-name↔JSON-key map is a perfect bijection over all 101 canonical builtins); the
+`ExMemory.memUsage(ProtoPair) → Long.MAX_VALUE` sentinel never reaches a size-dependent cost function
+(every pair-consuming builtin is `constant_cost` on both axes in variant E); budget arithmetic saturates
+rather than wrapping (`SatInt` bounds correct); and the superlinear-work-under-linear-charge vector in
+`serialiseData`/`equalsData` was measured — work overtakes charge only above ~284,000 `Data` nodes
+(~850 KB), while `maxTxSize` caps it at ~5,460, so at the reachable maximum the charge exceeds the real
+work by ~50×. Also cleared: recursion is bounded by explicit depth caps on a fixed 128 MiB stack (not
+`-Xss`), with `MAX_DATA_DEPTH` carried consistently by all four `Data` walkers; the flat decoder is
+robust on truncated/hostile input (no spinning list loops, trailing bytes rejected, non-canonical
+builtin tags rejected at decode); the declared-length allocation trap in the `Data` CBOR decoder is
+closed *before* allocating; division/modulo sign-and-zero semantics match `mpz_fdiv_q`/`mpz_mod` on all
+four builtins; `serialiseData` is canonical and deterministic; `BudgetExhausted` cannot be laundered
+into a plain script error, and charge-before-execute ordering is in place; `Phase2Validator` catches
+`Throwable`, so an evaluator crash fails only that redeemer. **The conformance harness genuinely runs
+and asserts** — 999 cases × 3 files, all committed, with 724 numeric budgets asserted exactly on both
+CPU and memory and the 275 non-numeric goldens asserted through the exception path; no fixture is
+silently skipped. Crucially, the follow-up audit for **other** missing crypto length checks came back
+**negative**: Ed25519, Schnorr, the six hashes, and the whole BLS surface (including `g1/g2Uncompress`
+length validation before any native call, DST ≤ 255, CIP-133 scalar bounds) are all correctly guarded —
+A-HIGH-01 is the lone instance.
 
 From the ledger-conway review, the highest-stakes Conway machinery came back **sound and matched
 against pinned upstream**: value/asset conservation (unsigned-`BigInteger`, so the 2^64 false-balance is
