@@ -62,19 +62,35 @@ printf 'PASS: node exit status reaches the log (%s)\n' "$observed"
 # has its own $$, which is what the single-instance guard keys on) with $BEAN_BASE redirected into
 # $TMP. `set -u` matches production; the test's own `set -e` is deliberately NOT inherited, because
 # these guards return non-zero as a normal verdict.
-lib_child() {                       # lib_child <name> <base-subdir> <body...>
-  local name=$1 base=$2
-  shift 2
+#
+# The generated script is NAMED *leios-supervisor*.sh deliberately. The single-instance guard no
+# longer accepts a bare `kill -0` as proof that the recorded pid is a supervisor (-11a below), so a
+# fixture that is supposed to hold the lock must also LOOK like one in `ps -ww -o command=` — which
+# the deployed `~/bean/leios/leios-supervisor.sh` does by construction.
+#
+# lib_child_pre injects lines BEFORE the source. The startup path claims the pid file while the file
+# is still being sourced, so a case that has to shadow something that claim itself calls (-11b
+# shadows `kill`) cannot do it from the body.
+lib_child_pre() {                   # lib_child_pre <name> <base-subdir> <pre-source> <body...>
+  local name=$1 base=$2 pre=$3
+  shift 3
   mkdir -p "$TMP/$base/leios"
   {
     printf '%s\n' 'set -u'
     printf 'BEAN_BASE=%s\n' "$TMP/$base"
     printf 'LEIOS_SUPERVISOR_LIB_ONLY=1\n'
     printf 'export BEAN_BASE LEIOS_SUPERVISOR_LIB_ONLY\n'
+    printf '%s\n' "$pre"
     printf '. %s || { echo "SOURCE-FAILED"; exit 9; }\n' "$SUP"
     printf '%s\n' "$@"
-  } >"$TMP/$name.sh"
-  /bin/bash "$TMP/$name.sh"
+  } >"$TMP/$name-leios-supervisor.sh"
+  /bin/bash "$TMP/$name-leios-supervisor.sh"
+}
+
+lib_child() {                       # lib_child <name> <base-subdir> <body...>
+  local name=$1 base=$2
+  shift 2
+  lib_child_pre "$name" "$base" '' "$@"
 }
 
 # ── BEAN-ADR-20260817-11 — a second supervisor must refuse to start ──────────────────────────────
@@ -82,8 +98,10 @@ lib_child() {                       # lib_child <name> <base-subdir> <body...>
 holder_log=$TMP/single/leios/node.log
 mkdir -p "$TMP/single/leios"
 
-# Holder: claims, then stays alive so its recorded pid is live.
-lib_child holder single 'echo "HOLDER $$"; sleep 60' >"$TMP/holder.out" 2>&1 &
+# Holder: claims, then stays alive so its recorded pid is live. It reports the claim path first, so
+# the assertions below never hardcode it — the claim moved from a plain file to a `mkdir` lock in
+# -11b and the properties asserted here are unchanged by that.
+lib_child holder single 'echo "PIDFILE $PIDFILE"; echo "HOLDER $$"; sleep 60' >"$TMP/holder.out" 2>&1 &
 holder_job=$!
 holder_pid=''
 for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -93,8 +111,11 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 [[ -n "$holder_pid" ]] \
   || fail "the holder never claimed the pid file: $(cat "$TMP/holder.out" 2>/dev/null)"
-[[ "$(cat "$TMP/single/leios/supervisor.pid" 2>/dev/null | tr -dc '0-9')" == "$holder_pid" ]] \
-  || fail "supervisor.pid does not record the claiming supervisor's pid"
+holder_pidfile=$(sed -n 's|^PIDFILE \(.*\)$|\1|p' "$TMP/holder.out" 2>/dev/null | head -n1)
+[[ -n "$holder_pidfile" ]] \
+  || fail "the holder never reported its claim path: $(cat "$TMP/holder.out" 2>/dev/null)"
+[[ "$(cat "$holder_pidfile" 2>/dev/null | tr -dc '0-9')" == "$holder_pid" ]] \
+  || fail "$holder_pidfile does not record the claiming supervisor's pid"
 
 # Second instance: must refuse, name the holder, and exit non-zero.
 set +e
@@ -122,7 +143,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
   kill -0 "$holder_pid" 2>/dev/null || break
   sleep 0.3
 done
-[[ -f "$TMP/single/leios/supervisor.pid" ]] \
+[[ -f "$holder_pidfile" ]] \
   || fail "test precondition lost: the killed holder's pid file should still exist"
 set +e
 third=$(lib_child third single 'echo "THIRD $$"' 2>&1)
@@ -134,12 +155,16 @@ set -e
 printf '%s\n' "$third" | grep -Eq '^THIRD [0-9]+$' \
   || fail "stale takeover did not run the supervisor body: $third"
 
-# release_pidfile must drop our own claim and leave anybody else's alone.
+# release_pidfile must drop our own claim — the WHOLE claim, so the next supervisor can take it —
+# and leave anybody else's alone.
 set +e
 rel=$(lib_child release single-release '
   claim_pidfile || { echo "CLAIM-FAILED"; exit 1; }
   release_pidfile
   [ -f "$PIDFILE" ] && { echo "OWN-CLAIM-NOT-RELEASED"; exit 1; }
+  claim_pidfile || { echo "RELEASED-CLAIM-CANNOT-BE-RECLAIMED"; exit 1; }
+  release_pidfile
+  mkdir -p "$(dirname "$PIDFILE")"
   printf "%s\n" 999999 > "$PIDFILE"
   release_pidfile
   [ -f "$PIDFILE" ] || { echo "FOREIGN-CLAIM-DELETED"; exit 1; }
@@ -158,6 +183,150 @@ grep -Eq '^trap on_exit EXIT$' "$SUP" \
   || fail "no 'trap on_exit EXIT' — a crashed supervisor would leave its claim behind"
 
 printf 'PASS: single-instance guard (refuses a live holder, takes over a stale one, releases its own)\n'
+
+# ── BEAN-ADR-20260817-11a — a RECYCLED pid must not wedge the supervisor for ever ─────────────────
+# The claim lives in ~/bean/leios and SURVIVES A REBOOT, and macOS recycles low pids hard, so
+# `kill -0` alone hands the lock to whatever unrelated process inherited the recorded number — and
+# the refusal is then PERMANENT, while the README tells operators not to delete the claim by reflex.
+# A live pid is not a live supervisor. Fixture: a plain `sleep`, the same mutation the pre-merge
+# review used to demonstrate the outage.
+set +e
+recycled=$(lib_child recycled recycled '
+  release_pidfile
+  sleep 120 &
+  intruder=$!
+  disown "$intruder" 2>/dev/null || true
+  mkdir -p "$(dirname "$PIDFILE")"
+  printf "%s\n" "$intruder" > "$PIDFILE"
+  kill -0 "$intruder" 2>/dev/null || { echo "PRECONDITION: the intruder is not live"; exit 1; }
+  case "$(ps -ww -o command= -p "$intruder" 2>/dev/null)" in
+    *leios-supervisor*) echo "PRECONDITION: the intruder looks like a supervisor"; kill -9 "$intruder"; exit 1 ;;
+  esac
+  if claim_pidfile; then
+    owner=$(cat "$PIDFILE" 2>/dev/null | tr -dc "0-9")
+    [ "$owner" = "$$" ] || { echo "TOOK-OVER-BUT-RECORDED-$owner-NOT-ITSELF"; kill -9 "$intruder"; exit 1; }
+    kill -0 "$intruder" 2>/dev/null || { echo "THE-TAKEOVER-SIGNALLED-THE-INTRUDER"; exit 1; }
+    kill -9 "$intruder" 2>/dev/null
+    echo RECYCLED-OK
+  else
+    kill -9 "$intruder" 2>/dev/null
+    echo "REFUSED-BEHIND-PID-$PID_HOLDER-WHICH-IS-NOT-A-SUPERVISOR"
+    exit 1
+  fi')
+recycled_rc=$?
+set -e
+[[ "$recycled_rc" -eq 0 && "$recycled" == *RECYCLED-OK* ]] \
+  || fail "a LIVE NON-SUPERVISOR holding the recorded pid wedged the launcher. The claim outlives a
+        reboot, so a recycled pid is then a PERMANENT producer outage. Require the pid to be running
+        this script (ps -ww -o command=), not merely to exist. Output: $recycled"
+
+printf 'PASS: a recycled pid held by a non-supervisor is taken over, not treated as an owner\n'
+
+# ── BEAN-ADR-20260817-11b — a stale takeover must never delete the WINNER's live claim ────────────
+# Mutation-verified in review: the takeover's removal was unconditional, so claimant A could delete
+# claimant B's freshly-won live claim and both then believed they owned the lock. The interleaving is
+# made DETERMINISTIC here by shadowing `kill` in A for exactly ONE `kill -0` call: A pauses precisely
+# between "the recorded pid is dead" and its takeover, and resumes only once B has completed a full
+# claim. Nothing in the supervisor is aware of the test — the shadow is installed before the source.
+toctou=$TMP/toctou-sync
+mkdir -p "$toctou"
+
+# A dead pid to seed the stale claim with: spawn, reap, then confirm it really is gone.
+/bin/bash -c 'exit 0' & dead_pid=$!
+wait "$dead_pid" 2>/dev/null || true
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  kill -0 "$dead_pid" 2>/dev/null || break
+  sleep 0.3
+done
+kill -0 "$dead_pid" 2>/dev/null \
+  && fail "internal: pid $dead_pid is still live, so it cannot seed a STALE claim"
+
+# Claimant A: pauses inside its first liveness test until B holds the lock.
+a_pre='
+_kill0_paused=0
+kill() {
+  if [ "$1" = "-0" ] && [ "$_kill0_paused" = 0 ]; then
+    _kill0_paused=1
+    : > '"$toctou"'/a-tested
+    _n=0
+    while [ ! -f '"$toctou"'/b-claimed ] && [ "$_n" -lt 400 ]; do sleep 0.05; _n=$((_n + 1)); done
+    return 1
+  fi
+  command kill "$@"
+}'
+
+# 1. Seed a STALE claim: claim normally, release, then record the dead pid.
+set +e
+seed=$(lib_child seed toctou '
+  release_pidfile
+  mkdir -p "$(dirname "$PIDFILE")"
+  printf "%s\n" '"$dead_pid"' > "$PIDFILE"
+  echo SEED-OK')
+seed_rc=$?
+set -e
+[[ "$seed_rc" -eq 0 && "$seed" == *SEED-OK* ]] || fail "could not seed a stale claim: $seed"
+
+# 2. Release A into it. It parks inside the liveness test, having read the dead pid.
+lib_child_pre a-claimant toctou "$a_pre" '
+  trap - EXIT
+  printf "A-WON %s %s\n" "$$" "$PIDFILE"' >"$TMP/a.out" 2>&1 &
+a_job=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  [[ -f "$toctou/a-tested" ]] && break
+  sleep 0.3
+done
+[[ -f "$toctou/a-tested" ]] \
+  || fail "claimant A never reached its liveness test: $(cat "$TMP/a.out" 2>/dev/null)"
+
+# 3. B is an ordinary supervisor start: it takes the stale claim over and stays alive, so the A that
+#    resumes mid-takeover is racing a genuinely LIVE owner.
+lib_child b-claimant toctou '
+  printf "B-WON %s %s\n" "$$" "$PIDFILE"
+  : > '"$toctou"'/b-claimed
+  sleep 30' >"$TMP/b.out" 2>&1 &
+b_job=$!
+b_out=''
+for _ in $(seq 1 40); do
+  b_out=$(cat "$TMP/b.out" 2>/dev/null || true)
+  case "$b_out" in *B-WON*|*FATAL*) break ;; esac
+  sleep 0.3
+done
+
+# 4. A resumes as soon as B has claimed, so waiting on A is bounded by A alone.
+set +e
+wait "$a_job" 2>/dev/null
+a_rc=$?
+set -e
+a_out=$(cat "$TMP/a.out" 2>/dev/null || true)
+b_pid=$(printf '%s\n' "$b_out" | sed -n 's/^B-WON \([0-9]*\) .*$/\1/p' | head -n1)
+toctou_pidfile=$(printf '%s\n' "$b_out" | sed -n 's|^B-WON [0-9]* \(.*\)$|\1|p' | head -n1)
+[[ -n "$b_pid" && -n "$toctou_pidfile" ]] \
+  || fail "claimant B never won the stale claim, so the race was never set up. B: $b_out / A: $a_out"
+# SIGKILL, never SIGTERM: B's own EXIT trap would release the very claim the assertions inspect.
+set +e
+kill -9 "$b_pid" 2>/dev/null
+wait "$b_job" 2>/dev/null
+set -e
+
+winners=0
+case "$b_out" in *B-WON*) winners=$((winners + 1)) ;; esac
+case "$a_out" in *A-WON*) winners=$((winners + 1)) ;; esac
+[[ "$winners" -eq 1 ]] \
+  || fail "claimers that believe they own the lock: $winners. A's stale takeover consumed B's LIVE
+        claim, so two supervisors run and each reaps the other's JVM every restart period.
+        A: $a_out
+        B: $b_out"
+[[ "$(cat "$toctou_pidfile" 2>/dev/null | tr -dc '0-9')" == "$b_pid" ]] \
+  || fail "the surviving claim does not record the winner $b_pid (it holds
+        '$(cat "$toctou_pidfile" 2>/dev/null)') — the loser overwrote it. A: $a_out"
+[[ "$a_rc" -ne 0 ]] \
+  || fail "claimant A exited 0 while $b_pid held the lock: $a_out"
+case "$a_out" in
+  *"pid $b_pid already holds"*) ;;
+  *) fail "claimant A refused but did not name the live winner $b_pid: $a_out" ;;
+esac
+
+printf 'PASS: a stale takeover cannot double-claim against a concurrent winner (winner %s)\n' "$b_pid"
 
 # ── BEAN-ADR-20260817-21 — reap by proof, not by a fixed sleep ───────────────────────────────────
 # Fixtures are real long-lived processes carrying $TOKEN. Nothing here can touch a real producer:
@@ -250,6 +419,109 @@ grep -q 'if ! reap_marked; then' "$SUP" \
 
 printf 'PASS: reap by proof — %s, decoy untouched, SIGKILL escalation verified\n' "${slow_out##*GRACEFUL-OK-}"
 
+# ── BEAN-ADR-20260817-21 (WIRING) — the destructive decisions must be EXECUTED, not grepped ───────
+# The reap itself is proven above, but for a long time the only assertions on the WIRING were the
+# three greps below, and the pre-merge review mutation-verified that two unambiguously fail-open
+# mutants passed the ENTIRE suite with zero failures: dropping the `continue`/`return` that stops the
+# launch while the db is still owned (a second writer against an owned database), and adding a second
+# `rm -rf "$LEIOS/db/leios"` to the branch that REFUSES to wipe (deleting the db under a live JVM).
+# The loop body therefore lives in supervise_once(), ABOVE the test seam, and the four cases below
+# run it for real: a fake JVM stands in for the producer and `reap_marked` is doubled, because no
+# process can be made to survive SIGKILL. Everything else is the production path.
+gen_running='{\"systemStart\":\"2026-07-01T00:00:00Z\",\"networkMagic\":164,\"epochLength\":86400,\"securityParam\":108}'
+gen_respun='{\"systemStart\":\"2026-08-07T00:00:00Z\",\"networkMagic\":164,\"epochLength\":21600,\"securityParam\":108}'
+
+loop_fixture='
+  MAIN_CLASS=leios.guard.test.NoSuchMain
+  JAVA=$LEIOS/fake-java.sh
+  { echo "#!/bin/sh"; echo "printf launched >> \"$LEIOS/java-ran\""; echo "exit 7"; } > "$JAVA"
+  chmod +x "$JAVA"
+  sleep() { return 0; }               # the retry backoffs are not what these cases are about
+  reset_fixture() {                   # an upstream respin the node has not folded yet
+    GEN_URL="file://$LEIOS/upstream.json"
+    printf "%s" "'"$gen_running"'" > "$LEIOS/running.json"
+    printf "%s" "'"$gen_respun"'"  > "$LEIOS/upstream.json"
+    cp "$LEIOS/running.json" "$GEN"
+    touch -t 202601010000 "$GEN"      # older than the -mmin 30 refresh gate at the loop top
+    genesis_sha "$LEIOS/running.json" > "$LEIOS/.genesis-sha256"
+    mkdir -p "$LEIOS/db/leios"
+    : > "$LEIOS/db/leios/CHAIN-WITNESS"
+  }
+'
+
+# 1. The db is still owned: the launch must not happen at all.
+set +e
+gate_out=$(reap_child launch-refuse launch-refuse "$loop_fixture"'
+  reap_marked() { return 1; }
+  printf "%s" "'"$gen_running"'" > "$GEN"      # mtime NOW, so the refresh gate is not the subject
+  supervise_once
+  [ -f "$LEIOS/java-ran" ] && { echo "LAUNCHED-WHILE-THE-DB-WAS-STILL-OWNED"; exit 1; }
+  grep -q "NOT LAUNCHING" "$LOG" || { echo "NO-REFUSAL-RECORDED"; exit 1; }
+  echo GATE-OK')
+gate_rc=$?
+set -e
+[[ "$gate_rc" -eq 0 && "$gate_out" == *GATE-OK* ]] \
+  || fail "a second writer was launched against a db a marked producer still owns. Each store-open
+        wipes stray LSM runs, so the writers unlink each other's live run-*.idx (RCA a09faa6f).
+        Output: $gate_out"
+
+# 2. …and the converse, which is just as expensive: a free db must still be launched on. A guard that
+#    refuses to start costs exactly the forges it was written to protect.
+set +e
+launch_out=$(reap_child launch-ok launch-ok "$loop_fixture"'
+  reap_marked() { return 0; }
+  printf "%s" "'"$gen_running"'" > "$GEN"
+  supervise_once
+  [ -f "$LEIOS/java-ran" ] || { echo "REFUSED-TO-LAUNCH-OVER-A-FREE-DB"; exit 1; }
+  grep -q "node exited (7)" "$LOG" || { echo "EXIT-STATUS-LOST: $(cat "$LOG")"; exit 1; }
+  echo LAUNCH-OK')
+launch_rc=$?
+set -e
+[[ "$launch_rc" -eq 0 && "$launch_out" == *LAUNCH-OK* ]] \
+  || fail "the supervisor did not launch a producer over a db nobody owns: $launch_out"
+
+# 3. A reset was detected but the db is still owned: NOTHING may be deleted, the genesis and its sha
+#    marker must stay as they were (a recorded-but-unwiped reset disarms the gate for ever), and no
+#    producer may be launched.
+set +e
+norm_out=$(reap_child wipe-refuse wipe-refuse "$loop_fixture"'
+  reap_marked() { return 1; }
+  reset_fixture
+  supervise_once
+  [ -f "$LEIOS/db/leios/CHAIN-WITNESS" ] \
+    || { echo "WIPED-db/leios-UNDER-AN-UNREAPABLE-PRODUCER"; exit 1; }
+  grep -q "REFUSING to wipe" "$LOG" || { echo "NO-REFUSAL-RECORDED"; exit 1; }
+  cmp -s "$GEN" "$LEIOS/running.json" || { echo "SWAPPED-THE-GENESIS-WITHOUT-WIPING"; exit 1; }
+  [ "$(cat "$LEIOS/.genesis-sha256")" = "$(genesis_sha "$LEIOS/running.json")" ] \
+    || { echo "RECORDED-A-SHA-WHOSE-WIPE-NEVER-HAPPENED"; exit 1; }
+  [ -f "$LEIOS/java-ran" ] && { echo "LAUNCHED-AFTER-A-REFUSED-WIPE"; exit 1; }
+  echo WIPE-REFUSED-OK')
+norm_rc=$?
+set -e
+[[ "$norm_rc" -eq 0 && "$norm_out" == *WIPE-REFUSED-OK* ]] \
+  || fail "the reset path deleted or recorded something while a marked producer still owned the db.
+        Deleting db/leios under a live persistUpTo leaves dead-chain checkpoints against the new
+        genesis, which is the 2026-08-07 outage. Output: $norm_out"
+
+# 4. …and the converse: over a db nobody owns, the wipe and the genesis swap are ONE unit.
+set +e
+wipe_out=$(reap_child wipe-ok wipe-ok "$loop_fixture"'
+  reap_marked() { return 0; }
+  reset_fixture
+  supervise_once
+  [ -e "$LEIOS/db/leios/CHAIN-WITNESS" ] && { echo "db/leios-NOT-WIPED-ON-A-RESET"; exit 1; }
+  cmp -s "$GEN" "$LEIOS/upstream.json" || { echo "GENESIS-NOT-SWAPPED"; exit 1; }
+  [ "$(cat "$LEIOS/.genesis-sha256")" = "$(genesis_sha "$LEIOS/upstream.json")" ] \
+    || { echo "SHA-MARKER-NOT-UPDATED"; exit 1; }
+  [ -f "$LEIOS/java-ran" ] || { echo "DID-NOT-RELAUNCH-AFTER-THE-WIPE"; exit 1; }
+  echo WIPE-OK')
+wipe_rc=$?
+set -e
+[[ "$wipe_rc" -eq 0 && "$wipe_out" == *WIPE-OK* ]] \
+  || fail "a detected reset over a free db did not wipe, swap and relaunch as one unit: $wipe_out"
+
+printf 'PASS: fail-closed wiring EXECUTED — no launch and no wipe while the db is owned, both when free\n'
+
 # ── BEAN-ADR-20260817-27a — the documented heap must be the heap that is passed ───────────────────
 # Derived comparison, not a pinned number: whatever the flag says, the comments must say the same.
 # Comment/flag drift is the defect class this file's own resolve_main_class header blames for the
@@ -323,6 +595,9 @@ reset_out=$(reap_child watch-reset watch-reset "$watch_body"'
   grep -q "NETWORK RESET while the node was UP" "$LOG" || { echo "NO-RESET-RECORDED"; exit 1; }
   fires=$(grep -c "NETWORK RESET while the node was UP" "$LOG")
   [ "$fires" -eq 1 ] || { echo "WATCHER-FIRED-${fires}-TIMES-FOR-ONE-RESET"; exit 1; }
+  [ -f "$GEN_RESET_FLAG" ] || { echo "NO-HANDOFF-RECORDED-FOR-THE-LOOP-TOP"; exit 1; }
+  [ "$(cat "$GEN_RESET_FLAG" | tr -d "[:space:]")" = "$(genesis_sha "$LEIOS/respun.json")" ] \
+    || { echo "THE-HANDOFF-NAMES-THE-WRONG-GENESIS"; exit 1; }
   [ -f "$GEN" ] || { echo "WATCHER-REMOVED-THE-GENESIS"; exit 1; }
   cmp -s "$GEN" "$LEIOS/running.json" || { echo "WATCHER-SWAPPED-THE-GENESIS-ITSELF"; exit 1; }
   [ "$(cat "$LEIOS/.genesis-sha256")" = "$(genesis_sha "$LEIOS/running.json")" ] \
@@ -340,5 +615,94 @@ grep -Fq 'GEN_WATCH_INTERVAL=0' "$SUP" \
 
 printf 'PASS: reset watcher fires on a respin (%s) and leaves an unchanged genesis alone\n' \
   "${reset_out##*RESET-OK-}"
+
+# ── BEAN-ADR-20260817-27c — a DETECTED reset must never be silently dropped ───────────────────────
+# The watcher must fire once per handoff, not once per lifetime. Suppression used to key on the pair
+# "$sha:$recorded", and $recorded is written only by the loop-top refresh — which the loop top itself
+# gates on $GEN being older than 30 min. One gated-out pass therefore left the pair unchanged and
+# silenced this watcher PERMANENTLY, the exact opposite of its own comment ("it cannot leave the reset
+# undetected"). Two paths, two cases:
+
+# (a) The handoff flag must make the loop top bypass its own -mmin 30 gate.
+set +e
+bypass_out=$(reap_child gen-flag-bypass gen-flag-bypass "$loop_fixture"'
+  reap_marked() { return 0; }
+  GEN_URL="file://$LEIOS/upstream.json"
+  printf "%s" "'"$gen_running"'" > "$LEIOS/running.json"
+  printf "%s" "'"$gen_respun"'"  > "$LEIOS/upstream.json"
+  cp "$LEIOS/running.json" "$GEN"                      # mtime NOW: the gate blocks the refresh
+  genesis_sha "$LEIOS/running.json" > "$LEIOS/.genesis-sha256"
+  supervise_once
+  cmp -s "$GEN" "$LEIOS/running.json" \
+    || { echo "PRECONDITION: the -mmin 30 gate did not block the refresh"; exit 1; }
+  # The watcher has now verified a respin and handed it off. The refresh MUST run regardless of mtime.
+  printf "%s\n" "$(genesis_sha "$LEIOS/upstream.json")" > "$GEN_RESET_FLAG"
+  supervise_once
+  cmp -s "$GEN" "$LEIOS/upstream.json" \
+    || { echo "HANDOFF-DROPPED-THE-MMIN-GATE-STILL-BLOCKED-THE-REFRESH"; exit 1; }
+  [ "$(cat "$LEIOS/.genesis-sha256")" = "$(genesis_sha "$LEIOS/upstream.json")" ] \
+    || { echo "SHA-MARKER-NOT-UPDATED"; exit 1; }
+  [ -f "$GEN_RESET_FLAG" ] && { echo "HANDOFF-FLAG-NEVER-CONSUMED-SO-THE-BYPASS-IS-PERMANENT"; exit 1; }
+  echo BYPASS-OK')
+bypass_rc=$?
+set -e
+[[ "$bypass_rc" -eq 0 && "$bypass_out" == *BYPASS-OK* ]] \
+  || fail "a reset the watcher DETECTED was dropped by the loop top. If the node happened to restart
+        in the last half hour the refresh is gated out, and with nothing to carry the detection across
+        that gate the node folds a dead chain until somebody notices by hand. Output: $bypass_out"
+
+# (b) When the reap FAILS the loop top can never run, so nothing will consume the handoff — the
+#     watcher must re-arm instead of going quiet for ever. Re-arming is free here: a failed reap
+#     means no producer was restarted.
+set +e
+rearm_out=$(reap_child watch-rearm watch-rearm '
+  GEN_WATCH_INTERVAL=1
+  GEN_URL="file://$LEIOS/upstream.json"
+  printf "%s" "'"$gen_running"'" > "$LEIOS/running.json"
+  printf "%s" "'"$gen_respun"'"  > "$LEIOS/upstream.json"
+  cp "$LEIOS/running.json" "$GEN"
+  genesis_sha "$LEIOS/running.json" > "$LEIOS/.genesis-sha256"
+  reap_marked() { return 1; }        # survives SIGTERM+SIGKILL, so the loop top never gets to run
+  ( trap - EXIT; genesis_reset_watcher ) &
+  watcher=$!
+  disown "$watcher" 2>/dev/null || true
+  n=0; fires=0
+  while [ $n -lt 30 ]; do
+    fires=$(grep -c "NETWORK RESET while the node was UP" "$LOG" 2>/dev/null)
+    [ -n "$fires" ] || fires=0
+    [ "$fires" -ge 2 ] && break
+    sleep 1
+    n=$((n + 1))
+  done
+  kill $watcher 2>/dev/null
+  [ "$fires" -ge 2 ] \
+    || { echo "WATCHER-WENT-QUIET-AFTER-ONE-UNREAPABLE-FIRING-fires=$fires"; exit 1; }
+  [ -f "$GEN_RESET_FLAG" ] \
+    && { echo "LEFT-A-HANDOFF-BEHIND-THAT-NOBODY-CAN-EVER-CONSUME"; exit 1; }
+  echo "REARM-OK-${fires}-fires"')
+rearm_rc=$?
+set -e
+[[ "$rearm_rc" -eq 0 && "$rearm_out" == *REARM-OK* ]] \
+  || fail "the reset watcher silenced itself after a firing whose reap failed. The producer is still
+        running, so the loop-top refresh cannot run either, and this watcher is then the only thing
+        left that could notice. Output: $rearm_out"
+
+printf 'PASS: a detected reset survives the -mmin gate and an unreapable producer (%s)\n' \
+  "${rearm_out##*REARM-OK-}"
+
+# ── Wiring must stay ABOVE the test seam ─────────────────────────────────────────────────────────
+# Everything below the seam is unreachable from every case in this file, which is exactly how the two
+# fail-open mutants above went unnoticed. Nothing that deletes, launches or decides may live there.
+below_seam=$(awk '/LEIOS_SUPERVISOR_LIB_ONLY:-/ { seam = 1; next } seam' "$SUP" \
+  | grep -vE '^[[:space:]]*(#|$)')
+case "$below_seam" in
+  *"rm -rf"*|*"rm -f"*|*"kill "*)
+    fail "a destructive command lives BELOW the test seam, where no case in this file can reach it:
+$below_seam" ;;
+esac
+printf '%s\n' "$below_seam" | grep -qE '^[[:space:]]*supervise_once$' \
+  || fail "the supervise loop no longer delegates its body to supervise_once, so the launch and wipe
+        decisions are back below the test seam and only greps can see them:
+$below_seam"
 
 printf 'PASS: leios supervisor guards\n'

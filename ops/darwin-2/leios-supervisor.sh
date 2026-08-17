@@ -79,9 +79,17 @@ GEN=$LEIOS/shelley-genesis.json
 # go back — agreeing today is exactly what the mirror also did before 2026-08-07.)
 GEN_URL="https://raw.githubusercontent.com/input-output-hk/ouroboros-leios/main/testnet/config/shelley-genesis.json"
 LOG=$LEIOS/node.log
+# The reset watcher's HANDOFF to the loop top. Written by the watcher when it has verified a respin
+# while the node was up; read by the loop top, which bypasses its own 30-minute refresh gate whenever
+# it exists and clears it only once the new genesis AND its sha marker are on disk. It is deliberately
+# a FILE and not a shell variable: the watcher and the loop top are different processes, and the
+# handoff has to survive the producer restart that sits between them.
+GEN_RESET_FLAG=$LEIOS/.genesis-reset-pending
 MARK='leios-node.play.dev.cardano.org:3001:164'   # unique to THIS node (preview/preprod have no --target)
-PIDFILE=$LEIOS/supervisor.pid
-PID_HOLDER=''      # set by claim_pidfile when another live supervisor owns $PIDFILE
+LOCKDIR=$LEIOS/supervisor.lock       # the claim itself: a DIRECTORY, so mkdir is the atomic test
+PIDFILE=$LOCKDIR/pid                 # the claiming supervisor's pid, recorded inside the claim
+LEGACY_PIDFILE=$LEIOS/supervisor.pid # pre-lock-directory claim path; read for the changeover only
+PID_HOLDER=''      # set by claim_pidfile when another live supervisor owns $LOCKDIR
 WATCHER_PID=''     # set when the genesis reset watcher is started; reaped by on_exit
 ts() { date '+%F %T'; }
 
@@ -241,13 +249,30 @@ reap_marked() {
 # or another network's magic cannot trigger a restart), its bytes differ from the sha the node is
 # folding, and the NEXT poll agrees — one anomalous fetch is not enough.
 #
-# Known bound: the loop-top refresh is itself gated on $GEN being older than 30 min, so if the node
-# happened to restart in the last half hour the wipe waits for the following poll. Costs one extra
-# restart in that window; it cannot leave the reset undetected, because the sha marker still differs.
+# A DETECTED RESET MUST NEVER BE SILENTLY DROPPED, and the suppression that keeps this watcher from
+# SIGTERMing the producer on every poll used to do exactly that. It compared "$sha:$recorded" against
+# the last pair it acted on — but $recorded is written only by the loop-top refresh, and that refresh
+# is itself gated on $GEN being older than 30 min. One gated-out pass therefore left the pair
+# unchanged, which suppressed EVERY later firing for the life of the supervisor: the precise opposite
+# of the old comment here, which claimed the reset "cannot" go undetected. The same held on the
+# `reap_marked ||` path, where the loop top can never run at all because the JVM never exited.
+#
+# So the suppression key is now the HANDOFF ITSELF ($GEN_RESET_FLAG):
+#   * the loop top bypasses its 30-minute gate whenever the flag exists, so a detection cannot be
+#     thrown away by a node that happened to restart in the last half hour, and
+#   * the flag is cleared only by a refresh that actually completed, so "already handed off" can never
+#     become permanent.
+# When the reap FAILS the flag is dropped again, because nothing will ever consume it — the producer is
+# still running, so the loop top cannot run, and this watcher is then the only thing left that could
+# notice. Re-arming costs nothing there: a failed reap means no producer was restarted.
+# NAMED RESIDUAL: if the loop-top refresh cannot download at all while a handoff is pending, the flag
+# stays (so the bypass stays armed for the next pass) and this watcher stays quiet. That state is not
+# silent — it is two `!!!` lines in the log plus the flag on disk — but the retry then waits for the
+# next producer exit rather than the next poll.
 # GEN_WATCH_INTERVAL=0 disables the watcher without a redeploy.
 GEN_WATCH_INTERVAL=${GEN_WATCH_INTERVAL:-1800}
 genesis_reset_watcher() {
-  local tmp=$GEN.watch seen='' acted='' sha='' recorded=''
+  local tmp=$GEN.watch seen='' sha='' recorded=''
   while true; do
     sleep "$GEN_WATCH_INTERVAL"
     rm -f "$tmp" 2>/dev/null
@@ -265,54 +290,121 @@ genesis_reset_watcher() {
     if [ "$sha" != "$seen" ]; then
       seen=$sha; continue            # first sighting: wait for the next poll to agree
     fi
-    # Act ONCE per (upstream, running) pair. The loop-top refresh owns everything after the SIGTERM,
-    # and it sleeps 20 s before it runs; without this the watcher SIGTERMs the producer again on every
-    # poll until the wipe lands. Worse, if the refresh cannot download at all, an unbounded watcher
-    # would restart a producer hourly forever while fixing nothing. Either side of the pair changing —
-    # a further respin upstream, or the wipe recording a new sha — arms it again.
-    if [ "$sha:$recorded" = "$acted" ]; then
+    # Act ONCE PER HANDOFF, not once per lifetime. The loop-top refresh owns everything after the
+    # SIGTERM and sleeps 20 s before it runs; without this the watcher would SIGTERM the producer again
+    # on every poll until the wipe lands. A further respin upstream changes $sha and arms it again.
+    if [ "$(cat "$GEN_RESET_FLAG" 2>/dev/null | tr -d '[:space:]')" = "$sha" ]; then
       continue
     fi
-    acted="$sha:$recorded"
+    # Record the handoff BEFORE the SIGTERM: the loop top must find it however fast the JVM exits.
+    # If it cannot be recorded, do NOT signal the producer. The handoff IS the mechanism — without it
+    # a restart cannot apply the reset and would only cost forges, once every poll. Log and re-check;
+    # $seen is left armed, so this repeats every interval until somebody fixes the filesystem.
+    if ! printf '%s\n' "$sha" > "$GEN_RESET_FLAG" 2>/dev/null; then
+      echo "[supervisor $(ts)] !!! NETWORK RESET DETECTED (upstream genesis sha256 $sha, the node is folding $recorded) but the handoff $GEN_RESET_FLAG could NOT be written — NOT signalling the producer, because a restart without the handoff applies nothing. Fix the filesystem under $LEIOS." >> "$LOG"
+      continue
+    fi
     echo "[supervisor $(ts)] NETWORK RESET while the node was UP — upstream genesis sha256 $sha, the node is folding $recorded. SIGTERM the producer so the loop-top refresh can wipe and re-sync." >> "$LOG"
-    reap_marked || echo "[supervisor $(ts)] !!! reset watcher could not reap the producer; the loop-top refresh will retry" >> "$LOG"
+    if ! reap_marked; then
+      rm -f "$GEN_RESET_FLAG" 2>/dev/null
+      echo "[supervisor $(ts)] !!! reset watcher could not reap the producer (it survived SIGTERM+SIGKILL), so the loop top will never run and nothing can consume the handoff — re-arming, the next poll retries" >> "$LOG"
+    fi
     seen=''
   done
 }
 
 # ── SINGLE-INSTANCE GUARD ────────────────────────────────────────────────────────────────────────
-# $PIDFILE used to be written here and never read again: no flock, no self-check, no trap. Two
+# The pid file used to be written here and never read again: no flock, no self-check, no trap. Two
 # supervisors is then not a cosmetic problem but a self-sustaining outage — B's reap kills A's JVM,
 # A restarts and reaps B's, and no producer survives longer than one restart period (~23 s), for as
-# long as both run. Claim the file with O_EXCL (`set -o noclobber`), which is atomic against a
-# second claimant. An existing file is taken over ONLY when the pid it names is not live; the
-# takeover unlinks it and re-races the O_EXCL create, so two simultaneous takeovers cannot both win.
+# long as both run.
+#
+# The claim is a DIRECTORY. `mkdir` is atomic against a second claimant and, unlike a file, it cannot
+# be unlink-then-recreated, so a takeover is a rename of the whole claim rather than a blind delete.
+# Two things this guard got wrong before, both of them outages:
+#
+#  (a) A LIVE PID IS NOT A LIVE SUPERVISOR. The claim lives in ~/bean/leios and SURVIVES A REBOOT,
+#      after which the recorded (low, heavily recycled) number can belong to anything at all — a
+#      plain `sleep` is enough to reproduce it. With `kill -0` as the only liveness test such a
+#      collision refuses the launch FOR EVER, while ops/darwin-2/README.md tells operators not to
+#      remove the claim by reflex: a permanent producer outage caused by the guard that exists to
+#      protect uptime. So the recorded pid must also BE running this script. INVARIANT: the deployed
+#      copy keeps a name containing `leios-supervisor` (README "Deploy"); renaming it makes a LIVE
+#      supervisor look stale, which is the opposite failure — two supervisors.
+#  (b) A TAKEOVER MUST BE PREDICATED ON THE PID IT TESTED. `rm -f "$PIDFILE"` was unconditional, so
+#      between "the recorded pid is dead" and the removal another claimant could win the lock and
+#      have its LIVE claim deleted — after which both sides believed they owned it. So the stale
+#      claim is MOVED ASIDE with rename(2) (of two takers only one finds the source; the other's mv
+#      fails ENOENT instead of destroying anything) and then CHECKED: a claim whose recorded pid is
+#      not the dead pid we tested is somebody's fresh one, and goes straight back.
+# Both are pinned by scripts/test/leios-supervisor-guard-test.sh (-11a, -11b), which drives the
+# second case through a deterministic interleaving rather than hoping to hit the window.
+
+# Is $1 a live SUPERVISOR? `ps -ww -o command= -p` is the same primitive marked_pids selects on
+# (-ww because macOS ps truncates a command line otherwise, which would hide the script name).
+supervisor_pid_live() {
+  local cmd
+  kill -0 "$1" 2>/dev/null || return 1
+  cmd=$(ps -ww -o command= -p "$1" 2>/dev/null)
+  case "$cmd" in
+    *leios-supervisor*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # Returns 0 on claim; 1 with $PID_HOLDER set to the live owner (or `unknown`) otherwise.
 claim_pidfile() {
-  local existing='' attempt=0
+  local existing='' attempt=0 stale=''
+  # CHANGEOVER ONLY: the claim used to be the plain file $LEGACY_PIDFILE. A supervisor started from
+  # this script while one from the previous script is still running would otherwise see no claim at
+  # all and both would run. Drop this block once no old-format supervisor can be alive any more.
+  existing=$(cat "$LEGACY_PIDFILE" 2>/dev/null | tr -dc '0-9')
+  if [ -n "$existing" ] && [ "$existing" != "$$" ] && supervisor_pid_live "$existing"; then
+    PID_HOLDER=$existing
+    return 1
+  fi
+  [ -e "$LEGACY_PIDFILE" ] && rm -f "$LEGACY_PIDFILE" 2>/dev/null   # proven not a live supervisor
+  existing=''
   while [ "$attempt" -lt 3 ]; do
     attempt=$((attempt + 1))
-    # One operation creates the file AND records the pid: no window where it exists but is empty.
-    if ( set -o noclobber; printf '%s\n' $$ > "$PIDFILE" ) 2>/dev/null; then
-      return 0
+    if mkdir "$LOCKDIR" 2>/dev/null; then
+      # A failed write means a taker read our brand-new claim before we recorded anything and moved
+      # it aside. Re-race rather than report a claim whose pid nobody can read.
+      printf '%s\n' $$ > "$PIDFILE" 2>/dev/null && return 0
+      continue
     fi
     existing=$(cat "$PIDFILE" 2>/dev/null | tr -dc '0-9')
-    if [ -n "$existing" ] && [ "$existing" != "$$" ] && kill -0 "$existing" 2>/dev/null; then
+    [ "$existing" = "$$" ] && return 0                 # already ours
+    if [ -n "$existing" ] && supervisor_pid_live "$existing"; then
       PID_HOLDER=$existing
       return 1
     fi
-    # Stale: an empty/garbage file, or a supervisor that died without releasing. Drop it and re-race.
-    rm -f "$PIDFILE" 2>/dev/null
+    # Stale: an empty/garbage claim, a supervisor that died without releasing, or a recycled pid now
+    # held by something that is not a supervisor. Consume it, then prove that is what we consumed.
+    stale=$LOCKDIR.stale.$$
+    rm -rf "$stale" 2>/dev/null
+    if mv "$LOCKDIR" "$stale" 2>/dev/null; then
+      if [ "$(cat "$stale/pid" 2>/dev/null | tr -dc '0-9')" = "$existing" ]; then
+        rm -rf "$stale" 2>/dev/null                    # the dead claim we tested, and nothing else
+      elif ! mv "$stale" "$LOCKDIR" 2>/dev/null; then
+        rm -rf "$stale" 2>/dev/null                    # a third claimant took the path meanwhile
+      fi
+    fi
   done
   PID_HOLDER=${existing:-unknown}
   return 1
 }
 
-# Release only OUR OWN claim. A supervisor that lost the race must never unlink the live owner's file.
+# Release only OUR OWN claim, and release it COMPLETELY — a lock directory left behind without its
+# pid file can never be claimed by mkdir again, which is the permanent outage of (a) by another
+# route. A supervisor that lost the race must never unlink the live owner's claim.
 release_pidfile() {
   local owner
   owner=$(cat "$PIDFILE" 2>/dev/null | tr -dc '0-9')
-  if [ "$owner" = "$$" ]; then rm -f "$PIDFILE" 2>/dev/null; fi
+  if [ "$owner" = "$$" ]; then
+    rm -f "$PIDFILE" 2>/dev/null
+    rmdir "$LOCKDIR" 2>/dev/null
+  fi
   return 0
 }
 
@@ -321,44 +413,19 @@ on_exit() {
   release_pidfile
 }
 
-# ── STARTUP ──────────────────────────────────────────────────────────────────────────────────────
-cd "$LEIOS" || { echo "supervisor: cannot cd $LEIOS"; exit 1; }
-if ! claim_pidfile; then
-  pidmsg="[supervisor $(ts)] FATAL: supervisor pid $PID_HOLDER already holds $PIDFILE — refusing to start. A second supervisor reaps this one's JVM on every pass, so neither producer survives; the box would forge nothing while looking supervised. Stop that pid, or remove $PIDFILE if you have confirmed it is stale."
-  echo "$pidmsg" >> "$LOG"
-  echo "$pidmsg" >&2
-  exit 1
-fi
-trap on_exit EXIT
-
-# TEST SEAM — scripts/test/leios-supervisor-guard-test.sh sources this file with
-# LEIOS_SUPERVISOR_LIB_ONLY set, to exercise the guards above against real processes under a temp
-# $BEAN_BASE. Everything below starts or supervises a JVM and must never run under test. Unset in
-# production, so the launcher is unchanged.
-[ -z "${LEIOS_SUPERVISOR_LIB_ONLY:-}" ] || return 0
-
-MAIN_CLASS="$(resolve_main_class "$BUNDLE" 2>>"$LOG")" || {
-  echo "[supervisor $(ts)] FATAL: cannot resolve producer main class for bundle $BUNDLE — refusing to start (see $LOG)" >> "$LOG"
-  exit 1
-}
-
-case "$GEN_WATCH_INTERVAL" in
-  ''|*[!0-9]*)
-    echo "[supervisor $(ts)] GEN_WATCH_INTERVAL='$GEN_WATCH_INTERVAL' is not a number — using 1800s" >> "$LOG"
-    GEN_WATCH_INTERVAL=1800 ;;
-esac
-if [ "$GEN_WATCH_INTERVAL" -gt 0 ]; then
-  # `trap - EXIT` at the CALL SITE: the supervisor's on_exit releases the pid file and belongs to the
-  # supervisor alone. $$ is the parent's pid inside a subshell, so an inherited EXIT trap here would
-  # let the watcher's exit unlink a live claim.
-  ( trap - EXIT; genesis_reset_watcher ) &
-  WATCHER_PID=$!
-  echo "[supervisor $(ts)] genesis reset watcher started (pid $WATCHER_PID, every ${GEN_WATCH_INTERVAL}s)" >> "$LOG"
-else
-  echo "[supervisor $(ts)] genesis reset watcher DISABLED (GEN_WATCH_INTERVAL=0) — a Musashi respin will go unnoticed until the node next exits" >> "$LOG"
-fi
-
-while true; do
+# ── ONE PASS OF THE SUPERVISE LOOP ───────────────────────────────────────────────────────────────
+# This is a FUNCTION, above the test seam, on purpose. It used to be the body of the `while true`
+# loop at the bottom of the file, where no test could reach it — and the only assertions on its two
+# destructive decisions (launch only over a db nobody owns; wipe only over a db nobody owns) were
+# greps. A pre-merge review then mutation-verified two fail-open edits that passed the whole suite
+# with zero failures: dropping the `continue` after the launch gate, and adding a second
+# `rm -rf "$LEIOS/db/leios"` to the arm that refuses to wipe. Both are now executed by
+# scripts/test/leios-supervisor-guard-test.sh against a fake JVM, and that file also asserts that
+# nothing destructive has migrated back below the seam.
+#
+# `return` where the loop body used to `continue`: the caller is `while true; do supervise_once; done`,
+# so every return path must do its own backoff before returning.
+supervise_once() {
   # Genesis refresh (reset-aware). Musashi resets every couple of weeks — on a change, wipe THIS
   # node's chain data only (never touches preview/preprod) and re-sync.
   # The change gate is the genesis HASH, not systemStart. It used to be systemStart, and that is the
@@ -368,7 +435,12 @@ while true; do
   # to a systemStart comparison. The node then keeps folding a chain built on the old genesis forever,
   # with no wipe and no complaint. Compare the bytes. systemStart is still recorded, but for LOGGING
   # ONLY — it must never again be the thing that decides whether we wipe.
-  if [ ! -f "$GEN" ] || [ -z "$(find "$GEN" -mmin -30 2>/dev/null)" ]; then
+  #
+  # $GEN_RESET_FLAG BYPASSES the 30-minute mtime gate. The watcher writes it when it has verified a
+  # respin while the node was up, and a detection that the gate throws away is a node left folding a
+  # dead chain: if the node happened to restart in the last half hour the refresh would be skipped,
+  # nothing would record a new sha, and the watcher's own suppression key would never change again.
+  if [ ! -f "$GEN" ] || [ -f "$GEN_RESET_FLAG" ] || [ -z "$(find "$GEN" -mmin -30 2>/dev/null)" ]; then
     genfail=""; genrc=0
     curl -fsSL -m 30 --retry 4 --retry-delay 5 --retry-connrefused -o "$GEN.new" "$GEN_URL" 2>>"$LOG" || genrc=$?
     if [ "$genrc" != 0 ]; then
@@ -399,12 +471,16 @@ while true; do
         else
           echo "[supervisor $(ts)] !!! REFUSING to wipe $LEIOS/db/leios — a marked producer survived SIGTERM+SIGKILL. Deleting the db under a live persistUpTo leaves dead-chain checkpoints against the new genesis. Keeping the old genesis; retrying in 60s." >> "$LOG"
           sleep 60
-          continue
+          return 1
         fi
       fi
       mv -f "$GEN.new" "$GEN"
       [ -n "$newsha" ] && echo "$newsha" > "$LEIOS/.genesis-sha256"
       [ -n "$newstart" ] && echo "$newstart" > "$LEIOS/.genesis-systemstart"
+      # The handoff is COMPLETE — and only here. The genesis on disk and the sha marker are now
+      # upstream's, so the watcher's suppression may end. A FAILED refresh deliberately keeps the flag
+      # so the bypass stays armed for the next pass; see the watcher for the residual that leaves.
+      rm -f "$GEN_RESET_FLAG" 2>/dev/null
     else
       # LOUD, and never again phrased as a benign fallback. The previous wording — "genesis refresh
       # failed (network?); using existing local genesis" — is what let a hard, permanent, 100%-
@@ -418,7 +494,7 @@ while true; do
       echo "[supervisor $(ts)] !!! NOT VERIFIED AGAINST UPSTREAM. Continuing on the LOCAL genesis (sha256 ${localsha:-none}, systemStart ${localstart:-none}). If magic-164 was re-spun, this node is folding a DEAD chain and will forge nothing anyone adopts. Investigate now — this is not a transient network blip." >> "$LOG"
     fi
   fi
-  [ -f "$GEN" ] || { echo "[supervisor $(ts)] no genesis; retry 60s" >> "$LOG"; sleep 60; continue; }
+  [ -f "$GEN" ] || { echo "[supervisor $(ts)] no genesis; retry 60s" >> "$LOG"; sleep 60; return 1; }
 
   # SINGLE-WRITER GUARD (multi-writer db corruption RCA a09faa6f). A redeploy/restart did NOT
   # reliably reap the PREVIOUS bundle's JVM, so up to THREE leios producers wrote one db/leios at
@@ -433,7 +509,7 @@ while true; do
   if ! reap_marked; then
     echo "[supervisor $(ts)] !!! NOT LAUNCHING — a marked producer still owns $LEIOS/db/leios after SIGTERM+SIGKILL. Two writers on one db unlink each other's live LSM runs (RCA a09faa6f). Retrying in 20s." >> "$LOG"
     sleep 20
-    continue
+    return 1
   fi
   rm -f "$LEIOS/db/leios/node.socket" 2>/dev/null
   echo "[supervisor $(ts)] starting leios producer :3003 (load: $(uptime | sed 's/.*load/load/'))" >> "$LOG"
@@ -517,4 +593,50 @@ while true; do
   rc=$?
   echo "[supervisor $(ts)] node exited ($rc); restarting in 20s" >> "$LOG"
   sleep 20
+  return 0
+}
+
+# ── STARTUP ──────────────────────────────────────────────────────────────────────────────────────
+cd "$LEIOS" || { echo "supervisor: cannot cd $LEIOS"; exit 1; }
+if ! claim_pidfile; then
+  pidmsg="[supervisor $(ts)] FATAL: supervisor pid $PID_HOLDER already holds $LOCKDIR — refusing to start. A second supervisor reaps this one's JVM on every pass, so neither producer survives; the box would forge nothing while looking supervised. That pid is live AND is running a leios-supervisor, so this is not a recycled-pid collision. Stop it, or remove $LOCKDIR if you have confirmed it is stale."
+  echo "$pidmsg" >> "$LOG"
+  echo "$pidmsg" >&2
+  exit 1
+fi
+trap on_exit EXIT
+
+# TEST SEAM — scripts/test/leios-supervisor-guard-test.sh sources this file with
+# LEIOS_SUPERVISOR_LIB_ONLY set, to exercise the guards above against real processes under a temp
+# $BEAN_BASE. Everything below starts or supervises a JVM and must never run under test. Unset in
+# production, so the launcher is unchanged.
+[ -z "${LEIOS_SUPERVISOR_LIB_ONLY:-}" ] || return 0
+
+MAIN_CLASS="$(resolve_main_class "$BUNDLE" 2>>"$LOG")" || {
+  echo "[supervisor $(ts)] FATAL: cannot resolve producer main class for bundle $BUNDLE — refusing to start (see $LOG)" >> "$LOG"
+  exit 1
+}
+
+case "$GEN_WATCH_INTERVAL" in
+  ''|*[!0-9]*)
+    echo "[supervisor $(ts)] GEN_WATCH_INTERVAL='$GEN_WATCH_INTERVAL' is not a number — using 1800s" >> "$LOG"
+    GEN_WATCH_INTERVAL=1800 ;;
+esac
+if [ "$GEN_WATCH_INTERVAL" -gt 0 ]; then
+  # `trap - EXIT` at the CALL SITE: the supervisor's on_exit releases the pid file and belongs to the
+  # supervisor alone. $$ is the parent's pid inside a subshell, so an inherited EXIT trap here would
+  # let the watcher's exit unlink a live claim.
+  ( trap - EXIT; genesis_reset_watcher ) &
+  WATCHER_PID=$!
+  echo "[supervisor $(ts)] genesis reset watcher started (pid $WATCHER_PID, every ${GEN_WATCH_INTERVAL}s)" >> "$LOG"
+else
+  echo "[supervisor $(ts)] genesis reset watcher DISABLED (GEN_WATCH_INTERVAL=0) — a Musashi respin will go unnoticed until the node next exits" >> "$LOG"
+fi
+
+# The loop is deliberately this thin: every decision it used to make inline now lives in
+# supervise_once() above the test seam, where scripts/test/leios-supervisor-guard-test.sh executes it.
+# Nothing that deletes, launches or decides may be added here — that suite asserts it, because code
+# below the seam is unreachable from every test in the file.
+while true; do
+  supervise_once
 done

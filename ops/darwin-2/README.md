@@ -21,10 +21,18 @@ the box is a **deployed artifact** — a build output, not an editable file.
 >    `io.iohk`, and missing it is the multi-writer db corruption of RCA a09faa6f.
 > 3. **Deploying the script does not restart the node.** The supervisor re-reads it only when the
 >    process next starts. Restarts are manual, deliberate, and cost forges.
-> 4. **One supervisor per box.** It claims `~/bean/leios/supervisor.pid` with `O_EXCL` and refuses to
->    start behind a live holder, because two supervisors reap each other's JVM and neither producer
->    survives. A `supervisor.pid` naming a dead pid is taken over automatically — do not delete it by
->    reflex. If you must, first confirm no live supervisor owns it.
+> 4. **One supervisor per box.** It claims the directory `~/bean/leios/supervisor.lock` with `mkdir`
+>    (atomic, and — unlike a file — it cannot be unlinked and recreated under a concurrent claimant)
+>    and records its pid in `supervisor.lock/pid`. It refuses to start behind a live holder, because
+>    two supervisors reap each other's JVM and neither producer survives. A claim is taken over
+>    automatically when the recorded pid is not live **or is not itself a `leios-supervisor`** — the
+>    lock outlives a reboot and macOS recycles low pids hard, so `kill -0` alone would let an
+>    unrelated process wedge the launcher permanently. So: **do not delete the lock by reflex**; a
+>    stale one is handled for you. If you must, first confirm no live supervisor owns it
+>    (`cat ~/bean/leios/supervisor.lock/pid`, then `ps -ww -o command= -p <pid>`).
+>    That also means **never rename the deployed script**: the liveness test matches
+>    `leios-supervisor` in the holder's command line, and a renamed copy would look stale to the
+>    next start — two supervisors, which is the failure this rule exists to prevent.
 
 ## Deploy
 
@@ -50,36 +58,58 @@ ssh aarch64-darwin-2 'shasum -a 256 ~/bean/leios/leios-supervisor.sh'
 The new script takes effect at the next supervisor start. Picking that moment (a low-leader-slot
 window) is an owner decision.
 
-### Outstanding tag debt — the running Leios deploy is untagged
+> **One-time changeover:** the single-instance claim moved from the file `~/bean/leios/supervisor.pid`
+> to the directory `~/bean/leios/supervisor.lock`. A supervisor started from this script can still see
+> the old file (it reads it, refuses behind a live holder, and retires it otherwise), but a supervisor
+> started from the *previous* script cannot see the new lock. So on the changeover restart, **stop the
+> running supervisor before starting the new one** and confirm neither claim is held:
+> `ls -d ~/bean/leios/supervisor.pid ~/bean/leios/supervisor.lock 2>/dev/null`. The compatibility read
+> is marked in the script and can be deleted once no old-format supervisor can be alive.
 
-Two tag families map this box to commits, and **both stop at 2026-08-02** while the box has moved on:
+### Outstanding tag debt — the bundle is tagged, the ops script is not
+
+Two tag families map this box to commits. **Verify both with `git tag --points-at <commit>` before
+believing any statement here** — an earlier revision of this section asserted a gap that had already
+been closed, and a recipe that named a bundle the supervisor no longer pins.
 
 | family | newest tag | points at | what it records |
 |---|---|---|---|
-| `deploy/darwin2-leios/<UTC>` | `20260802T010416Z` | `b10d18f08` | the **node bundle** running on `:3003` |
+| `deploy/darwin2-leios/<UTC>` | `20260817T073327Z` | `9816c8b1a` | the **node bundle** running on `:3003` |
 | `darwin2-ops-<UTC>` | `20260802T005432Z` | `a54005cf0` | the **ops scripts** copied to the box |
 
-The supervisor has pinned `BUNDLE=…cardano-bean-9816c8b1a-darwin-arm64` since `0edb1e68c`
-(2026-08-13). `git tag --points-at` is empty for both `9816c8b1a` and `0edb1e68c`, so the bundle that
-is currently forging — and every defect found in it — has no deploy tag, and neither does the script
-supervising it. That is the traceability gap `deploy/darwin2-leios/*` exists to close.
+**The running bundle IS tagged.** `deploy/darwin2-leios/20260817T073327Z` is an annotated, retroactive
+tag on `9816c8b1a` — the bundle the supervisor pinned from `0edb1e68c` (2026-08-13) and the one the
+box has been forging with. Its message records that it was cut on 2026-08-17 before the pin was
+replaced, so the bundle that ran, and every defect found in it, maps to a commit.
 
-**Tag creation is owner-gated and has deliberately NOT been run.** Both commits are already ancestors
-of `master`, so the tags can be cut at any time without touching the box. The precedent set by
-`20260802T010416Z` is that the tag names the **bundle commit**, with the bundle path in the message:
+What is still missing is **one tag: the ops-script deploy.** `git tag --points-at 0edb1e68c` is empty,
+and the `darwin2-ops-*` family still stops at `20260802T005432Z` (`a54005cf0`), so the *script* that
+supervised `9816c8b1a` has no deploy tag even though the bundle it launched does.
+
+**Tag creation is owner-gated and has deliberately NOT been run here.** `0edb1e68c` is already an
+ancestor of `master`, so the tag can be cut at any time without touching the box — but first confirm
+**which script the box actually runs**, by comparing hashes as above. Tag what is really deployed, not
+what should be:
 
 ```bash
-# 1. the running node bundle (annotated, on the bundle commit)
-git tag -a "deploy/darwin2-leios/$(date -u +%Y%m%dT%H%M%SZ)" 9816c8b1a \
-  -m "leios (Musashi magic-164) → darwin-2 :3003 · bundle cardano-bean-9816c8b1a-darwin-arm64 · #55 genesis shape (extraConfig.*.data) + #53 tx-ingest wedge + #49/#48 watchdog gating + #204 withdrawal drain · Gate B MONITOR · retroactive tag: deployed 2026-08-13, untagged until now"
-
-# 2. the supervisor copied to the box for that bundle
+# the supervisor copied to the box for bundle 9816c8b1a — ONLY if the hash comparison says so
 git tag -a "darwin2-ops-$(date -u +%Y%m%dT%H%M%SZ)" 0edb1e68c \
   -m "deploy darwin-2 ops scripts (0edb1e68c) to darwin-2 · leios-supervisor.sh pinned to bundle 9816c8b1a"
 ```
 
-Before cutting tag 2, confirm which script the box actually runs — compare hashes as above. If it
-differs from `0edb1e68c`, tag what is really deployed, not what should be.
+#### The pin in this file is ahead of the box
+
+`leios-supervisor.sh` now pins `BUNDLE=…cardano-bean-549411804-darwin-arm64`. That is **not** a
+deployed state and must not be tagged as one:
+
+- `549411804` is a real commit (`fix(txsubmission2): give the capture path its own policy and a real
+  label`), but it is an ancestor only of the integration branch, **not of `master`**.
+- No tag points at it, and none should yet: `deploy/darwin2-leios/*` records what is *running*, and
+  copying this script to the box does not restart the node (process rule 3) — the new pin takes effect
+  at the next supervisor start.
+
+So the next `deploy/darwin2-leios/*` tag is owed **after** that restart, on the bundle commit that the
+box is then actually running. Until then the box runs `9816c8b1a`, which is tagged.
 
 ## What the box does and does not have
 
@@ -117,6 +147,7 @@ to the genesis:
 |---|---|
 | `.genesis-sha256` | **the gate.** Differs ⇒ wipe `db/leios` and re-sync. |
 | `.genesis-systemstart` | logging only. Never decides anything. |
+| `.genesis-reset-pending` | **the handoff.** Present ⇒ a verified respin is waiting to be applied. |
 
 If `.genesis-sha256` is absent (first run after this fix, or someone hand-placed a genesis), the
 comparison seeds from the genesis **on disk**, not from the download — otherwise the first refresh
@@ -128,6 +159,22 @@ background watcher (`genesis_reset_watcher`, every 30 min) closes that window: o
 change, confirmed by two consecutive polls, it only SIGTERMs the producer so the loop top can do the
 wipe. It never writes the genesis or the markers itself. `GEN_WATCH_INTERVAL=0` in the environment
 disables it without a redeploy.
+
+The two halves are joined by `.genesis-reset-pending`, and the reason is worth knowing before you
+delete that file by hand. The loop-top refresh normally skips a genesis younger than 30 minutes, so a
+node that has just restarted would throw the watcher's detection away; and the watcher must not
+SIGTERM the producer again on every poll while a wipe is already on its way. **Both** are handled by
+the same flag: while it exists the loop top ignores its own 30-minute gate, and the watcher stays
+quiet. It is cleared only by a refresh that actually completed — the new genesis *and* its
+`.genesis-sha256` on disk. If the reap fails (the producer survives `SIGTERM`+`SIGKILL`) the flag is
+dropped again, because nothing would ever consume it: the loop top cannot run while the JVM is alive,
+so the watcher re-arms and retries on the next poll.
+
+**Named residual:** if the loop-top refresh cannot download at all while the flag is pending, the flag
+stays (keeping the bypass armed) and the watcher stays quiet, so the retry waits for the next producer
+exit rather than the next poll. That state is not silent — two `!!!` lines in the log plus the flag on
+disk — but it does mean *`.genesis-reset-pending` present together with `!!! GENESIS REFRESH FAILED`
+is an operator signal*, not something to wait out.
 
 A refresh that fails is logged **loudly** (`!!! GENESIS REFRESH FAILED`) and states that the node is
 continuing on an unverified local genesis. That is not the same as "no change": a failed refresh means
