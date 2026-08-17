@@ -344,10 +344,10 @@ final class StakeDelegationCertsTest {
 
   @Test
   void decodesPoolRegistrationWithASingleHostNameRelay_realCardanoCliCert() {
-    // A verbatim `cardano-cli conway stake-pool registration-certificate` output (BEAN2: relay
-    // x.zw3rkpool.com:3001, margin 1/1, metadata), wrapped in a 1-element certificates array.
-    // Conway-encoded: owners is a tag-258 set (d90102), relays a [* relay] array carrying one
-    // single_host_name [1, 3001, "x.zw3rkpool.com"]. The other pool-reg test uses an EMPTY relay
+    // A verbatim `cardano-cli conway stake-pool registration-certificate` output (one relay on
+    // port 3001, margin 1/1, metadata), wrapped in a 1-element certificates array. Conway-encoded:
+    // owners is a tag-258 set (d90102), relays a [* relay] array carrying one single_host_name
+    // [1, 3001, <the host asserted below>]. The other pool-reg test uses an EMPTY relay
     // list, so the non-empty relay decode (which feeds LedgerState.poolRelays for peer discovery)
     // was never exercised — this is the regression for bean's poolRelays-from-followed-cert gap.
     byte[] cert =

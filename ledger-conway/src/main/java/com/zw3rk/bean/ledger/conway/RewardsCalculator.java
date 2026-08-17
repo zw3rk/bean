@@ -47,8 +47,8 @@ public final class RewardsCalculator {
    * account plus the member rewards credited to its delegators. It is an aggregate over {@code
    * rewards} (Σ poolRewards.values() == Σ rewards.values()) and is inert to {@link
    * LedgerState#applyRewardUpdate} — only {@code rewards}/{@code deltaTreasury}/{@code
-   * deltaReserves} touch ledger state. It exists so a caller (bean-index's per-pool
-   * lifetime-rewards accumulator, task&nbsp;#76) can attribute rewards to pools monotonically
+   * deltaReserves} touch ledger state. It exists so a caller (a per-pool lifetime-rewards
+   * accumulator, task&nbsp;#76) can attribute rewards to pools monotonically
    * without retaining the delegation graph.
    */
   public record Result(

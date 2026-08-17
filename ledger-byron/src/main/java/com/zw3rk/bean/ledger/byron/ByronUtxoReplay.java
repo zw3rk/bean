@@ -55,11 +55,11 @@ import java.util.Map;
  * <p>Witness and signature validation (Byron's PKWitness/RedeemWitness scheme) is a further ledger
  * layer; this replay establishes the UTxO transition itself.
  *
- * <p><b>Mutable accumulator.</b> A UTxO replay is an inherently stateful fold; the mutable surface
- * is confined to this object and is <em>not</em> thread-safe — drive it from a single replay thread
- * (the idiomatic-Java compromise documented in CLAUDE.md for genuinely sequential accumulation).
- * The off-heap UTxO backing is staged separately (ADR-0006); this in-memory map is the
- * verification-grade implementation.
+ * <p><b>Mutable accumulator.</b> A UTxO replay is an inherently stateful fold, so it is one of the
+ * few places this codebase prefers mutation to a functional rebuild. The allowance comes with its
+ * conditions, and both hold here: the mutable surface never escapes this object, and the object is
+ * <em>not</em> thread-safe — drive it from a single replay thread. The off-heap UTxO backing is
+ * staged separately (ADR-0006); this in-memory map is the verification-grade implementation.
  */
 public final class ByronUtxoReplay {
 

@@ -28,7 +28,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression (bean-index #120): a Conway {@code cardano-cli}-built transaction submitted over N2C
+ * Regression (issue #120): a Conway {@code cardano-cli}-built transaction submitted over N2C
  * on a chain that has crossed the Conway→Dijkstra hard fork must be <em>stored and diffused in the
  * native Dijkstra 3-element shape</em>, not the Conway 4-element shape it was submitted in.
  *

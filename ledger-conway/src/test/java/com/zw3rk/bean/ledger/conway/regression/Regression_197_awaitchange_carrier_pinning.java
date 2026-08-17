@@ -37,7 +37,7 @@ import org.junit.jupiter.api.Test;
  * #197 — the all-peers ChainSync wedge birth mechanism: {@code Mempool.awaitChange} must never
  * block in a <b>monitor wait</b> ({@code Object.wait}) on a virtual thread.
  *
- * <p>Captured in the act on darwin-2 (preprod producer, JDK 25.0.3, 2026-07-18, three independent
+ * <p>Captured in the act on a preprod producer (JDK 25.0.3, 2026-07-18, three independent
  * wedge events at 12:12Z / 12:19Z / 12:38Z): every peer's {@code tx-diffuse} virtual thread sits in
  * a 200 ms {@code Object.wait} poll loop on the ONE shared Mempool monitor while holding a blocking
  * {@code RequestTxIds} reply open (TxSubmission2Client.announce, empty mempool — the steady state).

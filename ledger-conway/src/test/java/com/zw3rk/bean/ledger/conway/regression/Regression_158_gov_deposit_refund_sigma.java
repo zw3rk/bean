@@ -55,7 +55,7 @@ import org.junit.jupiter.api.Test;
  * ledger removal; its {@code dropped_epoch=1335} is a db-sync reward-visibility lag.) The {@code
  * …RealSnapshotIT} (integrationTest) reproduces this on the actual snapshot.
  *
- * <p><b>Synthetic ground truth</b> (no oracle, per CLAUDE.md): one delegator D1→pool A with a known
+ * <p><b>Synthetic ground truth</b> (no oracle): one delegator D1→pool A with a known
  * UTxO + reward and a known proposal deposit makes the per-pool σ hand-computable. cardano-ledger's
  * EPOCH order is SNAP (freeze the mark) <em>then</em> the gov deposit return ({@code Epoch.hs}), so
  * a return processed entering epoch E is reflected in the <em>next</em> mark, not the one frozen at

@@ -38,8 +38,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression — the Leios {@code prototype-2026w30} {@code pool_params} break that wedged the live
- * magic-164 (Musashi) producer.
+ * Regression — the Leios {@code prototype-2026w30} {@code pool_params} break that wedged a live
+ * magic-164 producer.
  *
  * <p><b>What happened.</b> cardano-ledger {@code fb8d6f8a8} (shipped in {@code
  * cardano-node@leios-prototype 7002fd091}, 2026-07-24) added an <em>optional</em> {@code leios_key}
@@ -66,12 +66,12 @@ import org.junit.jupiter.api.Test;
  *
  * <p><b>Live impact.</b> This decoder is on the live fold path ({@code
  * LedgerStateTracker#applyBlock} → {@code StakeDelegationCerts.fromTxBody}), so the first pv-12
- * pool-registration carrying a Leios key that landed on Musashi became unapplyable. The producer's
+ * pool-registration carrying a Leios key that landed on that net became unapplyable. The producer's
  * reorg guard rolled the chain back rather than gap-skip, re-fetched, and re-failed — 37,557
  * recorded {@code sink apply FAILED} retries pinned at slot 2222845 while the adopted tip stayed
  * frozen at 2222761 for ~58 hours, all the while forging onto a private fork.
  *
- * <p><b>Ground truth by construction</b> (CLAUDE.md §"Synthetic ground truth"): the certificates
+ * <p><b>Ground truth by construction</b> (no oracle): the certificates
  * below are hand-built, so every field's expected value is known without consulting an external
  * oracle. Driving them through the production decoder reproduces the live failure exactly and then
  * pins the fix.

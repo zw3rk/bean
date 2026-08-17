@@ -32,17 +32,18 @@ import org.junit.jupiter.api.Timeout;
 /**
  * Loads protocol parameters from the real Amaru Preview epoch-646 snapshot (UTxO-HD {@code state}
  * file). Skipped unless the snapshot is present locally (it is ~9 MB and gitignored). Point this at
- * the file with {@code -Dsnapshot.state=/path/to/state}.
+ * the file with {@code -Dsnapshot.state=/path/to/state}, or place it under the {@link
+ * SnapshotFixtures} root.
  */
 final class SnapshotLoaderIT {
 
-  // NOTE: this path is machine-specific — override with -Dsnapshot.state=/path/to/state.
-  // The default points to a local checkout of the cardano-bean repository's snapshot directory.
   private static final String DEFAULT_STATE =
       System.getProperty(
           "snapshot.state.default",
-          "/Users/angerman/Projects/iohk/cardano-bean/snapshots/preview/"
-              + "55900798.fa9a65c8e47415e16e1409b9876f62848f9838cfffb60172dcd980c425a7d26f/state");
+          SnapshotFixtures.path(
+              "preview/"
+                  + "55900798.fa9a65c8e47415e16e1409b9876f62848f9838cfffb60172dcd980c425a7d26f/"
+                  + "state"));
 
   @Test
   @Timeout(60)

@@ -27,8 +27,8 @@ package com.zw3rk.bean.ledger.dijkstra;
  *       verbatim from {@link PinnedCddl} — so the ledger seam has exactly one source of truth (this
  *       class never restates the sha, it re-exports it);
  *   <li><b>consensus / wire</b> (header, block body, vote, cert): {@link #CONSENSUS_WIRE_COMMIT},
- *       the {@code ouroboros-consensus} {@code leios-prototype} revision the deployed Musashi net
- *       speaks ({@code lode/research/leios/respin-wire-2026-07.md}). The {@code consensus} module
+ *       the {@code ouroboros-consensus} {@code leios-prototype} revision the deployed magic-164
+ *       net speaks. The {@code consensus} module
  *       cannot depend on {@code ledger-dijkstra} (the {@code LeiosEbApplicator} seam is deliberately
  *       generic over {@code S}), so it carries a byte-for-byte <b>mirror</b>
  *       ({@code com.zw3rk.bean.consensus.leios.LeiosSpecPin}); {@code LeiosSpecPinConsistencyTest}
@@ -62,20 +62,21 @@ public final class LeiosSpecPin {
 
   /**
    * The pinned {@code IntersectMBO/ouroboros-consensus} {@code leios-prototype} commit — the header /
-   * block-body / vote / certificate wire the deployed Musashi (magic-164) net speaks
-   * ({@code prototype-2026w28}; {@code lode/research/leios/respin-wire-2026-07.md} source pins). This
+   * block-body / vote / certificate wire the deployed magic-164 net speaks
+   * ({@code prototype-2026w28}). This
    * is the faster-moving of the two surfaces; the {@code consensus} module chases it.
    */
   public static final String CONSENSUS_WIRE_COMMIT = "e013c2003613af1bf675350572fa0b6752ae56ea";
 
-  /** The network this pin is authoritative for: the Musashi Leios testnet (network magic 164). */
+  /** The network this pin is authoritative for: the Leios prototype testnet (network magic 164). */
   public static final long NETWORK_MAGIC = 164L;
 
   /**
    * Human label of the network these pins describe. Not authoritative-for-mainnet: the Dijkstra CDDL
-   * is not yet frozen, so this is best-effort-for-Musashi (M9.2 §11).
+   * is not yet frozen, so this is best-effort for that prototype testnet only (M9.2 §11).
+   * Diagnostic text only — nothing dispatches or asserts on this value.
    */
-  public static final String NETWORK_NAME = "Musashi (Leios prototype testnet)";
+  public static final String NETWORK_NAME = "Leios prototype testnet (network magic 164)";
 
   // ---- Era identity (ADR-0012) — the tag the follow/apply seam dispatches on -----------------
 

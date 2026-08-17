@@ -39,7 +39,7 @@ import java.util.Set;
  * Shared, deterministic fixture for the mempool scalability benchmarks ({@link
  * MempoolScalabilityBench}, {@link MempoolScalabilityMain}, {@link MempoolContentionMain}).
  *
- * <p>Everything here is synthetic ground truth (CLAUDE.md): we mint every base UTxO and every held
+ * <p>Everything here is synthetic ground truth: we mint every base UTxO and every held
  * transaction, so each admission outcome is known by construction and reproducible — no network, no
  * corpus, no cardano-node oracle. The base UTxO is a real off-heap {@link LsmUtxoStore} resolved
  * through {@link LedgerHandle#base} exactly as {@code SnapshotUtxoLsm.liveView()} does, so every

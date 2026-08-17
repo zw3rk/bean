@@ -31,8 +31,9 @@ import org.junit.jupiter.api.Test;
  * Dijkstra <b>non-segregated</b> {@code block_body} (CIP-176) — {@code [invalid_transactions/nil,
  * [*transaction], leios_certificate/nil, peras_certificate/nil]} where each {@code transaction =
  * [transaction_body, transaction_witness_set, auxiliary_data/nil]}. This is the tx-decode
- * counterpart to the non-segregated body-hash; without it, folding a post-fork Musashi block into
- * the UTxO / mempool sinks would throw (the segregated {@code subList(0, 4)} has no segments here).
+ * counterpart to the non-segregated body-hash; without it, folding a post-fork Leios-testnet block
+ * into the UTxO / mempool sinks would throw (the segregated {@code subList(0, 4)} has no segments
+ * here).
  */
 final class ConwayBlockBodyNonSegregatedTest {
 

@@ -882,7 +882,10 @@ public sealed interface ConwayApplyTxErr
     }
   }
 
-  /** Defensive deep copy of a list of hash byte arrays (CLAUDE.md byte[]-copy rule). */
+  /**
+   * Defensive deep copy of a list of hash byte arrays: a record that carries {@code byte[]} must
+   * copy on the way in, so a caller mutating its own array cannot rewrite a constructed value.
+   */
   private static List<byte[]> copyHashes(List<byte[]> hashes) {
     return hashes.stream().map(byte[]::clone).toList();
   }

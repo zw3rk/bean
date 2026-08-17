@@ -46,16 +46,14 @@ final class BeanStakeDriftDiagnosticIT {
           "e28eb38204b5",
           "63284bbf1e56");
 
+  // Two node-written ledger snapshots, resolved under the SnapshotFixtures root; both are absent by
+  // default, so the diagnostic skips. Point at a running node's on-disk states directly with
+  // -Dsnapshot.e=…/db/NETWORK/db/ledger/SLOT/state and -Dsnapshot.e1=….
   private static final String E =
       System.getProperty(
-          "snapshot.e",
-          "/Users/angerman/Projects/iohk/cardano-bean/.claude/worktrees/golden-spinning-simon/"
-              + "db/preview-deploy/db/ledger/114911284/state");
+          "snapshot.e", SnapshotFixtures.path("preview-deploy/ledger/114911284/state"));
   private static final String E1 =
-      System.getProperty(
-          "snapshot.e1",
-          "/Users/angerman/Projects/iohk/cardano-bean/.claude/worktrees/golden-spinning-simon/"
-              + "db/preview/db/ledger/115079141/state");
+      System.getProperty("snapshot.e1", SnapshotFixtures.path("preview/ledger/115079141/state"));
 
   private static byte[] load(String p) throws IOException {
     Path path = Path.of(p);

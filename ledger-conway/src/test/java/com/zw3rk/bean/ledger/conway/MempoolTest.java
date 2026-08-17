@@ -597,7 +597,7 @@ final class MempoolTest {
     assertEquals(0, mempool.byteSize());
   }
 
-  // ---- P0: AdmissionMode + TxObserver (strict/lenient + the record-don't-drop sentry door) ----
+  // ---- P0: AdmissionMode + TxObserver (strict/lenient + the record-don't-drop observer door) ---
 
   /** A bad-witness (decodable but invalid) standalone tx spending {@code input}. */
   private static byte[] invalidWitnessTx(Transaction.Input input) {
@@ -657,9 +657,9 @@ final class MempoolTest {
 
   @Test
   void lenientModeRecordsInvalidTxWithoutAdmittingItToTheForgeSet() {
-    // The sentry substrate: a lenient node surfaces even an invalid (but decodable) tx to the
-    // observer rather than dropping it silently — yet it must NEVER hold it in the forge/diffuse
-    // set. No mode may make the node forge a fundamentally invalid transaction.
+    // The passive-observer substrate: a lenient node surfaces even an invalid (but decodable) tx
+    // to the observer rather than dropping it silently — yet it must NEVER hold it in the
+    // forge/diffuse set. No mode may make the node forge a fundamentally invalid transaction.
     Mempool mempool = Mempool.witnessesValid(1 << 20);
     mempool.setAdmissionMode(AdmissionMode.LENIENT);
     List<TxObserver.Observation> seen = new ArrayList<>();

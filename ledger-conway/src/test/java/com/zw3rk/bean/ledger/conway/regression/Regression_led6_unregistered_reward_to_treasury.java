@@ -56,7 +56,7 @@ import org.junit.jupiter.api.Test;
  *       matching {@code PoolReap.hs}.
  * </ul>
  *
- * <p>Synthetic ground truth (per CLAUDE.md — no oracle): every credential's registration state, the
+ * <p>Synthetic ground truth (no oracle): every credential's registration state, the
  * reward amounts, the pot deltas and the deposit are defined by construction, so the destination of
  * each lovelace and the conserved total are known exactly.
  */

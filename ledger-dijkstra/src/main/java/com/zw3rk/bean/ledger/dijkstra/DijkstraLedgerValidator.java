@@ -417,7 +417,7 @@ public final class DijkstraLedgerValidator {
     // ordering for nested withdrawals is not something bean has pinned down yet). Until it is,
     // refuse rather than accept unchecked: an unenforceable rule must never degrade into a skipped
     // one, which is the entire defect class #204 exists to close. Withdrawal-free hierarchies —
-    // every sub-transaction bean has seen on Musashi — are unaffected.
+    // every sub-transaction bean has seen on the Leios testnet — are unaffected.
     requireNoUncheckedWithdrawals(parentConway, "parent transaction");
     for (SubTransaction sub : subs) {
       requireNoUncheckedWithdrawals(withGuards(sub.body()), "sub-transaction");

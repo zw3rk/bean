@@ -63,9 +63,10 @@ public record LedgerCheckpoint(Point settledPoint, byte[] sigma, byte[] governan
   /**
    * The opaque σ blob. <b>Returns a live reference, not a copy</b> — callers must not mutate the
    * returned array (it aliases this record's internal state; cloning on every read would be
-   * wasteful for a blob that can be hundreds of megabytes on mainnet — {@code CLAUDE.md}'s "callers
-   * of record accessors must be warned" caveat, so the warning lives here instead of a per-read
-   * clone).
+   * wasteful for a blob that can be hundreds of megabytes on mainnet). A {@code byte[]}-carrying
+   * record normally copies on both read and write; where a read copy is too expensive, the accessor
+   * must say so explicitly — this warning is that documented exception, in place of a per-read
+   * clone. The compact constructor above still copies on the way in.
    */
   @Override
   public byte[] sigma() {

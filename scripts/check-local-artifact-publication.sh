@@ -28,19 +28,30 @@ fail() {
   exit 1
 }
 
-forbidden_project() {
-  case "$1" in
-    node-app|testkit|ledger-api|benchmark|bean-commons|bean-wallet|bean-index|\
-    from-genesis-indexer|tx-fuzzer|relay-runtime|relay-app|\
-    sentry-event|sentry-spool|sentry-protocol|sentry-agent|sentry-ingest|sentry-enricher|\
-    sentry-forktracker|sentry-coordinator|sentry-validator)
-      return 0
-      ;;
-    *)
-      return 1
-      ;;
-  esac
-}
+# The accepted publication family, exhaustively. This is the only allowlist in this script: a row
+# naming anything else is rejected at parse time, so no denylist of out-of-family projects is
+# needed (and none can go stale). The count is re-asserted below against the parsed table.
+required_projects=(
+  bean-platform
+  cbor
+  consensus
+  crypto
+  crypto-ffi-sodium
+  ledger-byron
+  ledger-conway
+  ledger-dijkstra
+  network-mux
+  network-protocols
+  node-diagnostics
+  node-diffusion
+  node-observability-api
+  plutus-uplc
+  storage
+)
+declare -A ACCEPTED=()
+for accepted in "${required_projects[@]}"; do
+  ACCEPTED[$accepted]=1
+done
 
 [[ -f "$TABLE" ]] || fail "missing artifact-family table: $TABLE"
 [[ -f "$PLUGIN" ]] || fail "missing local-publication convention: $PLUGIN"
@@ -70,7 +81,8 @@ while IFS=$'\t' read -r project artifact kind status basis extra; do
     || fail "$TABLE:$line_number: artifact status must be accepted: $status"
   [[ "$basis" == "ADR-0041+R12" || "$basis" == "ADR-0041+LEAN05+R12" ]] \
     || fail "$TABLE:$line_number: invalid acceptance basis: $basis"
-  forbidden_project "$project" && fail "forbidden publication project: $project"
+  [[ -n "${ACCEPTED[$project]+x}" ]] \
+    || fail "publication project is outside the accepted artifact family: $project"
   if [[ -n "$previous" && "$project" < "$previous" ]]; then
     fail "$TABLE:$line_number: rows are not in deterministic byte order"
   fi
@@ -89,23 +101,6 @@ done < <(
 
 ((${#FAMILY[@]} > 0)) || fail "artifact-family table has no rows"
 
-required_projects=(
-  bean-platform
-  cbor
-  consensus
-  crypto
-  crypto-ffi-sodium
-  ledger-byron
-  ledger-conway
-  ledger-dijkstra
-  network-mux
-  network-protocols
-  node-diagnostics
-  node-diffusion
-  node-observability-api
-  plutus-uplc
-  storage
-)
 for required in "${required_projects[@]}"; do
   [[ -n "${FAMILY[$required]+x}" ]] \
     || fail "required publication project missing: $required"

@@ -39,8 +39,8 @@ public final class PinnedCddl {
 
   /**
    * {@code input-output-hk/cardano-ledger} commit (2026-07-05) — the exact ledger revision the
-   * <b>deployed Musashi</b> (magic-164) network is pinned to (its {@code cabal.project} pin; see
-   * {@code lode/research/leios/respin-wire-2026-07.md}). Wire artifact: {@code
+   * <b>deployed magic-164</b> Leios prototype network is pinned to (its {@code cabal.project}
+   * pin). Wire artifact: {@code
    * eras/dijkstra/impl/cddl/data/dijkstra.cddl}; semantics: {@code
    * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/}.
    *

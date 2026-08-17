@@ -35,9 +35,9 @@ import org.junit.jupiter.api.Test;
  * Synthetic ground-truth tests for {@link HardForkPParams}: a hand-built Shelley-shape pparams
  * array walked forward across every pre-Conway hard fork, asserting the <b>exact positional-slot
  * values</b> each translation produces. The Alonzo/Conway launch fields are the <b>real vendored
- * preview genesis</b> values (transcribed from {@code
- * bean-index/src/test/resources/genesis/preview-*.json}); everything else is synthetic so the
- * expected output is hand-computable.
+ * preview genesis</b> values (transcribed from the published {@code preview-alonzo-genesis.json}
+ * and {@code preview-conway-genesis.json}); everything else is synthetic so the expected output
+ * is hand-computable.
  */
 final class HardForkPParamsTest {
 

@@ -38,9 +38,10 @@ import java.util.List;
  * that fires on a settled body is asserting the network accepted something it should have rejected
  * — an impossibility, hence a <b>false-reject</b> in the check, which must be fixed before the
  * check can enforce. The harness therefore asserts {@code divergences == 0} over the settled
- * corpus. This is the offline synthesis of the live zero-false-reject soak (CLAUDE.md, "Synthesize
- * soaks"): the settled ImmutableDB replayed through the production path reproduces the soak at disk
- * speed, over far more transactions than a wall-clock run, as a reusable artifact.
+ * corpus. This is the offline synthesis of the live zero-false-reject soak — a soak whose evidence
+ * must be reproducible in CI, not a one-off operational result: the settled ImmutableDB replayed
+ * through the production path reproduces the soak at disk speed, over far more transactions than a
+ * wall-clock run, as a reusable artifact.
  *
  * <p><b>Corpus.</b> Two sources, both feeding the same per-body engine:
  *

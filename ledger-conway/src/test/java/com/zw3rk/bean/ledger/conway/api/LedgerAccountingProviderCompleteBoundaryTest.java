@@ -74,8 +74,8 @@ import org.junit.jupiter.api.Test;
 /**
  * Complete owner-neutral accounting-provider contract for the CUT-03K source boundary.
  *
- * <p>This suite deliberately tests only the zw3rk provider. Bean-index consumer migration and legacy
- * bean checkpoint conversion are separate commits.
+ * <p>This suite deliberately tests only the zw3rk provider. Downstream consumer migration and
+ * legacy checkpoint conversion are separate commits.
  */
 final class LedgerAccountingProviderCompleteBoundaryTest {
 

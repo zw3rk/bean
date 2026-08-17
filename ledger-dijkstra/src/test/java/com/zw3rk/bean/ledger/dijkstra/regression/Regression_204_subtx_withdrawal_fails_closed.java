@@ -50,7 +50,7 @@ import org.junit.jupiter.api.Test;
  * share one atomic account snapshot with a pass-local overlay sequenced across levels, and bean has
  * not pinned down upstream's ordering for nested withdrawals. Until it has, the path fails closed.
  * These tests pin that: both levels refused (-), and withdrawal-free hierarchies — every
- * sub-transaction bean has observed on Musashi — completely unaffected (+).
+ * sub-transaction bean has observed on the Leios testnet — completely unaffected (+).
  *
  * <p><b>Teeth:</b> delete either {@code requireNoUncheckedWithdrawals} call in {@code
  * validateWithSubTransactions} and the corresponding negative test below stops failing.
@@ -124,7 +124,7 @@ final class Regression_204_subtx_withdrawal_fails_closed {
 
     assertDoesNotThrow(
         () -> validator(parentIn, subIn).validate(decode(tx)),
-        "the fail-closed guard must not cost the case bean actually sees on Musashi");
+        "the fail-closed guard must not cost the case bean actually sees on the Leios testnet");
   }
 
   // ---- fixtures --------------------------------------------------------------

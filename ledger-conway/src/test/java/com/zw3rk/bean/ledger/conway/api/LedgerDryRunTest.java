@@ -338,7 +338,7 @@ final class LedgerDryRunTest {
         LedgerDryRun.validate(
                 request(tx, resolver, OptionalLong.empty(), LedgerDryRun.ValidationMode.PHASE_ONE))
             .accepted(),
-        "bean-index has no at-tip slot and must preserve its prior skip");
+        "a caller with no at-tip slot must preserve its prior skip");
     LedgerDryRun.Outcome expired =
         LedgerDryRun.validate(
             request(tx, resolver, OptionalLong.of(100), LedgerDryRun.ValidationMode.PHASE_ONE));

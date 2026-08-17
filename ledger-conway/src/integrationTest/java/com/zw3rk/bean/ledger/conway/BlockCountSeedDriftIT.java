@@ -45,16 +45,15 @@ import org.junit.jupiter.api.Timeout;
  */
 final class BlockCountSeedDriftIT {
 
+  // Two consecutive-epoch node-written ledger snapshots, resolved under the SnapshotFixtures root;
+  // both are absent by default, so this suite skips. Point at a running node's on-disk states
+  // directly with -Dsnapshot.state.e=…/db/NETWORK/db/ledger/SLOT/state (and .e1 likewise).
   private static final String DEFAULT_E =
       System.getProperty(
-          "snapshot.state.e",
-          "/Users/angerman/Projects/iohk/cardano-bean/.claude/worktrees/golden-spinning-simon/"
-              + "db/preview-deploy/db/ledger/114911284/state");
+          "snapshot.state.e", SnapshotFixtures.path("preview-deploy/ledger/114911284/state"));
   private static final String DEFAULT_E1 =
       System.getProperty(
-          "snapshot.state.e1",
-          "/Users/angerman/Projects/iohk/cardano-bean/.claude/worktrees/golden-spinning-simon/"
-              + "db/preview/db/ledger/114929500/state");
+          "snapshot.state.e1", SnapshotFixtures.path("preview/ledger/114929500/state"));
 
   private static byte[] load(String path) throws IOException {
     Path p = Path.of(path);

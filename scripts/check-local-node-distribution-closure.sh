@@ -91,6 +91,7 @@ while IFS= read -r -d '' jar_path; do
   fi
 done < <(find "$BUNDLE/lib" -maxdepth 1 -type f -name '*.jar' -print0 | sort -z)
 
+screened="${#downstream_projects[@]} out-of-family module names"
 printf \
-  'PASS: retained node runtime closure excludes all %d Bitgong/Kalxas project JARs and shaded split utilities\n' \
-  "${#downstream_projects[@]}"
+  'PASS: retained node runtime closure contains only the accepted node artifact family%s\n' \
+  " (screened against $screened and the shaded fork/observability utilities)"

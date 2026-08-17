@@ -81,8 +81,8 @@ import java.util.List;
  * {@code UpgradeAlonzoPParams} / {@code UpgradeConwayPParams} (which the era-genesis files
  * <em>are</em>: {@code AlonzoGenesis == UpgradeAlonzoPParams}; Conway's {@code cgUpgradePParams}).
  * They are declared here rather than importing similarly shaped index-layer records for two hard
- * reasons: (1) {@code bean-index} depends on {@code ledger-conway}, so importing it here would be
- * an illegal upward module edge (rejected by {@code check-dependency-direction.sh}); and (2) those
+ * reasons: (1) the index layer depends on {@code ledger-conway}, so importing it here would be an
+ * illegal upward module edge (rejected by {@code check-dependency-direction.sh}); and (2) those
  * records already carry the <em>divided</em> per-byte value, which would break the
  * per-word-until-Babbage invariant above. The from-genesis fold adapts its parsed genesis into
  * these records.

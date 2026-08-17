@@ -57,10 +57,10 @@ import java.util.Set;
  * {@link ValidationMode#PHASE_ONE_AND_SCRIPTS} additionally evaluates the transaction's modelled
  * Plutus redeemers. This is intentionally not called “full”: the facade is not a complete
  * LocalTxSubmission admission oracle and makes no claim beyond its modelled phase-one and script
- * checks. A validation slot is optional because the indexer has historically had no at-tip slot
- * while the sentry validates a transaction against its current tip. Script evaluation always
- * receives the resolved <em>pre-spend</em> UTxO, not the quarantine after phase one has applied the
- * transaction.
+ * checks. A validation slot is optional because an indexing caller has historically had no at-tip
+ * slot while a capture caller validates a transaction against its current tip. Script evaluation
+ * always receives the resolved <em>pre-spend</em> UTxO, not the quarantine after phase one has
+ * applied the transaction.
  *
  * <p>Every call owns all mutable validation state, so this class is safe to invoke concurrently.
  * Thread safety of the supplied {@link InputResolver} remains its implementation's responsibility.

@@ -238,7 +238,7 @@ public final class Mempool {
      * body) stay valid — only the envelope arity changes. Diffusing a Conway-tagged 4-element tx to
      * a Dijkstra upstream gets value-transfers forward-translated and forged, but leaves cert /
      * pool-registration txs unforged; presenting the native Dijkstra shape, tagged with the
-     * Dijkstra era arm, is what lets a cert tx land ({@code bean-index} #120). A 4-element array is
+     * Dijkstra era arm, is what lets a cert tx land (issue #120). A 4-element array is
      * rejected outright by bean's own {@code DijkstraTx.decodeTransaction} (it requires exactly 3
      * elements). (Re-wrapping is sound for a diffused standalone tx because a tx submitted for
      * diffusion is always {@code is_valid = true}: phase-2 invalidity is a block-forge outcome,
@@ -836,7 +836,7 @@ public final class Mempool {
   /**
    * Set the admission mode. {@link AdmissionMode#STRICT} (the default) is the only stance a
    * forging/relaying node should run; {@link AdmissionMode#LENIENT} is the substrate for a passive
-   * sentry. Neither admits an invalid transaction to the forge/diffuse set.
+   * observer. Neither admits an invalid transaction to the forge/diffuse set.
    */
   public synchronized void setAdmissionMode(AdmissionMode mode) {
     this.admissionMode = Objects.requireNonNull(mode, "mode");
@@ -1218,7 +1218,7 @@ public final class Mempool {
 
   /**
    * Register the observer notified on every {@link #admit} attempt with the mempool's verdict — the
-   * seam a passive sentry uses to record transactions (including invalid ones) without the node
+   * seam a passive observer uses to record transactions (including invalid ones) without the node
    * admitting or forging them. Pass {@code null} to clear (back to {@link TxObserver#NONE}).
    */
   public synchronized void observe(TxObserver observer) {
@@ -1315,7 +1315,7 @@ public final class Mempool {
       // local verdict used by forge construction, never the peer-controlled top-level flag.
       tx = tx.withDerivedValidity(true);
     }
-    // bean-index #120: on a chain past the Conway→Dijkstra fork, normalize a submitted Conway
+    // Issue #120: on a chain past the Conway→Dijkstra fork, normalize a submitted Conway
     // 4-element tx ([body, wits, is_valid, aux] — what the vendored Conway `cardano-cli build-raw`
     // emits) to the native Dijkstra 3-element shape ([body, wits, aux], the top-level is_valid
     // dropped) at this single admission point, so the STORED form — and therefore every downstream
@@ -1647,7 +1647,7 @@ public final class Mempool {
   /**
    * Notify the registered observer of an admission outcome, then return that outcome unchanged. A
    * no-op (and allocation-free) when no observer is registered. An observer that throws is ignored:
-   * a sentry sink must never break admission.
+   * an observer sink must never break admission.
    */
   private Result observed(byte[] rawTx, byte[] txId, Result result, TxObserver.Verdict verdict) {
     if (observer != TxObserver.NONE) {
@@ -1662,7 +1662,7 @@ public final class Mempool {
             new TxObserver.Observation(
                 rawTx, Optional.ofNullable(txId), verdict, admissionMode, reason, structured));
       } catch (RuntimeException ignored) {
-        // An observer (e.g. a sentry sink) must never break admission. Swallow its failure.
+        // An observer sink must never break admission. Swallow its failure.
       }
     }
     return result;

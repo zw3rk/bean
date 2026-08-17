@@ -31,8 +31,9 @@ import org.junit.jupiter.api.Timeout;
  * settled history. The vendored real Preview Conway block (the same corpus the {@code
  * RejectDifferentialHarness} uses) is decoded to its four parallel body segments and run through the
  * strict check — which must return normally, since a node-rejected block can never appear on the
- * settled chain. This is the offline synthesis of the live zero-false-reject soak (CLAUDE.md,
- * "Synthesize soaks"): a real settled block replayed through the check at disk speed.
+ * settled chain. This is the offline synthesis of the live zero-false-reject soak, so the evidence
+ * is reproducible in CI rather than a one-off operational result: a real settled block replayed
+ * through the check at disk speed.
  *
  * <p>Paired with the crafted-block negatives in {@code StrictBlockVectorCheckTest} (proof (a): the
  * monitor actually fires on a shorter witness vector / out-of-range index), this makes the "zero

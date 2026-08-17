@@ -25,8 +25,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Unit coverage for the {@link LedgerCheckpoint} record itself — the defensive-copy and
- * null-rejection contract CLAUDE.md requires of every {@code byte[]}-carrying record, independent
- * of {@link LedgerCheckpointStore}'s on-disk round trip (covered separately in {@code
+ * null-rejection contract every {@code byte[]}-carrying record owes its callers, independent of
+ * {@link LedgerCheckpointStore}'s on-disk round trip (covered separately in {@code
  * LedgerCheckpointStoreTest}).
  */
 final class LedgerCheckpointTest {

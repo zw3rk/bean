@@ -33,9 +33,9 @@ import java.util.Set;
 /**
  * Deterministic CBOR (de)serialization of a {@link LedgerState.Snapshot} — the settled
  * ledger-accounting checkpoint (plan {@code from-genesis-accounting-and-checkpoint.md} §W2a). It
- * lets a persistent bean-index backend restore the σ / rewards / pots / pool state at (near) the
- * tip on restart instead of re-folding it from genesis; the incremental UTxO stake is deliberately
- * <em>not</em> here (bean-index re-derives it from the persisted UTxO, §W2b).
+ * lets a persistent index backend restore the σ / rewards / pots / pool state at (near) the tip
+ * on restart instead of re-folding it from genesis; the incremental UTxO stake is deliberately
+ * <em>not</em> here (the index re-derives it from the persisted UTxO, §W2b).
  *
  * <p><b>Byte-exact contract.</b> Encoding is order-independent: every map is emitted with its keys
  * sorted (credentials by {@code (isScript, hash)}, pool ids by their hex string, gov-action ids by
@@ -54,7 +54,7 @@ import java.util.Set;
  * {@code currentPoolParams} are captured.
  *
  * <p>Uses the in-repo {@code cbor} codec (the same {@code CborWriter}/{@code CborReader} the
- * bean-index {@code ProjectionBundleStore} uses). This is pure (de)serialization: it takes /
+ * index's own projection store uses). This is pure (de)serialization: it takes /
  * returns the public {@link LedgerState.Snapshot} value and never touches {@link LedgerState}'s
  * internals.
  *

@@ -165,8 +165,9 @@ public record UtxoEntry(
    * do not reconstruct literal raw address bytes.
    */
   public UtxoEntry {
-    // Defensive copy (CLAUDE.md byte[]-in-record rule); the referenceScriptHash() accessor returns
-    // this internal array by reference and callers must treat it as read-only. Cloning here in the
+    // Defensive copy: a record carrying byte[] must copy on the way in, so a caller mutating its
+    // own array cannot rewrite a constructed value. The referenceScriptHash() accessor returns this
+    // internal array by reference and callers must treat it as read-only. Cloning here in the
     // canonical constructor protects every delegating constructor.
     referenceScriptHash = referenceScriptHash == null ? null : referenceScriptHash.clone();
     paymentAddress = paymentAddress == null ? Addresses.UNKNOWN_PAYMENT_ADDRESS : paymentAddress;

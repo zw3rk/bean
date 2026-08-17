@@ -34,7 +34,7 @@ import org.junit.jupiter.api.Test;
 /**
  * W2a — round-trip tests for the {@link LedgerState} checkpoint serializer ({@link
  * LedgerState#snapshot()} / {@link LedgerState#restore} + {@link LedgerStateCheckpointCodec}). A
- * restart on a persistent bean-index backend restores the ledger-accounting state from this
+ * restart on a persistent index backend restores the ledger-accounting state from this
  * checkpoint instead of re-folding from genesis, so the CBOR round-trip must reproduce every
  * non-UTxO-derivable accounting field and be byte-identical.
  *

@@ -37,8 +37,8 @@ public enum AdmissionMode {
 
   /**
    * Decode and classify every transaction and surface it — including invalid ones — to the {@link
-   * TxObserver} instead of discarding it silently. The substrate for a later passive listener /
-   * sentry that captures whatever crosses the network. It still never admits an invalid transaction
+   * TxObserver} instead of discarding it silently. The substrate for a passive observer that
+   * captures whatever crosses the network. It still never admits an invalid transaction
    * to the forge/diffuse set; it only changes whether a rejected transaction is recorded rather
    * than dropped.
    */

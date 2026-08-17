@@ -139,8 +139,8 @@ final class StrictTxArityCheckHarnessIT {
    * settled Conway transaction in a real ImmutableDB and assert the arity check never fires. Opt-in
    * — set {@code -Dcardano.bean.strictdiff.immutable=<dir>} (and optionally {@code
    * -Dcardano.bean.strictdiff.chunks=<n>}); skipped when absent so CI stays on the vendored block.
-   * This is the disk-speed synthesis of a live zero-false-reject soak (CLAUDE.md, "Synthesize
-   * soaks"), over far more transactions than the thin vendored fixture.
+   * This is the disk-speed synthesis of a live zero-false-reject soak — reproducible in CI rather
+   * than a one-off operational result — over far more transactions than the thin vendored fixture.
    */
   @Test
   @Timeout(600)

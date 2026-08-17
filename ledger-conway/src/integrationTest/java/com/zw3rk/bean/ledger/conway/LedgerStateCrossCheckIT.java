@@ -56,8 +56,10 @@ final class LedgerStateCrossCheckIT {
   private static final String DEFAULT_STATE =
       System.getProperty(
           "snapshot.state.default",
-          "/Users/angerman/Projects/iohk/cardano-bean/snapshots/preview/"
-              + "55900798.fa9a65c8e47415e16e1409b9876f62848f9838cfffb60172dcd980c425a7d26f/state");
+          SnapshotFixtures.path(
+              "preview/"
+                  + "55900798.fa9a65c8e47415e16e1409b9876f62848f9838cfffb60172dcd980c425a7d26f/"
+                  + "state"));
 
   private static final long PREVIEW_EPOCH_LENGTH = 86_400L;
   private static final long SLOT_COEFF_INVERSE = 20L; // f = 1/20

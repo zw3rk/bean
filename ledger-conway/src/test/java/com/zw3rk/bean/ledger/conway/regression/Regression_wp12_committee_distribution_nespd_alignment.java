@@ -50,7 +50,7 @@ import org.junit.jupiter.api.Test;
  *       registration state. A pool that <b>retires after the snapshot froze</b> keeps its {@code
  *       nesPd} entry (and its committee seat) for the epochs its snapshot still governs.
  *   <li>a pool with ≥1 delegator in the snapshot is included <b>even at stake 0</b> ({@code
- *       spssNumDelegators > 0}; the live Musashi seat 0 carries {@code active_stake = 0}).
+ *       spssNumDelegators > 0}; the live magic-164 seat 0 carries {@code active_stake = 0}).
  * </ul>
  *
  * <p>Bean's {@code StakeSnapshots.distributionOf} instead filtered by the <b>current</b> {@code
@@ -144,7 +144,7 @@ final class Regression_wp12_committee_distribution_nespd_alignment {
 
   /**
    * The seat-0 class: a delegated credential with ZERO stake still creates the pool's nesPd entry
-   * ({@code spssNumDelegators > 0}, stake 0 — the live Musashi seat 0, {@code active_stake=0}).
+   * ({@code spssNumDelegators > 0}, stake 0 — the live magic-164 seat 0, {@code active_stake=0}).
    */
   @Test
   void zeroStakeDelegatedPoolKeepsItsDistributionEntry() {

@@ -42,6 +42,8 @@ write_fixture_jar "$current_bundle/lib/node-app-current.jar"
 "$CLOSURE_CHECKER" --bundle "$current_bundle" >/dev/null
 "$DIAGNOSTICS_CHECKER" "$ROOT" >/dev/null
 
+# The JAR name must be a literal row of config/architecture/zw3rk-node-runtime-forbidden-projects.txt
+# — that inventory is what the checker screens against, so a synthetic name would not exercise it.
 forbidden_bundle="$TMP/forbidden-bundle"
 mkdir -p "$forbidden_bundle/lib"
 cp "$current_bundle/lib/node-app-current.jar" \

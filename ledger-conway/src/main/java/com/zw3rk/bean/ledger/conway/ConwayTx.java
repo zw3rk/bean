@@ -145,8 +145,8 @@ public final class ConwayTx {
    * or {@code null} when the body declares none (no Plutus scripts run). A focused scan that reads
    * only key 11 (skipping the rest), mirroring {@link #auxDataHash(byte[])}: the decoded {@link
    * Transaction} does not model this field (M2 phase-1 validation does not need it — phase-2 is
-   * deferred), so the read surfaces (bean-index cardanoscan {@code /transaction}) re-parse it from
-   * the body CBOR on demand rather than widening every {@code Transaction} constructor.
+   * deferred), so a downstream read surface (an explorer's per-transaction view, say) re-parses it
+   * from the body CBOR on demand rather than widening every {@code Transaction} constructor.
    */
   public static byte[] scriptDataHash(byte[] body) {
     CborReader r = new CborReader(MemorySegment.ofArray(body));
@@ -675,7 +675,7 @@ public final class ConwayTx {
               long deposit = r.readUInt();
               deposits[0] += deposit;
               // Capture the off-chain metadata anchor ([url, hash] / nil) for the metadata archive
-              // (Workstream E) — script-invisible, but intelligence to the sentry platform.
+              // (Workstream E) — script-invisible, but of interest to an observing consumer.
               long afterDeposit = rest - 2;
               Cert.Anchor anchor = null;
               if (afterDeposit >= 1) {

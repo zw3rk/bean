@@ -50,21 +50,17 @@ val beanPublication =
         pom {
             name.set("Cardano Bean ${familyRow.project}")
             description.set("Accepted CUT-04 local-test artifact; not a durable publication.")
-            // No pom.url / scm.connection / scm.developerConnection here, deliberately.
-            // Those fields used to point at `github.com/angerman/cardano-bean` — the author's
-            // PERSONAL repository — which would have been baked into every POM this plugin
-            // writes, including trees whose retained boundary is READY_ZW3RK_NODE_ONLY (see
-            // CLAUDE.md). That coordinate is wrong for two independent reasons: (1) this
-            // plugin's own header says CUT-04 publication writes only a disposable LOCAL
-            // staging repository (`cut04Staging` below) — these POMs never leave this
-            // machine, so an origin URL serves no purpose here; (2) the actual public
-            // downstream repository coordinate does not exist yet and has not been accepted
-            // (ADR-0040 boundary; publication authority is separate from this repo's local
-            // build/test authority). Inventing a plausible-looking public URL now would let a
-            // POM silently misattribute provenance to a coordinate nobody has approved.
-            // Fail-closed instead of guessing: once a public artifact coordinate is accepted,
-            // set pom.url / scm.connection / scm.developerConnection here explicitly — do not
-            // restore the personal one.
+            // The project and SCM coordinate fields are deliberately absent. Whatever is set
+            // here is baked into every POM this plugin writes, so only an accepted coordinate
+            // may appear. Two independent reasons it stays empty: (1) this plugin's own header
+            // says CUT-04 publication writes only a disposable LOCAL staging repository
+            // (`cut04Staging` below) — these POMs never leave this machine, so an origin
+            // coordinate serves no purpose here; (2) the public artifact coordinate does not
+            // exist yet and has not been accepted (ADR-0040 boundary; publication authority is
+            // separate from this repository's local build/test authority). Inventing a
+            // plausible-looking public location now would let a POM silently misattribute
+            // provenance to a coordinate nobody has approved. Fail closed instead of guessing:
+            // set these fields explicitly once a public artifact coordinate is accepted.
             licenses {
                 license {
                     name.set("Apache License, Version 2.0")

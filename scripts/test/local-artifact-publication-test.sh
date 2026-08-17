@@ -154,12 +154,15 @@ mv "$unknown/config/architecture/zw3rk-artifact-family.tsv.next" \
 expect_failure "unknown family status" "$unknown" \
   "artifact status must be accepted: approved"
 
-for forbidden in node-app testkit bean-commons bean-wallet bean-index relay-app sentry-agent; do
-  fixture=$(fresh_positive "forbidden-$forbidden")
-  printf '%s\t%s\tlibrary\taccepted\tADR-0041+R12\n' "$forbidden" "$forbidden" \
+# Any project outside the accepted family is rejected, whether it is an in-tree project that is
+# deliberately not published (node-app, testkit, benchmark) or a name this repository does not carry
+# at all. The checker holds one allowlist, so these need no maintained denylist to stay honest.
+for outside in node-app testkit benchmark ledger-api out-of-family-service; do
+  fixture=$(fresh_positive "outside-$outside")
+  printf '%s\t%s\tlibrary\taccepted\tADR-0041+R12\n' "$outside" "$outside" \
     >>"$fixture/config/architecture/zw3rk-artifact-family.tsv"
-  expect_failure "forbidden project $forbidden" "$fixture" \
-    "forbidden publication project: $forbidden"
+  expect_failure "out-of-family project $outside" "$fixture" \
+    "publication project is outside the accepted artifact family: $outside"
 done
 
 missing_plutus=$(fresh_positive missing-plutus)
@@ -203,9 +206,9 @@ expect_failure "allowlisted module missing plugin" "$missing_plugin" \
   "allowlisted project lacks explicit local-publication plugin: cbor"
 
 extra_plugin=$(fresh_positive extra-plugin)
-write_module "$extra_plugin" bean-wallet
+write_module "$extra_plugin" out-of-family-service
 expect_failure "unlisted module applies plugin" "$extra_plugin" \
-  "unlisted project applies local-publication plugin: bean-wallet"
+  "unlisted project applies local-publication plugin: out-of-family-service"
 
 wrong_group=$(fresh_positive wrong-group)
 sed 's/group = "com.zw3rk.bean"/group = "example.invalid"/' \

@@ -529,8 +529,9 @@ public final class SnapshotLoader {
     r.readArrayHeader(); // [eraIndex, annTip]
     long eraIndex = r.readUInt(); // ns8 telescope index
     if (eraIndex != CONWAY_ERA_INDEX) {
-      // We only decode Conway snapshots (CLAUDE.md: assert Conway, fail loudly). A future-era
-      // (e.g. Dijkstra, telescope index 7) AnnTip would otherwise mis-parse silently as Conway.
+      // We only decode Conway snapshots, and an unexpected era must fail loudly rather than be
+      // guessed at: a future-era (e.g. Dijkstra, telescope index 7) AnnTip would otherwise
+      // mis-parse silently as Conway.
       throw new IllegalStateException(
           "snapshot headerState AnnTip is era index "
               + eraIndex
@@ -1021,7 +1022,7 @@ public final class SnapshotLoader {
    * [url, hash]} from its registration), keyed by pool-id hex — the same verified {@code PState →
    * psStakePools} walk as {@link #loadStakePoolParams}, reading {@code spsMetadata} (index 7, a
    * {@code StrictMaybe PoolMetadata}). Pools registered without metadata are omitted. This seeds
-   * the bean-index anchor archive (Workstream E) with pre-snapshot pools' SMASH metadata —
+   * a downstream anchor archive (Workstream E) with pre-snapshot pools' SMASH metadata —
    * otherwise invisible until a pool happens to re-register after the snapshot point.
    */
   public static Map<String, Cert.PoolRegister.MetadataRef> loadStakePoolMetadata(

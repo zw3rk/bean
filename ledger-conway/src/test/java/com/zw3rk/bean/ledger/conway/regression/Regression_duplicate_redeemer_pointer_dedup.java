@@ -67,7 +67,7 @@ import org.junit.jupiter.api.Test;
  * last-wins, mirroring the node's {@code Map.fromList}. Both the phase-2 eval loop and the {@code
  * ScriptContextBuilder} {@code txInfoRedeemers} map then see exactly the node's set.
  *
- * <p>These are synthetic ground-truth tests (CLAUDE.md): the duplicate pointers + the last-wins
+ * <p>These are synthetic ground-truth tests (no oracle): the duplicate pointers + the last-wins
  * survivor are constructed by hand, so the expected redeemer count and the surviving {@code Data}
  * are known by construction. The live byte-for-byte confirmation — both real txs go from
  * SAFE-DIRECTION to MATCH, with bean's restricting-mode budget equal to the on-chain declared

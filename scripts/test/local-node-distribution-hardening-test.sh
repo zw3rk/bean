@@ -100,7 +100,7 @@ grep -Fq 'stage-local-node-distribution.sh' "$PRODUCER_RUNNER" \
 grep -Fq 'native-smoke' "$PRODUCER_RUNNER" \
   || fail "zw3rk runner does not exercise packaged natives"
 if grep -Eq 'tx-fuzzer|distributionTest' "$PRODUCER_RUNNER"; then
-  fail "zw3rk runner invokes the Bitgong distribution consumer"
+  fail "zw3rk runner reaches outside the node artifact family for a distribution consumer"
 fi
 if grep -Fq 'run-local-node-distribution-consumer-test.sh' "$ROOT/Makefile"; then
   fail "zw3rk Makefile retains the downstream distribution-consumer target"

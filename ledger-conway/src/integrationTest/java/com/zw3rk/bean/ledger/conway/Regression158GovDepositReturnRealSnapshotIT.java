@@ -59,10 +59,13 @@ import org.junit.jupiter.api.Timeout;
  */
 final class Regression158GovDepositReturnRealSnapshotIT {
 
-  /** Real Preview epoch-1330 snapshot ledger state (slot 114,916,101). */
+  /**
+   * Real Preview epoch-1330 snapshot ledger state (slot 114,916,101), resolved under the {@link
+   * SnapshotFixtures} root. Absent by default, so this suite skips; point at a running node's
+   * on-disk state with {@code -Dsnapshot.state=…/db/NETWORK/db/ledger/114916101/state}.
+   */
   private static final String DEFAULT_STATE =
-      "/Users/angerman/Projects/iohk/cardano-bean/.claude/worktrees/golden-spinning-simon/"
-          + "db/preview/db/ledger/114916101/state";
+      SnapshotFixtures.path("preview/ledger/114916101/state");
 
   /** The on-chain credential whose missed deposit return caused the σ(1337) shortfall. */
   private static final byte[] CRED_104B7DF2 =

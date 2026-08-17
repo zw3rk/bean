@@ -25,7 +25,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * Verifies the CLAUDE.md byte[]-in-record rule: mutating a constructor argument after construction
+ * Verifies the {@code byte[]}-in-record rule: mutating a constructor argument after construction
  * must not affect the stored value (the record defensively copies in its compact constructor).
  */
 final class ByteArrayDefensiveCopyTest {

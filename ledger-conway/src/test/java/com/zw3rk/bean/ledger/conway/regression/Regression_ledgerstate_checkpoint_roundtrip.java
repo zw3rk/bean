@@ -32,7 +32,7 @@ import org.junit.jupiter.api.Test;
 /**
  * Regression (W2a): a <em>frozen go snapshot</em> — the oldest of the mark/set/go triple and the
  * reward calculation's input — must survive a checkpoint {@code snapshot() -> CBOR -> restore()}
- * <b>byte-identically</b>, so a bounded restart of the bean-index accounting projection resumes on
+ * <b>byte-identically</b>, so a bounded restart of an accounting projection resumes on
  * the exact settled σ it wrote, never a re-derived approximation.
  *
  * <p>The invariant is locked two ways: (1) the CBOR of the restored state's go snapshot equals the

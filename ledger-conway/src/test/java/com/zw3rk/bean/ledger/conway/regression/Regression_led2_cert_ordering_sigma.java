@@ -55,8 +55,8 @@ import org.junit.jupiter.api.Test;
  *       scheduled the retirement afterwards, so P was reaped at the next boundary → σ(P) = 0.
  * </ul>
  *
- * <p>This is a <b>synthetic ground-truth</b> test (per {@code CLAUDE.md} "Synthetic ground truth"):
- * every credential's registration / delegation / deposit / stake is defined by construction, so the
+ * <p>This is a <b>synthetic ground-truth</b> test (no oracle): every credential's registration /
+ * delegation / deposit / stake is defined by construction, so the
  * expected post-state and per-pool σ are hand-computable. Each case is driven through the
  * <b>production</b> decode + apply path — {@link StakeDelegationCerts#fromTxBody} (which preserves
  * wire order) and {@link LedgerState#applyStakeCerts} — and the real σ pipeline ({@code

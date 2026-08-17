@@ -31,13 +31,17 @@ import org.junit.jupiter.api.Timeout;
  * Loads the full UTxO (TxIn → coin) from the real Amaru Preview epoch-646
  * snapshot's MemPack {@code tables/tvar}. Verifies the MemPack decode: a known
  * entry is present, all coins are positive, and the total is a plausible
- * lovelace amount. Skipped unless the snapshot is present (~369 MB, gitignored).
+ * lovelace amount. Skipped unless the snapshot is present (~369 MB, gitignored);
+ * point at the file with {@code -Dsnapshot.tvar=…} or place it under the
+ * {@link SnapshotFixtures} root.
  */
 final class SnapshotUtxoIT {
 
   private static final String DEFAULT_TVAR =
-      "/Users/angerman/Projects/iohk/cardano-bean/snapshots/preview/"
-          + "55900798.fa9a65c8e47415e16e1409b9876f62848f9838cfffb60172dcd980c425a7d26f/tables/tvar";
+      SnapshotFixtures.path(
+          "preview/"
+              + "55900798.fa9a65c8e47415e16e1409b9876f62848f9838cfffb60172dcd980c425a7d26f/"
+              + "tables/tvar");
 
   @Test
   @Timeout(120)

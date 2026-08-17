@@ -20,7 +20,7 @@ import java.util.Optional;
 
 /**
  * A sink notified of every {@link Mempool#admit} attempt, in any {@link AdmissionMode}, with the
- * mempool's verdict. It is the seam a passive sentry/listener plugs into to record transactions —
+ * mempool's verdict. It is the seam a passive listener plugs into to record transactions —
  * including invalid ones — without the node having to admit or forge them.
  *
  * <p>The default is {@link #NONE}: admission then builds no {@link Observation} at all, so there is
@@ -32,7 +32,7 @@ public interface TxObserver {
   /**
    * Notified once per admission attempt, after the mempool has decided. Implementations must not
    * throw — the mempool catches and ignores any exception so an observer can never break admission
-   * — and should not block the admit path (a sentry should hand off to its own queue).
+   * — and should not block the admit path (an observer should hand off to its own queue).
    */
   void observed(Observation observation);
 

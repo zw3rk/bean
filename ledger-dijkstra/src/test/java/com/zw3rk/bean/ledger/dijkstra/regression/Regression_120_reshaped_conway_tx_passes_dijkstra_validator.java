@@ -36,7 +36,7 @@ import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression (bean-index #120), belt-and-suspenders: the tx bean's mempool stores after reshaping a
+ * Regression (issue #120), belt-and-suspenders: the tx bean's mempool stores after reshaping a
  * Conway 4-element submission on a Dijkstra chain must pass bean's <em>own</em> {@link
  * DijkstraLedgerValidator} — the same validator the root-cause tool used to prove a 4-element tx is
  * rejected outright and the 3-element form is accepted.

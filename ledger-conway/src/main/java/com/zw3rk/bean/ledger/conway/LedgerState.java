@@ -1313,9 +1313,9 @@ public final class LedgerState implements RewardAccountView {
    * Update <em>only</em> the decentralisation parameter {@code d} of the current reward params,
    * leaving the monetary constants (ρ/τ/a0/nOpt) untouched — the per-epoch {@code d} feed a
    * from-genesis reward calculation needs (plan {@code staking-ledger-from-genesis.md} #42's 🔴
-   * {@code d}-parameter/overlay item; wired here so bean-index's {@code LedgerAccountingProjection}
-   * can thread the effective {@code d} for each pre-Conway epoch into {@link RewardsCalculator} via
-   * {@link #computeRewardUpdate}). The reward <em>formula</em> already applies {@code (1 − d)}
+   * {@code d}-parameter/overlay item; wired here so an accounting projection can thread the
+   * effective {@code d} for each pre-Conway epoch into {@link RewardsCalculator} via {@link
+   * #computeRewardUpdate}). The reward <em>formula</em> already applies {@code (1 − d)}
    * ({@link Rewards#efficiency}); this only changes which {@code d} it sees.
    *
    * <p>A no-op when the reward params are not seeded ({@code d} is meaningless without them — the
@@ -2086,8 +2086,8 @@ public final class LedgerState implements RewardAccountView {
 
   /**
    * An immutable, self-contained capture of the ledger-accounting state that CANNOT be re-derived
-   * from the current UTxO — the settled checkpoint a persistent bean-index backend restores on
-   * restart instead of re-folding the σ / rewards / pots from genesis. Mirrors the {@code seedX}
+   * from the current UTxO — the settled checkpoint a persistent index backend restores on restart
+   * instead of re-folding the σ / rewards / pots from genesis. Mirrors the {@code seedX}
    * seeding seam in reverse: {@link #snapshot()} bulk-reads it, {@link #restore} bulk-seeds it.
    *
    * <p><b>What is captured</b> (and why): the frozen mark/set/go {@link Snapshots} + operating
@@ -2111,7 +2111,7 @@ public final class LedgerState implements RewardAccountView {
    *
    * <ul>
    *   <li>the live <b>incremental (UTxO) stake</b> — a pure function of the current UTxO set, which
-   *       the persisted index already holds, so bean-index rebuilds it on restore ({@link
+   *       the persisted index already holds, so the index rebuilds it on restore ({@link
    *       #seedIncrementalStakeByCredential}, plan §W2b) rather than carrying a redundant,
    *       ~UTxO-sized copy here;
    *   <li>the {@code poolRelays} map — best-effort P2P ledger-peer discovery hints, <em>not</em>

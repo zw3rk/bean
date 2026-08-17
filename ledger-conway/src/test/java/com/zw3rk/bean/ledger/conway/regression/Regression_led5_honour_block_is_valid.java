@@ -40,7 +40,7 @@ import org.junit.jupiter.api.Test;
  * verdict as a monitor signal only — never as a state-changing override.
  *
  * <p>For a followed block the chain's {@code is_valid} flag is authoritative and bean's live
- * phase-2 is monitor-only (CLAUDE.md §M5). The old code was {@code if (!blockTx.valid() ||
+ * phase-2 is monitor-only. The old code was {@code if (!blockTx.valid() ||
  * !phase2.valid()) applyInvalid(...)} — a bean-side phase-2 false-negative (e.g. a flat-decode
  * desync) flipped a chain-valid tx to collateral-consumption, cascading spurious {@code
  * BadInputsUTxO} on every later tx spending its outputs, and any future real-state caller would

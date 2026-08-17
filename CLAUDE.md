@@ -5,7 +5,7 @@ This is the materialized zw3rk bean node repository described by ADR-0040.
 ## Boundary
 
 - Maintain the public node, protocol, ledger, storage, diagnostics, and fixture artifact family.
-- Do not introduce wallet, relay-operations, sentry, indexer, or owner-infrastructure projects.
+- Add a project only when it is part of that family; anything else belongs in its own repository.
 - Use exact immutable publication coordinates only after their separate acceptance.
 - Never commit keys, wallets, databases, captures, raw evidence, state, build output, or secrets.
 

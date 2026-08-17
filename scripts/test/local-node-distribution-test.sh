@@ -133,9 +133,9 @@ fi
 positive_bundle=$(fresh_bundle positive)
 closure_output=$("$CLOSURE_CHECKER" --bundle "$positive_bundle")
 assert_contains "positive runtime closure" "$closure_output" \
-  "retained node runtime closure excludes all"
-assert_contains "positive downstream-project closure" "$closure_output" \
-  "Bitgong/Kalxas project JARs"
+  "retained node runtime closure contains only the accepted node artifact family"
+assert_contains "positive closure inventory coverage" "$closure_output" \
+  "out-of-family module names and the shaded fork/observability utilities"
 positive=$(generate_repository positive "$positive_bundle")
 positive_output=$("$VERIFIER" --source-sha "$SOURCE_SHA" "$positive" 2>&1) \
   || fail "positive distribution failed: $positive_output"
@@ -162,8 +162,8 @@ grep -Fxq 'jdk_implementor=Eclipse Adoptium' "$positive/provenance.properties" \
 grep -Fxq 'platform_matrix=OPEN_D08_MACOS_AARCH64_LINUX_X86_64_LINUX_AARCH64' \
   "$positive/provenance.properties" || fail "D08-open platform marker missing"
 grep -Fxq \
-  'runtime_closure=ZW3RK_ONLY_EXCLUDES_ALL_BITGONGJAKSO_KALXAS_PROJECT_JARS_AND_SHADED_UTILITIES' \
-  "$positive/provenance.properties" || fail "zw3rk-only runtime-closure marker missing"
+  'runtime_closure=ZW3RK_NODE_ARTIFACT_FAMILY_ONLY_SCREENED_AGAINST_CLOSURE_INVENTORY' \
+  "$positive/provenance.properties" || fail "node-family runtime-closure marker missing"
 grep -Eq '^runtime_closure_inventory_sha256=[0-9a-f]{64}$' \
   "$positive/provenance.properties" || fail "runtime-closure inventory digest missing"
 jq -e '
@@ -335,10 +335,12 @@ write_fixture_jar "$commons_bundle/lib/bean-commons-1.0.jar" org/example/Commons
 expect_failure "commons module closure" "forbidden module JAR: bean-commons-1.0.jar" \
   "$CLOSURE_CHECKER" --bundle "$commons_bundle"
 
-kalxas_bundle=$(fresh_bundle forbidden-kalxas)
-write_fixture_jar "$kalxas_bundle/lib/sentry-domain-1.0.jar" org/example/Sentry.class
-expect_failure "Kalxas module closure" "forbidden module JAR: sentry-domain-1.0.jar" \
-  "$CLOSURE_CHECKER" --bundle "$kalxas_bundle"
+# The JAR name must be a literal row of config/architecture/zw3rk-node-runtime-forbidden-projects.txt
+# — that inventory is what the checker screens against, so a synthetic name would not exercise it.
+out_of_family_bundle=$(fresh_bundle forbidden-out-of-family)
+write_fixture_jar "$out_of_family_bundle/lib/sentry-domain-1.0.jar" org/example/OutOfFamily.class
+expect_failure "out-of-family module closure" "forbidden module JAR: sentry-domain-1.0.jar" \
+  "$CLOSURE_CHECKER" --bundle "$out_of_family_bundle"
 
 forkoracle_bundle=$(fresh_bundle forbidden-forkoracle)
 write_fixture_jar "$forkoracle_bundle/lib/fork-utility.jar" \

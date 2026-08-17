@@ -167,8 +167,8 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
    * and pre-Conway tx bodies carry shapes Conway's strict decoder rejects (0-quantity assets,
    * duplicate set inputs, the {@code update} field), which {@code preConway=true} accepts. The
    * witness-set and auxiliary-data decoders are era-stable (proven across all six segwit eras), so
-   * they are reused verbatim. This is the all-era block-body decode {@code bean-index}'s
-   * from-genesis fold uses and the node's replay shares — one decoder set.
+   * they are reused verbatim. This is the all-era block-body decode a from-genesis fold uses and
+   * the node's replay shares — one decoder set.
    */
   public static ConwayBlockBody decode(List<byte[]> segments, boolean preConway) {
     List<byte[]> bodies = ConwayTx.rawItems(segments.get(0));

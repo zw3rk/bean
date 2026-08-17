@@ -71,7 +71,7 @@ final class Regression_38_poolrelays_from_followed_cert {
   void followedReRegistrationOverridesTheSnapshotSeededRelay() {
     byte[] poolId = filled(28, 0xAA);
     Relay stale = new Relay.Host("relay1.bean-pool.preview", 3001);
-    Relay current = new Relay.Host("x.zw3rkpool.com", 3001);
+    Relay current = new Relay.Host("relay2.example", 3001);
 
     LedgerState s = new LedgerState();
     s.seedPoolRelays(Map.of(hex(poolId), List.of(stale)));
@@ -87,7 +87,7 @@ final class Regression_38_poolrelays_from_followed_cert {
   @Test
   void postSnapshotRegistrationAddsRelaysForAPreviouslyUnknownPool() {
     byte[] poolId = filled(28, 0xCC);
-    Relay relay = new Relay.Host("x.zw3rkpool.com", 3001);
+    Relay relay = new Relay.Host("relay2.example", 3001);
 
     LedgerState s = new LedgerState();
     assertEquals(List.of(), s.relaysOf(hex(poolId)), "unknown pool has no relays");

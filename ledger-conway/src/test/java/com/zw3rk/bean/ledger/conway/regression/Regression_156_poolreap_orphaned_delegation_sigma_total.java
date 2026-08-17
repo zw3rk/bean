@@ -82,7 +82,7 @@ import org.junit.jupiter.api.Test;
  * very boundary that reaps the pool still carries the orphaned stake; only the <em>next</em> mark
  * drops it. Both directions are pinned below so a fix cannot clear the delegations too early.
  *
- * <p>Synthetic ground truth (no oracle, per CLAUDE.md): every credential's UTxO stake and
+ * <p>Synthetic ground truth (no oracle): every credential's UTxO stake and
  * delegation is defined here, so the frozen per-pool σ and the total are known by construction.
  */
 final class Regression_156_poolreap_orphaned_delegation_sigma_total {

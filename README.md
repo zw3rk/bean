@@ -1,11 +1,13 @@
 # zw3rk bean node
 
-This CUT-08 repository contains the complete zw3rk bean node source: `bean-platform`, `benchmark`,
-`cbor`, `consensus`, `crypto`, `crypto-ffi-sodium`, `ledger-byron`, `ledger-conway`, `ledger-dijkstra`,
-`network-mux`, `network-protocols`, `node-app`, `node-diagnostics`, `node-diffusion`,
-`node-observability-api`, `plutus-uplc`, `storage`, and `testkit`. The list is exact and
-unconditional. Wallet, relay/swarm, control-plane, sentry, ClickHouse, indexer, analytics, and
-owner-operations source is intentionally absent and owned by the downstream repositories.
+This CUT-08 repository is the complete zw3rk bean node source, and only that: a Cardano full node —
+its CBOR codecs, cryptography, Byron/Conway/Dijkstra ledgers, consensus, network protocols and
+multiplexer, chain storage, diagnostics, an observability seam, and the node application, plus the
+benchmark and test-fixture support they are verified with. The project list is exact and
+unconditional: `bean-platform`, `benchmark`, `cbor`, `consensus`, `crypto`, `crypto-ffi-sodium`,
+`ledger-byron`, `ledger-conway`, `ledger-dijkstra`, `network-mux`, `network-protocols`, `node-app`,
+`node-diagnostics`, `node-diffusion`, `node-observability-api`, `plutus-uplc`, `storage`, and
+`testkit`. Anything outside that list belongs to a separate repository.
 
 The committed dependency helper keeps this root on in-tree zw3rk projects. Ordinary retained-node
 builds therefore need no owner-artifact environment. If a build resolves an external

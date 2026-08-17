@@ -258,8 +258,8 @@ public final class GovernanceEnactment {
 
   /**
    * Build the committee tally entries: a counting member's vote is by its hot credential. Public so
-   * the bean-index governance surface can reuse the exact same committee-vote join for the served
-   * accepted ratio (task #77) rather than re-deriving it — the input to {@link
+   * a downstream governance query surface can reuse the exact same committee-vote join for the
+   * served accepted ratio (task #77) rather than re-deriving it — the input to {@link
    * VoteTally#committeeAcceptedRatio}.
    */
   public static List<VoteTally.CommitteeVote> committeeVotes(

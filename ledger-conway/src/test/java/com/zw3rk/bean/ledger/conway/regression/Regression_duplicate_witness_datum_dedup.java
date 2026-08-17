@@ -55,7 +55,7 @@ import org.junit.jupiter.api.Test;
  * before sorting (keep-first), so both the V1 assoc-list and the V2/V3 map carry one entry per
  * distinct datum hash — matching the node's {@code TxDats} Map.
  *
- * <p>This is a synthetic ground-truth test (CLAUDE.md): the witness set is built with a known
+ * <p>This is a synthetic ground-truth test (no oracle): the witness set is built with a known
  * duplicate, so the expected {@code txInfoData} size (1, not 2) is hand-known. The live
  * byte-for-byte oracle confirmation against the node's {@code v1info} TxInfo is in the RCA writeup.
  */

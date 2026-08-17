@@ -42,7 +42,7 @@ import org.junit.jupiter.api.Test;
  * <em>production</em> decoder ({@link StakeDelegationCerts#decodeCertificates}, {@link
  * PoolParameters#readOptionalLeiosKey}), never by reading the encoder's own output structurally.
  *
- * <p><b>Ground truth by construction</b> (CLAUDE.md §"Synthetic ground truth"): the golden bytes
+ * <p><b>Ground truth by construction</b> (no oracle): the golden bytes
  * below are hand-written in CDDL field order, so "byte-identical" means identical to a certificate
  * spelled out independently of the encoder, not to the encoder's own idea of itself.
  */

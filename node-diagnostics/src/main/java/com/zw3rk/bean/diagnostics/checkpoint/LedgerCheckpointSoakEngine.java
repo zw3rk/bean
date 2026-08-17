@@ -66,8 +66,8 @@ import java.util.Optional;
  *
  * <p>A restore whose re-derivation drifts the frozen mark (the #149 σ-desync wedge) surfaces here
  * as a loud DIVERGENCE with a field-level diff, at disk speed, over far more boundaries than any
- * live run — a CI-able artifact rather than a one-off operational result (CLAUDE.md §Synthesize
- * soaks).
+ * live run — a CI-able artifact rather than a one-off operational result, which is the whole point
+ * of synthesizing a soak offline instead of quoting a wall-clock run.
  *
  * <p><b>Why the overlay is reused (not rebuilt per boundary).</b> The fresh fold's overlay is
  * <em>at</em> the boundary point exactly when the boundary settles, so the re-derivation scans it
