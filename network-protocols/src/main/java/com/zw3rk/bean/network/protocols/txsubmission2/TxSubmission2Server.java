@@ -99,6 +99,29 @@ public final class TxSubmission2Server {
   public record IdlePolicy(
       long responseNanos, long peerRelativeIdleNanos, long hardIdleNanos, long pollNanos) {
 
+    /**
+     * BEAN-ADR-20260817-15. The "a non-positive value disables that bound" convention holds for the
+     * three deadlines and must NOT be extended to {@link #pollNanos}, which is not a bound: {@code
+     * MuxChannel.receive(decoder, timeoutNanos)} treats a non-positive timeout as "no deadline" and
+     * delegates to the original unbounded park. A zero poll slice therefore does not make the
+     * responder poll less — it makes {@link #awaitPeer} block forever, so {@link #deadIngest} is
+     * never consulted and <em>all three</em> deadlines are disabled at once. An operator setting
+     * {@code -Dcardano.bean.txsub2.ingest.poll.seconds=0} to reduce wakeups would reproduce the
+     * 2026-08-05 wedge exactly. There is no valid policy with a non-positive slice, so the record
+     * refuses to hold one.
+     */
+    public IdlePolicy {
+      if (pollNanos <= 0) {
+        throw new IllegalArgumentException(
+            "pollNanos must be positive (got "
+                + pollNanos
+                + "): it is the slice the blocking wait is re-armed in, not a deadline, and a"
+                + " non-positive value restores the unbounded receive that left the mainnet"
+                + " producer's mempool blank for 50.5 h. Set"
+                + " -Dcardano.bean.txsub2.ingest.poll.seconds to a positive number of seconds.");
+      }
+    }
+
     /** A peer that advertised txids must deliver the bodies within this long. */
     public static final long DEFAULT_RESPONSE_NANOS = 60L * 1_000_000_000L;
 
@@ -122,7 +145,8 @@ public final class TxSubmission2Server {
     /**
      * The production policy, each value overridable with a {@code
      * -Dcardano.bean.txsub2.ingest.<name>.seconds} system property so a live producer can retune
-     * without a rebuild. A non-positive value disables that bound.
+     * without a rebuild. A non-positive value disables that bound — for the three deadlines only;
+     * {@code poll} is not a bound and is rejected outright (see the compact constructor).
      */
     public static IdlePolicy defaults() {
       return new IdlePolicy(

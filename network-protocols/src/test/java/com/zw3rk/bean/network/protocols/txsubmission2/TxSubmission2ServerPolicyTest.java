@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.txsubmission2;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -72,5 +73,41 @@ final class TxSubmission2ServerPolicyTest {
     assertThrows(
         ProtocolException.class,
         () -> TxSubmission2Server.checkOfferedTxIds(false, TxSubmission2Server.MAX_UNACKED + 1));
+  }
+
+  // -- which policies are policies at all (BEAN-ADR-20260817-15) -------------------------------
+
+  @Test
+  void aNonPositivePollSliceIsRejectedBecauseItWouldRestoreTheUnboundedReceive() {
+    // The NEGATIVE case. pollNanos is not a deadline, so the record's "non-positive disables that
+    // bound" convention must not reach it: MuxChannel.receive treats a non-positive timeout as "no
+    // deadline" and parks forever, which stops deadIngest being consulted at all and disables all
+    // three deadlines at once. -Dcardano.bean.txsub2.ingest.poll.seconds=0, a plausible way to ask
+    // for fewer wakeups, reproduced the 2026-08-05 wedge.
+    IllegalArgumentException zero =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> new TxSubmission2Server.IdlePolicy(60L, 60L, 60L, 0L));
+    assertTrue(zero.getMessage().contains("pollNanos must be positive"), zero.getMessage());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new TxSubmission2Server.IdlePolicy(60L, 60L, 60L, -1L));
+  }
+
+  @Test
+  void eachOfTheThreeDeadlinesMayStillBeDisabledWithANonPositiveValue() {
+    // The POSITIVE case: disabling a DEADLINE is a documented, load-bearing configuration — the
+    // regression harness disables the two idle rules to test the third in isolation, and the
+    // capture path disables both idle rules for good. Only the poll slice is rejected.
+    TxSubmission2Server.IdlePolicy allDeadlinesOff =
+        new TxSubmission2Server.IdlePolicy(
+            0L, 0L, 0L, TxSubmission2Server.IdlePolicy.DEFAULT_POLL_NANOS);
+    assertEquals(0L, allDeadlinesOff.responseNanos());
+    assertEquals(0L, allDeadlinesOff.peerRelativeIdleNanos());
+    assertEquals(0L, allDeadlinesOff.hardIdleNanos());
+
+    assertTrue(
+        TxSubmission2Server.IdlePolicy.defaults().pollNanos() > 0,
+        "and the production policy is a valid one");
   }
 }
