@@ -85,6 +85,45 @@ final class TxIngestActivityTest {
     assertEquals(0, activity.samples().size());
   }
 
+  // --- what survives a session's death (BEAN-ADR-20260817-09) ------------------------------
+
+  /**
+   * A session that dies is removed from the registry, so ANY quantity derived only from live
+   * sessions disappears at exactly the moment ingest breaks — and an absent series reads as health,
+   * not as failure. The registry-wide totals must therefore outlive the sessions: after the last
+   * responder has gone, the live count must be a stated {@code 0}, the termination must be counted,
+   * and the work the dead session did must still be attributed.
+   */
+  @Test
+  void terminatedSessionsLeaveTotalsBehindInsteadOfTakingThemAway() {
+    assertEquals(new TxIngestActivity.Totals(0, 0, 0, 0), activity.totals());
+
+    TxIngestActivity.Session a = activity.open("in/20.0.0.11:3000");
+    a.noteOffer(3);
+    a.noteOffer(4);
+    assertEquals(new TxIngestActivity.Totals(1, 0, 2, 7), activity.totals());
+
+    a.close();
+    // The per-session series is gone (that part is correct) but the evidence is not.
+    assertEquals(List.of(), activity.samples());
+    assertEquals(new TxIngestActivity.Totals(0, 1, 2, 7), activity.totals());
+
+    // A redial's fresh session restarts its OWN counters; the totals keep counting.
+    TxIngestActivity.Session b = activity.open("in/20.0.0.11:3000");
+    b.noteOffer(1);
+    assertEquals(1L, activity.samples().get(0).offers(), "the redial's own counter restarted at 0");
+    assertEquals(new TxIngestActivity.Totals(1, 1, 3, 8), activity.totals());
+  }
+
+  /** A double close must not inflate the churn counter — it is the same one termination. */
+  @Test
+  void aTerminationIsCountedOnceEvenWhenCloseIsCalledTwice() {
+    TxIngestActivity.Session a = activity.open("in/20.0.0.11:3000");
+    a.close();
+    a.close();
+    assertEquals(1L, activity.totals().closedSessions());
+  }
+
   // --- the discriminator -------------------------------------------------------------------
 
   @Test

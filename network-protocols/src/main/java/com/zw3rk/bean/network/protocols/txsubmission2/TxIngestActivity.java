@@ -65,6 +65,14 @@ public final class TxIngestActivity {
   private final Set<Session> live = ConcurrentHashMap.newKeySet();
   private final AtomicLong sequence = new AtomicLong();
 
+  // Process-lifetime totals. These deliberately OUTLIVE the sessions they came from: a session that
+  // dies is removed from `live`, so anything derived only from `live` disappears at exactly the
+  // moment ingest breaks (BEAN-ADR-20260817-09). These three survive that, so "ingest is dead" and
+  // "ingest is churning" are both readable from the metric rather than from its absence.
+  private final AtomicLong closedSessions = new AtomicLong();
+  private final AtomicLong totalOffers = new AtomicLong();
+  private final AtomicLong totalTxIds = new AtomicLong();
+
   /**
    * A registry over {@code nanoClock} (a monotonic nanosecond source). Production uses {@link
    * #shared()}; tests construct their own instance, both to stay isolated from other tests and to
@@ -91,6 +99,23 @@ public final class TxIngestActivity {
     public long idleMillis() {
       return idleNanos / 1_000_000L;
     }
+  }
+
+  /**
+   * Registry-wide ingest totals that do NOT vanish with the sessions they describe — the fix for the
+   * absence-reads-as-health failure mode (BEAN-ADR-20260817-09). {@code liveSessions} is {@code 0},
+   * not missing, when every responder has died; {@code closedSessions} climbing while {@code
+   * liveSessions} stays flat is the session-churn signature (a bearer collapsing and redialling every
+   * few minutes) that no per-session gauge can show, because each redial presents a brand-new session
+   * with zeroed counters; and {@code offers}/{@code txIds} are cumulative over every session this
+   * process ever had, so a flat {@code offers} is positive evidence that ingest is delivering nothing
+   * rather than an empty query result.
+   */
+  public record Totals(long liveSessions, long closedSessions, long offers, long txIds) {}
+
+  /** A consistent-enough snapshot of the registry-wide totals (each field is read once). */
+  public Totals totals() {
+    return new Totals(live.size(), closedSessions.get(), totalOffers.get(), totalTxIds.get());
   }
 
   /**
@@ -177,6 +202,8 @@ public final class TxIngestActivity {
     public void noteOffer(int txIdCount) {
       offers.incrementAndGet();
       txIds.addAndGet(Math.max(0, txIdCount));
+      totalOffers.incrementAndGet(); // survives this session's close, unlike the two above
+      totalTxIds.addAndGet(Math.max(0, txIdCount));
       lastOfferNanos = Math.max(1L, nanoClock.getAsLong()); // never 0 — that means "never fed"
     }
 
@@ -235,10 +262,16 @@ public final class TxIngestActivity {
       return true;
     }
 
-    /** Deregister the session; idempotent. */
+    /**
+     * Deregister the session; idempotent. The termination is counted (once, on the removal that
+     * actually happened) so that a responder dying leaves a positive trace instead of only
+     * subtracting itself from the gauge.
+     */
     @Override
     public void close() {
-      live.remove(this);
+      if (live.remove(this)) {
+        closedSessions.incrementAndGet();
+      }
     }
   }
 }

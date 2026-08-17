@@ -90,6 +90,14 @@ public final class MetricsServer implements AutoCloseable {
 
   /** Render a snapshot as Prometheus exposition text (latency summaries in milliseconds). */
   public static String renderPrometheus(Snapshot s) {
+    return renderPrometheus(s, TxIngestActivity.shared());
+  }
+
+  /**
+   * As above, reading tx-ingest from an explicit registry — the test seam. Production uses the
+   * one-argument form, which reads {@link TxIngestActivity#shared()}, so no call site needs wiring.
+   */
+  static String renderPrometheus(Snapshot s, TxIngestActivity ingest) {
     StringBuilder b = new StringBuilder(1024);
     counter(b, "bean_blocks_noticed_total", "Block headers noticed (cumulative)", s.noticedCount());
     counter(b, "bean_blocks_adopted_total", "Blocks adopted (cumulative)", s.adoptedCount());
@@ -101,7 +109,7 @@ public final class MetricsServer implements AutoCloseable {
     summaryMs(b, "bean_noticed_to_adopted_ms", "Noticed→Adopted latency", s.noticedToAdoptedNs());
     summaryMs(b, "bean_fetched_to_adopted_ms", "Fetched→Adopted latency", s.fetchedToAdoptedNs());
     gauge(b, "bean_heap_used_bytes", "JVM heap in use", s.heapUsedBytes());
-    txIngest(b);
+    txIngest(b, ingest);
     return b.toString();
   }
 
@@ -112,15 +120,43 @@ public final class MetricsServer implements AutoCloseable {
    * idle age climbing without bound on one peer while the others stay near zero IS the wedge; alert
    * on {@code max(bean_txsub2_ingest_idle_seconds)}.
    *
-   * <p>Read straight from the process-wide {@link TxIngestActivity#shared()} registry — the same
-   * singleton pattern as {@code ProtocolViolationLog.shared()} — so no call site needs wiring for
-   * the metric to appear.
+   * <p><b>Every family here is emitted unconditionally</b>, including with no session live at all
+   * (BEAN-ADR-20260817-09). A registry-derived metric rendered only when the registry is non-empty
+   * disappears at exactly the moment the subsystem it watches dies: a responder that dies
+   * deregisters itself on every exit path of {@code TxSubmission2Server.run}, including the two
+   * silent ones, so total ingest death used to produce no series at all. {@code max(...)} over no
+   * series is <em>no data</em>, not a high value — the dashboard reads clean and no alert can fire.
+   * The alertable statements are therefore {@code bean_txsub2_ingest_sessions == 0} (ingest is
+   * gone), {@code rate(bean_txsub2_ingest_sessions_closed_total) > 0} with a flat session count
+   * (ingest is churning — each redial presents a fresh session whose own counters restart at zero,
+   * which is why no per-session series can show this), and {@code
+   * rate(bean_txsub2_ingest_offers_all_total) == 0} (ingest is delivering nothing, stated positively
+   * rather than as an empty query).
    */
-  private static void txIngest(StringBuilder b) {
-    List<TxIngestActivity.Sample> samples = TxIngestActivity.shared().samples();
-    if (samples.isEmpty()) {
-      return;
-    }
+  private static void txIngest(StringBuilder b, TxIngestActivity ingest) {
+    TxIngestActivity.Totals totals = ingest.totals();
+    gauge(
+        b,
+        "bean_txsub2_ingest_sessions",
+        "Live TxSubmission2 ingest sessions (0 means ingest is dead, not absent)",
+        totals.liveSessions());
+    counter(
+        b,
+        "bean_txsub2_ingest_sessions_closed_total",
+        "TxSubmission2 ingest sessions terminated (cumulative; a rising rate is bearer churn)",
+        totals.closedSessions());
+    counter(
+        b,
+        "bean_txsub2_ingest_offers_all_total",
+        "TxSubmission2 requests answered across all sessions, terminated ones included",
+        totals.offers());
+    counter(
+        b,
+        "bean_txsub2_ingest_txids_all_total",
+        "Transaction ids advertised to us across all sessions, terminated ones included",
+        totals.txIds());
+
+    List<TxIngestActivity.Sample> samples = ingest.samples();
     b.append("# HELP bean_txsub2_ingest_idle_seconds ")
         .append("Seconds since this peer last answered our TxSubmission2 request\n");
     b.append("# TYPE bean_txsub2_ingest_idle_seconds gauge\n");

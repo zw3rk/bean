@@ -69,6 +69,70 @@ final class MetricsServerTest {
     assertTrue(!MetricsServer.renderPrometheus(sample()).contains("in/20.0.0.11:3000"));
   }
 
+  /**
+   * BEAN-ADR-20260817-09 (negative). A dead ingest subsystem must report a value, not disappear.
+   * {@code TxSubmission2Server.run} deregisters its session on EVERY exit path, including the two
+   * silent ones, so with the family rendered only when the registry is non-empty, total ingest death
+   * produced no series at all — {@code max(bean_txsub2_ingest_idle_seconds)} is then "no data", the
+   * dashboard reads clean, and no alert can fire. Absence must never be the encoding of failure.
+   */
+  @Test
+  void deadIngestReportsZeroSessionsRatherThanVanishingFromTheExposition() {
+    // No session open: exactly the state a wedged-then-collapsed producer is in.
+    String text = MetricsServer.renderPrometheus(sample());
+    assertTrue(text.contains("# TYPE bean_txsub2_ingest_sessions gauge"), text);
+    assertTrue(text.contains("bean_txsub2_ingest_sessions "), text);
+    assertTrue(text.contains("# TYPE bean_txsub2_ingest_sessions_closed_total counter"), text);
+    assertTrue(text.contains("# TYPE bean_txsub2_ingest_offers_all_total counter"), text);
+    assertTrue(text.contains("# TYPE bean_txsub2_ingest_txids_all_total counter"), text);
+    // The per-peer family is declared present-and-empty, not silently omitted.
+    assertTrue(text.contains("# TYPE bean_txsub2_ingest_idle_seconds gauge"), text);
+  }
+
+  /**
+   * BEAN-ADR-20260817-09, over a private registry so the values are exact. The state after a wedge
+   * has been recovered by collapsing the bearer — no live session, but work and a termination in the
+   * past — must render as numbers an alert can evaluate, not as an empty query result.
+   */
+  @Test
+  void aRecoveredWedgeRendersAsNumbersNotAsAnAbsentFamily() {
+    TxIngestActivity ingest = new TxIngestActivity(System::nanoTime);
+    TxIngestActivity.Session session = ingest.open("inbound:/20.0.0.11:51234");
+    session.noteOffer(4);
+    session.close();
+
+    String text = MetricsServer.renderPrometheus(sample(), ingest);
+    assertTrue(text.contains("\nbean_txsub2_ingest_sessions 0\n"), text);
+    assertTrue(text.contains("\nbean_txsub2_ingest_sessions_closed_total 1\n"), text);
+    assertTrue(text.contains("\nbean_txsub2_ingest_offers_all_total 1\n"), text);
+    assertTrue(text.contains("\nbean_txsub2_ingest_txids_all_total 4\n"), text);
+    // No stale per-peer series for a session that is gone.
+    assertTrue(!text.contains("{peer=\"inbound:/20.0.0.11:51234\"}"), text);
+  }
+
+  /** The healthy path (positive): a live, fed session still exports its per-peer detail. */
+  @Test
+  void healthyIngestStillExportsPerPeerDetail() {
+    TxIngestActivity ingest = new TxIngestActivity(System::nanoTime);
+    try (TxIngestActivity.Session session = ingest.open("inbound:/20.0.0.11:51234")) {
+      session.noteOffer(7);
+      String text = MetricsServer.renderPrometheus(sample(), ingest);
+      assertTrue(text.contains("\nbean_txsub2_ingest_sessions 1\n"), text);
+      assertTrue(text.contains("\nbean_txsub2_ingest_sessions_closed_total 0\n"), text);
+      assertTrue(text.contains("\nbean_txsub2_ingest_offers_all_total 1\n"), text);
+      assertTrue(text.contains("\nbean_txsub2_ingest_txids_all_total 7\n"), text);
+      assertTrue(
+          text.contains("bean_txsub2_ingest_idle_seconds{peer=\"inbound:/20.0.0.11:51234\"} 0"),
+          text);
+      assertTrue(
+          text.contains("bean_txsub2_ingest_offers_total{peer=\"inbound:/20.0.0.11:51234\"} 1"),
+          text);
+      assertTrue(
+          text.contains("bean_txsub2_ingest_txids_total{peer=\"inbound:/20.0.0.11:51234\"} 7"),
+          text);
+    }
+  }
+
   @Test
   void metricLabelsAreEscaped() {
     assertEquals("a\\\\b\\\"c", MetricsServer.escapeLabel("a\\b\"c"));
