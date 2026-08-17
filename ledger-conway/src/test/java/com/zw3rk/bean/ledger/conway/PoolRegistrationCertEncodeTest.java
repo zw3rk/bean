@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -287,6 +288,101 @@ final class PoolRegistrationCertEncodeTest {
                             .writeBytes(CIP164_POP)
                             .toByteArray())),
         "the raw-slot path shares the decoder's structural gate");
+  }
+
+  // ---- BEAN-ADR-20260817-14: what "byte-identical re-emission" does and does not cover
+  // ----------
+
+  /**
+   * The same certificate with {@code pool_owners} spelled in one of the four shapes bean's decoder
+   * tolerates. Only the first is what a Conway node's {@code encodeSet} emits.
+   *
+   * @param tagged prefix the owner array with the {@code 258} set tag
+   * @param sorted emit the owners in unsigned byte order (else reversed)
+   */
+  private static byte[] goldenWithOwnerSet(boolean tagged, boolean sorted) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(10);
+    w.writeUInt(3);
+    w.writeBytes(POOL_ID);
+    w.writeBytes(VRF);
+    w.writeUInt(PLEDGE);
+    w.writeUInt(COST);
+    w.writeTag(30).writeArrayHeader(2).writeUInt(1).writeUInt(50);
+    byte[] rewardAccount = new byte[29];
+    rewardAccount[0] = (byte) 0xE0;
+    System.arraycopy(REWARD_HASH, 0, rewardAccount, 1, 28);
+    w.writeBytes(rewardAccount);
+    if (tagged) {
+      w.writeTag(258);
+    }
+    w.writeArrayHeader(2);
+    if (sorted) {
+      w.writeBytes(OWNER_LO).writeBytes(OWNER_HI);
+    } else {
+      w.writeBytes(OWNER_HI).writeBytes(OWNER_LO);
+    }
+    w.writeEncoded(RELAYS);
+    w.writeNull();
+    return w.toByteArray();
+  }
+
+  /**
+   * (+) The class contract, stated precisely: {@code from()} re-encodes byte-identically for a
+   * registration whose {@code pool_owners} is <b>canonical</b> — {@code 258}-tagged, definite, in
+   * unsigned byte order, no duplicates. That is what upstream's {@code encodeSet} emits at encoding
+   * version ≥ 9 (Conway), so it is the shape of every Conway-era registration.
+   */
+  @Test
+  @DisplayName("(+) a canonical owner set re-encodes byte-identically")
+  void aCanonicalOwnerSetReEncodesByteIdentically() {
+    byte[] onChain = goldenWithOwnerSet(true, true);
+    assertArrayEquals(
+        onChain,
+        PoolRegistrationCert.from(decodeOne(onChain), NETWORK_ID).encode(),
+        "the canonical shape is the one the contract covers");
+  }
+
+  /**
+   * (-) And the boundary of that contract, pinned so it can never be discovered by surprise: the
+   * three <em>non</em>-canonical owner-set shapes bean's decoder tolerates are re-emitted
+   * <b>canonically</b>, which changes the bytes. An untagged set grows the certificate by the
+   * 3-byte {@code 258} tag; an unsorted one is reordered.
+   *
+   * <p>This is deliberate, not a regression to fix here. {@code relays} / {@code pool_metadata} /
+   * {@code leios_key} are captured verbatim because bean's models of them are lossy; {@code
+   * pool_owners} is not, because this class encodes a certificate bean is about to <b>submit</b>,
+   * and a Conway node's {@code encodeSet} emits the {@code 258} tag (encoding version ≥ 9 — {@code
+   * lode/research/ouroboros-network/localtxsubmission-reject-reason.md}). Re-emitting a pre-Conway
+   * untagged owner set verbatim into a new transaction would make bean the only node encoding that
+   * shape. Legacy untagged arrays must still <em>decode</em> ({@code
+   * lode/research/cbor-cddl/cbor-notes.md}) — which is exactly why the decoder tolerates what the
+   * encoder normalises.
+   */
+  @Test
+  @DisplayName("(-) a non-canonical owner set is re-emitted canonically, so the bytes change")
+  void aNonCanonicalOwnerSetIsNormalisedNotPreserved() {
+    byte[] canonical = goldenWithOwnerSet(true, true);
+
+    byte[] taggedUnsorted = goldenWithOwnerSet(true, false);
+    byte[] reTaggedUnsorted =
+        PoolRegistrationCert.from(decodeOne(taggedUnsorted), NETWORK_ID).encode();
+    assertFalse(
+        Arrays.equals(taggedUnsorted, reTaggedUnsorted),
+        "an unsorted owner set does NOT round-trip byte-identically");
+    assertArrayEquals(reTaggedUnsorted, canonical, "it is reordered into unsigned byte order");
+    assertEquals(taggedUnsorted.length, reTaggedUnsorted.length, "same length, different order");
+
+    for (boolean sorted : new boolean[] {true, false}) {
+      byte[] untagged = goldenWithOwnerSet(false, sorted);
+      byte[] reUntagged = PoolRegistrationCert.from(decodeOne(untagged), NETWORK_ID).encode();
+      assertFalse(
+          Arrays.equals(untagged, reUntagged),
+          "an untagged owner set does NOT round-trip byte-identically (sorted=" + sorted + ")");
+      assertArrayEquals(reUntagged, canonical, "it gains the 258 set tag");
+      assertEquals(
+          untagged.length + 3, reUntagged.length, "the 258 tag is 3 bytes (0xD9 0x01 0x02)");
+    }
   }
 
   // ---- BEAN-ADR-20260817-19: margin is a unit_interval, pool_owners is a set

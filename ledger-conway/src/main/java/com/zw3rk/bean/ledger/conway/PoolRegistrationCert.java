@@ -63,8 +63,26 @@ import java.util.Optional;
  * {@code relays}, {@code pool_metadata} and {@code leios_key} are carried as the exact bytes that
  * go on the wire, for the same reason {@link PoolParameters} captures them on the way in: bean's
  * normalised {@link Relay} model is lossy, and re-encoding it would not reproduce a registration
- * read off-chain. {@link #from(StakeDelegationCerts.PoolRegistration, int)} therefore re-encodes a
- * decoded registration byte-identically.
+ * read off-chain.
+ *
+ * <p><b>What {@link #from(StakeDelegationCerts.PoolRegistration, int)} guarantees, exactly.</b> It
+ * re-encodes a decoded registration byte-identically <em>when that registration's {@code
+ * pool_owners} is canonical</em> — {@code 258}-tagged, definite-length, in unsigned byte order, no
+ * duplicates. That is what upstream's {@code encodeSet} emits at encoding version ≥ 9, so it is the
+ * shape of every Conway-era registration.
+ *
+ * <p>{@code pool_owners} is deliberately <b>not</b> captured verbatim like the three fields above,
+ * and the difference is not an oversight. Those three are captured because bean's <em>model</em> of
+ * them is lossy. {@code pool_owners} is fully modelled by {@link Credential}, and this class
+ * encodes a certificate bean is about to <b>submit</b>: {@link #writeOwnerSet} therefore emits the
+ * canonical form every other node emits. bean's decoder is more tolerant on purpose — legacy
+ * untagged arrays must still decode ({@code lode/research/cbor-cddl/cbor-notes.md}) — so a
+ * pre-Conway registration with an untagged or unsorted owner set decodes fine and is re-emitted
+ * <em>canonically</em>, which changes the bytes (the {@code 258} tag adds 3, an unsorted set is
+ * reordered). Round-tripping such a set verbatim into a new transaction would make bean the only
+ * node encoding a shape Conway's {@code encodeSet} does not. Both directions are pinned by {@code
+ * PoolRegistrationCertEncodeTest.aCanonicalOwnerSetReEncodesByteIdentically} and {@code
+ * …aNonCanonicalOwnerSetIsNormalisedNotPreserved}.
  *
  * <p><b>Encode boundary.</b> Every field a caller supplies is checked here against its CDDL type,
  * because a certificate is an irreversible on-chain write: hash widths, the reward-account network
@@ -328,7 +346,15 @@ public record PoolRegistrationCert(
   /**
    * {@code pool_owners = set<addr_keyhash>} as a {@code 258}-tagged definite array in unsigned
    * lexicographic order — upstream's {@code encodeSet}, and the order a {@code Set KeyHash}
-   * serialises in, so a registration read off-chain re-encodes byte-identically.
+   * serialises in.
+   *
+   * <p>This <b>normalises</b>: it always writes the tag and always sorts, whatever shape the owners
+   * arrived in. So it re-encodes a registration read off-chain byte-identically only when that
+   * registration was itself canonical — true for every Conway-era one, not for a pre-Conway
+   * untagged or unsorted set. See the class doc for why normalising is the right choice for a
+   * certificate being submitted, and {@code
+   * PoolRegistrationCertEncodeTest.aNonCanonicalOwnerSetIsNormalisedNotPreserved} for the pinned
+   * boundary. Duplicates cannot reach here — the compact constructor refuses them.
    */
   private void writeOwnerSet(CborWriter w) {
     List<byte[]> hashes = new ArrayList<>(owners.size());
