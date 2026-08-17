@@ -386,6 +386,11 @@ public final class LedgerStateTracker
         mutated = true; // everything below mutates; a throw past here needs the undo unwind
         ledgerState.applyTransaction(tx);
         ledgerState.accrueFees(tx.fee()); // fees fund the next epoch's reward pot
+        // A-MED-17a: a valid tx's treasury_donation (tx body key 22) accrues into the pending
+        // donation pot, which the epoch boundary moves into the treasury (cardano-ledger
+        // updateTreasuryDonation + EPOCH casTreasury <>~ utxosDonation). Dropping it drifted the
+        // live treasury permanently low by Σ donations.
+        ledgerState.accrueTreasuryDonation(tx);
         if (!certs.isEmpty()) {
           ledgerState.applyStakeCerts(certs);
         }
@@ -395,6 +400,9 @@ public final class LedgerStateTracker
         Transaction tx = ConwayTx.decodeBody(rawBody);
         mutated = true;
         ledgerState.applyInvalidTransactionCollateral(tx);
+        // A-MED-17b: the forfeited collateral is FEE income (UTXOS `utxosFees <> collAdaBalance`),
+        // so it must fund the next epoch's reward pot exactly as tx.fee() does on the valid branch.
+        ledgerState.accrueCollateralFees(tx);
       }
     } catch (RuntimeException e) {
       recordFoldFailure(source, mark, mutated, e);
@@ -503,6 +511,9 @@ public final class LedgerStateTracker
       Transaction tx = ConwayTx.decodeBody(bodyBytes);
       mutated = true;
       ledgerState.applyInvalidTransactionCollateral(tx);
+      // A-MED-17b: the forfeited collateral is fee income and must reach the fees pot (see
+      // LedgerState#accrueCollateralFees), else the epoch reward pot under-pays every pool.
+      ledgerState.accrueCollateralFees(tx);
     } catch (RuntimeException e) {
       recordFoldFailure("invalid-tx collateral", mark, mutated, e);
     }

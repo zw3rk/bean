@@ -1039,8 +1039,10 @@ public final class LedgerValidator {
       }
       if (proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals withdrawals) {
         // ZeroTreasuryWithdrawals: the withdrawals must sum to a positive coin (an empty or
-        // all-zero map is rejected — cardano-ledger `F.fold wdrls /= mempty`).
-        if (withdrawals.totalWithdrawal() <= 0) {
+        // all-zero map is rejected — cardano-ledger `F.fold wdrls /= mempty`). The total is an
+        // exact unsigned magnitude (A-HIGH-13): a `long` sum of two uint64 coins ≥ 2^63 wraps to 0
+        // and false-rejects a block the network accepts.
+        if (withdrawals.totalWithdrawal().signum() <= 0) {
           // ConwayGovPredFailure.ZeroTreasuryWithdrawals (GOV Sum 15, GovAction arg dropped)
           // (#102).
           throw new ValidationException(

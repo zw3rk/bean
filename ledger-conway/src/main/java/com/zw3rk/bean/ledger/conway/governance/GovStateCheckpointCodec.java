@@ -35,6 +35,7 @@ import com.zw3rk.bean.ledger.conway.Governance.Voter;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -313,7 +314,11 @@ public final class GovStateCheckpointCodec {
         w.writeArrayHeader(5).writeUInt(2);
         writeBytesList(w, a.rewardAccounts());
         writeLongList(w, a.coins());
-        w.writeUInt(a.totalWithdrawal());
+        // Byte-identical to the prior writeUInt for every total a `long` field could hold: for a
+        // value ≤ 2^64-1 writeInteger emits the same major-0 uint. Only a Σ that exceeds uint64
+        // (legal upstream — Coin is an unbounded Integer; A-HIGH-13) reaches the tag-2 bignum arm,
+        // which readUnsignedInteger below unwraps.
+        w.writeInteger(a.totalWithdrawal());
         writeOptBytes(w, a.guardrailScriptHash());
       }
       case GovAction.NoConfidence a -> {
@@ -566,7 +571,7 @@ public final class GovStateCheckpointCodec {
         requireLen(n, 5, "TreasuryWithdrawals");
         List<byte[]> accounts = readBytesList(r);
         List<Long> coins = readLongList(r);
-        long total = r.readUInt();
+        BigInteger total = readUnsignedInteger(r);
         Optional<byte[]> guardrail = readOptBytes(r);
         yield new GovAction.TreasuryWithdrawals(accounts, coins, total, guardrail);
       }
@@ -647,6 +652,24 @@ public final class GovStateCheckpointCodec {
 
   private static byte[] readBytes(CborReader r) {
     return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+  }
+
+  /**
+   * Read a non-negative integer written by {@link CborWriter#writeInteger}: a major-0 uint for
+   * anything up to {@code 2^64-1} (the shared reader already treats that as unsigned), or a tag-2
+   * positive bignum beyond it. The shared {@code CborReader.readBigInteger} does not handle
+   * bignums, so the tag is unwrapped here — the treasury-withdrawal total is the one checkpointed
+   * field whose exact value can exceed uint64 (A-HIGH-13).
+   */
+  private static BigInteger readUnsignedInteger(CborReader r) {
+    if (r.peekMajorType() != 6) {
+      return r.readBigInteger();
+    }
+    long tag = r.readTag();
+    if (tag != 2) {
+      throw new IllegalStateException("expected positive-bignum tag 2, got " + tag);
+    }
+    return new BigInteger(1, readBytes(r));
   }
 
   private static boolean readNullIfPresent(CborReader r) {

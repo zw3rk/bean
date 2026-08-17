@@ -407,7 +407,8 @@ final class ConwayTxTest {
     Governance.ProposalProcedure p = tx.governanceProposals().get(0);
     Governance.GovAction.TreasuryWithdrawals tw =
         (Governance.GovAction.TreasuryWithdrawals) p.action();
-    assertEquals(7_000_000L, tw.totalWithdrawal());
+    // The total is an exact unsigned magnitude (A-HIGH-13) — same value, BigInteger-typed.
+    assertEquals(BigInteger.valueOf(7_000_000L), tw.totalWithdrawal());
     assertEquals(1, tw.rewardAccounts().size());
     assertArrayEquals(withdrawTo, tw.rewardAccounts().get(0));
   }

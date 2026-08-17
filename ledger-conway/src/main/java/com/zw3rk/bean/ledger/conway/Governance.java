@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
+
 import com.zw3rk.bean.cbor.CborReader;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -171,15 +173,34 @@ public final class Governance {
      * ZeroTreasuryWithdrawals}), and the optional {@code guardrailScriptHash}. The two- and no-arg
      * forms are conveniences for callers that don't inspect the per-account withdrawals (e.g.
      * RATIFY threshold/rule lookups, which key only off the action type).
+     *
+     * <p><b>Why {@code totalWithdrawal} is a {@link BigInteger} (A-HIGH-13).</b> Each {@code coin}
+     * is a full uint64 on the wire — at decoder version ≥ 9 (Conway) upstream's {@code DecCBOR
+     * Coin} is {@code Coin . fromIntegral <$> decodeWord64} over an <em>unbounded</em> {@code
+     * Integer}, so a coin ≥ 2^63 is legal to decode and the fold of two of them is 2^64, a
+     * perfectly non-zero total the network accepts. Summed into a {@code long} the same map wraps
+     * to exactly {@code 0}, which trips {@code LedgerValidator}'s {@code ZeroTreasuryWithdrawals}
+     * gate
+     * on the <em>block-apply</em> path — bean rejects a block the network accepts and the live
+     * producer forks off, for the price of one {@code govActionDeposit}. The {@code long}-total
+     * convenience constructor is retained for callers that build an in-range total directly.
      */
     record TreasuryWithdrawals(
         List<byte[]> rewardAccounts,
         List<Long> coins,
-        long totalWithdrawal,
+        BigInteger totalWithdrawal,
         Optional<byte[]> guardrailScriptHash)
         implements GovAction {
       public TreasuryWithdrawals() {
-        this(List.of(), List.of(), 0, Optional.empty());
+        this(List.of(), List.of(), BigInteger.ZERO, Optional.empty());
+      }
+
+      public TreasuryWithdrawals(
+          List<byte[]> rewardAccounts,
+          List<Long> coins,
+          long totalWithdrawal,
+          Optional<byte[]> guardrailScriptHash) {
+        this(rewardAccounts, coins, BigInteger.valueOf(totalWithdrawal), guardrailScriptHash);
       }
 
       public TreasuryWithdrawals(List<byte[]> rewardAccounts, long totalWithdrawal) {
@@ -472,12 +493,12 @@ public final class Governance {
       case 4 -> {
         Optional<GovActionId> prev = readOptGovActionId(r);
         List<Credential> removed = new ArrayList<>();
-        forEachItem(r, () -> removed.add(decodeCredential(r))); // set<committee_cold_credential>
+        forEachItem(r, () -> removed.add(readCredential(r))); // set<committee_cold_credential>
         List<CommitteeMember> added = new ArrayList<>();
         forEachMapEntry(
             r,
             () -> {
-              Credential c = decodeCredential(r);
+              Credential c = readCredential(r);
               added.add(new CommitteeMember(c, r.readUInt())); // => epoch
             });
         UnitInterval quorum = readUnitInterval(r);
@@ -510,14 +531,18 @@ public final class Governance {
   private static GovAction.TreasuryWithdrawals decodeTreasuryWithdrawals(CborReader r) {
     List<byte[]> accounts = new ArrayList<>();
     List<Long> coins = new ArrayList<>();
-    long[] total = {0};
+    // Unsigned, unbounded accumulation (A-HIGH-13): a coin is a uint64 and upstream's Coin is an
+    // unbounded Integer, so two entries of 0x8000000000000000 fold to 2^64 — a chain-valid,
+    // non-zero total that a `long` wraps to exactly 0, false-tripping ZeroTreasuryWithdrawals on
+    // the block-apply path. Same u64() magnitude reconstruction requireValueConservation uses.
+    BigInteger[] total = {BigInteger.ZERO};
     forEachMapEntry(
         r,
         () -> {
           accounts.add(bytes(r.readByteString())); // reward_account (key)
-          long coin = r.readUInt(); // coin (value)
+          long coin = r.readUInt(); // coin (value) — uint64, negative here when ≥ 2^63
           coins.add(coin);
-          total[0] += coin;
+          total[0] = total[0].add(ValueConservation.u64(coin));
         });
     Optional<byte[]> guardrail = readOptBytes(r);
     return new GovAction.TreasuryWithdrawals(accounts, coins, total[0], guardrail);
@@ -529,25 +554,48 @@ public final class Governance {
     return new Voter(role, bytes(r.readByteString()));
   }
 
-  /** {@code credential = [0, addr_keyhash] / [1, script_hash]} (tag 0 = key, 1 = script). */
-  private static Credential decodeCredential(CborReader r) {
-    r.readArrayHeader(); // [tag, hash]
-    boolean isScript = r.readUInt() == 1;
-    return new Credential(isScript, bytes(r.readByteString()));
-  }
-
   /**
-   * {@code unit_interval = #6.30([num, den])} — canonically a tag-30-wrapped 2-array (the
-   * denominator is a full uint64, so read as {@link BigInteger}). The tag is read when present but
-   * not required (mirrors the changed-parameter ratio reader's tolerance); on-chain proposals are
-   * consensus- validated before bean ever decodes them.
+   * {@code unit_interval = #6.30([num, den])} — a tag-30-wrapped 2-array (the denominator is a full
+   * uint64, so both components are read as {@link BigInteger}).
+   *
+   * <p>Optional-tag tolerance is <b>correct</b> here: cardano-ledger's {@code decodeRational} is
+   * {@code allowTag 30 >> decodeRationalWithoutTag} at decoder version ≥ 9, so the node consumes
+   * tag 30 only when present. What was missing is the rest of that decoder — a <em>different</em>
+   * tag,
+   * an arity other than 2, and a zero denominator ({@code fail "Denominator cannot be zero"}) all
+   * fail upstream. Enforced in place rather than through {@link ConwayCbor#readRational} because
+   * this keeps the <b>raw, unreduced</b> num/den pair: {@link Ratio} normalises by the gcd, and the
+   * committee quorum reaches the Plutus {@code txInfoProposalProcedures} encoding from here.
    */
   private static UnitInterval readUnitInterval(CborReader r) {
     if (r.peekMajorType() == 6) {
-      r.readTag(); // 30
+      long tag = r.readTag();
+      if (tag != 30) {
+        throw new IllegalStateException("expected rational tag 30, got " + tag);
+      }
     }
-    r.readArrayHeader(); // [num, den]
-    return new UnitInterval(r.readBigInteger(), r.readBigInteger());
+    long n = r.readArrayHeader(); // [num, den]
+    BigInteger numerator = requireUint(r.readBigInteger(), "numerator");
+    BigInteger denominator = requireUint(r.readBigInteger(), "denominator");
+    if (n < 0) {
+      if (!r.tryReadBreak()) {
+        throw new IllegalStateException("rational array carries excess terms");
+      }
+    } else if (n != 2) {
+      throw new IllegalStateException("rational must be a 2-element array, got " + n);
+    }
+    if (denominator.signum() == 0) {
+      throw new IllegalStateException("rational denominator cannot be zero");
+    }
+    return new UnitInterval(numerator, denominator);
+  }
+
+  /** One {@code uint} component of a rational (upstream's {@code boundRational} floor is 0). */
+  private static BigInteger requireUint(BigInteger value, String what) {
+    if (value.signum() < 0) {
+      throw new IllegalStateException("rational " + what + " must be a uint, was " + value);
+    }
+    return value;
   }
 
   private static GovActionId decodeGovActionId(CborReader r) {

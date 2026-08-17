@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
+
 import com.zw3rk.bean.cbor.CborReader;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -405,13 +407,13 @@ public final class StakeDelegationCerts {
           int read = 1; // the discriminant
           switch (tag) {
             case 0 -> { // (0, stake_credential) — deprecated register, no deposit field
-              Credential c = decodeCredential(r);
+              Credential c = readCredential(r);
               registrations.add(c);
               ordered.add(new StakeRegistration(c, java.util.OptionalLong.empty()));
               read += 1;
             }
             case 7 -> { // (7, stake_credential, coin) — register with explicit deposit
-              Credential c = decodeCredential(r);
+              Credential c = readCredential(r);
               long deposit = r.readUInt(); // coin = the paid deposit
               registrations.add(c);
               registrationDeposits.put(c, deposit);
@@ -419,13 +421,13 @@ public final class StakeDelegationCerts {
               read += 2;
             }
             case 1, 8 -> { // (1|8, stake_credential[, coin]) — deregister
-              Credential c = decodeCredential(r);
+              Credential c = readCredential(r);
               deregistrations.add(c);
               ordered.add(new StakeDeregistration(c));
               read += 1;
             }
             case 2 -> { // (2, stake_credential, pool_keyhash) — delegate
-              Credential staker = decodeCredential(r);
+              Credential staker = readCredential(r);
               byte[] pool = bytes(r.readByteString());
               PoolDelegation d = new PoolDelegation(staker, pool);
               poolDelegations.add(d);
@@ -433,7 +435,7 @@ public final class StakeDelegationCerts {
               read += 2;
             }
             case 10 -> { // (10, stake_credential, pool_keyhash, drep) — delegate (+vote)
-              Credential staker = decodeCredential(r);
+              Credential staker = readCredential(r);
               byte[] pool = bytes(r.readByteString());
               PoolDelegation d = new PoolDelegation(staker, pool);
               poolDelegations.add(d);
@@ -441,7 +443,7 @@ public final class StakeDelegationCerts {
               read += 2; // drep consumed by the trailing skip
             }
             case 11 -> { // (11, stake_credential, pool_keyhash, coin) — register + delegate
-              Credential staker = decodeCredential(r);
+              Credential staker = readCredential(r);
               byte[] pool = bytes(r.readByteString());
               long deposit = r.readUInt(); // coin = field 3
               PoolDelegation d = new PoolDelegation(staker, pool);
@@ -453,7 +455,7 @@ public final class StakeDelegationCerts {
               read += 3;
             }
             case 13 -> { // (13, stake_credential, pool_keyhash, drep, coin) — register + delegate
-              Credential staker = decodeCredential(r);
+              Credential staker = readCredential(r);
               byte[] pool = bytes(r.readByteString());
               PoolDelegation d = new PoolDelegation(staker, pool);
               registrations.add(staker);
@@ -466,7 +468,7 @@ public final class StakeDelegationCerts {
               read += 4;
             }
             case 12 -> { // (12, stake_credential, drep, coin) — register (no pool)
-              Credential c = decodeCredential(r);
+              Credential c = readCredential(r);
               registrations.add(c);
               r.skipValue(); // drep (field 2)
               long deposit = r.readUInt(); // coin = field 3
@@ -563,12 +565,12 @@ public final class StakeDelegationCerts {
       long m = r.readMapHeader();
       if (m < 0) {
         while (!r.tryReadBreak()) {
-          Credential c = decodeCredential(r);
+          Credential c = readCredential(r);
           deltas.put(c, r.readInt()); // delta_coin is signed (int)
         }
       } else {
         for (long i = 0; i < m; i++) {
-          Credential c = decodeCredential(r);
+          Credential c = readCredential(r);
           deltas.put(c, r.readInt());
         }
       }
@@ -577,23 +579,13 @@ public final class StakeDelegationCerts {
     return MirMove.crossPot(fromReserves, r.readUInt()); // coin ⇒ move to the other pot
   }
 
-  /** {@code credential = [0, addr_keyhash // 1, script_hash]} (0 = key, 1 = script). */
-  private static Credential decodeCredential(CborReader r) {
-    r.readArrayHeader(); // [type, hash]
-    long type = r.readUInt();
-    byte[] hash = bytes(r.readByteString());
-    return new Credential(type == 1, hash);
-  }
-
-  /** {@code unit_interval = #6.30([uint, uint])} (the pool margin) → an exact {@link Ratio}. */
+  /**
+   * {@code unit_interval = #6.30([uint, uint])} (the pool margin) → an exact {@link Ratio}, through
+   * the one reader that implements cardano-ledger's {@code decodeRational} rules (optional tag 30,
+   * a different tag rejected, arity exactly 2, no zero denominator).
+   */
   private static Ratio readUnitInterval(CborReader r) {
-    if (r.peekMajorType() == 6) {
-      r.readTag(); // 30 (rational)
-    }
-    r.readArrayHeader(); // [numerator, denominator]
-    long numerator = r.readUInt();
-    long denominator = r.readUInt();
-    return Ratio.of(numerator, denominator);
+    return ConwayCbor.readRational(r);
   }
 
   /**

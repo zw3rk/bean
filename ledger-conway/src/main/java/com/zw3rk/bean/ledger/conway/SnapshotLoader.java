@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
+
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.io.IOException;
@@ -1287,13 +1289,6 @@ public final class SnapshotLoader {
       owners.add(new Credential(false, r.readByteString().toArray(ValueLayout.JAVA_BYTE)));
     }
     return owners;
-  }
-
-  /** Decode a {@code Credential} map key: {@code [tag, hash]}, tag 0=key, 1=script. */
-  private static Credential readCredential(CborReader r) {
-    r.readArrayHeader(); // [tag, hash]
-    long tag = r.readUInt();
-    return new Credential(tag == 1, r.readByteString().toArray(ValueLayout.JAVA_BYTE));
   }
 
   /**

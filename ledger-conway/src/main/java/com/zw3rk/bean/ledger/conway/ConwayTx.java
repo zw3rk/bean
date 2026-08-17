@@ -20,6 +20,7 @@ import static com.zw3rk.bean.ledger.conway.ConwayCbor.bytes;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachItem;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntry;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntryNoDuplicateKeys;
+import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.requireSetTag258;
 
 import com.zw3rk.bean.cbor.CborReader;
@@ -357,7 +358,8 @@ public final class ConwayTx {
                 certificates[0] =
                     decodeCertificates(r, requiredKeyWitnesses, requiredScriptWitnesses, preConway);
             case 5 -> // {reward_account => coin}
-                withdrawals[0] = sumWithdrawals(r, requiredKeyWitnesses, withdrawalEntries);
+                withdrawals[0] =
+                    sumWithdrawals(r, requiredKeyWitnesses, withdrawalEntries, preConway);
             case 6 -> {
               // update (protocol-parameter update proposals) — present Shelley→Babbage, REMOVED in
               // Conway (governance replaced it). Skip it for a pre-Conway body; Conway has no key
@@ -550,33 +552,33 @@ public final class ConwayTx {
           switch (tag) {
             case 0 -> { // stake_registration => +keyDeposit (no required witness)
               keyRegs[0]++;
-              Credential c = readCredentialValue(r);
+              Credential c = readCredential(r);
               certs.add(new Cert.RegStaking(c, java.util.OptionalLong.empty()));
               skipItems(r, rest - 1);
             }
             case 1 -> { // stake_deregistration => -keyDeposit; the credential authorizes
               keyDeregs[0]++;
-              Credential c = readCredentialValue(r);
+              Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
               certs.add(new Cert.UnRegStaking(c, java.util.OptionalLong.empty()));
               skipItems(r, rest - 1);
             }
             case 2 -> { // stake_delegation (to a pool): the credential authorizes
-              Credential c = readCredentialValue(r);
+              Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
               byte[] pool = hashOfSize(r, 28, "pool key-hash");
               certs.add(new Cert.DelegStaking(c, new Cert.Delegatee.Stake(pool)));
               skipItems(r, rest - 2);
             }
             case 9 -> { // vote_deleg (to a DRep): the credential authorizes
-              Credential c = readCredentialValue(r);
+              Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
               Cert.DRep drep = readDRep(r);
               certs.add(new Cert.DelegStaking(c, new Cert.Delegatee.Vote(drep)));
               skipItems(r, rest - 2);
             }
             case 10 -> { // stake_vote_deleg: the credential authorizes
-              Credential c = readCredentialValue(r);
+              Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
               byte[] pool = hashOfSize(r, 28, "pool key-hash");
               Cert.DRep drep = readDRep(r);
@@ -639,7 +641,7 @@ public final class ConwayTx {
               skipItems(r, rest - 2);
             }
             case 7 -> { // reg_cert: credential authorizes, then explicit deposit
-              Credential c = readCredentialValue(r);
+              Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
               long deposit = r.readUInt();
               deposits[0] += deposit;
@@ -647,7 +649,7 @@ public final class ConwayTx {
               skipItems(r, rest - 2);
             }
             case 8 -> { // unreg_cert: credential authorizes, then refund
-              Credential c = readCredentialValue(r);
+              Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
               long refund = r.readUInt();
               refunds[0] += refund;
@@ -655,7 +657,7 @@ public final class ConwayTx {
               skipItems(r, rest - 2);
             }
             case 17 -> { // unreg_drep_cert: credential authorizes, then refund
-              Credential c = readCredentialValue(r);
+              Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
               long refund = r.readUInt();
               refunds[0] += refund;
@@ -668,7 +670,7 @@ public final class ConwayTx {
               // getVKeyWitnessConwayTxCert: `ConwayRegDRep cred _ _ -> credScriptHash cred` (and
               // credKeyHashWitness). The "no witness" exception is for ConwayRegCert _ SNothing
               // (stake registration without a deposit, tag 0) only — never DRep registration.
-              Credential c = readCredentialValue(r);
+              Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
               long deposit = r.readUInt();
               deposits[0] += deposit;
@@ -684,26 +686,26 @@ public final class ConwayTx {
               skipItems(r, afterDeposit);
             }
             case 18 -> { // update_drep: the credential authorizes; anchor dropped
-              Credential c = readCredentialValue(r);
+              Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
               certs.add(new Cert.UpdateDRep(c));
               skipItems(r, rest - 1); // anchor (dropped)
             }
             case 14 -> { // auth_committee_hot: the cold credential authorizes
-              Credential cold = readCredentialValue(r);
+              Credential cold = readCredential(r);
               addCredWitness(cold, witnesses, scriptWitnesses);
-              Credential hot = readCredentialValue(r);
+              Credential hot = readCredential(r);
               certs.add(new Cert.AuthHotCommittee(cold, hot));
               skipItems(r, rest - 2);
             }
             case 15 -> { // resign_committee_cold: the cold credential authorizes; anchor dropped
-              Credential cold = readCredentialValue(r);
+              Credential cold = readCredential(r);
               addCredWitness(cold, witnesses, scriptWitnesses);
               certs.add(new Cert.ResignColdCommittee(cold));
               skipItems(r, rest - 1); // anchor (dropped)
             }
             case 11 -> { // stake_reg_deleg (to a pool): credential authorizes, then deposit
-              Credential c = readCredentialValue(r);
+              Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
               byte[] pool = hashOfSize(r, 28, "pool key-hash");
               long deposit = r.readUInt();
@@ -712,7 +714,7 @@ public final class ConwayTx {
               skipItems(r, rest - 3);
             }
             case 12 -> { // vote_reg_deleg (to a DRep): credential authorizes, then deposit
-              Credential c = readCredentialValue(r);
+              Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
               Cert.DRep drep = readDRep(r);
               long deposit = r.readUInt();
@@ -721,7 +723,7 @@ public final class ConwayTx {
               skipItems(r, rest - 3);
             }
             case 13 -> { // stake_vote_reg_deleg: credential authorizes, pool, drep, then deposit
-              Credential c = readCredentialValue(r);
+              Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
               byte[] pool = hashOfSize(r, 28, "pool key-hash");
               Cert.DRep drep = readDRep(r);
@@ -754,14 +756,6 @@ public final class ConwayTx {
           }
         });
     return new Certificates(keyRegs[0], keyDeregs[0], poolReg[0], deposits[0], refunds[0], certs);
-  }
-
-  /** Read a credential {@code [type, hash]} ({@code type} 0 = key-hash, 1 = script-hash). */
-  private static Credential readCredentialValue(CborReader r) {
-    r.readArrayHeader(); // [type, hash]
-    long type = r.readUInt();
-    byte[] hash = bytes(r.readByteString());
-    return new Credential(type == 1, hash);
   }
 
   /**
@@ -798,15 +792,23 @@ public final class ConwayTx {
     }
   }
 
-  /** {@code unit_interval = #6.30([num, den])} (tag optional) → {@code num/den} as a double. */
+  /**
+   * {@code unit_interval = #6.30([num, den])} → the pool {@code margin}.
+   *
+   * <p>Decoded <b>exactly</b> ({@link ConwayCbor#readRational}, the same reader {@code
+   * StakeDelegationCerts} uses), so a zero denominator, a non-30 tag and a wrong arity are rejected
+   * as cardano-ledger's {@code decodeRational} rejects them. Mapping {@code den == 0} to {@code
+   * 0.0} — the most operator-favourable margin — used to admit a pool registration the node drops
+   * at deserialization.
+   *
+   * <p>The {@code double} is only this pass's projection view ({@code Cert.PoolRegister.margin},
+   * consumed by the event projection / pool_dim). The reward calculation reads the exact {@link
+   * Ratio} off {@code PoolParameters.margin()} instead, so no consensus arithmetic goes through
+   * IEEE-754 here.
+   */
   private static double readUnitIntervalAsDouble(CborReader r) {
-    if (r.peekMajorType() == 6) {
-      r.readTag(); // 30
-    }
-    r.readArrayHeader(); // [num, den]
-    long num = r.readUInt();
-    long den = r.readUInt();
-    return den > 0 ? (double) num / (double) den : 0.0;
+    Ratio margin = ConwayCbor.readRational(r);
+    return margin.numerator().doubleValue() / margin.denominator().doubleValue();
   }
 
   /**
@@ -914,27 +916,41 @@ public final class ConwayTx {
    * account's key-credential witness (H-2): withdrawing from a key-credential reward account
    * requires that key to sign. Entries are recorded in CBOR wire order; the ScriptContext encoder
    * re-sorts them into the ledger's {@code Ord RewardAccount} order.
+   *
+   * <p><b>A repeated reward account fails the decode (A-MED-18).</b> Upstream's {@code Withdrawals}
+   * newtype derives {@code DecCBOR} from {@code Map RewardAccount Coin} (cardano-ledger {@code
+   * Address.hs}), and {@code decodeMapByKey} selects {@code decodeMapEnforceNoDuplicates} at
+   * decoder version ≥ 9 — Conway — which does {@code fail "Duplicate key detected in the Map"}. So
+   * {@code {A: 10, A: 10}} drops the transaction at deserialization on cardano-node, while bean
+   * summed it to 20, emitted two {@code Withdrawal} entries, and admitted + diffused it. Pre-Conway
+   * (decoder version 2..8) the same field went through {@code decodeIsListByKey}, which builds the
+   * map without failing, so a multi-era replay <em>collapses</em> the repeat instead of rejecting —
+   * the same era-split {@link #decodeInputs} already makes for {@code set<transaction_input>}.
    */
   private static long sumWithdrawals(
-      CborReader r, List<byte[]> witnesses, List<Transaction.Withdrawal> entries) {
+      CborReader r,
+      List<byte[]> witnesses,
+      List<Transaction.Withdrawal> entries,
+      boolean preConway) {
     long total = 0;
+    // Reward accounts are byte strings whose Java equality is reference-based: dedupe on content,
+    // exactly as decodeInputs does for (tx_id, index).
+    Set<String> seen = new HashSet<>();
     long n = r.readMapHeader();
-    if (n < 0) {
-      while (!r.tryReadBreak()) {
-        byte[] account = readRewardAccount(r);
-        long coin = r.readUInt();
-        entries.add(new Transaction.Withdrawal(account, coin));
-        addRewardAccountWitness(account, witnesses);
-        total += coin;
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      byte[] account = readRewardAccount(r);
+      long coin = r.readUInt();
+      if (!seen.add(HexFormat.of().formatHex(account))) {
+        if (preConway) {
+          continue; // pre-Conway decodeIsListByKey builds the map without failing
+        }
+        throw new IllegalStateException(
+            "duplicate reward account in withdrawals map (Conway maps enforce no duplicates)");
       }
-    } else {
-      for (long i = 0; i < n; i++) {
-        byte[] account = readRewardAccount(r);
-        long coin = r.readUInt();
-        entries.add(new Transaction.Withdrawal(account, coin));
-        addRewardAccountWitness(account, witnesses);
-        total += coin;
-      }
+      entries.add(new Transaction.Withdrawal(account, coin));
+      addRewardAccountWitness(account, witnesses);
+      total += coin;
     }
     return total;
   }

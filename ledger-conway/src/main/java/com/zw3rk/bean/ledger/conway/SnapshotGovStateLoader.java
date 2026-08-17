@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
+
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
@@ -126,7 +128,7 @@ public final class SnapshotGovStateLoader {
     long committeePresent = r.readArrayHeader(); // StrictMaybe: 0 = none, 1 = SJust
     if (committeePresent == 1) {
       r.readArrayHeader(); // Committee = [members, threshold]
-      forEachMapEntry(r, () -> members.put(decodeCredential(r), r.readUInt()));
+      forEachMapEntry(r, () -> members.put(readCredential(r), r.readUInt()));
       threshold = readUnitInterval(r);
     }
 
@@ -143,7 +145,7 @@ public final class SnapshotGovStateLoader {
     Map<DRep, Long> dRepDistr = new LinkedHashMap<>();
     forEachMapEntry(r, () -> dRepDistr.put(decodeDRepKey(r), r.readUInt()));
     Map<Credential, Long> dRepExpiry = new LinkedHashMap<>();
-    forEachMapEntry(r, () -> dRepExpiry.put(decodeCredential(r), decodeDRepStateExpiry(r)));
+    forEachMapEntry(r, () -> dRepExpiry.put(readCredential(r), decodeDRepStateExpiry(r)));
     Map<Credential, Long> poolStakes = new LinkedHashMap<>();
     forEachMapEntry(
         r, () -> poolStakes.put(Credential.keyHash(bytes(r.readByteString())), r.readUInt()));
@@ -279,7 +281,7 @@ public final class SnapshotGovStateLoader {
     forEachMapEntry(
         r,
         () -> {
-          Credential cred = decodeCredential(r);
+          Credential cred = readCredential(r);
           Vote vote = Vote.of(r.readUInt());
           Role role =
               committee
@@ -300,13 +302,6 @@ public final class SnapshotGovStateLoader {
         });
   }
 
-  /** {@code credential = [type, hash]} (0 = key, 1 = script). */
-  private static Credential decodeCredential(CborReader r) {
-    r.readArrayHeader();
-    long type = r.readUInt();
-    return new Credential(type == 1, bytes(r.readByteString()));
-  }
-
   /** {@code gov_action_id = [transaction_id, index]}. */
   private static GovActionId decodeGovActionId(CborReader r) {
     r.readArrayHeader();
@@ -317,9 +312,7 @@ public final class SnapshotGovStateLoader {
 
   /** {@code unit_interval = #6.30([numerator, denominator])}. */
   private static Ratio readUnitInterval(CborReader r) {
-    r.readTag(); // 30
-    r.readArrayHeader();
-    return Ratio.of(r.readUInt(), r.readUInt());
+    return ConwayCbor.readRational(r); // optional tag 30, arity 2, no zero denominator
   }
 
   /**
@@ -346,11 +339,11 @@ public final class SnapshotGovStateLoader {
     forEachMapEntry(
         r,
         () -> {
-          Credential cold = decodeCredential(r);
+          Credential cold = readCredential(r);
           r.readArrayHeader(); // CommitteeAuthorization = [tag, payload]
           long tag = r.readUInt();
           if (tag == 0) { // CommitteeHotCredential hotCredential
-            auths.put(cold, Optional.of(decodeCredential(r)));
+            auths.put(cold, Optional.of(readCredential(r)));
           } else { // CommitteeMemberResigned (anchor/nil) — no active hot credential
             r.skipValue();
             auths.put(cold, Optional.empty());

@@ -99,9 +99,17 @@ final class ConwayCbor {
    * ledger's {@code SparseKeyed} decoder, whose {@code applyField} raises {@code "Duplicate key:"}
    * on a key it has already seen (cardano-ledger-binary {@code Decoding/Coders.hs}). Use it
    * <b>only</b> for the keyed wire maps the node decodes that way — the {@code transaction_body}
-   * and {@code witness_set} — never for value maps (withdrawals, multiasset, cost-models,
-   * governance/committee maps), where the node's decoder is not {@code SparseKeyed} and rejecting a
-   * duplicate would over-strictly diverge.
+   * and {@code witness_set}.
+   *
+   * <p><b>The caveat is about {@code SparseKeyed}, not about duplicates in general.</b> This
+   * combinator is keyed by {@code uint}, so it does not fit a byte-string- or credential-keyed
+   * value map at all; and for such a map the node's <em>duplicate</em> policy comes from {@code
+   * decodeMap}, not from {@code SparseKeyed}. That policy is era-dependent: {@code decodeMapByKey}
+   * selects {@code decodeMapEnforceNoDuplicates} at decoder version ≥ 9, so in <b>Conway a repeated
+   * key in a plain map does fail the decode</b> (multiasset and cost-models are decoded by other
+   * upstream combinators and keep their own leniency, but {@code withdrawals} — a plain {@code Map
+   * RewardAccount Coin} — is enforced; see {@code ConwayTx.sumWithdrawals}, A-MED-18). Reach for
+   * the matching per-site {@code seen}-set check rather than assuming duplicates are tolerated.
    */
   static void forEachMapEntryNoDuplicateKeys(CborReader r, EntryReader entry) {
     Set<Integer> seen = new HashSet<>();
@@ -128,6 +136,96 @@ final class ConwayCbor {
     if (tag != 258) {
       throw new IllegalStateException("expected set tag 258, got " + tag);
     }
+  }
+
+  /**
+   * Read a {@code credential = [0, addr_keyhash // 1, script_hash]} — the one decoder every Conway
+   * credential site shares (certificates, delegations, governance, and the bootstrap-snapshot
+   * loaders), so the type tag and the arity are checked in exactly one place.
+   *
+   * <p><b>Exact type tag, exact arity.</b> Upstream decodes it with {@code decodeRecordSum
+   * "Credential"} (cardano-ledger {@code Credential.hs}), whose branch list ends in {@code k ->
+   * Plain.invalidKey k} and whose {@code matchSize} requires the declared length to equal the 2 the
+   * branch consumed — so a type tag outside {@code {0,1}}, or any other arity, fails the
+   * <em>whole</em> transaction decode. bean discarded the array header and mapped every tag {@code
+   * != 1} to a key-hash, so {@code [2, h]} was admitted as a key credential (and routed into the
+   * required-key witnesses) and a 3-element {@code [0, h, x]} left {@code x} to be eaten by the
+   * certificate-level drain, silently mis-parsing the rest of the certificate stream.
+   *
+   * <p>The indefinite-length form is accepted — upstream's {@code decodeListLenOrIndef} takes it
+   * and then requires the break — provided the break immediately follows the hash.
+   */
+  static Credential readCredential(CborReader r) {
+    long n = r.readArrayHeader(); // [type, hash]
+    long type = r.readUInt();
+    if (type != 0 && type != 1) {
+      // Unsigned: readUInt reports a uint64 ≥ 2^63 as a negative long (upstream's decodeWord).
+      throw new IllegalStateException("unknown credential type " + Long.toUnsignedString(type));
+    }
+    Credential credential = new Credential(type == 1, bytes(r.readByteString()));
+    if (n < 0) {
+      if (!r.tryReadBreak()) {
+        throw new IllegalStateException("credential array carries excess terms");
+      }
+    } else if (n != 2) {
+      throw new IllegalStateException("credential must be a 2-element array, got " + n);
+    }
+    return credential;
+  }
+
+  /**
+   * Read a {@code unit_interval}/{@code nonnegative_interval} — {@code #6.30([num, den])} — as an
+   * exact {@link Ratio}, with Conway's rules from cardano-ledger's {@code decodeRational}
+   * ({@code Binary/Decoding/Decoder.hs}), which at decoder version ≥ 9 is {@code allowTag 30 >>
+   * decodeRationalWithoutTag}:
+   *
+   * <ul>
+   *   <li>tag 30 is <b>optional</b> ({@code allowTag} consumes it only when present) but a
+   *       <em>different</em> tag fails — bean swallowed any major-6 tag, the same over-leniency
+   *       {@link #requireSetTag258} fixed for sets, while {@code RatifyThresholds} went the other
+   *       way and <em>required</em> the tag, rejecting a tag-less rational the node accepts;
+   *   <li>the array is exactly 2 items ({@code DecoderErrorSizeMismatch "Rational" 2}), definite or
+   *       indefinite-with-break ({@code decodeListLenOrIndef});
+   *   <li>a <b>zero denominator fails</b> ({@code when (d == 0) (fail "Denominator cannot be
+   *       zero")}) — {@code ConwayTx} used to map it to the most operator-favourable {@code 0.0}
+   *       margin instead, admitting a pool registration the node drops at decode.
+   * </ul>
+   *
+   * <p>Both components are read as exact integers, because a {@code positive_int} denominator spans
+   * the full uint64 range a signed {@code long} cannot hold; a <b>negative</b> component is
+   * rejected, as the CDDL says {@code [uint, uint]} and upstream's {@code boundRational} rejects a
+   * rational below the {@code UnitInterval}/{@code NonNegativeInterval} lower bound of 0.
+   */
+  static Ratio readRational(CborReader r) {
+    if (r.peekMajorType() == 6) {
+      long tag = r.readTag();
+      if (tag != 30) {
+        throw new IllegalStateException("expected rational tag 30, got " + tag);
+      }
+    }
+    long n = r.readArrayHeader(); // [numerator, denominator]
+    java.math.BigInteger numerator = requireNonNegative(r, "numerator");
+    java.math.BigInteger denominator = requireNonNegative(r, "denominator");
+    if (n < 0) {
+      if (!r.tryReadBreak()) {
+        throw new IllegalStateException("rational array carries excess terms");
+      }
+    } else if (n != 2) {
+      throw new IllegalStateException("rational must be a 2-element array, got " + n);
+    }
+    if (denominator.signum() == 0) {
+      throw new IllegalStateException("rational denominator cannot be zero");
+    }
+    return new Ratio(numerator, denominator);
+  }
+
+  /** One {@code uint} component of a rational, as its exact unsigned value. */
+  private static java.math.BigInteger requireNonNegative(CborReader r, String what) {
+    java.math.BigInteger value = r.readBigInteger();
+    if (value.signum() < 0) {
+      throw new IllegalStateException("rational " + what + " must be a uint, was " + value);
+    }
+    return value;
   }
 
   /** Iterate a map whose keys are byte strings, leaving the reader at each value. */

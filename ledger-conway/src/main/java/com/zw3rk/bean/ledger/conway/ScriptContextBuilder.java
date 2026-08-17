@@ -744,6 +744,11 @@ public final class ScriptContextBuilder {
 
   /**
    * Plutus {@code Map Credential Lovelace} of treasury withdrawals (per-account, in wire order).
+   *
+   * <p>The coin is emitted through its exact <em>unsigned</em> 64-bit magnitude: a {@code coin} is
+   * a uint64 held in a signed {@code long}, so one ≥ 2^63 reads negative and {@code i(long)} would
+   * put a negative {@code I} where upstream's unbounded {@code Coin} puts a positive one — a
+   * script-context byte divergence on the same map A-HIGH-13 fixed the total of.
    */
   private static List<byte[][]> treasuryWithdrawalsMap(
       Governance.GovAction.TreasuryWithdrawals tw) {
@@ -751,7 +756,8 @@ public final class ScriptContextBuilder {
     for (int k = 0; k < tw.rewardAccounts().size(); k++) {
       out.add(
           new byte[][] {
-            credential(accountCredential(tw.rewardAccounts().get(k))), i(tw.coins().get(k))
+            credential(accountCredential(tw.rewardAccounts().get(k))),
+            iBig(ValueConservation.u64(tw.coins().get(k)))
           });
     }
     return out;

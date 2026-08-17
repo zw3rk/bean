@@ -136,11 +136,17 @@ public final class RatifyThresholds {
         readUnitInterval(r));
   }
 
-  /** {@code unit_interval = #6.30([uint, uint])}. */
+  /**
+   * {@code unit_interval = #6.30([uint, uint])}.
+   *
+   * <p>Tag 30 is <b>optional</b>: cardano-ledger's {@code decodeRational} is {@code allowTag 30 >>
+   * decodeRationalWithoutTag} at decoder version ≥ 9, which consumes the tag only when present.
+   * Requiring it (an unconditional {@code readTag}) rejected a tag-less threshold the node accepts
+   * — reachable here because these thresholds arrive in a {@code ParameterChange} proposal off the
+   * wire, not only from bean's own snapshot bytes. Shared with every other Conway rational site.
+   */
   private static Ratio readUnitInterval(CborReader r) {
-    r.readTag(); // 30
-    r.readArrayHeader(); // [numerator, denominator]
-    return Ratio.of(r.readUInt(), r.readUInt());
+    return ConwayCbor.readRational(r);
   }
 
   /** Whether a body with the given threshold accepts an action at the given accepted-ratio. */

@@ -158,6 +158,29 @@ public final class LedgerState implements RewardAccountView {
   private Pots pots;
 
   /**
+   * The {@code treasury_donation} (tx body key 22) accrued by the valid transactions folded since
+   * the last epoch boundary — upstream's {@code UTxOState.utxosDonation}.
+   *
+   * <p>cardano-ledger's Conway UTXO rule accrues a <em>valid</em> transaction's donation here
+   * ({@code updateTreasuryDonation}: {@code utxosDonationL <>~ treasuryDonation}) and the EPOCH
+   * rule
+   * moves the accumulated total into the treasury and clears it ({@code Conway/Rules/Epoch.hs}:
+   * {@code casTreasuryL <>~ (utxosDonationL <> fold unclaimed)}, then {@code utxosDonationL .~
+   * zero}) — a donation therefore reaches the treasury at the <b>boundary</b>, never at the
+   * transaction. The live fold used to drop the field entirely, so its treasury drifted permanently
+   * low by Σ donations while {@code requireValueConservation} still charged it (A-MED-17a); {@code
+   * api/LedgerAccountingProvider} has always done it correctly with the same pending accumulator.
+   *
+   * <p>Fed by {@link #accrueTreasuryDonation} — a caller-wired accrual, like {@link #accrueFees} —
+   * and drained by {@link #tickEpoch}. Journaled like every other pot mutation, so a reorg that
+   * drops the donating transaction (or the boundary itself) unwinds it. <b>Not</b> carried by
+   * {@link Snapshot} / {@code LedgerStateCheckpointCodec}: a checkpoint resume mid-epoch therefore
+   * forgets the donations accrued so far in that epoch (a strictly smaller gap than dropping every
+   * donation, but a residual — closing it needs a checkpoint format bump).
+   */
+  private long pendingTreasuryDonation;
+
+  /**
    * The {@code poolDeposit} protocol parameter (deployed pparams idx 6) — the registration deposit
    * a stake pool locks, returned to its reward account at POOLREAP when the pool retires. {@code
    * -1} until {@link #seedPoolDeposit} from bootstrap; a retirement then refunds nothing (the σ
@@ -797,6 +820,77 @@ public final class LedgerState implements RewardAccountView {
         }
       }
     }
+  }
+
+  /**
+   * Accrue a <em>valid</em> transaction's {@code treasury_donation} (tx body key 22) into the
+   * pending donation pot, which the next boundary moves into the treasury (see {@link
+   * #pendingTreasuryDonation}) — cardano-ledger's {@code updateTreasuryDonation}, {@code IsValid
+   * True} arm. Recording the inverse so a reorg that drops the transaction unwinds it.
+   *
+   * <p>A caller-wired pot movement, exactly like {@link #accrueFees}: a follow fold pairs it with
+   * {@code applyTransaction} on the valid branch (never on the phase-2-invalid one), and a caller
+   * that maintains its own donation accumulator — {@code api/LedgerAccountingProvider}, whose
+   * checkpoint carries the pending total — must NOT call this, or the donation lands twice.
+   */
+  public void accrueTreasuryDonation(Transaction tx) {
+    long donation = tx.donation();
+    if (donation == 0) {
+      return;
+    }
+    long prior = pendingTreasuryDonation;
+    recordUndo(() -> pendingTreasuryDonation = prior);
+    pendingTreasuryDonation = Math.addExact(prior, donation);
+  }
+
+  /**
+   * EPOCH rule: move the donations accrued since the last boundary into the treasury and clear the
+   * pending total (cardano-ledger {@code Conway/Rules/Epoch.hs}: {@code casTreasuryL <>~
+   * utxosDonationL} then {@code utxosDonationL .~ zero}). Runs after SNAP, like the expired-deposit
+   * return, so it lands in the epoch the boundary opens. A no-op while the pots are unseeded — the
+   * donation stays <em>pending</em> rather than being dropped, so a later {@link #seedPots} does
+   * not silently lose it.
+   */
+  private void transferPendingTreasuryDonation() {
+    if (pendingTreasuryDonation == 0 || pots == null) {
+      return;
+    }
+    setPots(
+        new Pots(
+            Math.addExact(pots.treasury(), pendingTreasuryDonation),
+            pots.reserves(),
+            pots.fees()));
+    long prior = pendingTreasuryDonation;
+    recordUndo(() -> pendingTreasuryDonation = prior);
+    pendingTreasuryDonation = 0;
+  }
+
+  /**
+   * Accrue a phase-2-<b>invalid</b> transaction's forfeited collateral into the fees pot — the pot
+   * half {@link #applyInvalidTransactionCollateral} (UTxO/σ only) does not touch.
+   *
+   * <p>cardano-ledger's UTXOS rule adds {@code collAdaBalance = Σ collateral input coin − the
+   * collateral return} to {@code utxosFees} on the {@code IsValid False} arm ({@code
+   * Babbage/Rules/Utxo.hs}: {@code utxosFees utxoState <> Coin collateralFees}), and the next
+   * boundary folds the fees pot into the reward pot. Dropping it under-funds that pot by the
+   * collateral of every phase-2-failed transaction, so <b>every pool is under-paid</b> (A-MED-17b);
+   * {@code api/LedgerAccountingProvider} gets it right with a UTxO-resolved amount.
+   *
+   * <p><b>Source: the declared {@code total_collateral}</b> (tx body key 17). Upstream's {@code
+   * validateTotalCollateral} part 6 requires {@code total_collateral == collAdaBalance} whenever
+   * the field is present, so for a followed block it <em>is</em> the forfeited amount. A body that
+   * omits key 17 cannot be resolved from this state (the incremental stake indexes coins only for
+   * stake-bearing outputs, and collateral is frequently enterprise), so it accrues nothing rather
+   * than a guessed amount — an under-accrual, never an over-accrual. Callers holding a real UTxO
+   * view (the accounting provider) should keep computing the balance themselves and call {@link
+   * #accrueFees} directly.
+   */
+  public void accrueCollateralFees(Transaction tx) {
+    Transaction.Collateral col = tx.collateral();
+    if (col == null) {
+      return;
+    }
+    accrueFees(col.total());
   }
 
   /**
@@ -1680,6 +1774,9 @@ public final class LedgerState implements RewardAccountView {
     // #158: return expired gov-action deposits to their return accounts (the EPOCH rule runs this
     // AFTER SNAP, so the credit lands in the NEXT mark — not the one just frozen above).
     refundExpiredProposalDeposits(snapshots.currentEpoch());
+    // A-MED-17a: the EPOCH rule moves the epoch's accrued treasury donations into the treasury at
+    // the same point (casTreasury <>~ utxosDonation; utxosDonation := 0).
+    transferPendingTreasuryDonation();
   }
 
   /**

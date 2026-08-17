@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
+
 import com.zw3rk.bean.cbor.CborReader;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -124,37 +126,37 @@ public final class DelegationCerts {
           int read = 1; // the discriminant
           switch (tag) {
             case 9 -> { // (9, stake_credential, drep)
-              Credential staker = decodeCredential(r);
+              Credential staker = readCredential(r);
               DRep drep = decodeDRep(r);
               delegations.add(new VoteDelegation(staker, drep));
               read += 2;
             }
             case 10 -> { // (10, stake_credential, pool_keyhash, drep)
-              Credential staker = decodeCredential(r);
+              Credential staker = readCredential(r);
               r.skipValue(); // pool_keyhash
               DRep drep = decodeDRep(r);
               delegations.add(new VoteDelegation(staker, drep));
               read += 3;
             }
             case 12 -> { // (12, stake_credential, drep, coin)
-              Credential staker = decodeCredential(r);
+              Credential staker = readCredential(r);
               DRep drep = decodeDRep(r);
               delegations.add(new VoteDelegation(staker, drep));
               read += 2; // coin consumed by the trailing skip
             }
             case 13 -> { // (13, stake_credential, pool_keyhash, drep, coin)
-              Credential staker = decodeCredential(r);
+              Credential staker = readCredential(r);
               r.skipValue(); // pool_keyhash
               DRep drep = decodeDRep(r);
               delegations.add(new VoteDelegation(staker, drep));
               read += 3; // coin consumed by the trailing skip
             }
             case 16 -> { // (16, drep_credential, coin, anchor/nil)
-              registrations.add(decodeCredential(r));
+              registrations.add(readCredential(r));
               read += 1; // coin + anchor consumed by the trailing skip
             }
             case 17 -> { // (17, drep_credential, coin)
-              unregistrations.add(decodeCredential(r));
+              unregistrations.add(readCredential(r));
               read += 1; // coin consumed by the trailing skip
             }
             // tag 18 (drep_update) and every other certificate carry no DRep delegation: skip
@@ -167,14 +169,6 @@ public final class DelegationCerts {
           }
         });
     return new TxDelegations(delegations, registrations, unregistrations);
-  }
-
-  /** {@code credential = [0, addr_keyhash // 1, script_hash]} (0 = key, 1 = script). */
-  private static Credential decodeCredential(CborReader r) {
-    r.readArrayHeader(); // [type, hash]
-    long type = r.readUInt();
-    byte[] hash = bytes(r.readByteString());
-    return new Credential(type == 1, hash);
   }
 
   /** {@code drep = [0, addr_keyhash // 1, script_hash // 2 // 3]}. */
