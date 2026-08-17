@@ -331,7 +331,11 @@ Leios/Dijkstra/Musashi path** (flag- or testnet-gated today, but ships in the ar
   `ledger-byron/ByronUtxoReplay.java:96-120`: a value-creating tx is applied silently and the negative
   surplus is folded into `totalFees` (which can go negative / wrap on ≥2^63 coins). Class doc claims
   conservation is enforced.
-- **A-MED-13 [A] — `LeiosSortition` denominator is `2^127` typo'd to `125`.**
+- **A-MED-13 [A] — `LeiosSortition` denominator is `2^127` typo'd to `125`.** *(CORRECTION, `19acbd5fb`:
+  the claim "No test pins the numeric value" was **wrong** — `LeiosSortitionTest.
+  denominatorReplicatesTheUpstreamXorLiteral` already existed. It was kept untouched and strengthened
+  with an explicit `!= 2^127` assertion plus the lockstep rationale, and the expression rewritten to
+  the literal `125` with the upstream XOR form quoted, so a well-meant "repair" now fails loudly.)*
   `consensus/LeiosSortition.java:54`: `BigInteger.valueOf(2 ^ 127)` is Java XOR = 125 (intentionally
   mirroring an upstream Rust typo, documented "PIN-AT-BUILD"). Non-persistent voter eligibility is
   quantized to 125 buckets; if upstream fixes the typo, bean's sortition silently diverges. No test pins
@@ -470,6 +474,17 @@ non-empty lists. Storage: `ChainDb.next(null)` can skip block 0 on first settle;
 no fsync; `EbTxStore` unbounded (no retention); `RollbackUtxoStoreSupport` ThreadLocal open/close leak;
 `Segment`/`ImmutableDb` writable opens follow symlinks. Consensus: `ForgeLoop.kesStatus` unchecked
 long→int narrowing (telemetry only); `LeiosVotingLoop`/`LeiosBlsStake` dedup/indefinite-array edges.
+
+> **CORRECTION (`19acbd5fb`) — `LeiosBlsStake.fromRegistration` must NOT be tightened.** Accepting an
+> indefinite-length array for the on-chain `leios_key` is **correct**, not lenient: upstream decodes
+> records through `decodeRecordNamed` → `decodeListLenOrIndef`
+> (`cardano-ledger-binary/.../Decoding/Decoder.hs:579-587`), which accepts an indefinite array
+> terminated by a break, and bean's own registration decoder
+> (`ledger-conway PoolParameters.requireWellFormedLeiosKey`) accepts it too, storing the verbatim
+> bytes this bridge later reads. Tightening only the consensus copy would admit the registration into
+> the ledger and then throw at committee-build time — strictly worse than today. A characterization
+> guardrail (`LeiosSeatCommitteeTest.anIndefiniteLengthLeiosKeyIsAcceptedLikeTheDefiniteForm`) now
+> prevents the two decoders being tightened out of lockstep silently.
 Network: `LeiosCertificate` pre-size allocation bomb (no live caller); Leios responders wired fatal on
 the shared bearer.
 
