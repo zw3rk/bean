@@ -159,4 +159,95 @@ grep -Eq '^trap on_exit EXIT$' "$SUP" \
 
 printf 'PASS: single-instance guard (refuses a live holder, takes over a stale one, releases its own)\n'
 
+# ── BEAN-ADR-20260817-21 — reap by proof, not by a fixed sleep ───────────────────────────────────
+# Fixtures are real long-lived processes carrying $TOKEN. Nothing here can touch a real producer:
+# $MARK is reassigned to $TOKEN, which contains this test's pid, and the reap refuses to run at all
+# unless it does (asserted inside the child).
+case "$TOKEN" in
+  *"$$"*) ;;
+  *) fail "internal: the process fixtures must be keyed on this test's pid" ;;
+esac
+
+reap_child() {                      # reap_child <name> <base-subdir> <body...>
+  local name=$1 base=$2
+  shift 2
+  lib_child "$name" "$base" "
+MARK='$TOKEN'
+case \"\$MARK\" in *$$*) ;; *) echo 'REFUSING: MARK is not the test token'; exit 1 ;; esac
+$*"
+}
+
+# A decoy that carries the marker but is NOT a producer — an operator grepping the log looks exactly
+# like this. It must be neither reported nor signalled: the old bare pkill would have killed it, and
+# treating it as an owner would refuse the launch of a producer forever.
+set +e
+decoy_out=$(reap_child decoy reap-decoy '
+  /bin/bash -c "while :; do sleep 1; done" "grep $MARK node.log" &
+  decoy=$!
+  disown "$decoy" 2>/dev/null || true
+  sleep 1
+  pgrep -f "$MARK" >/dev/null 2>&1 || { echo "PRECONDITION: pgrep does not see the decoy"; exit 1; }
+  [ -z "$(marked_pids)" ] || { echo "DECOY-REPORTED-AS-PRODUCER"; kill -9 $decoy; exit 1; }
+  reap_marked || { echo "REAP-FAILED-ON-DECOY"; kill -9 $decoy; exit 1; }
+  kill -0 $decoy 2>/dev/null || { echo "DECOY-WAS-KILLED"; exit 1; }
+  kill -9 $decoy 2>/dev/null
+  echo DECOY-OK')
+decoy_rc=$?
+set -e
+[[ "$decoy_rc" -eq 0 && "$decoy_out" == *DECOY-OK* ]] \
+  || fail "the marker alone decides who gets killed and who owns the db: $decoy_out"
+
+# A producer that ignores SIGTERM must be escalated to SIGKILL and VERIFIED gone.
+set +e
+kill_out=$(reap_child escalate reap-escalate '
+  REAP_TERM_WAIT=2
+  /bin/bash -c "trap \"\" TERM; while :; do sleep 1; done" \
+    com.zw3rk.bean.node.FullNodeMain --target "$MARK" &
+  stuck=$!
+  disown "$stuck" 2>/dev/null || true
+  sleep 1
+  [ -n "$(marked_pids)" ] || { echo "PRECONDITION: fixture not marked"; kill -9 $stuck; exit 1; }
+  reap_marked || { echo "REAP-RETURNED-FAILURE"; kill -9 $stuck 2>/dev/null; exit 1; }
+  kill -0 $stuck 2>/dev/null && { echo "REAP-RETURNED-0-WHILE-STILL-ALIVE"; kill -9 $stuck; exit 1; }
+  echo ESCALATE-OK')
+kill_rc=$?
+set -e
+[[ "$kill_rc" -eq 0 && "$kill_out" == *ESCALATE-OK* ]] \
+  || fail "a producer that ignores SIGTERM was not escalated to SIGKILL and verified: $kill_out"
+
+# A producer whose shutdown hook takes longer than the old fixed `sleep 3` must be WAITED OUT, not
+# killed: the graceful path is what writes persistUpTo + the checkpoint. The fixture records that it
+# ran its own TERM handler to completion, which a SIGKILL would have prevented.
+set +e
+slow_out=$(reap_child graceful reap-graceful '
+  REAP_TERM_WAIT=60
+  flag=$LEIOS/graceful.flag
+  /bin/bash -c "trap \"sleep 5; echo done > \$0; exit 143\" TERM; while :; do sleep 0.2; done" \
+    "$flag" com.zw3rk.bean.node.FullNodeMain --target "$MARK" &
+  slow=$!
+  disown "$slow" 2>/dev/null || true
+  sleep 1
+  started=$(date +%s)
+  reap_marked || { echo "REAP-RETURNED-FAILURE"; kill -9 $slow 2>/dev/null; exit 1; }
+  elapsed=$(( $(date +%s) - started ))
+  kill -0 $slow 2>/dev/null && { echo "REAP-RETURNED-0-WHILE-STILL-ALIVE"; kill -9 $slow; exit 1; }
+  [ -f "$flag" ] || { echo "SHUTDOWN-HOOK-WAS-CUT-SHORT"; exit 1; }
+  [ "$elapsed" -ge 4 ] || { echo "RETURNED-AFTER-${elapsed}s-SO-IT-DID-NOT-WAIT"; exit 1; }
+  echo "GRACEFUL-OK-${elapsed}s"')
+slow_rc=$?
+set -e
+[[ "$slow_rc" -eq 0 && "$slow_out" == *GRACEFUL-OK* ]] \
+  || fail "a shutdown hook longer than the old 3s window was not waited out: $slow_out"
+
+# Wiring: the destructive operations must be gated on the reap's verdict, and no unverified pkill may
+# remain anywhere in the file.
+! grep -qE '^[^#]*pkill' "$SUP" \
+  || fail "an unverified pkill survives in $SUP: $(grep -nE '^[^#]*pkill' "$SUP")"
+grep -A1 'if reap_marked; then' "$SUP" | grep -Fq 'rm -rf "$LEIOS/db/leios"' \
+  || fail "'rm -rf \$LEIOS/db/leios' is not gated on reap_marked returning 0"
+grep -q 'if ! reap_marked; then' "$SUP" \
+  || fail "the launch path does not refuse when the db is still owned"
+
+printf 'PASS: reap by proof — %s, decoy untouched, SIGKILL escalation verified\n' "${slow_out##*GRACEFUL-OK-}"
+
 printf 'PASS: leios supervisor guards\n'

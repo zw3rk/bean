@@ -151,6 +151,67 @@ genesis_reject_reason() {
   return 0
 }
 
+# ── PROCESS REAPING ──────────────────────────────────────────────────────────────────────────────
+# `pkill -f "$MARK" 2>/dev/null; sleep 3` used to stand in for "the old JVM is gone". It does not:
+# bean's shutdown hook (FullNodeMain) runs persistUpTo, a checkpoint advance and three store closes,
+# routinely longer than 3 s on a multi-GB LSM, and there was no death check, no escalation and no
+# retry. The `rm -rf db/leios` on the reset path could therefore delete the chain db underneath a
+# live persistUpTo, leaving dead-chain checkpoints written against a new genesis.
+#
+# $MARK (the magic-164 --target) is unique to THIS producer among the three JVMs on this box — but it
+# is a SUBSTRING OF A COMMAND LINE, so an operator's `grep <marker> node.log` matches it just as
+# well. Candidates are therefore narrowed to processes whose command line ALSO contains
+# `FullNodeMain`. That is deliberately the bare class name, never $MAIN_CLASS: an orphan can come
+# from an older bundle under the io.iohk package — the very reason resolve_main_class exists — and
+# failing to reap such an orphan is the multi-writer db corruption of RCA a09faa6f. `ps -ww` because
+# macOS ps truncates a command line otherwise.
+REAP_TERM_WAIT=${REAP_TERM_WAIT:-120}   # graceful window: persistUpTo + checkpoint advance + 3 closes
+REAP_KILL_WAIT=${REAP_KILL_WAIT:-20}    # after SIGKILL only the kernel's own reaping remains
+marked_pids() {
+  local pid cmd
+  for pid in $(pgrep -f "$MARK" 2>/dev/null); do
+    [ "$pid" = "$$" ] && continue
+    cmd=$(ps -ww -o command= -p "$pid" 2>/dev/null)
+    case "$cmd" in
+      *FullNodeMain*) printf '%s\n' "$pid" ;;
+    esac
+  done
+}
+
+# Reap every marked producer: SIGTERM, bounded wait for the shutdown hook, escalate to SIGKILL, then
+# VERIFY. Returns 0 only when nothing marked is left — that is the ONLY state in which a caller may
+# delete db/leios or launch a writer. Returns 1 when something survived both signals, and the caller
+# must then touch nothing.
+reap_marked() {
+  local pids waited
+  pids=$(marked_pids)
+  [ -n "$pids" ] || return 0
+  echo "[supervisor $(ts)] reaping marked leios JVM(s):" $pids "— SIGTERM, then up to ${REAP_TERM_WAIT}s for the shutdown hook" >> "$LOG"
+  kill -TERM $pids 2>/dev/null
+  waited=0
+  while [ "$waited" -lt "$REAP_TERM_WAIT" ]; do
+    if [ -z "$(marked_pids)" ]; then
+      echo "[supervisor $(ts)] marked JVM(s) exited gracefully after ${waited}s" >> "$LOG"
+      return 0
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  echo "[supervisor $(ts)] !!! marked JVM(s) alive after ${REAP_TERM_WAIT}s of SIGTERM:" $(marked_pids) "— escalating to SIGKILL" >> "$LOG"
+  kill -KILL $(marked_pids) 2>/dev/null
+  waited=0
+  while [ "$waited" -lt "$REAP_KILL_WAIT" ]; do
+    if [ -z "$(marked_pids)" ]; then
+      echo "[supervisor $(ts)] marked JVM(s) gone ${waited}s after SIGKILL" >> "$LOG"
+      return 0
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  echo "[supervisor $(ts)] !!! marked JVM(s) SURVIVED SIGKILL:" $(marked_pids) "— this db is still owned" >> "$LOG"
+  return 1
+}
+
 # ── SINGLE-INSTANCE GUARD ────────────────────────────────────────────────────────────────────────
 # $PIDFILE used to be written here and never read again: no flock, no self-check, no trap. Two
 # supervisors is then not a cosmetic problem but a self-sustaining outage — B's reap kills A's JVM,
@@ -242,12 +303,22 @@ while true; do
       # without wiping — precisely the failure this gate exists to catch. Empty (no local genesis at
       # all) means a fresh install, and a fresh install has no chain data to wipe.
       [ -n "$oldsha" ] || oldsha=$(genesis_sha "$GEN")
-      mv -f "$GEN.new" "$GEN"
       if [ -n "$oldsha" ] && [ "$newsha" != "$oldsha" ]; then
         echo "[supervisor $(ts)] NETWORK RESET — genesis BYTES changed, so eta-0 and the chain changed (sha256 $oldsha -> $newsha; systemStart ${oldstart:-none} -> ${newstart:-none}) — wiping leios chain data + re-sync" >> "$LOG"
-        pkill -f "$MARK" 2>/dev/null; sleep 3
-        rm -rf "$LEIOS/db/leios" 2>/dev/null
+        # The wipe and the genesis swap are ONE unit, and the wipe only happens over a db nobody
+        # owns. If the reap cannot prove that, keep the OLD genesis (its mtime is untouched, so the
+        # next pass re-downloads and retries the whole thing) rather than recording a new genesis
+        # whose wipe never happened — a recorded-but-unwiped reset disarms this gate and leaves the
+        # node folding a dead chain, which is the 2026-08-07 outage.
+        if reap_marked; then
+          rm -rf "$LEIOS/db/leios" 2>/dev/null
+        else
+          echo "[supervisor $(ts)] !!! REFUSING to wipe $LEIOS/db/leios — a marked producer survived SIGTERM+SIGKILL. Deleting the db under a live persistUpTo leaves dead-chain checkpoints against the new genesis. Keeping the old genesis; retrying in 60s." >> "$LOG"
+          sleep 60
+          continue
+        fi
       fi
+      mv -f "$GEN.new" "$GEN"
       [ -n "$newsha" ] && echo "$newsha" > "$LEIOS/.genesis-sha256"
       [ -n "$newstart" ] && echo "$newstart" > "$LEIOS/.genesis-systemstart"
     else
@@ -272,9 +343,14 @@ while true; do
   # nobody could own :3003. Reap any orphan holding this db BEFORE we launch (the storage FileLock
   # now also refuses a second writer fast, so this reaps the orphan → the fresh start gets the lock
   # instead of crash-looping against it). $MARK is the UNIQUE magic-164 --target, so this can never
-  # touch the co-located preview/preprod JVMs.
-  pkill -f "$MARK" 2>/dev/null
-  sleep 3
+  # touch the co-located preview/preprod JVMs. reap_marked VERIFIES the orphan is gone; launching a
+  # second writer because a fixed `sleep 3` expired is the corruption this guard exists to prevent,
+  # so an unreapable owner means we do not launch at all.
+  if ! reap_marked; then
+    echo "[supervisor $(ts)] !!! NOT LAUNCHING — a marked producer still owns $LEIOS/db/leios after SIGTERM+SIGKILL. Two writers on one db unlink each other's live LSM runs (RCA a09faa6f). Retrying in 20s." >> "$LOG"
+    sleep 20
+    continue
+  fi
   rm -f "$LEIOS/db/leios/node.socket" 2>/dev/null
   echo "[supervisor $(ts)] starting leios producer :3003 (load: $(uptime | sed 's/.*load/load/'))" >> "$LOG"
   # GATE B IS BACK ON THE SHIPPED MONITOR DEFAULT (-Dcardano.bean.leios.eb.enforce=false; was true).
