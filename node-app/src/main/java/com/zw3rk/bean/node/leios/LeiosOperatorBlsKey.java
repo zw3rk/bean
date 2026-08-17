@@ -25,13 +25,22 @@ import java.io.InputStream;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
+import java.nio.file.OpenOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -276,7 +285,17 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
         .getBytes(StandardCharsets.UTF_8);
   }
 
-  /** Write {@link #toTextEnvelope()} to {@code file}, refusing to clobber an existing key. */
+  /**
+   * Write {@link #toTextEnvelope()} to {@code file}, refusing to clobber an existing key.
+   *
+   * <p>The file is created <b>owner-only ({@code 0600})</b> rather than with the ambient umask,
+   * which typically yields {@code 0644}. This file is a BLS signing scalar: anyone who can read it
+   * can forge this pool's Leios votes for as long as the key is registered on-chain. The
+   * permissions are requested at {@code CREATE_NEW} time so the key is never briefly world-readable
+   * between creation and a chmod. On a filesystem with no POSIX view the request is dropped and the
+   * umask applies — best effort, matching {@code MithrilSignerKeyStore}, which already does this
+   * for a key its own comment calls low-value.
+   */
   public void writeTo(Path file) throws IOException {
     if (Files.exists(file)) {
       throw new java.nio.file.FileAlreadyExistsException(
@@ -286,16 +305,31 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
     if (parent != null) {
       Files.createDirectories(parent);
     }
+    byte[] envelope = toTextEnvelope();
+    Set<OpenOption> opts = Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
     try {
-      Files.write(
-          file,
-          toTextEnvelope(),
-          java.nio.file.StandardOpenOption.CREATE_NEW,
-          java.nio.file.StandardOpenOption.WRITE);
+      if (file.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+        FileAttribute<Set<PosixFilePermission>> ownerOnly =
+            PosixFilePermissions.asFileAttribute(
+                EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+        try (SeekableByteChannel channel = Files.newByteChannel(file, opts, ownerOnly)) {
+          channel.write(ByteBuffer.wrap(envelope));
+        }
+      } else {
+        // No POSIX permissions to request (e.g. a plain Windows filesystem): the umask/ACL applies.
+        Files.write(file, envelope, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+      }
     } catch (NoSuchFileException missingParent) {
       throw new IOException("cannot write Leios BLS key " + file, missingParent);
     }
   }
+
+  /**
+   * The permissions {@link #writeTo} creates a key file with, where the filesystem has POSIX
+   * permissions: {@code 0600}. Exposed so a test asserts the contract rather than a literal.
+   */
+  static final Set<PosixFilePermission> KEY_FILE_PERMISSIONS =
+      Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
 
   /** Redacts the secret material; the verification key is safe to print. */
   @Override

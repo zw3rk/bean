@@ -126,6 +126,59 @@ final class LeiosOperatorBlsKeyTest {
     assertTrue(BlsVote.verifyPossessionProof(vkey, pop));
   }
 
+  // ---- BEAN-ADR-20260817-26: a signing key is not written with the bare umask
+  // -----------------
+
+  /**
+   * (-) The key file must be owner-only. Before the fix {@code writeTo} used {@code
+   * Files.write(..., CREATE_NEW, WRITE)} with no permission attribute, so it inherited the ambient
+   * umask — typically {@code 0644}. This file is a BLS signing scalar: anyone who can read it can
+   * forge this pool's Leios votes for as long as the key is registered on-chain.
+   *
+   * <p>Asserted as "no group or other bit is set", not as an exact literal, so the test states the
+   * property rather than restating the constant.
+   */
+  @Test
+  void theKeyFileIsNotReadableByGroupOrOther(@TempDir Path dir) throws IOException {
+    org.junit.jupiter.api.Assumptions.assumeTrue(
+        dir.getFileSystem().supportedFileAttributeViews().contains("posix"),
+        "POSIX permissions are the thing under test");
+
+    Path file = dir.resolve(LeiosOperatorBlsKey.FILE_NAME);
+    new LeiosOperatorBlsKey(BigInteger.valueOf(0x5eed_1234L)).writeTo(file);
+
+    java.util.Set<java.nio.file.attribute.PosixFilePermission> actual =
+        Files.getPosixFilePermissions(file);
+    for (java.nio.file.attribute.PosixFilePermission p : actual) {
+      assertFalse(
+          p.name().startsWith("GROUP_") || p.name().startsWith("OTHERS_"),
+          "a Leios BLS signing key must not be " + p + " — it forges this pool's votes");
+    }
+    assertEquals(
+        LeiosOperatorBlsKey.KEY_FILE_PERMISSIONS, actual, "the key file must be exactly 0600");
+  }
+
+  /**
+   * (+) Hardening the permissions must not change what is written: the key still loads back to the
+   * identical scalar, and the clobber guard still fires.
+   */
+  @Test
+  void theHardenedKeyFileStillLoadsAndStillRefusesToBeClobbered(@TempDir Path dir)
+      throws IOException {
+    BigInteger secret = BigInteger.valueOf(0x5eed_1234L);
+    Path file = dir.resolve(LeiosOperatorBlsKey.FILE_NAME);
+    LeiosOperatorBlsKey key = new LeiosOperatorBlsKey(secret);
+    key.writeTo(file);
+
+    assertArrayEquals(
+        key.toTextEnvelope(), Files.readAllBytes(file), "the envelope bytes are unchanged");
+    assertEquals(secret, LeiosOperatorBlsKey.loadFile(file).secretKey(), "and still load back");
+    assertThrows(
+        FileAlreadyExistsException.class,
+        () -> key.writeTo(file),
+        "the clobber guard must still fire");
+  }
+
   // ---- BEAN-ADR-20260817-13: the registration boundary verifies the proof, not just its length
   // ---
 
