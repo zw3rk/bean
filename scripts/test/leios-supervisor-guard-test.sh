@@ -250,4 +250,95 @@ grep -q 'if ! reap_marked; then' "$SUP" \
 
 printf 'PASS: reap by proof — %s, decoy untouched, SIGKILL escalation verified\n' "${slow_out##*GRACEFUL-OK-}"
 
+# ── BEAN-ADR-20260817-27a — the documented heap must be the heap that is passed ───────────────────
+# Derived comparison, not a pinned number: whatever the flag says, the comments must say the same.
+# Comment/flag drift is the defect class this file's own resolve_main_class header blames for the
+# 2026-08-03 preprod outage, and it had already recurred here (-Xmx5g documented, -Xmx3g passed).
+xmx_flag=$(grep -E '^[^#]*-Xmx' "$SUP" | sed -n 's/.*-Xmx\([0-9]*[a-zA-Z]\).*/\1/p')
+[[ $(printf '%s\n' "$xmx_flag" | grep -c .) -eq 1 ]] \
+  || fail "expected exactly one -Xmx flag in $SUP, found: $(printf '%s ' $xmx_flag)"
+xmx_docs=$(grep -E '^[[:space:]]*#.*-Xmx' "$SUP" | sed -n 's/.*-Xmx\([0-9]*[a-zA-Z]\).*/\1/p' | sort -u)
+[[ -n "$xmx_docs" ]] \
+  || fail "no comment documents -Xmx any more; the drift guard must not be neutered by deleting it"
+while read -r documented; do
+  [[ "$documented" == "$xmx_flag" ]] \
+    || fail "the comments document -Xmx$documented but the launcher passes -Xmx$xmx_flag"
+done <<<"$xmx_docs"
+
+printf 'PASS: documented heap matches the flag (-Xmx%s)\n' "$xmx_flag"
+
+# ── BEAN-ADR-20260817-27b — a respin must be noticed while the node is UP ────────────────────────
+# The refresh sits at the top of the loop and the JVM runs in the foreground, so a node that stays up
+# for two weeks never re-checks the genesis. The watcher must SIGTERM the producer on a verified
+# change — and must not touch it otherwise. Upstream is a local file:// URL, so nothing leaves the box.
+watch_body='
+  GEN_WATCH_INTERVAL=1
+  GEN_URL="file://$LEIOS/upstream.json"
+  printf "%s" "{\"systemStart\":\"2026-07-01T00:00:00Z\",\"networkMagic\":164,\"epochLength\":86400,\"securityParam\":108}" > "$LEIOS/running.json"
+  printf "%s" "{\"systemStart\":\"2026-08-07T00:00:00Z\",\"networkMagic\":164,\"epochLength\":21600,\"securityParam\":108}" > "$LEIOS/respun.json"
+  cp "$LEIOS/running.json" "$GEN"
+  /bin/bash -c "while :; do sleep 1; done" \
+    com.zw3rk.bean.node.FullNodeMain --target "$MARK" &
+  producer=$!
+  disown "$producer" 2>/dev/null || true
+  sleep 1
+  [ -n "$(marked_pids)" ] || { echo "PRECONDITION: producer not marked"; kill -9 $producer; exit 1; }
+  ( trap - EXIT; genesis_reset_watcher ) &
+  watcher=$!
+  disown "$watcher" 2>/dev/null || true
+'
+
+# Upstream still matches what the node folds: the producer must be left alone.
+set +e
+quiet_out=$(reap_child watch-quiet watch-quiet "$watch_body"'
+  cp "$LEIOS/running.json" "$LEIOS/upstream.json"
+  genesis_sha "$LEIOS/running.json" > "$LEIOS/.genesis-sha256"
+  n=0
+  while [ $n -lt 6 ]; do sleep 1; n=$((n + 1)); done
+  kill $watcher 2>/dev/null
+  kill -0 $producer 2>/dev/null || { echo "PRODUCER-RESTARTED-WITHOUT-A-RESET"; exit 1; }
+  grep -q "NETWORK RESET" "$LOG" 2>/dev/null && { echo "FALSE-RESET-LOGGED"; kill -9 $producer; exit 1; }
+  kill -9 $producer 2>/dev/null
+  echo QUIET-OK')
+quiet_rc=$?
+set -e
+[[ "$quiet_rc" -eq 0 && "$quiet_out" == *QUIET-OK* ]] \
+  || fail "the reset watcher disturbed a producer whose genesis had not changed: $quiet_out"
+
+# Upstream respun: the producer must be SIGTERMed so the loop top can wipe and re-sync.
+set +e
+reset_out=$(reap_child watch-reset watch-reset "$watch_body"'
+  cp "$LEIOS/respun.json" "$LEIOS/upstream.json"
+  genesis_sha "$LEIOS/running.json" > "$LEIOS/.genesis-sha256"
+  n=0
+  while [ $n -lt 25 ]; do
+    kill -0 $producer 2>/dev/null || break
+    sleep 1
+    n=$((n + 1))
+  done
+  # Give the watcher several more polls with the reset still unresolved: it must not keep firing.
+  sleep 5
+  kill $watcher 2>/dev/null
+  kill -0 $producer 2>/dev/null && { echo "PRODUCER-STILL-UP-AFTER-${n}s-DESPITE-A-RESPIN"; kill -9 $producer; exit 1; }
+  grep -q "NETWORK RESET while the node was UP" "$LOG" || { echo "NO-RESET-RECORDED"; exit 1; }
+  fires=$(grep -c "NETWORK RESET while the node was UP" "$LOG")
+  [ "$fires" -eq 1 ] || { echo "WATCHER-FIRED-${fires}-TIMES-FOR-ONE-RESET"; exit 1; }
+  [ -f "$GEN" ] || { echo "WATCHER-REMOVED-THE-GENESIS"; exit 1; }
+  cmp -s "$GEN" "$LEIOS/running.json" || { echo "WATCHER-SWAPPED-THE-GENESIS-ITSELF"; exit 1; }
+  [ "$(cat "$LEIOS/.genesis-sha256")" = "$(genesis_sha "$LEIOS/running.json")" ] \
+    || { echo "WATCHER-MOVED-THE-SHA-MARKER"; exit 1; }
+  echo "RESET-OK-${n}s"')
+reset_rc=$?
+set -e
+[[ "$reset_rc" -eq 0 && "$reset_out" == *RESET-OK* ]] \
+  || fail "a respin while the node was up did not reach the producer: $reset_out"
+
+grep -q '( trap - EXIT; genesis_reset_watcher ) &' "$SUP" \
+  || fail "genesis_reset_watcher is defined but never started"
+grep -Fq 'GEN_WATCH_INTERVAL=0' "$SUP" \
+  || fail "the reset watcher has no documented off switch"
+
+printf 'PASS: reset watcher fires on a respin (%s) and leaves an unchanged genesis alone\n' \
+  "${reset_out##*RESET-OK-}"
+
 printf 'PASS: leios supervisor guards\n'

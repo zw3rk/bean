@@ -212,6 +212,59 @@ reap_marked() {
   return 1
 }
 
+# ── GENESIS RESET WATCHER ────────────────────────────────────────────────────────────────────────
+# The genesis refresh sits at the TOP of the supervise loop and the JVM runs in the FOREGROUND, so a
+# node that stays up for two weeks never re-checks the genesis: the reset detector cannot fire during
+# the window it exists to cover. Musashi respins every couple of weeks, and the 2026-08-07 multi-day
+# outage was exactly this node folding a dead network's genesis.
+#
+# This watcher runs for the life of the supervisor and deliberately does almost nothing. It NEVER
+# writes $GEN, never touches the sha markers and never deletes anything: on a verified change it only
+# SIGTERMs the producer, and the resulting exit drops into the loop top where the single existing
+# refresh+wipe path does that work under the usual serialisation. Requirements before it will restart
+# a forging producer: the download succeeded, genesis_reject_reason accepted it (so a truncated fetch
+# or another network's magic cannot trigger a restart), its bytes differ from the sha the node is
+# folding, and the NEXT poll agrees — one anomalous fetch is not enough.
+#
+# Known bound: the loop-top refresh is itself gated on $GEN being older than 30 min, so if the node
+# happened to restart in the last half hour the wipe waits for the following poll. Costs one extra
+# restart in that window; it cannot leave the reset undetected, because the sha marker still differs.
+# GEN_WATCH_INTERVAL=0 disables the watcher without a redeploy.
+GEN_WATCH_INTERVAL=${GEN_WATCH_INTERVAL:-1800}
+genesis_reset_watcher() {
+  local tmp=$GEN.watch seen='' acted='' sha='' recorded=''
+  while true; do
+    sleep "$GEN_WATCH_INTERVAL"
+    rm -f "$tmp" 2>/dev/null
+    if ! curl -fsSL -m 30 --retry 4 --retry-delay 5 --retry-connrefused -o "$tmp" "$GEN_URL" 2>/dev/null; then
+      seen=''; continue
+    fi
+    if ! genesis_reject_reason "$tmp" >/dev/null; then
+      seen=''; continue
+    fi
+    sha=$(genesis_sha "$tmp")
+    recorded=$(cat "$LEIOS/.genesis-sha256" 2>/dev/null | tr -d '[:space:]')
+    if [ -z "$sha" ] || [ -z "$recorded" ] || [ "$sha" = "$recorded" ]; then
+      seen=''; continue
+    fi
+    if [ "$sha" != "$seen" ]; then
+      seen=$sha; continue            # first sighting: wait for the next poll to agree
+    fi
+    # Act ONCE per (upstream, running) pair. The loop-top refresh owns everything after the SIGTERM,
+    # and it sleeps 20 s before it runs; without this the watcher SIGTERMs the producer again on every
+    # poll until the wipe lands. Worse, if the refresh cannot download at all, an unbounded watcher
+    # would restart a producer hourly forever while fixing nothing. Either side of the pair changing —
+    # a further respin upstream, or the wipe recording a new sha — arms it again.
+    if [ "$sha:$recorded" = "$acted" ]; then
+      continue
+    fi
+    acted="$sha:$recorded"
+    echo "[supervisor $(ts)] NETWORK RESET while the node was UP — upstream genesis sha256 $sha, the node is folding $recorded. SIGTERM the producer so the loop-top refresh can wipe and re-sync." >> "$LOG"
+    reap_marked || echo "[supervisor $(ts)] !!! reset watcher could not reap the producer; the loop-top refresh will retry" >> "$LOG"
+    seen=''
+  done
+}
+
 # ── SINGLE-INSTANCE GUARD ────────────────────────────────────────────────────────────────────────
 # $PIDFILE used to be written here and never read again: no flock, no self-check, no trap. Two
 # supervisors is then not a cosmetic problem but a self-sustaining outage — B's reap kills A's JVM,
@@ -273,6 +326,22 @@ MAIN_CLASS="$(resolve_main_class "$BUNDLE" 2>>"$LOG")" || {
   echo "[supervisor $(ts)] FATAL: cannot resolve producer main class for bundle $BUNDLE — refusing to start (see $LOG)" >> "$LOG"
   exit 1
 }
+
+case "$GEN_WATCH_INTERVAL" in
+  ''|*[!0-9]*)
+    echo "[supervisor $(ts)] GEN_WATCH_INTERVAL='$GEN_WATCH_INTERVAL' is not a number — using 1800s" >> "$LOG"
+    GEN_WATCH_INTERVAL=1800 ;;
+esac
+if [ "$GEN_WATCH_INTERVAL" -gt 0 ]; then
+  # `trap - EXIT` at the CALL SITE: the supervisor's on_exit releases the pid file and belongs to the
+  # supervisor alone. $$ is the parent's pid inside a subshell, so an inherited EXIT trap here would
+  # let the watcher's exit unlink a live claim.
+  ( trap - EXIT; genesis_reset_watcher ) &
+  WATCHER_PID=$!
+  echo "[supervisor $(ts)] genesis reset watcher started (pid $WATCHER_PID, every ${GEN_WATCH_INTERVAL}s)" >> "$LOG"
+else
+  echo "[supervisor $(ts)] genesis reset watcher DISABLED (GEN_WATCH_INTERVAL=0) — a Musashi respin will go unnoticed until the node next exits" >> "$LOG"
+fi
 
 while true; do
   # Genesis refresh (reset-aware). Musashi resets every couple of weeks — on a change, wipe THIS
@@ -365,7 +434,10 @@ while true; do
   # fold instantly, so the node follows, forges and votes again.
   # This does NOT fix the underlying EB-tx divergence — it removes the stall that divergence causes.
   # Re-flip to =true only after the cascade root cause is fixed and re-soaked.
-  # -Xmx5g + free-ratio/periodic-GC mirror the preprod node so 3 JVMs coexist on 16 GB.
+  # -Xmx3g + free-ratio/periodic-GC keep 3 JVMs coexisting on the 16 GB box. This number MUST equal
+  # the flag below — it said -Xmx5g while the flag passed -Xmx3g, and comment/flag drift is the exact
+  # defect class resolve_main_class's own header blames for the 2026-08-03 preprod outage. Pinned by
+  # scripts/test/leios-supervisor-guard-test.sh, which compares the documented value to the flag.
   # --db-dir db/leios ⇒ chain db + utxo + overlay + praos-nonce + socket all under ~/bean/leios/db/leios.
   # MULTI-PEER FOLLOW (the fix for the single-peer follow-stall lag that orphans forged blocks): the
   # `--target` single-peer NodeFollower.follow lacks stall recovery — one fragile upstream oscillates
