@@ -126,7 +126,10 @@ for variable in CARDANO_BEAN_LIBSODIUM CARDANO_BEAN_LIBBLST CARDANO_BEAN_LIBSECP
 done
 
 cd "$ROOT"
-"$GRADLE" --no-daemon :node-app:installDist --max-workers=1 --console=plain
+# -PbeanCutSha binds the jars to $SOURCE_SHA. Without it build.gradle.kts falls back to
+# 0.0.0-unpublished while VERSION below, the archive name and provenance.properties are all derived
+# from --source-sha regardless — so the bundle would CLAIM a cut it does not contain.
+"$GRADLE" --no-daemon -PbeanCutSha="$SOURCE_SHA" :node-app:installDist --max-workers=1 --console=plain
 DISTLIB="$ROOT/node-app/build/install/node-app/lib"
 [[ -d "$DISTLIB" ]] || fail "node-app installDist produced no runtime lib directory"
 

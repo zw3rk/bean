@@ -96,6 +96,37 @@ else
   note_pass "-PbeanCutSha not matching HEAD fails configuration"
 fi
 
+# 5) Every installDist CALL SITE must bind the cut coordinate. Cases 1-4 prove the build honours
+#    -PbeanCutSha; nothing proved the scripts pass it. That gap is not "untraceable jars", it is
+#    MISLABELED ones: the staging pipeline derives the archive name and provenance.properties
+#    `version=` from --source-sha independently of the build, so omitting the flag ships
+#    node-app-0.0.0-unpublished.jar inside cardano-bean-node-0.1.0-cut.<sha12>-<os>-<arch>.tar.gz
+#    whose provenance claims the cut. The bundle's own jar check (stage-local-node-distribution.sh
+#    "installDist omitted its application jar") globs node-app*.jar and so matches either name, and
+#    the verifier only re-derives VERSION from the same --source-sha — no downstream gate compares
+#    the jar names to the declared version. Asserting the invariant over every call site, rather
+#    than one script, also covers call sites added later.
+strip_comments() { sed 's/^[[:space:]]*#.*$//' "$1"; }
+join_continuations() {
+  awk '{ while (sub(/\\[[:space:]]*$/, "")) { if ((getline next_line) > 0) $0 = $0 next_line; else break } print }'
+}
+missing=
+while IFS= read -r script; do
+  while IFS= read -r line; do
+    # Only real Gradle invocations: `installDist` also appears in diagnostics and echo strings,
+    # which carry no gradle token and must not be flagged.
+    printf '%s' "$line" | grep -Eq '(\$\{?GRADLE\}?)|((^|[[:space:]"])gradle([[:space:]"]|$))' || continue
+    printf '%s' "$line" | grep -q 'installDist' || continue
+    printf '%s' "$line" | grep -q 'PbeanCutSha' && continue
+    missing="$missing${missing:+ }${script#"$ROOT"/}"
+  done < <(strip_comments "$script" | join_continuations)
+done < <(find "$ROOT/scripts" -maxdepth 1 -type f -name '*.sh' | sort)
+if [ -z "$missing" ]; then
+  note_pass "every installDist call site under scripts/ passes -PbeanCutSha"
+else
+  note_fail "installDist without -PbeanCutSha (ships 0.0.0-unpublished jars under a cut-named archive): $missing"
+fi
+
 if [ "$fails" -ne 0 ]; then
   printf 'FAIL: artifact-version-provenance self-test: %d failure(s)\n' "$fails" >&2
   exit 1

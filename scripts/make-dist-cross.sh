@@ -16,12 +16,19 @@ cd "$ROOT"
 
 command -v gradle >/dev/null || { echo "run inside the nix dev shell (make dist-linux-aarch64)" >&2; exit 2; }
 
-VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo dev)"
+# The jars must carry the commit the bundle name claims. build.gradle.kts accepts -PbeanCutSha only
+# when it equals HEAD and falls back to 0.0.0-unpublished when it is absent, so without the flag this
+# script shipped 0.0.0-unpublished jars inside a $(git describe)-named zip. A dirty tree cannot be
+# labelled honestly at all, so it is refused rather than shipped under a commit it does not match.
+[ -z "$(git status --porcelain)" ] \
+  || { echo "refusing to cross-build a dirty tree: the bundle would claim a commit it does not contain" >&2; exit 1; }
+SOURCE_SHA="$(git rev-parse HEAD)"
+VERSION="$(git describe --tags --always 2>/dev/null || echo dev)"
 NAME="cardano-bean-$VERSION-linux-aarch64"
 OUT="dist/$NAME"
 
 echo "▶ [1/4] building the application jars (installDist; architecture-neutral)…"
-gradle :node-app:installDist -q
+gradle -PbeanCutSha="$SOURCE_SHA" :node-app:installDist -q
 DISTLIB="node-app/build/install/node-app/lib"
 [ -d "$DISTLIB" ] || { echo "installDist produced no lib/ at $DISTLIB" >&2; exit 1; }
 echo "    $(find "$DISTLIB" -name '*.jar' | wc -l | tr -d ' ') jars"
