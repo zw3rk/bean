@@ -134,9 +134,11 @@ class UplcFlatDecoderTest {
 
   @Test
   void roundtripConstr() {
-    // (program 1.0.0 (constr 0 (con integer 1) (con integer 2)))
+    // (program 1.1.0 (constr 0 (con integer 1) (con integer 2)))
+    // Constr is a sums-of-products term, so it requires 1.1.0 — the fixture said 1.0.0, which the
+    // node rejects at script deserialization (see Regression_flat_constr_case_version_gate).
     UplcAst.Program orig = new UplcAst.Program(
-        new UplcAst.Version(1, 0, 0),
+        new UplcAst.Version(1, 1, 0),
         new UplcAst.Term.Constr(java.math.BigInteger.ZERO, List.of(
             new UplcAst.Term.Constant(
                 new UplcAst.Const.IntegerValue(BigInteger.ONE)),

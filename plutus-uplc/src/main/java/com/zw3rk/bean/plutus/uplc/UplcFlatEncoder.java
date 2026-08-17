@@ -182,7 +182,8 @@ public final class UplcFlatEncoder {
       }
       case UplcAst.Term.Constr(java.math.BigInteger tag, var fields) -> {
         w.writeBits(8, 4);
-        w.writeNatural(tag.longValueExact());
+        // Word64: longValueExact() threw for a legal tag in [2^63, 2^64).
+        w.writeNatural(tag);
         encodeTermList(w, fields);
       }
       case UplcAst.Term.Case(var scrutinee, var branches) -> {

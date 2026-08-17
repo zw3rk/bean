@@ -73,6 +73,10 @@ public final class UplcFlatDecoder {
   private static UplcAst.Program decodeProgram(byte[] bytes) {
     FlatReader r = new FlatReader(bytes);
     UplcAst.Version version = decodeVersion(r);
+    // Term decoding is version-sensitive (Constr/Case are 1.1.0+), so publish the header version on
+    // the reader before descending. Reading it and then discarding it let the on-chain path accept
+    // sums-of-products terms in a 1.0.0 program that cardano-node rejects.
+    r.version = version;
     UplcAst.Term term = decodeTerm(r, false);
     r.requireEndAfterFiller(); // U-4: reject trailing bytes (RemainderError)
     return new UplcAst.Program(version, term);
@@ -86,8 +90,33 @@ public final class UplcFlatDecoder {
     int bitPos; // 0-7
     int termDepth; // current term-nesting depth (U-1 guard)
 
+    /**
+     * The program's declared UPLC version, set once the header is decoded. Term decoding needs it
+     * because the sums-of-products terms (Constr/Case) exist only from 1.1.0 — see {@link
+     * #supportsSumsOfProducts()}.
+     */
+    UplcAst.Version version;
+
     FlatReader(byte[] buf) {
       this.buf = buf;
+    }
+
+    /**
+     * Whether the declared version admits Constr/Case. The textual parser enforces the same rule
+     * (UplcParser.parseConstr); before this, the flat path — the ON-CHAIN path — did not, so a 1.0.0
+     * script carrying Constr decoded and evaluated here while cardano-node rejected it at script
+     * deserialization.
+     */
+    boolean supportsSumsOfProducts() {
+      return version != null
+          && (version.major() > 1 || (version.major() == 1 && version.minor() >= 1));
+    }
+
+    void requireSumsOfProducts(String term) {
+      if (!supportsSumsOfProducts()) {
+        throw new IllegalArgumentException(
+            "flat: " + term + " requires UPLC version >= 1.1.0, got " + version);
+      }
     }
 
     /** Enter a nested term; fail closed past {@link #MAX_TERM_DEPTH}. */
@@ -135,6 +164,20 @@ public final class UplcFlatDecoder {
         power = power.multiply(base);
       }
       return result;
+    }
+
+    /**
+     * Read a natural that must fit an unsigned 64-bit field. Upstream's Constr tag is a {@code
+     * Word64}, so the signed-long bound {@link #readNaturalLong()} applies would reject a legal tag
+     * in [2^63, 2^64) — bean rejecting a script the reference evaluates is as much a divergence as
+     * accepting one.
+     */
+    BigInteger readNaturalWord64() {
+      BigInteger n = readNatural();
+      if (n.bitLength() > 64) {
+        throw new IllegalArgumentException("flat: natural too large for an unsigned 64-bit field");
+      }
+      return n;
     }
 
     long readNaturalLong() {
@@ -242,11 +285,14 @@ public final class UplcFlatDecoder {
         yield new UplcAst.Term.Builtin(builtinIdx);
       }
       case 8 -> { // CONSTR
-        long constrTag = r.readNaturalLong();
+        r.requireSumsOfProducts("constr");
+        // Word64, not a signed long: a tag in [2^63, 2^64) is legal upstream.
+        BigInteger constrTag = r.readNaturalWord64();
         List<UplcAst.Term> fields = decodeTermList(r);
-        yield new UplcAst.Term.Constr(java.math.BigInteger.valueOf(constrTag), fields);
+        yield new UplcAst.Term.Constr(constrTag, fields);
       }
       case 9 -> { // CASE
+        r.requireSumsOfProducts("case");
         // Upstream `Flat`: Case arg cs = tag9 ‖ encode arg ‖ encode cs, where cs :: [Term] is the
         // ordinary cons-bit list (1‖term … 0) — exactly a Constr's field list, NOT a
         // length-prefixed
