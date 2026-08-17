@@ -88,7 +88,52 @@ public final class EnforcementPosture {
   }
 
   /**
-   * Render the posture banner.
+   * The fatal-boot message for a validation layer the {@code enforce} posture claims but the wiring
+   * does not provide (A-HIGH-14). A swallowed {@code HeaderMonitor} construction failure left
+   * {@code headerMonitor = null} while the banner still read "enforce (halts)": no header
+   * validation on the follow path, the tip-divergence forge gate skipped, and {@code
+   * resolveFollowEpochNonce(null, …)} returning null so the producer self-maintains η from the
+   * snapshot seed — every forged block then carries a wrong η and is rejected, silently, forever.
+   * Under enforce the boot must abort instead; monitor mode may degrade, but {@link #banner} then
+   * says so.
+   *
+   * @param layer the layer name (e.g. {@code "Praos header validation (HeaderMonitor)"})
+   * @param detail why it is not wired (usually the swallowed exception)
+   */
+  public static String unwiredUnderEnforceMessage(String layer, String detail) {
+    return "enforce posture requires "
+        + layer
+        + ", which is NOT wired: "
+        + detail
+        + " — refusing to boot rather than reporting \"enforce (halts)\" while validating nothing"
+        + " (a producer with no header monitor also loses the tip-divergence forge gate and its"
+        + " follow-η source, so every block it forges carries a wrong η and is rejected). Run with"
+        + " --monitor (or BEAN_ENFORCE_VALIDATION=0) to boot degraded on purpose.";
+  }
+
+  /**
+   * Fail closed on a validation layer the {@code enforce} posture claims but the wiring cannot
+   * provide (A-HIGH-14). Under enforce an unwired layer throws {@link IllegalStateException}
+   * (message from {@link #unwiredUnderEnforceMessage}, cause preserved) so the boot aborts; in
+   * monitor mode it returns and the node may run degraded — {@link #banner} reports the layer OFF.
+   *
+   * @param enforce the resolved enforce posture
+   * @param layer the layer name (e.g. {@code "Praos header validation (HeaderMonitor)"})
+   * @param wired whether the layer's object was actually constructed
+   * @param cause the failure that prevented construction (may be null)
+   */
+  public static void requireWiredUnderEnforce(
+      boolean enforce, String layer, boolean wired, Throwable cause) {
+    if (!wired && enforce) {
+      throw new IllegalStateException(
+          unwiredUnderEnforceMessage(layer, String.valueOf(cause)), cause);
+    }
+  }
+
+  /**
+   * Render the posture banner from the flag alone, assuming both follow-path validators are wired.
+   * Prefer {@link #banner(boolean, boolean, int, boolean, boolean, boolean)} at a real call site:
+   * the flag is a request, the wiring is the fact (A-HIGH-14).
    *
    * @param enforce the {@code BEAN_ENFORCE_VALIDATION} / {@code --enforce-validation} flag
    * @param multiPeer whether the follow runs the multi-peer diffusion layer ({@code
@@ -99,11 +144,37 @@ public final class EnforcementPosture {
    */
   public static String banner(
       boolean enforce, boolean multiPeer, int peerCount, boolean phase2Enforce) {
-    String headerSingle = enforce ? "enforce (halts)" : "monitor";
+    return banner(enforce, multiPeer, peerCount, phase2Enforce, true, true);
+  }
+
+  /**
+   * Render the posture banner from the ACTUAL wiring (A-HIGH-14). The {@code enforce} flag is only
+   * a request: the single-peer header layer enforces nothing without a {@link HeaderMonitor}, and
+   * the follow phase-1/phase-2 layers enforce nothing without a {@link BlockValidator} (null unless
+   * the three snapshot inputs are all present). The banner must report the layer as OFF in that
+   * case — an operator who reads "enforce (halts)" off an unwired layer has no way to see that the
+   * node validates nothing.
+   *
+   * @param headerMonitorWired whether a {@link HeaderMonitor} is wired into the single-peer follow
+   * @param blockValidatorWired whether a {@link BlockValidator} is wired into the follow path
+   */
+  public static String banner(
+      boolean enforce,
+      boolean multiPeer,
+      int peerCount,
+      boolean phase2Enforce,
+      boolean headerMonitorWired,
+      boolean blockValidatorWired) {
+    String unwired = "OFF (not wired — no validation)";
+    String headerSingle = !headerMonitorWired ? unwired : enforce ? "enforce (halts)" : "monitor";
     String headerMulti = "enforce (de-peers)"; // PeerHeaderValidator is always enforce-mode
-    String phase1Follow = enforce ? "enforce (halts)" : "monitor";
+    String phase1Follow = !blockValidatorWired ? unwired : enforce ? "enforce (halts)" : "monitor";
     // HE-C6: phase-2 follow path now enforces under the posture; honest monitor caveat when off.
-    String phase2Follow = phase2Enforce ? "enforce (halts)" : "MONITOR-only (trusts is_valid)";
+    // Both follow-path phases live on the BlockValidator, so an unwired validator turns BOTH off.
+    String phase2Follow =
+        !blockValidatorWired
+            ? unwired
+            : phase2Enforce ? "enforce (halts)" : "MONITOR-only (trusts is_valid)";
     String topology =
         multiPeer
             ? ("multi-peer (" + peerCount + " peer" + (peerCount == 1 ? "" : "s") + ")")
@@ -122,10 +193,26 @@ public final class EnforcementPosture {
         .append('\n');
     b.append(" phase-1  : follow ").append(phase1Follow).append("  |  mempool enforce\n");
     b.append(" phase-2  : follow ").append(phase2Follow).append("  |  mempool enforce\n");
+    // A-HIGH-14: never let an unwired layer hide behind the flag. Name it, on its own line.
+    if (!headerMonitorWired || !blockValidatorWired) {
+      b.append(" ⚠ UNWIRED: ")
+          .append(headerMonitorWired ? "" : "no Praos header monitor")
+          .append(!headerMonitorWired && !blockValidatorWired ? " and " : "")
+          .append(blockValidatorWired ? "" : "no phase-1/phase-2 block validator")
+          .append(" on the follow path — that layer validates NOTHING, whatever the flag asks for")
+          .append(headerMonitorWired ? ".\n" : " (a producer also loses its follow-η source).\n");
+    }
     if (enforce) {
-      b.append(" note     : header + phase-1")
-          .append(phase2Enforce ? " + phase-2" : "")
-          .append(" enforce is DEFAULT-ON (rejects divergences). Kill-switch:")
+      b.append(" note     : ")
+          .append(headerMonitorWired ? "header" : "")
+          .append(headerMonitorWired && blockValidatorWired ? " + " : "")
+          .append(blockValidatorWired ? "phase-1" : "")
+          .append(blockValidatorWired && phase2Enforce ? " + phase-2" : "")
+          .append(
+              headerMonitorWired || blockValidatorWired
+                  ? " enforce is DEFAULT-ON (rejects divergences)."
+                  : "no follow-path layer enforces — nothing is wired.")
+          .append(" Kill-switch:")
           .append(" BEAN_ENFORCE_VALIDATION=0 or --monitor reverts to monitor mode")
           .append(phase2Enforce ? " (phase-2 alone: -Dcardano.bean.phase2.enforce=false)" : "")
           .append(".\n");
@@ -143,5 +230,23 @@ public final class EnforcementPosture {
   public static void print(
       boolean enforce, boolean multiPeer, int peerCount, boolean phase2Enforce) {
     System.out.println(banner(enforce, multiPeer, peerCount, phase2Enforce));
+  }
+
+  /** Print the wiring-derived {@link #banner} to stdout — the real startup self-report. */
+  public static void print(
+      boolean enforce,
+      boolean multiPeer,
+      int peerCount,
+      boolean phase2Enforce,
+      boolean headerMonitorWired,
+      boolean blockValidatorWired) {
+    System.out.println(
+        banner(
+            enforce,
+            multiPeer,
+            peerCount,
+            phase2Enforce,
+            headerMonitorWired,
+            blockValidatorWired));
   }
 }

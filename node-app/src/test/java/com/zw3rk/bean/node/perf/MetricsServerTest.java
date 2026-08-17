@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.perf;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
@@ -116,6 +117,68 @@ final class MetricsServerTest {
                   .build(),
               HttpResponse.BodyHandlers.ofString());
       assertEquals(500, resp.statusCode());
+    }
+  }
+
+  @Test
+  void bindsLoopbackByDefault() throws Exception {
+    // A-MED-19: the endpoint is UNAUTHENTICATED producer telemetry (tip, adoption/propagation CDFs,
+    // per-peer ingest liveness) and it used to be created with the WILDCARD-address
+    // `new InetSocketAddress(port)` constructor — so --metrics-port published it on every interface
+    // the host is on, while the startup line advertised `http://localhost:PORT/metrics`. The
+    // default bind must be loopback, and the server must be able to say what it really bound.
+    try (MetricsServer server = new MetricsServer(0, MetricsServerTest::sample)) {
+      assertTrue(
+          server.boundAddress().getAddress().isLoopbackAddress(),
+          "default bind must be loopback, not the wildcard address: " + server.boundAddress());
+      assertFalse(
+          server.boundAddress().getAddress().isAnyLocalAddress(),
+          "the wildcard address is exactly the defect: " + server.boundAddress());
+      assertFalse(server.exposedOffBox(), "a loopback bind needs no firewall rule");
+      assertTrue(server.endpoint().endsWith(":" + server.port()), server.endpoint());
+    }
+  }
+
+  @Test
+  void anExplicitBindHostIsTheOffBoxOptIn() throws Exception {
+    // Exposing the endpoint stays possible — but only deliberately, and the server then reports the
+    // REAL bind address so the startup line can state it (and warn) instead of saying "localhost".
+    try (MetricsServer server = new MetricsServer(0, "0.0.0.0", MetricsServerTest::sample)) {
+      assertTrue(
+          server.boundAddress().getAddress().isAnyLocalAddress(),
+          "an explicit 0.0.0.0 bind must be honoured: " + server.boundAddress());
+      assertTrue(server.exposedOffBox(), "a non-loopback bind must announce that it is off-box");
+      // The JDK may report the dual-stack wildcard as the IPv6 ANY address; either way the endpoint
+      // names the real bind and the real port, and an IPv6 literal is bracketed for the URL.
+      assertTrue(server.endpoint().endsWith(":" + server.port()), server.endpoint());
+      assertFalse(server.endpoint().contains("localhost"), server.endpoint());
+    }
+  }
+
+  @Test
+  void aBlankBindHostFallsBackToLoopback() throws Exception {
+    // An unset/blank BEAN_METRICS_BIND must never widen the bind (the `--peers ""` shape).
+    try (MetricsServer server = new MetricsServer(0, "  ", MetricsServerTest::sample)) {
+      assertTrue(
+          server.boundAddress().getAddress().isLoopbackAddress(),
+          "a blank bind host is 'unset', not 'all interfaces': " + server.boundAddress());
+    }
+  }
+
+  @Test
+  void loopbackBoundServerStillServesTheScraper() throws Exception {
+    // (+) the safe default does not break local scraping — the deployed path is a scraper reaching
+    // the endpoint over loopback (or an SSH/vSwitch forward), which still gets a 200.
+    try (MetricsServer server = new MetricsServer(0, MetricsServerTest::sample);
+        HttpClient client = HttpClient.newHttpClient()) {
+      server.start();
+      HttpResponse<String> resp =
+          client.send(
+              HttpRequest.newBuilder(URI.create("http://" + server.endpoint() + "/metrics"))
+                  .build(),
+              HttpResponse.BodyHandlers.ofString());
+      assertEquals(200, resp.statusCode());
+      assertTrue(resp.body().contains("bean_blocks_adopted_total 3"), resp.body());
     }
   }
 }

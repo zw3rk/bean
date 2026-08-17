@@ -22,6 +22,7 @@ import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
 import com.zw3rk.bean.observability.Cdf;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -41,8 +42,34 @@ public final class MetricsServer implements AutoCloseable {
 
   private final HttpServer server;
 
+  /**
+   * Bind {@code /metrics} on <b>loopback only</b> — the safe default (A-MED-19). This endpoint is
+   * unauthenticated telemetry (tip, adoption/propagation CDFs, per-peer ingest liveness), and it
+   * used to be created with the WILDCARD-address {@code InetSocketAddress(port)} constructor, so
+   * {@code --metrics-port 9100} published a producer's telemetry on every interface the host is on
+   * while the startup line advertised {@code http://localhost:9100/metrics} — inviting the operator
+   * to skip the firewall rule. Use {@link #MetricsServer(int, String, Supplier)} to expose it
+   * deliberately.
+   */
   public MetricsServer(int port, Supplier<Snapshot> snapshot) throws IOException {
-    server = HttpServer.create(new InetSocketAddress(port), 0);
+    this(port, null, snapshot);
+  }
+
+  /**
+   * As {@link #MetricsServer(int, Supplier)}, with an explicit bind interface.
+   *
+   * @param bindHost the interface to bind — null/blank ⇒ loopback only (the default); otherwise the
+   *     operator's explicit off-box opt-in (e.g. a private-vSwitch address, or {@code 0.0.0.0} for
+   *     every interface). The caller must state the real bind address at startup ({@link
+   *     #endpoint()}) rather than a hardcoded {@code localhost}.
+   */
+  public MetricsServer(int port, String bindHost, Supplier<Snapshot> snapshot) throws IOException {
+    server =
+        HttpServer.create(
+            bindHost == null || bindHost.isBlank()
+                ? new InetSocketAddress(InetAddress.getLoopbackAddress(), port)
+                : new InetSocketAddress(bindHost.trim(), port),
+            0);
     server.createContext(
         "/metrics",
         exchange -> {
@@ -77,6 +104,26 @@ public final class MetricsServer implements AutoCloseable {
   /** The bound port (useful when constructed with port 0). */
   public int port() {
     return server.getAddress().getPort();
+  }
+
+  /** The address the endpoint is ACTUALLY bound to — loopback unless a bind host was named. */
+  public InetSocketAddress boundAddress() {
+    return server.getAddress();
+  }
+
+  /**
+   * {@code host:port} of the real bind, for an honest startup line (never a hardcoded host). An
+   * IPv6 literal is bracketed so the line is a usable URL authority.
+   */
+  public String endpoint() {
+    InetSocketAddress bound = server.getAddress();
+    String host = bound.getAddress().getHostAddress();
+    return (host.indexOf(':') >= 0 ? "[" + host + "]" : host) + ":" + bound.getPort();
+  }
+
+  /** Whether the endpoint is reachable off-box (i.e. the operator needs a firewall rule). */
+  public boolean exposedOffBox() {
+    return !server.getAddress().getAddress().isLoopbackAddress();
   }
 
   public void start() {

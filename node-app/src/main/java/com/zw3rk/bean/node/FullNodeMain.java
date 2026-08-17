@@ -215,6 +215,38 @@ public final class FullNodeMain {
   /** Origin point for a snapshot-less (from-genesis) net — the follow + UTxO start at slot 0. */
   private static final LedgerPoint GENESIS_POINT = new LedgerPoint(0, new byte[32]);
 
+  /** One named, failure-capable step of the ordered node shutdown (A-MED-22). */
+  record ShutdownStep(String what, Runnable action) {}
+
+  /**
+   * Run the ordered shutdown steps with <b>per-step isolation</b> (A-MED-22): a failure in one step
+   * is logged and can never skip the steps after it. The node's shutdown hook ran five
+   * failure-capable steps unguarded, so a transient {@code persistUpTo} throw (which the periodic
+   * checkpoint path explicitly guards and retries) killed the hook thread and left {@code
+   * chainDb.close()}, {@code ebTxStore.close()} and {@code rawUtxo.close()} unrun — an unclean
+   * ImmutableDb close, an unflushed last-k sidecar and #193 EB sidecar, and a staler resume next
+   * boot. Order is preserved: the steps run exactly as listed, so the stores still close after the
+   * final checkpoints.
+   *
+   * <p>{@code Error} is caught alongside {@code RuntimeException} deliberately — this is the last
+   * code to run before the JVM exits, so even an unexpected {@code Error} in one step must not cost
+   * us the remaining flushes and closes.
+   *
+   * @return the number of steps that failed (0 on a fully clean shutdown)
+   */
+  static int runIsolatedShutdownSteps(List<ShutdownStep> steps) {
+    int failed = 0;
+    for (ShutdownStep step : steps) {
+      try {
+        step.action().run();
+      } catch (RuntimeException | Error e) {
+        failed++;
+        System.err.println("shutdown step failed (" + step.what() + "): " + e);
+      }
+    }
+    return failed;
+  }
+
   /**
    * A sentry observer for {@link AdmissionMode#LENIENT}: log every non-accepted submission (the raw
    * verdict, tx id when decodable, and reason) to stderr instead of dropping it silently. The door
@@ -584,8 +616,27 @@ public final class FullNodeMain {
               SnapshotLoader.loadEpoch(snapshotStateBytes),
               enforceValidation ? "enforce — rejects diverging headers" : "monitor");
         } catch (RuntimeException e) {
-          System.err.println("Praos header monitor disabled: " + e);
+          // A-HIGH-14: under the enforce posture a monitor that cannot be built is FATAL.
+          // Swallowing it to null left the node with no header validation, no tip-divergence forge
+          // gate, and no follow-η source (resolveFollowEpochNonce(null, …) ⇒ the producer
+          // self-maintains η from the snapshot seed, so every block it forges carries a wrong η and
+          // is rejected) — all while the banner read "enforce (halts)". Monitor mode may still
+          // degrade, but the banner then says so.
+          EnforcementPosture.requireWiredUnderEnforce(
+              enforceValidation, "Praos header validation (HeaderMonitor)", false, e);
+          System.err.println(
+              "Praos header monitor disabled (MONITOR mode — the follow path will NOT validate"
+                  + " headers): "
+                  + e);
         }
+      } else {
+        // No wall-clock system start for this network magic ⇒ no HeaderMonitor at all. Not fatal
+        // (the devnet/Leios magics legitimately run without one), but it must never be silent: the
+        // banner reports the layer UNWIRED, and this line names it at the point of the decision.
+        System.err.printf(
+            "⚠ no Praos header monitor for network magic %d (no known system start) — the follow"
+                + " path does NOT validate headers on this network%n",
+            target.magic());
       }
     } else if (cfg.leiosWire() != NodeConfig.LeiosWire.NONE
         && snapshotUtxo != null
@@ -996,59 +1047,118 @@ public final class FullNodeMain {
       // thread logs the one-line summary. All null (and zero overhead) when the port is 0. Declared
       // final here so the shutdown hook can close them.
       final LiveMetrics liveMetrics = metricsPort > 0 ? new LiveMetrics(2048) : null;
+      // A-MED-19: bind LOOPBACK unless --metrics-bind/BEAN_METRICS_BIND names an interface. The
+      // endpoint is unauthenticated producer telemetry; it used to bind the wildcard address while
+      // this line advertised `localhost`, inviting the operator to skip the firewall rule.
       final MetricsServer metricsServer =
-          liveMetrics != null ? new MetricsServer(metricsPort, liveMetrics::snapshot) : null;
+          liveMetrics != null
+              ? new MetricsServer(metricsPort, cfg.metricsBind(), liveMetrics::snapshot)
+              : null;
       if (liveMetrics != null) {
         liveMetrics.start();
         metricsServer.start();
         NodeBootstrap.startSummaryLoop(liveMetrics, running::get);
         System.out.printf(
-            "📈 live metrics on http://localhost:%d/metrics (one-line summary every 10s)%n",
-            metricsServer.port());
+            "📈 live metrics on http://%s/metrics (one-line summary every 10s)%n",
+            metricsServer.endpoint());
+        if (metricsServer.exposedOffBox()) {
+          System.err.printf(
+              "⚠ metrics endpoint %s is UNAUTHENTICATED and reachable off-box (--metrics-bind) —"
+                  + " firewall it to the scraper%n",
+              metricsServer.endpoint());
+        }
       }
       Path servedSocket = socket;
+      // The Mithril signer stops FIRST, from inside this hook, instead of registering a second
+      // unordered hook of its own — unordered hooks run CONCURRENTLY, so the signer could read a
+      // closing ImmutableDb (A-MED-22, related Low). Set by the signer start-up below; a node
+      // without the signer leaves it null and the step is a no-op.
+      final java.util.concurrent.atomic.AtomicReference<Runnable> mithrilSignerStop =
+          new java.util.concurrent.atomic.AtomicReference<>();
       Runtime.getRuntime()
           .addShutdownHook(
               new Thread(
                   () -> {
                     running.set(false);
-                    if (metricsServer != null) {
-                      metricsServer.close();
-                    }
-                    if (liveMetrics != null) {
-                      liveMetrics.close();
-                    }
-                    // Option C: bound the shutdown checkpoint to the chain store's DURABLE
-                    // (immutable) tip too — even a clean close leaves the ChainDb's < k volatile
-                    // fragment unflushed (ChainDb.settleLoop close-drain settles only beyond k), so
-                    // a
-                    // live-tip checkpoint here would also realign on the next start. Read the
-                    // durable
-                    // tip before chainDb.close() below.
-                    long durableSlot = chainDb.immutable().tipSlot().orElse(Long.MIN_VALUE);
-                    MultiForkUtxoSink finalSink = multiForkSinkRef.get();
-                    if (finalSink != null) {
-                      // ADR-0023 A1: fold + checkpoint via the multi-fork sink, bounded to the tip.
-                      finalSink.persistUpTo(durableSlot);
-                    } else if (snapshotUtxo != null) {
-                      snapshotUtxo.persistUpTo(durableSlot); // checkpoint ≤ durable tip → RESUME
-                    }
-                    // #157 WP-D: final settled σ+gov checkpoint at the same durable tip
-                    // (best-effort;
-                    // self-gated on the #78 η checkpoint, so never a torn set). A SIGKILL/OOM that
-                    // skips this hook just leaves a stale/absent bundle ⇒ the next boot
-                    // fresh-folds.
-                    SettledLedgerCheckpointer finalLedgerCk = ledgerCheckpointerRef.get();
-                    if (finalLedgerCk != null) {
-                      finalLedgerCk.advance(chainDb);
-                    }
-                    if (rawUtxo != null) {
-                      rawUtxo.close(); // release the mmap'd off-heap UTxO segments
-                    }
-                    if (ebTxStore != null) {
-                      ebTxStore.close(); // #193: flush + close the EB tx-body sidecar
-                    }
-                    chainDb.close();
+                    // A-MED-22: every step is ISOLATED. These are all failure-capable (persistUpTo
+                    // throws transiently — the periodic checkpoint loop above guards and retries it
+                    // for exactly that reason), and an unguarded throw killed the hook thread, so
+                    // chainDb.close()/ebTxStore.close()/rawUtxo.close() never ran: an unclean
+                    // ImmutableDb close, an unflushed last-k sidecar and #193 EB sidecar, and a
+                    // staler resume on the next boot. A failure now logs; the rest still run.
+                    runIsolatedShutdownSteps(
+                        List.of(
+                            new ShutdownStep(
+                                "stop mithril signer",
+                                () -> {
+                                  Runnable stop = mithrilSignerStop.get();
+                                  if (stop != null) {
+                                    stop.run();
+                                  }
+                                }),
+                            new ShutdownStep(
+                                "close metrics server",
+                                () -> {
+                                  if (metricsServer != null) {
+                                    metricsServer.close();
+                                  }
+                                }),
+                            new ShutdownStep(
+                                "close live metrics",
+                                () -> {
+                                  if (liveMetrics != null) {
+                                    liveMetrics.close();
+                                  }
+                                }),
+                            new ShutdownStep(
+                                "final UTxO-overlay checkpoint",
+                                () -> {
+                                  // Option C: bound the shutdown checkpoint to the chain store's
+                                  // DURABLE (immutable) tip too — even a clean close leaves the
+                                  // ChainDb's < k volatile fragment unflushed (ChainDb.settleLoop
+                                  // close-drain settles only beyond k), so a live-tip checkpoint
+                                  // here would also realign on the next start. Read the durable tip
+                                  // before chainDb.close() below.
+                                  long durableSlot =
+                                      chainDb.immutable().tipSlot().orElse(Long.MIN_VALUE);
+                                  MultiForkUtxoSink finalSink = multiForkSinkRef.get();
+                                  if (finalSink != null) {
+                                    // ADR-0023 A1: fold + checkpoint via the multi-fork sink,
+                                    // bounded to the tip.
+                                    finalSink.persistUpTo(durableSlot);
+                                  } else if (snapshotUtxo != null) {
+                                    // checkpoint ≤ durable tip → RESUME
+                                    snapshotUtxo.persistUpTo(durableSlot);
+                                  }
+                                }),
+                            new ShutdownStep(
+                                "final settled ledger checkpoint",
+                                () -> {
+                                  // #157 WP-D: final settled σ+gov checkpoint at the same durable
+                                  // tip (best-effort; self-gated on the #78 η checkpoint, so
+                                  // never a torn set). A SIGKILL/OOM that skips this hook just
+                                  // leaves a stale/absent bundle ⇒ the next boot fresh-folds.
+                                  SettledLedgerCheckpointer finalLedgerCk =
+                                      ledgerCheckpointerRef.get();
+                                  if (finalLedgerCk != null) {
+                                    finalLedgerCk.advance(chainDb);
+                                  }
+                                }),
+                            new ShutdownStep(
+                                "close raw UTxO store",
+                                () -> {
+                                  if (rawUtxo != null) {
+                                    rawUtxo.close(); // release the mmap'd off-heap UTxO segments
+                                  }
+                                }),
+                            new ShutdownStep(
+                                "close EB tx sidecar",
+                                () -> {
+                                  if (ebTxStore != null) {
+                                    ebTxStore.close(); // #193: flush + close the EB tx-body sidecar
+                                  }
+                                }),
+                            new ShutdownStep("close chain db", chainDb::close)));
                   },
                   "node-shutdown"));
       System.out.printf(
@@ -1476,10 +1586,11 @@ public final class FullNodeMain {
                 poolKeysDirs,
                 mithrilCurrentSlot,
                 dbDir);
-        mithrilSigner.ifPresent(
-            loop ->
-                Runtime.getRuntime()
-                    .addShutdownHook(new Thread(loop::stop, "mithril-signer-shutdown")));
+        // A-MED-22 (related Low): hand the signer's stop to the ORDERED node-shutdown hook instead
+        // of registering a second hook. Independent hooks run concurrently, so a
+        // "mithril-signer-shutdown" thread could still be reading the ImmutableDb while
+        // node-shutdown closes it; sequenced here, the signer stops before any store is touched.
+        mithrilSigner.ifPresent(loop -> mithrilSignerStop.set(loop::stop));
       }
 
       // Wire the live staking ledger into the N2C query state so GetStakePools /
@@ -3063,12 +3174,17 @@ public final class FullNodeMain {
 
       // HE-A3 / HE-E2: print the honest per-layer × per-path enforcement posture before following,
       // so an operator sees exactly what the node enforces vs only monitors (never an overclaim).
+      // A-HIGH-14: the posture is derived from the WIRED objects, never from the flag alone — a
+      // null HeaderMonitor / BlockValidator means that layer validates nothing, and the banner
+      // says so.
       EnforcementPosture.print(
           enforceValidation,
           !peers.isEmpty(),
           peers.size(),
           EnforcementPosture.resolvePhase2Enforce(
-              enforceValidation, System.getProperty("cardano.bean.phase2.enforce")));
+              enforceValidation, System.getProperty("cardano.bean.phase2.enforce")),
+          headerMonitor != null,
+          blockValidator != null);
       System.out.println(
           " raw-wire: "
               + (StrictWireValidation.enforcementConfigured()

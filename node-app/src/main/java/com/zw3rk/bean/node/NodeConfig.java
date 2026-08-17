@@ -43,6 +43,10 @@ public record NodeConfig(
     int producerProtocolMajor,
     int listenPort,
     int metricsPort,
+    // --metrics-bind <addr> (env BEAN_METRICS_BIND): the interface the unauthenticated /metrics
+    // endpoint binds. null ⇒ loopback only (the default; A-MED-19 — it used to bind the wildcard
+    // address while advertising localhost). Naming an interface is the explicit off-box opt-in.
+    String metricsBind,
     String targetSpec,
     AdmissionMode admissionMode,
     boolean forgeSpinToBoundary,
@@ -299,7 +303,9 @@ public record NodeConfig(
     // #110: minimum DISTINCT ledger upstreams the all-ledger fill must reach (0 ⇒ off). Env default
     // BEAN_LEDGER_PEER_MIN_DISTINCT; --ledger-peer-min-distinct overrides. leios sets it (magic-164
     // σ under-credit collapses the sqrt-weighted sample); preview/preprod leave it 0 (unchanged).
-    int ledgerPeerMinDistinct = parseIntEnv(System.getenv("BEAN_LEDGER_PEER_MIN_DISTINCT"), 0);
+    int ledgerPeerMinDistinct =
+        parseIntEnv(
+            "BEAN_LEDGER_PEER_MIN_DISTINCT", System.getenv("BEAN_LEDGER_PEER_MIN_DISTINCT"), 0);
     // ADR-0013 track 1/2: verify the snapshot's Mithril ancillary signature, certificate chain,
     // beacon binding, and digests before trusting it. Public-network producers fail closed unless
     // these artifacts verify. --insecure-snapshot (or BEAN_INSECURE_SNAPSHOT=1) skips verification
@@ -336,7 +342,15 @@ public record NodeConfig(
     // expose the bean.block propagation/adoption CDFs + resource gauges on /metrics (Prometheus
     // text via the JDK httpserver — no new dependency) and print a periodic one-line summary. 0 ⇒
     // off (zero overhead: no RecordingStream is opened; the per-block follow log is unchanged).
-    int metricsPort = parseIntEnv(System.getenv("BEAN_METRICS_PORT"), 0);
+    int metricsPort = parseIntEnv("BEAN_METRICS_PORT", System.getenv("BEAN_METRICS_PORT"), 0);
+    // --metrics-bind <addr> (env BEAN_METRICS_BIND): the interface the /metrics server binds
+    // (A-MED-19). null ⇒ LOOPBACK ONLY, the safe default — the endpoint is unauthenticated
+    // telemetry (tip, adoption/propagation CDFs, per-peer ingest liveness), and it used to bind the
+    // WILDCARD address while the startup line advertised `http://localhost:PORT/metrics`, inviting
+    // an operator to skip the firewall rule. Exposing it off-box is an explicit opt-in: name the
+    // interface (e.g. a private-vSwitch address like 20.0.0.21, or 0.0.0.0 for every interface),
+    // and the startup line then states the REAL bind address plus an unauthenticated warning.
+    String metricsBind = trimToNull(System.getenv("BEAN_METRICS_BIND"));
     // --target host:port:magic overrides the named-network relay — to follow a specific relay or a
     // local devnet (e.g. 127.0.0.1:3001:42), as the multi-node perf-cluster harness does. --network
     // stays the label (db dir + era config); without --snapshot a devnet target is follow-only.
@@ -357,7 +371,10 @@ public record NodeConfig(
     // wake_ms.
     boolean forgeSpinToBoundary = isEnvTrue(System.getenv("BEAN_FORGE_SPIN_TO_BOUNDARY"));
     long forgeSpinPreBoundaryMillis =
-        parseIntEnv(System.getenv("BEAN_FORGE_SPIN_PRE_BOUNDARY_MS"), 15);
+        parseIntEnv(
+            "BEAN_FORGE_SPIN_PRE_BOUNDARY_MS",
+            System.getenv("BEAN_FORGE_SPIN_PRE_BOUNDARY_MS"),
+            15);
     // --history-retention <months|days|hours|epochs|slots|none> (ADR-0020): bound the on-disk block
     // store by GC'ing settled segments older than the window. null/none ⇒ archival (keep all). The
     // window is frontier-relative (prunes during catch-up too), rounded up to a chunk boundary.
@@ -372,8 +389,11 @@ public record NodeConfig(
     // before skipping. Defaults: OFF (no behaviour change), K=45 (separates the live orphans, 62-87
     // behind, from landings, 3-17), W=2000 (< the Δ=5s VRF-tiebreak window). See ForgeSyncGate.
     ForgeVetoMode forgeVetoMode = ForgeVetoMode.parse(System.getenv("BEAN_FORGE_VETO"));
-    long forgeMaxSlotsBehind = parseIntEnv(System.getenv("BEAN_FORGE_MAX_SLOTS_BEHIND"), 45);
-    long forgeLateSpinMillis = parseIntEnv(System.getenv("BEAN_FORGE_LATE_SPIN_MS"), 2_000);
+    long forgeMaxSlotsBehind =
+        parseIntEnv(
+            "BEAN_FORGE_MAX_SLOTS_BEHIND", System.getenv("BEAN_FORGE_MAX_SLOTS_BEHIND"), 45);
+    long forgeLateSpinMillis =
+        parseIntEnv("BEAN_FORGE_LATE_SPIN_MS", System.getenv("BEAN_FORGE_LATE_SPIN_MS"), 2_000);
     // leios-512 fix #1 (lode/plan/forge-veto-ahead-on-private-fork.md): an INDEPENDENT
     // AHEAD-on-a-private-fork forge veto, default OFF (owner-gated MONITOR→ENFORCE). Kept separate
     // from --forge-veto because that flag's legacy skips are active in OFF; this must ship OFF.
@@ -384,7 +404,8 @@ public record NodeConfig(
     // synchronous consume loop — byte-identical, no behaviour change; >1 ⇒ keep up to N
     // MsgRequestNext in flight per peer so a header backlog drains in ~one RTT per window, cutting
     // the recovery lag that makes the producer forge on a stale (orphaned) tip. Deploy value ~16.
-    int followPipelineDepth = parseIntEnv(System.getenv("BEAN_FOLLOW_PIPELINE_DEPTH"), 1);
+    int followPipelineDepth =
+        parseIntEnv("BEAN_FOLLOW_PIPELINE_DEPTH", System.getenv("BEAN_FOLLOW_PIPELINE_DEPTH"), 1);
     // --peer-governor <off|shadow> (peer-selection-governor rollout, SHADOW stage): OFF (default,
     // no behaviour change) ⇒ the live curation path is the sole peer-selection authority; SHADOW ⇒
     // the PeerSelectionGovernor's would-be decision is computed + LOGGED each reconcile cycle but
@@ -420,7 +441,10 @@ public record NodeConfig(
     Path relayAuthCert = null;
     List<String> relayHealth = List.of();
     long relayHealthTimeoutSeconds =
-        parseIntEnv(System.getenv("BEAN_RELAY_HEALTH_TIMEOUT_SECONDS"), 90);
+        parseIntEnv(
+            "BEAN_RELAY_HEALTH_TIMEOUT_SECONDS",
+            System.getenv("BEAN_RELAY_HEALTH_TIMEOUT_SECONDS"),
+            90);
     // --db-dir <path> (T1.3 #49): the per-node state directory under which EVERYTHING this instance
     // owns lives — ChainDb (immutable/volatile), the off-heap UTxO base, the LSM overlay + its
     // point
@@ -452,7 +476,9 @@ public record NodeConfig(
     // deliverers first) once per ~55 min, so the peer serving the current tip is not thrashed out.
     // 0 ⇒ revert to the legacy 25 %-every-reconcile fast churn (instant rollback). DEAD peers are
     // still evicted fast by PeerHealth regardless — this knob governs only the proactive rotation.
-    int churnIntervalSeconds = parseIntEnv(System.getenv("BEAN_CHURN_INTERVAL_SECONDS"), 3300);
+    int churnIntervalSeconds =
+        parseIntEnv(
+            "BEAN_CHURN_INTERVAL_SECONDS", System.getenv("BEAN_CHURN_INTERVAL_SECONDS"), 3300);
     // #168 (LX2) --leios-header-mode auto|v1|v2 (env BEAN_LEIOS_HEADER_MODE): DEFAULT auto ⇒ the
     // deployed forge auto-detects the network format and stays byte-identical to today (10-field)
     // until the network moves. The legacy --leios-header-v2 / BEAN_LEIOS_HEADER_V2 maps to v2. See
@@ -477,32 +503,31 @@ public record NodeConfig(
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
-        case "--relay" -> relays = List.of(args[++i].split(","));
+        case "--relay" -> relays = parseCommaList("--relay", args[++i]);
         case "--relay-auth-skey" -> relayAuthSkey = Path.of(args[++i]);
         case "--relay-auth-cert" -> relayAuthCert = Path.of(args[++i]);
-        case "--relay-health" -> relayHealth = List.of(args[++i].split(","));
+        case "--relay-health" -> relayHealth = parseCommaList("--relay-health", args[++i]);
         case "--relay-health-timeout-seconds" ->
             relayHealthTimeoutSeconds = Long.parseLong(args[++i]);
         case "--target" -> targetSpec = args[++i];
         case "--socket" -> socket = Path.of(args[++i]);
-        case "--listen" -> listenPort = Integer.parseInt(args[++i]);
-        case "--metrics-port" -> metricsPort = Integer.parseInt(args[++i]);
+        case "--listen" -> listenPort = parsePortFlag("--listen", args[++i]);
+        case "--metrics-port" -> metricsPort = parsePortFlag("--metrics-port", args[++i]);
+        case "--metrics-bind" -> metricsBind = trimToNull(args[++i]);
         case "--snapshot" -> snapshotState = Path.of(args[++i]);
         case "--shelley-genesis" -> shelleyGenesis = Path.of(args[++i]);
         case "--leadership-ical" -> leadershipIcal = Path.of(args[++i]);
         case "--enforce-validation" -> enforceValidation = true;
         case "--monitor", "--no-enforce-validation" -> enforceValidation = false; // kill-switch
-        case "--peers" -> peers = List.of(args[++i].split(","));
+        case "--peers" -> peers = parseCommaList("--peers", args[++i]);
         case "--ledger-peers" -> ledgerPeerTarget = Integer.parseInt(args[++i]);
         case "--ledger-peer-min-distinct" -> ledgerPeerMinDistinct = Integer.parseInt(args[++i]);
         case "--insecure-snapshot" -> insecureSnapshot = true;
         case "--mithril-ancillary-vkey" -> ancillaryVkey = Path.of(args[++i]);
         case "--producer" -> producerMode = true;
         case "--pool-keys" -> {
-          for (String d : args[++i].split(",")) {
-            if (!d.isBlank()) {
-              poolKeysDirs.add(Path.of(d.trim()));
-            }
+          for (String d : parseCommaList("--pool-keys", args[++i])) {
+            poolKeysDirs.add(Path.of(d));
           }
         }
         case "--protocol-major" -> producerProtocolMajor = Integer.parseInt(args[++i]);
@@ -549,6 +574,39 @@ public record NodeConfig(
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
+    // A-MED-20: range-validate every numeric knob ONCE, after argv, so a nonsensical value from
+    // EITHER source (the BEAN_* env default or its CLI override) fails at boot rather than silently
+    // selecting a degenerate branch (surface off / a follow that requests nothing) far from the
+    // flag that set it. 0 stays legal where it is the documented "off" value of an *env* default;
+    // parsePortFlag above rejects it for an explicitly written port flag.
+    requireRange("--metrics-port/BEAN_METRICS_PORT", metricsPort, 0, 65_535);
+    requireRange("--listen", listenPort, 0, 65_535);
+    requireRange(
+        "--follow-pipeline-depth/BEAN_FOLLOW_PIPELINE_DEPTH", followPipelineDepth, 1, 1_024);
+    requireRange("--ledger-peers", ledgerPeerTarget, 0, 10_000);
+    requireRange(
+        "--ledger-peer-min-distinct/BEAN_LEDGER_PEER_MIN_DISTINCT",
+        ledgerPeerMinDistinct,
+        0,
+        10_000);
+    requireRange(
+        "--churn-interval-seconds/BEAN_CHURN_INTERVAL_SECONDS", churnIntervalSeconds, 0, 86_400);
+    requireRange(
+        "--forge-max-slots-behind/BEAN_FORGE_MAX_SLOTS_BEHIND",
+        forgeMaxSlotsBehind,
+        0L,
+        1_000_000L);
+    requireRange("--forge-late-spin-ms/BEAN_FORGE_LATE_SPIN_MS", forgeLateSpinMillis, 0L, 60_000L);
+    requireRange(
+        "--forge-spin-pre-boundary-ms/BEAN_FORGE_SPIN_PRE_BOUNDARY_MS",
+        forgeSpinPreBoundaryMillis,
+        0L,
+        1_000L);
+    requireRange(
+        "--relay-health-timeout-seconds/BEAN_RELAY_HEALTH_TIMEOUT_SECONDS",
+        relayHealthTimeoutSeconds,
+        1L,
+        86_400L);
     return new NodeConfig(
         network,
         socket,
@@ -565,6 +623,7 @@ public record NodeConfig(
         producerProtocolMajor,
         listenPort,
         metricsPort,
+        metricsBind,
         targetSpec,
         admissionMode,
         forgeSpinToBoundary,
@@ -613,16 +672,112 @@ public record NodeConfig(
         && (value.equals("0") || value.equalsIgnoreCase("false") || value.equalsIgnoreCase("no"));
   }
 
-  /** Parse an integer env value, falling back to {@code dflt} when unset/blank/malformed. */
-  static int parseIntEnv(String value, int dflt) {
+  /**
+   * Parse an integer env value, falling back to {@code dflt} when unset/blank. A <b>malformed</b>
+   * value FAILS LOUDLY (A-MED-20) — it used to be swallowed to {@code dflt} with no log and no
+   * throw, while the identical CLI flag threw from {@code Integer.parseInt}. That silence degraded
+   * the node invisibly: a {@code BEAN_METRICS_PORT} of {@code "9100/tcp"} or an unexpanded {@code
+   * ${PORT}} yielded 0, so {@code LiveMetrics}/{@code MetricsServer}/the summary loop were never
+   * constructed and <em>no line said so</em> (the confirmation printf sits inside the {@code if}) —
+   * a Prometheus scraper just saw a down target on a live block producer. Same silence applied to
+   * the pipeline depth, ledger-peer floor, churn interval and forge-slots-behind knobs. This now
+   * matches the policy {@link AdmissionMode#parse} already documents for this file: fail loudly
+   * rather than silently run the wrong configuration.
+   *
+   * @param name the variable name for the failure message (e.g. {@code "BEAN_METRICS_PORT"})
+   */
+  static int parseIntEnv(String name, String value, int dflt) {
     if (value == null || value.isBlank()) {
       return dflt;
     }
     try {
       return Integer.parseInt(value.trim());
     } catch (NumberFormatException e) {
-      return dflt;
+      throw new IllegalArgumentException(
+          name
+              + ": expected an integer, got \""
+              + value
+              + "\" — failing loudly rather than silently running the default ("
+              + dflt
+              + ")",
+          e);
     }
+  }
+
+  /**
+   * Split a comma-separated list flag into its non-blank, trimmed entries — the {@code --pool-keys}
+   * pattern, now applied to every comma-list flag (A-HIGH-15).
+   *
+   * <p>An <b>all-blank</b> value is <b>rejected loudly</b> rather than normalised to an empty list,
+   * because both silent readings re-route a live node. {@code List.of("".split(","))} is a
+   * ONE-element list holding {@code ""}, so {@code peers.isEmpty()} was <em>false</em>: the node
+   * took the multi-peer path with a single undialable peer, installed {@code LiveEpochNonce} as its
+   * η source, never adopted, and therefore forged <em>nothing, forever, with no error</em> — on an
+   * invocation that would have forged normally on the single-peer path. Normalising to empty is no
+   * better: it would silently pick the single-peer path, or silently disarm the {@code
+   * --relay-health} startup gate. The realistic trigger is {@code --peers "$PEERS"} with an unset
+   * variable in a supervisor script, so the only reading that cannot mis-route a producer in
+   * silence is to fail at parse time — the same policy as {@link AdmissionMode#parse} and the
+   * unknown-argument default in {@link #parse}. An operator who wants the surface off omits the
+   * flag.
+   */
+  static List<String> parseCommaList(String flag, String raw) {
+    List<String> entries = new ArrayList<>();
+    for (String part : raw.split(",")) {
+      if (!part.isBlank()) {
+        entries.add(part.trim());
+      }
+    }
+    if (entries.isEmpty()) {
+      throw new IllegalArgumentException(
+          flag
+              + ": no entry in \""
+              + raw
+              + "\" — a blank list is rejected rather than silently changing the node's"
+              + " follow/diffusion path (omit "
+              + flag
+              + " to leave it unset)");
+    }
+    return List.copyOf(entries);
+  }
+
+  /**
+   * Parse a TCP-port CLI flag: {@code 1…65535}, so {@code --listen 0} FAILS rather than silently
+   * selecting the "off" branch (A-MED-20 — at 0 the inbound {@code RelayServer} is never
+   * constructed and every forged block orphans). Omitting the flag is how an operator turns the
+   * surface off; writing the flag means they want the port.
+   */
+  static int parsePortFlag(String flag, String raw) {
+    int port;
+    try {
+      port = Integer.parseInt(raw.trim());
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException(
+          flag + ": expected a TCP port 1…65535, got \"" + raw + "\"", e);
+    }
+    return requireRange(flag, port, 1, 65_535);
+  }
+
+  /**
+   * Range-validate a numeric knob, failing loudly outside {@code [min,max]} (A-MED-20). Without
+   * this a negative or nonsensical value silently selected a degenerate branch (port 0 ⇒ surface
+   * off, depth 0 ⇒ a follow that requests nothing) far from the flag that set it.
+   */
+  static int requireRange(String name, int value, int min, int max) {
+    if (value < min || value > max) {
+      throw new IllegalArgumentException(
+          name + ": expected " + min + "…" + max + ", got " + value);
+    }
+    return value;
+  }
+
+  /** {@link #requireRange(String, int, int, int)} for the {@code long}-valued knobs. */
+  static long requireRange(String name, long value, long min, long max) {
+    if (value < min || value > max) {
+      throw new IllegalArgumentException(
+          name + ": expected " + min + "…" + max + ", got " + value);
+    }
+    return value;
   }
 
   /** Trim an env value; {@code null}/blank becomes {@code null} (the "unset" sentinel). */

@@ -529,4 +529,182 @@ final class NodeConfigTest {
     assertEquals("test-node-id", c.pooltoolNodeId());
     assertEquals("cardano-bean", c.pooltoolPlatform());
   }
+
+  // --- A-HIGH-15: a blank comma-list flag must never silently re-route the node ----------------
+
+  @Test
+  void blankPeersFlagIsRejectedRatherThanYieldingOneUndialablePeer() {
+    // (−) THE DEFECT: `List.of("".split(","))` is a ONE-element list holding "", so peers.isEmpty()
+    // was false — the node took the multi-peer path with a single undialable peer, installed
+    // LiveEpochNonce as its η source, never adopted, and therefore forged NOTHING FOREVER with no
+    // error, on an invocation that would have forged fine on the single-peer path. The realistic
+    // trigger is `--peers "$PEERS"` with an unset variable in a supervisor script.
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class, () -> NodeConfig.parse(new String[] {"--peers", ""}));
+    assertTrue(e.getMessage().contains("--peers"), e.getMessage());
+    // whitespace-only, and a list of nothing but separators, are the same mistake
+    assertThrows(
+        IllegalArgumentException.class, () -> NodeConfig.parse(new String[] {"--peers", "   "}));
+    assertThrows(
+        IllegalArgumentException.class, () -> NodeConfig.parse(new String[] {"--peers", " , ,"}));
+  }
+
+  @Test
+  void blankRelayAndRelayHealthListsAreRejectedToo() {
+    // The same shape on the other comma-list flags. `--relay-health ""` is the worst of them: it
+    // used to arm a startup gate over a one-element blank endpoint list whose failure path calls
+    // System.exit(1).
+    assertThrows(
+        IllegalArgumentException.class, () -> NodeConfig.parse(new String[] {"--relay", ""}));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> NodeConfig.parse(new String[] {"--relay-health", ""}));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> NodeConfig.parse(new String[] {"--pool-keys", "  ,  "}));
+  }
+
+  @Test
+  void commaListsTrimAndDropStrayBlanksButKeepEveryRealEntry() {
+    // (+) the positive case: a real list still parses, is trimmed, and survives a stray separator —
+    // the --pool-keys behaviour, now shared by every comma-list flag.
+    NodeConfig c =
+        NodeConfig.parse(
+            new String[] {
+              "--peers", "a.example:3001, ,b.example:3001 ",
+              "--relay", " r1.example:4003,r2.example:4003",
+              "--relay-health", "r1.example:3003,",
+              "--pool-keys", "keys/one, keys/two,"
+            });
+    assertEquals(List.of("a.example:3001", "b.example:3001"), c.peers());
+    assertEquals(List.of("r1.example:4003", "r2.example:4003"), c.relays());
+    assertEquals(List.of("r1.example:3003"), c.relayHealth());
+    assertEquals(List.of(Path.of("keys/one"), Path.of("keys/two")), c.poolKeysDirs());
+  }
+
+  @Test
+  void absentCommaListFlagsStayEmpty() {
+    // (+) omitting the flag — not passing it blank — is how a surface stays off, and that path is
+    // unchanged: an empty peer list selects the single-peer follow.
+    NodeConfig c = NodeConfig.parse(new String[] {"--network", "preview"});
+    assertTrue(c.peers().isEmpty(), "no --peers ⇒ the single-peer path");
+    assertTrue(c.relays().isEmpty());
+    assertTrue(c.relayHealth().isEmpty());
+    assertTrue(c.poolKeysDirs().isEmpty());
+  }
+
+  // --- A-MED-20: malformed / out-of-range numbers fail loudly instead of degrading silently ----
+
+  @Test
+  void malformedNumericEnvValueFailsLoudlyInsteadOfReturningTheDefault() {
+    // (−) THE DEFECT: parseIntEnv swallowed NumberFormatException and returned the default with no
+    // log and no throw, while the identical CLI flag threw. A BEAN_METRICS_PORT of "9100/tcp" (or
+    // an unexpanded "${PORT}") became 0, so LiveMetrics/MetricsServer/the summary loop were never
+    // constructed and NO line said so — a Prometheus scraper silently saw a down target on a live
+    // block producer.
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> NodeConfig.parseIntEnv("BEAN_METRICS_PORT", "9100/tcp", 0));
+    assertTrue(e.getMessage().contains("BEAN_METRICS_PORT"), e.getMessage());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> NodeConfig.parseIntEnv("BEAN_FOLLOW_PIPELINE_DEPTH", "${DEPTH}", 1));
+  }
+
+  @Test
+  void wellFormedAndUnsetNumericEnvValuesAreUnchanged() {
+    // (+) the only silent path left is the documented one: unset/blank ⇒ the default.
+    assertEquals(9100, NodeConfig.parseIntEnv("BEAN_METRICS_PORT", "9100", 0));
+    assertEquals(9100, NodeConfig.parseIntEnv("BEAN_METRICS_PORT", " 9100 ", 0));
+    assertEquals(0, NodeConfig.parseIntEnv("BEAN_METRICS_PORT", null, 0));
+    assertEquals(0, NodeConfig.parseIntEnv("BEAN_METRICS_PORT", "   ", 0));
+  }
+
+  @Test
+  void explicitPortFlagsRejectZeroAndOutOfRangeValues() {
+    // (−) `--listen 0` silently skipped the inbound RelayServer, so every forged block orphaned;
+    // `--metrics-port 0` silently disabled the metrics surface. An operator who writes the flag
+    // wants the port — omitting the flag is how the surface is turned off.
+    assertThrows(
+        IllegalArgumentException.class, () -> NodeConfig.parse(new String[] {"--listen", "0"}));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> NodeConfig.parse(new String[] {"--metrics-port", "0"}));
+    assertThrows(
+        IllegalArgumentException.class, () -> NodeConfig.parse(new String[] {"--listen", "70000"}));
+    assertThrows(
+        IllegalArgumentException.class, () -> NodeConfig.parse(new String[] {"--listen", "-1"}));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> NodeConfig.parse(new String[] {"--metrics-port", "9100/tcp"}));
+  }
+
+  @Test
+  void realPortFlagsStillParse() {
+    // (+) the deployed invocation (node-1: --listen 3000 --metrics-port 12798) is unchanged, and an
+    // absent flag still means "off" (0).
+    NodeConfig c =
+        NodeConfig.parse(new String[] {"--listen", "3000", "--metrics-port", "12798"});
+    assertEquals(3000, c.listenPort());
+    assertEquals(12798, c.metricsPort());
+    NodeConfig off = NodeConfig.parse(new String[] {"--network", "preview"});
+    assertEquals(0, off.listenPort(), "omitted ⇒ outbound-only");
+  }
+
+  @Test
+  void degenerateNumericKnobsAreRejected() {
+    // A pipelined follow of depth 0 requests nothing; a negative count/interval is meaningless.
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> NodeConfig.parse(new String[] {"--follow-pipeline-depth", "0"}));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> NodeConfig.parse(new String[] {"--ledger-peers", "-1"}));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> NodeConfig.parse(new String[] {"--churn-interval-seconds", "-5"}));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> NodeConfig.parse(new String[] {"--forge-max-slots-behind", "-1"}));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> NodeConfig.parse(new String[] {"--relay-health-timeout-seconds", "0"}));
+  }
+
+  @Test
+  void requireRangeAcceptsTheBoundsItDocuments() {
+    // (+) the validator itself: inclusive bounds, and the message names the knob.
+    assertEquals(1, NodeConfig.requireRange("--x", 1, 1, 10));
+    assertEquals(10, NodeConfig.requireRange("--x", 10, 1, 10));
+    assertEquals(0L, NodeConfig.requireRange("--y", 0L, 0L, 10L));
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class, () -> NodeConfig.requireRange("--x", 11, 1, 10));
+    assertTrue(e.getMessage().contains("--x"), e.getMessage());
+  }
+
+  // --- A-MED-19: the metrics bind is loopback unless explicitly named -------------------------
+
+  @Test
+  void metricsBindDefaultsToNullMeaningLoopback() {
+    Assumptions.assumeTrue(
+        System.getenv("BEAN_METRICS_BIND") == null,
+        "BEAN_METRICS_BIND is set in this environment; skipping the default assertion");
+    assertNull(
+        NodeConfig.parse(new String[] {"--network", "preview"}).metricsBind(),
+        "omitted ⇒ null ⇒ MetricsServer binds loopback only");
+  }
+
+  @Test
+  void parsesTheMetricsBindFlag() {
+    assertEquals(
+        "20.0.0.21",
+        NodeConfig.parse(new String[] {"--metrics-bind", " 20.0.0.21 "}).metricsBind(),
+        "--metrics-bind names the interface (the explicit off-box opt-in)");
+    assertNull(
+        NodeConfig.parse(new String[] {"--metrics-bind", "  "}).metricsBind(),
+        "a blank value is 'unset', never 'all interfaces'");
+  }
 }
