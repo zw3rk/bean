@@ -20,7 +20,9 @@
 # PeerSharing + diffusion. --target kept (magic-164 + process marker). Resume-safe (0 storage change).
 # ROLLBACK: BUNDLE→cardano-bean-57c9fd735 (prior anti-wedge bundle, or d10ee5e6d for the pre-anti-wedge known-good).
 set -u
-BASE=/Users/angerman/bean
+# $BEAN_BASE exists so scripts/test/leios-supervisor-guard-test.sh can point the guards below at a
+# temp tree. Unset in production — the default IS the production path, so the box is unaffected.
+BASE=${BEAN_BASE:-/Users/angerman/bean}
 LEIOS=$BASE/leios
 BUNDLE=$BASE/cardano-bean-9816c8b1a-darwin-arm64        # 9816c8b1a (2026-08-13): four fixes over b10d18f08.
 # (1) #55 GENESIS SHAPE — the motivating fix. Upstream moved the magic-164 genesis payload under
@@ -63,8 +65,9 @@ GEN=$LEIOS/shelley-genesis.json
 GEN_URL="https://raw.githubusercontent.com/input-output-hk/ouroboros-leios/main/testnet/config/shelley-genesis.json"
 LOG=$LEIOS/node.log
 MARK='leios-node.play.dev.cardano.org:3001:164'   # unique to THIS node (preview/preprod have no --target)
-cd "$LEIOS" || { echo "supervisor: cannot cd $LEIOS"; exit 1; }
-echo $$ > "$LEIOS/supervisor.pid"
+PIDFILE=$LEIOS/supervisor.pid
+PID_HOLDER=''      # set by claim_pidfile when another live supervisor owns $PIDFILE
+WATCHER_PID=''     # set when the genesis reset watcher is started; reaped by on_exit
 ts() { date '+%F %T'; }
 
 # 20 magic-164 pools (BEAN1-10 + JAVA0-9), same set the origin node forges.
@@ -105,11 +108,6 @@ resolve_main_class() {
   echo "resolve_main_class: FATAL — neither io.iog nor io.iohk FullNodeMain.class found in $jar (bundle $bundle)" >&2
   return 1
 }
-MAIN_CLASS="$(resolve_main_class "$BUNDLE" 2>>"$LOG")" || {
-  echo "[supervisor $(ts)] FATAL: cannot resolve producer main class for bundle $BUNDLE — refusing to start (see $LOG)" >> "$LOG"
-  exit 1
-}
-
 # ── Genesis helpers — BSD userland ONLY, no python3 ──────────────────────────────────────────────
 # darwin-2's /usr/bin/python3 is the Xcode stub: in a GUI-less SSH session it exits non-zero with
 # "xcode-select: error: No developer tools were found". The refresh used to shell out to it twice (to
@@ -151,6 +149,68 @@ genesis_reject_reason() {
   magic=$(genesis_num networkMagic "$f")
   [ "$magic" = 164 ] || { echo "networkMagic=${magic:-?}, not the magic-164 network this launcher targets"; return 1; }
   return 0
+}
+
+# ── SINGLE-INSTANCE GUARD ────────────────────────────────────────────────────────────────────────
+# $PIDFILE used to be written here and never read again: no flock, no self-check, no trap. Two
+# supervisors is then not a cosmetic problem but a self-sustaining outage — B's reap kills A's JVM,
+# A restarts and reaps B's, and no producer survives longer than one restart period (~23 s), for as
+# long as both run. Claim the file with O_EXCL (`set -o noclobber`), which is atomic against a
+# second claimant. An existing file is taken over ONLY when the pid it names is not live; the
+# takeover unlinks it and re-races the O_EXCL create, so two simultaneous takeovers cannot both win.
+# Returns 0 on claim; 1 with $PID_HOLDER set to the live owner (or `unknown`) otherwise.
+claim_pidfile() {
+  local existing='' attempt=0
+  while [ "$attempt" -lt 3 ]; do
+    attempt=$((attempt + 1))
+    # One operation creates the file AND records the pid: no window where it exists but is empty.
+    if ( set -o noclobber; printf '%s\n' $$ > "$PIDFILE" ) 2>/dev/null; then
+      return 0
+    fi
+    existing=$(cat "$PIDFILE" 2>/dev/null | tr -dc '0-9')
+    if [ -n "$existing" ] && [ "$existing" != "$$" ] && kill -0 "$existing" 2>/dev/null; then
+      PID_HOLDER=$existing
+      return 1
+    fi
+    # Stale: an empty/garbage file, or a supervisor that died without releasing. Drop it and re-race.
+    rm -f "$PIDFILE" 2>/dev/null
+  done
+  PID_HOLDER=${existing:-unknown}
+  return 1
+}
+
+# Release only OUR OWN claim. A supervisor that lost the race must never unlink the live owner's file.
+release_pidfile() {
+  local owner
+  owner=$(cat "$PIDFILE" 2>/dev/null | tr -dc '0-9')
+  if [ "$owner" = "$$" ]; then rm -f "$PIDFILE" 2>/dev/null; fi
+  return 0
+}
+
+on_exit() {
+  if [ -n "$WATCHER_PID" ]; then kill "$WATCHER_PID" 2>/dev/null || true; fi
+  release_pidfile
+}
+
+# ── STARTUP ──────────────────────────────────────────────────────────────────────────────────────
+cd "$LEIOS" || { echo "supervisor: cannot cd $LEIOS"; exit 1; }
+if ! claim_pidfile; then
+  pidmsg="[supervisor $(ts)] FATAL: supervisor pid $PID_HOLDER already holds $PIDFILE — refusing to start. A second supervisor reaps this one's JVM on every pass, so neither producer survives; the box would forge nothing while looking supervised. Stop that pid, or remove $PIDFILE if you have confirmed it is stale."
+  echo "$pidmsg" >> "$LOG"
+  echo "$pidmsg" >&2
+  exit 1
+fi
+trap on_exit EXIT
+
+# TEST SEAM — scripts/test/leios-supervisor-guard-test.sh sources this file with
+# LEIOS_SUPERVISOR_LIB_ONLY set, to exercise the guards above against real processes under a temp
+# $BEAN_BASE. Everything below starts or supervises a JVM and must never run under test. Unset in
+# production, so the launcher is unchanged.
+[ -z "${LEIOS_SUPERVISOR_LIB_ONLY:-}" ] || return 0
+
+MAIN_CLASS="$(resolve_main_class "$BUNDLE" 2>>"$LOG")" || {
+  echo "[supervisor $(ts)] FATAL: cannot resolve producer main class for bundle $BUNDLE — refusing to start (see $LOG)" >> "$LOG"
+  exit 1
 }
 
 while true; do
