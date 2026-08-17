@@ -158,10 +158,36 @@ public final class TxIngestActivity {
       this.openedNanos = nanoClock.getAsLong();
     }
 
-    /** The last moment we had evidence this session was alive: an offer, else the connection open. */
+    /**
+     * The last moment we had evidence this session was alive: an offer, else the connection open.
+     *
+     * <p>The {@code openedNanos} fallback exists so the GAUGE has a number to show for a session
+     * that has not spoken yet. It must never be read as a feed: see {@link #everFed()}, which is
+     * what the death verdict consults. BEAN-ADR-20260817-02 was exactly this conflation — the
+     * fallback made a never-fed session indistinguishable from "fed at connection time", which is
+     * the failure the {@link #lastOfferNanos} javadoc above forbids in so many words.
+     */
     private long lastLivenessNanos() {
       long offer = lastOfferNanos;
       return offer == 0L ? openedNanos : offer;
+    }
+
+    /**
+     * Whether this peer has EVER answered us. False for a session that opened and never spoke.
+     *
+     * <p>Load-bearing for the death verdict (BEAN-ADR-20260817-02). A peer that never opens the
+     * mini-protocol is normal, not anomalous: a bean relay accepting our dial never sends MsgInit
+     * at all, because {@code RelayServer} constructs no {@code TxSubmission2Client}. Convicting
+     * such a session collapsed the bearer every {@code peerRelativeIdleNanos} — and on an OUTBOUND
+     * link that bearer is the producer's block-egress path, so the cost was our own block
+     * diffusion, repeatedly, against the peers we adopt from.
+     *
+     * <p>The wedge this feature exists for is a session that WAS being fed and went silent
+     * (relay-3, {@code tx.r r303/s301}, 303 receives then 55.46 h of nothing). That is the only
+     * shape that needs bounding, and it always has {@code lastOfferNanos != 0}.
+     */
+    public boolean everFed() {
+      return lastOfferNanos != 0L;
     }
 
     /** The peer's connection label, as it appears in the gauge. */

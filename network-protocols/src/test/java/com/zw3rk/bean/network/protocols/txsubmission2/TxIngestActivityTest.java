@@ -146,6 +146,38 @@ final class TxIngestActivityTest {
   }
 
   @Test
+  void aSessionThatNeverSpokeIsNotFedHoweverLongItStaysOpen() {
+    // BEAN-ADR-20260817-02, the NEGATIVE case. This is what the death verdict must consult instead
+    // of idleNanos(): a session ages from openedNanos for GAUGE purposes, which made a never-fed
+    // session indistinguishable from "fed at connection time" and got it convicted. A bean relay
+    // accepting our dial never sends MsgInit at all, so this is a steady state, not a fault.
+    TxIngestActivity.Session quiet = activity.open("never-spoke");
+    assertFalse(quiet.everFed(), "a session that has not answered must not read as fed");
+
+    advance(3600); // an hour of silence changes nothing about whether it EVER spoke
+    assertFalse(quiet.everFed(), "elapsed time must not manufacture a feed");
+
+    // The gauge still has a number to show — that fallback is fine, it is only the verdict that
+    // must not read it as evidence.
+    assertTrue(quiet.idleNanos() > 0, "the gauge still ages an unspoken session");
+  }
+
+  @Test
+  void aSessionThatAnsweredOnceIsFedForeverAfterAndStaysEligibleForTheVerdict() {
+    // BEAN-ADR-20260817-02, the POSITIVE case: the relay-3 shape the feature exists for
+    // (tx.r r303/s301 — 303 receives, then 55.46 h of silence) MUST still be convictable.
+    TxIngestActivity.Session fed = activity.open("spoke-once");
+    assertFalse(fed.everFed());
+
+    fed.noteOffer(0); // even an EMPTY answer is an answer — it proves the peer is talking to us
+    assertTrue(fed.everFed(), "one answer makes the session eligible for the wedge verdict");
+
+    advance(3600);
+    assertTrue(fed.everFed(), "going silent later must not clear the fact that it once spoke");
+    assertTrue(fed.idleNanos() >= 3600 * SECOND, "and it is now measurably idle");
+  }
+
+  @Test
   void theHardBackstopPicksOneSessionAtATime() {
     // Every peer silent at once: the peer-relative rule can see nothing, so the absolute backstop
     // acts — but only for the idlest session, so a producer never loses every bearer together.

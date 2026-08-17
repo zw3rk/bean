@@ -134,6 +134,26 @@ public final class TxSubmission2Server {
   private final TxIngestActivity activity;
   private final IdlePolicy policy;
 
+  /**
+   * What to do when the ingest session is judged dead. Default: nothing but end this responder.
+   *
+   * <p>BEAN-ADR-20260817-01. This used to be an unconditional {@code channel.mux().close()} inside
+   * the catch, which is not scoped to one mini-protocol: {@code Mux.close()} does {@code
+   * egress.shutdown()}, {@code bearer.close()} and closes every channel. That silently overrode the
+   * contract its own caller still documents at {@code RelayServer:764-766} — "must drop only this
+   * mini-protocol, never the block diffusion (ChainSync/BlockFetch) multiplexed on the same bearer"
+   * — and {@code startNonFatalResponder} deliberately contains no {@code mux.close()}.
+   *
+   * <p>Worse on OUTBOUND links: {@code N2nResponders} runs this bundle on connections we dialled,
+   * over the same mux as our own {@code ChainSyncClient} and {@code BlockFetchClient}, so a tx-ingest
+   * verdict destroyed our follow of that peer AND that peer's ability to pull our forged blocks. The
+   * log line even claimed "so the peer redials" — false when we are the dialler.
+   *
+   * <p>So the responder no longer decides. Only a call site that knows the connection's role can
+   * choose to collapse a bearer, and it opts in explicitly.
+   */
+  private final Runnable onDead;
+
   public TxSubmission2Server(MuxChannel channel, TxConsumer consumer) {
     this(channel, consumer, "?", ProtocolViolationLog.shared());
   }
@@ -161,12 +181,31 @@ public final class TxSubmission2Server {
       ProtocolViolationLog violations,
       TxIngestActivity activity,
       IdlePolicy policy) {
+    this(channel, consumer, peer, violations, activity, policy, () -> {});
+  }
+
+  /**
+   * As above with an explicit {@code onDead} action, run when the ingest session is judged dead.
+   *
+   * <p>Only the owner of the bearer may choose to collapse it — see {@link #onDead}. Every existing
+   * call site resolves to the no-op form, which ends this responder and leaves ChainSync/BlockFetch
+   * on the same mux untouched.
+   */
+  public TxSubmission2Server(
+      MuxChannel channel,
+      TxConsumer consumer,
+      String peer,
+      ProtocolViolationLog violations,
+      TxIngestActivity activity,
+      IdlePolicy policy,
+      Runnable onDead) {
     this.channel = channel;
     this.consumer = consumer;
     this.peer = peer;
     this.violations = violations;
     this.activity = activity;
     this.policy = policy;
+    this.onDead = java.util.Objects.requireNonNull(onDead, "onDead");
   }
 
   /** Pull the peer's transactions until it is done, the channel closes, or the session goes dead. */
@@ -184,16 +223,20 @@ public final class TxSubmission2Server {
       //
       // This is deliberately NOT the peer-violation path. A bad tx from an untrusted peer must cost
       // at most this mini-protocol (RelayServer runs us as a non-fatal responder for that reason),
-      // because the same bearer carries block diffusion. A dead ingest session is different in kind:
-      // leaving the bearer up preserves nothing — ingest on it is already gone — and costs the node
-      // its mempool. So here, and only here, we tear the connection down ourselves.
+      // because the same bearer carries block diffusion.
+      //
+      // BEAN-ADR-20260817-01: we no longer collapse the bearer ourselves. Ingest on this session is
+      // gone either way, but the same mux carries ChainSync/BlockFetch — on an outbound link, our
+      // own block egress — and this responder cannot know the connection's role. The owner decides,
+      // via onDead; the default is to end only this responder.
       System.err.println(
           "tx-submission2: ingest session with "
               + peer
               + " is dead ("
               + wedged.getMessage()
-              + "); collapsing the bearer so the peer redials");
-      channel.mux().close();
+              + "); ending the tx-submission2 responder (block diffusion on this bearer is"
+              + " unaffected)");
+      onDead.run();
     } catch (OwnerCallbackFailure ownerFailure) {
       // The owner capability failed. End this responder, but do not attribute it to the peer.
     } catch (RuntimeException violation) {
@@ -239,6 +282,16 @@ public final class TxSubmission2Server {
    * the case where every session is silent at once, and only for the idlest of them.
    */
   private boolean deadIngest(TxIngestActivity.Session session, long idleNanos) {
+    // BEAN-ADR-20260817-02/-03: a session that has NEVER been fed is not wedged, it is unused. A
+    // bean relay accepting our dial sends no MsgInit at all (RelayServer constructs no
+    // TxSubmission2Client), so "silent since the socket opened" is its steady state, not a fault.
+    // Convicting it fired every peerRelativeIdleNanos forever — 216 collapses observed on the
+    // darwin-2 Leios producer, 105 of them on OUTBOUND links, i.e. on our own block-egress path,
+    // against the very peers we were adopting blocks from. Only a previously-fed session that went
+    // silent can be wedged; that is the relay-3 shape this feature was written for.
+    if (!session.everFed()) {
+      return false;
+    }
     if (policy.peerRelativeIdleNanos() > 0
         && idleNanos >= policy.peerRelativeIdleNanos()
         && session.anotherSessionFedWithin(policy.peerRelativeIdleNanos())) {
