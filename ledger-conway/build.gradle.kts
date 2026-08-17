@@ -18,3 +18,19 @@ dependencies {
     // dependency test-only; ledger production remains independent of network protocols.
     "integrationTestImplementation"(project(":network-protocols"))
 }
+
+// Forward the snapshot-fixture overrides from the Gradle JVM to the test JVM. Without this the
+// -D form documented by SnapshotFixtures silently does nothing through Gradle — only the
+// BEAN_SNAPSHOT_DIR environment variable would reach the suites — so the first-listed mechanism
+// would be a documented lie. Same forwarding pattern plutus-uplc uses for its corpus overrides.
+tasks.named<Test>("integrationTest") {
+    for (key in
+        listOf(
+            "bean.snapshot.dir",
+            "snapshot.state",
+            "snapshot.utxo",
+            "snapshot.rawutxo",
+            "snapshot.dir")) {
+        System.getProperty(key)?.let { systemProperty(key, it) }
+    }
+}
