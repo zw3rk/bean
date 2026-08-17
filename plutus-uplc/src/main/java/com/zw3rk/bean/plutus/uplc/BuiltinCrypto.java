@@ -132,6 +132,14 @@ final class BuiltinCrypto {
     // all-zero signature is a common on-chain optional/threshold-sig slot) — must evaluate to the
     // boolean FALSE, NOT abort the script (verifyDSIGN = Left _ ⇒ False). See
     // lode/research/crypto/ecdsa-verify-zero-sig-rca.md.
+    // Upstream pins the ECDSA verification key to exactly SECP256K1_ECDSA_PUBKEY_BYTES = 33:
+    // rawDeserialiseVerKeyDSIGN checks that width, so any other length — notably the 65-byte
+    // uncompressed 0x04‖x‖y form, which BouncyCastle decodes happily — fails to deserialise and is a
+    // script error. Without this check a valid uncompressed key with a matching low-S signature
+    // evaluated to True here and phase-2-failed on every other node.
+    if (publicKey.length != 33)
+      throw new CekMachine.CekException(
+          "verifyEcdsaSecp256k1Signature: public key must be 33 bytes (compressed)");
     if (message.length != 32)
       throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: message must be 32 bytes");
     if (signature.length != 64)

@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.crypto;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -125,6 +126,25 @@ final class Secp256k1CanonicalTest {
     assertFalse(
         Secp256k1.verifyCanonical(f.pubKey(), message33, compact),
         "verifyCanonical REJECTS a non-32-byte message");
+  }
+
+  /**
+   * Upstream pins the ECDSA verification key to exactly {@code SECP256K1_ECDSA_PUBKEY_BYTES = 33}, so
+   * the 65-byte uncompressed {@code 0x04 ‖ x ‖ y} form is non-canonical even though it denotes the
+   * same point and the raw verifier decodes it happily.
+   */
+  @Test
+  void rejectsUncompressed65ByteKeyThatRawAccepts() {
+    Fixture f = freshLowS();
+    byte[] compact = compact(f.r(), f.sLow());
+    byte[] uncompressed = DOMAIN.getCurve().decodePoint(f.pubKey()).getEncoded(false);
+    assertEquals(65, uncompressed.length, "fixture sanity: uncompressed encoding is 65 bytes");
+    assertTrue(
+        Secp256k1.verify(uncompressed, f.message(), compact),
+        "raw verify ACCEPTS the 65-byte uncompressed key — the footgun");
+    assertFalse(
+        Secp256k1.verifyCanonical(uncompressed, f.message(), compact),
+        "verifyCanonical REJECTS a key that is not 33-byte compressed");
   }
 
   @Test

@@ -81,7 +81,8 @@ public final class Secp256k1 {
    * {@code BuiltinCrypto.verifyEcdsaSecp256k1} does (and so its consensus accept set is unaffected
    * by this method's existence).
    *
-   * @param publicKey 33-byte compressed or 65-byte uncompressed public key
+   * @param publicKey the 33-byte compressed public key (upstream pins {@code
+   *     SECP256K1_ECDSA_PUBKEY_BYTES = 33}; the 65-byte uncompressed form is non-canonical → false)
    * @param message the 32-byte message hash (any other length is non-canonical → false)
    * @param signature the 64-byte compact {@code r‖s} signature (DER is non-canonical → false)
    * @return true iff the signature is valid AND canonical
@@ -90,9 +91,11 @@ public final class Secp256k1 {
     if (publicKey == null || message == null || signature == null) {
       return false;
     }
-    // Cardano requires a 32-byte message hash and a 64-byte compact signature; DER (70-72B) and any
-    // other length are non-canonical.
-    if (message.length != 32 || signature.length != 64) {
+    // Cardano requires a 33-byte compressed key, a 32-byte message hash and a 64-byte compact
+    // signature; DER (70-72B) and any other length are non-canonical. The key width matters as much
+    // as the others: rawDeserialiseVerKeyDSIGN accepts only 33 bytes, so accepting the 65-byte
+    // uncompressed form here would widen the accept set past the node's.
+    if (publicKey.length != 33 || message.length != 32 || signature.length != 64) {
       return false;
     }
     BigInteger r = new BigInteger(1, Arrays.copyOfRange(signature, 0, 32));
