@@ -71,6 +71,7 @@ import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.forge.ProducerService;
 import com.zw3rk.bean.node.genesis.GenesisStakeDistribution;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import com.zw3rk.bean.node.leios.LeiosCommitteeRefresher;
 import com.zw3rk.bean.node.leios.LeiosEbValidatingGate;
 import com.zw3rk.bean.node.leios.LeiosParkFallbackTracker;
 import com.zw3rk.bean.node.leios.LeiosPoolCredentials;
@@ -4579,47 +4580,35 @@ public final class FullNodeMain {
    * committee is refreshed so it reflects the real stake — without this it stays size 1 forever.
    * Defensive: a refresh failure is logged and skipped, never propagated (Leios must not stop the
    * node).
+   *
+   * <p>The decision logic — which epochs count as handled, what a failed {@code leios_key} join
+   * means, and the {@code BEAN-ADR-20260817-10} bounded retry after which bean stops voting rather
+   * than continue on a stale w32 seat table — lives in {@link LeiosCommitteeRefresher}, where tests
+   * drive it directly. This method is only the poll loop.
    */
   private static void startLeiosCommitteeRefresher(
       LedgerStateTracker tracker,
       LeiosProducerService producer,
       java.util.function.BooleanSupplier running) {
+    LeiosCommitteeRefresher refresher = new LeiosCommitteeRefresher(producer);
     Thread.ofVirtual()
         .name("leios-committee-refresh")
         .start(
             () -> {
-              long lastRefreshedEpoch = Long.MIN_VALUE;
               while (running.getAsBoolean()) {
                 try {
                   long epoch = tracker.ledgerState().currentEpoch();
-                  if (epoch != lastRefreshedEpoch) {
+                  if (refresher.pending(epoch)) {
                     Optional<PoolDistribution> pd = tracker.poolDistributionForEpoch(epoch);
                     if (pd.isPresent() && !pd.get().pools().isEmpty()) {
-                      // A join failure at an epoch boundary must not re-seat the committee to the
-                      // legacy ordering under the gate (BEAN-ADR-20260817-10): skip the refresh and
-                      // keep the last known-good w32 committee, and retry on the next cycle.
-                      Optional<List<LeiosBlsStake>> w32Input =
-                          leiosW32ProducerInput(
-                              leiosW32Distribution(tracker, pd.get()),
-                              LeiosW32.enforcementConfigured());
-                      if (w32Input.isEmpty()) {
-                        System.err.printf(
-                            "🌿 Leios w32: committee refresh at epoch %d SKIPPED — the leios_key"
-                                + " join failed and falling back to the legacy committee would"
-                                + " re-seat every pool; keeping the current committee%n",
-                            epoch);
-                      } else {
-                        if (producer.refreshCommittee(toPoolStakes(pd.get()), w32Input.get())) {
-                          System.out.printf(
-                              "🌿 Leios committee refreshed at epoch %d — %s%n",
-                              epoch, producer.status());
-                        }
-                        // Mark this epoch handled even on a no-op (identical committee), so a
-                        // stable
-                        // distribution does not re-poll every cycle. Deliberately NOT marked when
-                        // the refresh was skipped, so the next cycle retries the join.
-                        lastRefreshedEpoch = epoch;
-                      }
+                      PoolDistribution dist = pd.get();
+                      refresher.onEpoch(
+                          epoch,
+                          () -> toPoolStakes(dist),
+                          () ->
+                              leiosW32ProducerInput(
+                                  leiosW32Distribution(tracker, dist),
+                                  LeiosW32.enforcementConfigured()));
                     }
                   }
                 } catch (RuntimeException e) {

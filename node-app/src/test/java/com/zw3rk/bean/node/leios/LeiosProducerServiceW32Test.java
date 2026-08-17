@@ -163,16 +163,29 @@ final class LeiosProducerServiceW32Test {
   }
 
   /**
-   * (-) The gate alone is not enough: with no w32 data joined (an empty list), the legacy path is
-   * used even when the gate is on. A w32 committee cannot be invented from a distribution that
-   * carries no keys.
+   * (-) With the gate on and no w32 data joined, NO committee is built — the caller must decline to
+   * vote.
+   *
+   * <p>This assertion is inverted from what it was, deliberately. It used to require the legacy
+   * committee for this input, on the reasoning that "a w32 committee cannot be invented from a
+   * distribution that carries no keys". The premise is true and the conclusion was wrong: that
+   * fallback IS BEAN-ADR-20260817-10. The legacy path orders seats by ASCENDING weight and keys them
+   * from the deleted pool-id derivation, so on a w32 network every seat moves and every vote resolves
+   * to the wrong key — a vote names its seat by index alone. The safe response to "no keys" is not to
+   * vote, which is what the boot path and the epoch refresher both now do.
+   *
+   * <p>Nothing reachable is affected: {@code LeiosBlsStakeLoader.join} emits exactly one entry per
+   * distribution pool, so an empty w32 list against a NON-empty distribution is not a real join
+   * outcome, and both production callers pre-check with {@code
+   * FullNodeMain.leiosW32ProducerInput}. Failing closed here is what stops a future third caller
+   * reintroducing the fail-open verbatim.
    */
   @Test
-  void gateOnWithoutW32DataFallsBackToLegacy() {
+  void gateOnWithoutW32DataBuildsNoCommittee() {
     List<PoolStake> legacyDist = List.of(legacy(1, 20, 20, 100), legacy(2, 50, 50, 100));
-    LeiosProducerService.CommitteeState s =
-        state(legacyDist, List.of(), Map.of(), List.of(), true).orElseThrow();
-    assertEquals(List.of(1, 2), seatOrder(s), "ascending σ — legacy");
+    assertTrue(
+        state(legacyDist, List.of(), Map.of(), List.of(), true).isEmpty(),
+        "an empty w32 join under the gate must yield NO committee, not the legacy one");
   }
 
   /**

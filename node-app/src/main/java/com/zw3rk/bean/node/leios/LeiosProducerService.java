@@ -128,6 +128,26 @@ public final class LeiosProducerService {
   private volatile Map<String, BigInteger> w32Operators = Map.of();
 
   /**
+   * Why vote <b>casting</b> is currently suspended, or {@code null} while bean votes normally —
+   * {@code BEAN-ADR-20260817-10}, the epoch-boundary half.
+   *
+   * <p>The boot path expresses "do not vote" by never building this service at all. A running
+   * producer cannot be un-built, so {@link LeiosCommitteeRefresher} expresses the same outcome here:
+   * when the {@code leios_key} join has failed for too many consecutive epoch-boundary refreshes the
+   * committee in force is knowably stale, and a stale committee is a <em>superseded seat table</em>
+   * — seats are ordered by descending stake and stake moves at every boundary, so a vote naming its
+   * seat by index alone resolves to the wrong key. Not voting is recoverable; voting wrongly is not.
+   *
+   * <p>Deliberately scoped to <b>casting</b> ({@link #tryVoteRespin}) and nothing else. EB forge,
+   * serve and fetch are not seat-dependent. Certificate assembly is self-protecting: a peer vote
+   * carries the network's seat index, so under a genuinely diverged seat table it fails verification
+   * against this committee's key at that index and quorum is never reached — while under an
+   * unchanged seat table the committee is still correct and the cert is legitimate.
+   */
+  private final java.util.concurrent.atomic.AtomicReference<String> votingSuspendedReason =
+      new java.util.concurrent.atomic.AtomicReference<>();
+
+  /**
    * This bean's pool ids (cold-key hashes); retained so a refresh re-derives its committee pools.
    */
   private final List<byte[]> localPoolIds;
@@ -549,6 +569,29 @@ public final class LeiosProducerService {
       return buildW32CommitteeState(
           distribution, w32Distribution, operatorSecretsByPoolIdHex, localPoolIds);
     }
+    if (w32Enforced) {
+      // BEAN-ADR-20260817-10. Reaching here means the gate is ON, the legacy committee is about to
+      // be selected, and the w32 join carried nothing — which is the fail-open itself: the legacy
+      // path orders seats by ASCENDING weight and keys them from the deleted pool-id derivation,
+      // so every seat moves and every vote resolves to the wrong key while the network is on w32.
+      //
+      // It is unreachable from bean's two callers only because BOTH pre-check with
+      // FullNodeMain.leiosW32ProducerInput, which turns a failed join into "do not vote" instead of
+      // an empty list (#build refuses to build, LeiosCommitteeRefresher stops voting at its bound).
+      // Since LeiosBlsStakeLoader.join emits exactly one entry per distribution pool, an empty w32
+      // list against a NON-empty distribution cannot be a real join outcome at all.
+      //
+      // So it FAILS CLOSED: an empty w32 distribution under the gate yields no committee at all,
+      // and the caller declines to vote. Relying on both callers to pre-check left the defect one
+      // careless caller away from returning, which is what -10 asks to close.
+      System.err.println(
+          "🌿 Leios w32: BEAN-ADR-20260817-10 — buildCommitteeState refused to build a committee:"
+              + " the w32 gate is ENFORCED but the joined w32 distribution is empty. Selecting the"
+              + " legacy committee here would re-derive every seat and key under superseded"
+              + " semantics, so this returns no committee and the caller must not vote. Pre-check"
+              + " with FullNodeMain.leiosW32ProducerInput.");
+      return Optional.empty();
+    }
     LeiosCommittee committee =
         LeiosCommittee.select(distribution, params.sigmaCNum(), params.sigmaCDen());
     // The committee's public keys, indexed by voter_id (the seat order the respin cert bitfield
@@ -753,6 +796,33 @@ public final class LeiosProducerService {
   /** Whether {@code poolId} is on the current committee. */
   public boolean committeeContains(byte[] poolId) {
     return committeeState.committee().voterId(poolId).isPresent();
+  }
+
+  /**
+   * Stop casting votes until {@link #resumeVoting} — {@code BEAN-ADR-20260817-10}. See {@link
+   * #votingSuspendedReason} for what is and is not suspended.
+   *
+   * @param reason the operator-facing reason, carried on the {@link #status()} line
+   * @return {@code true} iff this call is the one that suspended voting, so the caller logs the
+   *     transition exactly once however often it re-asserts it
+   */
+  public boolean suspendVoting(String reason) {
+    return votingSuspendedReason.compareAndSet(null, reason);
+  }
+
+  /**
+   * Resume casting votes. The counterpart of {@link #suspendVoting}: a later successful committee
+   * refresh means the seat table is current again, so bean must vote again with no restart.
+   *
+   * @return {@code true} iff voting had been suspended (so the caller logs the recovery once)
+   */
+  public boolean resumeVoting() {
+    return votingSuspendedReason.getAndSet(null) != null;
+  }
+
+  /** Whether vote casting is currently suspended ({@link #suspendVoting}). */
+  public boolean votingSuspended() {
+    return votingSuspendedReason.get() != null;
   }
 
   /** One-line committee summary, shared by build + refresh logging. */
@@ -1305,6 +1375,13 @@ public final class LeiosProducerService {
    * over the demo wire.
    */
   private void tryVoteRespin(long now) {
+    if (votingSuspendedReason.get() != null) {
+      // BEAN-ADR-20260817-10: the committee in force is knowably stale, so its seat indices are
+      // superseded and every vote would resolve to the wrong key. Checked before the per-gate
+      // classification below: a window skipped for this reason is classified by the sweep under
+      // whichever earlier gate it happened to sit at, and the suspension itself is on status().
+      return;
+    }
     Optional<byte[]> tip = selectedTipHash.get();
     if (tip.isEmpty()) {
       return; // tip unknown — cannot establish "tip IS the announcer"
@@ -1473,12 +1550,16 @@ public final class LeiosProducerService {
               s.unrecoverable(),
               isTip ? "is-bean-tip" : "NOT-bean-tip");
     }
+    // BEAN-ADR-20260817-10: a suspended producer looks exactly like a silent one from the vote
+    // counters alone, so the reason rides the status line for as long as it holds.
+    String suspended = votingSuspendedReason.get();
     return String.format(
         "leios: EBs forged=%d received=%d | RBs announced=%d | votes cast=%d received=%d"
             + " (unknown-rb=%d) | certs ready=%d | best-tally=%s | recovered=%d"
             + " dropped-unrecoverable=%d | certify: decisions=%d embeds=%d last-skip=%s |"
             + " vote-skips: tip-not-announcer=%d no-closure=%d window-missed=%d no-local-seat=%d"
-            + " expired-backlog=%d | pulse-age=%dms",
+            + " expired-backlog=%d | pulse-age=%dms"
+            + (suspended == null ? "" : " | voting=SUSPENDED(" + suspended + ")"),
         ebsForged.get(),
         ebsReceived.get(),
         rbAnnounced.get(),
