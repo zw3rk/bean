@@ -18,6 +18,7 @@ package com.zw3rk.bean.observability.tip;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 import org.junit.jupiter.api.Test;
 
@@ -36,5 +37,24 @@ final class TipEventV1Test {
     assertEquals(22, event.blockNo());
     assertArrayEquals(new byte[] {1, 2, 3}, event.hash());
     assertEquals(33, event.adoptedAtMillis());
+  }
+
+  @Test
+  void equalsAndHashCodeAreContentBasedNotReferenceBased() {
+    // Two independently-built arrays with the same bytes: the record-generated equals/hashCode
+    // would compare `hash` by reference and treat these as different events.
+    TipEventV1 a = new TipEventV1(11, 22, new byte[] {1, 2, 3}, 33);
+    TipEventV1 b = new TipEventV1(11, 22, new byte[] {1, 2, 3}, 33);
+
+    assertEquals(a, b, "events built from equal-content hash arrays must be equal");
+    assertEquals(a.hashCode(), b.hashCode(), "equal events must hash equally");
+  }
+
+  @Test
+  void equalsDistinguishesEventsWithDifferentHashBytes() {
+    TipEventV1 a = new TipEventV1(11, 22, new byte[] {1, 2, 3}, 33);
+    TipEventV1 b = new TipEventV1(11, 22, new byte[] {1, 2, 4}, 33);
+
+    assertNotEquals(a, b, "events with different hash content must not be equal");
   }
 }

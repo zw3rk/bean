@@ -111,12 +111,17 @@ public final class MempoolContentionMain {
           base.adoptPassesEquivalent == 0
               ? Double.NaN
               : 100.0 * (1.0 - (double) cont.adoptPasses / base.adoptPassesEquivalent));
-      require(cursor[0] < txs.length, "spare exhausted — raise --spare");
+      // Spare-pool exhaustion is now caught inside run() the moment it truncates a phase — before
+      // that phase's (misleading) row is ever printed — so there is nothing left to check here.
     }
   }
 
-  /** One measurement phase; {@code storm} toggles the competing adopt-side revalidate loop. */
-  private static Result run(Mempool mp, byte[][] txs, int[] cursor, long phaseMillis, boolean storm)
+  /**
+   * One measurement phase; {@code storm} toggles the competing adopt-side revalidate loop.
+   * Package-visible (not private) so {@code BenchSmokeTest} can drive the spare-exhaustion
+   * behaviour deterministically, without depending on real wall-clock throughput.
+   */
+  static Result run(Mempool mp, byte[][] txs, int[] cursor, long phaseMillis, boolean storm)
       throws InterruptedException {
     AtomicBoolean stop = new AtomicBoolean(false);
     AtomicLong adoptPasses = new AtomicLong();
@@ -152,11 +157,28 @@ public final class MempoolContentionMain {
       }
       n++;
     }
+    // The spare pool ran dry with phase time still on the clock: the phase was silently
+    // truncated (possibly to zero ops), so its samples do not represent a full-duration
+    // measurement. Detect this BEFORE returning — a caller that prints the Result has no way to
+    // tell a truncated phase from a real one, and the sibling MempoolScalabilityMain's fixed-rep
+    // phases would already have failed a preflight budget check for the same reason.
+    boolean exhausted = cursor[0] >= txs.length && System.nanoTime() < deadline;
     stop.set(true);
     long passes = adoptPasses.get();
     if (adopt != null) {
       adopt.join();
     }
+    require(
+        !exhausted,
+        "spare exhausted mid-\""
+            + (storm ? "contended" : "baseline")
+            + "\" phase after "
+            + n
+            + " ops — raise --spare (used "
+            + cursor[0]
+            + "/"
+            + txs.length
+            + ")");
 
     int count = Math.min(n, samples.length);
     long[] used = Arrays.copyOf(samples, count);
@@ -207,7 +229,8 @@ public final class MempoolContentionMain {
     return sortedAsc[Math.max(0, Math.min(sortedAsc.length - 1, idx))];
   }
 
-  private static final class Result {
+  /** Package-visible for the same reason as {@link #run}. */
+  static final class Result {
     int ops;
     long adoptPasses;
     long adoptPassesEquivalent;

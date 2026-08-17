@@ -17,9 +17,14 @@
 package com.zw3rk.bean.benchmark;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -27,6 +32,12 @@ import org.junit.jupiter.api.Test;
  * Catches a broken benchmark in {@code make test} rather than only when someone runs {@code make
  * bench}. The benchmark classes live in {@code src/main}, so this exercises them directly without
  * spinning up the JMH harness.
+ *
+ * <p>Also covers the {@code Mempool*} driver family ({@link MempoolRevalidationBench}, {@link
+ * MempoolScalabilityBench}, {@link MempoolScalabilityMain}, {@link MempoolContentionMain}, backed
+ * by {@link MempoolBenchFixture}) with small parameters, so a broken driver in that family — such
+ * as {@link MempoolContentionMain}'s spare-pool exhaustion defect, regression-tested below — is
+ * caught here instead of only when someone runs the multi-second {@code make bench} profile.
  */
 class BenchSmokeTest {
 
@@ -74,5 +85,143 @@ class BenchSmokeTest {
         } finally {
             b.tearDown();
         }
+    }
+
+    @Test
+    void mempoolRevalidationBenchmarkRevalidatesAllHeldTxs() throws IOException {
+        MempoolRevalidationBench b = new MempoolRevalidationBench();
+        b.txs = 8;
+        b.setup();
+        try {
+            assertEquals(8, b.incrementalRevalidate(), "incremental revalidate must keep every held tx");
+            assertEquals(8, b.fullRevalidate(), "full revalidate must keep every held tx");
+        } finally {
+            b.tearDown();
+        }
+    }
+
+    @Test
+    void mempoolScalabilityBenchmarkOperationsPreserveTheHeldSetSize() throws IOException {
+        MempoolScalabilityBench b = new MempoolScalabilityBench();
+        b.size = 8;
+        b.setup();
+        try {
+            assertEquals(8, b.incrementalRevalidate(), "incremental revalidate must keep every held tx");
+            assertEquals(8, b.fullRevalidate(), "full revalidate must keep every held tx");
+            assertEquals(
+                    8,
+                    b.pruneConfirmedNoDrain(),
+                    "a block confirming only foreign ids must drop nothing from the held set");
+        } finally {
+            b.tearDown();
+        }
+    }
+
+    @Test
+    void mempoolScalabilityMainProducesARowForEveryMeasuredOperation() throws Exception {
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        PrintStream originalOut = System.out;
+        System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+        try {
+            MempoolScalabilityMain.main(
+                    new String[] {
+                        "--sizes=8", "--copy-sizes=8", "--reval-reps=1", "--full-reps=1", "--drained=2"
+                    });
+        } finally {
+            System.setOut(originalOut);
+        }
+        String out = captured.toString(StandardCharsets.UTF_8);
+        for (String op :
+                new String[] {
+                    "forge-snapshot-copy",
+                    "fixture-fill-admit",
+                    "fixture-build-wall",
+                    "revalidate-incremental",
+                    "revalidate-full",
+                    "prune-no-drain",
+                    "readmit-drained",
+                    "admit-at-cap",
+                    "admit-fits"
+                }) {
+            assertTrue(out.contains(op + "\t8\t"), "missing row for " + op + ":\n" + out);
+        }
+    }
+
+    /**
+     * Regression test for the defect where {@link MempoolContentionMain} printed a bogus all-zero
+     * "0 ops" row for a phase silently truncated by spare-tx-pool exhaustion, and only threw
+     * afterwards. This drives {@code run()} directly (package-visible for exactly this purpose)
+     * with the shared cursor already at the end of the spare array — precisely what happens when
+     * an earlier phase has drained the pool — so the check is deterministic and does not depend on
+     * real wall-clock admit throughput.
+     */
+    @Test
+    void mempoolContentionRunFailsFastWhenTheSpareCursorIsAlreadyExhausted() throws Exception {
+        try (MempoolBenchFixture.Fixture fx = MempoolBenchFixture.build(4, 2, 1L << 20)) {
+            byte[][] txs = {fx.spareTx(0), fx.spareTx(1)};
+            int[] cursor = {txs.length}; // an earlier phase already consumed every spare tx
+            IllegalStateException ex =
+                    assertThrows(
+                            IllegalStateException.class,
+                            () -> MempoolContentionMain.run(fx.mempool, txs, cursor, 500, false),
+                            "run() must fail fast instead of returning a truncated, all-zero Result");
+            assertTrue(
+                    ex.getMessage().contains("spare exhausted"),
+                    "the failure must name the cause: " + ex.getMessage());
+        }
+    }
+
+    /**
+     * Positive companion: a phase whose deadline has already elapsed (so it legitimately measures
+     * zero ops) must NOT be misclassified as spare exhaustion — spare txs remain untouched, only
+     * time ran out.
+     */
+    @Test
+    void mempoolContentionRunDoesNotMistakeADeadlineExpiryForSpareExhaustion() throws Exception {
+        try (MempoolBenchFixture.Fixture fx = MempoolBenchFixture.build(4, 2, 1L << 20)) {
+            byte[][] txs = {fx.spareTx(0), fx.spareTx(1)};
+            int[] cursor = {0};
+            MempoolContentionMain.Result r = MempoolContentionMain.run(fx.mempool, txs, cursor, 0, false);
+            assertEquals(0, r.ops, "a zero-length phase measures zero ops");
+            assertEquals(0, cursor[0], "no spare tx may be consumed once the deadline has passed");
+        }
+    }
+
+    /** End-to-end positive case: ample spare for a short phase prints both real rows. */
+    @Test
+    void mempoolContentionMainPrintsBothPhaseRowsWhenSpareIsSufficient() throws Exception {
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        PrintStream originalOut = System.out;
+        System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+        try {
+            MempoolContentionMain.main(new String[] {"--size=8", "--spare=5000", "--phase-millis=10"});
+        } finally {
+            System.setOut(originalOut);
+        }
+        String out = captured.toString(StandardCharsets.UTF_8);
+        assertTrue(out.contains("baseline\t"), "must print the baseline row:\n" + out);
+        assertTrue(out.contains("contended\t"), "must print the contended row:\n" + out);
+    }
+
+    /** End-to-end negative case: too little spare must fail loudly with no misleading row. */
+    @Test
+    void mempoolContentionMainNeverPrintsARowForAPhaseSpareCannotCover() {
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        PrintStream originalOut = System.out;
+        System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+        try {
+            assertThrows(
+                    IllegalStateException.class,
+                    () ->
+                            MempoolContentionMain.main(
+                                    new String[] {"--size=8", "--spare=2", "--phase-millis=2000"}),
+                    "insufficient spare for a 2s phase must fail loudly, not silently truncate");
+        } finally {
+            System.setOut(originalOut);
+        }
+        String out = captured.toString(StandardCharsets.UTF_8);
+        assertFalse(
+                out.contains("baseline\t") || out.contains("contended\t"),
+                "no phase row may ever be printed once the spare pool cannot cover it:\n" + out);
     }
 }

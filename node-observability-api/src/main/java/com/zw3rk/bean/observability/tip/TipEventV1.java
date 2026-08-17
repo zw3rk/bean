@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.observability.tip;
 
+import java.util.Arrays;
 import java.util.Objects;
 
 /**
@@ -23,6 +24,11 @@ import java.util.Objects;
  *
  * <p>The class name and {@link #SCHEMA} make compatibility explicit across separately distributed
  * node and operator-tool artifacts. The hash is copied both into and out of the record.
+ *
+ * <p>{@code equals}/{@code hashCode} are overridden to compare {@link #hash} by content: the
+ * record-generated versions would compare the {@code byte[]} field by reference identity, so two
+ * events built from equal-content arrays (e.g. deserialised independently by two artifacts on
+ * either side of this cross-artifact contract) would otherwise be unequal.
  */
 public record TipEventV1(long slot, long blockNo, byte[] hash, long adoptedAtMillis) {
 
@@ -35,5 +41,19 @@ public record TipEventV1(long slot, long blockNo, byte[] hash, long adoptedAtMil
   @Override
   public byte[] hash() {
     return hash.clone();
+  }
+
+  @Override
+  public boolean equals(Object o) {
+    return o instanceof TipEventV1 other
+        && slot == other.slot
+        && blockNo == other.blockNo
+        && adoptedAtMillis == other.adoptedAtMillis
+        && Arrays.equals(hash, other.hash);
+  }
+
+  @Override
+  public int hashCode() {
+    return Objects.hash(slot, blockNo, adoptedAtMillis, Arrays.hashCode(hash));
   }
 }

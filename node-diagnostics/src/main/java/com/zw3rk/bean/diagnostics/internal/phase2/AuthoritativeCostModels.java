@@ -104,66 +104,79 @@ public final class AuthoritativeCostModels {
 
   // ── source-reference identifiers (the koios table's "<lang>Ref" values) ──────
 
+  // Package-visible, not public: resolved only through forRef (below) internally and by
+  // AuthoritativeCostModelsTest (same package). node-app never references these by name — it reads
+  // VAN_ROSSEM_V1/V2 directly (see those fields' own visibility note).
+
   /** {@code "alonzo-genesis"} — {@link #alonzoV1ForNetwork}. */
-  public static final String REF_ALONZO_V1 = "alonzo-genesis";
+  static final String REF_ALONZO_V1 = "alonzo-genesis";
 
   /** {@code "conway-genesis"} — {@link #conwayV3Initial} (V3 251). */
-  public static final String REF_CONWAY_V3 = "conway-genesis";
+  static final String REF_CONWAY_V3 = "conway-genesis";
 
   /** {@code "v3-growth-297"} — {@link #v3Growth297ForNetwork} (the intra-pv9 251→297 growth). */
-  public static final String REF_V3_GROWTH_297 = "v3-growth-297";
+  static final String REF_V3_GROWTH_297 = "v3-growth-297";
 
   /** {@code "vanRossem-V1"} — {@link #VAN_ROSSEM_V1} (variant-D flatten, 332). */
-  public static final String REF_VAN_ROSSEM_V1 = "vanRossem-V1";
+  static final String REF_VAN_ROSSEM_V1 = "vanRossem-V1";
 
   /** {@code "vanRossem-V2"} — {@link #VAN_ROSSEM_V2} (variant-D flatten, 332). */
-  public static final String REF_VAN_ROSSEM_V2 = "vanRossem-V2";
+  static final String REF_VAN_ROSSEM_V2 = "vanRossem-V2";
 
   /** {@code "vanRossem-V3"} — {@link #VAN_ROSSEM_V3} (variant-E flatten, 350). */
-  public static final String REF_VAN_ROSSEM_V3 = "vanRossem-V3";
+  static final String REF_VAN_ROSSEM_V3 = "vanRossem-V3";
 
   /** {@code "babbage-pv7-V1"} — {@link #BABBAGE_PV7_V1} (Vasil-deployed V1, 166). */
-  public static final String REF_BABBAGE_PV7_V1 = "babbage-pv7-V1";
+  static final String REF_BABBAGE_PV7_V1 = "babbage-pv7-V1";
 
   /**
    * {@code "babbage-pv7-V2"} — {@link #BABBAGE_PV7_V2} (Vasil-deployed V2 w/ SECP disabled, 175).
    */
-  public static final String REF_BABBAGE_PV7_V2 = "babbage-pv7-V2";
+  static final String REF_BABBAGE_PV7_V2 = "babbage-pv7-V2";
 
   /** {@code "pv8-valentine-V1"} — {@link #PV8_VALENTINE_V1} (Valentine-deployed V1, 166). */
-  public static final String REF_PV8_VALENTINE_V1 = "pv8-valentine-V1";
+  static final String REF_PV8_VALENTINE_V1 = "pv8-valentine-V1";
 
   /** {@code "pv8-valentine-V2"} — {@link #PV8_VALENTINE_V2} (Valentine-deployed V2, 175). */
-  public static final String REF_PV8_VALENTINE_V2 = "pv8-valentine-V2";
+  static final String REF_PV8_VALENTINE_V2 = "pv8-valentine-V2";
 
   /** {@code "pv8-secp-enabled-V2"} — {@link #PV8_SECP_ENABLED_V2} (intra-pv8 V2, SECP on, 175). */
-  public static final String REF_PV8_SECP_ENABLED_V2 = "pv8-secp-enabled-V2";
+  static final String REF_PV8_SECP_ENABLED_V2 = "pv8-secp-enabled-V2";
 
   /** {@code "conway-pv9-V1"} — {@link #CONWAY_PV9_V1} (Chang-deployed V1, 166). */
-  public static final String REF_CONWAY_PV9_V1 = "conway-pv9-V1";
+  static final String REF_CONWAY_PV9_V1 = "conway-pv9-V1";
 
   /** {@code "conway-pv9-V2"} — {@link #CONWAY_PV9_V2} (Chang-deployed V2, 175). */
-  public static final String REF_CONWAY_PV9_V2 = "conway-pv9-V2";
+  static final String REF_CONWAY_PV9_V2 = "conway-pv9-V2";
 
   // ── semantics-variant flattens (current deployed / vanRossem defaults) ───────
 
   /**
    * PlutusV1 vanRossem (PV11) — the variant-D flatten in the canonical V1 order (332). Upstream's
    * {@code defaultCostModelParamsForVariant DefaultFunSemanticsVariantD} for V1.
+   *
+   * <p>Public: {@code node-app}'s {@code ChainDerivedCostModels} reads this field directly as the
+   * from-genesis V1 seed.
    */
   public static final long[] VAN_ROSSEM_V1 =
       CostModelFromFlat.flatten(PlutusLanguage.PLUTUS_V1, CostModelTemplate.VARIANT_D);
 
-  /** PlutusV2 vanRossem (PV11) — the variant-D flatten in the canonical V2 order (332). */
+  /**
+   * PlutusV2 vanRossem (PV11) — the variant-D flatten in the canonical V2 order (332).
+   *
+   * <p>Public for the same reason as {@link #VAN_ROSSEM_V1}.
+   */
   public static final long[] VAN_ROSSEM_V2 =
       CostModelFromFlat.flatten(PlutusLanguage.PLUTUS_V2, CostModelTemplate.VARIANT_D);
 
   /**
    * PlutusV3 vanRossem (PV11) — the variant-E flatten in the canonical V3 order (350). Upstream's
    * {@code defaultCostModelParamsForVariant DefaultFunSemanticsVariantE} for V3 (the conformance
-   * default).
+   * default). Package-visible: resolved only through {@link #forRef} internally / by {@link
+   * EpochCostModelTable} (same package) — unlike V1/V2, node-app has no from-genesis V3 path that
+   * needs it directly.
    */
-  public static final long[] VAN_ROSSEM_V3 =
+  static final long[] VAN_ROSSEM_V3 =
       CostModelFromFlat.flatten(PlutusLanguage.PLUTUS_V3, CostModelTemplate.VARIANT_E);
 
   /**
@@ -209,37 +222,41 @@ public final class AuthoritativeCostModels {
   /** The vendored cardano-playground SECP cost-model update-proposal fixtures, on the classpath. */
   private static final String SECP_DIR = "/cost-model/secp-update-proposals/";
 
+  // The eight fields below are resolved only through forRef (internally) / by EpochCostModelTable
+  // (same package, via forRef) and AuthoritativeCostModelsTest (same package) — node-app never
+  // reaches these by name, so package-visible is enough (see the VAN_ROSSEM_V3 note above).
+
   /** Babbage-pv7 (Vasil) PlutusV1 (166) — secp256k1-disabled.json PlutusV1, flattened. */
-  public static final long[] BABBAGE_PV7_V1 =
+  static final long[] BABBAGE_PV7_V1 =
       flattenSecpFixture("secp256k1-disabled.json", PlutusLanguage.PLUTUS_V1);
 
   /**
    * Babbage-pv7 (Vasil) PlutusV2 (175) — secp256k1-disabled.json PlutusV2 (SECP off), flattened.
    */
-  public static final long[] BABBAGE_PV7_V2 =
+  static final long[] BABBAGE_PV7_V2 =
       flattenSecpFixture("secp256k1-disabled.json", PlutusLanguage.PLUTUS_V2);
 
   /**
    * Intra-pv8 PlutusV2 (175) with SECP enabled, Ed25519 still Vasil — secp256k1-enabled.json V2.
    */
-  public static final long[] PV8_SECP_ENABLED_V2 =
+  static final long[] PV8_SECP_ENABLED_V2 =
       flattenSecpFixture("secp256k1-enabled.json", PlutusLanguage.PLUTUS_V2);
 
   /** pv8 "Valentine" PlutusV1 (166) — secp-preprod-mainnet.json PlutusV1, flattened. */
-  public static final long[] PV8_VALENTINE_V1 =
+  static final long[] PV8_VALENTINE_V1 =
       flattenSecpFixture("secp-preprod-mainnet.json", PlutusLanguage.PLUTUS_V1);
 
   /** pv8 "Valentine" PlutusV2 (175) — secp-preprod-mainnet.json PlutusV2, flattened. */
-  public static final long[] PV8_VALENTINE_V2 =
+  static final long[] PV8_VALENTINE_V2 =
       flattenSecpFixture("secp-preprod-mainnet.json", PlutusLanguage.PLUTUS_V2);
 
   /** Conway-pv9 (Chang) PlutusV1 (166) — the variant-B V1 flatten, truncated. */
-  public static final long[] CONWAY_PV9_V1 =
+  static final long[] CONWAY_PV9_V1 =
       Arrays.copyOf(
           CostModelFromFlat.flatten(PlutusLanguage.PLUTUS_V1, CostModelTemplate.VARIANT_B), 166);
 
   /** Conway-pv9 (Chang) PlutusV2 (175) — the variant-B V2 flatten, truncated. */
-  public static final long[] CONWAY_PV9_V2 =
+  static final long[] CONWAY_PV9_V2 =
       Arrays.copyOf(
           CostModelFromFlat.flatten(PlutusLanguage.PLUTUS_V2, CostModelTemplate.VARIANT_B),
           DEPLOYED_V2_LEN);
@@ -308,14 +325,17 @@ public final class AuthoritativeCostModels {
     }
   }
 
-  // ── public accessors (defensive copies) ──────────────────────────────────────
+  // ── package-visible accessors (defensive copies) ─────────────────────────────
+  // Not public: node-app never resolves by ref/network directly — only EpochCostModelTable (same
+  // package) does, on behalf of its own per-epoch table. AuthoritativeCostModelsTest (same
+  // package) exercises all four directly.
 
   /**
    * Resolve an authoritative cost vector by its {@code ref} id, for {@code network}
    * (genesis-sourced refs are per-network; variant flattens are network-agnostic). Returns a fresh
    * array.
    */
-  public static long[] forRef(String ref, String network) {
+  static long[] forRef(String ref, String network) {
     return switch (ref) {
       case REF_ALONZO_V1 -> alonzoV1ForNetwork(network);
       case REF_CONWAY_V3 -> conwayV3Initial(network);
@@ -335,7 +355,7 @@ public final class AuthoritativeCostModels {
   }
 
   /** The Alonzo-HF PlutusV1 seed (166), flattened from {@code <network>-alonzo-genesis.json}. */
-  public static long[] alonzoV1ForNetwork(String network) {
+  static long[] alonzoV1ForNetwork(String network) {
     String json = readGenesis(network + "-alonzo-genesis.json");
     return AlonzoGenesisCostModels.plutusV1(json)
         .orElseThrow(
@@ -348,7 +368,7 @@ public final class AuthoritativeCostModels {
    * The Conway/Chang-HF PlutusV3 seed (251), read from {@code <network>-conway-genesis.json}'s
    * {@code plutusV3CostModel}.
    */
-  public static long[] conwayV3Initial(String network) {
+  static long[] conwayV3Initial(String network) {
     String json = readGenesis(network + "-conway-genesis.json");
     Object root = DiagnosticsJson.parse(json);
     if (!(root instanceof Map<?, ?> g) || !(g.get("plutusV3CostModel") instanceof List<?> v)) {
@@ -373,7 +393,7 @@ public final class AuthoritativeCostModels {
    * first 251, unlike the later vanRossem update), so the appended tail is exactly the variant-E
    * tail.
    */
-  public static long[] v3Growth297ForNetwork(String network) {
+  static long[] v3Growth297ForNetwork(String network) {
     long[] initial = conwayV3Initial(network); // 251
     int growLen = 297;
     long[] out = Arrays.copyOf(initial, growLen);

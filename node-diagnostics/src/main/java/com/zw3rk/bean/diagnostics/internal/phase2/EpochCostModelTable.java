@@ -80,8 +80,12 @@ import java.util.Map;
  */
 public final class EpochCostModelTable {
 
+  // Not public: resolved only by resourceFor below, and unreferenced anywhere else in-tree (no
+  // caller — in node-app or node-diagnostics — names either resource path directly; they always go
+  // through forNetwork).
+
   /** The classpath resource of the vendored preprod per-epoch cost models. */
-  public static final String PREPROD_RESOURCE = "/cost-model/preprod-epoch-cost-models.json";
+  private static final String PREPROD_RESOURCE = "/cost-model/preprod-epoch-cost-models.json";
 
   /**
    * The classpath resource of the vendored Preview per-epoch cost models. Preview launched directly
@@ -89,7 +93,7 @@ public final class EpochCostModelTable {
    * era/PV/cost-model change points differ entirely from preprod's (7 segments: Alonzo e0, Babbage
    * e9/e22/e107, Conway e646/e736/e1270). Captured from koios across the full e0-1341 history.
    */
-  public static final String PREVIEW_RESOURCE = "/cost-model/preview-epoch-cost-models.json";
+  private static final String PREVIEW_RESOURCE = "/cost-model/preview-epoch-cost-models.json";
 
   /** One run-length segment: the {@link ProtocolParams} active across an inclusive epoch range. */
   private record Segment(long fromEpoch, long throughEpoch, ProtocolParams params) {}

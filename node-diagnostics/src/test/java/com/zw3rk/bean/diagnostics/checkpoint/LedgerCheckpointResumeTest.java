@@ -164,6 +164,52 @@ final class LedgerCheckpointResumeTest {
   }
 
   @Test
+  void aCheckpointAtTheUnsettledVolatileTipFailsImmutableDbContiguityAlone(@TempDir Path dir)
+      throws Exception {
+    try (ChainDb db = settledChain(dir)) {
+      // The chain's TIP (block 3, slot 103) is still only in the volatile (k=1) fragment; the
+      // durable ImmutableDb store has not reached it (settledTip stays pinned at block 2, slot
+      // 102 — see settledChain()'s own doc comment). A checkpoint claiming this point passes
+      // predicates 1-3 (it is individually retrievable and on-chain, and the overlay/η args below
+      // are constructed to agree with it exactly) but predicate 4 must independently refuse it:
+      // honouring σ/η here would resume before the replay floor (settledPoint, tip] even has a
+      // durable settled anchor to fold forward from. This isolates predicate 4 — none of the
+      // other fail-safe-matrix tests above exercise it while 1-3 hold.
+      byte[] tipHash = hashFor(4);
+      Point atTipPoint = Point.at(TIP_SLOT, tipHash);
+      LedgerCheckpoint atTip = new LedgerCheckpoint(atTipPoint, sigmaBytes(), govBytes());
+
+      // Direct predicate isolation: predicate 2 holds, predicate 4 alone fails, for the exact
+      // same point.
+      assertTrue(
+          LedgerCheckpointResume.onSettledChain(db, atTipPoint),
+          "the volatile tip is individually retrievable and on-chain (predicate 2 holds)");
+      assertFalse(
+          LedgerCheckpointResume.immutableDbContiguous(db, atTipPoint),
+          "the durable settled store has not reached the volatile tip yet (predicate 4 fails)");
+
+      // End-to-end: validate() must fall back to the fresh fold, vetoed by predicate 4 alone.
+      assertTrue(
+          LedgerCheckpointResume.validate(
+                  Optional.of(atTip), db, overlayPoint(TIP_SLOT, tipHash), nonceCk(TIP_SLOT, tipHash))
+              .isEmpty(),
+          "predicate 4 alone must veto an otherwise-consistent checkpoint at the unsettled tip");
+    }
+  }
+
+  @Test
+  void aSettledCheckpointPassesImmutableDbContiguity(@TempDir Path dir) throws Exception {
+    // Positive companion to the negative case above: the settled point (block 2, slot 102) IS
+    // reachable in the durable store and chains to its settled successor, so predicate 4 holds.
+    try (ChainDb db = settledChain(dir)) {
+      assertTrue(
+          LedgerCheckpointResume.immutableDbContiguous(
+              db, Point.at(SETTLED_SLOT, SETTLED_HASH)),
+          "a durably-settled, successor-linked point satisfies predicate 4");
+    }
+  }
+
+  @Test
   void anEmptyStoreFallsBack(@TempDir Path dir) throws Exception {
     try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("empty")), 1)) {
       LedgerCheckpoint cp = sampleCheckpoint();
