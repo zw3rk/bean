@@ -25,9 +25,12 @@ package com.zw3rk.bean.node;
  * adoption.
  *
  * <p>The watchdog is a small, pure state machine — no clock, no I/O — so the follow loop drives it
- * with the {@link com.zw3rk.bean.storage.ChainDb#tipVersion() tip version}, a "have peers"
- * flag, and a wall-clock millis on each reconcile tick. It fires once the tip has been frozen
- * longer than the stall window <em>with peers present</em>; the caller then force-closes the live
+ * with the {@link com.zw3rk.bean.storage.ChainDb#tipVersion() tip version}, a gate flag (for
+ * this primary use, "have peers"), and a wall-clock millis on each reconcile tick. It fires once the
+ * tip has been frozen longer than the stall window <em>while the gate held continuously</em> — a
+ * false gate restarts the window, it does not merely suppress the fire (A-MED-06; see {@link
+ * #stalled}), which is what makes the machine safe to reuse for transient gates like #177's
+ * peer-ahead and #28's busy. The caller then force-closes the live
  * peer sessions, which throws in each {@code runPeer}'s blocking read and makes it reconnect —
  * breaking the hung read and re-anchoring via the multi-point intersect (#67). After firing it
  * restarts the window, so a sustained freeze triggers at most one reconnect per window (no churn
@@ -56,17 +59,33 @@ final class FollowStallWatchdog {
 
   /**
    * Record one reconcile tick. Returns {@code true} exactly when the tip has been frozen for longer
-   * than the stall window while peers are present — the signal to force-reconnect. A tip change
-   * resets the window; a fire also restarts it (so a sustained freeze fires at most once per
-   * window).
+   * than the stall window while {@code gate} held <b>continuously</b> — the signal to recover. A tip
+   * change or a false gate resets the window; a fire also restarts it (so a sustained freeze fires at
+   * most once per window).
+   *
+   * <p><b>A-MED-06 (2026-08-17 catalogue): the gate is a window CONDITION, not a fire-mask.</b> Only
+   * a {@code tipVersion} change used to reset {@code lastProgressMillis}, so the window kept
+   * accumulating through every tick the gate was false — and the reuses whose gate is a transient
+   * condition (#28 {@code busy}, #177 {@code peerAhead}, the single-peer FOLLOW-8 peer-ahead) fired on
+   * the FIRST tick their gate turned true after any ordinary long inter-block gap, contradicting the
+   * "must hold continuously past the window" contract each of them documents. #177's variant answers
+   * with the blunt {@code forceReconnectAll}, so that mis-fire tore down every diffusion duplex on
+   * ordinary Poisson variance. {@link LivenessWatchdog#stalled} already resets its run on a false
+   * {@code busy}; this is the same semantics for the shared machine. Strictly fewer fires — a gate
+   * that genuinely holds for a whole window still fires exactly as before.
+   *
+   * @param gate the window CONDITION for this reuse (peers present for #69, {@code peerAhead} for
+   *     #177 / FOLLOW-8, the busy+no-peer-ahead+spares gate for #28); false restarts the window
    */
-  boolean stalled(long tipVersion, boolean hasPeers, long nowMillis) {
-    if (tipVersion != lastTipVersion) {
+  boolean stalled(long tipVersion, boolean gate, long nowMillis) {
+    if (tipVersion != lastTipVersion || !gate) {
+      // The tip advanced (real progress) OR the condition does not hold right now — either way the
+      // continuous run this watchdog measures has not started/has been broken. (Re)start it.
       lastTipVersion = tipVersion;
       lastProgressMillis = nowMillis;
       return false;
     }
-    if (hasPeers && nowMillis - lastProgressMillis > stallMillis) {
+    if (nowMillis - lastProgressMillis > stallMillis) {
       lastProgressMillis = nowMillis; // restart the window so we recover once, not every tick
       return true;
     }

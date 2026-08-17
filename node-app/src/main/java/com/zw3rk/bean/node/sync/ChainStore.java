@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.sync;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.byron.ByronBlock;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint;
 import com.zw3rk.bean.node.replay.MultiEraReplay;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -37,7 +38,8 @@ import java.util.Optional;
  *   <li><b>ledger-validated</b> — UTXOW witnesses + ADA conservation, via the proven {@link
  *       MultiEraReplay} (the 37.5-min from-genesis engine);
  *   <li><b>chain-linked</b> — each block's {@code prev_hash} must equal the previously stored
- *       block's header hash (continuity; a break is counted, never silently accepted);
+ *       block's header hash (continuity; a break is counted and HALTS the batch — never silently
+ *       accepted into the permanent store, A-HIGH-07);
  *   <li><b>stored</b> — appended to the {@link ImmutableDb} in chain order, keyed by header hash,
  *       so the settled chain is rebuilt from the network and survives a restart.
  * </ol>
@@ -105,39 +107,90 @@ public final class ChainStore implements SyncStore {
   private record Meta(long slot, byte[] hash, byte[] prevHash, byte[] header) {}
 
   /**
-   * Validate a batch of era-tagged blocks (in chain order) and append them to the store. The whole
-   * batch's witnesses verify in one parallel pass ({@link MultiEraReplay#applyBlocks}); then each
-   * block is chain-link-checked and appended.
+   * Validate a batch of era-tagged blocks (in chain order) and append them to the store. The batch's
+   * continuity is checked FIRST (fail-closed), then the whole batch's witnesses verify in one
+   * parallel pass ({@link MultiEraReplay#applyBlocks}), then every block is appended.
+   *
+   * <p><b>A-HIGH-07 (2026-08-17 catalogue): fail-closed, like the residue path.</b> A chain-link
+   * break used to be counted, logged {@code [CLINK]} and the non-linking block appended <b>anyway</b>
+   * — poisoning the permanent resumable {@link ImmutableDb}, so the next run resumed from the
+   * poisoned tip. A witness violation was likewise only counted. Both now HALT the batch, exactly as
+   * {@code ResidueLedgerStore.applyAndStore} does (#200): settled history never has a real break, so
+   * a break means a peer served a partial/misaligned range or a fork, and the correct answer is to
+   * refuse the batch and let the next pass re-fetch from the last stored block.
+   *
+   * <p>The refusal is atomic per batch: {@link MultiEraReplay#applyBlocks} folds the whole batch in
+   * one pass and cannot be partially undone, so appending a linking prefix of a batch whose ledger
+   * fold covered more blocks would leave the durable store and the fold inconsistent. Checking
+   * continuity before the fold also means a bad batch costs no witness verification at all.
    */
   public void applyAndStore(List<byte[]> eraTaggedBlocks) {
-    // Phase 1 — ledger validation (UTXOW + conservation + UTxO fold) over the whole batch.
-    replay.applyBlocks(eraTaggedBlocks);
-    // Phase 2 — compute each block's (slot, hash, prevHash, header) in PARALLEL. The per-block
+    // Phase 1 — compute each block's (slot, hash, prevHash, header) in PARALLEL. The per-block
     // Blake2b header hash is pure + independent and was a serial store cost; the parallel map keeps
-    // encounter order so the in-order append below is unchanged (M8-net #29).
+    // encounter order so the in-order checks + append below are unchanged (M8-net #29).
     List<Meta> metas = eraTaggedBlocks.parallelStream().map(this::decodeMeta).toList();
-    // Phase 3 — chain-link + persist, in order. Append the whole batch without a per-block fsync,
-    // then fsync once at the end — the throughput lever for tiny (Byron) blocks, where a fsync per
-    // block otherwise dominates. Crash-safe for a bulk sync: a power loss drops the un-fsync'd
-    // tail,
+    // Phase 2 — continuity, BEFORE any ledger fold or append (A-HIGH-07). Each block must link onto
+    // its predecessor in this batch, and the first onto the stored tip.
+    byte[] expectedPrev = lastHash;
+    for (Meta m : metas) {
+      if (expectedPrev != null
+          && m.prevHash().length > 0
+          && !Arrays.equals(m.prevHash(), expectedPrev)) {
+        chainLinkViolations++;
+        throw new ProtocolException(
+            String.format(
+                "[CLINK] from-genesis chain-link break at slot %d: prevHash=%s does not link onto"
+                    + " %s (storedBlocks=%d) — refusing the batch rather than appending a gap into"
+                    + " the permanent store; the next pass re-fetches from the stored tip",
+                m.slot(),
+                HexFormat.of().formatHex(m.prevHash(), 0, Math.min(8, m.prevHash().length)),
+                HexFormat.of().formatHex(expectedPrev, 0, Math.min(8, expectedPrev.length)),
+                storedBlocks));
+      }
+      expectedPrev = m.hash();
+    }
+    // Phase 3 — ledger validation (UTXOW + conservation + UTxO fold) over the whole batch. An
+    // invalid witness HALTS before anything is persisted (the residue path's phase-1 posture): the
+    // replay's counter is batch-scoped, so a rise across this call is this batch's.
+    long witnessesBefore = replay.witnessViolations();
+    replay.applyBlocks(eraTaggedBlocks);
+    long batchWitnessViolations = replay.witnessViolations() - witnessesBefore;
+    if (batchWitnessViolations > 0) {
+      throw new ProtocolException(
+          "from-genesis batch failed witness verification ("
+              + batchWitnessViolations
+              + ") — refusing to append it to the permanent store; the next pass re-fetches from"
+              + " the stored tip");
+    }
+    // Phase 4 — persist, in order. Append the whole batch without a per-block fsync, then fsync
+    // once at the end — the throughput lever for tiny (Byron) blocks, where a fsync per block
+    // otherwise dominates. Crash-safe for a bulk sync: a power loss drops the un-fsync'd tail,
     // which the next run re-fetches from the last stored block.
     for (int i = 0; i < metas.size(); i++) {
       Meta m = metas.get(i);
-      if (lastHash != null && m.prevHash().length > 0 && !Arrays.equals(m.prevHash(), lastHash)) {
-        chainLinkViolations++;
-        System.out.printf(
-            "[CLINK] storedBlocks=%d slot=%d prevHash=%s expectedLast=%s%n",
-            storedBlocks,
-            m.slot(),
-            HexFormat.of().formatHex(m.prevHash(), 0, Math.min(8, m.prevHash().length)),
-            HexFormat.of().formatHex(lastHash, 0, Math.min(8, lastHash.length)));
-      }
       db.append(nextBlockNo, m.slot(), m.hash(), m.header(), eraTaggedBlocks.get(i), false);
       nextBlockNo++;
       storedBlocks++;
       lastHash = m.hash();
     }
     db.sync();
+  }
+
+  /**
+   * The header hash of an era-tagged block — the identity BlockFetch {@link Point}s name and this
+   * store keys blocks by. Exposed so the fetch stage can bind a served range to the points it
+   * actually requested (A-HIGH-07) without re-implementing the era dispatch.
+   */
+  public static byte[] headerHashOf(byte[] eraTaggedBlock) {
+    CborReader r = new CborReader(MemorySegment.ofArray(eraTaggedBlock));
+    r.readArrayHeader(); // [arm, eraBlock]
+    int arm = (int) r.readUInt();
+    if (arm < 2) {
+      return ByronBlock.decode(eraTaggedBlock).hash();
+    }
+    r.readArrayHeader(); // eraBlock = [header, bodies, witnessSets, aux, invalid?]
+    byte[] header = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    return EraHeaderPoint.fromSegwitHeader(arm, header).headerHash();
   }
 
   /** Extract (slot, hash, prevHash, header) from an era-tagged block — Byron or segwit. */

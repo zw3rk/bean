@@ -55,6 +55,21 @@ public interface SyncStore {
   long storedBlocks();
 
   /**
+   * A-HIGH-08: the <b>network</b> block height of the store's current (durable) tip, or empty when
+   * the store cannot answer it — an empty store, or one whose block numbering is its own rather than
+   * the network's.
+   *
+   * <p>Load-bearing for a <b>restart-resume</b>: {@link #storedBlocks()} counts only THIS run, so a
+   * caller that budgets a pass as {@code anchorHeight + storedBlocks()} computes the anchor itself on
+   * a resume (0 stored so far) while {@link #resumePoint()} already resumes the header stream at the
+   * stored tip — over-running the requested boundary by exactly the blocks a previous run stored (see
+   * {@link TurboResidueCatchUp#storeHeight}).
+   */
+  default java.util.OptionalLong storedTipBlockNo() {
+    return java.util.OptionalLong.empty();
+  }
+
+  /**
    * Blocks whose {@code prev_hash} did not link to the previously stored block (0 on a clean run).
    */
   long chainLinkViolations();

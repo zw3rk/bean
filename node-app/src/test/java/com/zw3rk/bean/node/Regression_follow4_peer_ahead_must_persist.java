@@ -94,10 +94,21 @@ final class Regression_follow4_peer_ahead_must_persist {
     assertFalse(wd.stalled(5L, true && persisted, win / 2), "first ahead tick — not persisted yet");
 
     // Tick 2: still ahead (prev=true ⇒ persisted) and past the window ⇒ fire.
+    //
+    // The clock reads win/2 + win + 1, not win + 1. The gate was FALSE at tick 1 (one ahead
+    // sample is not yet persisted), and a false gate RESTARTS the window rather than merely
+    // masking the fire — so the window runs from win/2, when the gate rose, and a full window
+    // past that is win/2 + win. Asserting a fire at win + 1 would demand that time banked while
+    // the gate was false still count toward it, which is the A-MED-06 mis-fire itself: window
+    // time accrued during an ordinary quiet gap, spent the instant a peer briefly goes ahead, on
+    // the blunt forceReconnectAll that tears down every diffusion duplex. It is also not
+    // evidence — a tip freeze while nobody was ahead says nothing about our ability to fetch.
+    // The property this test names is unchanged and still enforced: a genuinely sustained
+    // peer-ahead does fire once a full window has passed.
     prevAhead = nowAhead; // true
     persisted = MultiPeerFollower.peerAheadPersisted(nowAhead, prevAhead);
     assertTrue(
-        wd.stalled(5L, true && persisted, win + 1),
+        wd.stalled(5L, true && persisted, win / 2 + win + 1),
         "a peer ahead for two consecutive ticks past the window ⇒ force reconnect (FOLLOW-4)");
   }
 }

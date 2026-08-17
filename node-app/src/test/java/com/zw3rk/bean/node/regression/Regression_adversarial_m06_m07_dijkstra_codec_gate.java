@@ -65,7 +65,15 @@ final class Regression_adversarial_m06_m07_dijkstra_codec_gate {
     assertTrue(current.hasConwayAdmission(), "M-06 admission route moved: update this release gate");
     assertTrue(current.hasConwayBlockDecode(), "M-06 block route moved: update this release gate");
     assertTrue(current.hasOverwriteParser(), "M-07 body parser moved: update this release gate");
-    assertTrue(current.hasLenientCredential(), "M-07 credential parser moved: update this gate");
+    // The credential leniency is FIXED (A-MED-15): DijkstraGuards no longer builds a credential
+    // from an unchecked type tag, it delegates to DijkstraCredentials.decode, which requires arity
+    // exactly 2 and a type in {0,1}. So this pin is inverted — it now asserts the strict decoder is
+    // still in place, and fails if anyone reintroduces a lenient parse. It is correspondingly no
+    // longer one of the promotion blockers in requirePromotionSafe.
+    assertTrue(
+        current.hasStrictCredential(),
+        "the Dijkstra credential decoder is no longer strict: a lenient parse would re-admit "
+            + "[2, hash] as a key-hash guard, which the network rejects");
   }
 
   private static Sources sources() throws IOException {
@@ -81,8 +89,7 @@ final class Regression_adversarial_m06_m07_dijkstra_codec_gate {
         codecsImplemented
             && (sources.hasConwayAdmission()
                 || sources.hasConwayBlockDecode()
-                || sources.hasOverwriteParser()
-                || sources.hasLenientCredential()),
+                || sources.hasOverwriteParser()),
         "M-06/M-07 release gate: Dijkstra codec support cannot be declared while normal paths "
             + "remain Conway-shaped or the original-body parser remains lenient");
   }
@@ -104,8 +111,14 @@ final class Regression_adversarial_m06_m07_dijkstra_codec_gate {
           && dijkstraTx.contains("case KEY_GUARDS -> guards = Optional.of");
     }
 
-    boolean hasLenientCredential() {
-      return dijkstraGuards.contains("new Credential(type == 1, hash)");
+    /**
+     * The inverse of the former lenient-credential pin: the guards decoder must route every
+     * {@code [type, hash]} element through the strict shared decoder rather than constructing a
+     * credential from an unchecked tag.
+     */
+    boolean hasStrictCredential() {
+      return dijkstraGuards.contains("DijkstraCredentials.decode(r)")
+          && !dijkstraGuards.contains("new Credential(type == 1, hash)");
     }
   }
 }

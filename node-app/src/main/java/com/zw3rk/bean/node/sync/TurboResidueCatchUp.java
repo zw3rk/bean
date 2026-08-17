@@ -221,8 +221,8 @@ public final class TurboResidueCatchUp {
       long snapshotBlockNo,
       long targetBlockNo,
       List<FromGenesisSync.Peer> passPeers) {
-    long current = snapshotBlockNo + store.storedBlocks();
-    long maxBlocks = targetBlockNo - current;
+    long current = storeHeight(store, snapshotBlockNo);
+    long maxBlocks = passBudget(current, targetBlockNo);
     if (maxBlocks <= 0 || passPeers.isEmpty()) {
       return current;
     }
@@ -247,7 +247,33 @@ public final class TurboResidueCatchUp {
               + store.storedBlocks()
               + " blocks validated so far");
     }
-    return snapshotBlockNo + store.storedBlocks();
+    return storeHeight(store, snapshotBlockNo);
+  }
+
+  /**
+   * A-HIGH-08: the block height the store is actually at — its DURABLE tip height when it can report
+   * one, else the snapshot anchor plus what this run stored.
+   *
+   * <p>The pass budget used {@code snapshotBlockNo + store.storedBlocks()} unconditionally. {@code
+   * storedBlocks()} counts only THIS run, so on a <b>restart-resume</b> (residue already stored by an
+   * earlier run, this run's counter 0) it evaluated to the snapshot height S while {@link
+   * FromGenesisSync} resumes the header stream at the store's tip H — so the pass enumerated {@code
+   * target − S} points starting at H and ran {@code H − S} blocks PAST the settled boundary {@code
+   * T−k}. That folds reorgable volatile blocks through the settled/turbo path (batch witness verify,
+   * no per-header VRF/KES) and seeds the follower's validators with η derived from volatile headers —
+   * exactly what turbo is defined never to touch. It also mis-reported the height reached, so the loop
+   * concluded the pass fell short and handed off early.
+   */
+  static long storeHeight(SyncStore store, long snapshotBlockNo) {
+    return store.storedTipBlockNo().orElse(snapshotBlockNo + store.storedBlocks());
+  }
+
+  /**
+   * A-HIGH-08: how many blocks one pass may enumerate — the distance from where the store actually is
+   * to the settled boundary, never negative (a store already at/past the boundary asks for nothing).
+   */
+  static long passBudget(long storeHeight, long targetBlockNo) {
+    return Math.max(0L, targetBlockNo - storeHeight);
   }
 
   /**

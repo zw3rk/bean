@@ -33,19 +33,27 @@ import com.zw3rk.bean.node.n2n.PeerEndpoint;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -126,6 +134,28 @@ public final class FromGenesisSync {
   // pass. The other workers keep fetching meanwhile (connections are sticky).
   private static final int MAX_OPEN_ATTEMPTS_PER_PASS = 24;
 
+  /**
+   * A-HIGH-06: wall-clock deadline for ONE unit's BlockFetch range, and for one header {@code
+   * collectUnit} round. Every mini-protocol receive is untimed ({@code MuxChannel} parks in {@code
+   * awaitUninterruptibly}) and this sync runs its own 20 s KeepAlive prober on each bearer, so bytes
+   * keep flowing and the mux's own {@code DEFAULT_READ_TIMEOUT_MILLIS} (135 s) never fires: a peer
+   * that answers KeepAlive but stops serving BlockFetch/ChainSync used to hold its fetch slot (or the
+   * single header stream) <b>forever</b>, wedging the whole sync. The deadline is deliberately just
+   * under the mux read timeout — a peer serving anything at all beats it comfortably, while a
+   * keepalive-masked stall forfeits the slot and the unit is re-queued for another peer. Overridable
+   * per-process via {@code -Dcardano.bean.sync.fetch.deadline.millis} / {@code
+   * -Dcardano.bean.sync.header.deadline.millis}.
+   */
+  static final long DEFAULT_STAGE_DEADLINE_MILLIS = 120_000L;
+
+  private static long fetchDeadlineMillis() {
+    return Long.getLong("cardano.bean.sync.fetch.deadline.millis", DEFAULT_STAGE_DEADLINE_MILLIS);
+  }
+
+  private static long headerDeadlineMillis() {
+    return Long.getLong("cardano.bean.sync.header.deadline.millis", DEFAULT_STAGE_DEADLINE_MILLIS);
+  }
+
   private final AdaptivePeerPool<Peer> pool;
   private final long networkMagic;
   private final long byronSlotsPerEpoch;
@@ -184,7 +214,18 @@ public final class FromGenesisSync {
   public record Result(long blocksStored, long chainLinkViolations, long witnessViolations) {}
 
   public Result run(long maxBlocks) {
-    List<Mux> muxes = new ArrayList<>();
+    // A-HIGH-06: every LIVE bearer, so the finally below closes them all. Previously only the FIRST
+    // header mux was tracked: every worker connection (and every header reconnect/migration) escaped
+    // the registry, so on an abnormal exit their sockets stayed open and a worker abandoned inside an
+    // untimed receive was never unblocked — shutdown could hang on the join. Concurrent (the vthread
+    // workers register/deregister their own) and self-pruning, so a multi-hour sync's reconnects
+    // cannot accumulate dead muxes.
+    Set<Mux> muxes = ConcurrentHashMap.newKeySet();
+    // A-HIGH-06: the stage-deadline executor (see withDeadline). Virtual threads: an abandoned read
+    // costs one parked vthread until its bearer is closed, which the caller's error path does at once.
+    ExecutorService deadlinePool =
+        Executors.newThreadPerTaskExecutor(
+            Thread.ofVirtual().name("sync-deadline-", 0).factory());
     List<Thread> threads = new ArrayList<>();
     AtomicReference<Throwable> failure = new AtomicReference<>();
     AtomicBoolean stop = new AtomicBoolean(false);
@@ -260,12 +301,23 @@ public final class FromGenesisSync {
                         int ask = (int) Math.min(unitSize, room);
                         List<Point> pts;
                         try {
-                          pts = collectUnit(hc[0].client(), ask);
+                          // A-HIGH-06: bounded. A header peer that answers KeepAlive but stops
+                          // rolling headers forward used to park this single stream forever (it
+                          // paces the whole sync), so nothing ever reached the fetch workers.
+                          final int askNow = ask;
+                          pts =
+                              withDeadline(
+                                  deadlinePool,
+                                  () -> collectUnit(hc[0].client(), askNow),
+                                  headerDeadlineMillis(),
+                                  "header collectUnit from " + hc[0].peer());
                         } catch (RuntimeException headerDropped) {
-                          // The header peer reset — reconnect to another pool peer, re-intersecting
-                          // at the last point we produced so the stream continues with no gap.
+                          // The header peer reset or overran its deadline — reconnect to another pool
+                          // peer, re-intersecting at the last point we produced so the stream
+                          // continues with no gap. Closing the mux is also what makes an abandoned
+                          // (deadline-overrun) read throw and release its vthread.
                           inFlight.release();
-                          closeQuietly(hc[0].mux());
+                          closeQuietly(muxes, hc[0].mux());
                           HeaderConn re =
                               openHeader(List.of(lastPoint[0]), headerCursor, scoreboard);
                           if (re == null) {
@@ -273,6 +325,7 @@ public final class FromGenesisSync {
                             continue;
                           }
                           hc[0] = re;
+                          muxes.add(re.mux());
                           threads.add(keepAlive(re.mux(), stop));
                           continue;
                         }
@@ -303,7 +356,7 @@ public final class FromGenesisSync {
                                     HEADER_UPGRADE_RATIO)) {
                               HeaderConn up = openHeaderOn(top.get(0), List.of(lastPoint[0]));
                               if (up != null) {
-                                closeQuietly(hc[0].mux());
+                                closeQuietly(muxes, hc[0].mux());
                                 System.out.printf(
                                     "[sync-header] migrated %s:%d -> %s:%d (%.0f MB/s)%n",
                                     hc[0].peer().host(),
@@ -312,6 +365,7 @@ public final class FromGenesisSync {
                                     up.peer().port(),
                                     scoreboard.score(up.peer()) / 1e6);
                                 hc[0] = up;
+                                muxes.add(up.mux());
                                 threads.add(keepAlive(up.mux(), stop));
                               }
                             }
@@ -342,8 +396,9 @@ public final class FromGenesisSync {
                           HeaderConn re =
                               openHeader(List.of(lastPoint[0]), headerCursor, scoreboard);
                           if (re != null) {
-                            closeQuietly(hc[0].mux());
+                            closeQuietly(muxes, hc[0].mux());
                             hc[0] = re;
+                            muxes.add(re.mux());
                             threads.add(keepAlive(re.mux(), stop));
                           } else {
                             Thread.sleep(500); // no peer right now — retry the pool next round
@@ -355,7 +410,7 @@ public final class FromGenesisSync {
                     } catch (Throwable t) {
                       fail(failure, stop, t);
                     } finally {
-                      closeQuietly(hc[0].mux());
+                      closeQuietly(muxes, hc[0].mux());
                       synchronized (lock) {
                         totalUnits[0] = seq;
                         lock.notifyAll();
@@ -394,7 +449,9 @@ public final class FromGenesisSync {
                             storedSeq,
                             lock,
                             totalUnits,
-                            stop)));
+                            stop,
+                            muxes,
+                            deadlinePool)));
       }
       System.out.println(
           "[from-genesis] fetch worker slots: "
@@ -641,6 +698,9 @@ public final class FromGenesisSync {
           // closing on the way out
         }
       }
+      // A-HIGH-06: the bearers are closed above, so any abandoned (deadline-overrun) read now throws
+      // and its vthread exits; shutdownNow also interrupts anything still parked interruptibly.
+      deadlinePool.shutdownNow();
     }
   }
 
@@ -704,7 +764,9 @@ public final class FromGenesisSync {
       long[] storedSeq,
       Object lock,
       long[] totalUnits,
-      AtomicBoolean stop) {
+      AtomicBoolean stop,
+      Set<Mux> muxes,
+      ExecutorService deadlinePool) {
     Mux mux = null;
     BlockFetchClient bf = null;
     Peer peer = null;
@@ -720,6 +782,7 @@ public final class FromGenesisSync {
           }
           mux = conn.mux();
           peer = conn.peer();
+          muxes.add(mux); // A-HIGH-06: registered so shutdown closes (and unblocks) this bearer
           bf = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
           keepAlive(mux, stop);
         }
@@ -746,11 +809,24 @@ public final class FromGenesisSync {
         }
         try {
           long t0 = System.nanoTime();
+          // A-HIGH-06: bounded. The BlockFetch receive is untimed and this sync's own KeepAlive
+          // prober keeps the bearer's bytes flowing, so a peer that answers KeepAlive but stops
+          // serving blocks used to hold this slot forever — permanently costing the sync one of its
+          // N fetch connections (and wedging it once every slot was so held). On an overrun the
+          // catch below penalizes the peer, hands the unit back to any slot, and closes the mux —
+          // which both surrenders the slot and unblocks the abandoned read.
+          final BlockFetchClient fetch = bf;
+          final Unit unit = current;
           List<byte[]> raw =
-              bf.fetchRange(
-                  current.points().get(0),
-                  current.points().get(current.points().size() - 1),
-                  current.points().size());
+              withDeadline(
+                  deadlinePool,
+                  () ->
+                      fetch.fetchRange(
+                          unit.points().get(0),
+                          unit.points().get(unit.points().size() - 1),
+                          unit.points().size()),
+                  fetchDeadlineMillis(),
+                  "block-fetch unit " + unit.seq() + " from " + peer);
           // A peer that serves FEWER blocks than the unit's points (a partial range, or NoBlocks
           // because it lacks the range / sits on a fork) must be RETRIED on another peer —
           // depositing
@@ -775,6 +851,10 @@ public final class FromGenesisSync {
             bytes += b.length;
             bare.add(unwrap(b));
           }
+          // A-HIGH-07: bind the served run to the points we asked for (endpoints; the store's
+          // fail-closed chain-link check covers the interior), so a peer cannot substitute a
+          // same-length run off a fork into the permanent store.
+          verifyServedRange(bare, current.points(), peer);
           scoreboard.recordFetch(peer, bytes, elapsed); // grade this peer's delivered throughput
           synchronized (lock) {
             // Only the first finisher of a not-yet-stored unit deposits — a hedge loser or a stale
@@ -810,19 +890,24 @@ public final class FromGenesisSync {
               Mux m2 = openOrNull(up.get(), 5_000);
               if (m2 != null) {
                 release(conns, peer);
-                closeQuietly(mux);
+                closeQuietly(muxes, mux);
                 peer = up.get();
                 acquire(conns, peer);
                 mux = m2;
+                muxes.add(mux);
                 bf = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
                 keepAlive(mux, stop);
               }
             }
           }
         } catch (RuntimeException connErr) {
-          // This connection died/stalled: penalize the peer, hand the unit back for any slot, drop
-          // the connection, and reconnect to the next-best pool peer next iteration. Stop-aware
-          // offer (not a blocking put) so a full queue under a mass reset can't wedge it.
+          // This connection died/stalled (A-HIGH-06: including a deadline overrun): penalize the
+          // peer, hand the unit back for any slot, drop the connection, and reconnect to the
+          // next-best pool peer next iteration. Stop-aware offer (not a blocking put) so a full
+          // queue under a mass reset can't wedge it. The unit MUST be re-queued even on an overrun —
+          // that is what makes the stalled peer surrender its work rather than swallow it — and the
+          // unit stays in `assigned` until re-polled, so the store's wedge diagnostic still reads
+          // it as in-flight rather than lost.
           scoreboard.recordFailure(peer);
           if (current != null) {
             while (!stop.get() && !unitQueue.offer(current, 200, TimeUnit.MILLISECONDS)) {
@@ -831,7 +916,7 @@ public final class FromGenesisSync {
             current = null;
           }
           release(conns, peer);
-          closeQuietly(mux);
+          closeQuietly(muxes, mux); // also unblocks an abandoned (overrun) read on this bearer
           mux = null;
           bf = null;
           peer = null;
@@ -843,7 +928,7 @@ public final class FromGenesisSync {
       if (peer != null) {
         release(conns, peer);
       }
-      closeQuietly(mux);
+      closeQuietly(muxes, mux);
     }
   }
 
@@ -909,6 +994,19 @@ public final class FromGenesisSync {
         // closing on the way out / after a failure
       }
     }
+  }
+
+  /**
+   * A-HIGH-06: deregister a bearer from the run's live-mux registry, then close it. Every
+   * open/replace site pairs {@code muxes.add} with this, so the registry tracks exactly the LIVE
+   * bearers — the shutdown sweep closes them all (unblocking any abandoned untimed read) and a
+   * multi-hour sync's reconnects cannot accumulate dead muxes.
+   */
+  private static void closeQuietly(Set<Mux> live, Mux mux) {
+    if (mux != null) {
+      live.remove(mux);
+    }
+    closeQuietly(mux);
   }
 
   /**
@@ -1245,6 +1343,76 @@ public final class FromGenesisSync {
       if (failed && closeOnFailure != null) {
         closeOnFailure.run();
       }
+    }
+  }
+
+  /**
+   * A-HIGH-06: run {@code call} with a wall-clock deadline, on {@code pool}'s own thread, and throw a
+   * {@link ProtocolException} when it overruns — the bounded receive the untimed mini-protocol reads
+   * lack. The overrunning read is <b>abandoned, not cancelled</b>: {@code MuxChannel.receive} parks in
+   * {@code awaitUninterruptibly}, so an interrupt cannot break it; the caller's error path closes that
+   * bearer, which is what finally makes the abandoned reader throw and die. So the caller MUST close
+   * the mux on this exception (both call sites do) — that is also what surrenders the fetch slot.
+   *
+   * <p>A {@link RuntimeException} the call itself threw is rethrown unchanged, so the existing
+   * penalize-peer / re-queue-unit / reconnect path sees a normal connection failure.
+   *
+   * <p>Package-visible + executor-injected so the deadline behaviour is unit-testable without a live
+   * peer.
+   */
+  static <T> T withDeadline(
+      ExecutorService pool, Callable<T> call, long deadlineMillis, String what) {
+    Future<T> f = pool.submit(call);
+    try {
+      return f.get(deadlineMillis, TimeUnit.MILLISECONDS);
+    } catch (TimeoutException overran) {
+      throw new ProtocolException(
+          what
+              + " exceeded its "
+              + deadlineMillis
+              + " ms deadline (keepalive-masked stall) — abandoning the read and surrendering the"
+              + " slot (A-HIGH-06)");
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new ProtocolException(what + " interrupted");
+    } catch (ExecutionException failed) {
+      Throwable cause = failed.getCause();
+      if (cause instanceof RuntimeException runtime) {
+        throw runtime; // the call's own failure — the caller's normal connection-error path
+      }
+      throw new ProtocolException(what + " failed: " + cause, cause);
+    }
+  }
+
+  /**
+   * A-HIGH-07: bind a served BlockFetch range to the points we actually asked for. The store's
+   * (now fail-closed) chain-link check proves the batch is internally continuous; anchoring the FIRST
+   * and LAST block to the requested endpoints proves it is the requested run of OUR chain rather than
+   * a same-length run a peer substituted from a fork. Two hashes per unit, so it costs nothing on the
+   * bulk path. Throws {@link ProtocolException} — the worker's normal penalize + re-queue + reconnect
+   * path — on a mismatch. {@code bare} must be the unwrapped era-tagged blocks, in served order.
+   */
+  static void verifyServedRange(List<byte[]> bare, List<Point> requested, Object peer) {
+    checkServedEndpoint(bare.get(0), requested.get(0), "first", peer);
+    checkServedEndpoint(
+        bare.get(bare.size() - 1), requested.get(requested.size() - 1), "last", peer);
+  }
+
+  private static void checkServedEndpoint(byte[] block, Point want, String which, Object peer) {
+    byte[] got = ChainStore.headerHashOf(block);
+    if (!Arrays.equals(got, want.hash())) {
+      throw new ProtocolException(
+          "block-fetch range from "
+              + peer
+              + " does not match the requested points: its "
+              + which
+              + " block hashes to "
+              + HexFormat.of().formatHex(got, 0, Math.min(8, got.length))
+              + " but we asked for "
+              + HexFormat.of().formatHex(want.hash(), 0, Math.min(8, want.hash().length))
+              + " at slot "
+              + want.slotNo()
+              + " — retry on another peer");
     }
   }
 

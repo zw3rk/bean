@@ -212,6 +212,19 @@ public final class ResidueLedgerStore implements SyncStore {
     return storedBlocks;
   }
 
+  /**
+   * A-HIGH-08: the live ChainDb tip's NETWORK block number — the durable height a restart resumes
+   * from, which {@link #storedBlocks()} (a this-run counter) cannot express. Empty only for a fresh
+   * boot with no residue stored past the snapshot point yet.
+   */
+  @Override
+  public java.util.OptionalLong storedTipBlockNo() {
+    return chainDb
+        .tip()
+        .map(b -> java.util.OptionalLong.of(b.blockNo()))
+        .orElseGet(java.util.OptionalLong::empty);
+  }
+
   @Override
   public long chainLinkViolations() {
     return chainLinkViolations;

@@ -614,6 +614,47 @@ public final class HeaderMonitor {
     trimHistory();
   }
 
+  /**
+   * A-HIGH-05: rewind the LIVE header state to {@code point} — the header-path counterpart of the
+   * ChainDb/ledger rollback a {@code RollBackward} performs. Without it the forward-only {@code
+   * lastFoldedSlot} guard in {@link #check} (there to absorb a re-delivered block) silently skipped
+   * every replacement-branch header at or below the rolled-off tip, while the rolled-off blocks' VRF
+   * contributions stayed in {@code nonces} — so the evolving/candidate nonce tracked a chain bean no
+   * longer had and {@link #liveEpochNonce()} fed the producer a wrong η (the #198 class, previously
+   * closed only for {@link PeerHeaderValidator}).
+   *
+   * <p>Rewinds to the state the monitor held immediately after folding {@code point} itself (the
+   * rollback point stays on the chain), using the same bounded per-header {@code history} that {@link
+   * #validateCandidate} anchors on and {@link #commitCandidate} truncates — never a re-derivation.
+   *
+   * <p>Returns {@code false} — changing nothing — when the exact state at {@code point} is no longer
+   * retained (a rollback deeper than the retained history, which honest Praos never requires: the
+   * history spans {@code randomnessStabilisationWindow/80 = k} headers, the same bound the chain
+   * store's volatile window keeps). The caller must then fail closed rather than fold on. A rollback
+   * to at-or-above the last folded slot is a no-op {@code true}: nothing was folded above it, so
+   * there is no header state to undo (the ordinary cursor-positioning RollBackward).
+   */
+  synchronized boolean rollbackTo(LedgerPoint point) {
+    if (lastFoldedSlot <= point.slot()) {
+      return true; // nothing folded above the target — no header state to undo
+    }
+    Checkpoint target = null;
+    for (Checkpoint checkpoint : history) {
+      if (checkpoint.point().equals(point)) {
+        target = checkpoint;
+        break;
+      }
+    }
+    if (target == null) {
+      return false; // deeper than the retained history — the caller must fail closed
+    }
+    while (!history.isEmpty() && history.peekLast().point().slot() > point.slot()) {
+      history.removeLast();
+    }
+    restoreValidationState(target.state());
+    return true;
+  }
+
   synchronized LiveSnapshot snapshotLiveState() {
     return new LiveSnapshot(validationState(), new ArrayList<>(history));
   }

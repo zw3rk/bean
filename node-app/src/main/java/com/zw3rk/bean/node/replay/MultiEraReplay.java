@@ -411,6 +411,10 @@ public final class MultiEraReplay {
     int n = validTxs.size();
     AtomicLongArray resolved = new AtomicLongArray(n);
     boolean[] unresolved = new boolean[n]; // write-true idempotent; visible after the parallel join
+    // A-MED-16: unresolved INPUTS (not txs) seen across the shard threads — the same divergence
+    // counter the serial fold keeps, so the two paths report identically. Contention-free in practice:
+    // a sound fold never increments it.
+    java.util.concurrent.atomic.AtomicLong dangling = new java.util.concurrent.atomic.AtomicLong();
 
     IntStream.range(0, ShardedCoinUtxoMap.SHARDS)
         .parallel()
@@ -441,6 +445,7 @@ public final class MultiEraReplay {
                         long c = shard.remove(in.txId(), in.index());
                         if (c == CoinUtxoMap.NOT_FOUND) {
                           unresolved[vi] = true;
+                          dangling.incrementAndGet(); // A-MED-16 (mirrors the serial fold)
                         } else {
                           resolved.addAndGet(vi, c);
                         }
@@ -457,6 +462,7 @@ public final class MultiEraReplay {
               }
             });
 
+    danglingInputs += dangling.get(); // A-MED-16: surface what the shard threads could not resolve
     List<ConsCheck> checks = new ArrayList<>();
     for (int vi = 0; vi < n; vi++) {
       Transaction tx = validTxs.get(vi);
@@ -486,6 +492,11 @@ public final class MultiEraReplay {
       long coin = utxo.remove(in.txId(), in.index());
       if (coin == ShardedCoinUtxoMap.NOT_FOUND) {
         allResolved = false;
+        // A-MED-16: COUNT it. An input the carried UTxO cannot resolve means this fold's UTxO has
+        // diverged from the chain's (the σ-7 duplicate-outRef class is detected exactly here), yet
+        // only the Byron path counted — so the diagnostic reported danglingInputs=0 while the segwit
+        // eras silently absorbed every miss and the conservation check was merely skipped for the tx.
+        danglingInputs++;
       } else {
         resolvedInputCoin += coin;
       }
@@ -569,6 +580,11 @@ public final class MultiEraReplay {
 
   /**
    * Inputs that did not resolve to a carried UTxO entry (0 for a well-formed from-genesis replay).
+   *
+   * <p>A-MED-16: counted across <b>all</b> eras — Byron and segwit (Shelley→Conway), serial and
+   * shard-parallel fold alike. The segwit paths used to absorb an unresolved input silently (they only
+   * dropped the transaction's value-conservation check), so this — the detection channel for the σ-7
+   * duplicate-outRef class — read 0 while the folded UTxO diverged from the chain's.
    */
   public long danglingInputs() {
     return danglingInputs;

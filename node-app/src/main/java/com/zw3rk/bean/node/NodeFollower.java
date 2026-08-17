@@ -149,6 +149,38 @@ public final class NodeFollower {
         "cardano.bean.follow.stall.sample.millis", DEFAULT_FOLLOW_STALL_SAMPLE_MILLIS);
   }
 
+  /**
+   * A-MED-07: how long ONE batch body-fetch may be in flight before the stall watchdog stops
+   * crediting it as progress and may force-close the bearer. Deliberately much larger than the 12 s
+   * tip-freeze window — that window detects a ChainSync freeze, whereas a heavy (Leios) batch on a
+   * slow link legitimately transfers for far longer — and comfortably under the 135 s mux read
+   * backstop, so a genuinely hung BlockFetch is still broken by us and not left to the socket. With
+   * the batch byte cap ({@link #MAX_FETCH_BATCH_BYTES}) this bounds one batch to ~8 MiB in 60 s, i.e.
+   * it only stops crediting a fetch that is moving under ~140 KB/s. Overridable via {@code
+   * -Dcardano.bean.follow.fetch.stall.millis}.
+   */
+  private static final long DEFAULT_FOLLOW_FETCH_STALL_MILLIS = 60_000L;
+
+  private static long followFetchStallMillis() {
+    return Long.getLong(
+        "cardano.bean.follow.fetch.stall.millis", DEFAULT_FOLLOW_FETCH_STALL_MILLIS);
+  }
+
+  /**
+   * A-MED-07: the largest buffered run one batch BlockFetch may carry, by charged body bytes — the
+   * single-peer counterpart of the multi-peer {@code ChainDbReorgExecutor.DEFAULT_MAX_ADOPT_BYTES}
+   * (same 8 MiB), so one batch stays fetchable inside the follow's stall window on any block size.
+   */
+  static final long MAX_FETCH_BATCH_BYTES = 8L * 1024 * 1024;
+
+  /**
+   * A-MED-07: the size charged for a header that declares no body size (Leios ranking blocks declare
+   * ≈0 while their fetched payload is large) — the multi-peer {@code
+   * ChainDbReorgExecutor.DEFAULT_UNKNOWN_BODY_NOMINAL_BYTES} value, so an under-declaring net is
+   * bounded to a small fetchable COUNT (≈16 with these defaults) instead of leaving the cap inert.
+   */
+  static final long UNKNOWN_BODY_NOMINAL_BYTES = 512L * 1024;
+
   private NodeFollower() {}
 
   /**
@@ -320,6 +352,14 @@ public final class NodeFollower {
         // recovered; overwritten with the peer's real advertised tip on the intersect + every
         // RollForward. peerAhead ≡ peerBestBlockNo > our adopted tip blockNo.
         AtomicLong peerBestBlockNo = new AtomicLong(Long.MAX_VALUE);
+        // A-MED-07: wall-clock millis at which the CURRENT batch body-fetch started, or 0 when no
+        // fetch is in flight. The 12 s tip-freeze window is a ChainSync-freeze detector; a batch
+        // BlockFetch that is still transferring is not that condition, and on a slow link a heavy
+        // (Leios) batch legitimately takes longer than the window — so the watchdog used to
+        // force-close the mux MID-FETCH on every connection and the follow made zero progress
+        // forever. The watchdog now holds off while a fetch is inside its own (much larger) budget,
+        // and still breaks a genuinely hung fetch once that budget is exceeded.
+        AtomicLong fetchActiveSince = new AtomicLong(0L);
         Thread followWatchdog = null;
         try (Mux mux = Mux.connectTcp(host, port, 10_000)) {
           HandshakeResult handshake =
@@ -373,9 +413,15 @@ public final class NodeFollower {
                               // quiet
                               // gap where we are level with the peer is not (a reconnect gets
                               // nothing).
+                              // A-MED-07: and NOT while a batch body-fetch is still inside its own
+                              // budget — a transferring fetch is progress, not a ChainSync freeze.
                               () ->
                                   peerBestBlockNo.get()
-                                      > chainDb.tip().map(b -> b.blockNo()).orElse(-1L),
+                                          > chainDb.tip().map(b -> b.blockNo()).orElse(-1L)
+                                      && !fetchProgressing(
+                                          fetchActiveSince.get(),
+                                          System.currentTimeMillis(),
+                                          followFetchStallMillis()),
                               followStallMillis(),
                               followStallSampleMillis(),
                               mux::close));
@@ -648,18 +694,21 @@ public final class NodeFollower {
               // and
               // wait — do NOT count this as a reply (the request stays in flight).
               blocksThisConnection +=
-                  flushBatch(
-                      chainDb,
-                      blockFetch,
-                      batch,
-                      ledger,
-                      mempool,
-                      blockValidator,
-                      headerMonitor,
-                      forgeAdoption,
-                      forkReorg,
-                      leiosHeaderDetector,
-                      followLog);
+                  timedFlush(
+                      fetchActiveSince,
+                      () ->
+                          flushBatch(
+                              chainDb,
+                              blockFetch,
+                              batch,
+                              ledger,
+                              mempool,
+                              blockValidator,
+                              headerMonitor,
+                              forgeAdoption,
+                              forkReorg,
+                              leiosHeaderDetector,
+                              followLog));
               batch.clear();
               continue;
             }
@@ -683,18 +732,21 @@ public final class NodeFollower {
                 // its
                 // own era, so a mixed run fetches and adopts correctly.
                 blocksThisConnection +=
-                    flushBatch(
-                        chainDb,
-                        blockFetch,
-                        batch,
-                        ledger,
-                        mempool,
-                        blockValidator,
-                        headerMonitor,
-                        forgeAdoption,
-                        forkReorg,
-                        leiosHeaderDetector,
-                        followLog);
+                    timedFlush(
+                        fetchActiveSince,
+                        () ->
+                            flushBatch(
+                                chainDb,
+                                blockFetch,
+                                batch,
+                                ledger,
+                                mempool,
+                                blockValidator,
+                                headerMonitor,
+                                forgeAdoption,
+                                forkReorg,
+                                leiosHeaderDetector,
+                                followLog));
                 batch.clear();
                 continue;
               }
@@ -711,20 +763,24 @@ public final class NodeFollower {
               // so
               // the RollForward's advertised tip is the only "caught up" signal this loop gets).
               long peerTipSlot = rollForward.tip().point().slotNo();
-              if (shouldFlushAfterRollForward(batch.size(), header.slot(), peerTipSlot)) {
+              if (shouldFlushAfterRollForward(
+                  batch.size(), chargedBatchBytes(batch), header.slot(), peerTipSlot)) {
                 blocksThisConnection +=
-                    flushBatch(
-                        chainDb,
-                        blockFetch,
-                        batch,
-                        ledger,
-                        mempool,
-                        blockValidator,
-                        headerMonitor,
-                        forgeAdoption,
-                        forkReorg,
-                        leiosHeaderDetector,
-                        followLog);
+                    timedFlush(
+                        fetchActiveSince,
+                        () ->
+                            flushBatch(
+                                chainDb,
+                                blockFetch,
+                                batch,
+                                ledger,
+                                mempool,
+                                blockValidator,
+                                headerMonitor,
+                                forgeAdoption,
+                                forkReorg,
+                                leiosHeaderDetector,
+                                followLog));
                 batch.clear();
               }
             } else if (update instanceof ChainSyncMessage.RollBackward rollBackward) {
@@ -742,6 +798,7 @@ public final class NodeFollower {
                 // would desync: ChainDb stays put while the UTxO rewinds. A refused rollback is a
                 // reorg deeper than we can serve, so reconnect and resync from a known point rather
                 // than leave the stores inconsistent.
+                long tipBeforeRollback = chainDb.tip().map(b -> b.blockNo()).orElse(-1L);
                 boolean rolled = rollBackTo(chainDb, rollBackward.point());
                 if (!rolled && !rollBackward.point().isOrigin()) {
                   throw new ProtocolException(
@@ -753,6 +810,20 @@ public final class NodeFollower {
                   ledger.rollbackTo(
                       new LedgerPoint(rollBackward.point().slotNo(), rollBackward.point().hash()));
                 }
+                // A-HIGH-05: rewind the Praos HEADER state with the other two stores. The monitor's
+                // η/opcert state is what the producer forges with (liveEpochNonce); leaving it at
+                // the rolled-off tip kept those blocks' VRF contributions in the nonces AND made
+                // check()'s forward-only guard skip the replacement branch's headers entirely (they
+                // sit at or below the old tip slot) — a silently wrong η and leadership schedule.
+                if (rolled) {
+                  rewindHeaderStateOnRollback(headerMonitor, rollBackward.point());
+                  // A-MED-14: the rolled-off blocks are no longer canonical, so un-observe their
+                  // Leios header format — else a reorged-away run of 12-field headers keeps the
+                  // detector's v2 verdict latched and the producer forges born-orphan headers.
+                  rollbackAdoptedHeaderFormat(
+                      leiosHeaderDetector,
+                      tipBeforeRollback - chainDb.tip().map(b -> b.blockNo()).orElse(-1L));
+                }
                 // Re-sync the window to the rolled-back tip so it does not request past it.
                 received = chainDb.tip().map(b -> b.blockNo()).orElse(received);
               } else {
@@ -762,18 +833,21 @@ public final class NodeFollower {
             } else if (update instanceof ChainSyncMessage.Done) {
               // Clean termination: adopt any buffered run (validly rolled forward), then reconnect.
               blocksThisConnection +=
-                  flushBatch(
-                      chainDb,
-                      blockFetch,
-                      batch,
-                      ledger,
-                      mempool,
-                      blockValidator,
-                      headerMonitor,
-                      forgeAdoption,
-                      forkReorg,
-                      leiosHeaderDetector,
-                      followLog);
+                  timedFlush(
+                      fetchActiveSince,
+                      () ->
+                          flushBatch(
+                              chainDb,
+                              blockFetch,
+                              batch,
+                              ledger,
+                              mempool,
+                              blockValidator,
+                              headerMonitor,
+                              forgeAdoption,
+                              forkReorg,
+                              leiosHeaderDetector,
+                              followLog));
               batch.clear();
               break; // server terminated ChainSync cleanly — leave the loop and reconnect
             }
@@ -835,7 +909,74 @@ public final class NodeFollower {
    * fallback tracks the live edge block-by-block, exactly like the multi-peer path.
    */
   static boolean shouldFlushAfterRollForward(int bufferedCount, long headerSlot, long peerTipSlot) {
-    return bufferedCount >= FETCH_BATCH_BLOCKS || headerSlot >= peerTipSlot;
+    return shouldFlushAfterRollForward(bufferedCount, 0L, headerSlot, peerTipSlot);
+  }
+
+  /**
+   * A-MED-07: as {@link #shouldFlushAfterRollForward(int, long, long)}, with the run also bounded by
+   * its <b>charged body bytes</b> — the cap that actually keeps one batch fetchable.
+   *
+   * <p>The count cap alone assumes small blocks. 32 heavy (Leios) blocks are tens of MB, so one batch
+   * fetch legitimately runs longer than the 12 s stall window and the peer-ahead-armed watchdog
+   * force-closed the mux mid-fetch on EVERY connection — the tip never advanced, so the follow made
+   * zero progress forever until the operator overrode {@code -Dcardano.bean.follow.stall.millis}. The
+   * multi-peer path has been byte-capped since #184b ({@code ChainDbReorgExecutor.maxAdoptBytes});
+   * this brings the single-peer {@code --target} path (the one a live producer follows on) to the same
+   * bound, with the same treatment of an under-declaring header (see {@link #chargedBodyBytes}).
+   *
+   * @param bufferedChargedBytes the buffered run's charged body bytes ({@link #chargedBatchBytes})
+   */
+  static boolean shouldFlushAfterRollForward(
+      int bufferedCount, long bufferedChargedBytes, long headerSlot, long peerTipSlot) {
+    return bufferedCount >= FETCH_BATCH_BLOCKS
+        || bufferedChargedBytes >= MAX_FETCH_BATCH_BYTES
+        || headerSlot >= peerTipSlot;
+  }
+
+  /**
+   * A-MED-07: the byte size charged to the batch budget for one buffered header — its declared body
+   * size, or {@link #UNKNOWN_BODY_NOMINAL_BYTES} when it declares none. A Leios ranking-block header
+   * declares {@code block_body_size ≈ 0} (its tx body is empty; the txs live in Endorser Blocks) while
+   * the fetched payload is large, so a purely declared-byte cap would be inert on exactly the network
+   * whose blocks are heavy — the #184b lesson, applied here.
+   */
+  static long chargedBodyBytes(BlockHeader header) {
+    return header.bodySize() > 0 ? header.bodySize() : UNKNOWN_BODY_NOMINAL_BYTES;
+  }
+
+  /** A-MED-07: the buffered run's charged body bytes (see {@link #chargedBodyBytes}). */
+  private static long chargedBatchBytes(List<BufferedHeader> batch) {
+    long charged = 0;
+    for (BufferedHeader bh : batch) {
+      charged += chargedBodyBytes(bh.header());
+    }
+    return charged;
+  }
+
+  /**
+   * A-MED-07: run one batch flush with the fetch-activity clock stamped, so the stall watchdog can
+   * tell "a body fetch is transferring" from "ChainSync is frozen". Always cleared, so a failed fetch
+   * cannot leave the watchdog suppressed.
+   */
+  private static int timedFlush(AtomicLong fetchActiveSince, java.util.function.IntSupplier flush) {
+    fetchActiveSince.set(System.currentTimeMillis());
+    try {
+      return flush.getAsInt();
+    } finally {
+      fetchActiveSince.set(0L);
+    }
+  }
+
+  /**
+   * A-MED-07: whether a batch body-fetch is in flight and still inside its own budget — in which case
+   * the tip-freeze watchdog must NOT fire, because the frozen tip is a fetch in progress rather than
+   * the keepalive-masked ChainSync freeze the watchdog exists to break. A fetch that exceeds the
+   * budget is no longer credited as progress, so a genuinely hung BlockFetch is still broken (well
+   * inside the 135 s mux backstop). {@code fetchActiveSinceMillis == 0} means no fetch in flight.
+   */
+  static boolean fetchProgressing(
+      long fetchActiveSinceMillis, long nowMillis, long fetchStallMillis) {
+    return fetchActiveSinceMillis > 0 && nowMillis - fetchActiveSinceMillis <= fetchStallMillis;
   }
 
   /**
@@ -1016,6 +1157,12 @@ public final class NodeFollower {
           emitAdopted(hdr);
           // #168 (LX2): the reorg made this network block canonical — observe its header format
           // too.
+          // A-MED-14: it also rolled OUR blocks (the private fork this reorg escapes) off the
+          // canonical chain. The reorg's depth is not observable here — SinglePeerForkReorg resets
+          // its branch buffer inside the switch — so reset the detector's whole window: over-dropping
+          // only shifts in the conservative 10-field form, and the producer must re-earn the v2
+          // verdict from genuinely canonical adopts.
+          rollbackAdoptedHeaderFormat(leiosHeaderDetector, UNKNOWN_REORG_DEPTH);
           observeAdoptedHeaderFormat(leiosHeaderDetector, hdr);
           // PERF-14: the #170 reorg-adopt line also goes through the async drain, off-thread.
           emitReorgAdoptedLog(followLog, hdr.blockNo(), hdr.slot());
@@ -1062,6 +1209,34 @@ public final class NodeFollower {
       LeiosHeaderFormatDetector detector, BlockHeader hdr) {
     if (detector != null) {
       detector.observe(hdr.isDijkstra() && hdr.hasLeiosHeaderExtension());
+    }
+  }
+
+  /**
+   * A-MED-14: a call site that knows a reorg dropped canonical blocks but cannot count them — reset
+   * the detector's whole confirmation window (see {@link #rollbackAdoptedHeaderFormat}).
+   */
+  static final long UNKNOWN_REORG_DEPTH = -1L;
+
+  /**
+   * A-MED-14: un-observe the canonical adopts a rollback/reorg dropped, so the network-format
+   * detector cannot keep a 12-field (v2) verdict latched from headers that are no longer on bean's
+   * chain — which would make the producer forge born-orphan v2 headers a still-10-field canonical
+   * chain rejects. Each {@code observe} records one adopted block on this path, so the dropped-block
+   * count is the exact number of invalidated observations; {@link #UNKNOWN_REORG_DEPTH} resets the
+   * whole window where the depth is not observable (over-dropping only shifts in the conservative
+   * 10-field form). A non-positive count is a no-op, as is an unwired detector.
+   */
+  static void rollbackAdoptedHeaderFormat(LeiosHeaderFormatDetector detector, long droppedBlocks) {
+    if (detector == null) {
+      return;
+    }
+    if (droppedBlocks == UNKNOWN_REORG_DEPTH) {
+      detector.rollback(detector.window());
+      return;
+    }
+    if (droppedBlocks > 0) {
+      detector.rollback((int) Math.min(droppedBlocks, detector.window()));
     }
   }
 
@@ -1593,6 +1768,31 @@ public final class NodeFollower {
       return false;
     }
     return chainDb.rollbackTo(point.hash());
+  }
+
+  /**
+   * A-HIGH-05: rewind the {@link HeaderMonitor}'s live η/opcert state to a {@code RollBackward}
+   * point, consistently with the ChainDb and the ledger sink. A no-op when no monitor is wired (the
+   * follow's monitors are optional) or for a rollback to ORIGIN (declined by {@link #rollBackTo}
+   * before this runs).
+   *
+   * <p><b>Fail-closed.</b> When the monitor cannot rewind exactly — the point's state has fallen out
+   * of its bounded per-header history, which honest Praos never requires — this throws, exactly as a
+   * ChainDb-refused rollback does: continuing would fold the replacement branch onto nonces that
+   * still carry the rolled-off blocks and hand the producer a wrong η for the rest of the process.
+   * Package-private for the regression.
+   */
+  static void rewindHeaderStateOnRollback(HeaderMonitor headerMonitor, Point point) {
+    if (headerMonitor == null || point.isOrigin()) {
+      return;
+    }
+    if (!headerMonitor.rollbackTo(new LedgerPoint(point.slotNo(), point.hash()))) {
+      throw new ProtocolException(
+          "peer rolled back to "
+              + point
+              + " but the header monitor's state at that point is no longer retained — resyncing"
+              + " rather than folding the replacement branch onto stale η (A-HIGH-05)");
+    }
   }
 
   private static void sleep(long millis) {

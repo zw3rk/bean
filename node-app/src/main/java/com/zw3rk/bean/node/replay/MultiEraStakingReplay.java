@@ -145,9 +145,10 @@ public final class MultiEraStakingReplay {
     // header decode; the TPraos eras (Shelley→Alonzo, major 2–6) via the TPraos header's issuer.
     ls.recordBlock(HEX.formatHex(issuerPoolId(block, era)));
 
-    // Fold the transactions from the raw tx-bodies segment (segment 0), skipping the phase-2-invalid
-    // ones (the invalid_transactions segment, present only Alonzo+). One decode per body, via
-    // applyTxBody with the era's value domain — no era-specific body decoder needed.
+    // Fold the transactions from the raw tx-bodies segment (segment 0). A phase-2-INVALID one (named
+    // by the invalid_transactions segment, present only Alonzo+) folds its COLLATERAL instead of its
+    // regular flow — not nothing (A-HIGH/A-MED-08 below). One decode per body, via the era's value
+    // domain — no era-specific body decoder needed.
     List<byte[]> segments = block.segments();
     List<byte[]> bodies = ConwayTx.rawItems(segments.get(0));
     Set<Integer> invalid =
@@ -155,9 +156,56 @@ public final class MultiEraStakingReplay {
             ? ConwayTx.decodeInvalidTransactions(segments.get(INVALID_TX_SEGMENT))
             : Set.of();
     for (int i = 0; i < bodies.size(); i++) {
-      if (!invalid.contains(i)) {
+      if (invalid.contains(i)) {
+        applyInvalidTxCollateral(ls, bodies.get(i), preConway);
+      } else {
         applyTxBody(ls, bodies.get(i), preConway, committeeSink);
       }
+    }
+  }
+
+  /**
+   * A-MED-08: fold a phase-2-<b>invalid</b> transaction's collateral — the half the boot replay used
+   * to skip entirely, which is the #159 class the live {@code LedgerState}/accounting path already
+   * fixed.
+   *
+   * <p>A failed-script transaction still mutates the UTxO: its collateral inputs are consumed and
+   * (Babbage rule) a collateral-return output is produced at index = the number of regular outputs.
+   * Dropping that from the incremental stake <em>under</em>-counts σ (collateral inputs are usually
+   * enterprise — a no-op consume — while the return lands at a stake-bearing base address), so the
+   * boot-replayed mark/set/go snapshots diverge from live-follow on any chain containing a
+   * phase-2-failed transaction and marginal leadership blocks false-reject (#158/#159).
+   *
+   * <p>The forfeited collateral also accrues to the fees pot (cardano-ledger's UTXOS {@code IsValid
+   * False} arm adds {@code collAdaBalance} to {@code utxosFees}); with no UTxO view here the declared
+   * {@code total_collateral} (body key 17) is the designed substitute — see {@link
+   * LedgerState#accrueCollateralFees}, which under-accrues rather than guessing when the field is
+   * absent. Its regular inputs/outputs, certificates, withdrawals and stated fee are NOT applied —
+   * a phase-2-invalid transaction contributes none of them.
+   *
+   * <p>Errors are handled exactly as {@link #applyTxBody} does: recorded into the σ-fold census
+   * (clean drop vs PARTIAL) so a boot-time σ hole stays visible, never swallowed.
+   */
+  private static void applyInvalidTxCollateral(
+      LedgerState ls, byte[] bodyBytes, boolean preConway) {
+    final int mark = ls.undoMark();
+    boolean mutated = false;
+    try {
+      Transaction tx = ConwayTx.decodeBody(bodyBytes, preConway);
+      mutated = true; // everything below mutates; a throw past here cannot be treated as a no-op
+      ls.applyInvalidTransactionCollateral(tx);
+      ls.accrueCollateralFees(tx);
+    } catch (RuntimeException e) {
+      boolean clean = !mutated || ls.undoToMark(mark);
+      long total =
+          clean
+              ? ls.sigmaFoldCensus().recordDropped("staking-replay invalid-tx collateral: " + e)
+              : ls.sigmaFoldCensus().recordPartial("staking-replay invalid-tx collateral: " + e);
+      System.err.printf(
+          "⚠️ σ DIVERGENCE: staking-replay dropped a phase-2-invalid transaction's collateral%s."
+              + " Its collateral consumption / return is missing from σ and is never retried."
+              + " σ-fold drops so far: %d. Cause: %s%n",
+          clean ? "" : " AFTER PARTIALLY APPLYING IT (σ is now internally inconsistent)", total, e);
     }
   }
 

@@ -4133,7 +4133,7 @@ public final class MultiPeerFollower {
           snapHeaders.isEmpty() ? ourTip : SelectView.from(snapHeaders.get(snapHeaders.size() - 1));
       ChainDbReorgExecutor.ExecReport report =
           executor.executeReport(
-              fragSnap.anchorHash(), snapHeaders, () -> stillPreferredAtCommit(candidateTip));
+              fragSnap.anchorHash(), snapHeaders, () -> stillPreferredAtCommit(peer, candidateTip));
       ChainSelection.Outcome outcome = report.outcome();
       if (outcome == ChainSelection.Outcome.REJECTED_TOO_DEEP) {
         // #183 (LF-2): a candidate whose preferred chain forks DEEPER THAN k below our tip. The ban
@@ -4185,6 +4185,11 @@ public final class MultiPeerFollower {
         // auto-switches its forge once the network definitively moves. Only canonical adopts are
         // observed (a losing fork never reaches here), so a 10-field block a 12-field network
         // rejects never pollutes the window.
+        // A-MED-14: first un-observe what this switch rolled OFF the canonical chain (0 on a plain
+        // forward extend), so a reorged-away run of 12-field adopts cannot keep the v2 verdict
+        // latched. On the #183 trusted deep re-anchor the depth is the shallow attempt's, measured
+        // over the same fork point.
+        rollbackAdoptedHeaderFormat(report.rollbackDepth());
         observeAdoptedHeaderFormat(fragSnap.headers());
         // FOLLOW-10: the eager winner-adopt (adoptEagerWinner) was removed — the committed chain
         // store + A1 sink already switched via the coordinator above, and the eager live-view swap
@@ -4340,6 +4345,9 @@ public final class MultiPeerFollower {
     }
     adopted++;
     lastAdoptStuckOutcome = null;
+    // A-MED-14: this escape ABANDONS bean's own (higher) fork, so every adopt it observed on that
+    // fork must be un-observed before the fresher branch's format is recorded.
+    rollbackAdoptedHeaderFormat(report.rollbackDepth());
     observeAdoptedHeaderFormat(fragSnap.headers());
     long adoptedRun = adopted;
     chainDb
@@ -4374,18 +4382,32 @@ public final class MultiPeerFollower {
   }
 
   /**
-   * FOLLOW-5 (2026-07-13 review §A): re-read the LIVE chain tip and decide whether {@code
-   * candidateTip} is still Praos-preferred over it — the commit guard the reorg executor evaluates
-   * immediately before switching. Between the selection snapshot and the commit, the forge (off
-   * {@code selectionMonitor}) can land a competing block on our tip; if that block ties or beats
-   * the candidate under the same {@link com.zw3rk.bean.consensus.ChainOrder} the selection
-   * folds, the switch aborts (KEPT) rather than roll the fresh forge off without the equal-height
-   * VRF tie-break. Uses the selection's own order, never a re-invented comparator. Called under
-   * {@code selectionMonitor}.
+   * FOLLOW-5 (2026-07-13 review §A): re-read the LIVE chain tip and decide whether the switch to
+   * {@code peer}'s {@code candidateTip} is still the one the selection would make — the commit guard
+   * the reorg executor evaluates immediately before switching. Between the selection snapshot and
+   * the commit, the forge (off {@code selectionMonitor}) can land a competing block on our tip; if
+   * the candidate is no longer selected against that fresher tip, the switch aborts (KEPT) rather
+   * than roll the fresh forge off.
+   *
+   * <p><b>A-HIGH-04 (2026-08-17 catalogue): re-run the SELECTION, not the raw strict order.</b> This
+   * used to evaluate {@code selection.order().preferCandidate(currentTip, candidateTip)} directly —
+   * but under the #171/#175 producer policy that predicate being FALSE is exactly what routes a
+   * decision through {@link MultiPeerSelection#bestPeer}'s equal-height self-abandon clause (our own
+   * forge wins the VRF tiebreak, which is why keeping it strands the producer on a 100%-orphan
+   * private fork). So the guard vetoed every abandoned switch by construction, the executor reported
+   * KEPT after fetching the bodies, and the deployed {@code --abandon-equal-height-fork} was inert.
+   * Re-folding {@code bestPeer} over the single decided candidate re-checks the SAME policy that
+   * selected it against the LIVE tip — which is byte-identical to the old strict predicate whenever
+   * the abandon policy is off (every follower / relayed producer), and on the abandon path
+   * re-validates that clause's own precondition (equal height, a different block, inside the {@link
+   * com.zw3rk.bean.consensus.ChainOrder} VRF window). The forge race FOLLOW-5 exists to catch
+   * is preserved on both paths: a forge that lands a strictly-HIGHER block during the fetch leaves
+   * the candidate neither strictly preferred nor equal-height, so the switch still aborts. Uses the
+   * selection itself, never a re-invented comparator. Called under {@code selectionMonitor}.
    */
-  private boolean stillPreferredAtCommit(SelectView candidateTip) {
+  private boolean stillPreferredAtCommit(String peer, SelectView candidateTip) {
     SelectView currentTip = chainDbTipView().orElse(GENESIS_FLOOR);
-    return selection.order().preferCandidate(currentTip, candidateTip);
+    return selection.bestPeer(currentTip, Map.of(peer, candidateTip)).isPresent();
   }
 
   /**
@@ -4612,6 +4634,23 @@ public final class MultiPeerFollower {
     }
     BlockHeader tip = adoptedHeaders.get(adoptedHeaders.size() - 1);
     detector.observe(tip.isDijkstra() && tip.hasLeiosHeaderExtension());
+  }
+
+  /**
+   * A-MED-14: un-observe the adopts a reorg just dropped from the canonical chain, BEFORE observing
+   * the branch it switched to. Each {@code observe} records one committed switch, so a rollback of
+   * {@code droppedBlocks} canonical blocks invalidates at most that many observations — passing the
+   * block count is therefore never an under-drop (the detector clamps it to its window, a full
+   * reset). Without this, {@code K} adopted-then-reorged 12-field headers keep {@code shouldForgeV2()}
+   * latched and the producer forges born-orphan v2 headers a still-10-field canonical chain rejects.
+   * Called under {@code selectionMonitor}, on the same path as {@link #observeAdoptedHeaderFormat}.
+   */
+  private void rollbackAdoptedHeaderFormat(long droppedBlocks) {
+    var detector = leiosHeaderDetector;
+    if (detector == null || droppedBlocks <= 0) {
+      return;
+    }
+    detector.rollback((int) Math.min(droppedBlocks, detector.window()));
   }
 
   /**
