@@ -16,10 +16,25 @@ val cutVersion =
         }
         "0.1.0-cut.${sourceSha.take(12)}"
     }
-val exactZw3rkArtifactVersion =
-    cutVersion
-        ?: providers.environmentVariable("ZW3RK_ARTIFACT_VERSION").orNull?.takeIf(String::isNotBlank)
-        ?: "0.0.0-unpublished"
+// Deliberately does NOT fall back to $ZW3RK_ARTIFACT_VERSION here (RG-04, re-confirmed by the
+// 2026-08-17 pre-publication review). `ZW3RK_ARTIFACT_VERSION` is a COLD-CONSUMER input: it is
+// re-verified at dependency-RESOLUTION time in gradle/zw3rk-cut-repository.settings.gradle.kts,
+// which cryptographically binds it to a `source_sha` recorded in the external artifact
+// repository's own `.bean-evidence/provenance.properties` before trusting it. This project's
+// OWN `version` (what THIS checkout would publish itself as) has no such external evidence to
+// bind against, so the only input that may legitimately produce a `0.1.0-cut.<sha12>`-shaped
+// PRODUCER version is `-PbeanCutSha`, which is cryptographically checked against
+// `committedSourceSha` above. Accepting `ZW3RK_ARTIFACT_VERSION` verbatim here — as the code
+// used to — let a well-formed-but-unbound cut version masquerade as this checkout's own
+// immutable coordinate: the publish plugin's `PublishToMavenRepository` guard
+// (cardano-bean.local-publication.gradle.kts) only re-checks the STRING SHAPE, never
+// provenance, so nothing downstream of `version = exactZw3rkArtifactVersion` would have caught
+// it. Any checkout without a HEAD-bound `-PbeanCutSha` is `0.0.0-unpublished`, full stop —
+// including under `make cut-cold-preflight`/`cut-cold-check`, which never pass `-PbeanCutSha`
+// and don't need to: those targets prove *dependency resolution* against an externally
+// verified `com.zw3rk.bean` artifact repository, not what this checkout's own artifacts
+// would be named.
+val exactZw3rkArtifactVersion = cutVersion ?: "0.0.0-unpublished"
 
 allprojects {
     group = "com.zw3rk.bean"

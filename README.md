@@ -32,18 +32,16 @@ published `node-diagnostics` artifact has no compile-dependency leak. The root s
 require and verify all three environment inputs when any external `com.zw3rk.bean` coordinate
 is resolved.
 
-The accepted Phase 2 producer source and immutable local artifact tuple are:
-
-```text
-ZW3RK_ARTIFACT_VERSION=0.1.0-cut.05568ff73ea6
-ZW3RK_ARTIFACT_LEDGER_SHA256=d11ed100d6feb19f9f378ed5dad1136e580a6abfd4f24f59c9dfe4c3dd25490d
-producer_source_sha=05568ff73ea693944357deba23d846ad419b6919
-repository_tree_sha256=799b81c9e1c56c4adb5b086b6ced1995b262c354be7dc7a60fbe7014d68a5ce7
-```
-
-Set `ZW3RK_ARTIFACT_REPOSITORY_URI` to a verified local repository with that exact tree digest; the
-URI is deliberately not committed because it is machine-local. The artifact version names the
-producer source commit, even when later documentation-only commits are present on `master`.
+This file does not carry an accepted producer-source/artifact tuple, and never will as a static
+value: `ZW3RK_ARTIFACT_VERSION` names the exact commit a build was cut from (see
+`exactZw3rkArtifactVersion` in `build.gradle.kts`), so a commit that quoted its own tuple here would
+be quoting a SHA computed before this text existed — self-referential and, by the next commit,
+stale. The tuple from the last accepted acceptance run is recorded in the restricted evidence
+repository (not this tree) and re-asserted in each downstream consumer's own build configuration,
+which pins the exact version/ledger digest it was accepted against. Set
+`ZW3RK_ARTIFACT_REPOSITORY_URI`, `ZW3RK_ARTIFACT_VERSION`, and `ZW3RK_ARTIFACT_LEDGER_SHA256` from
+that record when reproducing a specific accepted build locally; none of the three is committed here
+because all three are machine-local or acceptance-run-specific.
 
 The shared `LICENSE` remains byte-exact across the three owner repositories. Each repository's
 `config/license-header.txt` is instead an owner-local template for newly authored files; downstream

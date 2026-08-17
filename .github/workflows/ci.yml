@@ -19,9 +19,16 @@ jobs:
         with:
           persist-credentials: false
       - name: Check retained node policy
-        run: make policy-check
+        run: |
+          set -euo pipefail
+          make policy-check | tee /tmp/policy-check.out
       - name: Boundary sentinel
-        run: test "READY_ZW3RK_NODE_ONLY" = "READY_ZW3RK_NODE_ONLY"
+        run: |
+          set -euo pipefail
+          # Genuinely assert the marker is in what `make policy-check` printed — a bare
+          # `test "READY_ZW3RK_NODE_ONLY" = "READY_ZW3RK_NODE_ONLY"` here is a tautology that
+          # always passes and never inspects policy-check's actual output.
+          grep -qxF 'READY_ZW3RK_NODE_ONLY' /tmp/policy-check.out
 
 # This manual retained-node workflow has no secrets, write permission, artifact publication,
 # deployment, product build, or live-system job.

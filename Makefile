@@ -9,7 +9,8 @@ COLD_PROOF_INPUTS := $(addsuffix /gradle.lockfile,$(OWNER_PROJECTS)) \
 	buildSrc/gradle.lockfile \
 	gradle/verification-metadata.xml
 
-.PHONY: help boundary-check policy-check cut-cold-preflight cut-cold-check build check test-report publish release deploy materialize
+.PHONY: help boundary-check policy-check cut-cold-preflight cut-cold-check build check test-report \
+  test-pairing-check tech-debt-check secret-scan install-hooks publish release deploy materialize
 
 help:
 	@printf '%s\n' \
@@ -19,27 +20,44 @@ help:
 	  'check  Forces re-execution and fails unless the JUnit XML proves tests ran' \
 	  'test-report  Count what the JUnit XML says actually EXECUTED (not the console)' \
 	  'cut-cold-preflight/cut-cold-check  Strict empty-cache dependency and test proof' \
+	  'test-pairing-check  Advisory: report production classes without a matching test (never fails)' \
+	  'tech-debt-check  Fails when a tech-debt sweep is due; advisory only via the pre-push hook' \
+	  'secret-scan  Run gitleaks over the tracked tree and verify the .gitleaksignore digest' \
+	  'install-hooks  Symlink the committed governance hooks into .git/hooks' \
 	  'publish/release/deploy/materialize  Intentionally blocked'
 
 boundary-check:
 	@scripts/test/node-boundary-check-test.sh
+	@scripts/test/policy-check-forbidden-pattern-test.sh
+	@scripts/test/native-access-check-test.sh
+	@scripts/test/license-headers-check-test.sh
+	@scripts/test/artifact-version-provenance-test.sh
+	@scripts/test/secret-scan-test.sh
 
 policy-check: boundary-check
 	@test -f settings.gradle.kts
 	@test -f build.gradle.kts
 	@test -f flake.lock
+	@test -d .github/workflows
 	@test -f .github/workflows/ci.yml
 	@test -f buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt
 	@test -f gradle/zw3rk-cut-repository.settings.gradle.kts
 	@test -f gradle/verification-metadata.xml
-	@! grep -R -E '(^|[[:space:]])(deploy|publish)([[:space:]]|:)' .github/workflows
-	@! grep -R -E 'permissions:[[:space:]]*write-all|contents:[[:space:]]*write' .github/workflows
-	@! grep -R -E 'SNAPSHOT|mavenLocal\(\)|includeBuild\(|sourceControl|flatDir|files\(|useTarget|substitute[[:space:]]*\(|\.\./' \
+	@test -f gradle.properties
+	@scripts/policy-check-forbidden-pattern.sh \
+	  '(^|[[:space:]])(deploy|publish)([[:space:]]|:)' .github/workflows
+	@scripts/policy-check-forbidden-pattern.sh \
+	  'permissions:[[:space:]]*write-all|contents:[[:space:]]*write' .github/workflows
+	@scripts/policy-check-forbidden-pattern.sh \
+	  'SNAPSHOT|mavenLocal\(\)|includeBuild\(|sourceControl|flatDir|files\(|useTarget|substitute[[:space:]]*\(|\.\./' \
 	  settings.gradle.kts build.gradle.kts gradle.properties \
 	  buildSrc/src/main/kotlin/com/zw3rk/bean/build/OwnerDependencies.kt \
 	  gradle/zw3rk-cut-repository.settings.gradle.kts
 	@grep -Fq 'ZW3RK_CUT_ARTIFACTS_VERIFIED_BY_SETTINGS_LEDGER' \
 	  gradle/verification-metadata.xml
+	@scripts/check-native-access.sh
+	@scripts/check-license-headers.sh
+	@scripts/secret-scan.sh
 	@printf '%s\n' 'READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY'
 	@printf '%s\n' 'READY_ZW3RK_NODE_ONLY'
 
@@ -102,6 +120,41 @@ test-report:
 	  printf '%s\n' 'TEST_FAILURES_PRESENT' >&2; \
 	  exit 1; \
 	fi
+
+# Advisory (rule 8): reports production classes with no matching test. Always exits 0 — the
+# script itself never fails the build; it is a heuristic nudge, not a gate. Not part of
+# policy-check for the same reason gitleaks/tech-debt aren't: it flags process hygiene, not the
+# publication boundary.
+test-pairing-check:
+	@scripts/check-test-pairing.sh
+
+# Rule 7: fails when a tech-debt sweep is due (see scripts/tech-debt-check.sh). Deliberately NOT
+# a policy-check prerequisite — it is a process cadence reminder, not a publication-boundary
+# check. Run directly with `make tech-debt-check`, it fails honestly when due; the committed
+# pre-push hook (scripts/hooks/pre-push, installed via `make install-hooks`) runs the same
+# script with `|| true` so it warns at push time without blocking.
+tech-debt-check:
+	@scripts/tech-debt-check.sh
+
+# Runs gitleaks over the git-TRACKED tree only (never build output or untracked residue — see
+# .gitignore) and verifies every .gitleaksignore row still points at the exact content its
+# .gitleaksignore.sha256 digest was recorded against, so a stale allow-list entry can't silently
+# keep masking a secret whose value has since changed underneath it. Also runs as a
+# policy-check prerequisite (a secret is a boundary/legal problem, unlike test-pairing/tech-debt
+# below); this target exists so it can be run standalone too.
+secret-scan:
+	@scripts/secret-scan.sh
+
+# The committed governance hooks live at scripts/hooks/ (tracked, reconstructible) because
+# .git/hooks/* is never tracked by Git. Re-run this after cloning or after `git init` resets
+# .git/hooks. Symlinks (not copies) so edits to scripts/hooks/* take effect without re-running.
+install-hooks:
+	@mkdir -p .git/hooks
+	@for hook in scripts/hooks/*; do \
+	  name=$$(basename "$$hook"); \
+	  ln -sf "../../scripts/hooks/$$name" ".git/hooks/$$name"; \
+	  printf 'installed .git/hooks/%s -> scripts/hooks/%s\n' "$$name" "$$name"; \
+	done
 
 publish release deploy materialize:
 	@printf '%s\n' 'SEPARATE_AUTHORITY_REQUIRED' >&2

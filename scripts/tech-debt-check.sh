@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Rule 7: every ~N commits, a deliberate tech-debt sweep is due. This compares
 # the current commit count against the count recorded at the last sweep
-# (.tech-debt-baseline). Exits non-zero when a sweep is due so `verify-rules`
-# and CI surface it; the pre-push hook treats it as advisory.
+# (.tech-debt-baseline). Exits non-zero when a sweep is due, so `make tech-debt-check`
+# (blocking) and the committed pre-push hook (advisory — see scripts/hooks/pre-push,
+# installed via `make install-hooks`) both surface it. There is no `verify-rules` target in
+# this repository; earlier revisions of this comment referenced one that was never wired here.
 set -euo pipefail
 
 threshold="${1:-50}"
