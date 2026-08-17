@@ -1,0 +1,48 @@
+# The EXACT set of node-diagnostics types the retained node (node-app) is permitted to import.
+#
+# Why this file exists. `node-diagnostics-supported-api.txt` records the five facade types an
+# EXTERNAL operator tool may use, and scripts/check-node-diagnostics-supported-api.sh enforced that
+# by grepping one checked-in sample consumer's source. That gate could never constrain a real
+# consumer: the published jar ships every `public` class, including the `internal` packages, and the
+# only consumer this repository actually builds — node-app — was never looked at. So the module's
+# stated boundary and its real coupling had drifted apart with nothing to detect it.
+#
+# This manifest closes that for the coupling this repository controls. The gate now diffs node-app's
+# actual imports against this list, both ways:
+#
+#   * an import that is NOT listed fails the gate — adding one is a deliberate, reviewable act, not
+#     something that happens by autocomplete;
+#   * a listed entry that node-app no longer imports also fails — a manifest nobody prunes stops
+#     describing anything.
+#
+# Note what the listing itself says: seven of these are in `internal` packages. They are imported by
+# the node across roughly thirty sites, so they are the de facto API and the package name is simply
+# wrong for them. That is a real architectural finding, recorded rather than hidden by this file.
+# Closing it properly means either promoting them into a supported API package or removing the
+# dependency, and enforcing the boundary for EXTERNAL consumers additionally needs a JPMS
+# `module-info` — Java has no module-internal visibility tier without one, so making these types
+# package-private is not available while the node imports them. Neither is a visibility edit, and
+# both change the published surface, so both are owner decisions rather than sweep work.
+#
+# Sorted; one fully-qualified type per line; `#` comments and blank lines ignored.
+
+com.zw3rk.bean.diagnostics.UtxoDiagnostics
+com.zw3rk.bean.diagnostics.checkpoint.CheckpointVerifyingBlockSink
+com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpoint
+com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume
+com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointStore
+com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer
+com.zw3rk.bean.diagnostics.internal.SnapshotBundleLoader
+com.zw3rk.bean.diagnostics.internal.SnapshotLedgerStateFactory
+com.zw3rk.bean.diagnostics.internal.SnapshotUtxoStores
+com.zw3rk.bean.diagnostics.internal.SnapshotUtxoStores.RawBaseFactory
+com.zw3rk.bean.diagnostics.internal.json.DiagnosticsJson
+com.zw3rk.bean.diagnostics.internal.phase2.AlonzoGenesisCostModels
+com.zw3rk.bean.diagnostics.internal.phase2.AuthoritativeCostModels
+com.zw3rk.bean.diagnostics.internal.phase2.EpochCostModelTable
+com.zw3rk.bean.diagnostics.mithril.MithrilBlsVerifier
+com.zw3rk.bean.diagnostics.mithril.MithrilCertificate
+com.zw3rk.bean.diagnostics.mithril.MithrilCertificateChain
+com.zw3rk.bean.diagnostics.mithril.MithrilLottery
+com.zw3rk.bean.diagnostics.mithril.MithrilStmVerifier
+com.zw3rk.bean.diagnostics.mithril.ProtocolMessage
