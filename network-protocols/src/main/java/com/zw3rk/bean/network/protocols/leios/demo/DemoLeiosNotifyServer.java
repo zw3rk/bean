@@ -18,6 +18,8 @@ package com.zw3rk.bean.network.protocols.leios.demo;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
+import com.zw3rk.bean.network.protocols.Responders;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -43,10 +45,24 @@ public final class DemoLeiosNotifyServer {
 
   private final MuxChannel channel;
   private final Source source;
+  private final String peer;
+  private final ProtocolViolationLog violations;
 
   public DemoLeiosNotifyServer(MuxChannel channel, Source source) {
+    this(channel, source, "?", ProtocolViolationLog.shared());
+  }
+
+  /**
+   * As above, but attributing a malformed / out-of-protocol Leios message to {@code peer} through
+   * {@code violations} — the peer-attributable form the essential N2N responders use ({@code
+   * Responders.endOnViolation}). Prefer this on a served connection.
+   */
+  public DemoLeiosNotifyServer(
+      MuxChannel channel, Source source, String peer, ProtocolViolationLog violations) {
     this.channel = channel;
     this.source = source;
+    this.peer = peer;
+    this.violations = violations;
   }
 
   /**
@@ -69,6 +85,14 @@ public final class DemoLeiosNotifyServer {
       // peer disconnected — nothing to serve
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
+    } catch (RuntimeException violation) {
+      // An untrusted peer sent something this codec refuses: DemoLeiosNotify.decode throws on any
+      // unknown key, and the default branch above throws on a server-only message. Attribute it to
+      // the peer and END ONLY THIS mini-protocol — the Leios layer is best-effort and shares its
+      // bearer with the consensus-critical ChainSync/BlockFetch (see the non-fatal supervisor in
+      // RelayServer.startNonFatalResponder), so one malformed Leios message must never collapse the
+      // connection.
+      Responders.endOnViolation(violations, peer, "leios-notify", violation);
     } finally {
       // Release the subscription (if any) so a disconnected peer's queue leaves the broadcast set.
       if (source instanceof AutoCloseable closeable) {

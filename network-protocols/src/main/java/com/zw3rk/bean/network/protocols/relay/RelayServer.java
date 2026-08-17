@@ -616,15 +616,21 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
 
   /**
    * Start an <b>additive</b> responder whose exit does NOT tear the bearer down — the deliberate
-   * exception to {@link #startResponder}'s MUX-W2 collapse. Used only for TxSubmission2: a
-   * non-essential mempool-pull layered on the same bearer that carries block diffusion
-   * (ChainSync/BlockFetch). A bad tx from an untrusted peer ends the tx-sub loop, but that must
-   * cost us at most the tx-sub mini-protocol on this connection — NEVER block diffusion (on a live
-   * Leios/Musashi producer this bearer is the egress path forged blocks travel out on). So this
-   * responder simply stops, leaving the bearer and its essential responders serving. The bearer
-   * still collapses as a unit when an ESSENTIAL responder or the peer ends it (MUX-W2 via {@link
-   * #startResponder}). Safe because TxSubmission2 is pull-driven by us (the consumer): a peer whose
-   * txs we stop requesting just idles that mini-protocol — it cannot flood the abandoned channel.
+   * exception to {@link #startResponder}'s MUX-W2 collapse. Used for the non-essential layers on the
+   * bearer that also carries block diffusion (ChainSync/BlockFetch): <b>TxSubmission2</b> (a
+   * mempool-pull) and the <b>Leios relay</b> responders (LeiosNotify 18 / LeiosFetch 19). A bad
+   * message from an untrusted peer ends that loop, but it must cost us at most that mini-protocol on
+   * this connection — NEVER block diffusion (on a live Leios/Musashi producer this bearer is the
+   * egress path forged blocks travel out on). So this responder simply stops, leaving the bearer and
+   * its essential responders serving. The bearer still collapses as a unit when an ESSENTIAL
+   * responder or the peer ends it (MUX-W2 via {@link #startResponder}).
+   *
+   * <p>TxSubmission2 is pull-driven by us (the consumer), so a peer whose txs we stop requesting
+   * simply idles that mini-protocol. The Leios responders are peer-driven, so a hostile peer CAN
+   * keep pushing into the abandoned channel; that is bounded by the per-channel reassembly cap
+   * ({@code MuxChannel.MAX_MESSAGE_BYTES}), whose overrun is a framing-integrity violation that
+   * tears the connection down (MUX-5) — the same treatment any channel flood gets. The property this
+   * buys is the one that matters: a single malformed message no longer kills diffusion.
    */
   private static Thread startNonFatalResponder(Mux mux, Runnable body) {
     return Thread.ofVirtual()
@@ -789,32 +795,43 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                             peer,
                             vlog)
                         ::run);
-        // Leios relay (participation Level 1): when a store is configured, also serve the EB layer
-        // —
+        // Leios relay (participation Level 1): when a store is configured, also serve the EB layer —
         // LeiosNotify (offers/votes) + LeiosFetch (EB bodies + txs) — so this peer can pull what we
-        // followed. Each responder runs on a virtual thread that closes the mux on ANY exit
-        // (MUX-W2),
-        // matching the chain/block responders above.
+        // followed.
+        // NON-FATAL (startNonFatalResponder), for the same reason as tx-submission2 above: the Leios
+        // layer is best-effort and is multiplexed onto the bearer that carries block diffusion. Its
+        // demo codecs refuse ANY unknown key (DemoLeios{Fetch,Notify}.decode) and the servers refuse
+        // a server-only message, so with the MUX-W2 supervisor a SINGLE malformed Leios message from
+        // an untrusted peer collapsed the whole connection — dropping the consensus-critical
+        // ChainSync/BlockFetch on the same bearer. A Leios violation must cost us at most the Leios
+        // mini-protocols on this connection. The servers attribute the violation to the peer
+        // (Responders.endOnViolation) and return, so the drop is logged + counted, not silent. The
+        // bearer still collapses as a unit when an ESSENTIAL responder or the peer ends it.
         LeiosRelayStore relayStore = this.leiosStore;
         DemoLeiosFetchServer leiosFetchSrv =
             relayStore == null
                 ? null
                 : new DemoLeiosFetchServer(
-                    liveMux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID), relayStore);
+                    liveMux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID),
+                    relayStore,
+                    peer,
+                    vlog);
         DemoLeiosNotifyServer leiosNotifySrv =
             relayStore == null
                 ? null
                 : new DemoLeiosNotifyServer(
                     liveMux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
-                    relayStore.notificationSource());
+                    relayStore.notificationSource(),
+                    peer,
+                    vlog);
         Thread leiosFetch =
             leiosFetchSrv == null
                 ? null
-                : startResponder(liveMux, () -> leiosFetchSrv.serve(() -> true));
+                : startNonFatalResponder(liveMux, () -> leiosFetchSrv.serve(() -> true));
         Thread leiosNotify =
             leiosNotifySrv == null
                 ? null
-                : startResponder(liveMux, () -> leiosNotifySrv.serve(() -> true));
+                : startNonFatalResponder(liveMux, () -> leiosNotifySrv.serve(() -> true));
         chainSync.join(); // all return once any responder closes the mux (MUX-W2)
         blockFetch.join();
         keepAlive.join();

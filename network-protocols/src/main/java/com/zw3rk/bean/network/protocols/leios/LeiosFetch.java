@@ -147,11 +147,8 @@ public sealed interface LeiosFetch {
   }
 
   private static List<byte[]> readByteList(CborReader r) {
-    long len = r.readArrayHeader();
-    if (len < 0) {
-      throw new CborException("indefinite-length list not supported in LeiosFetch");
-    }
-    List<byte[]> out = new ArrayList<>((int) Math.min(len, 1 << 16));
+    long len = requireDeclaredCount(r.readArrayHeader(), "byte-string");
+    List<byte[]> out = new ArrayList<>((int) len);
     for (long i = 0; i < len; i++) {
       out.add(r.readByteString().toArray(ValueLayout.JAVA_BYTE));
     }
@@ -159,15 +156,34 @@ public sealed interface LeiosFetch {
   }
 
   private static List<Integer> readIntList(CborReader r) {
-    long len = r.readArrayHeader();
-    if (len < 0) {
-      throw new CborException("indefinite-length list not supported in LeiosFetch");
-    }
-    List<Integer> out = new ArrayList<>((int) Math.min(len, 1 << 16));
+    long len = requireDeclaredCount(r.readArrayHeader(), "index");
+    List<Integer> out = new ArrayList<>((int) len);
     for (long i = 0; i < len; i++) {
       out.add(Math.toIntExact(r.readUInt()));
     }
     return out;
+  }
+
+  /**
+   * Gate a <b>peer-declared</b> list count before it drives an allocation or a loop bound — the same
+   * order {@link LeiosCbor#readByteList} and {@link EndorserBlock#decode} use. Capping only the
+   * {@link ArrayList}'s initial capacity and then looping over the declared count is not a bound: a
+   * hostile upstream declares {@code N} huge and follows it with a stream of 1-byte empty
+   * byte-strings / small uints, so the list grows to {@code N} entries anyway (~400 MB at 2^24).
+   * Worse, {@link CborReader}-based {@code MuxChannel.receive} re-runs this decoder from the message
+   * start on <em>every</em> arriving SDU, so the oversized list is rebuilt once per SDU — O(n²) CPU
+   * — long before the 16 MiB channel reassembly cap tears the channel down. A negative count is
+   * CBOR's indefinite-length marker, which this codec does not accept.
+   */
+  private static long requireDeclaredCount(long count, String field) {
+    if (count < 0) {
+      throw new CborException("indefinite-length " + field + " list not supported in LeiosFetch");
+    }
+    if (count > LeiosCbor.MAX_LIST_ITEMS) {
+      throw new ProtocolException(
+          "LeiosFetch " + field + " list too large: " + count + " > " + LeiosCbor.MAX_LIST_ITEMS);
+    }
+    return count;
   }
 
   private static List<byte[]> copyOf(List<byte[]> in) {

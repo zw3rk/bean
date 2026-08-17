@@ -173,12 +173,12 @@ public record LeiosCertificate(
     }
     byte[] eid = bytes(r);
     byte[] eb = bytes(r);
-    long pCount = r.readArrayHeader();
+    long pCount = requireDeclaredCount(r.readArrayHeader(), "persistent_voters");
     List<Integer> persistent = new ArrayList<>((int) pCount);
     for (long i = 0; i < pCount; i++) {
       persistent.add(Math.toIntExact(r.readUInt()));
     }
-    long npCount = r.readMapHeader();
+    long npCount = requireDeclaredCount(r.readMapHeader(), "nonpersistent_voters");
     List<NonPersistentSigner> nonpersistent = new ArrayList<>((int) npCount);
     for (long i = 0; i < npCount; i++) {
       byte[] pool = bytes(r);
@@ -191,6 +191,29 @@ public record LeiosCertificate(
 
   private static byte[] bytes(CborReader r) {
     return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+  }
+
+  /**
+   * Gate a <b>peer-declared</b> array/map count <em>before</em> it is used to pre-size a list — the
+   * order {@link EndorserBlock#decode} uses. Pre-sizing to the raw count is an allocation bomb from
+   * a handful of bytes: a 5-byte CBOR header declaring 2^28 entries allocates a ~2 GB {@code
+   * Object[]} on sight (OutOfMemoryError), and a count near 2^31 narrows through {@code (int)} to a
+   * <em>negative</em> capacity ({@link IllegalArgumentException}). The ceiling is the shared Leios
+   * decoded-list bound — three orders of magnitude above any real committee, so it constrains only
+   * an adversary. A negative count is CBOR's indefinite-length marker, which this codec (whose
+   * {@link #encode} always emits definite headers) does not accept.
+   */
+  private static long requireDeclaredCount(long count, String field) {
+    if (count < 0 || count > LeiosCbor.MAX_LIST_ITEMS) {
+      throw new CborException(
+          "leios_certificate "
+              + field
+              + " count out of range [0,"
+              + LeiosCbor.MAX_LIST_ITEMS
+              + "]: "
+              + count);
+    }
+    return count;
   }
 
   @Override

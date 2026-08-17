@@ -18,6 +18,8 @@ package com.zw3rk.bean.network.protocols.leios.demo;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
+import com.zw3rk.bean.network.protocols.Responders;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
@@ -48,10 +50,25 @@ public final class DemoLeiosFetchServer {
 
   private final MuxChannel channel;
   private final Store store;
+  private final String peer;
+  private final ProtocolViolationLog violations;
 
   public DemoLeiosFetchServer(MuxChannel channel, Store store) {
+    this(channel, store, "?", ProtocolViolationLog.shared());
+  }
+
+  /**
+   * As above, but attributing a malformed / out-of-protocol Leios message to {@code peer} through
+   * {@code violations} — the peer-attributable form the essential N2N responders use ({@code
+   * Responders.endOnViolation}). Prefer this on a served connection so an adversarial peer is
+   * logged, counted, and de-peerable rather than dropping the responder silently.
+   */
+  public DemoLeiosFetchServer(
+      MuxChannel channel, Store store, String peer, ProtocolViolationLog violations) {
     this.channel = channel;
     this.store = store;
+    this.peer = peer;
+    this.violations = violations;
   }
 
   /**
@@ -95,6 +112,16 @@ public final class DemoLeiosFetchServer {
       }
     } catch (MuxException closed) {
       // peer disconnected — nothing to serve
+    } catch (RuntimeException violation) {
+      // An untrusted peer sent something this codec refuses: DemoLeiosFetch.decode throws on any
+      // unknown key, and the default branch above throws on a server-only message. Attribute it to
+      // the peer (the owner directive: adversary actions are logged + counted per type) and END ONLY
+      // THIS mini-protocol. The Leios layer is best-effort and shares its bearer with the
+      // consensus-critical ChainSync/BlockFetch, so one malformed Leios message must never collapse
+      // the connection — the supervisor therefore starts this responder NON-FATALLY (see
+      // RelayServer.startNonFatalResponder), and this catch is what makes the drop attributable
+      // instead of a bare unchecked throw on a virtual thread.
+      Responders.endOnViolation(violations, peer, "leios-fetch", violation);
     }
   }
 }

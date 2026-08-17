@@ -165,14 +165,22 @@ public final class N2nResponders {
                       violations)
                   ::run);
     }
-    // Leios relay (participation Level 1): serve the followed Leios layer to downstream peers.
+    // Leios relay (participation Level 1): serve the followed Leios layer to downstream peers. The
+    // Leios layer is best-effort and shares this bearer with block diffusion, so — like every
+    // responder here — its thread ending must not tear the bearer down (nothing closes the mux on
+    // exit). Pass the peer + violation sink so a malformed / out-of-protocol Leios message is
+    // attributed and counted (Responders.endOnViolation inside serve) rather than dying as a bare
+    // unchecked throw on a virtual thread with no uncaught-exception handler (F1).
     if (leiosStore != null) {
       Thread.ofVirtual()
           .name("serve-leios-fetch")
           .start(
               () ->
                   new DemoLeiosFetchServer(
-                          mux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID), leiosStore)
+                          mux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID),
+                          leiosStore,
+                          peer,
+                          violations)
                       .serve(() -> true));
       Thread.ofVirtual()
           .name("serve-leios-notify")
@@ -180,7 +188,9 @@ public final class N2nResponders {
               () ->
                   new DemoLeiosNotifyServer(
                           mux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
-                          leiosStore.notificationSource())
+                          leiosStore.notificationSource(),
+                          peer,
+                          violations)
                       .serve(() -> true));
     }
   }

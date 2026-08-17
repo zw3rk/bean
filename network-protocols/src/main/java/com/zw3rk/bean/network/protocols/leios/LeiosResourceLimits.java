@@ -36,4 +36,15 @@ public final class LeiosResourceLimits {
 
   /** Number of strictly ascending chunks in the inclusive {@link #MAX_BITMAP_CHUNK} domain. */
   public static final int MAX_BITMAP_ENTRIES = MAX_BITMAP_CHUNK + 1;
+
+  /**
+   * Maximum committee votes accepted in one decoded LeiosNotify vote batch ({@code MsgLeiosVotes}).
+   *
+   * <p>Defense in depth, <b>not</b> a pinned upstream constant: the demo server sends singleton
+   * batches and a Leios committee is three orders of magnitude smaller than this, so the ceiling
+   * constrains only an adversary that declares a huge array count to drive an allocation or a loop.
+   * Set to the same {@code MAX_LIST_ITEMS} value the CIP-0164 codecs use for a decoded list. Re-pin
+   * against the real committee bound at the wire freeze.
+   */
+  public static final int MAX_VOTES_PER_MESSAGE = 65_536;
 }

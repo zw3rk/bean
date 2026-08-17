@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.leios.demo;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -48,6 +49,9 @@ public sealed interface DemoLeiosNotify {
 
   /** Mux mini-protocol number on the testnet. */
   int MINI_PROTOCOL_ID = 18;
+
+  /** Decoded-resource ceiling for one {@code MsgLeiosVotes} batch. */
+  int MAX_VOTES = LeiosResourceLimits.MAX_VOTES_PER_MESSAGE;
 
   /** {@code [ebHash, ebSize]} — an announced EB and its byte size. */
   record Announcement(byte[] ebHash, long ebSize) {
@@ -197,8 +201,8 @@ public sealed interface DemoLeiosNotify {
       }
       case 3 -> new BlockTxsOffer(DemoPoint.decode(r));
       case 4 -> {
-        long n = r.readArrayLen();
-        List<Vote> votes = new ArrayList<>((int) Math.min(n, 1 << 16));
+        long n = requireDeclaredCount(r.readArrayLen(), MAX_VOTES, "LeiosNotify vote");
+        List<Vote> votes = new ArrayList<>((int) n);
         for (long i = 0; i < n; i++) {
           r.readArrayLen(); // 3: [rbHash, voterId, signature]
           byte[] rbHash = r.readBytes();
@@ -211,5 +215,19 @@ public sealed interface DemoLeiosNotify {
       case 5 -> new Done();
       default -> throw new IllegalStateException("unexpected LeiosNotify key " + key);
     };
+  }
+
+  /**
+   * Gate a <b>peer-declared</b> count before it drives an allocation or a loop bound — the same
+   * idiom {@code DemoLeiosFetch.requireDeclaredCount} uses. Defense in depth: {@code
+   * MuxChannel.receiveItem} pre-scans the whole item, so a declared count today cannot outrun the
+   * bytes behind it, but that leaves the codec's own safety a property of its caller. A negative
+   * count is CBOR's indefinite-length marker, which this batch shape does not use.
+   */
+  private static long requireDeclaredCount(long count, int max, String label) {
+    if (count < 0 || count > max) {
+      throw new IllegalStateException(label + " limit exceeded: " + count + " > " + max);
+    }
+    return count;
   }
 }
