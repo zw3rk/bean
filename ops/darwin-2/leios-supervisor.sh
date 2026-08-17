@@ -20,7 +20,9 @@
 # PeerSharing + diffusion. --target kept (magic-164 + process marker). Resume-safe (0 storage change).
 # ROLLBACK: BUNDLE→cardano-bean-57c9fd735 (prior anti-wedge bundle, or d10ee5e6d for the pre-anti-wedge known-good).
 set -u
-BASE=/Users/angerman/bean
+# $BEAN_BASE exists so scripts/test/leios-supervisor-guard-test.sh can point the guards below at a
+# temp tree. Unset in production — the default IS the production path, so the box is unaffected.
+BASE=${BEAN_BASE:-/Users/angerman/bean}
 LEIOS=$BASE/leios
 BUNDLE=$BASE/cardano-bean-549411804-darwin-arm64        # 549411804 (2026-08-17): tx-ingest bearer fixes over 9816c8b1a.
 # BEAN-ADR-20260817-01..-04, -15, -16. 9816c8b1a tore down the WHOLE multiplexed bearer on a
@@ -78,8 +80,9 @@ GEN=$LEIOS/shelley-genesis.json
 GEN_URL="https://raw.githubusercontent.com/input-output-hk/ouroboros-leios/main/testnet/config/shelley-genesis.json"
 LOG=$LEIOS/node.log
 MARK='leios-node.play.dev.cardano.org:3001:164'   # unique to THIS node (preview/preprod have no --target)
-cd "$LEIOS" || { echo "supervisor: cannot cd $LEIOS"; exit 1; }
-echo $$ > "$LEIOS/supervisor.pid"
+PIDFILE=$LEIOS/supervisor.pid
+PID_HOLDER=''      # set by claim_pidfile when another live supervisor owns $PIDFILE
+WATCHER_PID=''     # set when the genesis reset watcher is started; reaped by on_exit
 ts() { date '+%F %T'; }
 
 # 20 magic-164 pools (BEAN1-10 + JAVA0-9), same set the origin node forges.
@@ -120,11 +123,6 @@ resolve_main_class() {
   echo "resolve_main_class: FATAL — neither io.iog nor io.iohk FullNodeMain.class found in $jar (bundle $bundle)" >&2
   return 1
 }
-MAIN_CLASS="$(resolve_main_class "$BUNDLE" 2>>"$LOG")" || {
-  echo "[supervisor $(ts)] FATAL: cannot resolve producer main class for bundle $BUNDLE — refusing to start (see $LOG)" >> "$LOG"
-  exit 1
-}
-
 # ── Genesis helpers — BSD userland ONLY, no python3 ──────────────────────────────────────────────
 # darwin-2's /usr/bin/python3 is the Xcode stub: in a GUI-less SSH session it exits non-zero with
 # "xcode-select: error: No developer tools were found". The refresh used to shell out to it twice (to
@@ -168,6 +166,198 @@ genesis_reject_reason() {
   return 0
 }
 
+# ── PROCESS REAPING ──────────────────────────────────────────────────────────────────────────────
+# `pkill -f "$MARK" 2>/dev/null; sleep 3` used to stand in for "the old JVM is gone". It does not:
+# bean's shutdown hook (FullNodeMain) runs persistUpTo, a checkpoint advance and three store closes,
+# routinely longer than 3 s on a multi-GB LSM, and there was no death check, no escalation and no
+# retry. The `rm -rf db/leios` on the reset path could therefore delete the chain db underneath a
+# live persistUpTo, leaving dead-chain checkpoints written against a new genesis.
+#
+# $MARK (the magic-164 --target) is unique to THIS producer among the three JVMs on this box — but it
+# is a SUBSTRING OF A COMMAND LINE, so an operator's `grep <marker> node.log` matches it just as
+# well. Candidates are therefore narrowed to processes whose command line ALSO contains
+# `FullNodeMain`. That is deliberately the bare class name, never $MAIN_CLASS: an orphan can come
+# from an older bundle under the io.iohk package — the very reason resolve_main_class exists — and
+# failing to reap such an orphan is the multi-writer db corruption of RCA a09faa6f. `ps -ww` because
+# macOS ps truncates a command line otherwise.
+REAP_TERM_WAIT=${REAP_TERM_WAIT:-120}   # graceful window: persistUpTo + checkpoint advance + 3 closes
+REAP_KILL_WAIT=${REAP_KILL_WAIT:-20}    # after SIGKILL only the kernel's own reaping remains
+marked_pids() {
+  local pid cmd
+  for pid in $(pgrep -f "$MARK" 2>/dev/null); do
+    [ "$pid" = "$$" ] && continue
+    cmd=$(ps -ww -o command= -p "$pid" 2>/dev/null)
+    case "$cmd" in
+      *FullNodeMain*) printf '%s\n' "$pid" ;;
+    esac
+  done
+}
+
+# Reap every marked producer: SIGTERM, bounded wait for the shutdown hook, escalate to SIGKILL, then
+# VERIFY. Returns 0 only when nothing marked is left — that is the ONLY state in which a caller may
+# delete db/leios or launch a writer. Returns 1 when something survived both signals, and the caller
+# must then touch nothing.
+reap_marked() {
+  local pids waited
+  pids=$(marked_pids)
+  [ -n "$pids" ] || return 0
+  echo "[supervisor $(ts)] reaping marked leios JVM(s):" $pids "— SIGTERM, then up to ${REAP_TERM_WAIT}s for the shutdown hook" >> "$LOG"
+  kill -TERM $pids 2>/dev/null
+  waited=0
+  while [ "$waited" -lt "$REAP_TERM_WAIT" ]; do
+    if [ -z "$(marked_pids)" ]; then
+      echo "[supervisor $(ts)] marked JVM(s) exited gracefully after ${waited}s" >> "$LOG"
+      return 0
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  echo "[supervisor $(ts)] !!! marked JVM(s) alive after ${REAP_TERM_WAIT}s of SIGTERM:" $(marked_pids) "— escalating to SIGKILL" >> "$LOG"
+  kill -KILL $(marked_pids) 2>/dev/null
+  waited=0
+  while [ "$waited" -lt "$REAP_KILL_WAIT" ]; do
+    if [ -z "$(marked_pids)" ]; then
+      echo "[supervisor $(ts)] marked JVM(s) gone ${waited}s after SIGKILL" >> "$LOG"
+      return 0
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  echo "[supervisor $(ts)] !!! marked JVM(s) SURVIVED SIGKILL:" $(marked_pids) "— this db is still owned" >> "$LOG"
+  return 1
+}
+
+# ── GENESIS RESET WATCHER ────────────────────────────────────────────────────────────────────────
+# The genesis refresh sits at the TOP of the supervise loop and the JVM runs in the FOREGROUND, so a
+# node that stays up for two weeks never re-checks the genesis: the reset detector cannot fire during
+# the window it exists to cover. Musashi respins every couple of weeks, and the 2026-08-07 multi-day
+# outage was exactly this node folding a dead network's genesis.
+#
+# This watcher runs for the life of the supervisor and deliberately does almost nothing. It NEVER
+# writes $GEN, never touches the sha markers and never deletes anything: on a verified change it only
+# SIGTERMs the producer, and the resulting exit drops into the loop top where the single existing
+# refresh+wipe path does that work under the usual serialisation. Requirements before it will restart
+# a forging producer: the download succeeded, genesis_reject_reason accepted it (so a truncated fetch
+# or another network's magic cannot trigger a restart), its bytes differ from the sha the node is
+# folding, and the NEXT poll agrees — one anomalous fetch is not enough.
+#
+# Known bound: the loop-top refresh is itself gated on $GEN being older than 30 min, so if the node
+# happened to restart in the last half hour the wipe waits for the following poll. Costs one extra
+# restart in that window; it cannot leave the reset undetected, because the sha marker still differs.
+# GEN_WATCH_INTERVAL=0 disables the watcher without a redeploy.
+GEN_WATCH_INTERVAL=${GEN_WATCH_INTERVAL:-1800}
+genesis_reset_watcher() {
+  local tmp=$GEN.watch seen='' acted='' sha='' recorded=''
+  while true; do
+    sleep "$GEN_WATCH_INTERVAL"
+    rm -f "$tmp" 2>/dev/null
+    if ! curl -fsSL -m 30 --retry 4 --retry-delay 5 --retry-connrefused -o "$tmp" "$GEN_URL" 2>/dev/null; then
+      seen=''; continue
+    fi
+    if ! genesis_reject_reason "$tmp" >/dev/null; then
+      seen=''; continue
+    fi
+    sha=$(genesis_sha "$tmp")
+    recorded=$(cat "$LEIOS/.genesis-sha256" 2>/dev/null | tr -d '[:space:]')
+    if [ -z "$sha" ] || [ -z "$recorded" ] || [ "$sha" = "$recorded" ]; then
+      seen=''; continue
+    fi
+    if [ "$sha" != "$seen" ]; then
+      seen=$sha; continue            # first sighting: wait for the next poll to agree
+    fi
+    # Act ONCE per (upstream, running) pair. The loop-top refresh owns everything after the SIGTERM,
+    # and it sleeps 20 s before it runs; without this the watcher SIGTERMs the producer again on every
+    # poll until the wipe lands. Worse, if the refresh cannot download at all, an unbounded watcher
+    # would restart a producer hourly forever while fixing nothing. Either side of the pair changing —
+    # a further respin upstream, or the wipe recording a new sha — arms it again.
+    if [ "$sha:$recorded" = "$acted" ]; then
+      continue
+    fi
+    acted="$sha:$recorded"
+    echo "[supervisor $(ts)] NETWORK RESET while the node was UP — upstream genesis sha256 $sha, the node is folding $recorded. SIGTERM the producer so the loop-top refresh can wipe and re-sync." >> "$LOG"
+    reap_marked || echo "[supervisor $(ts)] !!! reset watcher could not reap the producer; the loop-top refresh will retry" >> "$LOG"
+    seen=''
+  done
+}
+
+# ── SINGLE-INSTANCE GUARD ────────────────────────────────────────────────────────────────────────
+# $PIDFILE used to be written here and never read again: no flock, no self-check, no trap. Two
+# supervisors is then not a cosmetic problem but a self-sustaining outage — B's reap kills A's JVM,
+# A restarts and reaps B's, and no producer survives longer than one restart period (~23 s), for as
+# long as both run. Claim the file with O_EXCL (`set -o noclobber`), which is atomic against a
+# second claimant. An existing file is taken over ONLY when the pid it names is not live; the
+# takeover unlinks it and re-races the O_EXCL create, so two simultaneous takeovers cannot both win.
+# Returns 0 on claim; 1 with $PID_HOLDER set to the live owner (or `unknown`) otherwise.
+claim_pidfile() {
+  local existing='' attempt=0
+  while [ "$attempt" -lt 3 ]; do
+    attempt=$((attempt + 1))
+    # One operation creates the file AND records the pid: no window where it exists but is empty.
+    if ( set -o noclobber; printf '%s\n' $$ > "$PIDFILE" ) 2>/dev/null; then
+      return 0
+    fi
+    existing=$(cat "$PIDFILE" 2>/dev/null | tr -dc '0-9')
+    if [ -n "$existing" ] && [ "$existing" != "$$" ] && kill -0 "$existing" 2>/dev/null; then
+      PID_HOLDER=$existing
+      return 1
+    fi
+    # Stale: an empty/garbage file, or a supervisor that died without releasing. Drop it and re-race.
+    rm -f "$PIDFILE" 2>/dev/null
+  done
+  PID_HOLDER=${existing:-unknown}
+  return 1
+}
+
+# Release only OUR OWN claim. A supervisor that lost the race must never unlink the live owner's file.
+release_pidfile() {
+  local owner
+  owner=$(cat "$PIDFILE" 2>/dev/null | tr -dc '0-9')
+  if [ "$owner" = "$$" ]; then rm -f "$PIDFILE" 2>/dev/null; fi
+  return 0
+}
+
+on_exit() {
+  if [ -n "$WATCHER_PID" ]; then kill "$WATCHER_PID" 2>/dev/null || true; fi
+  release_pidfile
+}
+
+# ── STARTUP ──────────────────────────────────────────────────────────────────────────────────────
+cd "$LEIOS" || { echo "supervisor: cannot cd $LEIOS"; exit 1; }
+if ! claim_pidfile; then
+  pidmsg="[supervisor $(ts)] FATAL: supervisor pid $PID_HOLDER already holds $PIDFILE — refusing to start. A second supervisor reaps this one's JVM on every pass, so neither producer survives; the box would forge nothing while looking supervised. Stop that pid, or remove $PIDFILE if you have confirmed it is stale."
+  echo "$pidmsg" >> "$LOG"
+  echo "$pidmsg" >&2
+  exit 1
+fi
+trap on_exit EXIT
+
+# TEST SEAM — scripts/test/leios-supervisor-guard-test.sh sources this file with
+# LEIOS_SUPERVISOR_LIB_ONLY set, to exercise the guards above against real processes under a temp
+# $BEAN_BASE. Everything below starts or supervises a JVM and must never run under test. Unset in
+# production, so the launcher is unchanged.
+[ -z "${LEIOS_SUPERVISOR_LIB_ONLY:-}" ] || return 0
+
+MAIN_CLASS="$(resolve_main_class "$BUNDLE" 2>>"$LOG")" || {
+  echo "[supervisor $(ts)] FATAL: cannot resolve producer main class for bundle $BUNDLE — refusing to start (see $LOG)" >> "$LOG"
+  exit 1
+}
+
+case "$GEN_WATCH_INTERVAL" in
+  ''|*[!0-9]*)
+    echo "[supervisor $(ts)] GEN_WATCH_INTERVAL='$GEN_WATCH_INTERVAL' is not a number — using 1800s" >> "$LOG"
+    GEN_WATCH_INTERVAL=1800 ;;
+esac
+if [ "$GEN_WATCH_INTERVAL" -gt 0 ]; then
+  # `trap - EXIT` at the CALL SITE: the supervisor's on_exit releases the pid file and belongs to the
+  # supervisor alone. $$ is the parent's pid inside a subshell, so an inherited EXIT trap here would
+  # let the watcher's exit unlink a live claim.
+  ( trap - EXIT; genesis_reset_watcher ) &
+  WATCHER_PID=$!
+  echo "[supervisor $(ts)] genesis reset watcher started (pid $WATCHER_PID, every ${GEN_WATCH_INTERVAL}s)" >> "$LOG"
+else
+  echo "[supervisor $(ts)] genesis reset watcher DISABLED (GEN_WATCH_INTERVAL=0) — a Musashi respin will go unnoticed until the node next exits" >> "$LOG"
+fi
+
 while true; do
   # Genesis refresh (reset-aware). Musashi resets every couple of weeks — on a change, wipe THIS
   # node's chain data only (never touches preview/preprod) and re-sync.
@@ -197,12 +387,22 @@ while true; do
       # without wiping — precisely the failure this gate exists to catch. Empty (no local genesis at
       # all) means a fresh install, and a fresh install has no chain data to wipe.
       [ -n "$oldsha" ] || oldsha=$(genesis_sha "$GEN")
-      mv -f "$GEN.new" "$GEN"
       if [ -n "$oldsha" ] && [ "$newsha" != "$oldsha" ]; then
         echo "[supervisor $(ts)] NETWORK RESET — genesis BYTES changed, so eta-0 and the chain changed (sha256 $oldsha -> $newsha; systemStart ${oldstart:-none} -> ${newstart:-none}) — wiping leios chain data + re-sync" >> "$LOG"
-        pkill -f "$MARK" 2>/dev/null; sleep 3
-        rm -rf "$LEIOS/db/leios" 2>/dev/null
+        # The wipe and the genesis swap are ONE unit, and the wipe only happens over a db nobody
+        # owns. If the reap cannot prove that, keep the OLD genesis (its mtime is untouched, so the
+        # next pass re-downloads and retries the whole thing) rather than recording a new genesis
+        # whose wipe never happened — a recorded-but-unwiped reset disarms this gate and leaves the
+        # node folding a dead chain, which is the 2026-08-07 outage.
+        if reap_marked; then
+          rm -rf "$LEIOS/db/leios" 2>/dev/null
+        else
+          echo "[supervisor $(ts)] !!! REFUSING to wipe $LEIOS/db/leios — a marked producer survived SIGTERM+SIGKILL. Deleting the db under a live persistUpTo leaves dead-chain checkpoints against the new genesis. Keeping the old genesis; retrying in 60s." >> "$LOG"
+          sleep 60
+          continue
+        fi
       fi
+      mv -f "$GEN.new" "$GEN"
       [ -n "$newsha" ] && echo "$newsha" > "$LEIOS/.genesis-sha256"
       [ -n "$newstart" ] && echo "$newstart" > "$LEIOS/.genesis-systemstart"
     else
@@ -227,9 +427,14 @@ while true; do
   # nobody could own :3003. Reap any orphan holding this db BEFORE we launch (the storage FileLock
   # now also refuses a second writer fast, so this reaps the orphan → the fresh start gets the lock
   # instead of crash-looping against it). $MARK is the UNIQUE magic-164 --target, so this can never
-  # touch the co-located preview/preprod JVMs.
-  pkill -f "$MARK" 2>/dev/null
-  sleep 3
+  # touch the co-located preview/preprod JVMs. reap_marked VERIFIES the orphan is gone; launching a
+  # second writer because a fixed `sleep 3` expired is the corruption this guard exists to prevent,
+  # so an unreapable owner means we do not launch at all.
+  if ! reap_marked; then
+    echo "[supervisor $(ts)] !!! NOT LAUNCHING — a marked producer still owns $LEIOS/db/leios after SIGTERM+SIGKILL. Two writers on one db unlink each other's live LSM runs (RCA a09faa6f). Retrying in 20s." >> "$LOG"
+    sleep 20
+    continue
+  fi
   rm -f "$LEIOS/db/leios/node.socket" 2>/dev/null
   echo "[supervisor $(ts)] starting leios producer :3003 (load: $(uptime | sed 's/.*load/load/'))" >> "$LOG"
   # GATE B IS BACK ON THE SHIPPED MONITOR DEFAULT (-Dcardano.bean.leios.eb.enforce=false; was true).
@@ -244,7 +449,10 @@ while true; do
   # fold instantly, so the node follows, forges and votes again.
   # This does NOT fix the underlying EB-tx divergence — it removes the stall that divergence causes.
   # Re-flip to =true only after the cascade root cause is fixed and re-soaked.
-  # -Xmx5g + free-ratio/periodic-GC mirror the preprod node so 3 JVMs coexist on 16 GB.
+  # -Xmx3g + free-ratio/periodic-GC keep 3 JVMs coexisting on the 16 GB box. This number MUST equal
+  # the flag below — it said -Xmx5g while the flag passed -Xmx3g, and comment/flag drift is the exact
+  # defect class resolve_main_class's own header blames for the 2026-08-03 preprod outage. Pinned by
+  # scripts/test/leios-supervisor-guard-test.sh, which compares the documented value to the flag.
   # --db-dir db/leios ⇒ chain db + utxo + overlay + praos-nonce + socket all under ~/bean/leios/db/leios.
   # MULTI-PEER FOLLOW (the fix for the single-peer follow-stall lag that orphans forged blocks): the
   # `--target` single-peer NodeFollower.follow lacks stall recovery — one fragile upstream oscillates
@@ -299,6 +507,14 @@ while true; do
     --forge-veto-ahead-fork enforce \
     --leadership-ical db/leios/leadership \
     --socket db/leios/node.socket >> "$LOG" 2>&1
-  echo "[supervisor $(ts)] node exited ($?); restarting in 20s" >> "$LOG"
+  # CAPTURE $? ON ITS OWN LINE. This used to be `node exited ($?)` inline, and `$(ts)` in the same
+  # string runs FIRST, resetting $? before it is read — so EVERY exit was logged as a clean (0).
+  # That destroyed the highest-value triage signal a producer has: 143 (SIGTERM, e.g. a second
+  # supervisor reaping this JVM), 137 (OOM killer), 3 (-XX:+ExitOnOutOfMemoryError, set above) and
+  # 127 (missing JVM) all read identically. Comments do not touch $?, so this block is safe here;
+  # no COMMAND may be inserted between the JVM above and the assignment below. Pinned by
+  # scripts/test/leios-supervisor-guard-test.sh, which executes these two lines with a known exit.
+  rc=$?
+  echo "[supervisor $(ts)] node exited ($rc); restarting in 20s" >> "$LOG"
   sleep 20
 done
