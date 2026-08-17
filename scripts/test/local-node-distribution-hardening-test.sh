@@ -99,15 +99,23 @@ grep -Fq 'stage-local-node-distribution.sh' "$PRODUCER_RUNNER" \
   || fail "zw3rk runner does not produce the distribution"
 grep -Fq 'native-smoke' "$PRODUCER_RUNNER" \
   || fail "zw3rk runner does not exercise packaged natives"
-if grep -Eq 'tx-fuzzer|distributionTest' "$PRODUCER_RUNNER"; then
+# The producer proof stages, verifies, extracts, and native-smokes the bundle. It must never reach
+# for a Gradle verification task, because that is how a downstream consumer test would be invoked.
+if grep -Eq ':[A-Za-z0-9]+[Tt]est([^A-Za-z]|$)|distributionTest' "$PRODUCER_RUNNER"; then
   fail "zw3rk runner reaches outside the node artifact family for a distribution consumer"
 fi
 if grep -Fq 'run-local-node-distribution-consumer-test.sh' "$ROOT/Makefile"; then
   fail "zw3rk Makefile retains the downstream distribution-consumer target"
 fi
-if grep -Eq 'add_downstream_project[[:space:]]+node-ops-(forge|perf)' "$CLOSURE_CHECKER"; then
-  fail "runtime closure checker manually forward-declares node-ops projects"
-fi
+# The runtime closure screen must be driven entirely by its two committed authorities — a positive
+# module allowlist and the pinned third-party dependency ledger — never by module names written into
+# the script. node-boundary-check-test.sh proves it fails closed when either authority is absent.
+grep -Fq 'config/architecture/zw3rk-node-runtime-allowed-modules.tsv' "$CLOSURE_CHECKER" \
+  || fail "runtime closure checker does not read the positive module allowlist"
+grep -Fq 'config/architecture/zw3rk-artifact-family.tsv' "$CLOSURE_CHECKER" \
+  || fail "runtime closure checker does not cross-check the published artifact family"
+grep -Fq 'gradle/verification-metadata.xml' "$CLOSURE_CHECKER" \
+  || fail "runtime closure checker does not read the pinned third-party dependency ledger"
 
 positive_bundle=$(fresh_bundle positive 'ORIGINAL SNAPSHOT')
 positive=$(generate_repository positive "$positive_bundle")

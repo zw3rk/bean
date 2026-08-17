@@ -18,32 +18,51 @@ package com.zw3rk.bean.network.protocols.api;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Collection;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 
+/**
+ * Pins the two public architecture manifests against the real source tree.
+ *
+ * <p>Both manifests are provider-only: they describe the surface <em>this</em> repository offers and
+ * carry no consumer identity, module layout, or consumer source path. The properties asserted here
+ * are therefore stated in provider terms — every declared symbol resolves to a tracked file inside
+ * the module that claims it, every enumeration value comes from a legal set, the pinned base commit
+ * is uniform, ids are unique and sorted, and the migration ledger's seams are exactly the census
+ * rows for those seams' top-level symbols.
+ *
+ * <p>Three properties of the earlier combined-inventory version have no provider-side equivalent and
+ * are deliberately gone rather than weakened: the per-owner and per-consumer-project row counts, the
+ * per-adoption-site uniqueness of (owner, project, path, purpose), and the assertion that each
+ * consumer path is absent from this checkout. All three asserted things about the <em>consumers</em>
+ * and belong to the owner repositories' own manifests. What they protected on this side — that the
+ * census and the ledger agree, and that both agree with the tracked tree — is preserved and extended
+ * below: source resolution, provider-project containment, and group consistency now apply to all 623
+ * census rows, where the owner-scoped version only reached the 84 rows carrying a downstream owner
+ * tag.
+ */
 final class NetworkProviderMigrationLedgerTest {
+
+  private static final String CENSUS_PATH = "config/architecture/bean-provider-api.tsv";
+  private static final String LEDGER_PATH = "config/architecture/bean-provider-migration.tsv";
 
   private static final List<String> CENSUS_HEADER =
       List.of(
           "id",
           "kind",
           "base_sha",
-          "consumer_owner",
-          "consumer_project",
-          "consumer_path",
           "provider_project",
           "provider_symbol",
           "provider_source",
@@ -59,21 +78,18 @@ final class NetworkProviderMigrationLedgerTest {
 
   private static final List<String> LEDGER_HEADER =
       List.of(
-          "id",
-          "base_sha",
-          "purpose",
-          "provider_top",
-          "provider_source",
-          "provider_state",
-          "consumer_state",
-          "wire_state",
-          "consumer_owner",
-          "consumer_project",
-          "consumer_path");
+          "purpose", "base_sha", "provider_top", "provider_source", "provider_state", "wire_state");
 
   private static final String NETWORK_PROTOCOLS = "network-protocols";
   private static final String CURRENT_BASE = "b948bb5224cfd4f16d944f279bbb5fa95d1b8594";
+  private static final String ARTIFACT_VERSION = "0.0.1-SNAPSHOT";
+  private static final String PROVIDER_PACKAGE = "com.zw3rk.bean.";
+  /** Rows whose provider is the build itself rather than a module symbol. */
+  private static final String BUILD_PROVIDER = "gradle";
 
+  private static final String NONE = "-";
+
+  /** The neutral seams R12 resolved, and the top-level symbol plus file that carries each one. */
   private static final Map<String, Family> FAMILIES =
       Map.of(
           "inbound-n2n-listener",
@@ -105,6 +121,22 @@ final class NetworkProviderMigrationLedgerTest {
                   "com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2WireSizes",
                   "network-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2/TxSubmission2WireSizes.java"));
 
+  /**
+   * How many distinct symbols each seam exposes: the top-level type plus the nested types reachable
+   * through its signature. This is the provider-side stand-in for the removed per-consumer adoption
+   * counts — it pins the exposed surface rather than who consumes it.
+   */
+  private static final Map<String, Long> FAMILY_SURFACE =
+      Map.of(
+          "inbound-n2n-listener", 7L,
+          "n2n-responder-session", 8L,
+          "leios-observation-session", 5L,
+          "outbound-n2n-capture-transport", 18L,
+          "peer-delivery-observer", 3L,
+          "peer-selection-runtime", 7L,
+          "txsubmission2-wire-sizes", 1L);
+
+  /** Purposes retired by R12; a network-protocols row must never carry one again. */
   private static final Set<String> HISTORICAL_PURPOSES =
       Set.of(
           "api-signature-adapter-required",
@@ -112,93 +144,71 @@ final class NetworkProviderMigrationLedgerTest {
           "leios-wire-projection",
           "internal-implementation-not-api");
 
-  @Test
-  void ledgerCoversTheExactCurrentR12ProviderAdoptionsWithoutStabilizingLeiosWire()
-      throws IOException {
-    Path root = repositoryRoot();
-    Map<String, CensusRow> census =
-        censusRows(root.resolve("config/architecture/bean-supported-api.tsv"));
-    Map<String, LedgerRow> ledger =
-        ledgerRows(root.resolve("config/architecture/network-provider-migration.tsv"));
+  private static final Set<String> KINDS =
+      Set.of("type", "closure", "artifact", "native", "service", "meta");
+  private static final Set<String> CLASSIFICATIONS =
+      Set.of(
+          "proposed-supported",
+          "current-closure",
+          "adapter-needed",
+          "overapproximation",
+          "proposal-only",
+          "required");
+  private static final Set<String> STATUSES =
+      Set.of("PROPOSED", "BLOCKED-D06", "OVERAPPROXIMATION");
 
-    Map<String, CensusRow> currentTopRows = new LinkedHashMap<>();
+  @Test
+  void ledgerSeamsAreExactlyTheCensusTopSymbolsWithoutStabilizingLeiosWire() throws IOException {
+    Path root = repositoryRoot();
+    Map<String, CensusRow> census = censusRows(root.resolve(CENSUS_PATH));
+    Map<String, LedgerRow> ledger = ledgerRows(root.resolve(LEDGER_PATH));
+
+    // The ledger's seams are exactly the seams the census declares a top-symbol row for, one row
+    // each. Neither side may carry a seam the other does not.
+    Map<String, CensusRow> tops = new LinkedHashMap<>();
     for (CensusRow row : census.values()) {
       Family family = FAMILIES.get(row.purpose());
-      if (isDownstream(row)) {
-        assertEquals(family, familyForSymbol(row), row.id());
-      }
-      if (isDownstream(row) && family != null && row.providerSymbol().equals(family.top())) {
-        currentTopRows.put(row.id(), row);
+      if (row.kind().equals("type") && family != null && row.providerSymbol().equals(family.top())) {
+        assertTrue(tops.put(row.purpose(), row) == null, row.id());
       }
     }
+    assertEquals(7, ledger.size());
+    assertEquals(FAMILIES.keySet(), ledger.keySet());
+    assertEquals(FAMILIES.keySet(), tops.keySet());
 
-    assertEquals(18, ledger.size());
-    assertEquals(currentTopRows.keySet(), ledger.keySet());
-    assertEquals(
-        Map.of("bitgongjakso", 4L, "kalxas", 14L),
-        counts(ledger.values(), LedgerRow::consumerOwner));
-    assertEquals(
-        Map.of("relay-runtime", 4L, "bean-index", 6L, "sentry-protocol", 8L),
-        counts(ledger.values(), LedgerRow::consumerProject));
-
-    Set<Adoption> adoptions = new LinkedHashSet<>();
-    for (LedgerRow migration : ledger.values()) {
-      CensusRow row = currentTopRows.get(migration.id());
-      Family family = FAMILIES.get(migration.purpose());
-      assertEquals(CURRENT_BASE, migration.baseSha(), migration.id());
-      assertEquals(migration.baseSha(), row.baseSha(), migration.id());
-      assertEquals(family.top(), migration.providerTop(), migration.id());
-      assertEquals(family.source(), migration.providerSource(), migration.id());
-      assertEquals(migration.providerTop(), row.providerSymbol(), migration.id());
-      assertEquals(migration.providerSource(), row.providerSource(), migration.id());
-      assertEquals(migration.consumerOwner(), row.consumerOwner(), migration.id());
-      assertEquals(migration.consumerProject(), row.consumerProject(), migration.id());
-      assertEquals(migration.consumerPath(), row.consumerPath(), migration.id());
-      assertEquals("proposed-supported", row.classification(), migration.id());
-      assertEquals("project::network-protocols@0.0.1-SNAPSHOT", row.artifact(), migration.id());
-      assertEquals("compile+runtime;api-only-jdeps-enforced", row.closure(), migration.id());
-      assertEquals("-", row.remediation(), migration.id());
-      assertEquals("PROPOSED", row.status(), migration.id());
-      assertEquals("RESOLVED", migration.providerState(), migration.id());
-      assertEquals("MIGRATED", migration.consumerState(), migration.id());
+    for (LedgerRow seam : ledger.values()) {
+      CensusRow row = tops.get(seam.purpose());
+      Family family = FAMILIES.get(seam.purpose());
+      assertEquals(CURRENT_BASE, seam.baseSha(), seam.purpose());
+      assertEquals(seam.baseSha(), row.baseSha(), seam.purpose());
+      assertEquals(family.top(), seam.providerTop(), seam.purpose());
+      assertEquals(family.source(), seam.providerSource(), seam.purpose());
+      assertEquals(seam.providerTop(), row.providerSymbol(), seam.purpose());
+      assertEquals(seam.providerSource(), row.providerSource(), seam.purpose());
+      assertEquals(NETWORK_PROTOCOLS, row.providerProject(), seam.purpose());
+      assertEquals("proposed-supported", row.classification(), seam.purpose());
+      assertEquals(artifactOf(NETWORK_PROTOCOLS), row.artifact(), seam.purpose());
+      assertEquals("compile+runtime;api-only-jdeps-enforced", row.closure(), seam.purpose());
+      assertEquals(NONE, row.remediation(), seam.purpose());
+      assertEquals("PROPOSED", row.status(), seam.purpose());
+      assertEquals("RESOLVED", seam.providerState(), seam.purpose());
+      // The Leios observation seam is API-settled and wire-unsettled; every other seam has no wire
+      // contract of its own. Losing this distinction would silently promise a stable Leios wire.
       assertEquals(
-          migration.purpose().equals("leios-observation-session") ? "DEFERRED" : "NOT-APPLICABLE",
-          migration.wireState(),
-          migration.id());
-      assertTrue(Files.isRegularFile(root.resolve(migration.providerSource())), migration.id());
-      assertFalse(Files.exists(root.resolve(migration.consumerPath())), migration.id());
-      assertTrue(
-          adoptions.add(
-              new Adoption(
-                  migration.consumerOwner(),
-                  migration.consumerProject(),
-                  migration.consumerPath(),
-                  migration.purpose())),
-          migration.id());
+          seam.purpose().equals("leios-observation-session") ? "DEFERRED" : "NOT-APPLICABLE",
+          seam.wireState(),
+          seam.purpose());
+      assertTrue(Files.isRegularFile(root.resolve(seam.providerSource())), seam.purpose());
     }
 
+    // Every seam member resolves to the seam's own top-level file, and the seam's exposed surface is
+    // exactly the pinned size.
     List<CensusRow> familyRows =
         census.values().stream()
-            .filter(NetworkProviderMigrationLedgerTest::isDownstream)
+            .filter(row -> row.kind().equals("type"))
             .filter(row -> FAMILIES.containsKey(row.purpose()))
             .toList();
-    assertEquals(84, familyRows.size());
-    assertEquals(
-        Map.of("bitgongjakso", 15L, "kalxas", 69L), counts(familyRows, CensusRow::consumerOwner));
-    assertEquals(
-        Map.of("relay-runtime", 15L, "bean-index", 18L, "sentry-protocol", 51L),
-        counts(familyRows, CensusRow::consumerProject));
-    assertEquals(
-        Map.of(
-            "inbound-n2n-listener", 16L,
-            "n2n-responder-session", 21L,
-            "leios-observation-session", 8L,
-            "outbound-n2n-capture-transport", 24L,
-            "peer-delivery-observer", 7L,
-            "peer-selection-runtime", 7L,
-            "txsubmission2-wire-sizes", 1L),
-        counts(familyRows, CensusRow::purpose));
-
+    assertEquals(49, familyRows.size());
     for (CensusRow row : familyRows) {
       Family family = FAMILIES.get(row.purpose());
       assertTrue(
@@ -208,13 +218,32 @@ final class NetworkProviderMigrationLedgerTest {
       assertEquals(family.source(), row.providerSource(), row.id());
       assertEquals("proposed-supported", row.classification(), row.id());
       assertEquals("PROPOSED", row.status(), row.id());
-      assertTrue(
-          adoptions.contains(
-              new Adoption(
-                  row.consumerOwner(), row.consumerProject(), row.consumerPath(), row.purpose())),
+    }
+    Map<String, Long> surface =
+        familyRows.stream()
+            .map(CensusRow::providerSymbol)
+            .distinct()
+            .collect(
+                Collectors.groupingBy(
+                    NetworkProviderMigrationLedgerTest::seamOfSymbol,
+                    TreeMap::new,
+                    Collectors.counting()));
+    assertEquals(FAMILY_SURFACE, surface);
+
+    // A symbol nested under a seam top must carry that seam's purpose, and a seam purpose must never
+    // be attached to a symbol outside its top. Both directions in one assertion.
+    for (CensusRow row : census.values()) {
+      if (!row.kind().equals("type")) {
+        continue;
+      }
+      assertEquals(
+          seamOfSymbol(row.providerSymbol()),
+          FAMILIES.containsKey(row.purpose()) ? row.purpose() : null,
           row.id());
     }
 
+    // R12 removed the adapter/projection purposes and the server-implementation rows from the
+    // network-protocols surface; neither may come back.
     for (CensusRow row : census.values()) {
       if (!row.providerProject().equals(NETWORK_PROTOCOLS)) {
         continue;
@@ -224,9 +253,113 @@ final class NetworkProviderMigrationLedgerTest {
     }
   }
 
-  private static boolean isDownstream(CensusRow row) {
-    return row.providerProject().equals(NETWORK_PROTOCOLS)
-        && Set.of("bitgongjakso", "kalxas").contains(row.consumerOwner());
+  @Test
+  void providerCensusIsSelfConsistentAndResolvesToTheTrackedSourceTree() throws IOException {
+    Path root = repositoryRoot();
+    Map<String, CensusRow> census = censusRows(root.resolve(CENSUS_PATH));
+    assertEquals(623, census.size());
+
+    Map<String, List<CensusRow>> groups = new LinkedHashMap<>();
+    for (CensusRow row : census.values()) {
+      assertTrue(KINDS.contains(row.kind()), row.id());
+      assertTrue(CLASSIFICATIONS.contains(row.classification()), row.id());
+      assertTrue(STATUSES.contains(row.status()), row.id());
+      assertEquals(CURRENT_BASE, row.baseSha(), row.id());
+      assertEquals("lockstep-0.x", row.compatibility(), row.id());
+      assertEquals("D-02A", row.decision(), row.id());
+
+      String project = row.providerProject();
+      if (project.equals(NONE)) {
+        // The pinned-census anchor row names no provider surface of its own.
+        assertEquals("meta", row.kind(), row.id());
+        assertEquals(NONE, row.providerSymbol(), row.id());
+        assertEquals(NONE, row.providerSource(), row.id());
+      } else if (project.equals(BUILD_PROVIDER)) {
+        assertTrue(Files.isRegularFile(root.resolve(row.providerSource())), row.id());
+      } else {
+        // A provider project must be a module of this repository, and its declared source must live
+        // inside that module. This is what structurally keeps a foreign path out of the manifest,
+        // without the manifest having to name anything foreign.
+        assertTrue(Files.isRegularFile(root.resolve(project).resolve("build.gradle.kts")), row.id());
+        assertTrue(row.providerSource().startsWith(project + "/"), row.id());
+        if (row.kind().equals("native")) {
+          // A native binding names the tree that declares it, which may be a package directory.
+          assertTrue(Files.exists(root.resolve(row.providerSource())), row.id());
+        } else {
+          assertTrue(Files.isRegularFile(root.resolve(row.providerSource())), row.id());
+        }
+        if (isJavaSymbol(row)) {
+          // Every declared symbol lives in this repository's package space and resolves to the file
+          // that declares its top-level class.
+          assertTrue(row.providerSymbol().startsWith(PROVIDER_PACKAGE), row.id());
+          String topLevel = topLevelClass(row.providerSymbol());
+          assertNotNull(topLevel, row.id());
+          assertEquals(
+              topLevel + ".java", Path.of(row.providerSource()).getFileName().toString(), row.id());
+        }
+      }
+      assertTrue(row.artifact().equals(NONE) || row.artifact().equals(artifactOf(project)), row.id());
+
+      groups
+          .computeIfAbsent(
+              row.kind() + " " + project + " " + row.providerSymbol(), key -> new ArrayList<>())
+          .add(row);
+    }
+
+    // One provider fact may have been measured more than one way, so a symbol can carry several
+    // rows. Those rows must differ ONLY in how the reference was detected (`evidence`) or whether
+    // the api-only jdeps enforcement covered that edge (`closure`); every other column must agree.
+    long multi = 0;
+    for (Map.Entry<String, List<CensusRow>> entry : groups.entrySet()) {
+      List<CensusRow> rows = entry.getValue();
+      if (rows.size() == 1) {
+        continue;
+      }
+      multi += 1;
+      CensusRow first = rows.getFirst();
+      for (CensusRow row : rows) {
+        assertEquals(first.providerSource(), row.providerSource(), entry.getKey());
+        assertEquals(first.classification(), row.classification(), entry.getKey());
+        assertEquals(first.purpose(), row.purpose(), entry.getKey());
+        assertEquals(first.artifact(), row.artifact(), entry.getKey());
+        assertEquals(first.remediation(), row.remediation(), entry.getKey());
+        assertEquals(first.status(), row.status(), entry.getKey());
+      }
+    }
+    // 571 distinct (kind, project, symbol) facts, 48 of which were measured more than one way.
+    assertEquals(571, groups.size());
+    assertEquals(48, multi);
+  }
+
+  private static boolean isJavaSymbol(CensusRow row) {
+    return row.kind().equals("type") || row.kind().equals("closure");
+  }
+
+  private static String artifactOf(String project) {
+    return "project::" + project + "@" + ARTIFACT_VERSION;
+  }
+
+  /** The seam a symbol belongs to, or {@code null} when it is outside every seam. */
+  private static String seamOfSymbol(String symbol) {
+    String found = null;
+    for (Map.Entry<String, Family> entry : FAMILIES.entrySet()) {
+      String top = entry.getValue().top();
+      if (symbol.equals(top) || symbol.startsWith(top + ".")) {
+        assertTrue(found == null, symbol);
+        found = entry.getKey();
+      }
+    }
+    return found;
+  }
+
+  /** The first capitalised segment of a dotted symbol: its top-level class. */
+  private static String topLevelClass(String symbol) {
+    for (String part : symbol.split("\\.", -1)) {
+      if (!part.isEmpty() && Character.isUpperCase(part.charAt(0))) {
+        return part;
+      }
+    }
+    return null;
   }
 
   private static boolean isHistoricalImplementation(CensusRow row) {
@@ -238,40 +371,16 @@ final class NetworkProviderMigrationLedgerTest {
         || symbol.contains(".leios.");
   }
 
-  private static Family familyForSymbol(CensusRow row) {
-    List<Family> matches =
-        FAMILIES.values().stream()
-            .filter(
-                family ->
-                    row.providerSymbol().equals(family.top())
-                        || row.providerSymbol().startsWith(family.top() + "."))
-            .toList();
-    assertTrue(matches.size() <= 1, row.id());
-    return matches.isEmpty() ? null : matches.getFirst();
-  }
-
   private static Map<String, CensusRow> censusRows(Path path) throws IOException {
     Map<String, String[]> parsed = strictTsv(path, CENSUS_HEADER);
     Map<String, CensusRow> rows = new LinkedHashMap<>();
     parsed.forEach(
-        (id, fields) ->
+        (id, f) ->
             rows.put(
                 id,
                 new CensusRow(
-                    fields[0],
-                    fields[2],
-                    fields[3],
-                    fields[4],
-                    fields[5],
-                    fields[6],
-                    fields[7],
-                    fields[8],
-                    fields[9],
-                    fields[10],
-                    fields[11],
-                    fields[13],
-                    fields[15],
-                    fields[17])));
+                    f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11], f[12],
+                    f[13], f[14])));
     return rows;
   }
 
@@ -279,35 +388,33 @@ final class NetworkProviderMigrationLedgerTest {
     Map<String, String[]> parsed = strictTsv(path, LEDGER_HEADER);
     Map<String, LedgerRow> rows = new LinkedHashMap<>();
     parsed.forEach(
-        (id, fields) ->
-            rows.put(
-                id,
-                new LedgerRow(
-                    fields[0],
-                    fields[1],
-                    fields[2],
-                    fields[3],
-                    fields[4],
-                    fields[5],
-                    fields[6],
-                    fields[7],
-                    fields[8],
-                    fields[9],
-                    fields[10])));
+        (purpose, f) -> rows.put(purpose, new LedgerRow(f[0], f[1], f[2], f[3], f[4], f[5])));
     return rows;
   }
 
+  /**
+   * Parses one manifest. A leading {@code #} block documents what the file is and what it omits; it
+   * is required, and no comment may appear once the header row has been read. Rows are keyed by
+   * their first column, which must be unique and strictly ascending.
+   */
   private static Map<String, String[]> strictTsv(Path path, List<String> expectedHeader)
       throws IOException {
     String text = Files.readString(path);
     assertTrue(text.endsWith("\n"), path + " lacks a final newline");
-    assertFalse(text.contains("\r") || text.indexOf('\u0000') >= 0, path + " contains CR or NUL");
+    assertFalse(text.contains("\r") || text.indexOf(0) >= 0, path + " contains CR or NUL");
+    assertTrue(text.startsWith("#"), path + " lacks its leading provenance comment");
     String[] lines = text.split("\n", -1);
-    assertEquals(expectedHeader, List.of(lines[0].split("\t", -1)), path + " header");
+
+    int cursor = 0;
+    while (cursor < lines.length && lines[cursor].startsWith("#")) {
+      cursor += 1;
+    }
+    assertEquals(expectedHeader, List.of(lines[cursor].split("\t", -1)), path + " header");
 
     Map<String, String[]> rows = new LinkedHashMap<>();
     String previous = null;
-    for (int index = 1; index < lines.length - 1; index++) {
+    for (int index = cursor + 1; index < lines.length - 1; index++) {
+      assertFalse(lines[index].startsWith("#"), path + ":" + (index + 1) + " comment after header");
       String[] fields = lines[index].split("\t", -1);
       assertEquals(expectedHeader.size(), fields.length, path + ":" + (index + 1));
       for (String field : fields) {
@@ -320,15 +427,10 @@ final class NetworkProviderMigrationLedgerTest {
     return rows;
   }
 
-  private static <T> Map<String, Long> counts(Collection<T> rows, Function<T, String> classifier) {
-    return rows.stream()
-        .collect(Collectors.groupingBy(classifier, TreeMap::new, Collectors.counting()));
-  }
-
   private static Path repositoryRoot() {
     Path cursor = Path.of("").toAbsolutePath();
     while (cursor != null) {
-      if (Files.isRegularFile(cursor.resolve("config/architecture/bean-supported-api.tsv"))) {
+      if (Files.isRegularFile(cursor.resolve(CENSUS_PATH))) {
         return cursor;
       }
       cursor = cursor.getParent();
@@ -338,35 +440,28 @@ final class NetworkProviderMigrationLedgerTest {
 
   private record Family(String top, String source) {}
 
-  private record Adoption(
-      String consumerOwner, String consumerProject, String consumerPath, String purpose) {}
-
   private record CensusRow(
       String id,
+      String kind,
       String baseSha,
-      String consumerOwner,
-      String consumerProject,
-      String consumerPath,
       String providerProject,
       String providerSymbol,
       String providerSource,
       String classification,
       String purpose,
       String artifact,
+      String compatibility,
       String closure,
+      String evidence,
       String remediation,
+      String decision,
       String status) {}
 
   private record LedgerRow(
-      String id,
-      String baseSha,
       String purpose,
+      String baseSha,
       String providerTop,
       String providerSource,
       String providerState,
-      String consumerState,
-      String wireState,
-      String consumerOwner,
-      String consumerProject,
-      String consumerPath) {}
+      String wireState) {}
 }

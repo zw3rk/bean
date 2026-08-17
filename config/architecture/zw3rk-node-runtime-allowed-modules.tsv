@@ -1,0 +1,43 @@
+# Retained node runtime module allowlist — the exact set of THIS project's modules that may appear
+# in a node distribution's lib/ directory.
+#
+# WHY AN ALLOWLIST
+#   This file replaces a denylist of named out-of-family projects. A denylist only rejects the names
+#   somebody remembered to write down, so it goes stale the moment a new out-of-family module exists,
+#   and it published the names of projects this repository does not contain. The allowlist inverts
+#   that: scripts/check-local-node-distribution-closure.sh rejects EVERY module JAR carrying this
+#   project's `com.zw3rk.bean` namespace whose module name is absent from this file, whatever it
+#   is called, and rejects every remaining JAR that is not an exactly pinned third-party artifact in
+#   gradle/verification-metadata.xml. Nothing may appear in lib/ that this file or that ledger does
+#   not positively account for.
+#
+# COLUMNS
+#   module   the Gradle project, which is also the JAR's name stem
+#   role     application — the shipped entry point; library — a published artifact-family module
+#   basis    where the acceptance is recorded
+#
+# CONSISTENCY
+#   Every `library` row must be an `accepted` `library` project in
+#   config/architecture/zw3rk-artifact-family.tsv, and every such family project must appear here.
+#   The checker enforces both directions, so the two files cannot drift apart. `bean-platform` is
+#   deliberately absent: it is a `platform` (a dependency constraint set), and it ships no JAR.
+#
+# FORMAT
+#   Tab-separated, strictly sorted by module, no empty fields. Comment lines are allowed only in this
+#   leading block, before the header row.
+module	role	basis
+cbor	library	zw3rk-artifact-family.tsv
+consensus	library	zw3rk-artifact-family.tsv
+crypto	library	zw3rk-artifact-family.tsv
+crypto-ffi-sodium	library	zw3rk-artifact-family.tsv
+ledger-byron	library	zw3rk-artifact-family.tsv
+ledger-conway	library	zw3rk-artifact-family.tsv
+ledger-dijkstra	library	zw3rk-artifact-family.tsv
+network-mux	library	zw3rk-artifact-family.tsv
+network-protocols	library	zw3rk-artifact-family.tsv
+node-app	application	settings.gradle.kts+node-app-installDist
+node-diagnostics	library	zw3rk-artifact-family.tsv
+node-diffusion	library	zw3rk-artifact-family.tsv
+node-observability-api	library	zw3rk-artifact-family.tsv
+plutus-uplc	library	zw3rk-artifact-family.tsv
+storage	library	zw3rk-artifact-family.tsv

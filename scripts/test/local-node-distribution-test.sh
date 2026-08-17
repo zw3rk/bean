@@ -76,7 +76,10 @@ fresh_bundle() {
   printf 'jdk-runtime\n' >"$bundle/jdk/lib/runtime"
   write_fixture_jar "$bundle/lib/node-app-$VERSION.jar" \
     com/zw3rk/bean/node/FullNodeMain.class
-  write_fixture_jar "$bundle/lib/dependency-1.0.jar" org/example/Dependency.class
+  # A third-party runtime dependency must be an exactly pinned artifact of
+  # gradle/verification-metadata.xml, so the fixture uses a real pinned coordinate rather than an
+  # invented name — the closure screen accounts for every JAR positively.
+  write_fixture_jar "$bundle/lib/commons-io-2.16.1.jar" org/apache/commons/io/IOUtils.class
   printf 'libsodium-vrf\n' >"$bundle/lib-native/libsodium.dylib"
   printf 'blst\n' >"$bundle/lib-native/libblst.dylib"
   printf 'secp256k1\n' >"$bundle/lib-native/libsecp256k1.dylib"
@@ -134,8 +137,10 @@ positive_bundle=$(fresh_bundle positive)
 closure_output=$("$CLOSURE_CHECKER" --bundle "$positive_bundle")
 assert_contains "positive runtime closure" "$closure_output" \
   "retained node runtime closure contains only the accepted node artifact family"
-assert_contains "positive closure inventory coverage" "$closure_output" \
-  "out-of-family module names and the shaded fork/observability utilities"
+assert_contains "positive closure allowlist coverage" "$closure_output" \
+  "allowed module names"
+assert_contains "positive closure pinned-dependency coverage" "$closure_output" \
+  "pinned dependency artifacts, and the shaded fork/observability utilities"
 positive=$(generate_repository positive "$positive_bundle")
 positive_output=$("$VERIFIER" --source-sha "$SOURCE_SHA" "$positive" 2>&1) \
   || fail "positive distribution failed: $positive_output"
@@ -162,10 +167,12 @@ grep -Fxq 'jdk_implementor=Eclipse Adoptium' "$positive/provenance.properties" \
 grep -Fxq 'platform_matrix=OPEN_D08_MACOS_AARCH64_LINUX_X86_64_LINUX_AARCH64' \
   "$positive/provenance.properties" || fail "D08-open platform marker missing"
 grep -Fxq \
-  'runtime_closure=ZW3RK_NODE_ARTIFACT_FAMILY_ONLY_SCREENED_AGAINST_CLOSURE_INVENTORY' \
+  'runtime_closure=ZW3RK_NODE_ARTIFACT_FAMILY_ONLY_SCREENED_AGAINST_POSITIVE_ALLOWLIST' \
   "$positive/provenance.properties" || fail "node-family runtime-closure marker missing"
-grep -Eq '^runtime_closure_inventory_sha256=[0-9a-f]{64}$' \
-  "$positive/provenance.properties" || fail "runtime-closure inventory digest missing"
+grep -Eq '^runtime_closure_allowlist_sha256=[0-9a-f]{64}$' \
+  "$positive/provenance.properties" || fail "runtime-closure allowlist digest missing"
+grep -Eq '^runtime_closure_pinned_ledger_sha256=[0-9a-f]{64}$' \
+  "$positive/provenance.properties" || fail "runtime-closure pinned-dependency digest missing"
 jq -e '
   .bomFormat == "CycloneDX"
   and .specVersion == "1.5"
@@ -330,17 +337,37 @@ expect_failure "missing node application" "missing node-app runtime jar" \
   "$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
     --bundle "$missing_jar_bundle" --repository "$missing_jar_repository"
 
-commons_bundle=$(fresh_bundle forbidden-commons)
-write_fixture_jar "$commons_bundle/lib/bean-commons-1.0.jar" org/example/Commons.class
-expect_failure "commons module closure" "forbidden module JAR: bean-commons-1.0.jar" \
-  "$CLOSURE_CHECKER" --bundle "$commons_bundle"
-
-# The JAR name must be a literal row of config/architecture/zw3rk-node-runtime-forbidden-projects.txt
-# — that inventory is what the checker screens against, so a synthetic name would not exercise it.
+# The screen is a positive allowlist, so these names are deliberately NOT drawn from any list of
+# rejected projects: config/architecture/zw3rk-node-runtime-allowed-modules.tsv enumerates only what
+# MAY ship, and everything else fails on one of the two ways a JAR can be unaccounted for.
+#
+# 1. A module JAR that carries this project's namespace under a name the allowlist does not hold. A
+#    name-based denylist could only ever have caught the names somebody enumerated; this fails for a
+#    module name that has never existed anywhere in this repository.
 out_of_family_bundle=$(fresh_bundle forbidden-out-of-family)
-write_fixture_jar "$out_of_family_bundle/lib/sentry-domain-1.0.jar" org/example/OutOfFamily.class
-expect_failure "out-of-family module closure" "forbidden module JAR: sentry-domain-1.0.jar" \
+write_fixture_jar "$out_of_family_bundle/lib/never-enumerated-module-1.0.jar" \
+  com/zw3rk/bean/example/NeverEnumerated.class
+expect_failure "out-of-family module closure" \
+  "out-of-family node module JAR: never-enumerated-module-1.0.jar" \
   "$CLOSURE_CHECKER" --bundle "$out_of_family_bundle"
+
+# 2. A dependency JAR that carries no first-party namespace and that the pinned third-party ledger in
+#    gradle/verification-metadata.xml does not account for. The old denylist let every such JAR
+#    through unless its name happened to be enumerated.
+unaccounted_bundle=$(fresh_bundle forbidden-unaccounted)
+write_fixture_jar "$unaccounted_bundle/lib/unpinned-dependency-1.0.jar" \
+  org/example/Unpinned.class
+expect_failure "unaccounted dependency closure" \
+  "unaccounted runtime JAR: unpinned-dependency-1.0.jar" \
+  "$CLOSURE_CHECKER" --bundle "$unaccounted_bundle"
+
+# 3. An impostor that borrows an allowed module name but does not carry the namespace that name
+#    promises. A denylist of out-of-family names could not express this case at all.
+impostor_bundle=$(fresh_bundle forbidden-impostor)
+write_fixture_jar "$impostor_bundle/lib/storage-9.9.9.jar" org/example/Impostor.class
+expect_failure "allowlisted-name impostor closure" \
+  "allowlisted module JAR carries no com.zw3rk.bean namespace: storage-9.9.9.jar" \
+  "$CLOSURE_CHECKER" --bundle "$impostor_bundle"
 
 forkoracle_bundle=$(fresh_bundle forbidden-forkoracle)
 write_fixture_jar "$forkoracle_bundle/lib/fork-utility.jar" \
