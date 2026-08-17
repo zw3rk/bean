@@ -2,6 +2,7 @@ name: retained-node-static-policy
 
 on:
   workflow_dispatch:
+  pull_request:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -29,6 +30,58 @@ jobs:
           # `test "READY_ZW3RK_NODE_ONLY" = "READY_ZW3RK_NODE_ONLY"` here is a tautology that
           # always passes and never inspects policy-check's actual output.
           grep -qxF 'READY_ZW3RK_NODE_ONLY' /tmp/policy-check.out
+
+  # BEAN-AR-20260818-10: before this job existed, NO test ran in any automated pipeline — CI was the
+  # static policy check alone, so every unit and regression test in the repository was only ever a
+  # local ritual. A suite that nothing executes is indistinguishable from a suite that passes.
+  #
+  # `make check` is the right target rather than a bare `gradle test`: it deletes stale JUnit XML,
+  # forces re-execution with --rerun-tasks, and then asserts from the XML that tests actually ran.
+  # This repository has a recorded incident where `check` reported SUCCESS having executed 13 of 90
+  # tasks, so "the build was green" is not by itself evidence and the evidence gate is the point.
+  #
+  # RUNNER REQUIREMENT, stated rather than worked around: the toolchain comes from `nix develop`
+  # (JDK 25 + Gradle, pinned by flake.lock), so this job needs a runner with Nix already available.
+  # It deliberately does NOT install Nix itself — every route to that is either a third-party action
+  # this repository would have to pin by SHA, or `curl | sh` of unpinned remote code into CI, and
+  # neither belongs in the workflow that certifies the publication boundary. The preflight below
+  # fails LOUDLY with the reason instead of skipping, so a runner without Nix reads as a broken gate
+  # rather than a passing one.
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Preflight — the toolchain must be present
+        run: |
+          set -euo pipefail
+          if ! command -v nix >/dev/null 2>&1; then
+            printf '%s\n' \
+              'TEST_GATE_UNAVAILABLE — no `nix` on this runner.' \
+              'The suite runs inside `nix develop` (JDK 25 + Gradle, pinned by flake.lock).' \
+              'Provide a Nix-enabled runner, or add a SHA-pinned installer action deliberately.' \
+              'Failing rather than skipping: a skipped test gate is a green that proves nothing.' >&2
+            exit 1
+          fi
+          nix --version
+      - name: Run the suite and prove it executed
+        run: |
+          set -euo pipefail
+          # Line-buffered through tee: never let `| tail` be the only sink for a long build, or a
+          # failure 40 minutes in is invisible until the very end.
+          make check 2>&1 | tee /tmp/check.out
+      - name: Executed-test evidence
+        run: |
+          set -euo pipefail
+          # `make check` already runs the evidence gate; re-assert here so the job's own log carries
+          # the count, and so a future edit that drops the gate from `check` still fails this job.
+          grep -qE '^EXECUTED  classes=[0-9]+ suites=[0-9]+ tests=[0-9]+' /tmp/check.out
+          if grep -qE 'tests=0( |$)' /tmp/check.out; then
+            printf '%s\n' 'TEST_GATE_EMPTY — the evidence line reports zero executed tests.' >&2
+            exit 1
+          fi
 
 # This manual retained-node workflow has no secrets, write permission, artifact publication,
 # deployment, product build, or live-system job.
