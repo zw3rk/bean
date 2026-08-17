@@ -1,0 +1,461 @@
+---
+type: Report
+title: "Pre-publication review — defect catalogue and owner-residue log"
+date: 2026-08-17
+status: findings
+audience: publication-migration coordinator and owner
+publication: private-transition-only
+base: fix/pooltool-test-api-key @ c74b7131d
+---
+
+# Pre-publication review — defect catalogue and owner-residue log
+
+> **Transition-only document.** It names private owner repositories, hosts, and a credential
+> disposition. Keep it in the restricted source repository. Do not carry it into the public
+> Cardano Bean tree or history.
+
+Scope: a fresh in-depth review of the retained node codebase at `c74b7131d` (13 parallel
+subsystem reviews, every High claim re-verified against source), plus a complete inventory of
+owner references — Kalxas, Bitgongjakso/Bean Ops, ZW3RK, and related identities — in the tracked
+tree **and the full Git history**. Companions, both committed on
+`review/adversarial-post-e39230ff2`:
+
+- `lode/reports/2026-08-17-adversarial-review-post-e39230ff2.md` — the range review whose 28
+  findings Part A.0 tracks.
+- `lode/reports/2026-08-17-publication-residue-review.md` — the tree-residue review whose claims
+  Part B re-verifies at this HEAD.
+
+---
+
+# Part A — Defects to fix before publication
+
+Method: 13 subsystem reviewers over the node family; every High/Blocker claim below marked **[V]**
+was re-verified by me against source (quoted lines), **[A]** is agent-verified only and flagged for a
+confirming read before the fix. Severity: **Blocker** = corrupts chain state / loses blocks / exposes
+a secret; **High** = reachable correctness/liveness/consensus defect; **Medium** = needs unusual
+conditions; **Low** = hygiene.
+
+**Coverage gap (must re-run):** three reviewers hit the provider session limit before delivering —
+**node-app boot/config** (`FullNodeMain`, `NodeConfig`, `localclient/` N2C server), **ledger-conway**
+(the 98k-line Conway tx/value/fee/cert/deposit/governance validator — the single largest consensus
+surface), and **plutus-uplc** (CEK machine, cost model / ExBudget, flat decoder). The Conway *nonce*
+evolution and *UtxoBlockDiff* paths were cross-checked by the consensus and storage reviewers and are
+clean; the Conway *duplicate-map-key* guard was confirmed present by the Dijkstra reviewer; the Plutus
+*secp256k1 ECDSA* builtin is A-HIGH-01 below. But the bulk of Conway phase-1 validation and the Plutus
+evaluator/cost model are **unreviewed** — re-run those three after the limit resets before publishing.
+
+## A.1 New findings — High (consensus / liveness reachable)
+
+Grouped by reachability. **Tier 1 = mainnet Praos/Plutus path** (highest priority). **Tier 2 =
+network-follow / from-genesis sync** (bean's live producer depends on these). **Tier 3 =
+Leios/Dijkstra/Musashi path** (flag- or testnet-gated today, but ships in the artifact).
+
+### Tier 1 — mainnet consensus path
+
+- **A-HIGH-01 [V] — ECDSA secp256k1 accepts a 65-byte key ⇒ phase-2 accept-set split.**
+  `Secp256k1.java:111/169-177` (`ensureUncompressed` accepts both 33- and 65-byte keys) + caller
+  `plutus-uplc/BuiltinCrypto.java:122-161` (never checks `publicKey.length`). Upstream Plutus pins the
+  ECDSA verkey to **exactly 33 bytes** and raises a script **ERROR** on a malformed key; bean returns
+  `True`. A Plutus script passing a valid 65-byte `0x04‖x‖y` key + matching low-S sig validates on
+  bean but phase-2-fails on the network — attacker-controlled, reachable on mainnet (ECDSA enabled
+  since Vasil). The Schnorr twin correctly enforces 32-byte x-only. **Fix:** reject `length != 33`
+  before delegating; add positive/65-byte-negative tests.
+
+- **A-HIGH-02 [V] — invalid UTF-8 in a text string is silently accepted (U+FFFD) ⇒ accept-what-the-
+  network-rejects.** `cbor/CborReader.java:185,191` uses `new String(bytes, UTF_8)`, which substitutes
+  replacement chars instead of failing; cborg (cardano-node) fails the whole decode on invalid UTF-8.
+  Consensus-path consumers: `ledger-conway/ConwayTx.java:254` (tx-metadata text, whose 64-byte limit is
+  then measured on the *replaced* string), `:833/:838` (pool relay DNS), `:891/:906` (pool metadata
+  URL), `Governance.java:590` (anchor URL). Bean can admit/forge a tx the network rejects. **Fix:**
+  decode with a strict `CharsetDecoder` (`REPORT`) and throw `CborException` on malformed input; add an
+  invalid-UTF-8 reject test (none exists in `cbor/src/test`).
+
+### Tier 2 — network-follow / sync path (bean is a live mainnet producer here)
+
+- **A-HIGH-03 [V] — an inflated `block_number` header wins fork choice.** `HeaderValidator.java:229`
+  reads and **discards** `block_number` (KES/VRF/leadership are validated, blockNo never is);
+  `SelectView.java:59` copies `header.blockNo()` verbatim; `ChainOrder.java:72-73` compares blockNo
+  **first** (longest-chain). The only succession check, `ChainExtension.isExtension:67`
+  (`childBlockNo == parent.blockNo()+1`), runs solely when `requireExactBlockNo` is true, and
+  `CandidateFragment.extend:180-181` passes the owner-gated `enforceExactChainExtensions` flag —
+  **default OFF** (`EnforcementPosture.resolveExactChainExtensions:69-71`; legacy constructors pass
+  `false` at `CandidateFragment.java:135`). Any pool with a single elected slot can forge a KES/VRF-
+  valid header extending the honest tip but stamping `block_number = tip + 10^6`; it passes the
+  verifier, wins `preferCandidate` clause 1, and bean adopts a 1-block fork it can never leave (honest
+  blocks at `tip+1,tip+2,…` always lose clause 1). Low-stake adversary → bean follow wedge/split.
+  **Fix:** validate `parent.blockNo+1` on the default path (flip the flag on, or enforce succession in
+  `HeaderValidator`/candidate admission unconditionally).
+
+- **A-HIGH-04 [A] — equal-height self-abandon is reverted at commit.**
+  `MultiPeerFollower.stillPreferredAtCommit:4386-4389` re-evaluates the **strict** Praos order as the
+  FOLLOW-5 commit guard — the exact predicate whose falseness routed the switch through the #171/#175
+  equal-height abandon clause in the first place (`MultiPeerSelection.java:134-157`), so
+  `ChainDbReorgExecutor.java:521-531` returns KEPT and bean never abandons its private equal-height
+  fork. This is the forge-on-private-fork lock-in class (#114 100%-orphan strand) the feature exists to
+  close. `reanchorStaleOwnForkTo` (Fix 1) was given a `()->true` bypass on purpose; the equal-height
+  path was not. Regression tests assert only `bestPeer(...)` return, never driving the winner through
+  `executeReport` — the commit veto is untested. Deployed under `--abandon-equal-height-fork`.
+
+- **A-HIGH-05 [A] — single-peer RollBackward doesn't rewind the HeaderMonitor ⇒ wrong η.**
+  `NodeFollower.java:730-761` rolls back ChainDb + ledger sink but never rewinds `HeaderMonitor` η/opcert
+  state; `HeaderMonitor.java:384-386`'s `slot <= lastFoldedSlot` guard then skips folding the
+  replacement fork's headers, so the evolving/candidate nonce keeps the rolled-off VRF contributions and
+  the self-computed η(E+1) fed to the producer (`liveEpochNonce()`) is wrong — the #198 η-reorg-fold-
+  corruption class, fixed for `PeerHeaderValidator` (undo log) but left open on the `--target` single-
+  peer path that darwin-2 uses. Corroborated by project memory [[leios-ep17-eta-reorg-fold-corruption]].
+
+- **A-HIGH-06 [A] — from-genesis sync wedges on a KeepAlive-only peer.**
+  `sync/FromGenesisSync.java:749` → `BlockFetchClient.java:69-71`: all protocol receives are untimed
+  (`MuxChannel` parks in `awaitUninterruptibly`), and the sync's own 20 s KeepAlive prober keeps bytes
+  flowing so the 135 s socket timeout never fires — a peer that answers KeepAlive but stops serving
+  BlockFetch/ChainSync holds its fetch slot forever; worker muxes aren't registered for shutdown close,
+  so shutdown can hang too.
+
+- **A-HIGH-07 [A] — from-genesis `ChainStore` is fail-open.** `sync/ChainStore.java:135` appends blocks
+  **unconditionally** after logging `[CLINK]` chain-link and witness violations (class doc claims "a
+  break is counted, never silently accepted" — it is accepted into the permanent resumable ImmutableDb);
+  fetched blocks are never verified against the requested header points. One bad peer poisons the store;
+  the next run resumes from the poisoned tip. The #200 fix was applied only to the residue path
+  (`ResidueLedgerStore.applyAndStore:178-185` halts correctly).
+
+- **A-HIGH-08 [A] — `TurboResidueCatchUp` folds past the settled boundary** (opt-in
+  `BEAN_TURBO_RESIDUE=1`, default off). `sync/TurboResidueCatchUp.java:224`: on restart-resume the pass
+  budget uses a this-run counter (0) while the header stream resumes at the ChainDb tip, so turbo folds
+  `H−S` blocks into the reorgable volatile window and seeds follower validators with η derived from
+  volatile headers. No restart-resume test exists.
+
+### Tier 3 — Leios / Dijkstra / Musashi path (gated today; ships in the artifact)
+
+- **A-HIGH-09 [V] — `EbCertVerifier` counts duplicate signers ⇒ one member forges a quorum cert.**
+  `EbCertVerifier.java:103-124` (and `verifyFa`): `signers = certificate.persistentVoters()` is a List;
+  `reachesQuorum`/`signedStake` sum stake **per element** with no distinctness check, `allMembers` only
+  bounds-checks, and duplicate keys are aggregated into the BLS check. A member with stake `s < τ·total`
+  lists its own id `k` times with `aggregated_vote_sig = k·σ₁`; `e(k·σ₁,g2)=e(H(m),k·pk)` verifies.
+  `LeiosCertificate.decode` imposes no uniqueness. **Latent:** the live Musashi path is the bitfield
+  `LeiosVoteTally.verify` (immune — bitfields can't express duplicates); this is the **published
+  CIP-0164 §5 verification API**. No duplicate-signer test exists. **Fix:** reject non-distinct signers.
+
+- **A-HIGH-10 [A] — `DijkstraTx.decodeBody` has no duplicate-key detection** for the 5 Dijkstra body
+  keys (14 guards, 23 sub_transactions, 24/25/26). `ledger-dijkstra/DijkstraTx.java:237-293` last-wins on
+  a repeated key while every Conway-shared key rejects duplicates and upstream's sparse decoder rejects
+  any duplicate. `{…,14:guardsA,14:guardsB}` drops guardsA's witness obligations; the txId still covers
+  the original bytes → accept-what-the-network-rejects. Musashi-only.
+
+- **A-HIGH-11 [A] — Dijkstra sub-transaction path skips the UTXO rule set.**
+  `ledger-dijkstra/DijkstraLedgerValidator.java:379-439`: `validateWithSubTransactions` runs only
+  `requireFeeAndSize` (parent) + `requireInputsAndWitnesses` (per level) + double-spend + aggregate
+  conservation — **never** `applyTransaction`, so min-UTxO, maxValueSize, output/body network-id,
+  collateral-limit, ex-units, and stateless-governance checks run for **no level, including the
+  parent**. A parent tx with a sub-tx and one below-min-UTxO (or wrong-network) output is accepted;
+  without the sub-tx key the same parent is rejected. Class javadoc claims those checks are enforced.
+  Musashi-only.
+
+## A.2 New findings — Medium
+
+- **A-MED-01 [V→Med] — Mithril pinned trust-root is default-OFF even for a mainnet producer.**
+  `EnforcementPosture.java:78-80` + `MithrilSnapshotVerification.java:198-216`: under
+  `--enforce-validation`, STRICT snapshot verification authenticates only the *internal consistency* of
+  on-disk trust artifacts, never their authenticity against the binary-bundled root (a self-consistent
+  forged bundle passes). The in-code doc (73-77) says this is a **deliberate staged flip** "default-OFF
+  until its public-network differential has zero false rejects" — consistent with the repo's
+  monitor→enforce discipline; bean's own `SnapshotDownloader` is not the injection vector (it copies the
+  bundled vkeys), so exposure is an external `fetch-snapshot`/writable `--db-dir`. **Actionable:** the
+  pre-publication decision must ratify/flip this default for mainnet producers, **and** fix the
+  misleading success log at `MithrilSnapshotVerification.java:195` ("✓ verified to the pinned genesis
+  vkey", printed even when nothing was pinned).
+- **A-MED-02 [V] — `make policy-check` fails open on a missing file.** `Makefile:37-40`:
+  `@! grep -R -E '<forbidden>' … gradle.properties …` — a missing/unreadable listed file makes grep exit
+  2, `!` flips it to 0 = PASS, masking a real forbidden-token match in the *other* listed files.
+  `gradle.properties` (line 38) has **no** `@test -f` guard (lines 28-34 guard the other six). Same
+  fail-open class as the known -24 `test-report` bug, in the **primary publication authority gate** that
+  prints `READY_ZW3RK_NODE_ONLY`. **Fix:** guard `gradle.properties`; replace `! grep` with an explicit
+  match-count assertion.
+- **A-MED-03 [V] — ADR-0008 native-access gate is enforced by nothing.**
+  `scripts/check-native-access.sh` (claims "mechanically enforced, not just documented") is invoked by no
+  Makefile target, CI step, or Gradle file (verified: CI runs only `make policy-check` + a tautological
+  sentinel). Native-access creep in `buildSrc`/any module would pass undetected. **Fix:** wire into
+  `policy-check` + add a `scripts/test` fixture. (Reported as High by the reviewer; downgraded to Medium
+  as an enforcement gap with no active exploit.)
+- **A-MED-04 [A] — `PeerHeaderValidator.rollbackTo` under-rewinds past the retained undo log.**
+  `PeerHeaderValidator.java:633-650`: a rollback deeper than `maxHistory=2160` exhausts `steps` and stops
+  with η state above the rollback point intact, while `lastFoldedSlot` is rewound so re-delivered headers
+  re-fold onto corrupt state — reachable because the #184 anchor-hold retains up to `64×k=138,240`
+  uncommitted headers, and the #110 deep-rollback ban requires a *stored* target. → deterministic VRF
+  false-rejects → bans / #77 fail-open noise.
+- **A-MED-05 [A] — #184 anchor-hold retention ceiling is an OOM path.** `CandidateFragment.java:86,
+  157-160`: `CATCHUP_RETENTION_MULTIPLIER=64` ⇒ up to 138,240 headers/peer (~140 MB at ~1 KB raw bytes
+  each); ~20 hot peers during a stuck-adopt catch-up ≈ multi-GB against the deployed `-Xmx3g`. The "hard
+  ceiling" is above the heap.
+- **A-MED-06 [A] — follow stall watchdogs fire on the first busy tick after a quiet gap.**
+  `FollowStallWatchdog.java:63-74`: only a `tipVersion` change resets `lastProgressMillis`, so #28
+  delivery-drought and #177 peer-ahead reuses fire immediately when their gate first turns true after any
+  ordinary long inter-block gap — contradicting the documented "must hold continuously past the window"
+  semantics. #177's variant tears down all diffusion duplexes (`forceReconnectAll`) on 8 s of lag.
+  `LivenessWatchdog` implements the correct gate-reset; the reused machine doesn't.
+- **A-MED-07 [A] — single-peer 12 s stall watchdog races the un-byte-bounded 32-block fetch.**
+  `NodeFollower.java:136,359-381,912-960`: on a slow link where 32 heavy Leios blocks take >12 s, the
+  peer-ahead-armed watchdog force-closes the mux mid-fetch every connection → zero progress forever until
+  the operator overrides `-Dcardano.bean.follow.stall.millis`. Multi-peer path is byte-capped; this one
+  isn't.
+- **A-MED-08 [A] — `MultiEraStakingReplay` drops phase-2-invalid-tx collateral from σ.**
+  `replay/MultiEraStakingReplay.java:157` skips `is_valid=false` txs entirely, dropping collateral
+  consumption and collateral-return from the from-genesis stake fold — the #159 class the live
+  `LedgerStateTracker` fixed. mark/set/go snapshots diverge from live-follow on any such chain.
+- **A-MED-09 [A] — `GenesisStakingReplay` applies pre-Conway pparam updates at the wrong epoch
+  boundary.** `replay/GenesisStakingReplay.java:196-207,443`: `advanceEpochTo` runs before
+  `foldPreConwayUpdates` records proposals, so main-window PPUs are never applied and late-window PPUs
+  apply one epoch early (verified against upstream `Ppup.hs` submission-epoch semantics). The finalized
+  Conway seed does not carry the deployed Babbage values it claims. (Also `ChainDerivedCostModels.java:
+  345` same class → phase-2 under a not-yet-enacted cost model.)
+- **A-MED-10 [A] — several from-genesis-sync concurrency/robustness gaps:** `FromGenesisSync`
+  `threads` ArrayList mutated concurrently (`:188`, CME after multi-hour sync); check-then-act per-peer
+  conn cap (`:869`); deterministic header-decode failure retried at the same point forever with no log
+  (`:264`, the leios-w32 header class); hedge threshold 24 unreachable under the 13/19 in-flight
+  semaphore (`:100`, inert straggler mitigation).
+- **A-MED-11 [A] — Byron OBFT verifies the in-block delegation cert, not ledger delegation state.**
+  `ledger-byron/ByronObft.java:138-154,177-186`: never tracks the delegation map, never checks
+  `delegationEpoch` vs block epoch, and signs under the embedded cert's issuer instead of the header
+  genesis-key field — so a re-delegated genesis key's old (still crypto-valid) blocks verify forever, and
+  header/cert issuer mismatch is mis-attributed. Affects hostile alternate-history serving during
+  from-genesis sync.
+- **A-MED-12 [A] — Byron `ByronUtxoReplay` claims value conservation it never enforces.**
+  `ledger-byron/ByronUtxoReplay.java:96-120`: a value-creating tx is applied silently and the negative
+  surplus is folded into `totalFees` (which can go negative / wrap on ≥2^63 coins). Class doc claims
+  conservation is enforced.
+- **A-MED-13 [A] — `LeiosSortition` denominator is `2^127` typo'd to `125`.**
+  `consensus/LeiosSortition.java:54`: `BigInteger.valueOf(2 ^ 127)` is Java XOR = 125 (intentionally
+  mirroring an upstream Rust typo, documented "PIN-AT-BUILD"). Non-persistent voter eligibility is
+  quantized to 125 buckets; if upstream fixes the typo, bean's sortition silently diverges. No test pins
+  the numeric value. FA/non-persistent path is test-only today.
+- **A-MED-14 [A] — `LeiosHeaderFormatDetector` never resets on reorg.**
+  `consensus/LeiosHeaderFormatDetector.java:89-95`: `observe` is forward-only with no rollback hook, so K
+  adopted-then-reorged 12-field headers latch `shouldForgeV2()` true and the producer forges born-orphan
+  v2 headers a 10-field canonical chain rejects until the window scrolls clear.
+- **A-MED-15 [A] — Dijkstra credential decode ignores arity and type tag.**
+  `ledger-dijkstra/DijkstraGuards.java:103-107` (+ `AccountBalanceIntervals`, `RequiredTopLevelGuards`):
+  `readArrayHeader()` return discarded, and any `type != 1` is treated as a key-hash credential though
+  the CDDL admits only `[0,keyhash]/[1,script_hash]`. `[2,hash]` → accepted as key-hash; `[0,hash,junk]`
+  → desync. Musashi-only. (Same `type==1` pattern exists in ledger-conway — out of the reviewed scope,
+  worth a look when that module is re-run.)
+- **A-MED-16 [A] — replay/diagnostic Mediums:** `MultiEraReplay.java:487` silently absorbs unresolved
+  segwit-era inputs with no `danglingInputs++` (the σ-7 detection channel reports 0 while the UTxO
+  diverges); `OverlayLeadership.java:110` epoch-first-slot wrong on Byron-prefixed nets (mainnet offset
+  172,800; Preview-only tested); `Phase2GenesisSoak.java:769` carried UTxO applies nothing for invalid
+  txs; `MempoolContentionMain.java:66-115` prints bogus zero-latency rows before its exhaustion check
+  throws; `node-diagnostics` "supported API" gate can't constrain real consumers (public `internal.*`
+  classes ship in the jar).
+
+## A.3 New findings — Low (selected; full list in the per-module review outputs)
+
+Crypto: `SodiumEd25519.verify` catches `Throwable→false` (OOM on a valid witness → "invalid"; consider
+`Med`); `SodiumEd25519/Blake2b/Bip32` never call `sodium_init()`; `Bip32Ed25519`/`blstKeygen` free secret
+buffers unwiped (LOWLVL-10); `LeadershipScheduleProbe` variable-time `Arrays.equals` on the VRF secret;
+`BlsVote.verifyLeiosPop(pk,null)` NPEs against its "never throws" contract; `genCertFa` unenforced
+non-empty lists. Storage: `ChainDb.next(null)` can skip block 0 on first settle; `ImmutableDb.writeIndex`
+no fsync; `EbTxStore` unbounded (no retention); `RollbackUtxoStoreSupport` ThreadLocal open/close leak;
+`Segment`/`ImmutableDb` writable opens follow symlinks. Consensus: `ForgeLoop.kesStatus` unchecked
+long→int narrowing (telemetry only); `LeiosVotingLoop`/`LeiosBlsStake` dedup/indefinite-array edges.
+Network: `LeiosCertificate` pre-size allocation bomb (no live caller); Leios responders wired fatal on
+the shared bearer. Byron/CBOR: `ByronTx` era-tag/6.24-tag/index-width leniency; `StrictCborReader.
+readUInt16Exact` doc still invites the SPEC-UNSOUND uint16 TxIn-index check (no caller today);
+`ByronAddress` no trailing-byte check. Forge: `MithrilSignerKeyCustody` KES window bounds vs structural 64
+not genesis 62 (liveness only). Follow: empty-suffix "SWITCHED" counted as a real delivery; WP11 heal
+gap-skips past `MAX_HEAL_BLOCKS` with a success log; RollBackward-to-ORIGIN silently ignored; non-watchdog
+wall-clock policy sites. Build: `ci.yml` tautological boundary sentinel; orphaned governance scripts;
+dangling `.git/hooks` symlinks; gitleaks never run in CI.
+
+## A.4 Test-integrity findings
+
+Recurring theme confirmed across modules: **regression tests that assert the wrong stage.** The
+equal-height abandon tests (A-HIGH-04) assert only `bestPeer(...)` return, never driving the winner
+through the commit veto that reverts it. The #28/#177 watchdog tests (A-MED-06) test `busy=false` in
+isolation and never flip busy true (which would fire instantly). `EbCertVerifier`/`DijkstraTx` have **no
+duplicate-key/signer test** (A-HIGH-09/-10). The serial-vs-parallel replay fold equivalence runs on a
+zero-transaction 3-block fixture. `cbor/src/test` has **no invalid-UTF-8 case** (A-HIGH-02). These are
+not vacuous-by-construction (the earlier `falsePositiveBudget…` class) but vacuous-by-coverage: the guard
+exists, the test never reaches it. Each fix in Part A must add the missing case (TDD, per project rule).
+
+## A.5 Cleared areas (examined, sound)
+
+Chain-selection comparator (Praos clause order, restricted-VRF tiebreak — matches upstream bit-for-bit);
+leader election / VRF threshold / `NonIntegral` / `FixedPoint`; **PraosNonces η evolution** (freeze test
+identical to upstream); HeaderValidator KES/VRF/opcert chain (except the blockNo gap, A-HIGH-03);
+**the σ-7 duplicate-outRef class is fixed and pinned** (`forEachLiveOutput` single-visits); LSM durability
+protocol (3-file+dir fsync commit point, single-writer lock); undo-log below-frontier rollback;
+resume-checkpoint fail-closed; ChainDb APPEND-THEN-REMOVE / deep-reanchor fence; all Mithril cert-chain /
+STM / BLS verification (faithful to upstream, real tamper tests); snapshot download hardening (SSRF,
+zip-bomb, path-traversal, symlink); mux framing/demux, ChainSync/BlockFetch/handshake/PROXY bounds; the
+full BLS/VRF/KES/Ed25519/Schnorr crypto core (subgroup+infinity checks, rc checks, Sum6Kes forward-secure
+zeroization, `LeiosVotingKey` gold-standard key I/O); `CborReader.skipValue` bomb-hardening and zero-copy
+no-prealloc decode; the Dijkstra structural asymmetry and aggregate-conservation arithmetic; the build
+system's cold-cut/artifact-ledger/exclusiveContent chain and the 30 distribution scripts' internals.
+**The BlsVote demo-hack** (`FIXME: REMOVE THIS`) is confirmed **key-provenance-only** — the pairing check
+itself is sound; demo-wire votes are forgeable because the secret is derived from the public pool id,
+reachable only on the magic-164 demo wire, and the production CIP-0164 and registered-key PoP paths are
+separate and unaffected.
+
+## A.0 Prior findings: all 28 have staged fixes, none merged
+
+Every `BEAN-ADR-20260817-*` finding from this morning's adversarial review has a fix or an
+explicit disposition on one of seven branches. **None is on `master`.** The leios producer
+(darwin-2) runs bundle `9816c8b1a`, which contains the defective range and none of the fixes;
+`fix/adr-20260817-tx-ingest-bearer-collapse` additionally pins a candidate bundle `549411804`.
+
+| Branch (ahead of master) | Findings addressed |
+|---|---|
+| `fix/adr-20260817-tx-ingest-bearer-collapse` (9) | 01, 02, 03, 04, 15, 16 |
+| `fix/adr-20260817-genesis-snapshot` (3) | 05, 06, 18 |
+| `fix/adr-20260817-watchdogs` (5) | 07, 08 (documented, latency deliberately not restored), 17, 20 |
+| `fix/adr-20260817-metrics-evidence` (3) | 09, 22, 24 |
+| `fix/adr-20260817-leios-bls-cbor` (7) | 10, 13, 14 (documented), 19, 23, 25, 26 |
+| `fix/adr-20260817-ops-supervisor` (5) | 11, 12, 21, 27, 28 |
+| `fix/leios-w32-epoch-schedule-from-genesis` (1) | 18-adjacent (follow-path epoch schedule from genesis) |
+
+Action: merge order matters — the tx-ingest branch removes a defect that is **live on the leios
+producer's block-egress path** (ADR-01/-02). These fix branches are themselves unreviewed; review
+at merge time.
+
+## A.1 New findings — Blocker / High (verified against source)
+
+*(pending subsystem reports)*
+
+## A.2 New findings — Medium
+
+*(pending subsystem reports)*
+
+## A.3 New findings — Low
+
+*(pending subsystem reports)*
+
+## A.4 Test-integrity findings
+
+*(pending subsystem reports)*
+
+## A.5 Cleared areas
+
+*(pending subsystem reports)*
+
+---
+
+# Part B — Owner-reference log ("this repo should be ONLY the node")
+
+All numbers measured at `c74b7131d` on 2026-08-17 unless marked "all refs". The migration plan
+(`lode/plan/cardano-bean-publication-doc-migration.md`, untracked) already routes every class
+below; this is the current, exact inventory.
+
+## B.1 The two names you asked about, exhaustively
+
+### `kalxas` — 916 tracked lines outside `lode/`, in 8 files
+
+| Location | Count | What it is |
+|---|---|---|
+| `config/architecture/bean-supported-api.tsv` | 901 | consumer-owner rows naming `bean-index`, `com.kalxas.*` source paths |
+| `config/architecture/network-provider-migration.tsv` | 14 | same shape |
+| `network-protocols/.../api/NetworkProviderMigrationLedgerTest.java` | 3 | **live test asserting owner counts** — `Map.of("bitgongjakso", 4L, "kalxas", 14L)`; deleting the TSVs without rewriting this test breaks `check` |
+| `buildSrc/.../OwnerDependencies.kt` | 2 | `KALXAS_ROOT = "kalxas-cardano-data"` |
+| `config/architecture/zw3rk-node-runtime-forbidden-projects.txt` | 2 | denylist naming the removed projects |
+| `scripts/check-local-node-distribution-closure.sh`, `scripts/generate-local-node-distribution-evidence.sh` | 2 | emit the proof string `ZW3RK_ONLY_EXCLUDES_ALL_BITGONGJAKSO_KALXAS_PROJECT_JARS_AND_SHADED_UTILITIES` into generated evidence |
+| `scripts/test/local-node-distribution-test.sh` | 6 | asserts on those exact strings |
+
+Plus **~150 `lode/` files** mention Kalxas products (bean-index, ClickHouse, sentry, KleioScan,
+analytics) — 1,533 owner-term lines inside `lode/` total; per the plan these documents are split,
+sanitized in place, or moved to the Kalxas repository.
+
+### `bitgongjakso` — 468 tracked lines outside `lode/`, in 6 files
+
+Same file set: `bean-supported-api.tsv` (457), `network-provider-migration.tsv` (4),
+`NetworkProviderMigrationLedgerTest.java` (3), `OwnerDependencies.kt` (2 —
+`BITGONGJAKSO_ROOT = "bitgongjakso-cardano-operations"`), the two distribution scripts (2).
+
+**Fix shape for both:** replace the combined TSVs with a neutral provider-only public API
+manifest + owner-side manifests kept outside this repo; rewrite
+`NetworkProviderMigrationLedgerTest` in the same change; replace the forbidden-projects denylist
+with a positive allowlist; restate the closure-proof string positively; drop the two constants
+from `OwnerDependencies.kt`.
+
+## B.2 Full owner-term inventory, tracked tree at HEAD (outside `lode/`, outside the two TSVs)
+
+| Term | Lines | Highest-value sites |
+|---|---|---|
+| `musashi` | 187 | owner-named Leios network across javadocs, test names, config keys (incl. `FullNodeMain.java:155` prototype marker) |
+| `sentry` | 98 | 3 classes: generic vocabulary (keep/reword), audit IDs `SENTRY-4/-9` + 2 regression test classes (rename, keep property), removed-module enumerations in `scripts/` (replace with allowlist). `FullNodeMain` emits a user-visible `[sentry]` log prefix |
+| `BEAN[0-9]` | 49 | private pool labels with real pool-id prefixes (`BeanSigmaDriftReplayIT.java:74-78`, `LeadershipScheduleEmitterTest`, `ForgeSyncGate`, `MultiPeerFollower`, …) |
+| `pooltool` | 47 | third-party product surface: `--pooltool-*` flags, `BEAN_POOLTOOL_*` envs, `pooltoolApiKey/NodeId/Platform` in `NodeConfig.java`; rename to the neutral tip-event-sink seam (`TipEventSinkV1` already exists) |
+| `darwin-2` | 35 | host identity in javadocs/test names + `ops/darwin-2/` itself |
+| `zw3rk` | 34 | ~20 javadoc provenance notes + `x.zw3rkpool.com` in `NodeConfig.java:333`, `StakeDelegationCertsTest`, `Regression_38_...`; `node:/home/zw3rk/bean-db/…` rsync paths in three `Regression_156_*` tests |
+| `bean-index` | 29 | 22 javadocs in ledger-conway/consensus/network-protocols |
+| `kleioscan` | 14 | owner explorer in comments/tests |
+| `bean-wallet` | 11 | javadocs + publication-script denylists |
+| `crimsonpool` | 4 | `crimsonpool.com` + real pool hash in `Regression_114`, `LeaderElectionTest:131` |
+| `clickhouse` | 2 | `README.md:7`, `AGENTS.md:7` (the "what's absent" enumerations) |
+| `fly.io` | 1 | `ProxyProtocolHeader.java:28` (+ 6PN topology javadocs in `RelayServer`, `RelayAuth`; 12 `6PN` lines) |
+| `colmena` | 0 | clean |
+
+Owner network identity in retained source (from the residue review, re-confirmed):
+`149.248.207.219` (live relay) in `MultiPeerFollower.java:2247` + 4 test files;
+machine-local `/Users/angerman/...` absolute paths — **50 lines in 36 tracked files**, including
+8 integration tests hard-wired to a private snapshot directory and an agent-worktree name.
+
+Path-gate violations at HEAD: **`ops/darwin-2/README.md` + `ops/darwin-2/leios-supervisor.sh`**
+(the review branch adds 3 more files there). `README.md:35-42` still carries the stale
+self-referential artifact tuple; `buildSrc/.../cardano-bean.local-publication.gradle.kts:63`
+still bakes the personal `github.com/angerman` SCM coordinate into every published POM.
+
+Documentation integrity at HEAD: 99 dangling relative links (54 targets, many leaking removed
+product names); 69 stale `CLAUDE.md` citations from Java; 37 references to moved material
+(`ops/darwin-2`, the two TSVs); 11 unresolved `FIXME/CLAUDE:` prototype markers.
+
+## B.3 History ("…including all of its history!")
+
+Measured today across **all refs** (5,997 commits, 11,377 distinct historical paths):
+
+- **1,156 commit messages** contain owner terms (kalxas, sentry, darwin-2, zw3rk, deploy, …).
+- **230 tags**, all operational: 102 `darwin2-ops-*` (host identity in the tag *name*),
+  115 `deploy/*`; all annotated+signed — rewriting invalidates signatures.
+- **~1,730 historical paths** belong to removed owner projects: `bean-index` (840),
+  `relay-runtime` (146), `cloud` (128), `bean-wallet` (125), ten `sentry-*` modules (~260),
+  `node-ops-*` (101), `presentation_expose` (43), `dex-pending` (23), `relay-app` (16),
+  `tx-fuzzer` (15), `kalxas-*` (14), `bean-commons` (10), `ops` (9).
+- Blob-level (measured 2026-08-13 by the migration plan, unchanged in kind): 6,020 history-only
+  blobs at **retained** paths contain owner terms — a path-based `filter-repo` cannot clean this.
+- Author/committer identity is clean: everything is `moritz@zw3rk.com` (plus synthetic
+  `cut08@example.invalid` and 14 `moritz.angermann@gmail.com` entries; no `zw3rk.com`).
+
+**Conclusion (re-confirmed, not new): no in-place rewrite can sanitize this history. The plan's
+Phase 4 fresh-root construction is the only viable path, and these numbers are the evidence.**
+
+## B.4 Secrets disposition
+
+1. **PoolTool API key `e28ba300-…` (S3, ROTATE):** introduced `39665d1d1`, survived the split
+   commit `ee45c36b1`, present in every tree from then until `c74b7131d` replaced it with a
+   synthetic UUID at HEAD. It remains in thousands of historical trees (and is quoted in the
+   committed residue review). Treat as exposed the moment any history leaves the restricted repo;
+   rotation is cheap — do it regardless.
+2. **`keys/` (live pool signing keys for BEAN1-10/JAVA0-9) was never committed** — verified
+   against all 11,377 historical paths. But it is ignored **only** by `.git/info/exclude`
+   (local-only); the committed `.gitignore` does not cover `keys/`, `wallet/`, `devnet/`,
+   `snapshots`, `reports/`, `.cache/`, `node-app/db`. **This is the highest-severity residue
+   item (S-1): fix before any export or fresh-root step.**
+3. Historical `.skey` files are only the synthetic `dev2bean` devnet fixtures (test-only pool
+   keys); Mithril `.vkey` files are public verification keys. Both fine.
+4. Stale gitleaks allowlist: 7 of 11 entries point into `lode/` material that is routed away
+   (6 × `vyfi-lp-summary.json`, `sigma-undercount-158-rca.md`). The NodeConfigTest entry was
+   correctly removed at HEAD. Remove the stale rows and rescan when the documents move.
+5. 114 files / 4.4 MB of raw third-party API captures under `lode/reports/` (Splash/Spectrum/VyFi
+   bodies + raw HTTP headers) — `private-archive` / `drop-generated`, never a destination repo.
+6. 21 untracked pre-cut module directories (~6,400 files of stale build output incl. owner-cut
+   JARs) still sit on disk — not a Git risk (`**/build/` is committed-ignored), but delete before
+   any tree export.
+
+## B.5 Reproduction
+
+```sh
+# tracked-tree residue (non-lode)
+git grep -nIiE 'kalxas|bean[- ]?wallet|bean[- ]?index|sentry|clickhouse|relay[- ]?swarm|relay-fly|darwin-?2|zw3rk|bitgongjakso|pool[- ]?tool|musashi|kleioscan|crimsonpool|BEAN[0-9]+|fly\.io' -- ':!lode' ':!ops'
+# history: messages / tags / paths
+git log --all --format='%H%x09%s' | grep -icE '<same pattern>|deploy|colmena'
+git tag | grep -cE '^(darwin2-ops-|deploy/)'
+git log --all --format= --name-only | sed '/^$/d' | sort -u | grep -iE '(^|/)(ops|bean-wallet|bean-index|bean-commons|relay-app|relay-runtime|sentry[a-z-]*|kalxas[a-z-]*|dex-pending|node-ops[a-z-]*|tx-fuzzer|presentation_expose|cloud)(/|$)'
+# ignore-gap (S-1)
+for p in keys wallet devnet reports snapshots .cache node-app/db; do printf '%-14s ' "$p"; git check-ignore -v "$p"; done
+```
