@@ -104,13 +104,24 @@ the `node-diagnostics` internal classes — and were correctly refused.
 | Item | Why it is not done |
 |---|---|
 | **A-MED-09** pre-Conway pparam epoch boundary | Diagnosed, fix drafted, deliberately not applied: it must be ratified against a pinned upstream `Ppup.hs`/`Upec.hs`, and the local cardano-ledger checkout is the stale 2023 branch. σ-affecting — not a path to guess on. |
-| **A-MED-26** per-language builtin availability gate | Needs authoritative upstream availability data plus a cross-module decode API change. Bean's own param order over-includes, so guessing the table would fail-close valid scripts. |
+| **A-MED-26** per-language builtin availability gate | **CLOSED** (`5d2078957`). It was first committed *unwired* — the gate existed, every production decode path still called the ungated overload, and the wiring was left as a handoff note. The parallel adversarial review caught that, not this sweep (`BEAN-AR-20260818-05`); both `Phase2Validator` decode sites now pass the protocol major. The lesson is recorded here on purpose: "available at the call site" is not "wired". |
 | **A.0** seven ADR branches | See `2026-08-17-adr-branch-premerge-review.md`: branch 1 is red and reopens the wedge it fixes, branch 7 must be dropped (it silently reverts `-18`), and C1 needs a hand-merge. Two owner decisions gate branch 2. |
 | **P-2..P-5** architecture TSVs | **NOT blocked after all — this row was wrong.** The plan asks for a neutral provider-only manifest with the combined inventories kept "only in the restricted migration archive", and this repository IS that archive because it retains full history. Only columns 4-6 (`consumer_owner`/`consumer_project`/`consumer_path`) carry owner identity. Being derived now, together with the coupled `NetworkProviderMigrationLedgerTest` rewrite and the denylist→allowlist conversion. |
 | **P-1** `ops/darwin-2` | Open, but for a **narrower reason than first stated**: NOT "destroys the only copy" (the files are in history, and this repo is the provenance archive). The real blocker is that `leios-supervisor.sh` is the tracked source of LIVE producer tooling, and the standing rule is that it is never hand-edited on the box — so deletion must not precede Bean Ops having it. The three unreviewed scope-creep files added to that directory **were** removed (`28fd08ffc`). See `lode/runbooks/owner-gated-publication-actions.md`. |
 | **S-2** rotate the exposed PoolTool key | Owner action; needs credentials. Measured: the full value is in **no** tracked file, only 6 historical commits; the two remaining mentions are a deliberately truncated prefix. Specified in `lode/runbooks/owner-gated-publication-actions.md`. |
 | **S-3/S-4** stale gitleaks rows, raw API captures | Gated on the same barrier. |
 | `MithrilSignerLoop.stopAndJoin`, `SnapshotUtxoLsm` map-header byte-exactness, `EbTxStore` retention wiring (now done) | Residuals flagged by fixers; the first two remain. |
+
+### The 2026-08-18 adversarial review's ten Highs
+
+A parallel full-codebase adversarial review (`2026-08-18-full-codebase-adversarial-review.md`) landed
+after this catalogue and found ten further High findings, including two this catalogue got wrong:
+`A-MED-26` was committed unwired, and a defect class this sweep had not looked for at all — three
+pre-authentication DoS surfaces. **Nine of the ten are now closed**, each with tests proven red
+first; the tenth is the PoolTool key (`S-2` above), which is owner-gated. That report carries the
+per-finding remediation table and the reasons for the one finding (`-04`) deliberately fixed only in
+part, because the rest would mean guessing a ledger rule and a wrong rejection on the follow path is
+a chain split.
 
 ## Two changes that need a coordinated edit in another repository
 

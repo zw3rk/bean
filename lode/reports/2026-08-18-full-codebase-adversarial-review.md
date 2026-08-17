@@ -42,6 +42,29 @@ remediation (24 of 28 prior findings fixed and pinned; details below). The 2026-
 merge resolution itself was audited blob-by-blob and is clean, with one documented regression it
 re-dropped from a side branch (BEAN-AR-20260818-19).
 
+## Remediation of the ten Highs — status as of 2026-08-18
+
+Nine of ten are closed in-tree, each with tests proven red before the fix. One is owner-gated and
+cannot be closed from here.
+
+| # | Status | Commit | Note |
+|---|---|---|---|
+| -01 | **Closed** | `0e0a5ed46`, `24c485c7a` | Fixed in two parts. The multi-peer path is bounded in `CandidateFragment.extend`; the residue found while reviewing that fix — `HeaderMonitor` carries the identical loop on the single-peer path and does not go through a fragment — is bounded too, as is `PeerHeaderValidator.verify` (a public `HeaderVerifier`). The policy is shared in `consensus/HeaderSlotBound` rather than copied three times. |
+| -02 | **Closed** | `0e0a5ed46` | Measured before/after: a 403-byte message trickled one byte per SDU cost 403 decoder invocations and 81 003 item-head parses; now 1 and O(bytes). |
+| -03 | **Closed** | `0e0a5ed46` | Total deadline added alongside the per-read timeout; every `HandshakeServer` overload carries a default so no existing caller stays unbounded. |
+| -04 | **Partly closed, deliberately** | `883daddc5` | Only the subset provable from the transaction alone, verified against pinned cardano-ledger `9edd1c66`. The membership arms and the cross-transaction refund arm are NOT enforced: bean's registered-stake population is provably an incomplete subset after a snapshot bootstrap, so enforcing them would reject chain-valid transactions — a chain split. GOVCERT is not enforced at all: `ProtocolParams` has no `drepDeposit` field and the production projection leaves `drepDeposits` empty. Both need prerequisites in other modules; see the commit for the upstream citations. |
+| -05 | **Closed** | `5d2078957` | The gate was committed unwired; this is the wiring. Caught by this review, not by the sweep that introduced it. |
+| -06 | **Closed** | `aa272c316` | Verified against pinned plutus `252301cbb7`: the builtin is typed `Data -> a -> …` over an exhaustive case with no default. ConformanceTest still 999/999. |
+| -07 | **Closed** | `883daddc5` | Both halves of the report's chain reproduced verbatim first, including the crash-loop throw on the next open. |
+| -08 | **Closed** | `883daddc5` | Bounded by **count**, not by slot age as the report suggested: these maps are keyed off a peer-declared slot, so a far-future value would never age out. A test pins that case. |
+| -09 | **OPEN — owner-gated** | — | Requires PoolTool credentials to rotate, and history rewriting. Neither is available here. Specified in `lode/runbooks/owner-gated-publication-actions.md`. |
+| -10 | **Closed** | `04f2e913b` | CI now runs `make check` on `pull_request`, chosen over a bare `gradle test` because it deletes stale XML, forces re-execution, and asserts from the XML that tests ran. The job fails loudly rather than skipping when Nix is absent. |
+
+Two residues were found while fixing and are recorded rather than silently carried: the framing
+depth bound in `receive` is now a grammar gate on a path that previously had none (equalised to
+`CborReader`'s own nesting bound so it cannot reject what the decoder accepts), and bean's flat
+decoder still admits a malformed `con data` literal that upstream rejects at decode time.
+
 ## Method
 
 - Twelve general-purpose subagents, each with a self-contained scope, an explicit refutation
