@@ -1,6 +1,12 @@
 .gradle/
 buildSrc/.kotlin/
 **/build/
+# `**/build/` above is meant for Gradle output directories, but it also matches the Kotlin PACKAGE
+# directory com/zw3rk/bean/build/ — so a new source file added there would be silently ignored
+# and never committed. (The one file already tracked there stays tracked, since ignore rules do not
+# apply to tracked paths, which is what hid this.) Re-include the source tree explicitly.
+!buildSrc/src/main/kotlin/com/zw3rk/bean/build/
+!buildSrc/src/main/kotlin/com/zw3rk/bean/build/**
 result
 result-*
 .direnv/
