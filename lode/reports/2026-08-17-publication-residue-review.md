@@ -69,8 +69,14 @@ Fix before Phase 4: move every still-relevant rule from `.git/info/exclude` into
 `node-app/src/test/java/com/zw3rk/bean/node/NodeConfigTest.java:524,528`
 
 ```java
-"--pooltool-api-key", "POOLTOOL_API_KEY_REMOVED",
+"--pooltool-api-key", "e28ba300-…-6c0f2b575428",   // REDACTED — see below
 ```
+
+The value is redacted here deliberately. Quoting a live credential in full to report that it is
+exposed reproduces the exposure into another tracked file — and this report is itself tracked, so the
+secret scanner flagged it, correctly. The first and last groups are enough to identify it against the
+history; the full value is recoverable from the commits named below by anyone who needs it, and from
+nowhere else in the tree.
 
 `.gitleaksignore:12` suppresses the finding at exactly that line. Gitleaks classified it as a real
 `generic-api-key`; the allowlist entry is the only reason it does not fail a scan. Needs an owner
