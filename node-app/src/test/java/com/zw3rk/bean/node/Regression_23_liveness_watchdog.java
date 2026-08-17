@@ -41,9 +41,9 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Regression for the <b>liveness / self-inflicted-starvation</b> failure class (#23): a ~50 tx/s
- * flood wedged a live leios producer — the adopted tip AND the mempool sat frozen ~90 s (a restart
- * was needed) while the log was wall-to-wall {@code [txsub]} tx-diffusion. NEITHER pre-existing
+ * Regression for the <b>liveness / self-inflicted-starvation</b> failure class (#23): a ~57 tx/s
+ * flood froze a live leios producer's follow ~305 s while the log was wall-to-wall {@code [txsub]}
+ * tx-diffusion (the RCA records no restart — #23's shed recovered it). NEITHER pre-existing
  * follow watchdog fired: the {@link FollowStallWatchdog} / partition watch key on delivery
  * droughts, and {@link AdoptStuckWatchdog} on peers-ahead-but-cannot-adopt. This was the missing
  * THIRD class — consensus starved by the node's own best-effort tx-serving.
@@ -59,10 +59,15 @@ import org.junit.jupiter.api.io.TempDir;
  * <p><b>2026-08-12: the incident's block evidence is now supplied explicitly.</b> {@code
  * livenessTick} no longer fires on the window alone — a bare timer crosses ~110×/day on ordinary
  * mainnet inter-block variance (see {@code Regression_23_liveness_requires_block_evidence}), so the
- * fire is gated on {@link MultiPeerFollower#livenessCorroborated}. These tests therefore pass the
- * peer-height evidence the ~50 tx/s incident actually had: the NETWORK kept producing ({@link
- * #PEER_TIP} ahead of {@link #OUR_TIP}) while the starved producer adopted nothing. The assertions
- * are unchanged; only the incident's inputs are now stated rather than assumed.
+ * fire is gated on {@link MultiPeerFollower#livenessCorroborated}. These tests therefore pass
+ * peer-height evidence ({@link #PEER_TIP} ahead of {@link #OUR_TIP}) so the shed/release state
+ * machine is exercised. The assertions are unchanged; only the inputs are now stated rather than
+ * assumed.
+ *
+ * <p><b>Correction (BEAN-ADR-20260817-08).</b> That evidence is <em>not</em> what the ~50 tx/s
+ * incident had — its RCA records zero RollForwards on the 2 connected bearers, so no peer was ever
+ * ahead by height. The incident's own coverage is pinned separately in {@code
+ * Regression_ADR08_liveness_incident_shape_coverage}; these tests pin the peer-ahead arm.
  */
 final class Regression_23_liveness_watchdog {
 
@@ -70,8 +75,14 @@ final class Regression_23_liveness_watchdog {
   // crossed within one synthetic tick (mirrors the adopt-stuck / partition regressions' approach).
   private static final long TEST_WINDOW = 1_000;
 
-  // The incident's block evidence: bean's tip frozen at OUR_TIP while peers advertise validated
-  // chains 3 blocks beyond it — blocks that provably exist and that the starved node never adopted.
+  // A SUSTAINED peer-ahead shape: bean's tip frozen at OUR_TIP while peers advertise validated
+  // chains 3 blocks beyond it — blocks that provably exist and that a starved node never adopted.
+  //
+  // NOT the recorded ~50 tx/s incident's evidence: that event had ZERO RollForwards on its 2 bearers
+  // (lode/research/performance/follow-stall-under-diffusion-load.md §0), so every candidate fragment
+  // froze with the tip and NO peer was ever ahead by height. These constants describe the shape the
+  // peer-ahead ARM covers, not the shape of the incident — see
+  // Regression_ADR08_liveness_incident_shape_coverage.
   private static final long OUR_TIP = 100L;
   private static final long PEER_TIP = 103L;
 
@@ -127,6 +138,12 @@ final class Regression_23_liveness_watchdog {
 
     long frozenTv = db.tipVersion();
     LivenessWatchdog wd = new LivenessWatchdog(TEST_WINDOW, frozenTv, 0L);
+    // BEAN-ADR-20260817-07: the live loop samples peer-ahead once per health tick and a lead counts
+    // as evidence only once it has survived a full tick, so the stall is driven with the same
+    // in-window-then-past-window pair the primary test above uses. No assertion below is changed.
+    assertFalse(
+        follower.livenessTick(wd, frozenTv, 10, OUR_TIP, PEER_TIP, TEST_WINDOW),
+        "still within the window ⇒ no fire, but the lead is now established");
     assertTrue(
         follower.livenessTick(wd, frozenTv, 10, OUR_TIP, PEER_TIP, TEST_WINDOW + 1),
         "engage the shed on the stall");

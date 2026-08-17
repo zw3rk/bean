@@ -20,9 +20,9 @@ package com.zw3rk.bean.node;
  * Detects the <b>self-inflicted-starvation</b> failure class (#23): the node's adopted tip stops
  * advancing <em>while the node is otherwise busy</em> — a non-empty mempool driving wall-to-wall
  * TxSubmission2 diffusion — so consensus is starved by best-effort work rather than by any
- * network-delivery problem. A ~50 tx/s flood wedged a live leios producer this way: tip + mempool
- * frozen ~90 s (a restart was needed) while the log was wall-to-wall {@code [txsub]}. NEITHER
- * pre-existing follow watchdog fired — the {@link FollowStallWatchdog} / partition watch key on
+ * network-delivery problem. A ~57 tx/s flood froze a live leios producer's follow/adoption this way
+ * while the log was wall-to-wall {@code [txsub]}. NEITHER pre-existing follow watchdog fired — the
+ * {@link FollowStallWatchdog} / partition watch key on
  * <em>delivery droughts</em> (no peer offering, or zero network deliveries), and {@link
  * AdoptStuckWatchdog} keys on <em>peers-ahead-but-cannot-adopt</em>. This is the missing THIRD
  * class: the node is neither in a drought nor unable to adopt — it is too busy diffusing to make
@@ -60,10 +60,32 @@ package com.zw3rk.bean.node;
  * mean, so {@code P(gap ≥ 75 s) ≈ 2.4%} and a producer whose mempool is never empty crosses the
  * window {@code Σ⌊gap/75 s⌋ ≈ 110×/day} on ordinary variance — the plateau of 93-102 fires/day
  * measured on the live producer. Worse, no threshold rescues it: ~1 false positive/day needs {@code
- * T ≈ 170 s}, already above the 90 s incident this was built for. So the live loop must supply
- * {@code corroborated} — evidence that the frozen tip means something (a peer provably holds a block
- * we have not adopted, or the blockless freeze has become statistically implausible at the network's
- * density). See {@code MultiPeerFollower.livenessCorroborated}.
+ * T ≈ 170 s}. So the live loop must supply {@code corroborated} — evidence that the frozen tip means
+ * something (a peer provably holds a block we have not adopted, or the blockless freeze has become
+ * statistically implausible at the network's density). See {@code
+ * MultiPeerFollower.livenessCorroborated}.
+ *
+ * <p><b>What the recorded incident actually was, and which watchdog owns it (BEAN-ADR-20260817-08,
+ * corrected against {@code lode/research/performance/follow-stall-under-diffusion-load.md}).</b> This
+ * class used to describe the event as "tip + mempool frozen ~90 s (a restart was needed)". Both
+ * numbers are wrong. The RCA records a ~305 s freeze under a ~57 tx/s flood, and <b>no restart</b>:
+ * #23 fired, shed outbound TxSubmission2 serving, and the node recovered on its own. It also records
+ * that only 2 ChainSync peers were connected, both parked in {@code MuxChannel.receive} with
+ * RequestNext already sent — <b>zero RollForwards</b>, so every peer's candidate fragment froze with
+ * our tip and no peer was ever "ahead by height". The positive-evidence arm therefore could not have
+ * covered that event; only the statistical arm could, and at f=0.05 it clears at ~240 s — inside a
+ * 305 s freeze, ~65 s before the event ended on its own.
+ *
+ * <p><b>Why the 75 s latency is deliberately not restored.</b> Detecting that shape at 75 s means
+ * firing on the window alone whenever no peer is ahead, which is the 110/day rule this gate replaced.
+ * The obvious-looking third corroboration — "mempool non-empty AND growing" — does not discriminate:
+ * during ANY inter-block gap nothing removes txs from the mempool while ingest keeps adding them, so
+ * a growing mempool is the signature of an ordinary gap, not of a stall (measured in {@code
+ * Regression_ADR08_liveness_incident_shape_coverage}). The RCA reached the same conclusion from the
+ * other direction and shipped the remedy: <b>#28's delivery-drought watchdog owns this shape at
+ * 45 s</b> — busy + no-peer-ahead + fresh spares reachable, exactly the dump's state — and its action
+ * is an additive re-diversifying top-up, which is thrash-safe where a shed or a reconnect is not. #23
+ * stays the late, cheap backstop the RCA asked it to be, not the primary recovery path.
  */
 final class LivenessWatchdog {
 
@@ -80,7 +102,9 @@ final class LivenessWatchdog {
    * @param windowMillis how long the tip may stay frozen WHILE the node is busy before a
    *     self-inflicted stall is declared
    * @param tipVersion the current {@code ChainDb.tipVersion()} baseline
-   * @param nowMillis the current wall-clock millis baseline
+   * @param nowMillis the monotonic watchdog-clock baseline (see {@code
+   *     MultiPeerFollower.watchdogNowMillis}) — NOT the wall clock: this window feeds a statistical
+   *     claim about the network, so an NTP step must not be able to manufacture or disarm a stall
    */
   LivenessWatchdog(long windowMillis, long tipVersion, long nowMillis) {
     this.windowMillis = windowMillis;
@@ -111,7 +135,7 @@ final class LivenessWatchdog {
    * @param busy whether the node is under diffusion load (a non-empty mempool)
    * @param corroborated whether block evidence says the frozen tip is a real stall rather than
    *     ordinary inter-block variance (see {@code MultiPeerFollower.livenessCorroborated})
-   * @param nowMillis current wall-clock millis
+   * @param nowMillis the monotonic watchdog clock (see {@code MultiPeerFollower.watchdogNowMillis})
    */
   boolean stalled(long tipVersion, boolean busy, boolean corroborated, long nowMillis) {
     if (tipVersion != lastTipVersion || !busy) {

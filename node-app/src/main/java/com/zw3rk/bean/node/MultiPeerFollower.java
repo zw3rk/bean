@@ -522,10 +522,10 @@ public final class MultiPeerFollower {
   /**
    * #23 the <b>liveness</b> watchdog window (see {@link LivenessWatchdog}): how long the adopted
    * tip may stay frozen WHILE the node is busy (a non-empty mempool driving tx-diffusion) before the
-   * follow loop LOOKS for a self-inflicted consensus stall. A ~50 tx/s flood wedged a live leios
-   * producer with tip + mempool frozen ~90 s; this window sits below that so the alarm can still be
-   * raised in time. Overridable with {@code -Dcardano.bean.liveness.window.millis} for a deployment
-   * with an unusual block cadence.
+   * follow loop LOOKS for a self-inflicted consensus stall. A ~57 tx/s flood froze a live leios
+   * producer's follow ~305 s; this window sits well below that so the alarm can still be raised in
+   * time. Overridable with {@code -Dcardano.bean.liveness.window.millis} for a deployment with an
+   * unusual block cadence.
    *
    * <p><b>The window is a schedule, not a detector (corrected 2026-08-12).</b> This comment used to
    * claim the window "never fires on a healthy producer that keeps adopting" because it sits
@@ -535,8 +535,8 @@ public final class MultiPeerFollower {
    * near-exact fit), so with a continuously non-empty mempool the window is crossed {@code
    * Σ⌊gap/75 s⌋ = 738} times over 6.678 days: 110.5/day, and 442 fires were in fact recorded at a
    * 93-102/day plateau. Nor can a larger window fix it — ~1 false positive/day needs {@code T ≈ 170
-   * s}, already above the 90 s incident. The fire is therefore gated on BLOCK evidence ({@link
-   * #livenessCorroborated}); this constant only decides when that evidence is first consulted.
+   * s}. The fire is therefore gated on BLOCK evidence ({@link #livenessCorroborated}); this constant
+   * only decides when that evidence is first consulted.
    */
   static final long LIVENESS_STALL_WINDOW_MILLIS =
       Long.getLong("cardano.bean.liveness.window.millis", 75_000L);
@@ -1179,6 +1179,17 @@ public final class MultiPeerFollower {
   private long livenessShedTipVersion = Long.MIN_VALUE;
 
   /**
+   * BEAN-ADR-20260817-07: the previous tick's RAW peer-ahead sample as seen by the #23 gate. The
+   * corroboration gate must consume the peer-ahead signal FILTERED the way {@link
+   * #peerAheadPersisted} filters it for #177 (FOLLOW-4) — a lead that has held for at least one full
+   * {@code HEALTH_TICK_MILLIS} — because a lead does appear at the close of an ordinary block gap
+   * (the header arrived, adoption has not caught up: ~0.1-1 s) and that transient is not evidence of
+   * anything. Loop-thread-only (written/read only in {@link #livenessTick}), so a plain field is
+   * safe.
+   */
+  private boolean prevLivenessPeerAhead;
+
+  /**
    * Partition forge-veto — the <b>delivery-anchored</b> drought clock (distinct from {@link
    * #lastNetworkDelivery}, which the reconnect cadence <em>rebases on every fire</em>). This anchor
    * is reset <b>only</b> on a genuine network delivery (a {@code networkDeliveryEpoch} bump) or
@@ -1790,7 +1801,7 @@ public final class MultiPeerFollower {
     // force-reconnect to break it (the 4400466 wedge sat ~6 min frozen this way).
     FollowStallWatchdog watchdog =
         new FollowStallWatchdog(
-            STALL_RECOVERY_MILLIS, chainDb.tipVersion(), System.currentTimeMillis());
+            STALL_RECOVERY_MILLIS, chainDb.tipVersion(), watchdogNowMillis());
     // #177 (recalibrated to peer-ahead-by-height): a SECOND, faster watchdog that fires only when
     // the frozen tip is ALSO behind a peer BY HEIGHT — a validated peer candidate is at a strictly
     // greater block number than our adopted tip, so blocks exist we are not fetching. This is the
@@ -1805,7 +1816,7 @@ public final class MultiPeerFollower {
     // Reuses the exact FollowStallWatchdog state machine.
     FollowStallWatchdog fastPeerAheadWatchdog =
         new FollowStallWatchdog(
-            STALL_PEER_AHEAD_RECOVERY_MILLIS, chainDb.tipVersion(), System.currentTimeMillis());
+            STALL_PEER_AHEAD_RECOVERY_MILLIS, chainDb.tipVersion(), watchdogNowMillis());
     // The adopt-stuck watchdog — DISTINCT from the reconnect watchdogs above (which key on delivery
     // droughts). This one fires when peers ARE ahead but we cannot ADOPT their chain (a body-hash
     // VERIFY-FAIL / CANNOT_FETCH), the class that stranded a leios producer ~223 blocks behind with
@@ -1823,7 +1834,7 @@ public final class MultiPeerFollower {
     // mempool depth, a signal none of the other watchdogs look at, so the classes never mask.
     LivenessWatchdog livenessWatchdog =
         new LivenessWatchdog(
-            LIVENESS_STALL_WINDOW_MILLIS, chainDb.tipVersion(), System.currentTimeMillis());
+            LIVENESS_STALL_WINDOW_MILLIS, chainDb.tipVersion(), watchdogNowMillis());
     // #28 (Track B) the delivery-drought-while-busy watchdog — the SIXTH stall class, DISTINCT from
     // the five above. It reuses the FollowStallWatchdog state machine (like #177's fast watchdog),
     // but its gate is "busy + no-peer-ahead + fresh spares reachable" and its action is an ADDITIVE
@@ -1834,7 +1845,7 @@ public final class MultiPeerFollower {
     // spares exist to reach for).
     FollowStallWatchdog deliveryDroughtWatchdog =
         new FollowStallWatchdog(
-            STALL_DELIVERY_DROUGHT_MILLIS, chainDb.tipVersion(), System.currentTimeMillis());
+            STALL_DELIVERY_DROUGHT_MILLIS, chainDb.tipVersion(), watchdogNowMillis());
     // #88: tick on the fast HEALTH cadence (seconds), not the slow reconcile cadence. Each tick
     // evicts peers that fell behind the field / went silent and tops up at once; the full
     // re-select still runs every reconcileMillis; the 150 s watchdog is now only a global backstop.
@@ -1875,6 +1886,10 @@ public final class MultiPeerFollower {
     while (running.getAsBoolean()) {
       reconcileTicks.incrementAndGet(); // FOLLOW-9: recovery-loop liveness heartbeat
       long now = System.currentTimeMillis();
+      // BEAN-ADR-20260817-20: the tip-freeze WINDOWS run on a monotonic clock. `now` above stays
+      // wall-clock for log stamps and for the cross-thread delivery/adopt stamps (see
+      // watchdogNowMillis for why those cannot move yet).
+      long watchdogNow = watchdogNowMillis();
       // adoption-latency.md Part B / Increment 1: emit the field's tip-delivery p50/p95 at most
       // once
       // per TIP_LAG_LOG_MILLIS — always on (measurement), so operators can watch whether the lag is
@@ -1946,7 +1961,19 @@ public final class MultiPeerFollower {
         }
       }
       long stallTipVersion = chainDb.tipVersion();
-      if (watchdog.stalled(stallTipVersion, !threads.isEmpty(), now)) {
+      // The validated cross-peer height picture for this tick, sampled ONCE and shared by every gate
+      // below (#69/#136, #177, #23, #28). It used to be read twice — once inside the #69 stall branch
+      // and once here — so the "the two never disagree" claim below held only approximately; one read
+      // makes it exact.
+      long beanTipBlockNoNow = chainDbTipView().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
+      long bestPeerBlockNoNow = maxBlockNo(registry.candidateTips());
+      boolean peerAhead = peerAheadByHeight(beanTipBlockNoNow, bestPeerBlockNoNow);
+      // FOLLOW-4: require the peer-ahead signal to PERSIST across two consecutive ticks — a one-tick
+      // transient (a header arrived but is not yet adopted, ~0.1-1 s) must not fire the blunt
+      // forceReconnectAll and tear down every follow + diffusion session during the height race.
+      boolean peerAheadForAFullTick = peerAheadPersisted(peerAhead, prevFastPeerAhead);
+      prevFastPeerAhead = peerAhead;
+      if (watchdog.stalled(stallTipVersion, !threads.isEmpty(), watchdogNow)) {
         // #136: prefer preserving diffusion over the blunt reconnect — a blanket reconnect on a
         // quiet stall (every peer caught up to us) gets nothing new and tears down our outbound
         // diffusion duplexes, so a forge right after lands 0-pull → born-orphan. BUT a quiet stall
@@ -1958,9 +1985,6 @@ public final class MultiPeerFollower {
           consecutiveQuietStalls = 0;
         }
         consecutiveQuietStalls++;
-        long ourTipBlockNo = chainDbTipView().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
-        List<Long> candidateTips =
-            registry.candidateTips().values().stream().map(SelectView::blockNo).toList();
         // #197 (recalibrated 2026-08-12): how many blocks the network is EXPECTED to have produced
         // over the freeze we have ACTUALLY OBSERVED — one STALL_RECOVERY_MILLIS window per
         // consecutive fire on the same frozen tip, so the evidence grows with the event. Feeding the
@@ -1969,9 +1993,15 @@ public final class MultiPeerFollower {
         // preserve-first path unreachable.
         double expectedBlocksInWindow =
             expectedBlocksInFrozenWindow(consecutiveQuietStalls, activeSlotsPerSecond);
+        // BEAN-ADR-20260817-07 (extension): the peer-ahead ARM of this gate reads the SAME signal
+        // #177 filters, and its action is the far more expensive one — forceReconnectAll, which tears
+        // down every warm bearer including the block-egress duplexes. Feed it the FILTERED sample, so
+        // a header that arrived one tick before the 150 s fire (the adoption lag at a gap close) can
+        // no longer trigger a blunt reconnect at the exact moment that block is being adopted. A
+        // genuinely sustained lead is unaffected: it still reads RECONNECT_PEER_AHEAD here, and #177
+        // has already reconnected on it 105 s earlier.
         StallResponse response =
-            stallResponse(
-                ourTipBlockNo, candidateTips, consecutiveQuietStalls, expectedBlocksInWindow);
+            stallResponse(peerAheadForAFullTick, consecutiveQuietStalls, expectedBlocksInWindow);
         switch (response) {
           case RECONNECT_PEER_AHEAD ->
               System.err.printf(
@@ -1979,17 +2009,33 @@ public final class MultiPeerFollower {
                       + " reconnect to break a keepalive-masked ChainSync fetch-stall%n",
                   STALL_RECOVERY_MILLIS / 1000, threads.size());
           case RECONNECT_ESCALATED ->
+              // BEAN-ADR-20260817-17: name the arm that actually DECIDED, not merely the arm that
+              // happened to be true. On f=0.05 the density arm never decides (see escalationCause),
+              // and the old wording credited it on every escalation while the one actionable reason —
+              // "no fresh peers" — was unreachable.
               System.err.printf(
                   "[multipeer] STALL: tip frozen for %d quiet window(s) with %d peer(s)%s —"
                       + " escalating to reconnect (never-wedge fallback)%n",
                   consecutiveQuietStalls,
                   threads.size(),
-                  blindRecoveryWarranted(expectedBlocksInWindow)
-                      ? String.format(
-                          ", quiet implausible (~%.1f blocks expected over the observed freeze, 0"
-                              + " seen — the Cause-B all-peers ChainSync wedge, #197)",
-                          expectedBlocksInWindow)
-                      : ", no fresh peers");
+                  switch (escalationCause(consecutiveQuietStalls, expectedBlocksInWindow)) {
+                    case DENSITY_IMPLAUSIBLE ->
+                        String.format(
+                            ", quiet implausible (~%.1f blocks expected over the observed freeze, 0"
+                                + " seen — the density evidence decided this, the Cause-B all-peers"
+                                + " ChainSync wedge, #197)",
+                            expectedBlocksInWindow);
+                    case OVER_DETERMINED ->
+                        String.format(
+                            ", no fresh peers AND quiet implausible (~%.1f blocks expected over the"
+                                + " observed freeze, 0 seen) — the freeze count alone would have"
+                                + " escalated, so the #197 density evidence decided nothing here",
+                            expectedBlocksInWindow);
+                    case QUIET_WINDOWS_PERSISTED ->
+                        String.format(
+                            ", no fresh peers (density evidence below the bar: ~%.1f expected < %.1f)",
+                            expectedBlocksInWindow, BLIND_RECOVERY_EXPECTED_BLOCKS);
+                  });
           case PRESERVE_DIFFUSION ->
               System.err.printf(
                   "[multipeer] STALL: tip frozen >%ds but all %d peer(s) caught up to us —"
@@ -2009,24 +2055,16 @@ public final class MultiPeerFollower {
       // blocks exist we are not fetching. Force a reconnect NOW (bounded ~45 s) rather than waiting
       // 150-300 s for the diffusion-preserving generic watchdog to escalate, so the leios tip can't
       // sit frozen while a peer holds a higher chain. Uses the SAME validated cross-peer candidate
-      // (non-inflatable, drops on disconnect) that stallResponse's RECONNECT_PEER_AHEAD reads, so
-      // the two never disagree. When NO peer is ahead (the "network 0" state — the running-max peer
+      // (non-inflatable, drops on disconnect) that stallResponse's RECONNECT_PEER_AHEAD reads —
+      // literally the same sample, read once per tick above and FOLLOW-4-filtered once, so the two
+      // cannot disagree. When NO peer is ahead (the "network 0" state — the running-max peer
       // height is level with ours) the frozen tip is a normal low-density inter-block gap and a
       // reconnect gets nothing new, so this does NOT fire — the fix for the wall-clock
       // miscalibration
       // that reconnect-thrashed on ordinary gaps. Runs independently of the generic watchdog above
       // (its own frozen-window state), so a reconnect it takes advances the tip and resets both.
-      long beanTipBlockNoNow = chainDbTipView().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
-      long bestPeerBlockNoNow = maxBlockNo(registry.candidateTips());
-      boolean peerAhead = peerAheadByHeight(beanTipBlockNoNow, bestPeerBlockNoNow);
-      // FOLLOW-4: require the peer-ahead signal to PERSIST across two consecutive ticks — a
-      // one-tick
-      // transient (a header arrived but is not yet adopted, ~0.1-1 s) must not fire the blunt
-      // forceReconnectAll and tear down every follow + diffusion session during the height race.
-      boolean fastPeerAhead = peerAheadPersisted(peerAhead, prevFastPeerAhead);
-      prevFastPeerAhead = peerAhead;
       if (fastPeerAheadWatchdog.stalled(
-          stallTipVersion, !threads.isEmpty() && fastPeerAhead, now)) {
+          stallTipVersion, !threads.isEmpty() && peerAheadForAFullTick, watchdogNow)) {
         System.err.printf(
             "[multipeer] STALL(peer-ahead): tip block %d frozen >=%ds while a peer holds a"
                 + " validated chain at block %d — the network moved past us; forcing reconnect to"
@@ -2115,8 +2153,8 @@ public final class MultiPeerFollower {
           // One recovery per drought window: restart this window, and give the tipVersion-keyed
           // watchdogs a fresh window too so the blunt recoveries never stack within a few ticks.
           lastNetworkDelivery = new NetworkDeliveryStamp(now, beanTipBlockNoNow);
-          watchdog.restartWindow(now);
-          fastPeerAheadWatchdog.restartWindow(now);
+          watchdog.restartWindow(watchdogNow);
+          fastPeerAheadWatchdog.restartWindow(watchdogNow);
         }
       }
       // ADOPT-STUCK WATCH (the peers-advance-while-we-cannot-adopt class; the fourth, adopt-keyed
@@ -2140,7 +2178,8 @@ public final class MultiPeerFollower {
       // watchdogs above key on tipVersion / peer deliveries / adopt outcomes; NONE looks at whether
       // the node is BUSY. This one does: when the adopted tip is frozen WHILE the mempool is
       // non-empty (wall-to-wall tx-diffusion), consensus is being starved by our own best-effort
-      // serving — the ~50 tx/s flood that wedged leios with tip + mempool frozen ~90 s. It sheds
+      // serving — the ~57 tx/s flood that froze a leios follow ~305 s. #28 below reaches for fresh
+      // deliverers first, at 45 s; this is the later, cheaper-action backstop (ADR-20260817-08). It sheds
       // that load (pauses TxSubmission2 serving via livenessShed) until the tip advances, then
       // resumes. On a quiet net (empty mempool) it can never fire — that case is the drought
       // watchdogs' (§livenessTick). Gated on block evidence, not on elapsed time alone — a bare 75 s
@@ -2151,7 +2190,7 @@ public final class MultiPeerFollower {
           mempoolDepth.getAsInt(),
           beanTipBlockNoNow,
           bestPeerBlockNoNow,
-          now);
+          watchdogNow);
       // #28 (Track B) DELIVERY-DROUGHT WATCH (re-diversify rather than park on silent bearers; the
       // sixth, delivery-keyed watchdog and the ingress-side complement of #23). When the adopted
       // tip is frozen WHILE the node is busy (a non-empty mempool) and NO peer is ahead by height,
@@ -2176,11 +2215,15 @@ public final class MultiPeerFollower {
           deliveryDroughtWatchdog,
           stallTipVersion,
           mempoolDepth.getAsInt() > 0,
+          // Deliberately the RAW sample, not the FOLLOW-4-filtered one the two reconnect gates take
+          // (BEAN-ADR-20260817-07). Here peer-ahead appears NEGATED (`!peerAhead` is a precondition),
+          // so the raw sample is the STRICTER input: a transient lead resets this window and
+          // suppresses a top-up, whereas filtering would let the gate hold more often and fire MORE.
           peerAhead,
           connectedNow > 0,
           connectedNow,
           spareNow,
-          now)) {
+          watchdogNow)) {
         // Force the next reconcile cycle (≤ one health tick away) to top up NOW — reaching for the
         // reachable spares — instead of waiting out the reconcile cadence, so a collapsed follow
         // re-diversifies promptly. Purely additive: reconcile only STARTS threads for spares not
@@ -2420,13 +2463,18 @@ public final class MultiPeerFollower {
    * this network's density (the never-wedge backstop, ≈240 s at f=0.05). An uncorroborated window is
    * suppressed without spending the watchdog's re-arm, so evidence arriving later fires at once.
    *
+   * <p><b>The peer-ahead sample is filtered here (BEAN-ADR-20260817-07).</b> A lead of one tick or
+   * less is the ordinary adoption lag at a gap close, not evidence, so this method applies the same
+   * {@link #peerAheadPersisted} filter #177 applies to the identical signal and passes the FILTERED
+   * sample to the gate. Subtractive only: it can remove fires, never add one.
+   *
    * @param wd the (per-follow) liveness watchdog state machine
    * @param tipVersion the current adopted-tip version ({@code ChainDb.tipVersion()})
    * @param mempoolDepthNow the current mempool tx count (the "busy" signal; {@code > 0} ⇒ busy)
    * @param ourTipBlockNo bean's adopted tip block number ({@link Long#MIN_VALUE} if none)
    * @param bestPeerBlockNo the highest validated cross-peer candidate ({@link Long#MIN_VALUE} if
    *     none) — the same non-inflatable signal #177 and {@link #stallResponse} read
-   * @param now current wall-clock millis
+   * @param now the monotonic watchdog clock ({@link #watchdogNowMillis}), not the wall clock
    * @return whether the alarm fired on this tick
    */
   boolean livenessTick(
@@ -2437,9 +2485,17 @@ public final class MultiPeerFollower {
       long bestPeerBlockNo,
       long now) {
     boolean busy = mempoolDepthNow > 0;
+    // BEAN-ADR-20260817-07: consume the peer-ahead signal FILTERED, exactly as #177 consumes it
+    // (FOLLOW-4). The raw sample goes true at the close of every ordinary block gap for the duration
+    // of the adoption lag (a header arrived, we have not adopted it yet: ~0.1-1 s), and a 4 s health
+    // tick lands inside that lag often enough to have cost ~3-27 spurious sheds/day. Requiring the
+    // lead to hold across two consecutive ticks means it must persist ≥ one full tick period, which
+    // the adoption lag never does, while a genuinely sustained lead still corroborates one tick later.
+    boolean peerAheadNow = peerAheadByHeight(ourTipBlockNo, bestPeerBlockNo);
+    boolean peerAheadForAFullTick = peerAheadPersisted(peerAheadNow, prevLivenessPeerAhead);
+    prevLivenessPeerAhead = peerAheadNow;
     boolean corroborated =
-        livenessCorroborated(
-            ourTipBlockNo, bestPeerBlockNo, wd.stalledForMillis(now), activeSlotsPerSecond);
+        livenessCorroborated(peerAheadForAFullTick, wd.stalledForMillis(now), activeSlotsPerSecond);
     boolean fired = wd.stalled(tipVersion, busy, corroborated, now);
     if (fired) {
       // A self-inflicted stall: tip frozen while busy, past the window. Engage the shed
@@ -2546,7 +2602,7 @@ public final class MultiPeerFollower {
    * @param connectedCount the connected follow-peer count (for the gauge/alarm)
    * @param spareCount the number of reachable fresh spares not currently followed (banned/cooling
    *     excluded)
-   * @param now current wall-clock millis
+   * @param now the monotonic watchdog clock ({@link #watchdogNowMillis}), not the wall clock
    * @return whether a re-diversifying top-up should be forced this tick
    */
   boolean deliveryDroughtTick(
@@ -3262,6 +3318,81 @@ public final class MultiPeerFollower {
   }
 
   /**
+   * Which arm of {@link #stallResponse} actually decided a {@link StallResponse#RECONNECT_ESCALATED}
+   * — the answer an operator reading the escalation log needs (BEAN-ADR-20260817-17).
+   */
+  enum EscalationCause {
+    /**
+     * The density arm alone: the observed blockless freeze is implausible at this network's density
+     * and the freeze has NOT yet outlived the #136 preserve window. This is the only case in which
+     * the #197 recalibration changes an outcome.
+     */
+    DENSITY_IMPLAUSIBLE,
+    /**
+     * The #136 count alone: the frozen tip outlived {@link #STALL_PRESERVE_QUIET_WINDOWS} windows
+     * while the density evidence stayed below the bar (or the density is unknown).
+     */
+    QUIET_WINDOWS_PERSISTED,
+    /**
+     * Both arms hold, so the reconnect is over-determined and the density evidence decided
+     * <b>nothing</b> — the freeze count alone would have escalated identically. This is the case on
+     * every f=0.05 bean network, and the log must say so rather than credit the predicate.
+     */
+    OVER_DETERMINED
+  }
+
+  /**
+   * Attribute an escalation to the arm that decided it. Pure, so the log's honesty is unit-testable.
+   *
+   * <p><b>Why this exists.</b> The escalation log used to select its wording with {@code
+   * blindRecoveryWarranted(expectedBlocksInWindow)} alone, so whenever the density arm happened to be
+   * true it printed "quiet implausible …" and credited the density evidence — even when the #136
+   * window count had already made the same decision. On the four bean networks that is <em>always</em>
+   * the case, and the consequence is worse than cosmetic: the {@code ", no fresh peers"} wording is
+   * unreachable at f=0.05, so the one reason an operator could act on is the one never printed.
+   *
+   * <p><b>The density arm is inert on every bean network.</b> With {@link
+   * #STALL_PRESERVE_QUIET_WINDOWS} = 1, {@link #BLIND_RECOVERY_EXPECTED_BLOCKS} = 12 and {@link
+   * #STALL_RECOVERY_MILLIS} = 150 s, {@code expectedBlocksInFrozenWindow(n, f) = 150 f n}:
+   *
+   * <ul>
+   *   <li>{@code n = 1} at f=0.05 ⇒ 7.5 &lt; 12, density false, count false ⇒ PRESERVE.
+   *   <li>{@code n ≥ 2} at f=0.05 ⇒ density true, but {@code n > 1} is true too ⇒ OVER_DETERMINED.
+   * </ul>
+   *
+   * The arms therefore agree for every n, and diverge only at {@code n = 1} when {@code f ≥ 0.08},
+   * which no bean network uses (all four run f = 0.05). The arm is kept rather than deleted because it
+   * IS load-bearing on a denser net and the #197 regressions pin that behaviour; what is fixed is the
+   * claim the log made about it. Deleting it would have been the alternative, and would have required
+   * deleting those dense-net assertions — the wrong trade for a predicate that is dormant, not wrong.
+   *
+   * @param consecutiveQuietStalls consecutive watchdog fires on the current frozen tip
+   * @param expectedBlocksInFrozenWindow see {@link #expectedBlocksInFrozenWindow}
+   * @throws IllegalArgumentException if neither arm holds — then the response is PRESERVE_DIFFUSION
+   *     and there is no escalation to attribute
+   */
+  static EscalationCause escalationCause(
+      int consecutiveQuietStalls, double expectedBlocksInFrozenWindow) {
+    boolean density = blindRecoveryWarranted(expectedBlocksInFrozenWindow);
+    boolean persisted = consecutiveQuietStalls > STALL_PRESERVE_QUIET_WINDOWS;
+    if (density && persisted) {
+      return EscalationCause.OVER_DETERMINED;
+    }
+    if (density) {
+      return EscalationCause.DENSITY_IMPLAUSIBLE;
+    }
+    if (persisted) {
+      return EscalationCause.QUIET_WINDOWS_PERSISTED;
+    }
+    throw new IllegalArgumentException(
+        "no escalation to attribute: neither arm holds (windows="
+            + consecutiveQuietStalls
+            + ", expected="
+            + expectedBlocksInFrozenWindow
+            + ")");
+  }
+
+  /**
    * #23 (recalibrated 2026-08-12): is a frozen-and-busy liveness window corroborated by block
    * evidence — i.e. does the frozen adopted tip mean anything at all?
    *
@@ -3276,18 +3407,36 @@ public final class MultiPeerFollower {
    * <p><b>Two independent corroborations, either of which suffices.</b>
    *
    * <ul>
-   *   <li><b>Positive evidence</b> — a peer is ahead BY HEIGHT ({@link #peerAheadByHeight}), so a
-   *       block provably EXISTS that we have not adopted. That is the #23 failure shape itself
-   *       (consensus starved by our own tx-serving while the network moves on) and it keeps the
-   *       original 75 s latency. It cannot fire on an ordinary gap: during one there is no block for
-   *       any peer to be ahead with. It is also strictly stronger than a bare timer here, because
-   *       #177 has already force-reconnected on a sustained peer-ahead at 45 s — so a peer STILL
-   *       ahead at 75 s while our tip is frozen is anomalous by construction.
+   *   <li><b>Positive evidence</b> — a peer has been ahead BY HEIGHT ({@link #peerAheadByHeight})
+   *       for at least one full health tick ({@link #peerAheadPersisted}), so a block provably EXISTS
+   *       that we have not adopted. That is the #23 failure shape itself (consensus starved by our
+   *       own tx-serving while the network moves on) and it keeps the original 75 s latency. It is
+   *       also strictly stronger than a bare timer here, because #177 has already force-reconnected
+   *       on a sustained peer-ahead at 45 s — so a peer STILL ahead at 75 s while our tip is frozen
+   *       is anomalous by construction.
+   *       <p><b>The one-tick filter is load-bearing (BEAN-ADR-20260817-07).</b> This arm used to read
+   *       the RAW sample under the claim that it "cannot fire on an ordinary gap: during one there is
+   *       no block for any peer to be ahead with". That is false, and the correction is twelve lines
+   *       of the same loop away: at the CLOSE of an ordinary gap a peer IS ahead by height for the
+   *       duration of the adoption lag (~0.1-1 s), which is exactly why #177 filters the identical
+   *       signal. A 4 s tick landing inside that lag cost ~3-27 spurious sheds/day. The filter is
+   *       purely subtractive — {@code peerAheadPersisted(now, prev)} implies {@code now} — so it can
+   *       only ever remove fires, never add one.
    *   <li><b>Statistical evidence</b> — the blockless freeze has become implausible at this
    *       network's density ({@link #blindRecoveryWarranted}: 12 expected blocks, ≈240 s at f=0.05).
    *       This is the never-wedge backstop for a stall so total that the peers' candidate tips froze
    *       with it, where no peer can ever look ahead. Density unknown ⇒ this path is off and only
    *       positive evidence can fire, exactly as the other density-gated watchdogs behave.
+   *       <p><b>This — not the positive arm — is what covers the recorded #23 incident
+   *       (BEAN-ADR-20260817-08).</b> Its RCA ({@code
+   *       lode/research/performance/follow-stall-under-diffusion-load.md}) records zero RollForwards
+   *       on the 2 connected bearers, so no peer was ever ahead by height and the ~305 s freeze was
+   *       detected here, at ~240 s. The 75 s latency is deliberately NOT restored for that shape: it
+   *       would mean firing on the window alone whenever no peer is ahead, i.e. the 110/day rule this
+   *       gate exists to replace. The RCA's own remedy is the right one — #28's delivery-drought
+   *       watchdog covers that exact state (busy, no peer ahead, fresh spares reachable) at 45 s with
+   *       an ADDITIVE top-up, so the fast path belongs to the cheap action and #23 stays the late
+   *       backstop.
    * </ul>
    *
    * <p>Pure, so the gate is unit-testable ({@code Regression_23_liveness_requires_block_evidence}).
@@ -3299,7 +3448,24 @@ public final class MultiPeerFollower {
    */
   static boolean livenessCorroborated(
       long ourTipBlockNo, long bestPeerBlockNo, long frozenMillis, double activeSlotsPerSecond) {
-    if (peerAheadByHeight(ourTipBlockNo, bestPeerBlockNo)) {
+    return livenessCorroborated(
+        peerAheadByHeight(ourTipBlockNo, bestPeerBlockNo), frozenMillis, activeSlotsPerSecond);
+  }
+
+  /**
+   * As above, but taking the peer-ahead evidence as an already-FILTERED sample. This is the form the
+   * live loop must use: {@link #livenessTick} passes {@link #peerAheadPersisted}, so a lead that has
+   * not survived a full health tick is not evidence (BEAN-ADR-20260817-07). The 4-argument overload
+   * evaluates the RAW sample and is kept for the pure unit tests of the two arms — the same
+   * raw-vs-live split {@link LivenessWatchdog#stalled(long, boolean, long)} uses for its window.
+   *
+   * @param peerAheadPersisted a peer has been ahead by height for at least one full health tick
+   * @param frozenMillis how long the adopted tip has been continuously frozen while busy
+   * @param activeSlotsPerSecond the network's block density, or {@code ≤ 0} when unknown
+   */
+  static boolean livenessCorroborated(
+      boolean peerAheadPersisted, long frozenMillis, double activeSlotsPerSecond) {
+    if (peerAheadPersisted) {
       return true;
     }
     if (activeSlotsPerSecond <= 0.0 || frozenMillis <= 0) {
@@ -3358,16 +3524,58 @@ public final class MultiPeerFollower {
    * a day against ordinary 154-217 s inter-block gaps. Two changes fix it: the evidence now scales
    * with the observed freeze, and a blind recovery must clear {@link
    * #BLIND_RECOVERY_EXPECTED_BLOCKS} rather than the partition watch's e⁻⁷ bar.
+   *
+   * <p><b>And the arm is now DORMANT on every bean network (BEAN-ADR-20260817-17).</b> The
+   * recalibration succeeded so completely that at f = 0.05 the density arm can no longer change an
+   * outcome: it is false on the first window (7.5 &lt; 12) and, from the second window on, the #136
+   * count has already escalated. It first diverges at {@code n = 1} with {@code f ≥ 0.08}, which no
+   * bean network uses. Keep reading it as a dense-net safeguard, not as the thing deciding the live
+   * escalations — {@link #escalationCause} is what the log must consult so that distinction reaches
+   * the operator.
    */
   static StallResponse stallResponse(
       long ourTipBlockNo,
       Collection<Long> candidateTipBlockNos,
       int consecutiveQuietStalls,
       double expectedBlocksInFrozenWindow) {
+    boolean peerAheadEvidence = false;
     for (long candidate : candidateTipBlockNos) {
       if (candidate > ourTipBlockNo) {
-        return StallResponse.RECONNECT_PEER_AHEAD; // a peer has blocks beyond our tip — real stall
+        peerAheadEvidence = true; // a peer has blocks beyond our tip
+        break;
       }
+    }
+    return stallResponse(peerAheadEvidence, consecutiveQuietStalls, expectedBlocksInFrozenWindow);
+  }
+
+  /**
+   * As above, but taking the peer-ahead evidence as an already-FILTERED sample — the form the live
+   * loop drives (BEAN-ADR-20260817-07). The loop passes {@link #peerAheadPersisted}, so a lead that
+   * has not survived a full health tick cannot take {@link StallResponse#RECONNECT_PEER_AHEAD} and
+   * with it the blunt {@link #forceReconnectAll()}. That matters more here than on the #23 path: at
+   * the close of an ordinary gap a header has arrived and is not yet adopted, and this gate's action
+   * tears down every warm bearer — including the outbound diffusion duplexes a forge needs —
+   * precisely while that block is being fetched.
+   *
+   * <p><b>Rate, derived rather than asserted.</b> Mainnet crosses this 150 s window {@code 4 275 ×
+   * P(gap ≥ 150 s) = 2.56×/day}, but a fire can only land inside the adoption lag when the window
+   * elapses DURING it — {@code P(150 s < gap ≤ 154 s) = 1.07e-4} — times the {@code lag/tick ≈ 0.125}
+   * chance the tick samples the lag at all: <b>~0.06 spurious blunt reconnects/day, one per ~17
+   * days</b>. Two orders of magnitude rarer than the #23 sheds the same raw signal cost (3-27/day),
+   * because #23's 75 s window re-arms repeatedly inside a long gap whereas this one fires once and
+   * then escalates on the count. Small — but the action is the expensive one: on a σ ≈ 0.0000855
+   * producer with ~1 elected slot per 5-day epoch, one torn-down diffusion set near an elected slot is
+   * a lost block.
+   *
+   * <p>Detection of a genuine stall is untouched: a sustained lead still reads {@code
+   * RECONNECT_PEER_AHEAD} here (and #177 has already reconnected on it at 45 s, 105 s earlier), and
+   * the quiet-stall arms below are unchanged. The collection-taking overload keeps evaluating the raw
+   * sample and is the pure form the #136/#197 unit tests drive.
+   */
+  static StallResponse stallResponse(
+      boolean peerAheadEvidence, int consecutiveQuietStalls, double expectedBlocksInFrozenWindow) {
+    if (peerAheadEvidence) {
+      return StallResponse.RECONNECT_PEER_AHEAD; // a peer has blocks beyond our tip — real stall
     }
     // #197 (recalibrated 2026-08-12): zero blocks over the freeze we have ACTUALLY OBSERVED — not
     // over a fixed window — refutes the quiet-network hypothesis once the expectation clears the
@@ -3383,6 +3591,41 @@ public final class MultiPeerFollower {
     return consecutiveQuietStalls > STALL_PRESERVE_QUIET_WINDOWS
         ? StallResponse.RECONNECT_ESCALATED
         : StallResponse.PRESERVE_DIFFUSION;
+  }
+
+  /**
+   * BEAN-ADR-20260817-20: the clock the tip-freeze watchdog WINDOWS are measured on — monotonic, so a
+   * window is a duration and not a difference between two wall-clock readings.
+   *
+   * <p><b>The hazard this closes.</b> Every watchdog window used {@code System.currentTimeMillis()}.
+   * That is tolerable for a bare timer and is not for {@link #livenessCorroborated}, which converts
+   * the elapsed value into a <em>statistical claim about the network</em>: a forward NTP step of
+   * ≥ 240 s with a non-empty mempool makes {@code f × frozenSeconds ≥ 12} true and logs a 240 s
+   * consensus stall that never happened, engaging the shed. A backward step is the mirror image — it
+   * disarms the 75 s #23 window and the 150 s stall watchdog for its duration. This repository has
+   * already lost an epoch's block to wall-clock gating (#201), and the txsub2 path is the in-repo model
+   * to copy ({@code TxIngestActivity} takes {@code System::nanoTime}).
+   *
+   * <p><b>Scope, and what deliberately still uses the wall clock.</b> The four tip-freeze windows
+   * (#69/#136, #177, #23, #28) are driven entirely from the follow loop, so moving them is
+   * self-contained. Two clocks are NOT moved here:
+   *
+   * <ul>
+   *   <li>the partition watch and its forge-veto anchor, because {@code NetworkDeliveryStamp.atMillis}
+   *       is written from the peer threads AND read by {@link ForgeSyncGate#aheadOnPrivateFork} against
+   *       a caller-supplied wall-clock now — a forge-veto contract that has to move in one piece, with
+   *       its own tests;
+   *   <li>{@link AdoptStuckWatchdog}, whose tick compares the same wall-clock {@code AdoptOutcomeStamp}
+   *       written by the peer threads. Its action is an alarm, never a reconnect, so a clock step
+   *       misreports rather than misacts.
+   * </ul>
+   *
+   * <p>Log stamps stay on the wall clock, which is what they are for. No expression mixes the two:
+   * the loop keeps {@code now} for stamps and logs and {@code watchdogNow} for windows, and nothing
+   * subtracts one from the other.
+   */
+  static long watchdogNowMillis() {
+    return System.nanoTime() / 1_000_000L;
   }
 
   /**
