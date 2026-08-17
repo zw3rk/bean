@@ -1178,6 +1178,17 @@ public final class MultiPeerFollower {
   private long livenessShedTipVersion = Long.MIN_VALUE;
 
   /**
+   * BEAN-ADR-20260817-07: the previous tick's RAW peer-ahead sample as seen by the #23 gate. The
+   * corroboration gate must consume the peer-ahead signal FILTERED the way {@link
+   * #peerAheadPersisted} filters it for #177 (FOLLOW-4) — a lead that has held for at least one full
+   * {@code HEALTH_TICK_MILLIS} — because a lead does appear at the close of an ordinary block gap
+   * (the header arrived, adoption has not caught up: ~0.1-1 s) and that transient is not evidence of
+   * anything. Loop-thread-only (written/read only in {@link #livenessTick}), so a plain field is
+   * safe.
+   */
+  private boolean prevLivenessPeerAhead;
+
+  /**
    * Partition forge-veto — the <b>delivery-anchored</b> drought clock (distinct from {@link
    * #lastNetworkDelivery}, which the reconnect cadence <em>rebases on every fire</em>). This anchor
    * is reset <b>only</b> on a genuine network delivery (a {@code networkDeliveryEpoch} bump) or
@@ -2419,6 +2430,11 @@ public final class MultiPeerFollower {
    * this network's density (the never-wedge backstop, ≈240 s at f=0.05). An uncorroborated window is
    * suppressed without spending the watchdog's re-arm, so evidence arriving later fires at once.
    *
+   * <p><b>The peer-ahead sample is filtered here (BEAN-ADR-20260817-07).</b> A lead of one tick or
+   * less is the ordinary adoption lag at a gap close, not evidence, so this method applies the same
+   * {@link #peerAheadPersisted} filter #177 applies to the identical signal and passes the FILTERED
+   * sample to the gate. Subtractive only: it can remove fires, never add one.
+   *
    * @param wd the (per-follow) liveness watchdog state machine
    * @param tipVersion the current adopted-tip version ({@code ChainDb.tipVersion()})
    * @param mempoolDepthNow the current mempool tx count (the "busy" signal; {@code > 0} ⇒ busy)
@@ -2436,9 +2452,17 @@ public final class MultiPeerFollower {
       long bestPeerBlockNo,
       long now) {
     boolean busy = mempoolDepthNow > 0;
+    // BEAN-ADR-20260817-07: consume the peer-ahead signal FILTERED, exactly as #177 consumes it
+    // (FOLLOW-4). The raw sample goes true at the close of every ordinary block gap for the duration
+    // of the adoption lag (a header arrived, we have not adopted it yet: ~0.1-1 s), and a 4 s health
+    // tick lands inside that lag often enough to have cost ~3-27 spurious sheds/day. Requiring the
+    // lead to hold across two consecutive ticks means it must persist ≥ one full tick period, which
+    // the adoption lag never does, while a genuinely sustained lead still corroborates one tick later.
+    boolean peerAheadNow = peerAheadByHeight(ourTipBlockNo, bestPeerBlockNo);
+    boolean peerAheadForAFullTick = peerAheadPersisted(peerAheadNow, prevLivenessPeerAhead);
+    prevLivenessPeerAhead = peerAheadNow;
     boolean corroborated =
-        livenessCorroborated(
-            ourTipBlockNo, bestPeerBlockNo, wd.stalledForMillis(now), activeSlotsPerSecond);
+        livenessCorroborated(peerAheadForAFullTick, wd.stalledForMillis(now), activeSlotsPerSecond);
     boolean fired = wd.stalled(tipVersion, busy, corroborated, now);
     if (fired) {
       // A self-inflicted stall: tip frozen while busy, past the window. Engage the shed
@@ -3275,13 +3299,21 @@ public final class MultiPeerFollower {
    * <p><b>Two independent corroborations, either of which suffices.</b>
    *
    * <ul>
-   *   <li><b>Positive evidence</b> — a peer is ahead BY HEIGHT ({@link #peerAheadByHeight}), so a
-   *       block provably EXISTS that we have not adopted. That is the #23 failure shape itself
-   *       (consensus starved by our own tx-serving while the network moves on) and it keeps the
-   *       original 75 s latency. It cannot fire on an ordinary gap: during one there is no block for
-   *       any peer to be ahead with. It is also strictly stronger than a bare timer here, because
-   *       #177 has already force-reconnected on a sustained peer-ahead at 45 s — so a peer STILL
-   *       ahead at 75 s while our tip is frozen is anomalous by construction.
+   *   <li><b>Positive evidence</b> — a peer has been ahead BY HEIGHT ({@link #peerAheadByHeight})
+   *       for at least one full health tick ({@link #peerAheadPersisted}), so a block provably EXISTS
+   *       that we have not adopted. That is the #23 failure shape itself (consensus starved by our
+   *       own tx-serving while the network moves on) and it keeps the original 75 s latency. It is
+   *       also strictly stronger than a bare timer here, because #177 has already force-reconnected
+   *       on a sustained peer-ahead at 45 s — so a peer STILL ahead at 75 s while our tip is frozen
+   *       is anomalous by construction.
+   *       <p><b>The one-tick filter is load-bearing (BEAN-ADR-20260817-07).</b> This arm used to read
+   *       the RAW sample under the claim that it "cannot fire on an ordinary gap: during one there is
+   *       no block for any peer to be ahead with". That is false, and the correction is twelve lines
+   *       of the same loop away: at the CLOSE of an ordinary gap a peer IS ahead by height for the
+   *       duration of the adoption lag (~0.1-1 s), which is exactly why #177 filters the identical
+   *       signal. A 4 s tick landing inside that lag cost ~3-27 spurious sheds/day. The filter is
+   *       purely subtractive — {@code peerAheadPersisted(now, prev)} implies {@code now} — so it can
+   *       only ever remove fires, never add one.
    *   <li><b>Statistical evidence</b> — the blockless freeze has become implausible at this
    *       network's density ({@link #blindRecoveryWarranted}: 12 expected blocks, ≈240 s at f=0.05).
    *       This is the never-wedge backstop for a stall so total that the peers' candidate tips froze
@@ -3298,7 +3330,24 @@ public final class MultiPeerFollower {
    */
   static boolean livenessCorroborated(
       long ourTipBlockNo, long bestPeerBlockNo, long frozenMillis, double activeSlotsPerSecond) {
-    if (peerAheadByHeight(ourTipBlockNo, bestPeerBlockNo)) {
+    return livenessCorroborated(
+        peerAheadByHeight(ourTipBlockNo, bestPeerBlockNo), frozenMillis, activeSlotsPerSecond);
+  }
+
+  /**
+   * As above, but taking the peer-ahead evidence as an already-FILTERED sample. This is the form the
+   * live loop must use: {@link #livenessTick} passes {@link #peerAheadPersisted}, so a lead that has
+   * not survived a full health tick is not evidence (BEAN-ADR-20260817-07). The 4-argument overload
+   * evaluates the RAW sample and is kept for the pure unit tests of the two arms — the same
+   * raw-vs-live split {@link LivenessWatchdog#stalled(long, boolean, long)} uses for its window.
+   *
+   * @param peerAheadPersisted a peer has been ahead by height for at least one full health tick
+   * @param frozenMillis how long the adopted tip has been continuously frozen while busy
+   * @param activeSlotsPerSecond the network's block density, or {@code ≤ 0} when unknown
+   */
+  static boolean livenessCorroborated(
+      boolean peerAheadPersisted, long frozenMillis, double activeSlotsPerSecond) {
+    if (peerAheadPersisted) {
       return true;
     }
     if (activeSlotsPerSecond <= 0.0 || frozenMillis <= 0) {
