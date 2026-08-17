@@ -71,8 +71,8 @@ import com.zw3rk.bean.node.forge.ProducerService;
 import com.zw3rk.bean.node.genesis.GenesisStakeDistribution;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.leios.LeiosEbValidatingGate;
-import com.zw3rk.bean.node.leios.LeiosOperatorBlsKey;
 import com.zw3rk.bean.node.leios.LeiosParkFallbackTracker;
+import com.zw3rk.bean.node.leios.LeiosPoolCredentials;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
@@ -4247,30 +4247,27 @@ public final class FullNodeMain {
       // This bean's own pool ids — the cold-key Blake2b-224 hashes of each --pool-keys dir.
       List<Path> keyDirs =
           poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
-      List<byte[]> localPoolIds = new java.util.ArrayList<>();
-      java.util.Map<String, java.math.BigInteger> operatorBlsKeys = new java.util.HashMap<>();
-      for (Path dir : keyDirs) {
-        try {
-          byte[] poolId = Blake2b.hash224(PoolKeys.loadFrom(dir).coldVerificationKey());
-          localPoolIds.add(poolId);
-          // prototype-2026w32: the pool's own BLS voting key lives beside its other credentials.
-          // Absent ⇒ this pool is a non-voting producer, exactly as a stock node started without
-          // --shelley-bls-key. A PRESENT but unreadable file is fatal for that pool only, and is
-          // reported rather than silently downgraded to non-voting.
-          LeiosOperatorBlsKey.loadFromPoolDir(dir)
-              .ifPresent(
-                  key ->
-                      operatorBlsKeys.put(
-                          java.util.HexFormat.of().formatHex(poolId), key.secretKey()));
-        } catch (Exception e) {
-          System.err.println("🌿 --leios-produce: pool keys in " + dir + " not loaded: " + e);
-        }
+      // prototype-2026w32: each pool's own BLS voting key lives beside its other credentials.
+      // Absent ⇒ that pool is a non-voting producer, exactly as a stock node started without
+      // --shelley-bls-key. PRESENT but unloadable is a configuration error, and it must NOT
+      // degrade to non-voting: see LeiosPoolCredentials for why the two failures are kept apart.
+      final LeiosPoolCredentials credentials;
+      try {
+        credentials =
+            LeiosPoolCredentials.load(
+                keyDirs,
+                dir -> Blake2b.hash224(PoolKeys.loadFrom(dir).coldVerificationKey()),
+                System.err::println);
+      } catch (java.io.IOException badLeiosKey) {
+        System.err.println(
+            "🌿 --leios-produce: Leios production disabled — " + badLeiosKey.getMessage());
+        return null;
       }
       return LeiosProducerService.build(
               distribution,
               leiosW32Distribution(tracker, pd.get()),
-              operatorBlsKeys,
-              localPoolIds,
+              credentials.operatorSecretsByPoolIdHex(),
+              credentials.localPoolIds(),
               devnetLeiosParams(),
               mempool,
               new LeiosProducerStore())
