@@ -401,30 +401,24 @@ public final class Builtins {
     var countBI = getInteger(args, 1, "sliceByteString");
     byte[] bs = getByteString(args, 2, "sliceByteString");
 
-    long start = startBI.longValue();
-    long count = countBI.longValue();
-
-    // Clamp negative start to 0
-    if (start < 0) {
-      start = 0;
-    }
-    // Clamp negative count to 0
-    if (count < 0) {
-      count = 0;
-    }
-
-    // If start is beyond the bytestring, result is empty
-    if (start >= bs.length) {
+    // Clamp in arbitrary precision and narrow only afterwards. Narrowing first with
+    // BigInteger.longValue() keeps only the low 64 bits, and the "start + count > length" guard then
+    // overflowed: 1 + (2^63-1) wraps to Long.MIN_VALUE, which is not greater than the length, so the
+    // clamp did not fire and new byte[(int) Long.MAX_VALUE] became new byte[-1]. The reference
+    // evaluator clamps in unbounded Integer, so crashing here flipped a script the network accepts
+    // into a failed redeemer. Same class as the readBit/writeBits index checks in BuiltinBitwise.
+    BigInteger length = BigInteger.valueOf(bs.length);
+    BigInteger start = startBI.max(BigInteger.ZERO);
+    if (start.compareTo(length) >= 0) {
       return new UplcAst.Const.ByteStringValue(new byte[0]);
     }
+    BigInteger count = countBI.max(BigInteger.ZERO).min(length.subtract(start));
 
-    // Clamp length to available bytes
-    if (start + count > bs.length) {
-      count = bs.length - start;
-    }
-
-    byte[] result = new byte[(int) count];
-    System.arraycopy(bs, (int) start, result, 0, (int) count);
+    // start < length <= Integer.MAX_VALUE, and 0 <= count <= length - start, so both narrow exactly.
+    int from = start.intValueExact();
+    int len = count.intValueExact();
+    byte[] result = new byte[len];
+    System.arraycopy(bs, from, result, 0, len);
     return new UplcAst.Const.ByteStringValue(result);
   }
 

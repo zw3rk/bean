@@ -406,6 +406,77 @@ class BuiltinsTest {
     assertArrayEquals(new byte[] {0x02, 0x03}, ((UplcAst.Const.ByteStringValue) result).bytes());
   }
 
+  /**
+   * A count that does not fit a signed long must clamp to the remaining bytes, exactly as {@link
+   * #sliceByteStringPastEnd()} does for a small over-long count.
+   *
+   * <p>Narrowing the index arguments with {@code BigInteger.longValue()} kept only the low 64 bits,
+   * and the {@code start + count > bs.length} guard then overflowed: {@code 1 + (2^63-1)} wraps to
+   * {@code Long.MIN_VALUE}, which is not greater than the length, so the clamp did not fire and
+   * {@code new byte[(int) Long.MAX_VALUE]} became {@code new byte[-1]}. The resulting
+   * NegativeArraySizeException fails the redeemer, while the reference evaluator clamps in unbounded
+   * Integer and the script succeeds — an accept/reject divergence from one builtin call.
+   */
+  @Test
+  void sliceByteStringCountAboveSignedLongClampsInsteadOfCrashing() {
+    byte[] bs = new byte[13];
+    for (int i = 0; i < bs.length; i++) {
+      bs[i] = (byte) (i + 1);
+    }
+    var result =
+        Builtins.evaluateBuiltin(
+            UplcAst.BuiltinFunction.SLICE_BYTESTRING,
+            List.of(
+                new UplcAst.Const.IntegerValue(BigInteger.ONE),
+                new UplcAst.Const.IntegerValue(BigInteger.valueOf(Long.MAX_VALUE)),
+                new UplcAst.Const.ByteStringValue(bs)));
+    byte[] expected = new byte[12];
+    System.arraycopy(bs, 1, expected, 0, 12);
+    assertArrayEquals(expected, ((UplcAst.Const.ByteStringValue) result).bytes());
+  }
+
+  /** A count at 2^64 must clamp too — the truncating narrow made it wrap to 0. */
+  @Test
+  void sliceByteStringCountAtTwoToTheSixtyFourClamps() {
+    var result =
+        Builtins.evaluateBuiltin(
+            UplcAst.BuiltinFunction.SLICE_BYTESTRING,
+            List.of(
+                new UplcAst.Const.IntegerValue(BigInteger.ONE),
+                new UplcAst.Const.IntegerValue(BigInteger.TWO.pow(64)),
+                new UplcAst.Const.ByteStringValue(new byte[] {0x01, 0x02, 0x03})));
+    assertArrayEquals(new byte[] {0x02, 0x03}, ((UplcAst.Const.ByteStringValue) result).bytes());
+  }
+
+  /**
+   * A start at or beyond the length yields the empty bytestring. At 2^64 the truncating narrow gave
+   * {@code longValue() == 0}, so the slice ran from offset 0 and returned the whole tail.
+   */
+  @Test
+  void sliceByteStringStartAtTwoToTheSixtyFourIsEmpty() {
+    var result =
+        Builtins.evaluateBuiltin(
+            UplcAst.BuiltinFunction.SLICE_BYTESTRING,
+            List.of(
+                new UplcAst.Const.IntegerValue(BigInteger.TWO.pow(64)),
+                new UplcAst.Const.IntegerValue(BigInteger.valueOf(5)),
+                new UplcAst.Const.ByteStringValue(new byte[] {0x01, 0x02, 0x03})));
+    assertArrayEquals(new byte[0], ((UplcAst.Const.ByteStringValue) result).bytes());
+  }
+
+  /** A negative count below -2^63 clamps to zero rather than wrapping positive. */
+  @Test
+  void sliceByteStringCountBelowSignedLongIsEmpty() {
+    var result =
+        Builtins.evaluateBuiltin(
+            UplcAst.BuiltinFunction.SLICE_BYTESTRING,
+            List.of(
+                new UplcAst.Const.IntegerValue(BigInteger.ZERO),
+                new UplcAst.Const.IntegerValue(BigInteger.TWO.pow(64).negate()),
+                new UplcAst.Const.ByteStringValue(new byte[] {0x01, 0x02, 0x03})));
+    assertArrayEquals(new byte[0], ((UplcAst.Const.ByteStringValue) result).bytes());
+  }
+
   @Test
   void lengthOfByteString() {
     var result =
