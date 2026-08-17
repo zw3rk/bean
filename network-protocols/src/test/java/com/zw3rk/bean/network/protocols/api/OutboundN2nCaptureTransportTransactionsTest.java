@@ -32,6 +32,7 @@ import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
@@ -128,6 +129,53 @@ final class OutboundN2nCaptureTransportTransactionsTest {
       assertArrayEquals(firstId, copiedIds.get(0), "announcement owns a copied tx id");
       assertArrayEquals(firstBody, copiedBodies.get(0), "body event owns copied raw bytes");
       assertTimeoutPreemptively(Duration.ofSeconds(3), transport::close);
+    }
+  }
+
+  @Test
+  @Timeout(20)
+  void aCaptureSessionPublishesItsIngestGaugeUnderThePeerNotThePlaceholderLabel() throws Exception {
+    // BEAN-ADR-20260817-16. The capture path used the two-argument TxSubmission2Server constructor,
+    // which labels the session "?" — so every concurrent capture session published
+    // bean_txsub2_ingest_idle_seconds{peer="?"}. A repeated label set in one scrape is rejected by
+    // Prometheus outright, costing EVERY bean metric from that process, not just this family.
+    TxProvider nothingToOffer = (from, max) -> List.of();
+    OutboundN2nCaptureTransport.CaptureDelivery capture =
+        new OutboundN2nCaptureTransport.CaptureDelivery() {
+          @Override
+          public void deliver(OutboundN2nCaptureTransport.CaptureEvent event) {}
+
+          @Override
+          public boolean hasTransaction(
+              OutboundN2nCaptureTransport.CaptureEvent.TransactionId announcement) {
+            return false;
+          }
+        };
+
+    try (TransactionPeer peer = new TransactionPeer(nothingToOffer);
+        OutboundN2nCaptureTransport transport =
+            OutboundN2nCaptureTransport.open(
+                settings(),
+                new OutboundN2nCaptureTransport.KeepAlivePolicy(
+                    Duration.ofSeconds(1), Duration.ofSeconds(1)),
+                capture)) {
+      PeerSelectionRuntime.Connection connection = transport.connect(peer.peer()).orElseThrow();
+      connection.activate();
+
+      String expected = "capture/127.0.0.1:" + peer.peer().port();
+      boolean labelled = false;
+      for (int attempt = 0; attempt < 100 && !labelled; attempt++) {
+        labelled =
+            TxIngestActivity.shared().samples().stream()
+                .anyMatch(sample -> sample.peer().equals(expected));
+        if (!labelled) {
+          Thread.sleep(50);
+        }
+      }
+      assertTrue(
+          labelled,
+          "the capture session must identify its peer in the tx-ingest gauge; saw "
+              + TxIngestActivity.shared().describe());
     }
   }
 

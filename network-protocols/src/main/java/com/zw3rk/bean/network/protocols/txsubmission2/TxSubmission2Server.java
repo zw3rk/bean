@@ -40,8 +40,8 @@ import java.util.function.Supplier;
  * before the next request acknowledges it, so no more than {@code MAX_UNACKED} txids are ever
  * outstanding and every request is blocking (nothing remains outstanding after the ack) — simple
  * and protocol-correct, though it does not pipeline. The provider answers a blocking request with
- * at least one txid or {@link TxSubmission2Message.Done}; on Done we return. Run {@link #run} on
- * its own (virtual) thread.
+ * at least one txid or {@link TxSubmission2Message.Done} — enforced, see {@link
+ * #checkOfferedTxIds}; on Done we return. Run {@link #run} on its own (virtual) thread.
  *
  * <p><b>The ingest path cannot wedge forever.</b> Every inbound wait is bounded — see {@link
  * IdlePolicy} for how a peer that legitimately has nothing is told apart from a session that has
@@ -55,6 +55,15 @@ public final class TxSubmission2Server {
    * Maximum unacknowledged txids in flight — matches cardano-node's {@code txSubmissionMaxUnacked}.
    */
   public static final int MAX_UNACKED = 10;
+
+  /**
+   * Every {@code MsgRequestTxIds} this responder sends is blocking: process-then-acknowledge leaves
+   * nothing outstanding, so our unacked window is always empty when we ask — and a non-blocking
+   * request with an empty window is itself a protocol error. Named, rather than inlined as {@code
+   * true}, because the rules a reply must satisfy depend on this flag: see {@link
+   * #checkOfferedTxIds}.
+   */
+  private static final boolean BLOCKING_REQUESTS = true;
 
   /**
    * The idle-deadline policy for one tx-ingest session. All values are nanoseconds.
@@ -79,8 +88,9 @@ public final class TxSubmission2Server {
    *       fed, so this never fires and a quiet network costs nothing.
    *   <li>{@link #hardIdleNanos} is the last-resort backstop for the case the peer-relative rule
    *       cannot see: every session silent at once (or only one peer configured). It fires only for
-   *       the idlest session ({@link TxIngestActivity.Session#isMostIdle()}), so peers are
-   *       recovered one at a time and a producer never loses every bearer together.
+   *       the idlest session, and at most once per {@code hardIdleNanos} process-wide ({@link
+   *       TxIngestActivity.Session#claimHardBackstop(long)}), so peers are recovered one at a time
+   *       and a producer never loses every bearer together.
    *   <li>{@link #pollNanos} is only the slice length the blocking wait is re-armed in; it is not a
    *       deadline. A slice that expires with no verdict simply waits again — the partially
    *       buffered message is untouched by a timed-out {@code receive}, so re-arming is free.
@@ -88,6 +98,29 @@ public final class TxSubmission2Server {
    */
   public record IdlePolicy(
       long responseNanos, long peerRelativeIdleNanos, long hardIdleNanos, long pollNanos) {
+
+    /**
+     * BEAN-ADR-20260817-15. The "a non-positive value disables that bound" convention holds for the
+     * three deadlines and must NOT be extended to {@link #pollNanos}, which is not a bound: {@code
+     * MuxChannel.receive(decoder, timeoutNanos)} treats a non-positive timeout as "no deadline" and
+     * delegates to the original unbounded park. A zero poll slice therefore does not make the
+     * responder poll less — it makes {@link #awaitPeer} block forever, so {@link #deadIngest} is
+     * never consulted and <em>all three</em> deadlines are disabled at once. An operator setting
+     * {@code -Dcardano.bean.txsub2.ingest.poll.seconds=0} to reduce wakeups would reproduce the
+     * 2026-08-05 wedge exactly. There is no valid policy with a non-positive slice, so the record
+     * refuses to hold one.
+     */
+    public IdlePolicy {
+      if (pollNanos <= 0) {
+        throw new IllegalArgumentException(
+            "pollNanos must be positive (got "
+                + pollNanos
+                + "): it is the slice the blocking wait is re-armed in, not a deadline, and a"
+                + " non-positive value restores the unbounded receive that left the mainnet"
+                + " producer's mempool blank for 50.5 h. Set"
+                + " -Dcardano.bean.txsub2.ingest.poll.seconds to a positive number of seconds.");
+      }
+    }
 
     /** A peer that advertised txids must deliver the bodies within this long. */
     public static final long DEFAULT_RESPONSE_NANOS = 60L * 1_000_000_000L;
@@ -100,8 +133,9 @@ public final class TxSubmission2Server {
      * the peer-relative rule is blind to. Two hours is chosen against the producer's stake, not
      * against network politeness: a 5-day epoch offers one elected slot, so a wedge that outlives
      * it costs an empty forged block with no second chance. Because only the idlest session acts,
-     * the worst case on a genuinely transaction-free network is one staggered redial per peer per
-     * two hours; on mainnet, which is never silent for two hours, it never fires at all.
+     * and only one conviction is allowed per this same window across the whole process, the worst
+     * case on a genuinely transaction-free network is one redial every two hours; on mainnet, which
+     * is never silent for two hours, it never fires at all.
      */
     public static final long DEFAULT_HARD_IDLE_NANOS = 2L * 3600 * 1_000_000_000L;
 
@@ -111,7 +145,8 @@ public final class TxSubmission2Server {
     /**
      * The production policy, each value overridable with a {@code
      * -Dcardano.bean.txsub2.ingest.<name>.seconds} system property so a live producer can retune
-     * without a rebuild. A non-positive value disables that bound.
+     * without a rebuild. A non-positive value disables that bound — for the three deadlines only;
+     * {@code poll} is not a bound and is rejected outright (see the compact constructor).
      */
     public static IdlePolicy defaults() {
       return new IdlePolicy(
@@ -119,6 +154,23 @@ public final class TxSubmission2Server {
           seconds("peerIdle", DEFAULT_PEER_RELATIVE_IDLE_NANOS),
           seconds("hardIdle", DEFAULT_HARD_IDLE_NANOS),
           seconds("poll", DEFAULT_POLL_NANOS));
+    }
+
+    /**
+     * The forensic-capture policy: a live poll slice, and every idle verdict disabled —
+     * BEAN-ADR-20260817-16. A capture session exists to RECORD what a peer sends, so it must never
+     * conclude that a peer sending nothing is a fault; the standing directive is to capture all
+     * traffic and flag, never to terminate. Inheriting {@link #defaults()} meant a capture session on
+     * a peer that had pushed transactions and then went quiet tore its own capture responder down
+     * after ten minutes.
+     *
+     * <p>{@link #responseNanos} is deliberately kept. It bounds only a reply the peer already owes
+     * us, having just advertised those txids; disabling it would restore an unbounded park (see the
+     * compact constructor above for why that is never a good default here). A breach ends the capture
+     * session with a named, logged reason instead of parking it silently for hours.
+     */
+    public static IdlePolicy observeOnly() {
+      return new IdlePolicy(DEFAULT_RESPONSE_NANOS, 0L, 0L, DEFAULT_POLL_NANOS);
     }
 
     private static long seconds(String name, long fallbackNanos) {
@@ -133,6 +185,26 @@ public final class TxSubmission2Server {
   private final ProtocolViolationLog violations;
   private final TxIngestActivity activity;
   private final IdlePolicy policy;
+
+  /**
+   * What to do when the ingest session is judged dead. Default: nothing but end this responder.
+   *
+   * <p>BEAN-ADR-20260817-01. This used to be an unconditional {@code channel.mux().close()} inside
+   * the catch, which is not scoped to one mini-protocol: {@code Mux.close()} does {@code
+   * egress.shutdown()}, {@code bearer.close()} and closes every channel. That silently overrode the
+   * contract its own caller still documents at {@code RelayServer:764-766} — "must drop only this
+   * mini-protocol, never the block diffusion (ChainSync/BlockFetch) multiplexed on the same bearer"
+   * — and {@code startNonFatalResponder} deliberately contains no {@code mux.close()}.
+   *
+   * <p>Worse on OUTBOUND links: {@code N2nResponders} runs this bundle on connections we dialled,
+   * over the same mux as our own {@code ChainSyncClient} and {@code BlockFetchClient}, so a tx-ingest
+   * verdict destroyed our follow of that peer AND that peer's ability to pull our forged blocks. The
+   * log line even claimed "so the peer redials" — false when we are the dialler.
+   *
+   * <p>So the responder no longer decides. Only a call site that knows the connection's role can
+   * choose to collapse a bearer, and it opts in explicitly.
+   */
+  private final Runnable onDead;
 
   public TxSubmission2Server(MuxChannel channel, TxConsumer consumer) {
     this(channel, consumer, "?", ProtocolViolationLog.shared());
@@ -161,12 +233,31 @@ public final class TxSubmission2Server {
       ProtocolViolationLog violations,
       TxIngestActivity activity,
       IdlePolicy policy) {
+    this(channel, consumer, peer, violations, activity, policy, () -> {});
+  }
+
+  /**
+   * As above with an explicit {@code onDead} action, run when the ingest session is judged dead.
+   *
+   * <p>Only the owner of the bearer may choose to collapse it — see {@link #onDead}. Every existing
+   * call site resolves to the no-op form, which ends this responder and leaves ChainSync/BlockFetch
+   * on the same mux untouched.
+   */
+  public TxSubmission2Server(
+      MuxChannel channel,
+      TxConsumer consumer,
+      String peer,
+      ProtocolViolationLog violations,
+      TxIngestActivity activity,
+      IdlePolicy policy,
+      Runnable onDead) {
     this.channel = channel;
     this.consumer = consumer;
     this.peer = peer;
     this.violations = violations;
     this.activity = activity;
     this.policy = policy;
+    this.onDead = java.util.Objects.requireNonNull(onDead, "onDead");
   }
 
   /** Pull the peer's transactions until it is done, the channel closes, or the session goes dead. */
@@ -189,16 +280,20 @@ public final class TxSubmission2Server {
       //
       // This is deliberately NOT the peer-violation path. A bad tx from an untrusted peer must cost
       // at most this mini-protocol (RelayServer runs us as a non-fatal responder for that reason),
-      // because the same bearer carries block diffusion. A dead ingest session is different in kind:
-      // leaving the bearer up preserves nothing — ingest on it is already gone — and costs the node
-      // its mempool. So here, and only here, we tear the connection down ourselves.
+      // because the same bearer carries block diffusion.
+      //
+      // BEAN-ADR-20260817-01: we no longer collapse the bearer ourselves. Ingest on this session is
+      // gone either way, but the same mux carries ChainSync/BlockFetch — on an outbound link, our
+      // own block egress — and this responder cannot know the connection's role. The owner decides,
+      // via onDead; the default is to end only this responder.
       System.err.println(
           "tx-submission2: ingest session with "
               + peer
               + " is dead ("
               + wedged.getMessage()
-              + "); collapsing the bearer so the peer redials");
-      channel.mux().close();
+              + "); ending the tx-submission2 responder (block diffusion on this bearer is"
+              + " unaffected)");
+      onDead.run();
     } catch (OwnerCallbackFailure ownerFailure) {
       // The owner capability failed. End this responder, but do not attribute it to the peer.
     } catch (RuntimeException violation) {
@@ -244,14 +339,68 @@ public final class TxSubmission2Server {
    * the case where every session is silent at once, and only for the idlest of them.
    */
   private boolean deadIngest(TxIngestActivity.Session session, long idleNanos) {
+    // BEAN-ADR-20260817-02/-03: a session that has NEVER been fed is not wedged, it is unused. A
+    // bean relay accepting our dial sends no MsgInit at all (RelayServer constructs no
+    // TxSubmission2Client), so "silent since the socket opened" is its steady state, not a fault.
+    // Convicting it fired every peerRelativeIdleNanos forever — 216 collapses observed on the
+    // darwin-2 Leios producer, 105 of them on OUTBOUND links, i.e. on our own block-egress path,
+    // against the very peers we were adopting blocks from. Only a previously-fed session that went
+    // silent can be wedged; that is the relay-3 shape this feature was written for.
+    if (!session.everFed()) {
+      return false;
+    }
     if (policy.peerRelativeIdleNanos() > 0
         && idleNanos >= policy.peerRelativeIdleNanos()
         && session.anotherSessionFedWithin(policy.peerRelativeIdleNanos())) {
       return true;
     }
+    // BEAN-ADR-20260817-03: claimHardBackstop, not isMostIdle. The idlest-only rule cannot stagger
+    // anything by itself, because run()'s try-with-resources deregisters the convicted session
+    // before the verdict is even handled — which promotes the next-idlest immediately. The claim
+    // adds the process-wide rate limit that makes "one peer at a time" true.
     return policy.hardIdleNanos() > 0
         && idleNanos >= policy.hardIdleNanos()
-        && session.isMostIdle();
+        && session.claimHardBackstop(policy.hardIdleNanos());
+  }
+
+  /**
+   * Validate a {@code MsgReplyTxIds} against the request it answers, before any of it counts as
+   * ingest liveness.
+   *
+   * <p><b>Over-window</b> (N2N-5) has always been rejected: without it the provider can hand us up
+   * to ~hundreds of thousands of txids in one round (bounded only by the 16 MiB mux message),
+   * forcing unbounded per-round fetch and validation work.
+   *
+   * <p><b>Empty in reply to a blocking request</b> is rejected too — BEAN-ADR-20260817-04. This
+   * class's contract already states that the provider answers a blocking request with at least one
+   * txid or {@code MsgDone}, so an empty answer is outside the protocol; and it was the single input
+   * that defeated the whole anti-wedge design. {@code noteOffer} refreshed the session's liveness
+   * clock on any answer, so a peer could reply {@code ReplyTxIds([])} forever: one round-trip per
+   * iteration with no backoff, zero transactions ingested, and an idle gauge reading healthy — the
+   * exact 50.5 h outcome this file exists to prevent, reached through the mechanism meant to detect
+   * it. It also poisoned the cross-session discriminator: that refreshed clock is the evidence
+   * {@link TxIngestActivity.Session#anotherSessionFedWithin(long)} reads, so one empty-spinning peer
+   * made every genuinely quiet, healthy session look convictable.
+   *
+   * <p>An empty reply to a <b>non-blocking</b> request stays legal — the peer has nothing new and is
+   * not obliged to wait for any — it is simply not counted as ingest liveness.
+   *
+   * <p>Both cases are peer faults, so both are {@link ProtocolException}: logged with the peer's
+   * identity and counted, exactly as the over-window case already was.
+   */
+  static void checkOfferedTxIds(boolean blocking, int txIdCount) {
+    if (txIdCount > MAX_UNACKED) {
+      throw new ProtocolException(
+          "provider replied with "
+              + txIdCount
+              + " txids, exceeding the requested window "
+              + MAX_UNACKED);
+    }
+    if (blocking && txIdCount == 0) {
+      throw new ProtocolException(
+          "provider answered a blocking MsgRequestTxIds with an empty MsgReplyTxIds; a blocking"
+              + " request must be answered with at least one txid, or MsgDone");
+    }
   }
 
   private void pull(TxIngestActivity.Session session) {
@@ -266,7 +415,8 @@ public final class TxSubmission2Server {
       // Acknowledge last round's batch (already processed), then request a fresh window. With
       // everything acked, nothing is outstanding, so the request is blocking.
       channel.send(
-          TxSubmission2.encode(new TxSubmission2Message.RequestTxIds(true, ackNext, MAX_UNACKED)));
+          TxSubmission2.encode(
+              new TxSubmission2Message.RequestTxIds(BLOCKING_REQUESTS, ackNext, MAX_UNACKED)));
       ackNext = 0;
 
       // The peer may legitimately hold this reply open indefinitely (its mempool may be empty), so
@@ -279,21 +429,16 @@ public final class TxSubmission2Server {
         throw new ProtocolException(
             "expected TxSubmission2 MsgReplyTxIds, got " + reply.getClass().getSimpleName());
       }
-      // N2N-5: the provider must not exceed the window we requested. Without this it can flood us
-      // with up to ~hundreds of thousands of txids per round (bounded only by the 16 MiB mux
-      // message), forcing unbounded per-round fetch/validation work. A breach is a protocol
-      // violation → tear the connection down.
-      if (ids.txIds().size() > MAX_UNACKED) {
-        throw new ProtocolException(
-            "provider replied with "
-                + ids.txIds().size()
-                + " txids, exceeding the requested window "
-                + MAX_UNACKED);
-      }
+      // N2N-5 (over-window) and BEAN-ADR-20260817-04 (empty answer to a blocking request): both are
+      // peer faults that must be caught before the reply is treated as ingest.
+      checkOfferedTxIds(BLOCKING_REQUESTS, ids.txIds().size());
 
-      // The peer answered: this session is alive. Recorded before any consumer work, so the gauge
-      // and the cross-session discriminator measure the PEER's silence, never our own processing.
-      session.noteOffer(ids.txIds().size());
+      // The peer offered us something: this session is alive. Recorded before any consumer work, so
+      // the gauge and the cross-session discriminator measure the PEER's silence, never our own
+      // processing. An EMPTY offer is deliberately not recorded — see checkOfferedTxIds.
+      if (!ids.txIds().isEmpty()) {
+        session.noteOffer(ids.txIds().size());
+      }
 
       List<TxSubmission2Message.TxIdAndSize> toRequest = new ArrayList<>();
       for (TxSubmission2Message.TxIdAndSize e : ids.txIds()) {

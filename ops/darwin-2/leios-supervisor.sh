@@ -22,7 +22,22 @@
 set -u
 BASE=/Users/angerman/bean
 LEIOS=$BASE/leios
-BUNDLE=$BASE/cardano-bean-9816c8b1a-darwin-arm64        # 9816c8b1a (2026-08-13): four fixes over b10d18f08.
+BUNDLE=$BASE/cardano-bean-549411804-darwin-arm64        # 549411804 (2026-08-17): tx-ingest bearer fixes over 9816c8b1a.
+# BEAN-ADR-20260817-01..-04, -15, -16. 9816c8b1a tore down the WHOLE multiplexed bearer on a
+# tx-ingest verdict — ChainSync and BlockFetch with it — and armed the idle deadline from the
+# instant the socket opened, before the peer had sent a byte. On an OUTBOUND link that bearer is
+# this producer's block-egress path, and a bean relay accepting our dial never sends MsgInit at
+# all, so the conviction was permanent. Measured on 9816c8b1a: 216 collapses (105 outbound)
+# against the very peers we adopt from; bean fell behind, the settled-frontier gate then correctly
+# refused to forge on a stale tip, and 0 of 35 elected slots landed in epoch 41.
+# Now: a never-fed session is exempt, the backstop is rate-limited process-wide, an empty
+# ReplyTxIds to a blocking request is a fault rather than liveness, and the responder never closes
+# the mux — only an owner that knows the connection's role can, via an opt-in onDead.
+# Jars are 0.1.0-cut.549411804736 (built -PbeanCutSha, so the bundle maps to a commit).
+# ROLLBACK: BUNDLE->cardano-bean-9816c8b1a-darwin-arm64, retained on the box, unmodified.
+# NOTE: db/leios is UNTOUCHED by this bundle — no genesis-reader change, so no re-seed and no
+# cold re-fold. BEAN-ADR-20260817-05 (the raw-base cache key) is deliberately NOT in it: that one
+# invalidates every utxo generation by construction and needs its own window.
 # (1) #55 GENESIS SHAPE — the motivating fix. Upstream moved the magic-164 genesis payload under
 #     `extraConfig.{initialFunds,stakeCredentials,stakePools}.data`; bean read only the top level with no
 #     else-branch and SILENTLY seeded ZERO outputs. Confirmed live in this node's own log: five boots

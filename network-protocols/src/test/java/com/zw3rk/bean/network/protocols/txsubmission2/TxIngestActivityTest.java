@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 
@@ -34,6 +35,9 @@ import org.junit.jupiter.api.Test;
 final class TxIngestActivityTest {
 
   private static final long SECOND = 1_000_000_000L;
+
+  /** The production absolute backstop: silence this long, and the idlest session is recovered. */
+  private static final long HARD = 2 * 3600 * SECOND;
 
   private final AtomicLong clock = new AtomicLong(1_000 * SECOND);
   private final TxIngestActivity activity = new TxIngestActivity(clock::get);
@@ -216,6 +220,38 @@ final class TxIngestActivityTest {
   }
 
   @Test
+  void aSessionThatNeverSpokeIsNotFedHoweverLongItStaysOpen() {
+    // BEAN-ADR-20260817-02, the NEGATIVE case. This is what the death verdict must consult instead
+    // of idleNanos(): a session ages from openedNanos for GAUGE purposes, which made a never-fed
+    // session indistinguishable from "fed at connection time" and got it convicted. A bean relay
+    // accepting our dial never sends MsgInit at all, so this is a steady state, not a fault.
+    TxIngestActivity.Session quiet = activity.open("never-spoke");
+    assertFalse(quiet.everFed(), "a session that has not answered must not read as fed");
+
+    advance(3600); // an hour of silence changes nothing about whether it EVER spoke
+    assertFalse(quiet.everFed(), "elapsed time must not manufacture a feed");
+
+    // The gauge still has a number to show — that fallback is fine, it is only the verdict that
+    // must not read it as evidence.
+    assertTrue(quiet.idleNanos() > 0, "the gauge still ages an unspoken session");
+  }
+
+  @Test
+  void aSessionThatAnsweredOnceIsFedForeverAfterAndStaysEligibleForTheVerdict() {
+    // BEAN-ADR-20260817-02, the POSITIVE case: the relay-3 shape the feature exists for
+    // (tx.r r303/s301 — 303 receives, then 55.46 h of silence) MUST still be convictable.
+    TxIngestActivity.Session fed = activity.open("spoke-once");
+    assertFalse(fed.everFed());
+
+    fed.noteOffer(0); // even an EMPTY answer is an answer — it proves the peer is talking to us
+    assertTrue(fed.everFed(), "one answer makes the session eligible for the wedge verdict");
+
+    advance(3600);
+    assertTrue(fed.everFed(), "going silent later must not clear the fact that it once spoke");
+    assertTrue(fed.idleNanos() >= 3600 * SECOND, "and it is now measurably idle");
+  }
+
+  @Test
   void theHardBackstopPicksOneSessionAtATime() {
     // Every peer silent at once: the peer-relative rule can see nothing, so the absolute backstop
     // acts — but only for the idlest session, so a producer never loses every bearer together.
@@ -241,14 +277,129 @@ final class TxIngestActivityTest {
   }
 
   @Test
-  void identicalIdleAgesAreBrokenByRegistrationOrderSoExactlyOneSessionActs() {
-    // Sessions opened in the same instant (never fed) must not all consider themselves idlest.
+  void theBackstopIsRateLimitedProcessWideSoTheFleetCannotCascade() {
+    // BEAN-ADR-20260817-03, the NEGATIVE case. A fleet that was being fed and then went quiet
+    // together has every session past the hard bound at the same moment, so "only the idlest acts"
+    // buys nothing on its own: TxSubmission2Server.run holds its session in a try-with-resources,
+    // Java closes a resource BEFORE the catch body runs, and the deregistered session promotes the
+    // next-idlest — which is convicted on its next poll slice (30 s), not two hours later.
     TxIngestActivity.Session a = activity.open("a");
     TxIngestActivity.Session b = activity.open("b");
+    TxIngestActivity.Session c = activity.open("c");
+
+    a.noteOffer(1);
+    b.noteOffer(1);
+    c.noteOffer(1);
+    advance(7200); // two transaction-free hours: routine on preview, preprod and Musashi
+
+    assertTrue(a.claimHardBackstop(HARD), "the idlest session is still convicted at the deadline");
+
+    a.close(); // exactly what try-with-resources does before the verdict is handled
+    assertTrue(b.isMostIdle(), "b is now the idlest — this is where the pre-fix cascade started");
+    assertFalse(
+        b.claimHardBackstop(HARD),
+        "…but one conviction per window, process-wide: b keeps its bearer and its block diffusion");
+
+    b.close();
+    assertTrue(c.isMostIdle());
+    assertFalse(c.claimHardBackstop(HARD), "…and so does c, however far past the bound it is");
+  }
+
+  @Test
+  void theBackstopStillRecoversTheNextSessionOnceTheWindowHasPassed() {
+    // BEAN-ADR-20260817-03, the POSITIVE case: the backstop is rate-limited, not disabled. A wedge
+    // that outlives an epoch's single elected slot is the thing this feature exists to stop, so the
+    // next-idlest session must still be recovered — one window later, which is the documented
+    // "recovered one at a time".
+    TxIngestActivity.Session a = activity.open("a");
+    TxIngestActivity.Session b = activity.open("b");
+
+    a.noteOffer(1);
+    b.noteOffer(1);
+    advance(7200);
+
+    assertTrue(a.claimHardBackstop(HARD));
+    a.close();
+    assertFalse(b.claimHardBackstop(HARD), "not yet");
+
+    advance(7200); // one full backstop window later
+    assertTrue(b.claimHardBackstop(HARD), "the next session is recovered, just not in lockstep");
+  }
+
+  @Test
+  void theFirstBackstopOfTheProcessIsGrantedImmediately() {
+    // No cooldown has been consumed yet, so a genuine wedge is convicted AT the deadline rather
+    // than a window after it — the 50.5 h incident must not be extended by the rate limit.
+    TxIngestActivity.Session only = activity.open("alone");
+    only.noteOffer(1);
+    advance(7200);
+    assertTrue(only.claimHardBackstop(HARD));
+  }
+
+  @Test
+  void aSessionThatIsNotTheIdlestNeverClaimsTheBackstopEvenWithTheWindowFree() {
+    TxIngestActivity.Session older = activity.open("older");
+    TxIngestActivity.Session newer = activity.open("newer");
+
+    older.noteOffer(1);
+    advance(60);
+    newer.noteOffer(1);
+    advance(7200);
+
+    assertFalse(newer.claimHardBackstop(HARD), "the idlest session acts, not whoever polls first");
+    assertTrue(older.claimHardBackstop(HARD), "…and the window was not consumed by the refusal");
+  }
+
+  @Test
+  void identicalIdleAgesAreBrokenByRegistrationOrderSoExactlyOneSessionActs() {
+    // Sessions last fed in the same instant must not all consider themselves idlest.
+    //
+    // The sessions are FED first, deliberately. isMostIdle ranks only sessions that have ever been
+    // fed, because a never-fed session's liveness is frozen at its openedNanos and -02 means such a
+    // session never ends — ranking it would make the backstop unreachable for everyone else. So a
+    // never-fed session is not a competitor, and it is also never a candidate: -02 exempts it from
+    // the death verdict, so it cannot act however this answers. Feeding both is therefore the only
+    // fixture in which the tie-break is reachable at all; the property under test — identical idle
+    // ages resolve by registration order, so exactly one session acts — is unchanged.
+    TxIngestActivity.Session a = activity.open("a");
+    TxIngestActivity.Session b = activity.open("b");
+    a.noteOffer(1);
+    b.noteOffer(1);
     advance(3600);
 
     assertTrue(a.isMostIdle());
     assertFalse(b.isMostIdle());
+  }
+
+  /**
+   * The mixed arm the -02/-03 interaction turns on, and which no existing test covered: an OLDER
+   * never-fed session must not block a fed-then-wedged session's backstop.
+   *
+   * <p>A never-fed session's {@code lastLivenessNanos()} is frozen at its {@code openedNanos}, so it
+   * is permanently "more idle" than any session that was fed later — and because -02 exempts a
+   * never-fed session from the death verdict, it never ends and never leaves {@code live}. Ranking it
+   * therefore made {@code claimHardBackstop} unreachable for every other session: the 2 h absolute
+   * backstop could never fire while any older never-fed session existed, which is the 50.5 h wedge
+   * -03 exists to bound, reopened on exactly the topology -02 describes — a bean relay accepting our
+   * dial never sends MsgInit, because RelayServer constructs no TxSubmission2Client.
+   */
+  @Test
+  void anOlderNeverFedSessionDoesNotBlockAWedgedPeersBackstop() {
+    TxIngestActivity.Session neverFed = activity.open("silent"); // opened first: lower seq, older
+    advance(60);
+    TxIngestActivity.Session wedged = activity.open("was-feeding");
+    wedged.noteOffer(1); // fed once, then goes quiet
+    advance(3600);
+
+    assertFalse(neverFed.everFed(), "fixture: the first session never spoke");
+    assertTrue(wedged.everFed(), "fixture: the second session was fed once");
+    assertTrue(
+        wedged.isMostIdle(),
+        "a never-fed session must not out-rank a fed-then-wedged one — it can never be convicted "
+            + "itself, so ranking it only starves the peer that genuinely wedged");
+    assertTrue(
+        wedged.claimHardBackstop(HARD),
+        "the absolute backstop must remain reachable while a never-fed session is live");
   }
 
   @Test

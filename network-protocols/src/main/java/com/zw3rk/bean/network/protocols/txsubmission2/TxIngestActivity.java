@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.txsubmission2;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -72,6 +73,45 @@ public final class TxIngestActivity {
   private final AtomicLong closedSessions = new AtomicLong();
   private final AtomicLong totalOffers = new AtomicLong();
   private final AtomicLong totalTxIds = new AtomicLong();
+
+  /**
+   * The sentinel meaning "the backstop has never fired". It cannot be a real reading, because 0 is a
+   * legal {@code System.nanoTime()} value and so is every negative long — the origin is arbitrary.
+   */
+  private static final long NEVER_CLAIMED = Long.MIN_VALUE;
+
+  /**
+   * When the absolute backstop last convicted <em>any</em> session, or {@link #NEVER_CLAIMED} — the
+   * process-wide rate limit that makes the staggering real. See {@link
+   * Session#claimHardBackstop(long)}.
+   */
+  private final AtomicLong lastBackstopNanos = new AtomicLong(NEVER_CLAIMED);
+
+  /**
+   * Reserve the single backstop conviction allowed per {@code cooldownNanos}, process-wide. Returns
+   * true at most once per window, whoever asks: the compare-and-set makes concurrent pollers on
+   * different sessions race for one slot instead of all winning. The first claim of the process is
+   * always granted, so a genuine wedge is still convicted at the deadline, not a window later.
+   *
+   * <p>The reading is stored verbatim, and "never fired" is a distinct sentinel rather than 0.
+   * Clamping the stored value into the positives (the shape this arrived with) is a fail-open on any
+   * JVM where {@code System.nanoTime()} is negative — permitted, since its origin is arbitrary:
+   * every subsequent {@code now - last} is then hugely negative, hence below any cooldown, so the
+   * backstop is disabled for the life of the process after its first fire. The sentinel is compared
+   * by equality before any subtraction, so it cannot underflow either.
+   */
+  private boolean claimBackstop(long cooldownNanos) {
+    long now = nanoClock.getAsLong();
+    while (true) {
+      long last = lastBackstopNanos.get();
+      if (last != NEVER_CLAIMED && now - last < cooldownNanos) {
+        return false;
+      }
+      if (lastBackstopNanos.compareAndSet(last, now)) {
+        return true;
+      }
+    }
+  }
 
   /**
    * A registry over {@code nanoClock} (a monotonic nanosecond source). Production uses {@link
@@ -165,6 +205,15 @@ public final class TxIngestActivity {
    * A snapshot of every live tx-ingest session, most-idle first — the per-connection {@code tx.r}
    * idle-age gauge. An entry whose {@link Sample#idleNanos()} is climbing without bound while other
    * entries stay near zero is the wedge signature from the 2026-08-05 incident.
+   *
+   * <p><b>Every sample carries a distinct peer label</b> — BEAN-ADR-20260817-16. These labels become
+   * {@code bean_txsub2_ingest_*{peer="…"}}, and a scrape that repeats one label set is rejected by
+   * Prometheus <em>in full</em>: one duplicate costs every bean metric from the process, not just
+   * this family. Two sessions can share a label whenever the caller has no identity to give (the
+   * {@code "?"} placeholder of {@code TxSubmission2Server}'s two-argument form and of {@code
+   * Mux.peerLabel} before a label is set) or when a redial overlaps the old session's close. The
+   * earliest-registered session keeps the bare label and any later collision is suffixed with its
+   * registration sequence, so the common case stays byte-identical for existing dashboards.
    */
   public List<Sample> samples() {
     List<Sample> out = new ArrayList<>(live.size());
@@ -228,10 +277,36 @@ public final class TxIngestActivity {
       this.openedNanos = nanoClock.getAsLong();
     }
 
-    /** The last moment we had evidence this session was alive: an offer, else the connection open. */
+    /**
+     * The last moment we had evidence this session was alive: an offer, else the connection open.
+     *
+     * <p>The {@code openedNanos} fallback exists so the GAUGE has a number to show for a session
+     * that has not spoken yet. It must never be read as a feed: see {@link #everFed()}, which is
+     * what the death verdict consults. BEAN-ADR-20260817-02 was exactly this conflation — the
+     * fallback made a never-fed session indistinguishable from "fed at connection time", which is
+     * the failure the {@link #lastOfferNanos} javadoc above forbids in so many words.
+     */
     private long lastLivenessNanos() {
       long offer = lastOfferNanos;
       return offer == 0L ? openedNanos : offer;
+    }
+
+    /**
+     * Whether this peer has EVER answered us. False for a session that opened and never spoke.
+     *
+     * <p>Load-bearing for the death verdict (BEAN-ADR-20260817-02). A peer that never opens the
+     * mini-protocol is normal, not anomalous: a bean relay accepting our dial never sends MsgInit
+     * at all, because {@code RelayServer} constructs no {@code TxSubmission2Client}. Convicting
+     * such a session collapsed the bearer every {@code peerRelativeIdleNanos} — and on an OUTBOUND
+     * link that bearer is the producer's block-egress path, so the cost was our own block
+     * diffusion, repeatedly, against the peers we adopt from.
+     *
+     * <p>The wedge this feature exists for is a session that WAS being fed and went silent
+     * (relay-3, {@code tx.r r303/s301}, 303 receives then 55.46 h of nothing). That is the only
+     * shape that needs bounding, and it always has {@code lastOfferNanos != 0}.
+     */
+    public boolean everFed() {
+      return lastOfferNanos != 0L;
     }
 
     /** The peer's full connection identity (with port), as it appears in {@link #describe()}. */
@@ -245,9 +320,16 @@ public final class TxIngestActivity {
     }
 
     /**
-     * Record that the peer answered our request with {@code txIdCount} txids. ANY answer counts as
-     * ingest liveness — even an empty one — because the discriminator asks "is this session still
-     * moving?", not "how much is it delivering".
+     * Record that the peer answered our request with {@code txIdCount} txids: the session's liveness
+     * stamp, plus the two gauge counters. Every call stamps liveness, whatever the count — the
+     * question this answers is "is this session still moving?", not "how much is it delivering".
+     *
+     * <p>Which answers are reported at all is the caller's policy, and {@code TxSubmission2Server}
+     * does not report an EMPTY one (BEAN-ADR-20260817-04). An empty reply to a blocking request is a
+     * protocol fault, and one to a non-blocking request delivers nothing; counting either as ingest
+     * let a peer hold a session at zero throughput forever while this gauge read healthy — and made
+     * its refreshed clock the false evidence {@link #anotherSessionFedWithin(long)} used against
+     * genuinely quiet, healthy sessions.
      */
     public void noteOffer(int txIdCount) {
       offers.incrementAndGet();
@@ -304,12 +386,44 @@ public final class TxIngestActivity {
         if (other == this) {
           continue;
         }
+        // Rank only sessions that have ever been fed. A never-fed session's liveness is frozen at
+        // its openedNanos, so it is permanently "more idle" than any fed-then-wedged session — and
+        // since exempting never-fed sessions from the death verdict (BEAN-ADR-20260817-02) means
+        // such a session now never ends, it stays in `live` for the life of the connection. Ranking
+        // it would therefore make claimHardBackstop unreachable for every other session, and the
+        // 2 h absolute backstop would never fire while any older never-fed session was live: the
+        // 50.5 h wedge -03 exists to bound, reopened on exactly the topology -02 documents (a bean
+        // relay accepting our dial never sends MsgInit). Only fed sessions can wedge, so only fed
+        // sessions compete for the staggered slot.
+        if (!other.everFed()) {
+          continue;
+        }
         long theirs = other.lastLivenessNanos();
         if (theirs < mine || (theirs == mine && other.seq < seq)) {
           return false;
         }
       }
       return true;
+    }
+
+    /**
+     * Whether this session may fire the absolute backstop <b>now</b>: it is the idlest live session
+     * ({@link #isMostIdle()}) <em>and</em> no session has fired the backstop within the last {@code
+     * cooldownNanos}. A true answer consumes the window, so a caller must convict when it gets one.
+     *
+     * <p>BEAN-ADR-20260817-03. {@link #isMostIdle()} on its own staggers nothing. {@code
+     * TxSubmission2Server.run} holds its session in a try-with-resources, and Java closes a resource
+     * <em>before</em> any catch clause runs — so a convicted session has already left {@code live}
+     * by the time its verdict is handled, and the next-idlest session, which has been silent just as
+     * long, is promoted and convicted on its very next poll slice. Every bearer went within N ×
+     * {@code pollNanos} (N × 30 s by default) instead of the "one staggered redial per peer per two
+     * hours" the policy documents. Two transaction-free hours are routine on preview, preprod and
+     * Musashi, so no adversary was needed. Exempting never-fed sessions (BEAN-ADR-20260817-02) does
+     * not help here: a fleet that was being fed and then went quiet together has {@code everFed()}
+     * true on every session. The rate limit is what actually recovers peers one at a time.
+     */
+    public boolean claimHardBackstop(long cooldownNanos) {
+      return isMostIdle() && claimBackstop(cooldownNanos);
     }
 
     /**

@@ -1,0 +1,28 @@
+# Leios/Musashi pool metadata anchors.
+# Source of truth: the TOP-LEVEL metadata_url/metadata_hash on
+#   https://kleioscan.com/api/preview/pools/<pool_id>
+# NOT registrations[-1] -- that list is NEWEST-FIRST, so [-1] is the oldest
+# pre-metadata entry and reads as null.
+# All networks share cold keys => identical pool IDs => the same metadata applies.
+# QUIRK: BEAN10 uses BEAN0.json (ticker BEAN0); BEAN10.json 404s.
+#
+# pool	ticker	metadata_url	metadata_hash
+BEAN1	BEAN1	https://raw.githubusercontent.com/angerman/aux/master/BEAN1.json	3ea4003672036c91f94901686c37137785ebcd9120aa4dab5b2ef29c0794e9e4
+BEAN2	BEAN2	https://raw.githubusercontent.com/angerman/aux/master/BEAN2.json	46c5140eb2a74abde8d689a19825d9d6720f6b920943bad43869320425210df2
+BEAN3	BEAN3	https://raw.githubusercontent.com/angerman/aux/master/BEAN3.json	4d160d87094a6644c561ae73fd8e1a08bd60b26951d7fc28e34331a76e05187f
+BEAN4	BEAN4	https://raw.githubusercontent.com/angerman/aux/master/BEAN4.json	a0e48a6f5cb907cc0d8568cd4558650c85a343deab9a7f5717b0c8a738720d00
+BEAN5	BEAN5	https://raw.githubusercontent.com/angerman/aux/master/BEAN5.json	1583786c037606748b5e8fadd78e32b044b0d53d5af09751cce20a6922bb15fd
+BEAN6	BEAN6	https://raw.githubusercontent.com/angerman/aux/master/BEAN6.json	800f2f755e85092ca608709127f50e3be7233933dabb2614484be888b0b35744
+BEAN7	BEAN7	https://raw.githubusercontent.com/angerman/aux/master/BEAN7.json	f3eb6e352ef56c9ded6ded35535b8da779dc456eb70a1f57e68f50d30e94f388
+BEAN8	BEAN8	https://raw.githubusercontent.com/angerman/aux/master/BEAN8.json	732e61ccda87d98caaac7e83de77d0c828bdc9e295d804b2d6d5a8d8fb217dc0
+BEAN9	BEAN9	https://raw.githubusercontent.com/angerman/aux/master/BEAN9.json	0b52a18d96165297857579cae67956947a8a0e796daf78025e53278baf38b800
+BEAN10	BEAN0	https://raw.githubusercontent.com/angerman/aux/master/BEAN0.json	47b7c389ede7b8ed7a6a4f7299c5fa5d112ee312ea09727218d461079b89e8a7
+JAVA0	JAVA0	https://raw.githubusercontent.com/angerman/aux/master/JAVA0.json	ef1c33e646a1ab963e8d5b6eb004b879df07ffa57412a696d6e6813c1d816a3f
+JAVA1	JAVA1	https://raw.githubusercontent.com/angerman/aux/master/JAVA1.json	28a3d31a1919da690acdb8a575b3d965e8e90a00ab0ebe5d9f26153315a7f90b
+JAVA2	JAVA2	https://raw.githubusercontent.com/angerman/aux/master/JAVA2.json	299a8a1eb2122aa75c0bc442dee01c858a06f5e1e3a150ee09fd78c805d0dd1f
+JAVA3	JAVA3	https://raw.githubusercontent.com/angerman/aux/master/JAVA3.json	bded8efb7f7a80b8ca6a4767edd0fe7a224d8920e96e31becd55345bebc397c0
+JAVA4	JAVA4	https://raw.githubusercontent.com/angerman/aux/master/JAVA4.json	a721b02c943717798da28e35486a34d633d3e6d39dbd5195a6c2f16a68897656
+JAVA5	JAVA5	https://raw.githubusercontent.com/angerman/aux/master/JAVA5.json	eda1f46e3c5f5ec27d894c92cc60b71643ca0317c54cc1fc657e2bea654a7267
+JAVA6	JAVA6	https://raw.githubusercontent.com/angerman/aux/master/JAVA6.json	8280847b1aa85bc4eb3a0261dcb56c302824776952536d66c87799f2cbd244d8
+JAVA7	JAVA7	https://raw.githubusercontent.com/angerman/aux/master/JAVA7.json	d712d6b71da60f840a16c8984a685855e6f35964e3140f47d81346f3296357ac
+JAVA8	JAVA8	https://raw.githubusercontent.com/angerman/aux/master/JAVA8.json	de1d07d6dcd52fa39326fba6f7957738c62a8a29e1d9b64ebb33994f4e417c53
