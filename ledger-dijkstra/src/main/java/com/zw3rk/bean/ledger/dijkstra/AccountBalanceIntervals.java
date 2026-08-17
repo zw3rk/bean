@@ -19,7 +19,6 @@ package com.zw3rk.bean.ledger.dijkstra;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.Credential;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.OptionalLong;
@@ -102,7 +101,9 @@ public record AccountBalanceIntervals(List<Entry> entries) {
    * DijkstraTransaction#accountBalanceIntervals()} preserves) into the typed form. The value is a
    * non-empty map from a {@code credential} ({@code [type, hash]}) to an {@code
    * account_balance_interval} ({@code [lower/nil, upper/nil]}, not both nil). An empty map is
-   * rejected (the CDDL {@code {+ ...}}); a malformed interval throws.
+   * rejected (the CDDL {@code {+ ...}}); a malformed interval throws; a malformed {@code credential}
+   * key throws ({@link DijkstraCredentials} enforces its arity and type tag); and the raw item must
+   * be consumed in full.
    */
   public static AccountBalanceIntervals decode(byte[] rawIntervals) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawIntervals));
@@ -112,21 +113,17 @@ public record AccountBalanceIntervals(List<Entry> entries) {
     long i = 0;
     while (indef ? !r.tryReadBreak() : i < n) {
       i++;
-      entries.add(new Entry(decodeCredential(r), decodeInterval(r)));
+      entries.add(new Entry(DijkstraCredentials.decode(r), decodeInterval(r)));
     }
     if (entries.isEmpty()) {
       throw new IllegalStateException(
           "account_balance_intervals (body key 26) must be a non-empty map");
     }
+    if (r.hasRemaining()) {
+      throw new IllegalStateException(
+          "trailing bytes after account_balance_intervals (body key 26)");
+    }
     return new AccountBalanceIntervals(entries);
-  }
-
-  /** credential = [0, addr_keyhash] / [1, script_hash]. */
-  private static Credential decodeCredential(CborReader r) {
-    r.readArrayHeader(); // [type, hash]
-    long type = r.readUInt();
-    byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-    return new Credential(type == 1, hash);
   }
 
   /** account_balance_interval = [inclusive_lower_bound/nil, exclusive_upper_bound/nil]. */

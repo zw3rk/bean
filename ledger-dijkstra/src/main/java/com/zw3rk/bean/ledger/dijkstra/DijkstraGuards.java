@@ -79,7 +79,8 @@ public record DijkstraGuards(List<Credential> credentials) {
    * tolerated on both. A bare 28-byte {@code addr_keyhash} element is a key-hash credential; a
    * 2-element {@code [type, hash]} array is a {@code credential} (type 0 = key-hash, 1 = script).
    * The set is non-empty on the wire (the CDDL {@code nonempty_*}); an empty one is rejected so a
-   * malformed body cannot slip through as "no guards".
+   * malformed body cannot slip through as "no guards". The raw item must be consumed in full — a
+   * trailing byte means the preserved value was not one well-formed {@code guards}.
    */
   public static DijkstraGuards decode(byte[] rawGuards) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawGuards));
@@ -100,14 +101,14 @@ public record DijkstraGuards(List<Credential> credentials) {
         byte[] keyHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
         credentials.add(Credential.keyHash(keyHash));
       } else {
-        r.readArrayHeader(); // credential = [type, hash]
-        long type = r.readUInt();
-        byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-        credentials.add(new Credential(type == 1, hash));
+        credentials.add(DijkstraCredentials.decode(r));
       }
     }
     if (credentials.isEmpty()) {
       throw new IllegalStateException("guards (body key 14) must be a non-empty set");
+    }
+    if (r.hasRemaining()) {
+      throw new IllegalStateException("trailing bytes after guards (body key 14)");
     }
     return new DijkstraGuards(credentials);
   }

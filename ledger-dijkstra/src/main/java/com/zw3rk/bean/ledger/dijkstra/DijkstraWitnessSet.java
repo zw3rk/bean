@@ -65,10 +65,14 @@ public final class DijkstraWitnessSet {
     GUARDING_REDEEMER
   }
 
-  private static final int KEY_NATIVE_SCRIPTS = 1;
-  private static final int KEY_REDEEMERS = 5;
-  private static final int NATIVE_SCRIPT_REQUIRE_GUARD_TAG = 6;
-  private static final int REDEEMER_TAG_GUARDING = 6;
+  // The keys/tags are compared as `long`, exactly as `readUInt` returns them: a `(int)` narrowing
+  // truncated the high half, so a huge wire value congruent to a Dijkstra tag mod 2^32 (e.g. 2^32+6)
+  // was misclassified as the guard arm / guarding redeemer — a malformed witness set reported as a
+  // recognised novelty, which would let it borrow that novelty's deferral wording.
+  private static final long KEY_NATIVE_SCRIPTS = 1;
+  private static final long KEY_REDEEMERS = 5;
+  private static final long NATIVE_SCRIPT_REQUIRE_GUARD_TAG = 6;
+  private static final long REDEEMER_TAG_GUARDING = 6;
 
   /**
    * Recognise the Dijkstra novelty (if any) in a raw witness set. Returns {@link
@@ -87,15 +91,15 @@ public final class DijkstraWitnessSet {
       long i = 0;
       while (indef ? !r.tryReadBreak() : i < n) {
         i++;
-        int key = (int) r.readUInt();
-        switch (key) {
-          case KEY_NATIVE_SCRIPTS -> requireGuard |= scanNativeScripts(r);
-          case KEY_REDEEMERS -> {
-            if (scanRedeemers(r)) {
-              return Novelty.GUARDING_REDEEMER; // Plutus guard — the stronger (phase-2) deferral
-            }
+        long key = r.readUInt();
+        if (key == KEY_NATIVE_SCRIPTS) {
+          requireGuard |= scanNativeScripts(r);
+        } else if (key == KEY_REDEEMERS) {
+          if (scanRedeemers(r)) {
+            return Novelty.GUARDING_REDEEMER; // Plutus guard — the stronger (phase-2) deferral
           }
-          default -> r.skipValue(); // any other witness key is irrelevant to recognition
+        } else {
+          r.skipValue(); // any other witness key is irrelevant to recognition
         }
       }
     } catch (RuntimeException malformed) {
@@ -141,24 +145,23 @@ public final class DijkstraWitnessSet {
         r.readTag(); // tolerate an optional set tag before a sub-script list
       }
       r.readArrayHeader(); // native_script = [tag, ...]
-      int tag = (int) r.readUInt();
-      switch (tag) {
-        case NATIVE_SCRIPT_REQUIRE_GUARD_TAG -> {
-          r.skipValue(); // script_require_guard = [6, credential] — consume the credential
-          found = true;
-        }
-        case 0 -> r.skipValue(); // script_pubkey = [0, addr_keyhash]
-        case 1, 2 -> pending += childCount(r); // script_all / script_any = [t, [* native_script]]
-        case 3 -> { // script_n_of_k = [3, n, [* native_script]]
-          r.readUInt(); // threshold n
-          pending += childCount(r);
-        }
-        case 4, 5 -> r.readUInt(); // invalid_before / invalid_hereafter = [t, slot]
-        default -> {
-          // An unknown native-script tag is malformed; let the Conway decode report it. Skipping
-          // here keeps the scan total — recognition never throws on a shape it does not own.
-        }
+      long tag = r.readUInt();
+      if (tag == NATIVE_SCRIPT_REQUIRE_GUARD_TAG) {
+        r.skipValue(); // script_require_guard = [6, credential] — consume the credential
+        found = true;
+      } else if (tag == 0) {
+        r.skipValue(); // script_pubkey = [0, addr_keyhash]
+      } else if (tag == 1 || tag == 2) {
+        pending += childCount(r); // script_all / script_any = [t, [* native_script]]
+      } else if (tag == 3) { // script_n_of_k = [3, n, [* native_script]]
+        r.readUInt(); // threshold n
+        pending += childCount(r);
+      } else if (tag == 4 || tag == 5) {
+        r.readUInt(); // invalid_before / invalid_hereafter = [t, slot]
       }
+      // Any other tag (including a huge uint that is NOT the guard arm) is malformed; let the Conway
+      // decode report it. Not consuming it here keeps the scan total — recognition never throws on a
+      // shape it does not own, it just reports NONE.
     }
     return found;
   }
@@ -196,7 +199,7 @@ public final class DijkstraWitnessSet {
       while (indef ? !r.tryReadBreak() : i < n) {
         i++;
         r.readArrayHeader(); // key: [tag, index]
-        int tag = (int) r.readUInt();
+        long tag = r.readUInt();
         r.readUInt(); // index
         r.skipValue(); // value: [data, ex_units]
         if (tag == REDEEMER_TAG_GUARDING) {
@@ -215,7 +218,7 @@ public final class DijkstraWitnessSet {
     while (indef ? !r.tryReadBreak() : i < n) {
       i++;
       r.readArrayHeader(); // [tag, index, data, ex_units]
-      int tag = (int) r.readUInt();
+      long tag = r.readUInt();
       r.readUInt(); // index
       r.skipValue(); // data
       r.skipValue(); // ex_units

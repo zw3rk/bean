@@ -22,8 +22,11 @@ import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * A decoded Dijkstra {@code sub_transaction} — the Leios nested-transaction mechanism (body key
@@ -56,6 +59,8 @@ public record SubTransaction(
     byte[] rawWitnessSet,
     byte[] rawAuxiliaryData) {
 
+  private static final HexFormat HEX = HexFormat.of();
+
   /** Defensive copy of the preserved raw bytes ({@code rawAuxiliaryData} may be {@code null}). */
   public SubTransaction {
     rawBody = rawBody.clone();
@@ -68,7 +73,10 @@ public record SubTransaction(
    * DijkstraTransaction#subTransactions()} preserves) into the typed, wire-ordered list. The value
    * is a {@code nonempty_oset<sub_transaction>} — a {@code 258}-tagged (or bare) array of at least
    * one {@code sub_transaction}. An empty set is rejected so a malformed body cannot slip through
-   * as "no sub-transactions".
+   * as "no sub-transactions", and — since this is an <b>ordered set</b>, not a list — a repeated
+   * element is rejected too: upstream's {@code OSet} decoding enforces distinctness, so a duplicate
+   * would otherwise let bean validate (and double-count in the aggregate balance) a body the network
+   * drops at decode.
    */
   public static List<SubTransaction> decodeOrderedSet(byte[] rawSubTransactions) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawSubTransactions));
@@ -81,13 +89,25 @@ public record SubTransaction(
     long n = r.readArrayHeader();
     boolean indef = n < 0;
     List<SubTransaction> subs = new ArrayList<>();
+    // Distinctness is decided on the verbatim element bytes — the same identity upstream's OSet uses
+    // (two elements are equal iff their serialisations are, the sub-tx id being a hash of the body).
+    Set<String> seen = new HashSet<>();
     long i = 0;
     while (indef ? !r.tryReadBreak() : i < n) {
       i++;
-      subs.add(decodeOne(bytes(r.readRawItem())));
+      byte[] rawSubTransaction = bytes(r.readRawItem());
+      if (!seen.add(HEX.formatHex(rawSubTransaction))) {
+        throw new IllegalStateException(
+            "duplicate element in sub_transactions (body key 23): it is a nonempty_oset, so every"
+                + " sub_transaction must be distinct");
+      }
+      subs.add(decodeOne(rawSubTransaction));
     }
     if (subs.isEmpty()) {
       throw new IllegalStateException("sub_transactions (body key 23) must be a non-empty set");
+    }
+    if (r.hasRemaining()) {
+      throw new IllegalStateException("trailing bytes after sub_transactions (body key 23)");
     }
     return subs;
   }
@@ -133,13 +153,19 @@ public record SubTransaction(
 
   /**
    * Type the witness set through the reused Conway decoder, returning {@link Optional#empty()} when
-   * it carries a Dijkstra-only novelty Conway rejects (a guarding redeemer / Plutus V4). The raw
-   * bytes are always preserved separately. (Mirrors {@link DijkstraTx}'s top-level witness typing.)
+   * it carries a Dijkstra-only novelty Conway rejects (a {@code script_require_guard} native arm, a
+   * guarding redeemer). The raw bytes are always preserved separately. (Mirrors {@link DijkstraTx}'s
+   * top-level witness typing, including its narrowing: a decode failure with <em>no recognised
+   * novelty</em> is a genuinely malformed witness set and is re-thrown, not silently turned into an
+   * empty typed witness set with a "Dijkstra novelty" deferral reason.)
    */
   private static Optional<WitnessSet> typeWitnessSet(byte[] rawWitnessSet) {
     try {
       return Optional.of(ConwayTx.decodeWitnessSet(rawWitnessSet));
-    } catch (IllegalStateException e) {
+    } catch (IllegalStateException malformedOrNovel) {
+      if (DijkstraWitnessSet.recognise(rawWitnessSet) == DijkstraWitnessSet.Novelty.NONE) {
+        throw malformedOrNovel; // genuinely malformed — not a Dijkstra novelty
+      }
       return Optional.empty();
     }
   }

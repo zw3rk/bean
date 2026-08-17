@@ -24,7 +24,9 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.HashSet;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Decoder for Dijkstra-era standalone transactions. The native Dijkstra transaction is the
@@ -175,17 +177,28 @@ public final class DijkstraTx {
 
   /**
    * Type the witness set through the reused Conway decoder, returning {@link Optional#empty()} when
-   * it carries a Dijkstra-only novelty Conway rejects (the {@code guarding} redeemer tag 6, a
-   * Plutus V4 script). The raw bytes are preserved separately, so a Dijkstra witness set is never
-   * lost — full typed decoding is the witnessing increment. We narrow the catch to {@link
-   * IllegalStateException} (the decoders' malformed-input signal) so a genuine programming error
-   * still surfaces.
+   * it carries a Dijkstra-only novelty Conway rejects (a {@code script_require_guard} native arm, a
+   * {@code guarding} redeemer tag 6). The raw bytes are preserved separately, so a Dijkstra witness
+   * set is never lost — full typed decoding is the witnessing increment.
+   *
+   * <p>The catch is narrowed twice over. {@link IllegalStateException} is the decoders'
+   * malformed-input signal, so a genuine programming error still surfaces; and a failure with
+   * <em>no recognised Dijkstra novelty</em> ({@link DijkstraWitnessSet#recognise} returning {@link
+   * DijkstraWitnessSet.Novelty#NONE}) is re-thrown rather than reported as "a Dijkstra novelty".
+   * Otherwise a genuinely malformed witness set — an unknown witness-set key, a wrong-length vkey, a
+   * duplicate witness key, trailing bytes — decoded "successfully" with {@code witnessSet = empty}
+   * and was later rejected with the misleading reason "unsupported witness-set construct", which
+   * reads as a deferred feature rather than the decode error it is. The accept/reject verdict is
+   * unchanged (both paths reject); only the diagnosis is now truthful.
    */
   private static Optional<WitnessSet> typeWitnessSet(byte[] rawWitnessSet) {
     try {
       return Optional.of(ConwayTx.decodeWitnessSet(rawWitnessSet));
-    } catch (IllegalStateException e) {
-      return Optional.empty(); // a Dijkstra witness novelty (guarding redeemer / Plutus V4)
+    } catch (IllegalStateException malformedOrNovel) {
+      if (DijkstraWitnessSet.recognise(rawWitnessSet) == DijkstraWitnessSet.Novelty.NONE) {
+        throw malformedOrNovel; // genuinely malformed — not a Dijkstra novelty
+      }
+      return Optional.empty(); // a recognised Dijkstra witness novelty (deferred by the validator)
     }
   }
 
@@ -233,6 +246,17 @@ public final class DijkstraTx {
     CborWriter sharedPairs = new CborWriter();
     int sharedCount = 0;
 
+    // A-HIGH-10: the node's transaction_body is a SparseKeyed map — a key it has already consumed is
+    // NOT overwritten, it is a decode failure (cardano-ledger Coders.hs). The Conway-shared keys
+    // inherit that from ConwayTx.decodeBody (whose loop uses forEachMapEntryNoDuplicateKeys), but
+    // the five Dijkstra-owned keys are decoded here and were last-wins: `{…,14:guardsA,14:guardsB}`
+    // silently dropped guardsA's witness obligations, and `{…,23:subsA,23:subsB}` dropped subsA's
+    // sub-transactions from validation entirely — while the txid still covers the ORIGINAL bytes, so
+    // bean validated and accepted a transaction the network rejects as malformed. Reject a repeat of
+    // ANY key here (the shared ones would be rejected a step later by ConwayTx; failing at the same
+    // place for every key keeps the level-aware decode's rule set uniform).
+    Set<Integer> seen = new HashSet<>();
+
     long i = 0;
     while (indef ? !r.tryReadBreak() : i < n) {
       i++;
@@ -242,6 +266,10 @@ public final class DijkstraTx {
             "Dijkstra transaction body key out of range: " + Long.toUnsignedString(wireKey));
       }
       int key = (int) wireKey;
+      if (!seen.add(key)) {
+        throw new IllegalStateException(
+            "duplicate key " + key + " in a Dijkstra transaction body (SparseKeyed: no repeats)");
+      }
       // A sub_transaction_body forbids the fee + collateral keys (their single instance is the
       // parent's) by PRESENCE — an explicit `2: 0` is still a forbidden fee key. Reject before
       // reading the value so the level asymmetry is enforced exactly where upstream's picker does.

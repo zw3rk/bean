@@ -20,7 +20,10 @@ import com.zw3rk.bean.cbor.CborReader;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 
 /**
  * The decoded Dijkstra {@code direct_deposits} (transaction_body key 25) — a new Dijkstra field
@@ -58,6 +61,8 @@ import java.util.List;
  * treat it as read-only.
  */
 public record DirectDeposits(List<Entry> entries) {
+
+  private static final HexFormat HEX = HexFormat.of();
 
   /**
    * One {@code reward_account =&gt; coin} entry. The 29-byte account address ‖ a non-negative coin.
@@ -108,22 +113,34 @@ public record DirectDeposits(List<Entry> entries) {
    * DijkstraTransaction#directDeposits()} preserves) into the typed form. The value is a map from a
    * {@code reward_account} byte string to a {@code coin} uint. The map is non-empty on the wire
    * (the CDDL {@code {+ ...}}); an empty one is rejected so a malformed body cannot slip through as
-   * "no direct deposits".
+   * "no direct deposits". A <b>repeated</b> {@code reward_account} key is rejected too — a CBOR map
+   * key is unique, upstream's {@code Map} {@code DecCBOR} drops a duplicate-keyed map at decode
+   * (decoder version ≥ 9), and accepting one would leave bean deciding a body the network never
+   * admits (with two entries whose network checks and later account-state debits both apply).
+   * Finally the raw item must be consumed in full.
    */
   public static DirectDeposits decode(byte[] rawDirectDeposits) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawDirectDeposits));
     long n = r.readMapHeader();
     boolean indef = n < 0;
     List<Entry> entries = new ArrayList<>();
+    Set<String> seen = new HashSet<>();
     long i = 0;
     while (indef ? !r.tryReadBreak() : i < n) {
       i++;
       byte[] rewardAccount = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      if (!seen.add(HEX.formatHex(rewardAccount))) {
+        throw new IllegalStateException(
+            "duplicate reward_account key in direct_deposits (body key 25)");
+      }
       long coin = r.readUInt();
       entries.add(new Entry(rewardAccount, coin));
     }
     if (entries.isEmpty()) {
       throw new IllegalStateException("direct_deposits (body key 25) must be a non-empty map");
+    }
+    if (r.hasRemaining()) {
+      throw new IllegalStateException("trailing bytes after direct_deposits (body key 25)");
     }
     return new DirectDeposits(entries);
   }

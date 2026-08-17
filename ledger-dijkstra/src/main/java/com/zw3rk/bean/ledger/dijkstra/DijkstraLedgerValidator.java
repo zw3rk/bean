@@ -17,11 +17,14 @@
 package com.zw3rk.bean.ledger.dijkstra;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.CertState;
+import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
+import com.zw3rk.bean.ledger.conway.MaryValueEncoder;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -53,6 +56,12 @@ import java.util.Optional;
  *   <li>and, when {@link ProtocolParams} / {@code networkId} are supplied, the min-fee, max-size,
  *       min-UTxO, value-size, ex-units, network-id and stateless-governance checks Conway exposes.
  * </ul>
+ *
+ * <p>Those admission checks hold on <b>both</b> paths: the single-level path gets them from Conway's
+ * {@link LedgerValidator#applyTransaction}, and the sub-transaction path runs them per level via
+ * {@link #requireLevelAdmissionRules} (min-UTxO / value-size / network at every level; fee-and-size,
+ * ex-units and the collateral cap at the top level, which is where the reference puts them). They
+ * were previously absent from the sub-transaction path for every level, parent included (A-HIGH-11).
  *
  * <p><b>Side-effect free.</b> The Conway delegate mutates the map it is handed, but that map is a
  * private per-call copy of the resolved entries — the caller's {@link UtxoView} is never touched.
@@ -322,6 +331,26 @@ public final class DijkstraLedgerValidator {
     validateWithSubTransactions(decoded, conway, witnessSet);
   }
 
+  /**
+   * The size the min-fee and {@code maxTxSize} rules are charged against — the ledger's {@code
+   * toCBORForSizeComputation} (Alonzo {@code Tx.hs}):
+   *
+   * <pre>{@code encodeListLen 3 <> encCBOR body <> encCBOR wits
+   *                         <> encodeNullStrictMaybe encCBOR auxData}</pre>
+   *
+   * a <b>fixed 3-element</b> {@code [body, wits, aux/null]}, reconstructed byte-exactly from the
+   * preserved component bytes. This is the <em>same</em> convention (and the same construction) as
+   * bean-Conway's {@code ConwayBlockBody.BlockTransaction#size()}, whose javadoc states it: the size
+   * base <b>excludes</b> the deprecated {@code is_valid} and <b>always</b> carries the auxiliary slot
+   * (CBOR {@code null} when there is none).
+   *
+   * <p>So a transaction submitted in the 4-element mempool form ({@code [body, wits, true, aux]}) is
+   * charged one byte <em>less</em> than its own wire length, and both arities of the same transaction
+   * are charged identically — which is the reference behaviour, not a discount: upstream computes the
+   * size from {@code toCBORForSizeComputation} precisely so the deprecated flag cannot move the fee.
+   * (A Dijkstra block-form transaction is the 3-element shape, so for it the base is the wire length.)
+   * Pinned by {@code DijkstraStrictDecodeTest#bothMempoolArityFormsAreChargedTheSameSizeBase}.
+   */
   private static long canonicalStandaloneSize(DijkstraTx.DecodedTransaction decoded) {
     CborWriter writer =
         new CborWriter()
@@ -402,6 +431,12 @@ public final class DijkstraLedgerValidator {
     LedgerValidator parentValidator = conwayValidator(parentResolved);
     parentValidator.requireFeeAndSize(parentConway, canonicalStandaloneSize(decoded));
     parentValidator.requireInputsAndWitnesses(parentConway, parentWits);
+    // A-HIGH-11: requireInputsAndWitnesses is UTXO+UTXOW only — its own javadoc scopes itself away
+    // from "the size/min-UTxO/network admission rules", which live in applyTransaction and which this
+    // path never reaches. Without the call below, attaching ANY sub-transaction turned the parent's
+    // min-UTxO / maxValueSize / network-id rules off, so a parent that was rejected standalone was
+    // accepted the moment it carried key 23. Run them here, for the parent AND for every sub level.
+    requireLevelAdmissionRules(parentValidator, parentConway, parentWits, true);
 
     // Per-level UTXO + UTXOW for each sub-transaction, against the SAME read-only view. Each sub-tx
     // is folded with its own guards and validated against its own body id; a sub-tx witness novelty
@@ -418,7 +453,11 @@ public final class DijkstraLedgerValidator {
       Transaction subConway = withGuards(sub.body());
       requireState(subConway);
       Map<Transaction.Input, UtxoEntry> subResolved = resolveInputs(subConway);
-      conwayValidator(subResolved).requireInputsAndWitnesses(subConway, subWits);
+      LedgerValidator subValidator = conwayValidator(subResolved);
+      subValidator.requireInputsAndWitnesses(subConway, subWits);
+      // The sub level's own share of the admission rules (SubUtxo.hs runs the output rules at every
+      // level; the fee/size, ex-unit and collateral rules are the parent's alone — see below).
+      requireLevelAdmissionRules(subValidator, subConway, subWits, false);
       subConways.add(subConway);
     }
 
@@ -548,6 +587,214 @@ public final class DijkstraLedgerValidator {
                 + ")");
       }
     }
+  }
+
+  /**
+   * The UTXO admission rules <b>every level</b> of a sub-transaction hierarchy must still pass —
+   * everything the reference rules check beyond inputs-exist, witnessing and the (aggregate) value
+   * conservation. Without this, {@link #validateWithSubTransactions} ran {@code
+   * requireInputsAndWitnesses} only, whose javadoc explicitly scopes itself away from "value
+   * conservation, the size/min-UTxO/network admission rules" — so carrying a {@code
+   * sub_transactions} key switched those rules off for the whole hierarchy, <em>including the
+   * parent</em> (A-HIGH-11).
+   *
+   * <p>Which rule belongs to which level is taken from the reference at {@link PinnedCddl#COMMIT}:
+   *
+   * <ul>
+   *   <li><b>every level</b> — {@code Dijkstra/Rules/SubUtxo.hs} {@code dijkstraSubUtxoTransition}
+   *       runs {@code Babbage.validateOutputTooSmallUTxO} (min-UTxO), {@code
+   *       Alonzo.validateOutputTooBigUTxO} ({@code maxValSize}), {@code Shelley.validateWrongNetwork}
+   *       (output addresses) and {@code Alonzo.validateWrongNetworkInTxBody} — the same output rules
+   *       the top-level {@code Dijkstra/Rules/Utxo.hs} {@code dijkstraUtxoTransition} runs;
+   *   <li><b>top level only</b> — {@code validateMaxTxSizeUTxO} + {@code validateFeeTooSmallUTxO}
+   *       (already applied via {@link LedgerValidator#requireFeeAndSize} on the parent), {@code
+   *       Alonzo.validateExUnitsTooBigUTxO} and {@code Alonzo.validateTooManyCollateralInputs}. A
+   *       {@code sub_transaction_body} carries no fee (key 2) and no collateral (13/16/17) at all —
+   *       {@link DijkstraTx#decodeBody} rejects them by presence — so those rules have no sub-level
+   *       subject, exactly as the reference has none.
+   * </ul>
+   *
+   * <p>{@code validateWrongNetworkWithdrawal} is covered for free: a withdrawal at any level of a
+   * hierarchy is refused outright by {@link #requireNoUncheckedWithdrawals} (#204), so no level here
+   * carries one. {@code validateOutputBootAddrAttrsTooBig} and the Dijkstra-only {@code
+   * validateBatchCollateral} / {@code validateNoPtrInCollateralReturn} are not implemented on
+   * <em>either</em> bean path (the single-level Conway path does not run them either), so they stay
+   * out of scope here rather than becoming a sub-tx-only divergence.
+   *
+   * <p>The output / network / collateral-count rules are enforced here rather than delegated because
+   * Conway keeps them private inside {@code applyTransaction}, which this path must not call — doing
+   * so would impose <em>per-level</em> value conservation, while Dijkstra conserves in the aggregate.
+   * They are deliberate mirrors of {@code LedgerValidator.requireMinUtxo} / {@code requireValueSize}
+   * / {@code requireNetwork} / {@code requireBodyNetworkId} / {@code requireCollateralInputs},
+   * including their structured {@link ConwayApplyTxErr} payloads and their message text.
+   *
+   * <p>// CLAUDE: when ledger-conway grows a public "admission rules" seam (the same set {@code
+   * applyTransaction} runs between conservation and apply), delete these mirrors and call it, so the
+   * two eras cannot drift apart. That seam is a ledger-conway change and was out of scope here.
+   */
+  private void requireLevelAdmissionRules(
+      LedgerValidator levelValidator, Transaction level, WitnessSet levelWits, boolean topLevel) {
+    requireMinUtxo(level);
+    requireValueSize(level);
+    requireNetwork(level);
+    requireBodyNetworkId(level);
+    if (topLevel) {
+      levelValidator.requireExUnits(level, levelWits);
+      requireCollateralInputs(level);
+    }
+    requireStatelessGovernance(levelValidator, level);
+  }
+
+  /**
+   * Mirror of Conway's {@code requireMinUtxo} ({@code Babbage.validateOutputTooSmallUTxO}): each
+   * output must hold at least {@code (160 + serializedSize) * coinsPerUtxoByte}. A no-op without
+   * protocol parameters (the bare test path).
+   */
+  private void requireMinUtxo(Transaction level) {
+    if (pparams == null || pparams.coinsPerUtxoByte() <= 0) {
+      return;
+    }
+    for (Transaction.Output output : level.outputs()) {
+      long minCoin = pparams.minUtxo(output.serializedSize());
+      if (output.value().coin() < minCoin) {
+        throw new ValidationException(
+            "output below min-UTxO ("
+                + output.value().coin()
+                + " < "
+                + minCoin
+                + ") in tx "
+                + idHex(level.txId()),
+            new ConwayApplyTxErr.BabbageOutputTooSmall(
+                List.of(
+                    new ConwayApplyTxErr.BabbageOutputTooSmall.Entry(
+                        structuredOutput(output), minCoin))));
+      }
+    }
+  }
+
+  /**
+   * Mirror of Conway's {@code requireValueSize} ({@code Alonzo.validateOutputTooBigUTxO}): no
+   * output's <em>value</em> may serialize to more than {@code maxValSize} bytes. The recorded wire
+   * size is a lower bound on the canonical size, so only a wire form over the limit is re-encoded
+   * exactly ({@link MaryValueEncoder}) — a padded-but-canonically-small value is still accepted, as
+   * upstream does.
+   */
+  private void requireValueSize(Transaction level) {
+    if (pparams == null || pparams.maxValSize() <= 0) {
+      return;
+    }
+    for (Transaction.Output output : level.outputs()) {
+      if (output.valueSize() <= pparams.maxValSize()) {
+        continue;
+      }
+      int canonical = MaryValueEncoder.encodedSize(output.value());
+      if (canonical > pparams.maxValSize()) {
+        throw new ValidationException(
+            "output value "
+                + canonical
+                + " bytes (canonical) exceeds maxValueSize "
+                + pparams.maxValSize()
+                + " (OutputTooBigUTxO) in tx "
+                + idHex(level.txId()),
+            new ConwayApplyTxErr.OutputTooBig(List.of(structuredOutput(output))));
+      }
+    }
+  }
+
+  /**
+   * Mirror of Conway's {@code requireNetwork} ({@code Shelley.validateWrongNetwork}): every output
+   * address must be on the configured network. The withdrawal half of the Conway rule has no subject
+   * here — a withdrawal at any level is refused by {@link #requireNoUncheckedWithdrawals}. Skipped
+   * when no network is configured.
+   */
+  private void requireNetwork(Transaction level) {
+    if (networkId < 0) {
+      return;
+    }
+    for (Transaction.Output output : level.outputs()) {
+      int net = Addresses.networkId(output.address());
+      if (net >= 0 && net != networkId) {
+        throw new ValidationException(
+            "output on wrong network ("
+                + net
+                + " != "
+                + networkId
+                + ") in tx "
+                + idHex(level.txId()),
+            new ConwayApplyTxErr.WrongNetwork(networkId, List.of(output.address())));
+      }
+    }
+  }
+
+  /**
+   * Mirror of Conway's {@code requireBodyNetworkId} ({@code Alonzo.validateWrongNetworkInTxBody}):
+   * the body's declared {@code network_id} (key 15 — permitted in a {@code sub_transaction_body}
+   * too), when present, must equal the configured network.
+   */
+  private void requireBodyNetworkId(Transaction level) {
+    if (networkId < 0 || level.networkId() < 0) {
+      return;
+    }
+    if (level.networkId() != networkId) {
+      throw new ValidationException(
+          "tx body on wrong network ("
+              + level.networkId()
+              + " != "
+              + networkId
+              + ") in tx "
+              + idHex(level.txId()));
+    }
+  }
+
+  /**
+   * Mirror of Conway's {@code requireCollateralInputs} ({@code
+   * Alonzo.validateTooManyCollateralInputs}) — top level only, since a {@code sub_transaction_body}
+   * cannot carry collateral at all.
+   */
+  private void requireCollateralInputs(Transaction level) {
+    if (pparams == null || pparams.maxCollateralInputs() <= 0) {
+      return;
+    }
+    int n = level.collateral().inputs().size();
+    if (n > pparams.maxCollateralInputs()) {
+      throw new ValidationException(
+          "too many collateral inputs ("
+              + n
+              + " > "
+              + pparams.maxCollateralInputs()
+              + ", TooManyCollateralInputs) in tx "
+              + idHex(level.txId()),
+          new ConwayApplyTxErr.TooManyCollateralInputs(pparams.maxCollateralInputs(), n));
+    }
+  }
+
+  /**
+   * The stateless GOV subset Conway's {@code applyTransaction} runs on every transaction — the
+   * proposal deposit / reward-account network / return-account registration checks and the
+   * disallowed-voter check — reached through the public {@link
+   * LedgerValidator#requireParentStateRules} seam, which exposes exactly those two rules.
+   *
+   * <p>That seam also re-runs <em>single-level</em> value conservation for a pool-registering
+   * transaction (its deposit depends on the registered-pool set). Per-level conservation is wrong on
+   * this path — Dijkstra conserves in the <b>aggregate</b>, so a level need not balance on its own —
+   * so a level carrying a pool registration is skipped here. That is the <em>same</em> carve-out
+   * {@link #requireAggregateConservation} already takes for a pool registration, for the same reason,
+   * and it is deliberately a skip and not a refusal: it can only ever under-check a level, never
+   * false-reject one. A pool registration combined with a governance action in one level of a
+   * hierarchy therefore keeps the GOV subset deferred, exactly as its ADA equality is.
+   */
+  private static void requireStatelessGovernance(
+      LedgerValidator levelValidator, Transaction level) {
+    if (level.certificates().poolRegistration()) {
+      return;
+    }
+    levelValidator.requireParentStateRules(level);
+  }
+
+  /** The structured-error projection of an output (mirrors Conway's {@code structuredOutput}). */
+  private static ConwayApplyTxErr.OutputTooBig.Output structuredOutput(Transaction.Output output) {
+    return new ConwayApplyTxErr.OutputTooBig.Output(
+        output.address(), output.value().coin(), output.value().multiAsset());
   }
 
   private static List<Transaction> allLevels(Transaction parent, List<Transaction> subs) {

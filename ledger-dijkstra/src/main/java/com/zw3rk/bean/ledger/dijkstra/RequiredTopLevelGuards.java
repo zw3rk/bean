@@ -91,7 +91,9 @@ public record RequiredTopLevelGuards(List<Entry> entries) {
    * Decode the raw {@code required_top_level_guards} value CBOR (the bytes {@link
    * DijkstraTransaction#requiredTopLevelGuards()} preserves) into the typed form. The value is a
    * non-empty map from a {@code credential} ({@code [type, hash]}) to {@code plutus_data} or {@code
-   * nil}. An empty map is rejected (the CDDL {@code {+ ...}}).
+   * nil}. An empty map is rejected (the CDDL {@code {+ ...}}), a malformed {@code credential} key
+   * throws ({@link DijkstraCredentials} enforces its arity and type tag), and the raw item must be
+   * consumed in full.
    */
   public static RequiredTopLevelGuards decode(byte[] rawGuards) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawGuards));
@@ -101,7 +103,7 @@ public record RequiredTopLevelGuards(List<Entry> entries) {
     long i = 0;
     while (indef ? !r.tryReadBreak() : i < n) {
       i++;
-      Credential credential = decodeCredential(r);
+      Credential credential = DijkstraCredentials.decode(r);
       Optional<byte[]> datum;
       if (r.peekMajorType() == 7) {
         r.readNull(); // plutus_data = nil
@@ -115,14 +117,10 @@ public record RequiredTopLevelGuards(List<Entry> entries) {
       throw new IllegalStateException(
           "required_top_level_guards (body key 24) must be a non-empty map");
     }
+    if (r.hasRemaining()) {
+      throw new IllegalStateException(
+          "trailing bytes after required_top_level_guards (body key 24)");
+    }
     return new RequiredTopLevelGuards(entries);
-  }
-
-  /** credential = [0, addr_keyhash] / [1, script_hash]. */
-  private static Credential decodeCredential(CborReader r) {
-    r.readArrayHeader(); // [type, hash]
-    long type = r.readUInt();
-    byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-    return new Credential(type == 1, hash);
   }
 }
