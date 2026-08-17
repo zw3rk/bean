@@ -21,10 +21,13 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.CRC32;
@@ -81,17 +84,31 @@ import java.util.zip.CRC32;
  * <b>last-write-wins</b> (the newest complete record); an EB at a given point is immutable, so that
  * is a rewrite of identical content.
  *
- * <p><b>Concurrency.</b> {@link #put} is {@code synchronized} (append + fsync + index publish under
- * the monitor); {@link #get} is lock-free — it reads an index entry (published only after the
- * record's {@code fsync}) and does a positional {@link FileChannel} read, which does not disturb
- * the append offset. {@code byte[]} in and out are defensively copied by construction: {@code put}
- * serialises the caller's bytes into the record, and {@code get} materialises fresh arrays from
- * disk.
+ * <p><b>Retention.</b> {@link #pruneBelow} drops every record announced below a horizon slot and
+ * <em>reclaims the disk</em> by rewriting the survivors, so a long-running Leios node's sidecar and
+ * its in-memory index stay bounded instead of growing monotonically for the process lifetime. The
+ * horizon has the same meaning as {@link ImmutableDb#pruneBelow}'s and comes from the same {@link
+ * RetentionPolicy#horizonSlot}, so block history and EB history retire together (the boot re-fold
+ * only ever reads EB txs for blocks the {@link ImmutableDb} still holds). Granularity is one
+ * record, not one segment, so unlike the block store nothing rounds up.
+ *
+ * <p><b>Concurrency.</b> {@link #put} and {@link #pruneBelow} are {@code synchronized} (append /
+ * rewrite + fsync + index publish under the monitor); {@link #get} is lock-free — it reads the
+ * {@code (channel, index)} pair as ONE immutable snapshot (so it can never pair a rewritten file
+ * with pre-rewrite offsets), takes an index entry (published only after the record's {@code fsync})
+ * and does a positional {@link FileChannel} read, which does not disturb the append offset. A read
+ * that lands on the channel a concurrent prune has just replaced retries against the fresh
+ * snapshot, bounded so a real bug cannot spin. {@code byte[]} in and out are defensively copied by
+ * construction: {@code put} serialises the caller's bytes into the record, and {@code get}
+ * materialises fresh arrays from disk.
  */
 public final class EbTxStore implements AutoCloseable {
 
   /** The single append-only data file inside the store directory. */
   public static final String DATA_FILE = "eb-txs.dat";
+
+  /** The staging name a {@link #pruneBelow} rewrite publishes from (never a live read target). */
+  static final String COMPACTING_FILE = DATA_FILE + ".compacting";
 
   private static final int MAGIC_V1 = 0x45425458; // "EBTX" — legacy, slot-keyed (read-only)
   private static final int MAGIC = 0x45425432; // "EBT2" — (slot, ebHash)-keyed
@@ -108,12 +125,19 @@ public final class EbTxStore implements AutoCloseable {
   /** The index key: an EB's announce slot plus its hash (hex; empty for a legacy v1 record). */
   private record EbKey(long slot, String ebHashHex) {}
 
+  /**
+   * The open data file paired with the index whose offsets describe it. Read as ONE reference by
+   * the lock-free {@link #get}, and replaced wholesale by {@link #pruneBelow}'s rewrite, so a
+   * reader can never combine a rewritten file with stale offsets. The index maps {@code (slot,
+   * ebHash) → {offset, byteLen}} of the latest complete record — never the tx bytes themselves.
+   */
+  private record Snapshot(FileChannel channel, ConcurrentHashMap<EbKey, long[]> index) {}
+
   private final Path dir;
   private final Path dataFile;
-  private final FileChannel channel;
 
-  /** (slot, ebHash) → {offset, byteLen} of its latest complete record. Never holds the tx bytes. */
-  private final ConcurrentHashMap<EbKey, long[]> index = new ConcurrentHashMap<>();
+  /** Written only under {@code this} (open / prune); read without the monitor by {@link #get}. */
+  private volatile Snapshot snapshot;
 
   /**
    * The append cursor: byte offset of the end of the last complete record (guarded by {@code
@@ -127,13 +151,18 @@ public final class EbTxStore implements AutoCloseable {
     this.dataFile = dir.resolve(DATA_FILE);
     try {
       Files.createDirectories(dir);
-      this.channel =
+      // A prune interrupted before its atomic publish leaves this staging file behind; it is never
+      // a read target, so drop it before opening (the live file is still the pre-prune one).
+      Files.deleteIfExists(dir.resolve(COMPACTING_FILE));
+      FileChannel opened =
           FileChannel.open(
               dataFile,
               StandardOpenOption.CREATE,
               StandardOpenOption.READ,
               StandardOpenOption.WRITE);
-      this.writeOffset = scan();
+      Snapshot opening = new Snapshot(opened, new ConcurrentHashMap<>());
+      this.writeOffset = scan(opening);
+      this.snapshot = opening;
     } catch (IOException e) {
       throw new StorageException("opening EbTxStore at " + dir + " failed", e);
     }
@@ -151,15 +180,16 @@ public final class EbTxStore implements AutoCloseable {
       throw new StorageException("implausible EB hash length " + hash.length + " at slot " + slot);
     }
     byte[] record = encode(slot, hash, txBodies);
+    Snapshot current = snapshot;
     try {
       long offset = writeOffset;
       ByteBuffer buf = ByteBuffer.wrap(record);
       while (buf.hasRemaining()) {
-        offset += channel.write(buf, offset);
+        offset += current.channel().write(buf, offset);
       }
-      channel.force(true); // durability is the whole point — the record must survive a crash
+      current.channel().force(true); // durability is the point — the record must survive a crash
       writeOffset = offset;
-      index.put(key(slot, hash), new long[] {writeOffset - record.length, record.length});
+      current.index().put(key(slot, hash), new long[] {writeOffset - record.length, record.length});
     } catch (IOException e) {
       throw new StorageException("appending EB tx bodies at slot " + slot + " to " + dir, e);
     }
@@ -185,24 +215,35 @@ public final class EbTxStore implements AutoCloseable {
   }
 
   private Optional<List<byte[]>> read(EbKey key, long slot) {
-    long[] loc = index.get(key);
-    if (loc == null) {
-      return Optional.empty();
-    }
-    try {
-      ByteBuffer buf = ByteBuffer.allocate((int) loc[1]);
-      long pos = loc[0];
-      while (buf.hasRemaining()) {
-        int n = channel.read(buf, pos);
-        if (n < 0) {
-          return Optional.empty(); // truncated under us — treat as absent
-        }
-        pos += n;
+    for (int attempt = 0; ; attempt++) {
+      Snapshot current = snapshot; // the (channel, offsets) pair — always read as one
+      long[] loc = current.index().get(key);
+      if (loc == null) {
+        return Optional.empty();
       }
-      buf.flip();
-      return Optional.of(decode(buf, slot));
-    } catch (IOException e) {
-      throw new StorageException("reading EB tx bodies at slot " + slot + " from " + dir, e);
+      try {
+        ByteBuffer buf = ByteBuffer.allocate((int) loc[1]);
+        long pos = loc[0];
+        while (buf.hasRemaining()) {
+          int n = current.channel().read(buf, pos);
+          if (n < 0) {
+            return Optional.empty(); // truncated under us — treat as absent
+          }
+          pos += n;
+        }
+        buf.flip();
+        return Optional.of(decode(buf, slot));
+      } catch (java.nio.channels.ClosedChannelException replaced) {
+        // A concurrent pruneBelow published a rewritten file and closed this one; retry against the
+        // fresh snapshot, which carries the surviving records at their new offsets. An unchanged
+        // snapshot means the STORE was closed, not the file replaced — nothing to retry against.
+        if (current == snapshot || attempt >= 16) {
+          throw new StorageException(
+              "reading EB tx bodies at slot " + slot + " from " + dir, replaced);
+        }
+      } catch (IOException e) {
+        throw new StorageException("reading EB tx bodies at slot " + slot + " from " + dir, e);
+      }
     }
   }
 
@@ -211,12 +252,12 @@ public final class EbTxStore implements AutoCloseable {
    * lock-free index check, no disk read).
    */
   public boolean contains(long slot, byte[] ebHash) {
-    return index.containsKey(key(slot, ebHash == null ? new byte[0] : ebHash));
+    return snapshot.index().containsKey(key(slot, ebHash == null ? new byte[0] : ebHash));
   }
 
   /** Number of distinct (slot, EB hash) records stored. */
   public long size() {
-    return index.size();
+    return snapshot.index().size();
   }
 
   private static EbKey key(long slot, byte[] ebHash) {
@@ -228,13 +269,89 @@ public final class EbTxStore implements AutoCloseable {
     return writeOffset;
   }
 
+  /**
+   * Retire EB history older than {@code horizonSlot}: drop every record whose announce slot is
+   * strictly below it — from the in-memory index <em>and</em> from disk — returning the number of
+   * records removed. Same horizon semantics as {@link ImmutableDb#pruneBelow}, so both stores can
+   * be driven from one {@link RetentionPolicy}/{@link Pruner} tick.
+   *
+   * <p>The surviving records are copied <b>verbatim</b> (magic, CRC and all, in file order) into a
+   * staging file which is fsynced and then {@link StandardCopyOption#ATOMIC_MOVE}d over the live
+   * name, so a crash mid-prune leaves the previous complete file in place — never a half-rewritten
+   * one. The reopened channel and the rebuilt offset index are published as one {@link Snapshot};
+   * the superseded channel is closed only after that publication, and a reader caught on it retries.
+   * A prune that would remove nothing is a no-op (no rewrite, no fsync), so ticking often is cheap.
+   */
+  public synchronized long pruneBelow(long horizonSlot) {
+    Snapshot current = snapshot;
+    List<Map.Entry<EbKey, long[]>> survivors = new ArrayList<>();
+    long removed = 0;
+    for (Map.Entry<EbKey, long[]> entry : current.index().entrySet()) {
+      if (entry.getKey().slot() < horizonSlot) {
+        removed++;
+      } else {
+        survivors.add(entry);
+      }
+    }
+    if (removed == 0) {
+      return 0;
+    }
+    survivors.sort(Comparator.comparingLong(e -> e.getValue()[0])); // preserve file order
+    Path staging = dir.resolve(COMPACTING_FILE);
+    try {
+      try (FileChannel out =
+          FileChannel.open(
+              staging,
+              StandardOpenOption.CREATE,
+              StandardOpenOption.WRITE,
+              StandardOpenOption.TRUNCATE_EXISTING)) {
+        long at = 0;
+        for (Map.Entry<EbKey, long[]> survivor : survivors) {
+          long from = survivor.getValue()[0];
+          ByteBuffer record = readAt(current.channel(), from, (int) survivor.getValue()[1]);
+          if (record == null) {
+            throw new StorageException(
+                "EB record at offset " + from + " vanished during prune in " + dir);
+          }
+          while (record.hasRemaining()) {
+            at += out.write(record, at);
+          }
+        }
+        out.force(true); // the survivors must be durable before the rename that publishes them
+      }
+      Files.move(
+          staging, dataFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+      forceDirectory(dir);
+      FileChannel reopened =
+          FileChannel.open(dataFile, StandardOpenOption.READ, StandardOpenOption.WRITE);
+      Snapshot rewritten = new Snapshot(reopened, new ConcurrentHashMap<>());
+      writeOffset = scan(rewritten); // index the survivors at their new offsets BEFORE publishing
+      snapshot = rewritten;
+      current.channel().close(); // only now: a reader caught on it retries on the fresh snapshot
+    } catch (IOException e) {
+      throw new StorageException(
+          "pruning EB tx bodies below slot " + horizonSlot + " in " + dir, e);
+    }
+    return removed;
+  }
+
   @Override
   public void close() {
+    Snapshot current = snapshot;
     try {
-      channel.force(true);
-      channel.close();
+      current.channel().force(true);
+      current.channel().close();
     } catch (IOException e) {
       throw new StorageException("closing EbTxStore at " + dir + " failed", e);
+    }
+  }
+
+  /** fsync the store directory so the prune's rename is durable, where the filesystem allows it. */
+  private static void forceDirectory(Path directory) {
+    try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
+      channel.force(true);
+    } catch (IOException | RuntimeException unsupported) {
+      // directory fsync unavailable on this filesystem — the atomic rename still stands
     }
   }
 
@@ -296,11 +413,13 @@ public final class EbTxStore implements AutoCloseable {
    * crash tail) and truncates the file to that offset, so the store's on-disk state and its index
    * always agree and the next append lands cleanly.
    */
-  private long scan() throws IOException {
+  private static long scan(Snapshot target) throws IOException {
+    FileChannel channel = target.channel();
+    ConcurrentHashMap<EbKey, long[]> index = target.index();
     long fileSize = channel.size();
     long offset = 0;
     while (offset + V1_HEADER_LEN + CRC_LEN <= fileSize) {
-      ByteBuffer magicSlot = readAt(offset, 4 + 8);
+      ByteBuffer magicSlot = readAt(channel, offset, 4 + 8);
       if (magicSlot == null) {
         break;
       }
@@ -313,7 +432,7 @@ public final class EbTxStore implements AutoCloseable {
       byte[] ebHash = new byte[0];
       long cursor = offset + 4 + 8;
       if (magic == MAGIC) {
-        ByteBuffer hashLenBuf = readAt(cursor, 4);
+        ByteBuffer hashLenBuf = readAt(channel, cursor, 4);
         if (hashLenBuf == null) {
           break;
         }
@@ -321,7 +440,7 @@ public final class EbTxStore implements AutoCloseable {
         if (hashLen < 0 || hashLen > MAX_EB_HASH_LEN || cursor + 4 + hashLen > fileSize) {
           break; // implausible hash length ⇒ a half-written record
         }
-        ByteBuffer hashBuf = readAt(cursor + 4, hashLen);
+        ByteBuffer hashBuf = readAt(channel, cursor + 4, hashLen);
         if (hashBuf == null) {
           break;
         }
@@ -332,7 +451,7 @@ public final class EbTxStore implements AutoCloseable {
       if (cursor + 4 + CRC_LEN > fileSize) {
         break;
       }
-      ByteBuffer countBuf = readAt(cursor, 4);
+      ByteBuffer countBuf = readAt(channel, cursor, 4);
       if (countBuf == null) {
         break;
       }
@@ -347,7 +466,7 @@ public final class EbTxStore implements AutoCloseable {
           torn = true;
           break;
         }
-        ByteBuffer lenBuf = readAt(pos, 4);
+        ByteBuffer lenBuf = readAt(channel, pos, 4);
         if (lenBuf == null) {
           torn = true;
           break;
@@ -364,8 +483,8 @@ public final class EbTxStore implements AutoCloseable {
       }
       // Verify the CRC over slot..last-tx-byte before trusting the record.
       int bodyLen = (int) (pos - (offset + 4));
-      ByteBuffer body = readAt(offset + 4, bodyLen);
-      ByteBuffer crcBuf = readAt(pos, CRC_LEN);
+      ByteBuffer body = readAt(channel, offset + 4, bodyLen);
+      ByteBuffer crcBuf = readAt(channel, pos, CRC_LEN);
       if (body == null || crcBuf == null) {
         break;
       }
@@ -387,7 +506,7 @@ public final class EbTxStore implements AutoCloseable {
   }
 
   /** Read exactly {@code len} bytes at {@code pos} into a flipped buffer, or null on short read. */
-  private ByteBuffer readAt(long pos, int len) throws IOException {
+  private static ByteBuffer readAt(FileChannel channel, long pos, int len) throws IOException {
     ByteBuffer buf = ByteBuffer.allocate(len);
     long at = pos;
     while (buf.hasRemaining()) {

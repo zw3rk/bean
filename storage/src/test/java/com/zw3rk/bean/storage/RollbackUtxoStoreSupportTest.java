@@ -297,6 +297,70 @@ final class RollbackUtxoStoreSupportTest {
     }
   }
 
+  // ---- the open-handle registry -----------------------------------------------------------------
+  // The registry used to be a ThreadLocal list: SecureDirectory registered on the OPENING thread
+  // and close() removed from the CLOSING thread's list. A cross-thread open/close (a settler, a
+  // shutdown hook, any executor) therefore stranded the closed handle — and its whole Path graph —
+  // in the opener's list for that thread's lifetime, and left crashAtForTest's durability model
+  // modelling a directory that was already closed.
+
+  @Test
+  void aDirectoryClosedOnAnotherThreadLeavesNoStrandedRegistration() throws Exception {
+    Path root = temporaryDirectory.resolve("cross-thread");
+    Files.createDirectories(root);
+    int before = RollbackUtxoStoreSupport.openDirectoryCountForTest();
+
+    // Open on one thread...
+    java.util.concurrent.atomic.AtomicReference<RollbackUtxoStoreSupport.SecureDirectory> handle =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    Thread opener =
+        new Thread(() -> handle.set(RollbackUtxoStoreSupport.SecureDirectory.open(root)), "opener");
+    opener.start();
+    opener.join();
+    assertEquals(
+        before + 1,
+        RollbackUtxoStoreSupport.openDirectoryCountForTest(),
+        "an open handle is visible from every thread, not only its opener");
+
+    // ...and close it on another.
+    Thread closer = new Thread(() -> handle.get().close(), "closer");
+    closer.start();
+    closer.join();
+
+    // Observed from a THIRD thread (and from the test thread) the handle must be fully deregistered.
+    java.util.concurrent.atomic.AtomicInteger fromElsewhere =
+        new java.util.concurrent.atomic.AtomicInteger(-1);
+    Thread observer =
+        new Thread(
+            () -> fromElsewhere.set(RollbackUtxoStoreSupport.openDirectoryCountForTest()),
+            "observer");
+    observer.start();
+    observer.join();
+    assertEquals(
+        before,
+        RollbackUtxoStoreSupport.openDirectoryCountForTest(),
+        "a cross-thread close must deregister the handle, not strand it");
+    assertEquals(before, fromElsewhere.get(), "and it is deregistered for every thread");
+  }
+
+  @Test
+  void aSameThreadOpenAndCloseStillBalancesTheRegistry() {
+    Path root = temporaryDirectory.resolve("same-thread");
+    try {
+      Files.createDirectories(root);
+    } catch (java.io.IOException failure) {
+      throw new java.io.UncheckedIOException(failure);
+    }
+    int before = RollbackUtxoStoreSupport.openDirectoryCountForTest();
+    RollbackUtxoStoreSupport.SecureDirectory directory =
+        RollbackUtxoStoreSupport.SecureDirectory.open(root);
+    assertEquals(before + 1, RollbackUtxoStoreSupport.openDirectoryCountForTest());
+    directory.close();
+    assertEquals(before, RollbackUtxoStoreSupport.openDirectoryCountForTest());
+    directory.close(); // idempotent: a second close must not double-deregister anything
+    assertEquals(before, RollbackUtxoStoreSupport.openDirectoryCountForTest());
+  }
+
   private static byte[] filled(int size, int marker) {
     byte[] bytes = new byte[size];
     Arrays.fill(bytes, (byte) marker);

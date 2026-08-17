@@ -123,6 +123,14 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
   private volatile long highestFlushedSlot;
 
   /**
+   * Test seam for {@link #scanLive}'s two source captures: invoked in the gap between the memtable
+   * snapshot and the run-list read, so a test can land a whole concurrent {@link #flush} in exactly
+   * that window and prove no live entry falls between the two sources. Null in production (one
+   * volatile read per scan attempt).
+   */
+  private volatile Runnable scanLiveCaptureGapHookForTest;
+
+  /**
    * The held single-writer lock (channel + lock), kept for the store's lifetime; see {@link
    * #close}.
    */
@@ -440,16 +448,28 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
    * skipping tombstoned (spent) keys — as {@code (40-byte key, value bytes)}. Used by the
    * by-address query, which has no secondary index and must scan; an O(total live UTxO) pass.
    * Concurrent; retries if a run is reclaimed by compaction mid-scan.
+   *
+   * <p><b>Capture order is load-bearing.</b> The memtable snapshot is taken <em>before</em> the run
+   * list, the opposite of {@link #flush}, which publishes the new run <em>before</em> dropping the
+   * settled keys from the memtable. Taking the run list first would leave a window in which a
+   * concurrent flush publishes its run after the list was captured and drops the same keys before
+   * the memtable is snapshotted — the just-flushed live entries would be in neither source and the
+   * whole scan would silently omit them (an incomplete by-address UTxO answer, with no {@code
+   * IllegalStateException} for the retry below to catch). With this order a flush in the same gap
+   * makes an entry appear in <em>both</em> sources, which the same-key dedup in the merge already
+   * collapses (memtable rank 0 wins). Mirrors {@link #lookup}'s memtable-first order.
    */
   public void scanLive(java.util.function.BiConsumer<byte[], byte[]> visitor) {
     for (int attempt = 0; ; attempt++) {
       try {
+        List<MemTable.KeyLookup> memSnapshot = memtable.snapshotSorted();
+        captureGapHookForTest();
         List<RunRef> rs = runs.get();
         PriorityQueue<ScanCursor> pq =
             new PriorityQueue<>(
                 Comparator.<ScanCursor, byte[]>comparing(ScanCursor::key, UtxoRun::compareKey)
                     .thenComparingInt(ScanCursor::rank));
-        ScanCursor mem = new MemCursor(memtable.snapshotSorted()); // rank 0 = newest
+        ScanCursor mem = new MemCursor(memSnapshot); // rank 0 = newest
         if (mem.has()) {
           pq.add(mem);
         }
@@ -484,6 +504,18 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
           throw reclaimed;
         }
       }
+    }
+  }
+
+  /** Install (or clear, with {@code null}) the {@link #scanLiveCaptureGapHookForTest} seam. */
+  void setScanLiveCaptureGapHookForTest(Runnable hook) {
+    this.scanLiveCaptureGapHookForTest = hook;
+  }
+
+  private void captureGapHookForTest() {
+    Runnable hook = scanLiveCaptureGapHookForTest;
+    if (hook != null) {
+      hook.run();
     }
   }
 
@@ -571,6 +603,11 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
   /**
    * Flush every memtable entry written at or before {@code settledSlot} into a new run and drop
    * them from the heap. Returns the new run, or {@code null} if nothing was settled. Single writer.
+   *
+   * <p>Publication order is PUBLISH-THEN-DROP: the run enters {@link #runs} before {@link
+   * MemTable#removeSettled} drops the keys, so a concurrent reader always finds a settled key in at
+   * least one source. {@link #scanLive} captures its two sources in the mirror-image order for the
+   * same reason — see the note there.
    */
   @Override
   public synchronized UtxoRun flush(long settledSlot) throws IOException {

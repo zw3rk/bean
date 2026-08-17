@@ -87,6 +87,14 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
+   * Test seam for {@link #next}'s from-origin cross-store read: invoked between the (empty) settled
+   * read and the volatile-front read, so a test can land a whole first-ever settle in exactly the
+   * window that used to return the chain's SECOND block as its first. Null in production, and only
+   * ever consulted on the from-origin path with an empty settled store.
+   */
+  private volatile Runnable firstBlockOverlapHookForTest;
+
+  /**
    * Era-aware integrity check for one persisted volatile block. Implementations must bind the
    * claimed block/hash/slot identity to the decoded header and body, and require the decoded
    * previous hash to equal {@code expectedParentHash}. Returning {@code false} (or throwing) drops
@@ -1395,16 +1403,39 @@ public final class ChainDb implements AutoCloseable {
     if (afterHash == null) {
       Optional<StoredBlock> first = immutable.next(null);
       if (first.isPresent()) {
-        return first;
+        return first; // the settled store always holds the earliest retained block
       }
+      firstBlockOverlapHookForTest();
+      StoredBlock front;
       synchronized (this) {
-        return Optional.ofNullable(recent.peekFirst());
+        front = recent.peekFirst();
       }
+      // The settled store was empty when we sampled it. During the FIRST-EVER settle a concurrent
+      // settler can, in that gap, append the chain's first block AND remove it from `recent` —
+      // leaving `front` pointing at the SECOND block. Returning that would hand a from-origin
+      // ChainSync peer a block whose prevHash it cannot resolve. APPEND-THEN-REMOVE means the block
+      // that left `recent` is already in the settled store, so re-consult it (the same overlap
+      // handling as {@link #atNumber}); the extra index read costs nothing on the empty-store path
+      // this branch is for, and the non-empty case above never reaches it.
+      Optional<StoredBlock> settledFirst = immutable.next(null);
+      return settledFirst.isPresent() ? settledFirst : Optional.ofNullable(front);
     }
     // Resolve afterHash's block number from the index alone — never materialise its body just to
     // learn its number (PERF-6). Only the successor (which we actually return) is read from disk.
     java.util.OptionalLong fromNo = blockNumberOf(afterHash);
     return fromNo.isEmpty() ? Optional.empty() : atNumber(fromNo.getAsLong() + 1);
+  }
+
+  /** Install (or clear, with {@code null}) the {@link #firstBlockOverlapHookForTest} seam. */
+  void setFirstBlockOverlapHookForTest(Runnable hook) {
+    this.firstBlockOverlapHookForTest = hook;
+  }
+
+  private void firstBlockOverlapHookForTest() {
+    Runnable hook = firstBlockOverlapHookForTest;
+    if (hook != null) {
+      hook.run();
+    }
   }
 
   /**

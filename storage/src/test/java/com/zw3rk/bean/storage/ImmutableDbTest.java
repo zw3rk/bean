@@ -1023,4 +1023,51 @@ final class ImmutableDbTest {
       assertEquals(n - 1, db.tip().orElseThrow().blockNo(), "the tip is never pruned");
     }
   }
+
+  // ---- symlink hardening (STORE-01) -------------------------------------------------------------
+  // The read-only open has always required the `index` sidecar to be a regular non-symlink file;
+  // the WRITABLE open followed a link there. The sidecar is store-owned (writeIndex publishes it by
+  // atomic rename) and the fast open TRUSTS it to skip the authoritative segment scan, so both
+  // postures must refuse a link — a writable open that follows one reads its chain index from
+  // wherever the link points.
+
+  @Test
+  void aSymlinkedIndexSidecarIsRefusedByTheWritableOpenToo(@TempDir Path dir) throws Exception {
+    Path store = dir.resolve("immutable");
+    try (ImmutableDb db = new ImmutableDb(store)) {
+      db.append(0, 100, hash(0), header(0), body(0));
+      db.append(1, 200, hash(1), header(1), body(1));
+    }
+    Path index = store.resolve("index");
+    Path elsewhere = dir.resolve("elsewhere-index");
+    Files.move(index, elsewhere);
+    try {
+      Files.createSymbolicLink(index, elsewhere);
+    } catch (UnsupportedOperationException | java.io.IOException unsupported) {
+      org.junit.jupiter.api.Assumptions.abort("this filesystem cannot create symbolic links");
+      return;
+    }
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new ImmutableDb(store),
+        "a writable open must refuse a symlinked index sidecar, as the read-only open already does");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> ImmutableDb.openReadOnly(store, 10),
+        "the read-only open refuses it too (unchanged)");
+  }
+
+  @Test
+  void aRegularIndexSidecarStillTakesTheFastOpen(@TempDir Path dir) {
+    Path store = dir.resolve("immutable");
+    try (ImmutableDb db = new ImmutableDb(store)) {
+      db.append(0, 100, hash(0), header(0), body(0));
+      db.append(1, 200, hash(1), header(1), body(1));
+    }
+    try (ImmutableDb reopened = new ImmutableDb(store)) {
+      assertEquals(2, reopened.size());
+      assertEquals(
+          0, reopened.recoveryScanCountForTest(), "a regular sidecar is still loaded, not rescanned");
+    }
+  }
 }

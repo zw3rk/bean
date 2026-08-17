@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.channels.FileChannel;
@@ -203,5 +204,44 @@ final class SegmentTest {
     assertNull(failure.get(), () -> "a concurrent reader failed: " + failure.get());
     assertEquals(n, seg.count());
     seg.close();
+  }
+
+  // ---- symlink hardening (STORE-01) -------------------------------------------------------------
+  // The read-only open has always passed NOFOLLOW_LINKS; the WRITABLE open did not, so a symlink
+  // standing where a store-owned segment belongs was followed and settle appends landed wherever it
+  // pointed. Both postures must refuse it; CREATE must still create a genuinely absent segment.
+
+  @Test
+  void aSymlinkedSegmentIsRefusedByBothTheWritableAndReadOnlyOpen(@TempDir Path dir)
+      throws Exception {
+    Path outside = dir.resolve("outside.dat");
+    Files.write(outside, new byte[0]);
+    Path link = dir.resolve("seg-00000000.dat");
+    try {
+      Files.createSymbolicLink(link, outside);
+    } catch (UnsupportedOperationException | java.io.IOException unsupported) {
+      org.junit.jupiter.api.Assumptions.abort("this filesystem cannot create symbolic links");
+      return;
+    }
+    assertThrows(
+        StorageException.class,
+        () -> new Segment(0, link),
+        "the writable open must not follow a symlink standing in for a segment");
+    assertThrows(
+        StorageException.class,
+        () -> new Segment(0, link, true),
+        "the read-only open refuses it too (unchanged)");
+  }
+
+  @Test
+  void anAbsentSegmentIsStillCreatedByTheWritableOpen(@TempDir Path dir) {
+    Path fresh = dir.resolve("seg-00000001.dat");
+    assertFalse(Files.exists(fresh));
+    try (Segment seg = new Segment(1, fresh)) {
+      seg.scan();
+      seg.append(0, 100, hash(0), header(0), body(0));
+      assertEquals(1, seg.count(), "NOFOLLOW_LINKS does not stop CREATE making an absent segment");
+    }
+    assertTrue(Files.isRegularFile(fresh, java.nio.file.LinkOption.NOFOLLOW_LINKS));
   }
 }

@@ -94,7 +94,14 @@ final class Segment implements AutoCloseable {
     this(id, file, false);
   }
 
-  /** Open an existing segment without following links or acquiring write capability. */
+  /**
+   * Open an existing segment without following links, and without acquiring write capability when
+   * {@code readOnly}. Both postures pass {@link LinkOption#NOFOLLOW_LINKS} (STORE-01): a segment is
+   * a store-owned regular file, so a symlink standing where one belongs is a redirection attempt,
+   * not a layout — the writable open must refuse it too, or a settle append would follow it out of
+   * the store directory. With {@code CREATE} this still creates a genuinely absent segment; it only
+   * rejects an existing path that is a link.
+   */
   Segment(int id, Path file, boolean readOnly) {
     this.id = id;
     this.file = file;
@@ -107,7 +114,8 @@ final class Segment implements AutoCloseable {
                   file,
                   StandardOpenOption.CREATE,
                   StandardOpenOption.READ,
-                  StandardOpenOption.WRITE);
+                  StandardOpenOption.WRITE,
+                  LinkOption.NOFOLLOW_LINKS);
     } catch (IOException e) {
       throw new StorageException("opening segment " + file + " failed", e);
     }

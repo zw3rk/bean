@@ -213,6 +213,159 @@ final class EbTxStoreTest {
     }
   }
 
+  // ---- retention (pruneBelow) -------------------------------------------------------------------
+  // Without a retention API the data file and its in-memory (slot, ebHash) → offset index grew
+  // monotonically for the process lifetime: a long-running Leios node's disk and heap climbed
+  // forever with nothing aligning them to ImmutableDb.pruneBelow / RetentionPolicy. These pin the
+  // horizon boundary (strictly-below goes, at-the-horizon stays), that the disk is actually
+  // reclaimed, and that the rewritten file is still a valid scannable store after a restart.
+
+  @Test
+  void pruneBelowDropsRecordsStrictlyBelowTheHorizonAndKeepsTheBoundary(@TempDir Path dir) {
+    Path store = dir.resolve("eb-txs");
+    byte[] atNinetyNine = filled(16, 0x11);
+    byte[] atHundred = filled(24, 0x22);
+    byte[] atHundredOne = filled(32, 0x33);
+    try (EbTxStore w = new EbTxStore(store)) {
+      w.put(99L, EB_A, List.of(atNinetyNine));
+      w.put(100L, EB_A, List.of(atHundred));
+      w.put(101L, EB_B, List.of(atHundredOne));
+      long before = w.dataFileLength();
+
+      assertEquals(1L, w.pruneBelow(100L), "only slot 99 is strictly below the horizon");
+
+      assertEquals(2L, w.size(), "the index drops exactly the pruned record");
+      assertFalse(w.contains(99L, EB_A), "the pruned record is gone from the index");
+      assertTrue(w.get(99L, EB_A).isEmpty(), "the pruned record is unreadable");
+      assertTrue(w.contains(100L, EB_A), "a record AT the horizon is retained");
+      assertArrayEquals(atHundred, w.get(100L, EB_A).orElseThrow().get(0));
+      assertArrayEquals(atHundredOne, w.get(101L, EB_B).orElseThrow().get(0));
+      assertTrue(w.dataFileLength() < before, "the disk is actually reclaimed, not just the index");
+    }
+  }
+
+  @Test
+  void aPrunedStoreReopensWithOnlyTheSurvivorsAndKeepsAppending(@TempDir Path dir) {
+    Path store = dir.resolve("eb-txs");
+    byte[] keep = filled(48, 0x44);
+    try (EbTxStore w = new EbTxStore(store)) {
+      w.put(10L, EB_A, List.of(filled(8, 0x01)));
+      w.put(20L, EB_A, List.of(filled(8, 0x02)));
+      w.put(30L, EB_B, List.of(keep));
+      assertEquals(2L, w.pruneBelow(30L), "slots 10 and 20 retire together");
+      w.put(40L, EB_A, List.of(filled(8, 0x05))); // the append cursor follows the rewritten file
+    }
+    assertFalse(
+        Files.exists(store.resolve(EbTxStore.COMPACTING_FILE)),
+        "the prune's staging file is consumed by its atomic publish");
+    try (EbTxStore r = new EbTxStore(store)) {
+      assertEquals(2L, r.size(), "the rewritten file scans back to exactly the survivors");
+      assertTrue(r.get(10L, EB_A).isEmpty());
+      assertTrue(r.get(20L, EB_A).isEmpty());
+      assertArrayEquals(keep, r.get(30L, EB_B).orElseThrow().get(0), "survivor byte-identical");
+      assertArrayEquals(filled(8, 0x05), r.get(40L, EB_A).orElseThrow().get(0), "post-prune append");
+    }
+  }
+
+  @Test
+  void aPruneWithNothingBelowTheHorizonIsANoOp(@TempDir Path dir) {
+    Path store = dir.resolve("eb-txs");
+    try (EbTxStore w = new EbTxStore(store)) {
+      w.put(500L, EB_A, List.of(filled(16, 0x77)));
+      long before = w.dataFileLength();
+      assertEquals(0L, w.pruneBelow(500L), "the boundary record is not below the horizon");
+      assertEquals(0L, w.pruneBelow(0L), "an empty horizon removes nothing");
+      assertEquals(before, w.dataFileLength(), "a no-op prune does not rewrite the file");
+      assertEquals(1L, w.size());
+      assertArrayEquals(filled(16, 0x77), w.get(500L, EB_A).orElseThrow().get(0));
+    }
+  }
+
+  @Test
+  void pruningEverythingLeavesAnEmptyButUsableStore(@TempDir Path dir) {
+    Path store = dir.resolve("eb-txs");
+    try (EbTxStore w = new EbTxStore(store)) {
+      w.put(1L, EB_A, List.of(filled(8, 0x01)));
+      w.put(2L, EB_B, List.of(filled(8, 0x02)));
+      assertEquals(2L, w.pruneBelow(Long.MAX_VALUE), "every record is below an infinite horizon");
+      assertEquals(0L, w.size());
+      assertEquals(0L, w.dataFileLength(), "the data file is emptied, not left with dead bytes");
+      w.put(3L, EB_A, List.of(filled(8, 0x03)));
+      assertArrayEquals(filled(8, 0x03), w.get(3L, EB_A).orElseThrow().get(0));
+    }
+    try (EbTxStore r = new EbTxStore(store)) {
+      assertEquals(1L, r.size(), "the emptied-then-reappended store reopens cleanly");
+      assertArrayEquals(filled(8, 0x03), r.get(3L, EB_A).orElseThrow().get(0));
+    }
+  }
+
+  @Test
+  void pruneKeepsBothEbsAtARetainedSlotAndDropsBothAtAPrunedOne(@TempDir Path dir) {
+    // The key is (slot, ebHash): a horizon is a slot predicate, so it must retire or retain BOTH
+    // EBs announced at a given slot together — never one of a slot battle's two closures.
+    Path store = dir.resolve("eb-txs");
+    try (EbTxStore w = new EbTxStore(store)) {
+      w.put(70L, EB_A, List.of(filled(8, 0x0A)));
+      w.put(70L, EB_B, List.of(filled(8, 0x0B)));
+      w.put(80L, EB_A, List.of(filled(8, 0x1A)));
+      w.put(80L, EB_B, List.of(filled(8, 0x1B)));
+      assertEquals(2L, w.pruneBelow(80L), "both slot-70 closures retire");
+      assertTrue(w.get(70L, EB_A).isEmpty());
+      assertTrue(w.get(70L, EB_B).isEmpty());
+      assertArrayEquals(filled(8, 0x1A), w.get(80L, EB_A).orElseThrow().get(0));
+      assertArrayEquals(filled(8, 0x1B), w.get(80L, EB_B).orElseThrow().get(0));
+    }
+  }
+
+  @Test
+  void aLockFreeReaderNeverSeesAPrunedFilePairedWithStaleOffsets(@TempDir Path dir)
+      throws Exception {
+    // pruneBelow rewrites the data file, so every surviving record moves. The lock-free get() must
+    // read the (channel, offsets) pair as ONE snapshot: pairing a rewritten file with pre-rewrite
+    // offsets would decode garbage (a "corrupt EB record" StorageException) or silently return
+    // another EB's transactions. STRESS, not a deterministic interleaving — it races a reader against
+    // repeated prunes and asserts every observation is either the exact bodies or a clean absence.
+    Path store = dir.resolve("eb-txs");
+    byte[] keptBody = filled(64, 0x5C);
+    int rounds = 200;
+    try (EbTxStore w = new EbTxStore(store)) {
+      for (int i = 0; i < rounds; i++) {
+        w.put(i, EB_A, List.of(filled(8, i & 0xFF)));
+      }
+      w.put(rounds, EB_B, List.of(keptBody)); // the always-retained survivor the reader watches
+
+      java.util.concurrent.atomic.AtomicReference<Throwable> failure =
+          new java.util.concurrent.atomic.AtomicReference<>();
+      java.util.concurrent.atomic.AtomicBoolean pruning =
+          new java.util.concurrent.atomic.AtomicBoolean(true);
+      Thread reader =
+          new Thread(
+              () -> {
+                try {
+                  while (pruning.get()) {
+                    assertArrayEquals(
+                        keptBody,
+                        w.get(rounds, EB_B).orElseThrow().get(0),
+                        "the retained survivor is always readable at its current offset");
+                  }
+                } catch (Throwable t) {
+                  failure.set(t);
+                }
+              },
+              "eb-prune-reader");
+      reader.start();
+      for (int horizon = 1; horizon <= rounds; horizon += 5) {
+        w.pruneBelow(horizon);
+      }
+      w.pruneBelow(rounds); // retire the tail the stepped horizons stopped short of
+      pruning.set(false);
+      reader.join();
+      assertTrue(failure.get() == null, () -> "a concurrent reader failed: " + failure.get());
+      assertEquals(1L, w.size(), "every pruned slot is gone; only the survivor remains");
+      assertArrayEquals(keptBody, w.get(rounds, EB_B).orElseThrow().get(0));
+    }
+  }
+
   /** A verbatim v1 ({@code "EBTX"}) record: MAGIC, slot, txCount, (len, bytes)*, crc32. */
   private static byte[] legacyV1Record(long slot, byte[]... bodies) {
     int bodyLen = 4;

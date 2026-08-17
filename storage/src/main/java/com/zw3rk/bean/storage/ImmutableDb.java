@@ -21,6 +21,7 @@ import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -762,14 +763,19 @@ public final class ImmutableDb implements AutoCloseable {
    * (every recorded id present at the recorded length, and no extra segment files). On any mismatch
    * — a crash tail, or a prune/seal since the sidecar was written — discard the partial load and
    * return false so the caller rebuilds by scanning. Returns true iff loaded.
+   *
+   * <p>The sidecar is opened {@link LinkOption#NOFOLLOW_LINKS} and required to be a regular file for
+   * <b>both</b> postures (STORE-01). The writable open used to follow a link here while the
+   * read-only open refused one: the sidecar is a store-owned file that {@code writeIndex} publishes
+   * by atomic rename, so a symlink in its place is a redirection attempt in either posture — and the
+   * fast open trusts what it reads there to skip the authoritative segment scan.
    */
   private boolean loadIndex(long maxBlocks) throws IOException {
     Path idx = dir.resolve(INDEX_NAME);
-    if (!Files.exists(
-        idx, readOnly ? new LinkOption[] {LinkOption.NOFOLLOW_LINKS} : new LinkOption[0])) {
+    if (!Files.exists(idx, LinkOption.NOFOLLOW_LINKS)) {
       return false;
     }
-    if (readOnly && !Files.isRegularFile(idx, LinkOption.NOFOLLOW_LINKS)) {
+    if (!Files.isRegularFile(idx, LinkOption.NOFOLLOW_LINKS)) {
       throw new IllegalArgumentException("immutable index is not a regular non-symbolic-link file");
     }
     List<Integer> actualIds = listSegmentIds(dir, readOnly, maximumSegmentCount(maxBlocks));
@@ -777,9 +783,7 @@ public final class ImmutableDb implements AutoCloseable {
     try (DataInputStream in =
         new DataInputStream(
             new BufferedInputStream(
-                readOnly
-                    ? Files.newInputStream(idx, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
-                    : Files.newInputStream(idx)))) {
+                Files.newInputStream(idx, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)))) {
       if (in.readInt() != INDEX_MAGIC || in.readInt() != INDEX_VERSION) {
         return false;
       }
@@ -1012,13 +1016,25 @@ public final class ImmutableDb implements AutoCloseable {
   }
 
   /**
-   * Persist the segment-aware index sidecar (atomic temp+rename) so the next open skips the scan.
+   * Persist the segment-aware index sidecar durably: write the temp file, {@code fsync} it, {@link
+   * StandardCopyOption#ATOMIC_MOVE} it over the live name, then {@code fsync} the containing
+   * directory so the rename itself survives a crash. Without the two forces the rename could be
+   * durable while the bytes it names are not — a torn sidecar. {@link #loadIndex} fails closed on a
+   * torn sidecar (and the store is rebuilt by a full segment scan), so the consequence is a very
+   * slow open on a mainnet-size store rather than corruption; the barriers keep the fast open's
+   * contract honest. Same shape as {@code VolatileFragmentStore.write} and the LSM manifest.
    */
   private void writeIndex() throws IOException {
     Path idx = dir.resolve(INDEX_NAME);
     Path tmp = idx.resolveSibling(INDEX_NAME + ".tmp");
     try (DataOutputStream out =
-        new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(tmp)))) {
+        new DataOutputStream(
+            new BufferedOutputStream(
+                Files.newOutputStream(
+                    tmp,
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.WRITE,
+                    StandardOpenOption.TRUNCATE_EXISTING)))) {
       out.writeInt(INDEX_MAGIC);
       out.writeInt(INDEX_VERSION);
       out.writeInt(segments.size());
@@ -1049,7 +1065,34 @@ public final class ImmutableDb implements AutoCloseable {
         out.writeInt(e.bodyLen());
       }
     }
+    forceFile(tmp);
+    RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.IMMUTABLE_INDEX_TEMP_FSYNC);
     Files.move(tmp, idx, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.IMMUTABLE_INDEX_PUBLISH);
+    forceDirectory(dir);
+    RollbackUtxoStoreSupport.fault(
+        RollbackUtxoStoreSupport.FaultPoint.IMMUTABLE_INDEX_DIRECTORY_FSYNC);
+  }
+
+  /** fsync one file's data (and metadata) so a crash after the rename cannot expose torn bytes. */
+  private static void forceFile(Path file) throws IOException {
+    try (FileChannel channel = FileChannel.open(file, StandardOpenOption.WRITE)) {
+      channel.force(true);
+    }
+  }
+
+  /**
+   * fsync a directory so a rename inside it is durable. Not every filesystem lets a directory be
+   * opened as a channel; where it cannot be, the rename's durability is the filesystem's own
+   * guarantee and there is nothing to force — so an unsupported open is not a failure (the same
+   * "where supported" posture the store's other publications take).
+   */
+  private static void forceDirectory(Path directory) {
+    try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
+      channel.force(true);
+    } catch (IOException | RuntimeException unsupported) {
+      // directory fsync unavailable on this filesystem — the atomic rename still stands
+    }
   }
 
   /**

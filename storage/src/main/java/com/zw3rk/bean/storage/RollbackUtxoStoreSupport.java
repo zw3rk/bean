@@ -56,6 +56,7 @@ import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.PriorityQueue;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.CRC32C;
 
@@ -81,8 +82,18 @@ final class RollbackUtxoStoreSupport {
 
   private static final ThreadLocal<AtomicReference<TestHook>> TEST_HOOK =
       ThreadLocal.withInitial(() -> new AtomicReference<>());
-  private static final ThreadLocal<List<SecureDirectory>> OPEN_DIRECTORIES =
-      ThreadLocal.withInitial(ArrayList::new);
+
+  /**
+   * Every currently-open {@link SecureDirectory}, by identity. Process-wide and thread-safe — NOT
+   * thread-local: a store is routinely opened on one thread and closed on another (a settler, a
+   * shutdown hook, an executor), and a per-thread list only ever removes from the <em>closing</em>
+   * thread's list. That stranded the closed handle (and its whole {@code Path} graph) in the opening
+   * thread's list for that thread's lifetime, and made {@code crashAtForTest}'s durability model
+   * both incomplete (it could not see a directory opened on another thread) and wrong (it could snap
+   * a directory that was already closed).
+   */
+  private static final Set<SecureDirectory> OPEN_DIRECTORIES = ConcurrentHashMap.newKeySet();
+
   private static final ThreadLocal<DurabilityModel> DURABILITY_MODEL = new ThreadLocal<>();
 
   private RollbackUtxoStoreSupport() {}
@@ -116,7 +127,12 @@ final class RollbackUtxoStoreSupport {
     BEFORE_BOOTSTRAP_RECORD_WRITE,
     OPEN_AFTER_ROOT_CHECK,
     SECURE_WRITE_AFTER_FINAL_CHECK,
-    STAGING_CLEANUP_AFTER_FINAL_CHECK;
+    STAGING_CLEANUP_AFTER_FINAL_CHECK,
+    // The ImmutableDb `index` sidecar publication (same temp-fsync → publish → directory-fsync
+    // shape as the manifest points above); each fires immediately AFTER the step it names.
+    IMMUTABLE_INDEX_TEMP_FSYNC,
+    IMMUTABLE_INDEX_PUBLISH,
+    IMMUTABLE_INDEX_DIRECTORY_FSYNC;
 
     static List<FaultPoint> settlementPoints() {
       return List.of(
@@ -173,8 +189,10 @@ final class RollbackUtxoStoreSupport {
     DurabilityModel model = new DurabilityModel();
     DURABILITY_MODEL.set(model);
     try {
-      for (SecureDirectory directory : OPEN_DIRECTORIES.get()) {
-        model.markDurable(directory);
+      for (SecureDirectory directory : OPEN_DIRECTORIES) {
+        if (directory.live()) { // a handle closed (or whose root vanished) has nothing to model
+          model.markDurable(directory);
+        }
       }
     } catch (RuntimeException failure) {
       if (previousModel == null) {
@@ -199,6 +217,11 @@ final class RollbackUtxoStoreSupport {
         DURABILITY_MODEL.set(previousModel);
       }
     };
+  }
+
+  /** How many {@link SecureDirectory} handles are open right now, across every thread. */
+  static int openDirectoryCountForTest() {
+    return OPEN_DIRECTORIES.size();
   }
 
   static void fault(FaultPoint point) {
@@ -230,7 +253,8 @@ final class RollbackUtxoStoreSupport {
     private final SecureDirectoryStream<Path> directory;
     private final FileChannel directoryChannel;
     private final Map<String, Object> liveFileKeys = new HashMap<>();
-    private boolean closed;
+    // Volatile: a handle may be closed on a thread other than the one that opened it.
+    private volatile boolean closed;
 
     static SecureDirectory open(Path root) {
       return new SecureDirectory(root);
@@ -267,7 +291,7 @@ final class RollbackUtxoStoreSupport {
         directoryChannel = openedChannel;
         fileKey = before.fileKey();
         requireOwned();
-        OPEN_DIRECTORIES.get().add(this);
+        OPEN_DIRECTORIES.add(this);
         DurabilityModel model = DURABILITY_MODEL.get();
         if (model != null) {
           model.markDurable(this);
@@ -289,6 +313,22 @@ final class RollbackUtxoStoreSupport {
         }
         throw new RollbackUtxoStore.CorruptStoreException(
             "opening stable provider root failed", failure);
+      }
+    }
+
+    /**
+     * Whether this handle is still open <em>and</em> still names a live directory — the precondition
+     * a durability model needs before it can snapshot the directory's contents.
+     */
+    boolean live() {
+      if (closed) {
+        return false;
+      }
+      try {
+        requireOwned();
+        return true;
+      } catch (RuntimeException gone) {
+        return false;
       }
     }
 
@@ -711,7 +751,7 @@ final class RollbackUtxoStoreSupport {
         return;
       }
       closed = true;
-      OPEN_DIRECTORIES.get().remove(this);
+      OPEN_DIRECTORIES.remove(this);
       try {
         directoryChannel.close();
       } catch (IOException ignored) {
