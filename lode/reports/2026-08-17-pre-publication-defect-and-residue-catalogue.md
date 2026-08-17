@@ -103,14 +103,14 @@ the `node-diagnostics` internal classes — and were correctly refused.
 
 | Item | Why it is not done |
 |---|---|
-| **A-MED-09** pre-Conway pparam epoch boundary | Diagnosed, fix drafted, deliberately not applied: it must be ratified against a pinned upstream `Ppup.hs`/`Upec.hs`, and the local cardano-ledger checkout is the stale 2023 branch. σ-affecting — not a path to guess on. |
+| **A-MED-09** pre-Conway pparam epoch boundary | **CLOSED** (`237328a37`), and the stated blocker was itself wrong. The local `cardano-ledger` checkout has a stale *HEAD*, but it *contains* the pinned `LeiosSpecPin.LEDGER_COMMIT` (`9edd1c6640`), and `Ppup.hs`/`Upec.hs`/`Newpp.hs` all read cleanly from it via `git show <rev>:<path>` — "the checkout is stale" was never a reason not to ratify. Ratified: the update's `epoch` field is the **vote** epoch, not the effect epoch, and *both* submission windows collapse to "in force from `voteEpoch + 1`". Re-verified independently on 2026-08-18, including RED-before/GREEN-after on the committed regression. Residue: `Phase2CostModelTracker.fromGenesis` passes `bootstrapEpoch = -1`, which leaves the scalar fold inert on that one path — separate defect, see below. |
 | **A-MED-26** per-language builtin availability gate | **CLOSED** (`5d2078957`). It was first committed *unwired* — the gate existed, every production decode path still called the ungated overload, and the wiring was left as a handoff note. The parallel adversarial review caught that, not this sweep (`BEAN-AR-20260818-05`); both `Phase2Validator` decode sites now pass the protocol major. The lesson is recorded here on purpose: "available at the call site" is not "wired". |
-| **A.0** seven ADR branches | See `2026-08-17-adr-branch-premerge-review.md`: branch 1 is red and reopens the wedge it fixes, branch 7 must be dropped (it silently reverts `-18`), and C1 needs a hand-merge. Two owner decisions gate branch 2. |
+| **A.0** seven ADR branches | **CLOSED as reviewed.** Branches 1-6 are merged (each shows zero commits ahead of HEAD), and branch 7 `fix/leios-w32-epoch-schedule-from-genesis` is correctly the *only* one still unmerged — the review's verdict was DROP, because taking its side silently reverts `-18` while leaving branch 2's guard and its five passing tests in the tree as dead code, and master's javadoc already carries its commit-message substance. The branch ref is left in place; "drop" means do not merge it, not destroy it. C1 was hand-merged (branch 4's `TxIngestActivity` wholesale, branch 1's `samples()` dedup discarded, `everFed`/`claimHardBackstop` re-applied by hand) and the 2026-08-18 adversarial review re-audited that resolution blob-by-blob and found it clean. The stale bundle pin the review flagged (`549411804`) was corrected to `9816c8b1a` in `0edb1e68c`. |
 | **P-2..P-5** architecture TSVs | **NOT blocked after all — this row was wrong.** The plan asks for a neutral provider-only manifest with the combined inventories kept "only in the restricted migration archive", and this repository IS that archive because it retains full history. Only columns 4-6 (`consumer_owner`/`consumer_project`/`consumer_path`) carry owner identity. Being derived now, together with the coupled `NetworkProviderMigrationLedgerTest` rewrite and the denylist→allowlist conversion. |
 | **P-1** `ops/darwin-2` | Open, but for a **narrower reason than first stated**: NOT "destroys the only copy" (the files are in history, and this repo is the provenance archive). The real blocker is that `leios-supervisor.sh` is the tracked source of LIVE producer tooling, and the standing rule is that it is never hand-edited on the box — so deletion must not precede Bean Ops having it. The three unreviewed scope-creep files added to that directory **were** removed (`28fd08ffc`). See `lode/runbooks/owner-gated-publication-actions.md`. |
 | **S-2** rotate the exposed PoolTool key | Owner action; needs credentials. Measured: the full value is in **no** tracked file, only 6 historical commits; the two remaining mentions are a deliberately truncated prefix. Specified in `lode/runbooks/owner-gated-publication-actions.md`. |
 | **S-3/S-4** stale gitleaks rows, raw API captures | Gated on the same barrier. |
-| `MithrilSignerLoop.stopAndJoin`, `SnapshotUtxoLsm` map-header byte-exactness, `EbTxStore` retention wiring (now done) | Residuals flagged by fixers; the first two remain. |
+| `MithrilSignerLoop.stopAndJoin`, `SnapshotUtxoLsm` map-header byte-exactness, `EbTxStore` retention wiring | **All three CLOSED** — this row's "the first two remain" is stale. `stopAndJoin` bounds the wait, interrupts the tick, and returns whether the thread actually exited (leaving the field set on timeout so `start()` cannot spawn a second signer alongside a live tick). `encodeUtxoMap` now switches to an indefinite map header above the 23-entry threshold **and** sorts by `Ord TxIn` — the key order is as load-bearing as the container form, because cardano-ledger's UTxO is a `Data.Map`, so iterating the caller's `LinkedHashMap` diverged on any reply with more than one entry even when every key and value was right. |
 
 ### The 2026-08-18 adversarial review's ten Highs
 
@@ -415,12 +415,48 @@ Leios/Dijkstra/Musashi path** (flag- or testnet-gated today, but ships in the ar
   `replay/MultiEraStakingReplay.java:157` skips `is_valid=false` txs entirely, dropping collateral
   consumption and collateral-return from the from-genesis stake fold — the #159 class the live
   `LedgerStateTracker` fixed. mark/set/go snapshots diverge from live-follow on any such chain.
-- **A-MED-09 [A] — `GenesisStakingReplay` applies pre-Conway pparam updates at the wrong epoch
-  boundary.** `replay/GenesisStakingReplay.java:196-207,443`: `advanceEpochTo` runs before
-  `foldPreConwayUpdates` records proposals, so main-window PPUs are never applied and late-window PPUs
-  apply one epoch early (verified against upstream `Ppup.hs` submission-epoch semantics). The finalized
-  Conway seed does not carry the deployed Babbage values it claims. (Also `ChainDerivedCostModels.java:
-  345` same class → phase-2 under a not-yet-enacted cost model.)
+- **A-MED-09 — `GenesisStakingReplay` applies pre-Conway pparam updates at the wrong epoch
+  boundary. REAL, and CLOSED in `237328a37`; source-confirmed 2026-08-18, no longer `[A]`.** The root
+  cause was a misnamed record component: the pre-Conway `update = [proposals, epoch]` field is the
+  epoch the proposal **votes in**, not the epoch it takes effect in, but bean read it as a target
+  epoch and keyed its pending map by it. Because `applyBlock` runs `advanceEpochTo` (which drains)
+  *before* `foldPreConwayUpdates` (which records), a main-window proposal landed under an
+  already-drained key and was **never applied at all**; a late-window proposal (field = `e+1`) applied
+  **one epoch early**. `ChainDerivedCostModels` shared the misreading, so a cost-model PPU went live
+  *mid-epoch* and the rest of the proposing epoch was phase-2-evaluated under a model the chain had
+  not yet enacted.
+  **Upstream rule**, at the pinned `LeiosSpecPin.LEDGER_COMMIT` = `9edd1c664054803348e5f9edfa13529e4e844284`:
+  `Ppup.hs:177-199` (`ppupTransitionNonEmpty`) splits on `getTheSlotOfNoReturn` (`Slot.hs:106-113`,
+  `pointOfNoReturn = firstSlotNextEpoch *- Duration (2 * stabilityWindow)`) and admits exactly two
+  windows — `slot < tooLate` requires `curEpochNo == targetEpochNo` and files the proposal in
+  `sgsCurProposals`; otherwise it requires `succ curEpochNo == targetEpochNo` and files it in
+  `sgsFutureProposals`. `Upec.hs:84` then adopts `nextEpochPParams` at the boundary while
+  `Newpp.hs:100-106` (`updatePpup`) promotes `sgsFutureProposals` into `sgsCurProposals`. Both windows therefore land at **`voteEpoch + 1`** —
+  they differ only in how long the proposal waits, which is why no `stabilityWindow` plumbing and no
+  window discrimination are needed on the replay side. Note upstream does **not** discard a
+  late-window proposal, so "record only when the field equals the current epoch" would have been a
+  second bug.
+  **Fix**: key both folds by `voteEpoch + 1` and drain a `NavigableMap` oldest-first at-or-before the
+  boundary, so a bounded map cannot strand a proposal. Adoption stays *after* the snapshot rotation,
+  matching upstream (SNAP runs on the pre-adoption `pp`; only then does UPEC install `pp'`).
+  **Evidence**: `Regression_amed09_preconway_ppu_adoption_boundary` (3 tests) over a real on-chain
+  fixture — a Preview Alonzo block at slot 86600 (epoch 1) carrying all seven Preview genesis
+  delegates proposing an identical update with epoch field `1`, which is itself on-chain confirmation
+  that the field is the vote epoch. Observables are real served values. With the pre-fix keying
+  restored, all three fail: main window `expected: <90112> but was: <65536>` (never applied), late
+  window `expected: <65536> but was: <90112>` (an epoch early), cost model `expected: <true> but was:
+  <false>` (enacted mid-epoch). Green after: node-app 2246 tests, 0 failures, forced re-execution.
+  **Residue, deliberately not fixed** — a *different* defect that happens to sit on the same code:
+  `Phase2CostModelTracker.fromGenesis:147` passes `bootstrapEpoch = -1`, and
+  `GenesisStakingReplay:523` sets `firstRatifyEpoch = bootstrapEpoch + 1`, so the fold's gate
+  (`:207`, `epochs.epochOf(slot) < firstRatifyEpoch`) becomes `epoch < 0` and `foldPreConwayUpdates`
+  is unreachable on that path — the scalar half of the seed stays at genesis values there. It is
+  confined to the phase-2 soak (the real driver passes a snapshot epoch, so the fix does land on the
+  σ-bearing path), and cost models on that path come from `ChainDerivedCostModels`' own now-correct
+  fold plus the Conway gov tracker, not from these scalars. Not fixed here because the gate is a
+  decode-cost optimisation whose correct predicate is "pre-Conway", which `GenesisStakingReplay`
+  cannot currently see — changing it is a behaviour change on a σ-adjacent path and needs its own
+  finding, not a drive-by.
 - **A-MED-10 [A] — several from-genesis-sync concurrency/robustness gaps:** `FromGenesisSync`
   `threads` ArrayList mutated concurrently (`:188`, CME after multi-hour sync); check-then-act per-peer
   conn cap (`:869`); deterministic header-decode failure retried at the same point forever with no log
