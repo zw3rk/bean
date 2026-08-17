@@ -628,9 +628,16 @@ public final class DijkstraLedgerValidator {
    * / {@code requireNetwork} / {@code requireBodyNetworkId} / {@code requireCollateralInputs},
    * including their structured {@link ConwayApplyTxErr} payloads and their message text.
    *
-   * <p>// CLAUDE: when ledger-conway grows a public "admission rules" seam (the same set {@code
-   * applyTransaction} runs between conservation and apply), delete these mirrors and call it, so the
-   * two eras cannot drift apart. That seam is a ledger-conway change and was out of scope here.
+   * <p><strong>Known duplication.</strong> These checks mirror Conway's rather than calling it,
+   * because {@code requireMinUtxo} / {@code requireValueSize} / {@code requireNetwork} / {@code
+   * requireBodyNetworkId} / {@code requireCollateralInputs} are private in {@link LedgerValidator}
+   * and the sub-transaction path must not call {@code applyTransaction} (that would impose per-level
+   * value conservation, which aggregate conservation replaces). The two eras can therefore drift
+   * apart. Collapsing them needs a public admission-rules seam in {@code ledger-conway} covering the
+   * same set {@code applyTransaction} runs between conservation and apply; once that exists these
+   * mirrors should be deleted in favour of it. {@code
+   * Regression_dijkstra_subtx_path_runs_utxo_rules} pins the behaviour either way, so the collapse
+   * is a refactor, not a behaviour change.
    */
   private void requireLevelAdmissionRules(
       LedgerValidator levelValidator, Transaction level, WitnessSet levelWits, boolean topLevel) {
