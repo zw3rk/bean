@@ -1,0 +1,208 @@
+# Per-language builtin availability: the major protocol version in which each
+# canonical Plutus 'DefaultFun' first becomes usable in each Plutus ledger
+# language (on-chain cost_models language ids 0/1/2 = PlutusV1/V2/V3).
+#
+# Derived MECHANICALLY (no hand transcription) from IntersectMBO/plutus
+# (Apache-2.0), commit 252301cbb76fab8b764f26338e9c0682275b05a4 — the same UPLC
+# conformance + cost-model pin the param-order tables in ../cost-model/
+# param-order/ are vendored from:
+#
+#   plutus-core/plutus-core/src/PlutusCore/Default/Builtins.hs
+#       'instance Flat DefaultFun' -> the wire tag column below
+#   plutus-ledger-api/src/PlutusLedgerApi/Common/Versions.hs
+#       batch1..batch6 + 'builtinsIntroducedIn' -> the three PV columns below
+#   plutus-ledger-api/src/PlutusLedgerApi/Common/ProtocolVersions.hs
+#       the PV aliases -> the PV numbers below
+#
+# Upstream rule (Versions.hs), quoted:
+#
+#   builtinsIntroducedIn :: PlutusLedgerLanguage -> Map.Map MajorProtocolVersion (Set.Set DefaultFun)
+#   builtinsIntroducedIn =
+#     \case
+#       PlutusV1 ->
+#         Map.fromList
+#           [ (alonzoPV, Set.fromList batch1)
+#           , (vanRossemPV, Set.fromList (batch2 ++ batch3 ++ batch4 ++ batch5 ++ batch6))
+#           ]
+#       PlutusV2 ->
+#         Map.fromList
+#           [ (vasilPV, Set.fromList (batch1 ++ batch2))
+#           , (valentinePV, Set.fromList batch3)
+#           , (plominPV, Set.fromList batch4b)
+#           , (vanRossemPV, Set.fromList (batch4a ++ batch5 ++ batch6))
+#           ]
+#       PlutusV3 ->
+#         Map.fromList
+#           [ (changPV, Set.fromList (batch1 ++ batch2 ++ batch3 ++ batch4))
+#           , (plominPV, Set.fromList batch5)
+#           , (vanRossemPV, Set.fromList batch6)
+#           ]
+#
+#   builtinsAvailableIn :: PlutusLedgerLanguage -> MajorProtocolVersion -> Set.Set DefaultFun
+#   builtinsAvailableIn = collectUpTo . builtinsIntroducedIn
+#
+# i.e. a builtin is available in (language, pv) iff its introducing PV for that
+# language is <= pv. Availability is keyed on BOTH the ledger language and the
+# protocol version — a language-only gate cannot express it, because the same
+# builtin enters PlutusV2 at PV8 (secp256k1) or PV10 (integerToByteString) or
+# PV11 (BLS) depending on the batch. Upstream's own note:
+#
+#   "we pervasively make the assumption that after a feature is introduced in a
+#    particular ledger language and protocol version, it remains present in the
+#    same ledger language in all later protocol versions (but not necessarily in
+#    other ledger languages; there was previously an assumption that if a feature
+#    was available in a given LL then it would also be available in all later
+#    LLs, but this led to complications when we retrospectively introduced
+#    certain features in earlier LLs)."
+#
+# The check is applied at SCRIPT DESERIALISATION, so a script naming an
+# unavailable builtin is a PHASE-1 error upstream, not a phase-2 failure
+# (Common/SerialisedScript.hs 'scriptCBORDecoder'):
+#
+#   let availableBuiltins = builtinsAvailableIn ll pv
+#       ...
+#       checkBuiltin f
+#         | f `Set.member` availableBuiltins = Nothing
+#         | otherwise = Just $ "Builtin function " ++ show f ++ " is not available in language " ...
+#
+# PV aliases (ProtocolVersions.hs): shelley 2, allegra 3, mary 4, alonzo 5,
+# vasil 7, valentine 8, chang 9, plomin 10, vanRossem 11; futurePV = maxBound.
+#
+# Format: <flat tag> <upstream DefaultFun ctor> <V1 pv> <V2 pv> <V3 pv>.
+# A '-' means "not available in that language at ANY released protocol version"
+# (upstream futurePV). Blank lines and '#' comments are skipped. The tag column
+# MUST agree with UplcAst.BuiltinFunction.index() and cover exactly the
+# canonical tags 0..100; BuiltinAvailabilityTest pins both.
+#
+# Cross-checks performed when this table was generated:
+#   * Re-derived at ref pr-7874 (2026-07-30, upstream 'Nix updates'): byte
+#     identical for tags 0..100. That ref adds tags 101 (MultiIndexArray) and
+#     102 (Policies) under futurePV — never available in any language, and not
+#     canonical DefaultFun members at bean's 252301c pin, so UplcAst rejects
+#     those tags outright and they are deliberately absent here.
+#   * The resulting per-(language, PV) available-tag counts equal upstream's own
+#     expectations in plutus-ledger-api/test/Spec/Versions.hs
+#     'testPermittedBuiltins' (which enumerates the permitted batches per
+#     LL/PV and asserts every other builtin fails to deserialise):
+#       PlutusV1: PV5..PV10 -> batch1 (51);                          PV11 -> all (101)
+#       PlutusV2: PV7 -> b1+b2 (52); PV8,PV9 -> +b3 (54);
+#                 PV10 -> +b4b (56);                                 PV11 -> all (101)
+#       PlutusV3: PV9 -> b1+b2+b3+b4a+b4b (75); PV10 -> +b5 (87);    PV11 -> all (101)
+#
+# DO NOT hand-edit rows. Re-derive from a pinned upstream ref and update the
+# provenance above.
+
+# batch1
+0    AddInteger                         5   7   9
+1    SubtractInteger                    5   7   9
+2    MultiplyInteger                    5   7   9
+3    DivideInteger                      5   7   9
+4    QuotientInteger                    5   7   9
+5    RemainderInteger                   5   7   9
+6    ModInteger                         5   7   9
+7    EqualsInteger                      5   7   9
+8    LessThanInteger                    5   7   9
+9    LessThanEqualsInteger              5   7   9
+10   AppendByteString                   5   7   9
+11   ConsByteString                     5   7   9
+12   SliceByteString                    5   7   9
+13   LengthOfByteString                 5   7   9
+14   IndexByteString                    5   7   9
+15   EqualsByteString                   5   7   9
+16   LessThanByteString                 5   7   9
+17   LessThanEqualsByteString           5   7   9
+18   Sha2_256                           5   7   9
+19   Sha3_256                           5   7   9
+20   Blake2b_256                        5   7   9
+21   VerifyEd25519Signature             5   7   9
+22   AppendString                       5   7   9
+23   EqualsString                       5   7   9
+24   EncodeUtf8                         5   7   9
+25   DecodeUtf8                         5   7   9
+26   IfThenElse                         5   7   9
+27   ChooseUnit                         5   7   9
+28   Trace                              5   7   9
+29   FstPair                            5   7   9
+30   SndPair                            5   7   9
+31   ChooseList                         5   7   9
+32   MkCons                             5   7   9
+33   HeadList                           5   7   9
+34   TailList                           5   7   9
+35   NullList                           5   7   9
+36   ChooseData                         5   7   9
+37   ConstrData                         5   7   9
+38   MapData                            5   7   9
+39   ListData                           5   7   9
+40   IData                              5   7   9
+41   BData                              5   7   9
+42   UnConstrData                       5   7   9
+43   UnMapData                          5   7   9
+44   UnListData                         5   7   9
+45   UnIData                            5   7   9
+46   UnBData                            5   7   9
+47   EqualsData                         5   7   9
+48   MkPairData                         5   7   9
+49   MkNilData                          5   7   9
+50   MkNilPairData                      5   7   9
+
+# batch2
+51   SerialiseData                     11   7   9
+
+# batch3
+52   VerifyEcdsaSecp256k1Signature     11   8   9
+53   VerifySchnorrSecp256k1Signature   11   8   9
+
+# batch4a
+54   Bls12_381_G1_add                  11  11   9
+55   Bls12_381_G1_neg                  11  11   9
+56   Bls12_381_G1_scalarMul            11  11   9
+57   Bls12_381_G1_equal                11  11   9
+58   Bls12_381_G1_compress             11  11   9
+59   Bls12_381_G1_uncompress           11  11   9
+60   Bls12_381_G1_hashToGroup          11  11   9
+61   Bls12_381_G2_add                  11  11   9
+62   Bls12_381_G2_neg                  11  11   9
+63   Bls12_381_G2_scalarMul            11  11   9
+64   Bls12_381_G2_equal                11  11   9
+65   Bls12_381_G2_compress             11  11   9
+66   Bls12_381_G2_uncompress           11  11   9
+67   Bls12_381_G2_hashToGroup          11  11   9
+68   Bls12_381_millerLoop              11  11   9
+69   Bls12_381_mulMlResult             11  11   9
+70   Bls12_381_finalVerify             11  11   9
+71   Keccak_256                        11  11   9
+72   Blake2b_224                       11  11   9
+
+# batch4b
+73   IntegerToByteString               11  10   9
+74   ByteStringToInteger               11  10   9
+
+# batch5
+75   AndByteString                     11  11  10
+76   OrByteString                      11  11  10
+77   XorByteString                     11  11  10
+78   ComplementByteString              11  11  10
+79   ReadBit                           11  11  10
+80   WriteBits                         11  11  10
+81   ReplicateByte                     11  11  10
+82   ShiftByteString                   11  11  10
+83   RotateByteString                  11  11  10
+84   CountSetBits                      11  11  10
+85   FindFirstSetBit                   11  11  10
+86   Ripemd_160                        11  11  10
+
+# batch6
+87   ExpModInteger                     11  11  11
+88   DropList                          11  11  11
+89   LengthOfArray                     11  11  11
+90   ListToArray                       11  11  11
+91   IndexArray                        11  11  11
+92   Bls12_381_G1_multiScalarMul       11  11  11
+93   Bls12_381_G2_multiScalarMul       11  11  11
+94   InsertCoin                        11  11  11
+95   LookupCoin                        11  11  11
+96   UnionValue                        11  11  11
+97   ValueContains                     11  11  11
+98   ValueData                         11  11  11
+99   UnValueData                       11  11  11
+100  ScaleValue                        11  11  11

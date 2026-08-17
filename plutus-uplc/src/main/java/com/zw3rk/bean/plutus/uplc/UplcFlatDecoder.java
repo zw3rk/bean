@@ -47,12 +47,41 @@ public final class UplcFlatDecoder {
   private UplcFlatDecoder() {}
 
   /**
-   * Decode a flat-encoded UPLC program.
+   * Decode a flat-encoded UPLC program <b>without</b> the per-language builtin-availability gate.
+   *
+   * <p>This accepts every canonical builtin tag regardless of which Plutus ledger language and
+   * protocol version the script was submitted under, so it is <b>not</b> the on-chain decode.
+   * Consensus callers must use {@link #decode(byte[], CostModelParamOrder.PlutusLanguage, int)},
+   * which additionally enforces upstream's {@code builtinsAvailableIn} check. Retained for the
+   * textual/round-trip tooling and the conformance corpus, which are language-agnostic by
+   * construction.
    *
    * @param bytes the flat-encoded program bytes
    * @return the decoded AST program (names are de Bruijn indices)
    */
   public static UplcAst.Program decode(byte[] bytes) {
+    return decode(bytes, null, 0);
+  }
+
+  /**
+   * Decode a flat-encoded UPLC program as the given Plutus ledger language at the given major
+   * protocol version, rejecting any builtin that language/version does not yet enable.
+   *
+   * <p>cardano-node applies exactly this check inside script deserialisation (upstream {@code
+   * PlutusLedgerApi.Common.SerialisedScript.scriptCBORDecoder}'s {@code checkBuiltin} over {@code
+   * builtinsAvailableIn ll pv}), so a script naming an unavailable builtin is rejected there —
+   * without the gate bean decodes and evaluates it and can return a <em>valid</em> verdict for a
+   * transaction the network refuses. See {@link BuiltinAvailability} for the pinned table and its
+   * provenance.
+   *
+   * @param bytes the flat-encoded program bytes
+   * @param language the script's Plutus ledger language, or {@code null} to skip the gate (the
+   *     ungated tooling behaviour of {@link #decode(byte[])})
+   * @param protocolMajor the major protocol version the script is being validated under
+   * @return the decoded AST program (names are de Bruijn indices)
+   */
+  public static UplcAst.Program decode(
+      byte[] bytes, CostModelParamOrder.PlutusLanguage language, int protocolMajor) {
     // Run the recursive-descent decode on a worker with a large, FIXED stack so the explicit
     // MAX_TERM_DEPTH cap (not the caller's -Xss) bounds nesting. The flat term decoder recurses per
     // Delay/Lambda/Apply/Force/Constr/Case; on a default ~512 KiB stack a ~5 KiB adversarial script
@@ -60,7 +89,7 @@ public final class UplcFlatDecoder {
     // evaluator's budget ever runs — a cheap phase-2 DoS, and -Xss-dependent ⇒ a consensus
     // divergence. The big worker stack guarantees the cap fires first, failing closed with a clean
     // exception. (lode/research/fuzzing/uplc-attack-surface.md U-1.)
-    return DeepStack.run("uplc-flat-decode", () -> decodeProgram(bytes));
+    return DeepStack.run("uplc-flat-decode", () -> decodeProgram(bytes, language, protocolMajor));
   }
 
   /**
@@ -70,8 +99,11 @@ public final class UplcFlatDecoder {
    */
   static final int MAX_TERM_DEPTH = 100_000;
 
-  private static UplcAst.Program decodeProgram(byte[] bytes) {
+  private static UplcAst.Program decodeProgram(
+      byte[] bytes, CostModelParamOrder.PlutusLanguage language, int protocolMajor) {
     FlatReader r = new FlatReader(bytes);
+    r.language = language;
+    r.protocolMajor = protocolMajor;
     UplcAst.Version version = decodeVersion(r);
     // Term decoding is version-sensitive (Constr/Case are 1.1.0+), so publish the header version on
     // the reader before descending. Reading it and then discarding it let the on-chain path accept
@@ -96,6 +128,16 @@ public final class UplcFlatDecoder {
      * #supportsSumsOfProducts()}.
      */
     UplcAst.Version version;
+
+    /**
+     * The Plutus ledger language the script is being decoded as, or {@code null} for the ungated
+     * tooling path. Builtin availability is a function of this AND {@link #protocolMajor} — see
+     * {@link BuiltinAvailability}.
+     */
+    CostModelParamOrder.PlutusLanguage language;
+
+    /** The major protocol version the script is being validated under. Ignored when ungated. */
+    int protocolMajor;
 
     FlatReader(byte[] buf) {
       this.buf = buf;
@@ -498,12 +540,39 @@ public final class UplcFlatDecoder {
   private static int decodeBuiltinIndex(FlatReader r) {
     // Builtins: first 7 bits. If all 1s (127), followed by more data.
     int tag = r.readBits(7);
-    int idx = tag < 127 ? tag : (int) (127 + r.readNaturalLong());
+    long wide = tag < 127 ? tag : 127 + r.readNaturalLong();
+    // Bound BEFORE narrowing. `(int) (127 + natural)` wraps: an escape-encoded natural of
+    // 2^32 - 127 makes the sum 2^32, which narrows to 0 and resolves addInteger — from a tag the
+    // canonical decoder rejects outright (upstream `decodeBuiltin = dBEBits8 builtinTagWidth` reads
+    // exactly 7 bits, with no escape at all, so `go 127` is a decode failure). Failing closed here
+    // keeps a wrapped index from ever becoming a valid builtin.
+    if (wide > Integer.MAX_VALUE) {
+      throw new IllegalArgumentException("flat: builtin index too large: " + wide);
+    }
+    int idx = (int) wide;
     // U-3: reject a builtin tag that is not a canonical DefaultFun at DECODE (cardano-node rejects
     // an unknown/unavailable builtin tag at script deserialization). This throws for the
     // non-canonical sentinel-tagged *_AGGREGATE helpers (≥200) and any unassigned tag, so a flat
     // script can never run an uncosted, network-rejected builtin.
-    UplcAst.BuiltinFunction.byIndex(idx);
+    UplcAst.BuiltinFunction fn = UplcAst.BuiltinFunction.byIndex(idx);
+    // A-MED-26: a canonical tag is not enough — the builtin must also be ENABLED for this script's
+    // Plutus ledger language at this protocol version. cardano-node checks exactly this inside
+    // script deserialisation (PlutusLedgerApi.Common.SerialisedScript.scriptCBORDecoder's
+    // `checkBuiltin` over `builtinsAvailableIn ll pv`), making it a PHASE-1 rejection: a PlutusV1
+    // script naming serialiseData (batch 2, PlutusV1-only from PV11) or a BLS builtin never reaches
+    // evaluation on the network at all. Ungated, bean decoded and evaluated such a script and could
+    // report the transaction VALID. See BuiltinAvailability for the pinned upstream table.
+    if (r.language != null && !BuiltinAvailability.isAvailable(fn, r.language, r.protocolMajor)) {
+      throw new IllegalArgumentException(
+          "flat: builtin "
+              + fn
+              + " (tag "
+              + idx
+              + ") is not available in language "
+              + r.language
+              + " at protocol version "
+              + r.protocolMajor);
+    }
     return idx;
   }
 
