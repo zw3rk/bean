@@ -376,6 +376,18 @@ final class Segment implements AutoCloseable {
             "truncated or corrupt settled record tail in " + file + " at " + pos + "/" + fileSize);
       }
       appendOffset = pos;
+      // Heal the torn tail ON DISK, not only in memory. Setting appendOffset alone leaves the
+      // half-written bytes past pos in the file: while this segment is still the tail nothing
+      // notices (this scan is the lenient one), but the moment it is SEALED every later open scans
+      // it with requireCompleteTail and throws above — on every boot, forever, until an operator
+      // deletes the segment by hand. Re-appending does not reliably cover them either: a shorter
+      // record leaves stale bytes between the new end and the old one. force(true) because the
+      // length is metadata, so the shortened file must be durable before anything is appended past
+      // it. EbTxStore.scan already does exactly this (BEAN-AR-20260818-07).
+      if (!readOnly && pos < fileSize) {
+        channel.truncate(pos);
+        channel.force(true);
+      }
       return out;
     } catch (IOException e) {
       throw new StorageException("scanning segment " + file + " failed", e);
@@ -403,6 +415,11 @@ final class Segment implements AutoCloseable {
       prefix.putLong(blockNo).putLong(slotNo).putInt(hash.length).flip();
       long p = writeFullyAt(prefix, appendOffset);
       p = writeFullyAt(ByteBuffer.wrap(hash), p);
+      // Fault seam (the module's existing harness): a crash HERE is the torn tail — a record
+      // identity on disk with no header/body behind it, and `appendOffset` still naming the end of
+      // the last complete record. Recovery must heal that on disk, not only in memory (see #scan).
+      RollbackUtxoStoreSupport.fault(
+          RollbackUtxoStoreSupport.FaultPoint.IMMUTABLE_SEGMENT_APPEND_IDENTITY);
       long headerOffset = p + Integer.BYTES;
       long bodyOffset = headerOffset + header.length + Integer.BYTES;
       ByteBuffer suffix =

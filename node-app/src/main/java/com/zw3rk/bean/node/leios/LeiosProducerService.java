@@ -84,7 +84,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * <p><b>Concurrency.</b> The follow/adoption virtual threads call {@link #sink()} callbacks, {@link
  * #onRbAnnouncement} and {@link #onDemoVotes} while the forge platform thread calls {@link
  * #onForgeTick}/{@link #certifyFor} — all concurrently. The mutable surface is confined to
- * concurrent maps ({@code byRbHash}, {@code announceSlotByEbHash}, the EB-tx retention maps); each
+ * thread-safe maps ({@code byRbHash}'s {@code ConcurrentHashMap}; {@code announceSlotByEbHash} and
+ * {@code ebTxsByHash} in the bound-preserving {@link BoundedEbMap}); each
  * {@link RbContext} serializes its tally behind {@code synchronized offer(...)} and publishes the
  * ready certificate through a {@code volatile} field the forge thread reads lock-free.
  */
@@ -181,8 +182,67 @@ public final class LeiosProducerService {
    */
   private volatile java.util.function.Supplier<Optional<byte[]>> selectedTipHash = Optional::empty;
 
-  /** EB hash → announce slot, learned from peers' announcements (the fetch sink lacks the slot). */
-  private final ConcurrentHashMap<String, Long> announceSlotByEbHash = new ConcurrentHashMap<>();
+  /**
+   * How many EBs the two retention maps below keep, newest-first. Both are fed by <b>remote</b>
+   * input (peer announcements, peers' RB headers, fetched EB closures) and had no removal site at
+   * all: honest traffic leaked one permanent entry per adopted RB, and on the CIP fetch path each
+   * entry carries the EB's whole tx closure, so an always-on producer exhausted its heap in days —
+   * a hostile peer, minting distinct 32-byte hashes at message rate, in hours (BEAN-AR-20260818-08).
+   *
+   * <p><b>Bounded by count, not by slot age.</b> {@code byRbHash} prunes on {@code announceSlot},
+   * but on these maps that slot is <em>peer-declared</em>, so a far-future value would never expire.
+   * The bound therefore mirrors {@code LeiosDualLedgerState.CERTIFIED_EB_RETENTION}: insertion
+   * ordered, oldest evicted first, one constant far above the protocol's own window. 1024 is also
+   * above {@link #CONTEXT_RETENTION_SLOTS} worth of one-EB-per-slot honest traffic, so the
+   * announcing-RB context that consults a closure is always pruned before the closure it needs —
+   * the count bound can never be the binding constraint on an honest net.
+   */
+  static final int EB_RETENTION = 1024;
+
+  /**
+   * Insertion-ordered map of at most {@link #EB_RETENTION} EB hashes: a put makes its key the newest
+   * and, once the bound is reached, evicts the oldest. Re-putting an existing key refreshes its
+   * recency — the same remove-then-put {@code LeiosDualLedgerState.certify} performs on its winner —
+   * so an EB announced by a peer and then re-announced by its adopted RB is not evicted for the age
+   * of its first sighting.
+   *
+   * <p>Synchronized rather than a {@code ConcurrentHashMap}: the bound and the insertion order are
+   * one invariant, and the follow, forge and pulse threads all write. Every operation is O(1) over a
+   * map of at most {@value #EB_RETENTION} entries, on paths that already hash and decode CBOR.
+   */
+  private static final class BoundedEbMap<V> {
+
+    private final Map<String, V> entries = new java.util.LinkedHashMap<>();
+
+    synchronized void put(String key, V value) {
+      entries.remove(key); // re-insert: a repeat put counts as newest, not as its first sighting
+      entries.put(key, value);
+      java.util.Iterator<String> oldest = entries.keySet().iterator();
+      while (entries.size() > EB_RETENTION && oldest.hasNext()) {
+        oldest.next();
+        oldest.remove();
+      }
+    }
+
+    synchronized V get(String key) {
+      return entries.get(key);
+    }
+
+    synchronized boolean containsKey(String key) {
+      return entries.containsKey(key);
+    }
+
+    synchronized int size() {
+      return entries.size();
+    }
+  }
+
+  /**
+   * EB hash → announce slot, learned from peers' announcements (the fetch sink lacks the slot).
+   * Bounded by {@link #EB_RETENTION}: the slot is peer-declared, so nothing about it can be trusted
+   * to expire an entry.
+   */
+  private final BoundedEbMap<Long> announceSlotByEbHash = new BoundedEbMap<>();
 
   /**
    * B3.4b (lode/plan/leios-block-adoption-milestone.md): the referenced transaction bodies of each
@@ -196,8 +256,11 @@ public final class LeiosProducerService {
    * {@code fix/leios-mempool-drain} (see the milestone plan, B3.4b). The captured lists are
    * immutable; the byte[] bodies are shared references (freshly decoded by the fetch layer, never
    * mutated).
+   *
+   * <p>Bounded by {@link #EB_RETENTION}, newest-first. This is the expensive half of the leak — each
+   * entry carries a whole EB's referenced tx bodies — and its input is entirely remote.
    */
-  private final ConcurrentHashMap<String, List<byte[]>> ebTxsByHash = new ConcurrentHashMap<>();
+  private final BoundedEbMap<List<byte[]>> ebTxsByHash = new BoundedEbMap<>();
 
   /**
    * #193 (RCA #189): notified with each fetched EB's (announce slot, EB hash, tx bodies) so an
@@ -866,6 +929,20 @@ public final class LeiosProducerService {
    */
   public Optional<List<byte[]>> ebTxsForEbHash(byte[] ebHash) {
     return Optional.ofNullable(ebTxsByHash.get(hex(ebHash)));
+  }
+
+  /**
+   * How many EB announce slots are retained right now — bounded by {@link #EB_RETENTION}. The
+   * retention bound is not observable through the service's behavioural surface, and "the map does
+   * not grow without limit" is exactly the property that regressed, so it gets its own gauge.
+   */
+  int retainedEbAnnounceSlots() {
+    return announceSlotByEbHash.size();
+  }
+
+  /** How many fetched EB tx closures are retained right now — bounded by {@link #EB_RETENTION}. */
+  int retainedEbClosures() {
+    return ebTxsByHash.size();
   }
 
   /**

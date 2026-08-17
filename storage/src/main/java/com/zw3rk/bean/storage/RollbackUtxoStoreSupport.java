@@ -132,7 +132,11 @@ final class RollbackUtxoStoreSupport {
     // shape as the manifest points above); each fires immediately AFTER the step it names.
     IMMUTABLE_INDEX_TEMP_FSYNC,
     IMMUTABLE_INDEX_PUBLISH,
-    IMMUTABLE_INDEX_DIRECTORY_FSYNC;
+    IMMUTABLE_INDEX_DIRECTORY_FSYNC,
+    // Fires immediately after a segment record's IDENTITY bytes (blockNo/slotNo/hashLen/hash) are
+    // written and before its header/body — the exact position at which a crash leaves a torn tail
+    // that recovery has to heal on disk, not just in memory.
+    IMMUTABLE_SEGMENT_APPEND_IDENTITY;
 
     static List<FaultPoint> settlementPoints() {
       return List.of(

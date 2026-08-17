@@ -479,6 +479,10 @@ public final class LedgerValidator {
     // TX-8: the UTXO-rule size/budget limits hold regardless of the phase-2 outcome.
     requireValueSize(tx); // OutputTooBigUTxO
     requireCollateralInputs(tx); // TooManyCollateralInputs
+    // A certificate declaring the wrong deposit/refund coin is a CERTS/DELEG failure — decided before
+    // and independently of the phase-2 outcome, exactly like the min-fee rule above, so it binds on
+    // the chain-invalid branch too (BEAN-AR-20260818-04).
+    requireCertificateDeposits(tx);
     requireExUnits(tx, blockTx.witnessSet()); // ExUnitsTooBigUTxO
     ScriptPurposePlan.Plan scriptPlan =
         ScriptPurposePlan.enforce(tx, blockTx.witnessSet(), utxo, scriptPlanEnforce);
@@ -1195,6 +1199,9 @@ public final class LedgerValidator {
     // #204: the drain rule binds at admission too — a withdrawal that does not empty its account is
     // rejected by the node, so bean must not admit (and then diffuse or forge) one.
     requireWithdrawalsDrainAccounts(tx);
+    // Ahead of conservation: it is what makes conservation's declared deposit/refund inputs
+    // trustworthy (BEAN-AR-20260818-04).
+    requireCertificateDeposits(tx);
     requireValueConservation(tx);
     // TX-MINUTXO: the min-UTxO rule binds on the mempool admission path too, not only on the block
     // path — the node rejects a below-min output (OutputTooSmallUTxO) at admission, so bean must
@@ -1816,6 +1823,112 @@ public final class LedgerValidator {
    * {@link CertState} wired ({@link #setCertState}, HE-B4) the first-vs-re-registration is known
    * and the deposit accounted; without it a pool-registration tx is excluded (the carve-out).
    */
+  /**
+   * Conway DELEG's declared-deposit/refund preconditions — the coins a certificate states on the
+   * wire must be the coins the ledger will actually move. Without this, {@link
+   * #requireValueConservation} credits whatever the transaction <em>declares</em> and a transaction
+   * the chain rejects balances exactly in bean, so bean's own mempool verdict admits it and its forge
+   * packs it (BEAN-AR-20260818-04).
+   *
+   * <p>Upstream at bean's pinned cardano-ledger revision {@code
+   * 9edd1c664054803348e5f9edfa13529e4e844284} ({@code LeiosSpecPin.LEDGER_COMMIT}), {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Deleg.hs}:
+   *
+   * <ul>
+   *   <li>{@code :199-211} {@code checkDepositAgainstPParams deposit = deposit == ppKeyDeposit ?!
+   *       DepositIncorrectDELEG}, applied to {@code ConwayRegCert}'s optional deposit ({@code :234}
+   *       {@code forM_ sMayDeposit checkDepositAgainstPParams}) and unconditionally to {@code
+   *       ConwayRegDelegCert} ({@code :294}).
+   *   <li>{@code :242-259} {@code checkInvalidRefund} compares a declared refund against {@code
+   *       accountState ^. depositAccountStateL} — the deposit actually recorded — and fails {@code
+   *       RefundIncorrectDELEG}. For a credential registered by an <b>earlier certificate of the same
+   *       transaction</b> that recorded amount is {@code ppKeyDeposit} exactly ({@code :239}, {@code
+   *       :301} {@code registerConwayAccount stakeCred ppKeyDepositCompact}), so that arm is
+   *       decidable from the transaction alone. The pre-Shelley-8 gate {@code
+   *       hardforkConwayDELEGIncorrectDepositsAndRefunds} chooses the error <i>shape</i> only, never
+   *       whether the transaction is rejected.
+   * </ul>
+   *
+   * <p>The produced side of upstream conservation is {@code numKeys <×> ppKeyDeposit} over every
+   * registration certificate ({@code eras/shelley/impl/.../TxCert.hs:617-624}), never the declared
+   * coin, so enforcing the equality is precisely what makes bean's {@code explicitDeposits} agree
+   * with the node's.
+   *
+   * <p><b>What is deliberately not enforced here.</b> The membership arms ({@code
+   * StakeKeyRegisteredDELEG} / {@code StakeKeyNotRegisteredDELEG}) and the <i>cross-transaction</i>
+   * refund arm need a complete registered-account population carrying its recorded deposits.
+   * Production supplies neither: the validation projection stores {@code 0L} membership markers and
+   * an empty DRep map, and the registered set is provably incomplete after a snapshot bootstrap (it
+   * is seeded only from accounts that were delegating — pinned by {@code
+   * Regression_156_sigma7_bootstrap_registration_set_incomplete}). Enforcing them on that state would
+   * reject chain-valid transactions, which on the follow path is a chain split; so they stay open
+   * until the projection carries the deposits, exactly as the pool-registration carve-out above stays
+   * open without a {@link CertState}.
+   *
+   * <p>Gated on a positive {@code keyDeposit} for the same reason the governance-proposal deposit
+   * check is ({@link #requireGovernanceProposals}): an unset parameter on a tool/test path is not
+   * evidence that the declared coin is wrong.
+   */
+  private void requireCertificateDeposits(Transaction tx) {
+    if (pparams == null || pparams.keyDeposit() <= 0 || tx.certificates().certs().isEmpty()) {
+      return;
+    }
+    long keyDeposit = pparams.keyDeposit();
+    // The credentials this transaction has itself registered so far, in certificate order — upstream
+    // CERTS applies certificates sequentially, so a later unreg in the same transaction refunds the
+    // deposit the earlier reg recorded. Mirrors shelleyTotalRefundsTxCerts' regCreds set (insert on
+    // registration, delete on the matching deregistration).
+    Set<Credential> registeredInTx = new HashSet<>();
+    for (Cert c : tx.certificates().certs()) {
+      switch (c) {
+        case Cert.RegStaking r -> {
+          if (r.deposit().isPresent()) {
+            requireDeclaredDeposit(tx, r.deposit().getAsLong(), keyDeposit);
+          }
+          registeredInTx.add(r.stake());
+        }
+        case Cert.RegDeleg r -> {
+          requireDeclaredDeposit(tx, r.deposit(), keyDeposit);
+          registeredInTx.add(r.stake());
+        }
+        case Cert.UnRegStaking u -> {
+          boolean registeredHere = registeredInTx.remove(u.stake());
+          if (registeredHere && u.refund().isPresent() && u.refund().getAsLong() != keyDeposit) {
+            // RefundIncorrectDELEG (DELEG Sum 8). bean models no structured form for that tag, so
+            // this surfaces as a text reason — the same posture ProposalReturnAccountDoesNotExist
+            // takes.
+            throw new ValidationException(
+                "deregistration refund "
+                    + u.refund().getAsLong()
+                    + " != the "
+                    + keyDeposit
+                    + " this transaction's own registration recorded (RefundIncorrectDELEG) in tx "
+                    + id(tx));
+          }
+        }
+        default -> {
+          // Other certificate kinds declare no stake-key deposit or refund.
+        }
+      }
+    }
+  }
+
+  private void requireDeclaredDeposit(Transaction tx, long declared, long keyDeposit) {
+    if (declared == keyDeposit) {
+      return;
+    }
+    // ConwayDelegPredFailure.DepositIncorrectDELEG (DELEG Sum 7): Mismatch RelEQ Coin encoded
+    // ToGroup → wire [provided, expected].
+    throw new ValidationException(
+        "certificate deposit "
+            + declared
+            + " != keyDeposit "
+            + keyDeposit
+            + " (DepositIncorrectDELEG) in tx "
+            + id(tx),
+        new ConwayApplyTxErr.DelegDepositMismatch(declared, keyDeposit));
+  }
+
   private void requireValueConservation(Transaction tx) {
     requireAssetConservation(tx); // native assets are independent of ADA deposits
     Certificates certs = tx.certificates();
