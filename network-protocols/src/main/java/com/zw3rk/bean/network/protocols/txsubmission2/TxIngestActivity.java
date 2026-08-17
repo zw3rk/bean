@@ -66,6 +66,13 @@ public final class TxIngestActivity {
   private final AtomicLong sequence = new AtomicLong();
 
   /**
+   * When the absolute backstop last convicted <em>any</em> session, or {@code 0} if it never has —
+   * the process-wide rate limit that makes the staggering real. See {@link
+   * Session#claimHardBackstop(long)}.
+   */
+  private final AtomicLong lastBackstopNanos = new AtomicLong();
+
+  /**
    * A registry over {@code nanoClock} (a monotonic nanosecond source). Production uses {@link
    * #shared()}; tests construct their own instance, both to stay isolated from other tests and to
    * drive a virtual clock.
@@ -82,6 +89,25 @@ public final class TxIngestActivity {
     Session session = new Session(peer, sequence.incrementAndGet());
     live.add(session);
     return session;
+  }
+
+  /**
+   * Reserve the single backstop conviction allowed per {@code cooldownNanos}, process-wide. Returns
+   * true at most once per window, whoever asks: the compare-and-set makes concurrent pollers on
+   * different sessions race for one slot instead of all winning. The first claim of the process is
+   * always granted, so a genuine wedge is still convicted at the deadline, not a window later.
+   */
+  private boolean claimBackstop(long cooldownNanos) {
+    long now = nanoClock.getAsLong();
+    while (true) {
+      long last = lastBackstopNanos.get();
+      if (last != 0L && now - last < cooldownNanos) {
+        return false;
+      }
+      if (lastBackstopNanos.compareAndSet(last, Math.max(1L, now))) {
+        return true; // never 0 — that means "no backstop has ever fired"
+      }
+    }
   }
 
   /** One live session's public counters — the per-connection {@code tx.r} gauge. */
@@ -259,6 +285,26 @@ public final class TxIngestActivity {
         }
       }
       return true;
+    }
+
+    /**
+     * Whether this session may fire the absolute backstop <b>now</b>: it is the idlest live session
+     * ({@link #isMostIdle()}) <em>and</em> no session has fired the backstop within the last {@code
+     * cooldownNanos}. A true answer consumes the window, so a caller must convict when it gets one.
+     *
+     * <p>BEAN-ADR-20260817-03. {@link #isMostIdle()} on its own staggers nothing. {@code
+     * TxSubmission2Server.run} holds its session in a try-with-resources, and Java closes a resource
+     * <em>before</em> any catch clause runs — so a convicted session has already left {@code live}
+     * by the time its verdict is handled, and the next-idlest session, which has been silent just as
+     * long, is promoted and convicted on its very next poll slice. Every bearer went within N ×
+     * {@code pollNanos} (N × 30 s by default) instead of the "one staggered redial per peer per two
+     * hours" the policy documents. Two transaction-free hours are routine on preview, preprod and
+     * Musashi, so no adversary was needed. Exempting never-fed sessions (BEAN-ADR-20260817-02) does
+     * not help here: a fleet that was being fed and then went quiet together has {@code everFed()}
+     * true on every session. The rate limit is what actually recovers peers one at a time.
+     */
+    public boolean claimHardBackstop(long cooldownNanos) {
+      return isMostIdle() && claimBackstop(cooldownNanos);
     }
 
     /** Deregister the session; idempotent. */

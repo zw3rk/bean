@@ -35,6 +35,9 @@ final class TxIngestActivityTest {
 
   private static final long SECOND = 1_000_000_000L;
 
+  /** The production absolute backstop: silence this long, and the idlest session is recovered. */
+  private static final long HARD = 2 * 3600 * SECOND;
+
   private final AtomicLong clock = new AtomicLong(1_000 * SECOND);
   private final TxIngestActivity activity = new TxIngestActivity(clock::get);
 
@@ -200,6 +203,80 @@ final class TxIngestActivityTest {
     a.close();
     assertTrue(b.isMostIdle());
     assertFalse(c.isMostIdle());
+  }
+
+  @Test
+  void theBackstopIsRateLimitedProcessWideSoTheFleetCannotCascade() {
+    // BEAN-ADR-20260817-03, the NEGATIVE case. A fleet that was being fed and then went quiet
+    // together has every session past the hard bound at the same moment, so "only the idlest acts"
+    // buys nothing on its own: TxSubmission2Server.run holds its session in a try-with-resources,
+    // Java closes a resource BEFORE the catch body runs, and the deregistered session promotes the
+    // next-idlest — which is convicted on its next poll slice (30 s), not two hours later.
+    TxIngestActivity.Session a = activity.open("a");
+    TxIngestActivity.Session b = activity.open("b");
+    TxIngestActivity.Session c = activity.open("c");
+
+    a.noteOffer(1);
+    b.noteOffer(1);
+    c.noteOffer(1);
+    advance(7200); // two transaction-free hours: routine on preview, preprod and Musashi
+
+    assertTrue(a.claimHardBackstop(HARD), "the idlest session is still convicted at the deadline");
+
+    a.close(); // exactly what try-with-resources does before the verdict is handled
+    assertTrue(b.isMostIdle(), "b is now the idlest — this is where the pre-fix cascade started");
+    assertFalse(
+        b.claimHardBackstop(HARD),
+        "…but one conviction per window, process-wide: b keeps its bearer and its block diffusion");
+
+    b.close();
+    assertTrue(c.isMostIdle());
+    assertFalse(c.claimHardBackstop(HARD), "…and so does c, however far past the bound it is");
+  }
+
+  @Test
+  void theBackstopStillRecoversTheNextSessionOnceTheWindowHasPassed() {
+    // BEAN-ADR-20260817-03, the POSITIVE case: the backstop is rate-limited, not disabled. A wedge
+    // that outlives an epoch's single elected slot is the thing this feature exists to stop, so the
+    // next-idlest session must still be recovered — one window later, which is the documented
+    // "recovered one at a time".
+    TxIngestActivity.Session a = activity.open("a");
+    TxIngestActivity.Session b = activity.open("b");
+
+    a.noteOffer(1);
+    b.noteOffer(1);
+    advance(7200);
+
+    assertTrue(a.claimHardBackstop(HARD));
+    a.close();
+    assertFalse(b.claimHardBackstop(HARD), "not yet");
+
+    advance(7200); // one full backstop window later
+    assertTrue(b.claimHardBackstop(HARD), "the next session is recovered, just not in lockstep");
+  }
+
+  @Test
+  void theFirstBackstopOfTheProcessIsGrantedImmediately() {
+    // No cooldown has been consumed yet, so a genuine wedge is convicted AT the deadline rather
+    // than a window after it — the 50.5 h incident must not be extended by the rate limit.
+    TxIngestActivity.Session only = activity.open("alone");
+    only.noteOffer(1);
+    advance(7200);
+    assertTrue(only.claimHardBackstop(HARD));
+  }
+
+  @Test
+  void aSessionThatIsNotTheIdlestNeverClaimsTheBackstopEvenWithTheWindowFree() {
+    TxIngestActivity.Session older = activity.open("older");
+    TxIngestActivity.Session newer = activity.open("newer");
+
+    older.noteOffer(1);
+    advance(60);
+    newer.noteOffer(1);
+    advance(7200);
+
+    assertFalse(newer.claimHardBackstop(HARD), "the idlest session acts, not whoever polls first");
+    assertTrue(older.claimHardBackstop(HARD), "…and the window was not consumed by the refusal");
   }
 
   @Test

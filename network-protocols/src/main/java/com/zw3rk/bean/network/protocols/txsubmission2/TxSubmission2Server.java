@@ -79,8 +79,9 @@ public final class TxSubmission2Server {
    *       fed, so this never fires and a quiet network costs nothing.
    *   <li>{@link #hardIdleNanos} is the last-resort backstop for the case the peer-relative rule
    *       cannot see: every session silent at once (or only one peer configured). It fires only for
-   *       the idlest session ({@link TxIngestActivity.Session#isMostIdle()}), so peers are
-   *       recovered one at a time and a producer never loses every bearer together.
+   *       the idlest session, and at most once per {@code hardIdleNanos} process-wide ({@link
+   *       TxIngestActivity.Session#claimHardBackstop(long)}), so peers are recovered one at a time
+   *       and a producer never loses every bearer together.
    *   <li>{@link #pollNanos} is only the slice length the blocking wait is re-armed in; it is not a
    *       deadline. A slice that expires with no verdict simply waits again — the partially
    *       buffered message is untouched by a timed-out {@code receive}, so re-arming is free.
@@ -100,8 +101,9 @@ public final class TxSubmission2Server {
      * the peer-relative rule is blind to. Two hours is chosen against the producer's stake, not
      * against network politeness: a 5-day epoch offers one elected slot, so a wedge that outlives
      * it costs an empty forged block with no second chance. Because only the idlest session acts,
-     * the worst case on a genuinely transaction-free network is one staggered redial per peer per
-     * two hours; on mainnet, which is never silent for two hours, it never fires at all.
+     * and only one conviction is allowed per this same window across the whole process, the worst
+     * case on a genuinely transaction-free network is one redial every two hours; on mainnet, which
+     * is never silent for two hours, it never fires at all.
      */
     public static final long DEFAULT_HARD_IDLE_NANOS = 2L * 3600 * 1_000_000_000L;
 
@@ -297,9 +299,13 @@ public final class TxSubmission2Server {
         && session.anotherSessionFedWithin(policy.peerRelativeIdleNanos())) {
       return true;
     }
+    // BEAN-ADR-20260817-03: claimHardBackstop, not isMostIdle. The idlest-only rule cannot stagger
+    // anything by itself, because run()'s try-with-resources deregisters the convicted session
+    // before the verdict is even handled — which promotes the next-idlest immediately. The claim
+    // adds the process-wide rate limit that makes "one peer at a time" true.
     return policy.hardIdleNanos() > 0
         && idleNanos >= policy.hardIdleNanos()
-        && session.isMostIdle();
+        && session.claimHardBackstop(policy.hardIdleNanos());
   }
 
   private void pull(TxIngestActivity.Session session) {

@@ -262,19 +262,60 @@ final class Regression_txsub2_ingest_idle_deadline {
     // The peer-relative rule cannot see anything when every session is silent at once (or when only
     // one peer is configured). The absolute backstop is the last resort for that case; it acts on
     // the idlest session only, so peers are recovered one at a time.
+    //
+    // Two mechanics here were changed deliberately by BEAN-ADR-20260817-01/-02 and are pinned as
+    // such. (-02) The peer must have answered at least ONCE to be convictable: a session that never
+    // spoke is unused, not wedged — a bean relay accepting our dial never sends MsgInit at all —
+    // so the wedge is set up as "fed, then silent", the relay-3 shape. (-01) The verdict ends the
+    // RESPONDER and notifies the bearer's owner; it no longer closes the mux itself, because the
+    // same mux carries ChainSync/BlockFetch (on an outbound link, our own block egress).
     TxIngestActivity activity = new TxIngestActivity(System::nanoTime);
     TxSubmission2Server.IdlePolicy shortHard =
         new TxSubmission2Server.IdlePolicy(60_000 * MS, 0L, 500 * MS, 25 * MS);
 
-    Link only = link("alone", holdEverything(), activity, shortHard);
-    only.provider.send(TxSubmission2.encode(new TxSubmission2Message.Init()));
-    assertInstanceOf(
-        TxSubmission2Message.RequestTxIds.class, only.provider.receive(TxSubmission2::decode));
+    AtomicBoolean ownerAsked = new AtomicBoolean();
+    Link only = fedThenSilent("alone", activity, shortHard, () -> ownerAsked.set(true));
 
-    assertTrue(
-        awaitClosed(only.serverMux, 20_000),
+    only.server.join(20_000);
+    assertFalse(
+        only.server.isAlive(),
         "even with no peer to compare against, ingest silence must eventually end the session"
             + " rather than persist for 55 hours");
+    assertTrue(
+        ownerAsked.get(),
+        "…and the bearer's owner is told, so a producer that wants the peer to redial still can");
+    assertTrue(activity.samples().isEmpty(), "…and the dead session leaves the gauge");
+  }
+
+  @Test
+  @Timeout(60)
+  void theAbsoluteBackstopStaggersItsConvictionsInsteadOfCascadingAcrossEveryBearer()
+      throws Exception {
+    // BEAN-ADR-20260817-03. Both peers were fed and then went silent together — an ordinary
+    // transaction-free stretch, routine on preview, preprod and Musashi. Pre-fix the two ended
+    // within one poll slice of each other (25 ms here; 30 s in production) rather than one hard
+    // window apart, because run()'s try-with-resources deregisters the convicted session BEFORE the
+    // verdict is handled, which promotes the next-idlest immediately. Exempting never-fed sessions
+    // (-02) does not help: every session here has answered.
+    TxIngestActivity activity = new TxIngestActivity(System::nanoTime);
+    TxSubmission2Server.IdlePolicy shortHard =
+        new TxSubmission2Server.IdlePolicy(60_000 * MS, 0L, 600 * MS, 25 * MS);
+
+    Link first = fedThenSilent("stagger-a", activity, shortHard, () -> {});
+    Link second = fedThenSilent("stagger-b", activity, shortHard, () -> {});
+
+    long firstEnded = awaitEnded(first.server, 20_000);
+    assertTrue(firstEnded > 0, "the idlest session is still recovered at the deadline");
+    long secondEnded = awaitEnded(second.server, 20_000);
+    assertTrue(secondEnded > 0, "and the next one eventually is too — rate-limited, not disabled");
+
+    long gapMillis = (secondEnded - firstEnded) / MS;
+    assertTrue(
+        gapMillis >= 400,
+        "the second bearer must survive a full backstop window after the first, not fall within a"
+            + " poll slice of it; the gap was "
+            + gapMillis
+            + " ms");
   }
 
   @Test
@@ -379,8 +420,50 @@ final class Regression_txsub2_ingest_idle_deadline {
     }
   }
 
+  /**
+   * A link whose peer opens the protocol, answers exactly one request, and then goes silent — the
+   * relay-3 shape ({@code tx.r r303/s301}: fed, then 55.46 h of nothing), and since
+   * BEAN-ADR-20260817-02 the only shape the death verdict may convict. {@code onDead} is the
+   * bearer owner's opt-in action (BEAN-ADR-20260817-01).
+   */
+  private Link fedThenSilent(
+      String peer,
+      TxIngestActivity activity,
+      TxSubmission2Server.IdlePolicy policy,
+      Runnable onDead)
+      throws IOException {
+    Link link = link(peer, holdEverything(), activity, policy, onDead);
+    link.provider.send(TxSubmission2.encode(new TxSubmission2Message.Init()));
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxIds.class, link.provider.receive(TxSubmission2::decode));
+    link.provider.send(
+        TxSubmission2.encode(new TxSubmission2Message.ReplyTxIds(List.of(idAndSize(tx(1))))));
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxs.class, link.provider.receive(TxSubmission2::decode));
+    link.provider.send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(List.of(tx(1)))));
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxIds.class, link.provider.receive(TxSubmission2::decode));
+    return link;
+  }
+
+  /** Wait for a responder to end, returning the {@code nanoTime} it was seen ended, else -1. */
+  private static long awaitEnded(Thread responder, long millis) throws InterruptedException {
+    responder.join(millis);
+    return responder.isAlive() ? -1L : System.nanoTime();
+  }
+
   private Link link(
       String peer, TxConsumer consumer, TxIngestActivity activity, TxSubmission2Server.IdlePolicy p)
+      throws IOException {
+    return link(peer, consumer, activity, p, () -> {});
+  }
+
+  private Link link(
+      String peer,
+      TxConsumer consumer,
+      TxIngestActivity activity,
+      TxSubmission2Server.IdlePolicy p,
+      Runnable onDead)
       throws IOException {
     PipedInputStream clientIn = new PipedInputStream(1 << 16);
     PipedInputStream serverIn = new PipedInputStream(1 << 16);
@@ -398,7 +481,8 @@ final class Regression_txsub2_ingest_idle_deadline {
                         peer,
                         ProtocolViolationLog.shared(),
                         activity,
-                        p)
+                        p,
+                        onDead)
                     ::run);
     Link link =
         new Link(clientMux, serverMux, clientMux.channel(MiniProtocolId.TX_SUBMISSION2), server);
