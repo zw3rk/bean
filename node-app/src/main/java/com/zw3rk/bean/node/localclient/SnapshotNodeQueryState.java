@@ -66,8 +66,13 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
 
   // The network id (0 testnet / 1 mainnet) that fixes the reward-account address header in the
   // GetStakePoolParams/GetPoolState replies. Defaults to testnet (Preview/Preprod); FullNodeMain
-  // sets it from the followed network. Effectively final after construction-time setup.
-  private int networkId;
+  // sets it from the followed network. Effectively final after construction-time setup. Volatile
+  // because that setup runs on the boot thread while N2C query threads read it: a non-volatile
+  // write could stay invisible to a query that has already seen the (volatile) ledger binding, and
+  // `query pool-params` would then emit a testnet-flagged reward address (header 0xE0 instead of
+  // 0xE1) on mainnet. The remaining boot window — a query landing between the bind and this set —
+  // is closed by setting the network id BEFORE binding the ledger.
+  private volatile int networkId;
 
   // The network's maxLovelaceSupply protocol constant, the basis of the circulation
   // (maxLovelaceSupply − reserves) that denominates every GetStakeDistribution2 ratio. 45e15 for
@@ -75,20 +80,21 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   // completeness). Effectively final after construction-time setup.
   private long maxLovelaceSupply = 45_000_000_000_000_000L;
 
-  // A read handle onto the live staking ledger, supplying the source for the staking LSQ queries
-  // (GetStakePools / Delegations+Rewards / StakeDelegDeposits). Late-bound and volatile because the
-  // LedgerStateTracker is built after this query-state is constructed in FullNodeMain; null until
-  // bound, or on a node that does not track the ledger (then the staking queries answer empty). The
-  // supplier returns the tracker's synchronized current LedgerState — the same read path the
-  // producer uses for leader-election σ — so a query thread reads a consistent snapshot of the
-  // reference while the follow thread folds blocks.
-  private volatile Supplier<LedgerState> ledgerStateSource;
+  // A SERIALIZED read handle onto the live staking ledger, supplying the source for the staking LSQ
+  // queries (tags 10/16/17/19/20/22/37). Late-bound and volatile because the LedgerStateTracker is
+  // built after this query-state is constructed in FullNodeMain; null until bound, or on a node that
+  // does not track the ledger (then the staking queries answer empty). Every query runs its WHOLE
+  // projection inside one LedgerReadGate#read, i.e. one hold of the fold's monitor — the live
+  // LedgerState/StakeSnapshots are mutated in place and document that locking is the caller's
+  // responsibility, so reading them from a per-connection virtual thread without that hold returned
+  // torn mark/set/go triples and could throw ConcurrentModificationException (A-MED-24).
+  private volatile LedgerReadGate ledgerGate;
 
   // A read handle onto the live vote-delegation state (the GovernanceTracker's
   // VoteDelegationState),
   // supplying the staker → DRep map for GetFilteredVoteDelegatees (28). Late-bound + volatile for
   // the
-  // same reason as ledgerStateSource (built after this query-state in FullNodeMain); null until
+  // same reason as ledgerGate (built after this query-state in FullNodeMain); null until
   // bound, or on a node that does not track governance (then tag 28 answers the empty map). The
   // supplier returns the tracker's synchronized current state.
   private volatile Supplier<VoteDelegationState> voteDelegationSource;
@@ -114,7 +120,7 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   // SettledNonceCheckpointer, seeded from the snapshot's own PraosState.ocertCounters and advanced
   // by every settled header since) — the source for GetCBOR(DebugChainDepState)'s ocertCounters
   // field (`query kes-period-info` / `query leadership-schedule`). Late-bound + volatile for the
-  // same reason as ledgerStateSource (built after this query-state in FullNodeMain); null until
+  // same reason as ledgerGate (built after this query-state in FullNodeMain); null until
   // bound (then the query answers the empty map, as an unsynced node does).
   private volatile Supplier<Map<String, Long>> ocertCountersSource;
 
@@ -190,9 +196,26 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
    * com.zw3rk.bean.consensus.runtime.LedgerStateTracker}'s {@code ledgerState}), enabling the staking LSQ
    * queries. Called once from {@code FullNodeMain} after the tracker is built; idempotent for a
    * {@code null} source (leaves the queries answering empty).
+   *
+   * <p><b>Confined form.</b> A bare {@link Supplier} carries no lock, so reads through it are
+   * <em>not</em> serialized against the follow thread's fold (A-MED-24). This overload is for
+   * single-threaded fixtures, tests and replay tools that own the {@link LedgerState}; a node that
+   * folds concurrently must bind {@link #bindLedgerState(LedgerReadGate)} with {@link
+   * LedgerReadGate#over}.
    */
   public void bindLedgerState(Supplier<LedgerState> source) {
-    this.ledgerStateSource = source;
+    this.ledgerGate = source == null ? null : LedgerReadGate.confined(source);
+  }
+
+  /**
+   * Bind the <b>serialized</b> read handle onto the live staking ledger — the production form. The
+   * gate runs each query's whole projection under the monitor the fold holds, so a reply is derived
+   * from exactly one fold position (A-MED-24). Called once from {@code FullNodeMain} after the
+   * tracker is built, <em>after</em> {@link #setNetworkId} so no query can observe the default
+   * network id; a {@code null} gate leaves the queries answering empty.
+   */
+  public void bindLedgerState(LedgerReadGate gate) {
+    this.ledgerGate = gate;
   }
 
   /**
@@ -272,30 +295,43 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     this.maxLovelaceSupply = maxLovelaceSupply;
   }
 
-  /** The current live ledger state, or {@code null} when no source is bound (unsynced). */
-  private LedgerState ledger() {
-    Supplier<LedgerState> src = ledgerStateSource;
-    return src == null ? null : src.get();
-  }
-
   @Override
   public byte[] stakePoolsCbor() {
     // Shared with the snapshot-less path via LedgerStakeQueries (P1-a) — byte-identical encoding.
-    return LedgerStakeQueries.stakePools(ledger());
+    LedgerReadGate gate = ledgerGate;
+    return gate == null ? null : gate.read(LedgerStakeQueries::stakePools);
   }
 
   @Override
   public byte[] delegationsAndRewardsCbor(byte[] stakeCredSetCbor) {
-    return LedgerStakeQueries.delegationsAndRewards(ledger(), stakeCredSetCbor);
+    LedgerReadGate gate = ledgerGate;
+    return gate == null
+        ? null
+        : gate.read(ls -> LedgerStakeQueries.delegationsAndRewards(ls, stakeCredSetCbor));
   }
 
   @Override
   public byte[] stakeDelegDepositsCbor(byte[] stakeCredSetCbor) {
-    LedgerState ls = ledger();
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      return null; // unsynced → {}
+    }
+    // Decode the argument BEFORE taking the ledger monitor: it does not touch the ledger and would
+    // otherwise lengthen the hold that blocks the fold.
+    Set<Credential> queried = StakingQueryCodec.decodeCredentialSet(stakeCredSetCbor);
+    return gate.read(ls -> deposits(ls, queried));
+  }
+
+  /**
+   * The {@code GetStakeDelegDeposits} (22) reply body, read as one atomic projection of the ledger:
+   * {@code isRegistered} and {@code stakeDepositOf} must agree on one fold position, or a
+   * mid-resize read reports a registered credential as unregistered (A-MED-24).
+   */
+  private byte[] deposits(LedgerState ls, Set<Credential> queried) {
     if (ls == null) {
       return null; // unsynced → {}
     }
-    Set<Credential> queried = StakingQueryCodec.decodeCredentialSet(stakeCredSetCbor);
+    long keyDeposit = keyDeposit(); // after the null check: rawPParams is null from genesis
     // The deposit a registered cred would have refunded on de-registration — what cardano-ledger's
     // lookupDepositDState returns. For a cred bean registered via a Conway reg cert, that is the
     // ACTUAL deposit it paid (retained at registration, byte-exact even after a governance change
@@ -307,7 +343,6 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     // (no deposit field) — absent from BOTH maps — falls back to the current keyDeposit pparam
     // (exact while unchanged since registration). An unregistered cred is omitted, matching
     // lookupDepositDState returning Nothing.
-    long keyDeposit = keyDeposit();
     Map<Credential, Long> deposits = new LinkedHashMap<>();
     for (Credential c : queried) {
       if (ls.isRegistered(c)) {
@@ -322,15 +357,35 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   @Override
   public byte[] poolParamsCbor(byte[] poolIdSetCbor) {
     // Shared with the snapshot-less path via LedgerStakeQueries (P1-a) — byte-identical encoding.
-    return LedgerStakeQueries.poolParams(ledger(), poolIdSetCbor, networkId);
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      return null; // unsynced → {}
+    }
+    int net = networkId;
+    return gate.read(ls -> LedgerStakeQueries.poolParams(ls, poolIdSetCbor, net));
   }
 
   @Override
   public byte[] poolStateCbor(byte[] maybePoolIdSetCbor) {
-    LedgerState ls = ledger();
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      return null; // unsynced → wrapped empty struct
+    }
+    int net = networkId;
+    byte[] inner = gate.read(ls -> poolState(ls, maybePoolIdSetCbor, net));
+    return inner == null ? null : StakingQueryCodec.wrapCbor(inner);
+  }
+
+  /**
+   * The {@code GetPoolState} (19) reply body, read as one atomic projection: the registered-pool
+   * population, each pool's current registration params and the pending-retirement map must all come
+   * from one fold position, or a reply pairs a pool with another block's retirement (A-MED-24).
+   */
+  private byte[] poolState(LedgerState ls, byte[] maybePoolIdSetCbor, int networkId) {
     if (ls == null) {
       return null; // unsynced → wrapped empty struct
     }
+    long poolDeposit = poolDeposit(); // after the null check: rawPParams is null from genesis
     // Maybe(set<poolId>): null filter ⇒ all registered pools, else the queried subset.
     Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
     Set<String> ids = filter == null ? ls.registeredPoolIds() : filter;
@@ -340,7 +395,6 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     // retiring: poolId → the epoch the pending retirement takes effect (filtered to the queried
     // set).
     Map<byte[], Long> retiring = new LinkedHashMap<>();
-    long poolDeposit = poolDeposit();
     Map<byte[], Long> deposits = new LinkedHashMap<>();
     Map<String, Long> pending = ls.pendingRetirements();
     for (StakingQueryCodec.StakePoolParam p : registered) {
@@ -354,15 +408,28 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
       // registration — the common case), mirroring the keyDeposit treatment for stake deposits.
       deposits.put(p.poolId(), poolDeposit);
     }
-    byte[] inner = StakingQueryCodec.encodePoolState(registered, retiring, deposits);
-    return StakingQueryCodec.wrapCbor(inner);
+    return StakingQueryCodec.encodePoolState(registered, retiring, deposits);
   }
 
   // ---- I4: GetStakeSnapshots (20, GetCBOR) + GetStakeDistribution2 (37) ------------------------
 
   @Override
   public byte[] stakeSnapshotsCbor(byte[] maybePoolIdSetCbor) {
-    LedgerState ls = ledger();
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      return null; // unsynced → wrapped empty struct
+    }
+    byte[] inner = gate.read(ls -> stakeSnapshots(ls, maybePoolIdSetCbor));
+    return inner == null ? null : StakingQueryCodec.wrapCbor(inner);
+  }
+
+  /**
+   * The {@code GetStakeSnapshots} (20) reply body. The mark / set / go triple MUST be read inside one
+   * hold of the fold's monitor: {@code StakeSnapshots} is mutated in place (documented "not
+   * thread-safe") and {@code rotate()} at an epoch boundary shifts mark→set→go, so three unlocked
+   * reads could straddle the rotation and serve a torn triple as authoritative stake (A-MED-24).
+   */
+  private static byte[] stakeSnapshots(LedgerState ls, byte[] maybePoolIdSetCbor) {
     if (ls == null) {
       return null; // unsynced → wrapped empty struct
     }
@@ -395,13 +462,38 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     long markTotal = sum(mark.values());
     long setTotal = sum(set.values());
     long goTotal = sum(go.values());
-    byte[] inner = StakingQueryCodec.encodeStakeSnapshots(perPool, markTotal, setTotal, goTotal);
-    return StakingQueryCodec.wrapCbor(inner);
+    return StakingQueryCodec.encodeStakeSnapshots(perPool, markTotal, setTotal, goTotal);
   }
+
+  /**
+   * The aggregated {@code GetStakeDistribution2} inputs, extracted from the live ledger under the
+   * fold's monitor: one entry per registered pool (thousands) plus the circulation denominator, so
+   * the reply CBOR is encoded <em>after</em> the monitor is released.
+   */
+  private record StakeDistribution(
+      List<StakingQueryCodec.IndividualPoolStake> pools, long circulation) {}
 
   @Override
   public byte[] stakeDistributionCbor() {
-    LedgerState ls = ledger();
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      return null; // unsynced → [{}, 0]
+    }
+    long supply = maxLovelaceSupply;
+    StakeDistribution d = gate.read(ls -> stakeDistribution(ls, supply));
+    return d == null ? null : StakingQueryCodec.encodePoolDistr(d.pools(), d.circulation());
+  }
+
+  /**
+   * Aggregate the live total-stake-fraction distribution. Both reads happen in one hold of the
+   * fold's monitor: the {@code circulation} denominator and the per-pool numerators must be from the
+   * same fold position, and {@code totalStakeFractionDistribution()} walks the whole delegations map
+   * (~1.3M entries on mainnet), which {@code applyTransaction} mutates in place — unlocked that walk
+   * threw {@link java.util.ConcurrentModificationException} or silently mixed two ledger states
+   * (A-MED-24). Holding the monitor for the single pass is the cheapest correct option; copying the
+   * map first is the same O(n) walk under the same lock plus an n-sized allocation.
+   */
+  private static StakeDistribution stakeDistribution(LedgerState ls, long maxLovelaceSupply) {
     if (ls == null) {
       return null; // unsynced → [{}, 0]
     }
@@ -425,7 +517,7 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
       pools.add(
           new StakingQueryCodec.IndividualPoolStake(p.poolId(), p.activeStake(), p.vrfKeyHash()));
     }
-    return StakingQueryCodec.encodePoolDistr(pools, circulation);
+    return new StakeDistribution(pools, circulation);
   }
 
   // ---- I5: GetFilteredVoteDelegatees (28) -----------------------------------------------------

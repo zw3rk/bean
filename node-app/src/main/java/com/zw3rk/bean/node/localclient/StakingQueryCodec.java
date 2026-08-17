@@ -66,7 +66,8 @@ import java.util.Set;
  * </ul>
  *
  * <p>Decoders tolerate an optional leading {@code 258} set tag and both definite- and
- * indefinite-length arrays — what a {@code cardano-cli} may send — mirroring {@link UtxoCodec}.
+ * indefinite-length arrays — what a {@code cardano-cli} may send — mirroring the UTxO-query decoders
+ * in {@code SnapshotUtxoLsm} ({@code decodeTxInSet} / {@code decodeAddressSet}).
  */
 final class StakingQueryCodec {
 

@@ -34,6 +34,9 @@ public final class GenTx {
   /** Conway's index in the Cardano era telescope (Byron 0 … Conway 6). */
   public static final int CONWAY_ERA_INDEX = Era.CONWAY.telescopeIndex();
 
+  /** Dijkstra's index in the Cardano era telescope (7) — the arm past the Conway→Dijkstra fork. */
+  public static final int DIJKSTRA_ERA_INDEX = Era.DIJKSTRA.telescopeIndex();
+
   private GenTx() {}
 
   /** Wrap a standalone Conway transaction as a Conway HardFork GenTx: {@code [6, tx]}. */
@@ -52,11 +55,52 @@ public final class GenTx {
    * LocalTxMonitor {@code NextTx}); {@link #extractStandaloneTx} accepts it on the way in.
    */
   public static byte[] wrapConwayInCbor(byte[] standaloneTx) {
+    return wrapInCbor(CONWAY_ERA_INDEX, standaloneTx);
+  }
+
+  /**
+   * The wire-faithful HardFork GenTx for an explicit era arm — {@code [eraIndex, #6.24(bstr .cbor
+   * tx)]}. Use {@link #eraIndexOf} to derive the arm from the transaction itself rather than
+   * hardcoding one: a Dijkstra transaction served under Conway's index 6 is an era-mislabelled
+   * GenTx, and the matching {@code GenTxId} then never byte-matches what a Dijkstra {@code
+   * cardano-cli} sends, so {@code query tx-mempool tx-exists} answers <b>false</b> for a
+   * genuinely-held transaction (A-MED-25a).
+   */
+  public static byte[] wrapInCbor(int eraIndex, byte[] standaloneTx) {
     return new CborWriter()
         .writeArrayHeader(2)
-        .writeUInt(CONWAY_ERA_INDEX)
+        .writeUInt(eraIndex)
         .writeCborInCbor(standaloneTx)
         .toByteArray();
+  }
+
+  /**
+   * The HardFork {@code GenTxId} for an explicit era arm — {@code [eraIndex, bstr(txid)]}, the value
+   * LocalTxMonitor {@code HasTx} byte-compares against the id a client sends.
+   */
+  public static byte[] genTxId(int eraIndex, byte[] txId) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(eraIndex)
+        .writeBytes(txId)
+        .toByteArray();
+  }
+
+  /**
+   * The era telescope index a <b>standalone</b> transaction belongs to, read from its own shape: a
+   * Conway transaction is the 4-element {@code [body, wits, is_valid, aux/null]} while Dijkstra
+   * dropped the top-level {@code is_valid} to the block-level {@code invalid_transactions}, leaving
+   * the 3-element {@code [body, wits, aux/null]} ({@code ConwayTx.decodeTransaction} branches on
+   * exactly this, and {@code DijkstraTx.decodeTransaction} rejects a 4-element array outright). The
+   * mempool stores the era-native shape — it re-wraps a submitted Conway 4-element transaction to
+   * the 3-element form at admission on a Dijkstra tip — so the stored bytes are the authority on
+   * which era arm to serve it under.
+   *
+   * <p>Anything else (an unreadable or non-array value) falls back to {@link #CONWAY_ERA_INDEX}, the
+   * historical behaviour: this is a labelling decision on the serve path and must never throw.
+   */
+  public static int eraIndexOf(byte[] standaloneTx) {
+    return standaloneArity(standaloneTx) == 3 ? DIJKSTRA_ERA_INDEX : CONWAY_ERA_INDEX;
   }
 
   /**

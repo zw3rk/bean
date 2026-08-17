@@ -16,22 +16,26 @@
  */
 package com.zw3rk.bean.node.localclient;
 
-import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Mempool;
-import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.localtxmonitor.LocalTxMonitorHandler;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
  * Backs LocalTxMonitor with the node's {@link Mempool}, so {@code cardano-cli query tx-mempool}
- * (info / next-tx / tx-exists) sees our mempool. A snapshot reports the held transactions as Conway
- * HardFork GenTx ({@code [6, #6.24(tx)]}) and their GenTxIds ({@code [6, txidBytes]}), plus the
- * byte capacity and used bytes.
+ * (info / next-tx / tx-exists) sees our mempool. A snapshot reports the held transactions as
+ * HardFork GenTx ({@code [eraIndex, #6.24(tx)]}) and their GenTxIds ({@code [eraIndex,
+ * txidBytes]}), plus the byte capacity and used bytes.
+ *
+ * <p><b>The era arm is per transaction (A-MED-25a).</b> It is derived from each held transaction's
+ * own stored shape ({@link GenTx#eraIndexOf}), not hardcoded to Conway. {@code HasTx} is answered by
+ * byte-comparing the served {@code GenTxId} with the one the client sends, so a Dijkstra transaction
+ * labelled {@code [6, txid]} never matched the {@code [7, txid]} a Dijkstra {@code cardano-cli}
+ * sends: {@code query tx-mempool tx-exists} answered <b>false</b> for a transaction the node
+ * genuinely held on magic-164 (the mempool admits it — {@code GenTx.extractStandaloneTx} accepts any
+ * era index), and {@code NextTx} streamed era-mislabelled GenTxs.
  */
 public final class MempoolTxMonitor implements LocalTxMonitorHandler {
-
-  private static final int CONWAY_ERA_INDEX = Era.CONWAY.telescopeIndex();
 
   // LF-7 (#186): shares the mempool trace toggle (-Dcardano.bean.mempool.trace=false to silence).
   // A LocalTxMonitor read is per `cardano-cli query tx-mempool` invocation — low volume.
@@ -53,13 +57,12 @@ public final class MempoolTxMonitor implements LocalTxMonitorHandler {
       tx.standaloneCbor()
           .ifPresent(
               cbor -> {
-                genTxs.add(GenTx.wrapConwayInCbor(cbor));
-                genTxIds.add(
-                    new CborWriter()
-                        .writeArrayHeader(2)
-                        .writeUInt(CONWAY_ERA_INDEX)
-                        .writeBytes(tx.transaction().txId())
-                        .toByteArray());
+                // The era arm of THIS transaction, from the shape the mempool stored (Conway's
+                // 4-element form vs Dijkstra's 3-element one) — the GenTx and its GenTxId must carry
+                // the same index or HasTx cannot byte-match the client's id.
+                int eraIndex = GenTx.eraIndexOf(cbor);
+                genTxs.add(GenTx.wrapInCbor(eraIndex, cbor));
+                genTxIds.add(GenTx.genTxId(eraIndex, tx.transaction().txId()));
               });
     }
     // Report the followed tip slot as the acquire slot (POOL-8), matching a synced node; -1 (no tip

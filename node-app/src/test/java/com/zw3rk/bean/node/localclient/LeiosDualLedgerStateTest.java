@@ -18,7 +18,9 @@ package com.zw3rk.bean.node.localclient;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -197,6 +199,91 @@ final class LeiosDualLedgerStateTest {
       assertThrows(
           IllegalStateException.class,
           () -> dual.baseFork(certUnknown, "rb-predecessor", "rb-child"));
+    }
+  }
+
+  // ---- A-MED-25b: certify() must deregister the losers it prunes ---------------
+
+  /**
+   * A-MED-25b. {@link LeiosDualLedgerState#certify} prunes the EB forks a certification abandons; it
+   * must also drop them from the resolution index. Leaving them made {@link
+   * LeiosDualLedgerState#hasEb} <b>lie</b>: the documented pre-CertRB ordering check passed for an
+   * EB whose fork was already gone, and {@link
+   * com.zw3rk.bean.storage.MultiForkUtxo#fork} then died with a misleading {@code unknown
+   * parent fork} {@link IllegalArgumentException} instead of the §9 diagnosis.
+   */
+  @Test
+  void certifyDeregistersThePrunedLosersSoHasEbDoesNotLie(@TempDir Path dir) throws Exception {
+    try (LsmUtxoStore s = settledWith12(dir)) {
+      MultiForkUtxo forks = new MultiForkUtxo(s, "rb");
+      LeiosDualLedgerState dual = new LeiosDualLedgerState(forks);
+
+      Object winnerFork = dual.registerEb(ebHash(1), "rb");
+      Object loserFork = dual.registerEb(ebHash(2), "rb");
+      assertTrue(dual.hasEb(ebHash(1)));
+      assertTrue(dual.hasEb(ebHash(2)));
+
+      dual.certify(ebHash(1)); // adopts EB#1's line and prunes EB#2's
+
+      // (+) the certified EB stays resolvable — a later CertRB extends its handle (CIP-0164 §9).
+      assertTrue(dual.hasEb(ebHash(1)), "the certified EB stays resolvable");
+      Object child = dual.baseFork(LeiosRbFields.announcing(ebHash(1), 42, true), "rb", "rb-child");
+      assertEquals("rb-child", child, "the CertRB got its own fork");
+      assertSame(
+          forks.handle(winnerFork),
+          forks.handle(child),
+          "forked (CoW) off the certified EB's handle");
+
+      // (-) the pruned loser must NOT be advertised as resolvable ...
+      assertTrue(forks.handle(loserFork) == null, "the loser's fork was pruned");
+      assertFalse(dual.hasEb(ebHash(2)), "hasEb must not advertise a pruned fork");
+      // ... and a CertRB naming it fails with the §9 diagnosis, not `unknown parent fork`.
+      LeiosRbFields staleCert = LeiosRbFields.announcing(ebHash(2), 43, true);
+      IllegalStateException e =
+          assertThrows(
+              IllegalStateException.class, () -> dual.baseFork(staleCert, "rb", "rb-child-2"));
+      assertTrue(
+          e.getMessage().contains("has not been applied"),
+          "the §9 error, not a misleading fork-registry failure: " + e.getMessage());
+    }
+  }
+
+  /**
+   * A-MED-25b (leak). Every EB ever registered used to stay in the resolution index for the process
+   * lifetime of an always-on Leios node. Drive many certification rounds and assert the index stays
+   * bounded while the newest certified EB is always still resolvable.
+   */
+  @Test
+  void theEbResolutionIndexStaysBoundedAcrossManyCertifications(@TempDir Path dir)
+      throws Exception {
+    try (LsmUtxoStore s = settledWith12(dir)) {
+      MultiForkUtxo forks = new MultiForkUtxo(s, "rb-0");
+      LeiosDualLedgerState dual = new LeiosDualLedgerState(forks);
+
+      int rounds = 300;
+      int ebsPerRound = 3;
+      Object rb = "rb-0";
+      int maxIndex = 0;
+      for (int r = 0; r < rounds; r++) {
+        for (int e = 0; e < ebsPerRound; e++) {
+          dual.registerEb(ebHash(r * 10 + e), rb);
+        }
+        Object winner = dual.certify(ebHash(r * 10)); // EB 0 of the round wins
+        if (!rb.equals(winner)) {
+          forks.prune(rb); // the superseded predecessor line (as the follow loop does)
+        }
+        rb = winner;
+        maxIndex = Math.max(maxIndex, dual.resolvableEbCount());
+        assertTrue(dual.hasEb(ebHash(r * 10)), "the round's certified EB is resolvable");
+        assertFalse(dual.hasEb(ebHash(r * 10 + 1)), "the round's losers are deregistered");
+      }
+      assertEquals(0, dual.inFlightCount(), "nothing left in flight");
+      assertTrue(
+          maxIndex <= 32 + ebsPerRound,
+          "the EB resolution index must stay bounded, not grow with total EBs: " + maxIndex);
+      assertTrue(
+          dual.resolvableEbCount() < rounds,
+          "900 EBs streamed, index holds " + dual.resolvableEbCount());
     }
   }
 

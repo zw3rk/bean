@@ -57,13 +57,15 @@ public final class ChainNodeQueryState implements NodeQueryState {
   private final ChainReader reader;
   private final SnapshotUtxoView utxo; // null when no UTxO overlay was supplied (fresh node)
 
-  // A read handle onto the live staking ledger (the LedgerStateTracker's LedgerState), the source
-  // for tags 10/16/17. Late-bound + volatile because the tracker is built after this query-state is
-  // constructed in FullNodeMain; null until bound (or on a node that does not track the ledger),
-  // when the staking queries answer empty. The supplier returns the tracker's synchronized current
-  // LedgerState — the same read path the producer uses for leader-election σ — so a query thread
-  // reads a consistent snapshot while the follow thread folds blocks.
-  private volatile Supplier<LedgerState> ledgerStateSource;
+  // A SERIALIZED read handle onto the live staking ledger (the LedgerStateTracker's LedgerState),
+  // the source for tags 10/16/17. Late-bound + volatile because the tracker is built after this
+  // query-state is constructed in FullNodeMain; null until bound (or on a node that does not track
+  // the ledger), when the staking queries answer empty. Each query runs its whole projection inside
+  // one LedgerReadGate#read — one hold of the fold's monitor — because the LedgerState is mutated in
+  // place and documents that locking is the caller's responsibility: reading it unlocked from a
+  // per-connection virtual thread could report a registered credential as UNREGISTERED mid-resize
+  // (A-MED-24).
+  private volatile LedgerReadGate ledgerGate;
 
   // A read handle onto the real, live per-issuer op-cert counters (the multi-peer follow's
   // SettledNonceCheckpointer on the from-genesis path, seeded at η₀ and advanced by every settled
@@ -74,8 +76,13 @@ public final class ChainNodeQueryState implements NodeQueryState {
 
   // The network id (0 testnet / 1 mainnet) that fixes the reward-account address header in the
   // GetStakePoolParams reply. Defaults to testnet (magic-164 is a testnet); FullNodeMain sets it
-  // from the followed network. Effectively final after construction-time setup.
-  private int networkId;
+  // from the followed network. Effectively final after construction-time setup. Volatile because
+  // that setup runs on the boot thread while N2C query threads read it: a non-volatile write could
+  // stay invisible to a query that has already seen the (volatile) ledger binding, and `query
+  // pool-params` would then emit a testnet-flagged reward address (0xE0 instead of 0xE1) on mainnet.
+  // The remaining boot window — a query landing between the bind and this set — is closed by setting
+  // the network id BEFORE binding the ledger.
+  private volatile int networkId;
 
   /** Tip from the chain, no UTxO overlay — {@code query utxo} serves the empty default. */
   public ChainNodeQueryState(ChainReader reader) {
@@ -97,10 +104,23 @@ public final class ChainNodeQueryState implements NodeQueryState {
    * com.zw3rk.bean.consensus.runtime.LedgerStateTracker}'s {@code ledgerState}), enabling the {@code
    * LedgerState}-backed staking queries (tags 10/16/17) on the snapshot-less path. Called once from
    * {@code FullNodeMain} after the tracker is built; a {@code null} source leaves them answering
-   * empty. Mirrors {@link SnapshotNodeQueryState#bindLedgerState}.
+   * empty. Mirrors {@link SnapshotNodeQueryState#bindLedgerState(Supplier)}.
+   *
+   * <p><b>Confined form.</b> A bare {@link Supplier} carries no lock, so reads through it are not
+   * serialized against the follow thread's fold (A-MED-24) — it is for single-threaded fixtures and
+   * tests. A node that folds concurrently must bind {@link #bindLedgerState(LedgerReadGate)}.
    */
   public void bindLedgerState(Supplier<LedgerState> source) {
-    this.ledgerStateSource = source;
+    this.ledgerGate = source == null ? null : LedgerReadGate.confined(source);
+  }
+
+  /**
+   * Bind the <b>serialized</b> read handle onto the live staking ledger — the production form,
+   * mirroring {@link SnapshotNodeQueryState#bindLedgerState(LedgerReadGate)}. Call {@link
+   * #setNetworkId} <em>before</em> this so no query can observe the default network id.
+   */
+  public void bindLedgerState(LedgerReadGate gate) {
+    this.ledgerGate = gate;
   }
 
   /**
@@ -110,12 +130,6 @@ public final class ChainNodeQueryState implements NodeQueryState {
    */
   public void setNetworkId(int networkId) {
     this.networkId = networkId;
-  }
-
-  /** The current live ledger state, or {@code null} when no source is bound (unsynced). */
-  private LedgerState ledger() {
-    Supplier<LedgerState> src = ledgerStateSource;
-    return src == null ? null : src.get();
   }
 
   @Override
@@ -136,17 +150,26 @@ public final class ChainNodeQueryState implements NodeQueryState {
 
   @Override
   public byte[] stakePoolsCbor() {
-    return LedgerStakeQueries.stakePools(ledger());
+    LedgerReadGate gate = ledgerGate;
+    return gate == null ? null : gate.read(LedgerStakeQueries::stakePools);
   }
 
   @Override
   public byte[] delegationsAndRewardsCbor(byte[] stakeCredSetCbor) {
-    return LedgerStakeQueries.delegationsAndRewards(ledger(), stakeCredSetCbor);
+    LedgerReadGate gate = ledgerGate;
+    return gate == null
+        ? null
+        : gate.read(ls -> LedgerStakeQueries.delegationsAndRewards(ls, stakeCredSetCbor));
   }
 
   @Override
   public byte[] poolParamsCbor(byte[] poolIdSetCbor) {
-    return LedgerStakeQueries.poolParams(ledger(), poolIdSetCbor, networkId);
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      return null; // unsynced → {}
+    }
+    int net = networkId;
+    return gate.read(ls -> LedgerStakeQueries.poolParams(ls, poolIdSetCbor, net));
   }
 
   /**

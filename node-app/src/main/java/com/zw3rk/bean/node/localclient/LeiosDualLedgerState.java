@@ -20,7 +20,6 @@ import com.zw3rk.bean.consensus.leios.LeiosEbApplicator;
 import com.zw3rk.bean.consensus.leios.LeiosEbApplicator.RbKind;
 import com.zw3rk.bean.network.protocols.leios.LeiosRbFields;
 import com.zw3rk.bean.storage.MultiForkUtxo;
-import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -85,10 +84,25 @@ public final class LeiosDualLedgerState {
   private final MultiForkUtxo forks;
 
   /**
+   * How many recently-<b>certified</b> EB forks stay resolvable through {@link #baseFork}. An EB's
+   * entry is needed only from its certification until the CertRB that carries the certificate is
+   * processed — a handful of Ranking Blocks at most (the CIP-0164 vote window is {@code [aw+3,
+   * aw+7]}). Without a bound the map kept one entry per EB ever certified for the process lifetime of
+   * an always-on Leios node; with it the index is O(1) in total throughput while staying far wider
+   * than the protocol's own ordering window. Only the <em>resolution index</em> is trimmed: fork
+   * lifetime stays with {@link MultiForkUtxo} (adopt / prune / settle).
+   */
+  private static final int CERTIFIED_EB_RETENTION = 32;
+
+  /**
    * EB hash (hex) → the fork id holding that EB's applied handle. A CertRB resolves its base
    * through this map. Mutable, but confined to this instance under the single-writer follow loop.
+   * Insertion-ordered so {@link #trimResolvableEbs} evicts the oldest resolved entry first. An entry
+   * lives exactly as long as its fork is resolvable: it is removed when the EB is {@link #abandon
+   * abandoned}, when {@link #certify} prunes it as a loser, and when it ages out of {@link
+   * #CERTIFIED_EB_RETENTION} — never left pointing at a pruned fork.
    */
-  private final Map<String, Object> ebForkByHash = new HashMap<>();
+  private final Map<String, Object> ebForkByHash = new LinkedHashMap<>();
 
   /**
    * The <b>in-flight</b> (speculative, not-yet-resolved) EBs: hash (hex) → fork id, in registration
@@ -143,6 +157,15 @@ public final class LeiosDualLedgerState {
    * The certified fork's handle is left in {@link #ebForkByHash} so a later CertRB can extend it
    * via {@link #baseFork}; only the speculative bookkeeping is cleared.
    *
+   * <p><b>The losers leave {@link #ebForkByHash} too.</b> Pruning a fork without deregistering it
+   * left {@link #hasEb} answering {@code true} for an EB whose fork no longer exists, so the
+   * documented pre-CertRB ordering check passed and the {@link MultiForkUtxo#fork} inside {@link
+   * #baseFork} then failed with a misleading {@code unknown parent fork}
+   * {@link IllegalArgumentException} instead of the §9 diagnosis — and the map grew by one entry per
+   * EB ever registered, for the process lifetime (A-MED-25b). {@link #abandon} always did this; this
+   * path now matches it, and the surviving certified entries are bounded by {@link
+   * #CERTIFIED_EB_RETENTION}.
+   *
    * <p><b>§9 error.</b> Certifying an EB that was never registered (no speculative fork) is a
    * protocol/wiring error — the EB must have been applied (its fork built) before its certificate
    * is processed.
@@ -160,10 +183,39 @@ public final class LeiosDualLedgerState {
     for (Map.Entry<String, Object> e : inFlightEbByHash.entrySet()) {
       if (!e.getKey().equals(key)) {
         forks.prune(e.getValue()); // reclaim each abandoned speculative line
+        ebForkByHash.remove(e.getKey()); // ... and stop advertising a fork that no longer exists
       }
     }
     inFlightEbByHash.clear(); // none of these EBs are speculative any longer
+    // Re-insert the winner so it is the newest entry in insertion order, then age out the oldest
+    // certified EBs beyond the retention window.
+    ebForkByHash.remove(key);
+    ebForkByHash.put(key, winner);
+    trimResolvableEbs();
     return winner;
+  }
+
+  /**
+   * Bound {@link #ebForkByHash} to {@link #CERTIFIED_EB_RETENTION} <b>resolved</b> entries, evicting
+   * oldest-first. An in-flight EB is never evicted — its speculative line is still live and a
+   * certification must be able to find it.
+   */
+  private void trimResolvableEbs() {
+    var it = ebForkByHash.entrySet().iterator();
+    while (it.hasNext() && ebForkByHash.size() > CERTIFIED_EB_RETENTION) {
+      if (!inFlightEbByHash.containsKey(it.next().getKey())) {
+        it.remove();
+      }
+    }
+  }
+
+  /**
+   * How many EB forks are currently resolvable through {@link #baseFork} / {@link #hasEb} — the
+   * in-flight ones plus the retained recently-certified ones. Bounded by construction (see {@link
+   * #CERTIFIED_EB_RETENTION}); the pipeline's own liveness is {@link #inFlightCount}.
+   */
+  public int resolvableEbCount() {
+    return ebForkByHash.size();
   }
 
   /**
@@ -235,8 +287,12 @@ public final class LeiosDualLedgerState {
   }
 
   /**
-   * Whether a certified EB's fork has been registered (its handle is available to extend) — useful
-   * for the fetch/apply ordering check before processing a CertRB.
+   * Whether an EB's fork is registered <b>and still live</b> (its handle is available to extend) —
+   * the fetch/apply ordering check before processing a CertRB. {@code true} here guarantees {@link
+   * #baseFork} can resolve that EB; an EB that lost a certification race, was abandoned, or has aged
+   * out of the retention window answers {@code false} (A-MED-25b: this used to answer {@code true}
+   * for a pruned fork, turning the ordering check into a misleading {@code unknown parent fork}
+   * failure inside {@link MultiForkUtxo#fork}).
    */
   public boolean hasEb(byte[] ebHash) {
     return ebForkByHash.containsKey(HexFormat.of().formatHex(ebHash));

@@ -36,10 +36,17 @@ import java.util.Set;
  * stake-address-info} / {@code query stake-pools} / {@code query pool-params} on Musashi reads the
  * true value instead of the empty default.
  *
- * <p>Every method takes the current {@link LedgerState} (the tracker's synchronized snapshot) and
- * returns the <em>inner</em> result item CBOR the {@link LocalStateQueryDispatcher} wraps, or
- * {@code null} when no ledger is bound (an unsynced node) — the dispatcher then emits the
- * era-correct empty form. The byte shapes are pinned by {@code StakingQueryCodecTest}.
+ * <p>Every method takes the current {@link LedgerState} and returns the <em>inner</em> result item
+ * CBOR the {@link LocalStateQueryDispatcher} wraps, or {@code null} when no ledger is bound (an
+ * unsynced node) — the dispatcher then emits the era-correct empty form. The byte shapes are pinned
+ * by {@code StakingQueryCodecTest}.
+ *
+ * <p><b>Threading (A-MED-24).</b> These are plain reads of the live, in-place-mutated {@link
+ * LedgerState}, which documents that "confinement and locking are the caller's responsibility". They
+ * inherit that contract: every method here must be called <em>inside</em> a {@link
+ * LedgerReadGate#read}, so the whole projection observes one fold position. Calling them on a raw
+ * {@link LedgerState} while a follow thread folds can report a registered credential as
+ * unregistered, or walk a map being rehashed.
  */
 final class LedgerStakeQueries {
 
