@@ -38,7 +38,30 @@
 # 3.2.57, with no mapfile/readarray and no associative arrays.
 #
 # Usage: junit-evidence-check.sh [root ...]      (default root: .)
+#
+# Sourcing with JUNIT_EVIDENCE_LIB_ONLY=1 defines the helpers and returns without
+# scanning, so the self-test can drive sum_batches directly. The ARG_MAX split it
+# guards cannot be forced from outside (xargs decides), and a fixture large enough
+# to trip it on one machine proves nothing on another while costing thousands of
+# files on every policy-check — so the aggregation is tested at this seam instead.
+# Same idiom as the ops supervisor's LEIOS_SUPERVISOR_LIB_ONLY.
 set -euo pipefail
+
+# Aggregate every batch's TOTALS line into one. xargs splits the file list at ARG_MAX and runs the
+# scanner once per batch, so there is one END block PER INVOCATION; reading only the first silently
+# dropped every later batch, including its failures and its unparseable suites. Emits the seven
+# fields the caller reads positionally, the last being how many batches were seen — zero means the
+# scanner never ran at all, which is itself a failure rather than a clean zero.
+sum_batches() {
+  printf '%s\n' "$1" | awk '
+    $1 == "TOTALS" { t += $2; s += $3; f += $4; e += $5; su += $6; b += $7; seen++ }
+    END { printf "%d %d %d %d %d %d %d\n", t, s, f, e, su, b, seen }
+  '
+}
+
+if [ "${JUNIT_EVIDENCE_LIB_ONLY:-0}" = "1" ]; then
+  return 0 2>/dev/null || exit 0
+fi
 
 if [ "$#" -eq 0 ]; then
   set -- .
@@ -89,22 +112,35 @@ out=$(
       errors += e
     }
     END {
-      printf "%d %d %d %d %d %d\n", tests, skipped, failures, errors, suites, bad
+      # Tagged, not positional: xargs splits the file list at ARG_MAX and runs awk once per batch,
+      # so there is one END block PER INVOCATION. Reading only the first (head -1) silently dropped
+      # every later batch — including its failures and its unparseable suites — which is exactly the
+      # "a green that means nothing" defect this gate exists to prevent, reintroduced in the gate
+      # itself. bean runs ~7000 tests across ~1000 result files, so whether the split happens today
+      # depends on path lengths, which is not a property to rely on.
+      printf "TOTALS %d %d %d %d %d %d\n", tests, skipped, failures, errors, suites, bad
       for (i = 1; i <= bad; i++) {
-        print offender[i]
+        printf "OFFENDER %s\n", offender[i]
       }
     }
   '
 )
 
-set -- $(printf '%s\n' "$out" | head -1)
+set -- $(sum_batches "$out")
 tests=$1
 skipped=$2
 failures=$3
 errors=$4
 suites=$5
 bad=$6
-offenders=$(printf '%s\n' "$out" | tail -n +2)
+batches=$7
+offenders=$(printf '%s\n' "$out" | sed -n 's/^OFFENDER //p')
+
+if [ "$batches" -eq 0 ]; then
+  printf '%s\n' \
+    'JUNIT_EVIDENCE_UNREADABLE — the XML scan produced no totals at all, so nothing was proved.' >&2
+  exit 1
+fi
 
 printf 'EXECUTED  classes=%s suites=%s tests=%s skipped=%s failures=%s errors=%s\n' \
   "$classes" "$suites" "$tests" "$skipped" "$failures" "$errors"

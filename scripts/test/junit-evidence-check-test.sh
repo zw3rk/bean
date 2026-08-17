@@ -146,6 +146,48 @@ case "$counted" in
   ;;
 esac
 
+# --- the multi-batch aggregation (BEAN-ADR-20260817-24's own fail-open) --------------------
+#
+# xargs splits the file list at ARG_MAX and runs the scanner once per batch, so the scan emits one
+# TOTALS line PER INVOCATION. Reading only the first reported a clean green while a later batch was
+# failing — the very "green that means nothing" this gate exists to prevent, reintroduced in the gate.
+#
+# This is tested at the sum_batches seam rather than with a big fixture on purpose: xargs decides
+# when to split, so a fixture cannot force it portably (a file set that trips ARG_MAX on one machine
+# proves nothing on another), and one large enough to try would add thousands of files to every
+# policy-check run. Driving the aggregation directly is both cheaper and actually discriminating.
+JUNIT_EVIDENCE_LIB_ONLY=1 . "$GATE"
+
+check_sum() {
+  what=$1
+  expected=$2
+  actual=$(sum_batches "$3")
+  if [ "$actual" = "$expected" ]; then
+    printf 'ok    %-52s %s\n' "$what" 'SUM'
+  else
+    printf 'FAIL  %-52s expected [%s] got [%s]\n' "$what" "$expected" "$actual"
+    failures=$((failures + 1))
+  fi
+}
+
+# One batch: passthrough.
+check_sum 'a single batch sums to itself' '12 1 0 0 2 0 1' 'TOTALS 12 1 0 0 2 0'
+
+# Two batches, the failure in the SECOND. A first-line-only reader yields "10 0 0 0 1 0" and a green.
+check_sum 'a failure in a later batch is counted' '11 0 3 1 2 0 2' \
+  'TOTALS 10 0 0 0 1 0
+TOTALS 1 0 3 1 1 0'
+
+# Unparseable suites must accumulate too, with their offender lines interleaved.
+check_sum 'unparseable suites accumulate across batches' '4 0 0 0 4 2 2' \
+  'TOTALS 2 0 0 0 2 1
+OFFENDER /a/TEST-one.xml
+TOTALS 2 0 0 0 2 1
+OFFENDER /b/TEST-two.xml'
+
+# No TOTALS at all means the scanner never ran — a hard failure, not a clean zero.
+check_sum 'no batches at all is reported as zero batches' '0 0 0 0 0 0 0' ''
+
 if [ "$failures" -ne 0 ]; then
   printf '%s\n' "JUNIT_EVIDENCE_GATE_SELFTEST_FAILED ($failures case(s))" >&2
   exit 1
