@@ -455,7 +455,21 @@ no fsync; `EbTxStore` unbounded (no retention); `RollbackUtxoStoreSupport` Threa
 `Segment`/`ImmutableDb` writable opens follow symlinks. Consensus: `ForgeLoop.kesStatus` unchecked
 long→int narrowing (telemetry only); `LeiosVotingLoop`/`LeiosBlsStake` dedup/indefinite-array edges.
 Network: `LeiosCertificate` pre-size allocation bomb (no live caller); Leios responders wired fatal on
-the shared bearer. Byron/CBOR: `ByronTx` era-tag/6.24-tag/index-width leniency; `StrictCborReader.
+the shared bearer.
+
+> **CORRECTION (2026-08-17, established while fixing, commit `bd7dfa795`).** Two claims above need
+> amending. (1) The `N2nResponders` half of the fatal-responder finding was **wrong**: that file never
+> used `startResponder` — its Leios responders run on bare `Thread.ofVirtual()` and nothing closed the
+> mux, so they were already non-fatal. Its real defect was different: an unchecked throw dying on a
+> virtual thread with **no peer attribution**. `RelayServer` did have the reported fatal wiring. (2)
+> `LeiosCertificate` is **not** dead code — `decode` has no `src/main` caller, but the class is live
+> (`EbCertifier`/`FaEbCertifier`/`ForgeLoop`/`EbCertVerifier` build and consume it) and it is the
+> CIP-0164 Appendix B codec the wire freeze will use, so it was bounded rather than deleted.
+> Additionally flagged at fix time, unfixed and NOT verified as defects: `PeerSharing.decodePeerList`
+> and `DijkstraNonSegregatedBody.readTransactions` loop over uncapped declared counts too, both
+> practically bounded (a 5,760-byte ingress cap and already-received body bytes respectively).
+
+Byron/CBOR: `ByronTx` era-tag/6.24-tag/index-width leniency; `StrictCborReader.
 readUInt16Exact` doc still invites the SPEC-UNSOUND uint16 TxIn-index check (no caller today);
 `ByronAddress` no trailing-byte check. Forge: `MithrilSignerKeyCustody` KES window bounds vs structural 64
 not genesis 62 (liveness only). Follow: empty-suffix "SWITCHED" counted as a real delivery; WP11 heal
