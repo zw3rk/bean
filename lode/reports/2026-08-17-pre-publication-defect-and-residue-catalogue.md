@@ -416,7 +416,26 @@ Leios/Dijkstra/Musashi path** (flag- or testnet-gated today, but ships in the ar
   deployed V1/V2 vector ever supplies those positions with finite values, bean returns **valid** where the
   node rejects. Nothing validates vector length or asserts which leaves were padded, and no test uses a
   short vector. (Measured: for a 166-length V1 vector the padded tail begins exactly at the V2+ builtins.)
-  **Fix:** gate builtin availability by language at decode, and fail loudly on an unexpected vector length.
+
+  **CORRECTION and status (2026-08-17, coordinator, verified against source):** the *cost-vector
+  length* half of this finding is **not a defect** — do not "fix" it. `CostModelFromFlat` pairs to the
+  shorter of names/values deliberately, matching upstream `tagWithParamNames = zip paramNames
+  ledgerParams`: Haskell `zip` truncates, so ignoring a surplus IS upstream behaviour, and the
+  `maxBound` pad for a short (prefix) vector is upstream behaviour too. Both are already documented in
+  the class javadoc and the `param-order/plutus-V*.txt` headers, and both are already pinned by
+  existing tests (`surplusValuesBeyondTheNameListAreIgnored`,
+  `shortVectorFillsTheTailWithMaxBoundWithoutCrashing`). Rejecting either would have introduced a
+  fail-closed divergence — bean refusing a legitimately-deployed vector.
+
+  The **actionable core is only the per-language availability gate**, and it remains **OPEN** because
+  it needs two things this repo does not currently have: (a) the language threaded into
+  `UplcFlatDecoder.decode(byte[])`, which is a cross-module API change reaching the `Phase2Validator`
+  call sites in ledger-conway; and (b) an *authoritative* per-language builtin availability table.
+  Bean's own cost-model param order cannot serve as that oracle — it over-includes (the V1 order
+  carries `serialiseData`, a V2+ builtin), which is precisely why the masking exists. **Do not guess
+  the table:** an over-tight table rejects valid scripts, which is a worse divergence than the
+  currently-masked over-acceptance. Next step is to source the availability data from the pinned
+  upstream `Default/Builtins.hs` `builtinsAvailableIn`/version guards, then gate at decode.
 - **A-MED-16 [A] — replay/diagnostic Mediums:** `MultiEraReplay.java:487` silently absorbs unresolved
   segwit-era inputs with no `danglingInputs++` (the σ-7 detection channel reports 0 while the UTxO
   diverges); `OverlayLeadership.java:110` epoch-first-slot wrong on Byron-prefixed nets (mainnet offset
