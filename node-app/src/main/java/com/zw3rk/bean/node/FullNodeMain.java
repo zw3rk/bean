@@ -75,6 +75,7 @@ import com.zw3rk.bean.node.leios.LeiosOperatorBlsKey;
 import com.zw3rk.bean.node.leios.LeiosParkFallbackTracker;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
+import com.zw3rk.bean.node.localclient.LedgerReadGate;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
@@ -1596,20 +1597,32 @@ public final class FullNodeMain {
       // Wire the live staking ledger into the N2C query state so GetStakePools /
       // Delegations+Rewards
       // / StakeDelegDeposits (`query stake-pools`, `query stake-address-info`, the `transaction
-      // build` deposit-sizing path) read the real pool/delegation/reward state. The supplier
-      // returns
-      // the tracker's synchronized current LedgerState — the same read path the producer uses for
-      // leader-election σ — so a query thread sees a consistent snapshot while the follow thread
-      // folds. Until the tracker exists (or on a node without one) the queries answer empty.
+      // build` deposit-sizing path) read the real pool/delegation/reward state.
+      //
+      // Bind the SERIALIZED gate, not a bare supplier. `ledgerState()` synchronizes only the
+      // reference fetch, so a bare supplier left the whole projection running unlocked against a
+      // LedgerState and StakeSnapshots that both document themselves as not thread-safe: a query
+      // straddling a fold could return a torn mark/set/go triple as authoritative stake, throw
+      // ConcurrentModificationException mid-scan, or report a registered credential as
+      // unregistered during a map resize. LedgerReadGate.over runs each projection inside one hold
+      // of the monitor the fold holds (every LedgerStateTracker mutator is a synchronized instance
+      // method, so the tracker instance IS that monitor, and the hold is re-entrant with
+      // ledgerState()). Until the tracker exists (or on a node without one) the queries answer
+      // empty.
+      //
+      // Set the network id and supply BEFORE the bind: both are read by staking projections, and
+      // publishing the gate first left a boot-race window in which `query pool-params` could emit a
+      // testnet-flagged 0xE0 reward-account header on mainnet.
       if (snapshotQueryState != null && ledgerStateTracker != null) {
         final LedgerStateTracker lstForQueries = ledgerStateTracker;
-        snapshotQueryState.bindLedgerState(lstForQueries::ledgerState);
         // The network id fixes the reward-account header in the GetStakePoolParams/GetPoolState
         // staking replies (0 testnet / 1 mainnet) — same value used for the UTxO bootstrap above.
         snapshotQueryState.setNetworkId(networkId);
         // maxLovelaceSupply is the basis of the GetStakeDistribution2 circulation denominator
         // (maxLovelaceSupply − reserves); 45e15 across Cardano networks.
         snapshotQueryState.setMaxLovelaceSupply(MAX_LOVELACE_SUPPLY);
+        snapshotQueryState.bindLedgerState(
+            LedgerReadGate.over(lstForQueries, lstForQueries::ledgerState));
       } else if (chainQueryState != null && ledgerStateTracker != null) {
         // P1-a: the snapshot-less (from-genesis / magic-164) path. The SAME tracker folds
         // the reward / delegation / pool state here too (FullNodeMain.buildLedgerStateTracker seeds
@@ -1619,8 +1632,9 @@ public final class FullNodeMain {
         // snapshot path uses, enabling tags 10/16/17. (Deposit/distribution/pool-state queries need
         // served pparams/maxLovelaceSupply not available snapshot-less, so they stay empty here.)
         final LedgerStateTracker lstForQueries = ledgerStateTracker;
-        chainQueryState.bindLedgerState(lstForQueries::ledgerState);
         chainQueryState.setNetworkId(networkId);
+        chainQueryState.bindLedgerState(
+            LedgerReadGate.over(lstForQueries, lstForQueries::ledgerState));
       }
       // Wire the live vote-delegation state (the GovernanceTracker's VoteDelegationState) into
       // GetFilteredVoteDelegatees (28) — the 3rd query `cardano-cli query stake-address-info`
