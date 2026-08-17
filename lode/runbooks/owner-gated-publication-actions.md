@@ -110,9 +110,22 @@ is left to decide:
 bundles**, and R8 *deliberately left that pin to the owner* — the ruling explicitly "records the
 divergence, not a recommendation".
 
-| | Bean Ops, frozen `b099e17a75f6` | cardano-bean, frozen `85340483d` |
+The archive states this as a two-way split, but at HEAD it is a **three-way** one — the archive froze
+`cardano-bean` at `85340483d`, and the pin moved afterwards:
+
+| | pins | note |
 |---|---|---|
-| `BUNDLE=` | `b10d18f08` | `9816c8b1a` |
+| Bean Ops, frozen `b099e17a75f6` | `b10d18f08` | oldest; what survives if `ops/darwin-2/` is deleted first |
+| cardano-bean at **HEAD** | `549411804` | `d0e1bc8e4`; branch-1 only — predates branches 2-6 *and* every fix in this sweep |
+| darwin-2, actually **running** | `9816c8b1a` | `0edb1e68c`; the only one of the three carrying a `deploy/darwin2-leios/*` tag |
+
+The pre-merge review's instruction was "drop `d0e1bc8e4` and pin post-merge". `d0e1bc8e4` was **not**
+dropped, and no post-merge bundle has been built, so the tracked pin still names a branch-1-only
+bundle. `ops/darwin-2/README.md:99-112` already records the discrepancy ("the pin in this file is ahead
+of the box") and correctly refuses to tag it as a deployed state.
+
+The practical consequence: the real choice is almost certainly **none of the three** — it is to build a
+bundle from post-merge `master` and pin that, which is what "pin post-merge" meant.
 
 Deleting `ops/darwin-2/` here therefore leaves the **older** pin as the surviving copy. Two further
 facts make that worse than a cosmetic regression: the cardano-bean copy's committed comment states
