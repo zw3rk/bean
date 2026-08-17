@@ -26,6 +26,7 @@ help:
 	  'test-pairing-check  Advisory: report production classes without a matching test (never fails)' \
 	  'tech-debt-check  Fails when a tech-debt sweep is due; advisory only via the pre-push hook' \
 	  'secret-scan  Run gitleaks over the tracked tree and verify the .gitleaksignore digest' \
+	  'push-secret gate  Installed by install-hooks; refuses to push a range carrying the unrotated key (S-2)' \
 	  'install-hooks  Symlink the committed governance hooks into .git/hooks' \
 	  'publish/release/deploy/materialize  Intentionally blocked'
 
@@ -40,6 +41,7 @@ boundary-check:
 	@scripts/test/license-headers-check-test.sh
 	@scripts/test/artifact-version-provenance-test.sh
 	@scripts/test/secret-scan-test.sh
+	@scripts/test/push-secrets-check-test.sh
 
 ops-supervisor-check:
 	@scripts/test/leios-supervisor-guard-test.sh

@@ -3,6 +3,12 @@
 set -euo pipefail
 
 root="$(git rev-parse --show-toplevel)"
+# HARD gate, and it must come first: the PoolTool key is live and deliberately unrotated (catalogue
+# S-2), and it sits in local history inside the range a plain `git push` would send. `make
+# secret-scan` cannot see that — it only reads the tracked tree at HEAD, where the value is gone — so
+# every other gate is green while one command away from publishing a credential. This reads git's
+# pre-push stdin (the ref lines) and scans the actual pushed range.
+"$root/scripts/check-push-secrets.sh" "$@"
 "$root/scripts/check-license-headers.sh"
 "$root/scripts/check-commit-trailers.sh"
 # tech-debt is advisory at push time; never blocks a push.

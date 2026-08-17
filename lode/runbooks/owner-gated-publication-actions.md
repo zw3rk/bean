@@ -18,7 +18,26 @@ Everything else in that catalogue is fixed and verified; these are the residue.
 
 ## 1. Rotate the exposed PoolTool API key (catalogue S-2)
 
-**Status: OPEN. Needs credentials this repository does not and must not hold.**
+**Status: CLOSED — WON'T ROTATE.** Owner decision, 2026-08-18: "We do not want to rotate the pooltool
+key!" The steps below are retained for the record and in case that changes.
+
+The decision is supportable, because the key was measurably never published (see the correction
+below): there is no third party holding it, so there is nothing to revoke it *from*. What it does mean
+is that the risk changes shape — from *exposure* to *accidental publication* — and the residual
+control is now a pre-push gate, not a rotation:
+
+- `scripts/check-push-secrets.sh`, installed by `make install-hooks`, scans the **commit range** being
+  pushed rather than the tree, and refuses a push that carries the credential shape. This is the gap
+  that mattered: `make secret-scan` only reads the tracked tree at HEAD, where the value is gone, so it
+  is green — while 7 key-bearing commits sit inside the range a plain `git push` would send.
+- It fails closed when gitleaks/jq or `.gitleaks.toml` is missing, and is overridable only through an
+  explicit `BEAN_ALLOW_SECRET_PUSH=1`, which warns that it publishes the key.
+- **Standing constraint:** the key must never reach a published artifact. The Phase-4 fresh-root export
+  is the route that satisfies that; until then the gate enforces it.
+- One more copy exists, on this same disk: `cardano-bean-history-backup-20260818.bundle`, taken while
+  truncation was under discussion. It carries the key-bearing commits. It adds no exposure that `.git`
+  on the same machine does not already carry, but it should be treated as credential-bearing and not
+  copied off the host.
 
 ### What is exposed, measured rather than assumed
 
