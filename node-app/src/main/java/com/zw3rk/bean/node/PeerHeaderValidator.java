@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.CandidateFragment;
 import com.zw3rk.bean.consensus.FixedPoint;
+import com.zw3rk.bean.consensus.HeaderSlotBound;
 import com.zw3rk.bean.consensus.HeaderValidator;
 import com.zw3rk.bean.consensus.LeaderElection;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
@@ -369,6 +370,16 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     long slot = header.slot();
     String issuerHex = HEX.formatHex(header.issuerVkeyHash());
     long counter = header.opcertCounter();
+
+    // BEAN-AR-20260818-01, defence in depth: refuse an implausibly-far-future slot before the tick
+    // below, which runs one Blake2b tickEpoch per epoch crossed AHEAD of every crypto check (a
+    // 9-byte uint of 2^62 is ~10^13 iterations). The multi-peer follow path already refuses such a
+    // header in CandidateFragment.extend before ever calling this method, so on that wiring this is
+    // unreachable — but this is a public HeaderVerifier that anything may wire, and the undo log
+    // below only unwinds a header we chose to examine.
+    if (!HeaderSlotBound.plausible(slot, lastFoldedSlot, lastFoldedSlot >= 0)) {
+      return false;
+    }
 
     // Capture the pre-apply state for the undo-log, then tick to the header's epoch (the VRF check
     // needs the right epoch nonce).

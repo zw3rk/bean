@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.HeaderSlotBound;
 import com.zw3rk.bean.consensus.HeaderValidator;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
@@ -184,6 +185,8 @@ public final class HeaderMonitor {
   private long checked; // headers verified (with or without leadership)
   private long leadershipChecked; // of those, how many included the leader-stake threshold
   private long divergences;
+  private long implausibleSlots; // headers refused unexamined for a far-future slot (see check)
+  private boolean loggedImplausibleSlot;
 
   /**
    * Cap on tracked divergent header hashes — a healthy chain records none; bounds a pathological
@@ -383,6 +386,35 @@ public final class HeaderMonitor {
     // last folded slot. (The block was already validated on its first delivery; no re-log.)
     if (slot <= lastFoldedSlot) {
       return true;
+    }
+
+    // BEAN-AR-20260818-01: refuse an implausibly-far-future slot BEFORE the epoch evolution below.
+    // That loop runs one Blake2b tickEpoch per epoch crossed and it runs ahead of every crypto check,
+    // so the slot a peer writes into its header decides how much work it buys us: a 9-byte uint of
+    // 2^62 is ~10^13 iterations. Worse than the CPU, this loop MUTATES the maintained nonce with no
+    // undo log on this path (unlike PeerHeaderValidator.verify, which snapshots for its undo log), so
+    // one such header would leave η thousands of epochs ahead and every subsequent legitimate header
+    // scored against the wrong epoch nonce — permanently. Refusing before the tick is what prevents
+    // that; bounding the loop would not.
+    //
+    // Refused the way this method's contract already handles a malformed header — logged, reported as
+    // "not validated", never thrown — and deliberately NOT as a divergence: (1) throwing here, even
+    // in enforce mode, would let a single crafted header halt the follow loop, trading a CPU cost for
+    // a liveness failure that is strictly worse for the attacker's benefit; (2) a divergence means
+    // "bean rejected what the network ACCEPTED, investigate before enforce", and the network rejects
+    // these too, so counting them would both mislead the report and let a flood fill the bounded
+    // divergent-hash set and crowd out real findings.
+    if (!HeaderSlotBound.plausible(slot, lastFoldedSlot, lastFoldedSlot >= 0)) {
+      implausibleSlots++;
+      if (!loggedImplausibleSlot) {
+        loggedImplausibleSlot = true;
+        System.err.printf(
+            "[hdrmon] refusing header at implausible slot %d (last folded %d) without examining it —"
+                + " no conforming peer can produce it, and evolving the nonce to its epoch would"
+                + " corrupt η (BEAN-AR-20260818-01); logged once, counted thereafter%n",
+            slot, lastFoldedSlot);
+      }
+      return false;
     }
 
     // Advance the maintained nonce across any epoch boundaries this header crossed (normally one):
@@ -783,6 +815,15 @@ public final class HeaderMonitor {
   /** The epoch the monitor's maintained nonce is currently at (for tests). */
   public long currentEpoch() {
     return currentEpoch;
+  }
+
+  /**
+   * How many headers were refused unexamined for an implausible slot (BEAN-AR-20260818-01). Not a
+   * divergence count: the network rejects these too. Non-zero means a peer is feeding us headers no
+   * conforming node could produce.
+   */
+  public long implausibleSlots() {
+    return implausibleSlots;
   }
 
   /**
