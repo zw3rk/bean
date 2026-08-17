@@ -1956,6 +1956,18 @@ public final class MultiPeerFollower {
         }
       }
       long stallTipVersion = chainDb.tipVersion();
+      // The validated cross-peer height picture for this tick, sampled ONCE and shared by every gate
+      // below (#69/#136, #177, #23, #28). It used to be read twice — once inside the #69 stall branch
+      // and once here — so the "the two never disagree" claim below held only approximately; one read
+      // makes it exact.
+      long beanTipBlockNoNow = chainDbTipView().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
+      long bestPeerBlockNoNow = maxBlockNo(registry.candidateTips());
+      boolean peerAhead = peerAheadByHeight(beanTipBlockNoNow, bestPeerBlockNoNow);
+      // FOLLOW-4: require the peer-ahead signal to PERSIST across two consecutive ticks — a one-tick
+      // transient (a header arrived but is not yet adopted, ~0.1-1 s) must not fire the blunt
+      // forceReconnectAll and tear down every follow + diffusion session during the height race.
+      boolean peerAheadForAFullTick = peerAheadPersisted(peerAhead, prevFastPeerAhead);
+      prevFastPeerAhead = peerAhead;
       if (watchdog.stalled(stallTipVersion, !threads.isEmpty(), now)) {
         // #136: prefer preserving diffusion over the blunt reconnect — a blanket reconnect on a
         // quiet stall (every peer caught up to us) gets nothing new and tears down our outbound
@@ -1968,9 +1980,6 @@ public final class MultiPeerFollower {
           consecutiveQuietStalls = 0;
         }
         consecutiveQuietStalls++;
-        long ourTipBlockNo = chainDbTipView().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
-        List<Long> candidateTips =
-            registry.candidateTips().values().stream().map(SelectView::blockNo).toList();
         // #197 (recalibrated 2026-08-12): how many blocks the network is EXPECTED to have produced
         // over the freeze we have ACTUALLY OBSERVED — one STALL_RECOVERY_MILLIS window per
         // consecutive fire on the same frozen tip, so the evidence grows with the event. Feeding the
@@ -1979,9 +1988,15 @@ public final class MultiPeerFollower {
         // preserve-first path unreachable.
         double expectedBlocksInWindow =
             expectedBlocksInFrozenWindow(consecutiveQuietStalls, activeSlotsPerSecond);
+        // BEAN-ADR-20260817-07 (extension): the peer-ahead ARM of this gate reads the SAME signal
+        // #177 filters, and its action is the far more expensive one — forceReconnectAll, which tears
+        // down every warm bearer including the block-egress duplexes. Feed it the FILTERED sample, so
+        // a header that arrived one tick before the 150 s fire (the adoption lag at a gap close) can
+        // no longer trigger a blunt reconnect at the exact moment that block is being adopted. A
+        // genuinely sustained lead is unaffected: it still reads RECONNECT_PEER_AHEAD here, and #177
+        // has already reconnected on it 105 s earlier.
         StallResponse response =
-            stallResponse(
-                ourTipBlockNo, candidateTips, consecutiveQuietStalls, expectedBlocksInWindow);
+            stallResponse(peerAheadForAFullTick, consecutiveQuietStalls, expectedBlocksInWindow);
         switch (response) {
           case RECONNECT_PEER_AHEAD ->
               System.err.printf(
@@ -2019,24 +2034,16 @@ public final class MultiPeerFollower {
       // blocks exist we are not fetching. Force a reconnect NOW (bounded ~45 s) rather than waiting
       // 150-300 s for the diffusion-preserving generic watchdog to escalate, so the leios tip can't
       // sit frozen while a peer holds a higher chain. Uses the SAME validated cross-peer candidate
-      // (non-inflatable, drops on disconnect) that stallResponse's RECONNECT_PEER_AHEAD reads, so
-      // the two never disagree. When NO peer is ahead (the "network 0" state — the running-max peer
+      // (non-inflatable, drops on disconnect) that stallResponse's RECONNECT_PEER_AHEAD reads —
+      // literally the same sample, read once per tick above and FOLLOW-4-filtered once, so the two
+      // cannot disagree. When NO peer is ahead (the "network 0" state — the running-max peer
       // height is level with ours) the frozen tip is a normal low-density inter-block gap and a
       // reconnect gets nothing new, so this does NOT fire — the fix for the wall-clock
       // miscalibration
       // that reconnect-thrashed on ordinary gaps. Runs independently of the generic watchdog above
       // (its own frozen-window state), so a reconnect it takes advances the tip and resets both.
-      long beanTipBlockNoNow = chainDbTipView().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
-      long bestPeerBlockNoNow = maxBlockNo(registry.candidateTips());
-      boolean peerAhead = peerAheadByHeight(beanTipBlockNoNow, bestPeerBlockNoNow);
-      // FOLLOW-4: require the peer-ahead signal to PERSIST across two consecutive ticks — a
-      // one-tick
-      // transient (a header arrived but is not yet adopted, ~0.1-1 s) must not fire the blunt
-      // forceReconnectAll and tear down every follow + diffusion session during the height race.
-      boolean fastPeerAhead = peerAheadPersisted(peerAhead, prevFastPeerAhead);
-      prevFastPeerAhead = peerAhead;
       if (fastPeerAheadWatchdog.stalled(
-          stallTipVersion, !threads.isEmpty() && fastPeerAhead, now)) {
+          stallTipVersion, !threads.isEmpty() && peerAheadForAFullTick, now)) {
         System.err.printf(
             "[multipeer] STALL(peer-ahead): tip block %d frozen >=%ds while a peer holds a"
                 + " validated chain at block %d — the network moved past us; forcing reconnect to"
@@ -3412,10 +3419,44 @@ public final class MultiPeerFollower {
       Collection<Long> candidateTipBlockNos,
       int consecutiveQuietStalls,
       double expectedBlocksInFrozenWindow) {
+    boolean peerAheadEvidence = false;
     for (long candidate : candidateTipBlockNos) {
       if (candidate > ourTipBlockNo) {
-        return StallResponse.RECONNECT_PEER_AHEAD; // a peer has blocks beyond our tip — real stall
+        peerAheadEvidence = true; // a peer has blocks beyond our tip
+        break;
       }
+    }
+    return stallResponse(peerAheadEvidence, consecutiveQuietStalls, expectedBlocksInFrozenWindow);
+  }
+
+  /**
+   * As above, but taking the peer-ahead evidence as an already-FILTERED sample — the form the live
+   * loop drives (BEAN-ADR-20260817-07). The loop passes {@link #peerAheadPersisted}, so a lead that
+   * has not survived a full health tick cannot take {@link StallResponse#RECONNECT_PEER_AHEAD} and
+   * with it the blunt {@link #forceReconnectAll()}. That matters more here than on the #23 path: at
+   * the close of an ordinary gap a header has arrived and is not yet adopted, and this gate's action
+   * tears down every warm bearer — including the outbound diffusion duplexes a forge needs —
+   * precisely while that block is being fetched.
+   *
+   * <p><b>Rate, derived rather than asserted.</b> Mainnet crosses this 150 s window {@code 4 275 ×
+   * P(gap ≥ 150 s) = 2.56×/day}, but a fire can only land inside the adoption lag when the window
+   * elapses DURING it — {@code P(150 s < gap ≤ 154 s) = 1.07e-4} — times the {@code lag/tick ≈ 0.125}
+   * chance the tick samples the lag at all: <b>~0.06 spurious blunt reconnects/day, one per ~17
+   * days</b>. Two orders of magnitude rarer than the #23 sheds the same raw signal cost (3-27/day),
+   * because #23's 75 s window re-arms repeatedly inside a long gap whereas this one fires once and
+   * then escalates on the count. Small — but the action is the expensive one: on a σ ≈ 0.0000855
+   * producer with ~1 elected slot per 5-day epoch, one torn-down diffusion set near an elected slot is
+   * a lost block.
+   *
+   * <p>Detection of a genuine stall is untouched: a sustained lead still reads {@code
+   * RECONNECT_PEER_AHEAD} here (and #177 has already reconnected on it at 45 s, 105 s earlier), and
+   * the quiet-stall arms below are unchanged. The collection-taking overload keeps evaluating the raw
+   * sample and is the pure form the #136/#197 unit tests drive.
+   */
+  static StallResponse stallResponse(
+      boolean peerAheadEvidence, int consecutiveQuietStalls, double expectedBlocksInFrozenWindow) {
+    if (peerAheadEvidence) {
+      return StallResponse.RECONNECT_PEER_AHEAD; // a peer has blocks beyond our tip — real stall
     }
     // #197 (recalibrated 2026-08-12): zero blocks over the freeze we have ACTUALLY OBSERVED — not
     // over a fixed window — refutes the quiet-network hypothesis once the expectation clears the
