@@ -27,6 +27,74 @@ tree **and the full Git history**. Companions, both committed on
 
 ---
 
+---
+
+# Remediation status — 2026-08-17
+
+Everything below was fixed on `fix/pooltool-test-api-key` in this session unless marked otherwise.
+Each fix is TDD'd (a failing case first, then green) and committed separately with its evidence.
+
+**Verified at the end of the sweep**, with stale JUnit XML deleted first and `--rerun-tasks` forcing
+re-execution, counts read from the XML rather than the console (a green `check` in this repo is not
+by itself evidence):
+
+| | |
+|---|---|
+| Executed tests | **7,288 across 16 modules — 0 failures, 0 errors** |
+| `make policy-check` | passes end-to-end, both readiness markers |
+| `git diff --check` | clean |
+
+(`testkit` reports zero tests because it is a `src/main`-only test-support library.)
+
+## Closed
+
+- **A-BLOCK-01** `sliceByteString` overflow · **A-HIGH-01** ECDSA verkey width · **-02** strict UTF-8 ·
+  **-03** blockNo succession · **-04** equal-height commit veto · **-05** header-state rewind on
+  rollback · **-06/-07/-08** from-genesis wedge, fail-open store, turbo resume budget · **-09**
+  duplicate cert signers · **-10/-11** Dijkstra duplicate body keys and per-level UTXO rules ·
+  **-12** Conway credential shape · **-13** treasury-sum overflow · **-14** HeaderMonitor fail-closed
+  and honest banner · **-15** blank comma-list flags · **-16/-17** flat Constr/Case version gate and
+  Word64 tag.
+- Mediums/Lows across every module, plus the Part B residue sweep: `musashi`, `darwin-2`, `kleioscan`,
+  `crimsonpool`, `clickhouse`, `fly.io`, `6PN`, `BEAN1`–`BEAN10` labels, owner hosts/IPs,
+  machine-local paths, the `[sentry]` diagnostics, all 69 stale `CLAUDE.md` citations, and the
+  `--pooltool-*` surface (renamed vendor-neutral; see the cross-repo note below).
+- Part B **S-1** (operator-key ignore rules committed), **S-7** (personal SCM coordinate), the stale
+  README artifact tuple, all **99 dangling `lode` links**, and the policy gates: **A-MED-02**
+  (`policy-check` fail-open), **A-MED-03** (native-access gate wired), the tautological CI sentinel,
+  version provenance, `make install-hooks`, `make secret-scan`.
+
+## Corrections to this catalogue, established while fixing
+
+Nine findings were wrong or incomplete as written; each correction is recorded inline above and
+committed beside its fix. The recurring lesson: **a review that is not re-verified at fix time
+propagates its own errors into the code.** Notably, four of this catalogue's proposed remedies would
+have made things *worse* — rejecting uint64 coins at the decode boundary, tightening
+`LeiosBlsStake`'s indefinite array, failing loudly on an unexpected cost-vector length, and hiding
+the `node-diagnostics` internal classes — and were correctly refused.
+
+## Open, with reasons
+
+| Item | Why it is not done |
+|---|---|
+| **A-MED-09** pre-Conway pparam epoch boundary | Diagnosed, fix drafted, deliberately not applied: it must be ratified against a pinned upstream `Ppup.hs`/`Upec.hs`, and the local cardano-ledger checkout is the stale 2023 branch. σ-affecting — not a path to guess on. |
+| **A-MED-26** per-language builtin availability gate | Needs authoritative upstream availability data plus a cross-module decode API change. Bean's own param order over-includes, so guessing the table would fail-close valid scripts. |
+| diagnostics API boundary | Not achievable as stated — needs a JPMS `module-info` or an API/internal package split. A design decision, not a visibility edit. |
+| **A.0** seven ADR branches | See `2026-08-17-adr-branch-premerge-review.md`: branch 1 is red and reopens the wedge it fixes, branch 7 must be dropped (it silently reverts `-18`), and C1 needs a hand-merge. Two owner decisions gate branch 2. |
+| **P-1/P-2..P-5** `ops/darwin-2`, architecture TSVs | Sequenced *after* the owner-import barrier — deleting now destroys the only copy. `NetworkProviderMigrationLedgerTest` is deliberately left asserting on those TSVs, since the test and the data must move together. |
+| **S-2** rotate the exposed PoolTool key | Owner action; needs credentials. |
+| **S-3/S-4** stale gitleaks rows, raw API captures | Gated on the same barrier. |
+| `MithrilSignerLoop.stopAndJoin`, `SnapshotUtxoLsm` map-header byte-exactness, `EbTxStore` retention wiring (now done) | Residuals flagged by fixers; the first two remain. |
+
+## Two changes that need a coordinated edit in another repository
+
+1. **Metrics now bind loopback by default.** `bean-pool.nix` must add `--metrics-bind <vSwitch addr>`
+   in the same deploy or the mainnet Prometheus target goes down silently.
+2. **The tip-sink SPI provider id and option keys changed.** The out-of-tree provider must match, or
+   reporting disables itself — loudly, on stderr, which is why no compatibility shim was added.
+
+---
+
 # Part A — Defects to fix before publication
 
 Method: 13 subsystem reviewers over the node family; every High/Blocker claim below marked **[V]**
