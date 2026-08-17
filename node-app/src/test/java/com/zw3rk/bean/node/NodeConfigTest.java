@@ -521,12 +521,12 @@ final class NodeConfigTest {
     NodeConfig c =
         NodeConfig.parse(
             new String[] {
-              "--pooltool-api-key", "POOLTOOL_API_KEY_REMOVED",
-              "--pooltool-node-id", "darwin-2-preview",
+              "--pooltool-api-key", "00000000-0000-4000-8000-000000000000",
+              "--pooltool-node-id", "test-node-id",
               "--pooltool-platform", "cardano-bean"
             });
-    assertEquals("POOLTOOL_API_KEY_REMOVED", c.pooltoolApiKey());
-    assertEquals("darwin-2-preview", c.pooltoolNodeId());
+    assertEquals("00000000-0000-4000-8000-000000000000", c.pooltoolApiKey());
+    assertEquals("test-node-id", c.pooltoolNodeId());
     assertEquals("cardano-bean", c.pooltoolPlatform());
   }
 }
