@@ -31,8 +31,8 @@ review evidence.
    low-risk catalogue; use its fixed/superseded warnings.
 3. [2026-07-13 node/relay/sentry review](../reports/2026-07-13-node-relay-sentry-deep-review.md) -
    historical findings whose subsequent regression-backed fix series is now on master.
-4. [Conway fuzzer surface](../research/fuzzing/conway-tx-surface.md) - pinned strict transaction
-   construction/rejection catalog.
+4. The Conway fuzzer surface notes - pinned strict transaction construction/rejection catalog
+   (not retained in this repository).
 
 ## Current accepted state
 

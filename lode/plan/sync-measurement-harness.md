@@ -15,7 +15,7 @@ title: "Sync measurement harness — reliable, precise, comparable numbers for c
 > celebrating a fast-but-wrong run.
 >
 > **Why build this first.** The performance plan
-> ([../research/performance/chain-sync-and-block-adoption.md](../research/performance/chain-sync-and-block-adoption.md))
+> (chain-sync-and-block-adoption research note, not retained in this repository)
 > has *zero* trustworthy baseline today — the only signal is a `printf` per block
 > (`NodeFollower.java:331`) and an *observed* "~39 slots/s" from a live soak that
 > conflates network and CPU. No optimisation should land without a before/after
@@ -58,7 +58,7 @@ below as the dependency graph dictated; recorded here so the doc matches the cod
   @256) — the before/after that gates the T2 optimisation; `UtxoLookupBench`
   confirms the off-heap store is *not* a bottleneck — 0.198/0.376/0.482 µs at
   1k/100k/1M entries (O(log n), sub-µs at Preview scale). See
-  [../research/performance/chain-sync-and-block-adoption.md](../research/performance/chain-sync-and-block-adoption.md)
+  the chain-sync-and-block-adoption research note (not retained in this repository),
   §1 / §2 #3 / §6 T2.4.
 - **`ApplyBlockBench` is corpus-gated** (§4 table) — `BlockSink.applyBlock` only
   does real work against a *populated* `LedgerDb` with the spent inputs present,
@@ -447,8 +447,8 @@ A measurement tool that can't be trusted is worse than none. Four guards:
 
 ## Sources / cross-links
 
-- Performance analysis & roadmap this serves:
-  [../research/performance/chain-sync-and-block-adoption.md](../research/performance/chain-sync-and-block-adoption.md).
+- Performance analysis & roadmap this serves: the chain-sync-and-block-adoption
+  research note (not retained in this repository).
 - Hot-path & instrumentation seams (verified): `NodeFollower.java:224-253,275-334,365`;
   `Witnessing.java:51-58`; `BlockView.java:102-125`;
   `SnapshotUtxo.java:94-96`; `RawUtxoStore` per
@@ -456,6 +456,6 @@ A measurement tool that can't be trusted is worse than none. Four guards:
 - Corpus provenance norms: [../research/test-fixtures/SOURCES.md](../research/test-fixtures/SOURCES.md),
   [../research/test-fixtures/fixture-sources.md](../research/test-fixtures/fixture-sources.md).
 - Oracle for the correctness assertion: `scripts/soak-crosscheck.sh`,
-  `make oracle` ([../runbooks/m6-soak-crosscheck.md](../runbooks/m6-soak-crosscheck.md)).
+  `make oracle` (m6-soak-crosscheck runbook; not retained in this repository).
 - JMH: `https://github.com/openjdk/jmh`; Gradle plugin `me.champeau.jmh`
   `https://github.com/melix/jmh-gradle-plugin`.

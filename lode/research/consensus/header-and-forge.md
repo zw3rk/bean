@@ -9,8 +9,8 @@ How cardano-bean produces and checks Conway block headers. Reference trail:
 `ouroboros-consensus/.../Protocol/Praos/{Header,VRF,Common}.hs`, cardano-ledger
 `checkLeaderNatValue` / `taylorExpCmp`, and the Conway CDDL.
 See [../crypto/vrf-kes.md](../crypto/vrf-kes.md) for the primitives,
-[../crypto/praos-nonce.md](../crypto/praos-nonce.md) for the nonces, and
-[../storage/chaindb-and-relay.md](../storage/chaindb-and-relay.md) for where
+[../crypto/praos-nonce.md](../crypto/praos-nonce.md) for the nonces, and the
+chaindb-and-relay research note (not retained in this repository) for where
 blocks land and how they diffuse.
 
 Code: `ledger-conway/BlockForge.java` (produce), `HeaderValidator.java` (verify),
@@ -41,8 +41,8 @@ a `consensus` module is their eventual home.
   ChainDB key and a peer's `prev_hash` target — is `Blake2b256` of the **full
   header CBOR** `[header_body, kes_signature]` (`Praos/Header.hs`
   `headerHash = extractHash . hashAnnotated`), **not** of `header_body` alone.
-  (Both confirmed by the M3.5 gate — see
-  [../devnet/conway-devnet-and-crosscheck.md](../devnet/conway-devnet-and-crosscheck.md).)
+  (Both confirmed by the M3.5 gate — see the Conway devnet-and-crosscheck
+  research note, not retained in this repository.)
 
 ## Produce — `BlockForge` + `ForgeLoop`
 

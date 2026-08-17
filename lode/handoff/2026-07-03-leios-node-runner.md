@@ -168,4 +168,4 @@ Do **not** loosen the #171 equal-height self-abandon to "win" — it wedged the 
    (see Topology). Keep the prior bundle + `.bak-<sha>` for rollback; live-verify a consensus change
    before trusting it (the #171 lesson: synthetic-green ≠ live-safe).
 
-See the session summary: [lode/reports/2026-07-03-leios-adoption-session.md](../reports/2026-07-03-leios-adoption-session.md).
+See the 2026-07-03 leios adoption session summary (not retained in this repository).

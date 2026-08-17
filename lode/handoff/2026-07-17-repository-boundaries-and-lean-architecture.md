@@ -22,12 +22,11 @@ date: 2026-07-17
 ## Read first
 
 1. [Repository boundaries and lean architecture report](../reports/2026-07-17-repository-boundaries-and-lean-architecture.md)
-2. [Kalxas platform state of the union](../reports/2026-07-03-kalxas-platform-state-of-the-union.md)
-3. [Node/relay/sentry deep review](../reports/2026-07-13-node-relay-sentry-deep-review.md)
-4. [Deep code/security review](../reports/2026-07-15-deep-code-security-review.md)
-5. [G2 remediation landing state](2026-07-16-remediation-landing.md)
-6. [Multi-agent repository-boundary execution plan](../plan/2026-07-18-repository-boundaries-and-lean-execution.md)
-7. [Execution-plan handoff](2026-07-18-repository-boundaries-execution-plan.md)
+2. [Node/relay/sentry deep review](../reports/2026-07-13-node-relay-sentry-deep-review.md)
+3. [Deep code/security review](../reports/2026-07-15-deep-code-security-review.md)
+4. [G2 remediation landing state](2026-07-16-remediation-landing.md)
+5. The multi-agent repository-boundary execution plan (not retained in this repository)
+6. [Execution-plan handoff](2026-07-18-repository-boundaries-execution-plan.md)
 
 ## Accepted review state
 

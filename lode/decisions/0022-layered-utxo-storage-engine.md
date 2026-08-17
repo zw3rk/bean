@@ -19,7 +19,6 @@ title: "ADR-0022 — Layered UTxO/ledger storage engine (a minimal LSM over Memo
 - **Related:** [ADR-0006](0006-off-heap-storage.md) (off-heap direction),
   [ADR-0010](0010-off-heap-ledger-storage.md) (off-heap UTxO base — this is its
   generalisation), [ADR-0008](0008-confine-native-access.md) (native confinement),
-  [ADR-0011](0011-bean-index-component.md) (indexer = L3),
   [ADR-0012](0012-era-agnostic-architecture.md) (era-agnostic value bytes).
   Research: [`lode/research/storage/utxo-offloading.md`](../research/storage/utxo-offloading.md);
   upstream `IntersectMBO/ouroboros-consensus` UTxO-HD tech report (Coutts, *"Storing

@@ -560,7 +560,7 @@ gated on its live-oracle soak — the plan's own monitor→enforce discipline.**
   deposit is accounted (first-reg pays, re-reg none); default preserves the carve-out, live wiring
   gated on the B2.6 seed.
 - **HE-A4/A5/B6/C4/C5/D6/E5/E6** — documented gate + executable procedure in
-  [../runbooks/enforcement-flips.md](../runbooks/enforcement-flips.md) (the live multi-day / mainnet
+  the enforcement-flips runbook (not retained in this repository) (the live multi-day / mainnet
   soaks are owner/infra-gated; their code mechanism — `BEAN_ENFORCE_VALIDATION`,
   `-Dcardano.bean.phase2.enforce`, the reject corpus, the capture/oracle methods — already exists).
   - **HE-A4 accept-side — the boundary-sensitive half is now also validated *offline from genesis*.**

@@ -227,7 +227,7 @@ injective embeddings, **except**:
 7. **Genesis-scale storage** — off-heap offset index (ADR-0006).
 
 **Synergy:** the all-era **decoders** built here are exactly what
-[`bean-index` (ADR-0011)](../decisions/0011-bean-index-component.md) needs for full
+the separate full-history indexing component needs for full
 queryable history (the digest §5 distinguishes *validated* history (this plan) from
 *queryable* history (decoders only) — M8 produces both).
 
@@ -310,8 +310,8 @@ plutus-uplc ◄──────┴────────────┴─�
   cost models + secp256k1 native). Until then, testnet stages run **phase-1-only**
   with scripts deferred-authorized; the final byte-exact gate requires phase-2
   exactness from Alonzo onward.
-- **G-ORACLE (soak).** Extend the soak harness
-  ([m6-soak-crosscheck](../runbooks/m6-soak-crosscheck.md)): bean (genesis mode) vs
+- **G-ORACLE (soak).** Extend the soak harness (m6-soak-crosscheck; not
+  retained in this repository): bean (genesis mode) vs
   a stock `cardano-node` on the same db — zero divergence on tip/pparams/utxo across
   N epochs **spanning era boundaries**.
 - **G-PERF.** Replay throughput (blocks/s), peak heap, `ImmutableDb` index footprint
@@ -535,7 +535,7 @@ fabricated.
 | **M8.0a** | `Era` registry extended backward (`BYRON…BABBAGE`, `codecsImplemented=false`) — recognised + named on the wire, still gated out of decoding | behaviour-preserving; decode sites filter on `codecsImplemented`; `EraTest` |
 | **M8.0b** | new `ledger-api` module + `BootstrapMode {SNAPSHOT,GENESIS,VERIFY}` seam (ADR-0018); `defaultMode()==SNAPSHOT` keeps turbodaedalus the default | `BootstrapModeTest` (flag parse, default, negatives) |
 | **M8.0c** | `node-app/genesis/ShelleyGenesis` config parser (clock + consensus constants; `protocolVersionEra()` via M8.0a) | real Preview `shelley-genesis.json` fixture; scalars cross-check bean's constants |
-| **M8.0d** | fixture-generation [runbook](../runbooks/genesis-sync-fixtures.md) + first vendored real-block slice (Preview chunk-0 Alonzo blocks) | local synced Preview node DB |
+| **M8.0d** | fixture-generation runbook (not retained in this repository) + first vendored real-block slice (Preview chunk-0 Alonzo blocks) | local synced Preview node DB |
 | **M8.1** | `node-app/replay/ImmutableChunk` — iterate a cardano-node ImmutableDB chunk into era-tagged blocks | real Preview chunk-0 slice; concat==chunk byte-exact round-trip |
 | **M8.2 seam** | `consensus/ConsensusProtocol` — exhaustive `Era`→{OBFT, TPraos, Praos}; `implemented()`=Praos only | digest §3; `ConsensusProtocolTest` (Vasil boundary, per-era) |
 | **M8.2 (TPraos hdr)** | `consensus/TPraosHeader` — decode the 15-field/two-VRF-cert header (vs Praos's 10) | real Preview Alonzo headers; **chain link** `block1.prevHash == Blake2b256(block0 header)` verified |

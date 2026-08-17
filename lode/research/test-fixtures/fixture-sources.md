@@ -84,4 +84,4 @@ text and citing RFC 8949 directly.
   hex-dump reader (the consensus `golden/` files are hex text, not `.cbor`), a
   Blueprint `test-data` hex reader, and the cardano-base VRF key-value parser.
 - **OPEN (M2):** automate fetching a pinned Mithril/Amaru Conway snapshot in the
-  Preview runbook ([../../runbooks/connect-to-preview.md](../../runbooks/connect-to-preview.md)).
+  Preview runbook (not retained in this repository).

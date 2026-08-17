@@ -322,6 +322,6 @@ off-by-default flag (requires `--snapshot` for the validator seed). `NodeFollowe
 **Owner-gated remainder** (needs a running/prebuilt cardano-node + network — the M6-soak gating):
 
 - **F2 leg 2** — live differential vs a stock cardano-node on replayed real reorgs
-  ([lode/runbooks/fork-choice-differential.md](../runbooks/fork-choice-differential.md)).
+  (fork-choice-differential runbook; not retained in this repository).
 - **F3** — the multi-peer soak across a deliberate peer drop + a real reorg (extends `make soak`),
   the gate before `--peers` (and N2N mempool diffusion on that path) becomes the default.

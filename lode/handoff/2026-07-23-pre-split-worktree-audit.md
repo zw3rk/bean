@@ -34,7 +34,6 @@ No remote was pushed and no live service was changed.
 - [Mempool scalability profiling handoff](2026-07-23-mempool-scalability-profile.md)
 - [Mempool scalability profile](../research/performance/mempool-scalability-profiling.md)
 - [Mempool scalability fix plan](../plan/mempool-scalability-fix.md)
-- [Relay swarm bidirectional rework plan](../plan/relay-swarm-bidirectional-rework.md)
 - [Three-owner repository boundary handoff](2026-07-23-three-owner-repository-boundary.md)
 - [Repository-boundary execution refresh](2026-07-23-repository-boundaries-execution-refresh.md)
 

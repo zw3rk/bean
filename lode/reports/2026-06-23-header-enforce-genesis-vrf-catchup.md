@@ -5,7 +5,7 @@ title: "HE-A4 header-enforce catch-up — from-genesis VRF + nonce-chain over th
 
 # HE-A4 header-enforce catch-up (from-genesis VRF + nonce chain)
 
-The [enforce-flip runbook](../runbooks/enforcement-flips.md) §2.1 gates the header
+The enforce-flip runbook (not retained in this repository) §2.1 gates the header
 monitor→enforce flip (HE-A4 → HE-A5) on an **accept-side soak**: follow in
 `--enforce-validation` across **≥3 epoch boundaries**, **0 false-rejects**. The live
 form needs a multi-day testnet follow (owner/infra-gated). This report records the

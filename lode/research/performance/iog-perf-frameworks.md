@@ -11,11 +11,10 @@ title: "IOG node performance & diffusion testing frameworks — inventory"
 > (`/Users/angerman/Projects/iohk/...`); canonical repos moved
 > `input-output-hk` → **IntersectMBO**.
 >
-> Connects to: [chain-sync-and-block-adoption.md](chain-sync-and-block-adoption.md),
+> Connects to: the chain-sync-and-block-adoption research note (not retained in this repository),
 > [baselines/README.md](baselines/README.md),
 > [../../plan/sync-measurement-harness.md](../../plan/sync-measurement-harness.md),
-> [../pooltool/tip-notification.md](../pooltool/tip-notification.md),
-> [../devnet/conway-devnet-and-crosscheck.md](../devnet/conway-devnet-and-crosscheck.md).
+> and the Conway devnet-and-crosscheck research note (not retained in this repository).
 
 There is no single "framework" — IOG's perf testing is **three empirical tiers
 plus a formal modeling tier**:
@@ -146,9 +145,8 @@ IOSim-based diffusion simulation tests — `github.com/IntersectMBO/ouroboros-ne
   `WitnessVerifyBench`, `Ed25519VerifyBench`, `UtxoLookupBench`).
 - **locli `BlockProp`** is the model to copy *if* bean measures its own block
   propagation/adoption — directly relevant to the multi-peer producer work
-  (memory `diffusion-deploy-gate`; [conway-devnet-and-crosscheck.md](../devnet/conway-devnet-and-crosscheck.md))
-  and complements [pooltool tip-notification](../pooltool/tip-notification.md).
-  bean already emits forge/adoption events; the missing piece is the
+  (memory `diffusion-deploy-gate`; the Conway devnet-and-crosscheck research note, not retained
+  in this repository). bean already emits forge/adoption events; the missing piece is the
   cross-host CDF reduction over the `Noticed→Adopted` timeline.
 - bean has **no** workbench/tx-generator/locli-load analogue — that's the
   cluster-load tier, only worth building if/when bean wants multi-node load tests

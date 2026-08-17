@@ -7,9 +7,8 @@ date: 2026-07-23
 # Three-owner repository boundary — execution handoff
 
 > **Execution update:** preparation was instantiated later on 2026-07-23 at
-> `1e24d1e5c903b655edc556e50e39206e7f14a6be`. Read the
-> [scoped execution dossier](../reports/2026-07-23-three-owner-split-scope-and-execution.md) and
-> [coordination ledger](2026-07-23-repository-boundary-coordination.md) first. The three historical
+> `1e24d1e5c903b655edc556e50e39206e7f14a6be`. Read the scoped execution dossier and
+> the coordination ledger first (neither is retained in this repository). The three historical
 > documentation failures recorded below were repaired in `1e4620010`; `make docs-check` is green.
 
 ## Landing state
@@ -29,7 +28,7 @@ date: 2026-07-23
 ## Read first
 
 1. [Three-owner boundary](../reports/2026-07-23-three-owner-repository-boundary.md)
-2. [Updated execution plan](../plan/2026-07-18-repository-boundaries-and-lean-execution.md)
+2. The updated execution plan (not retained in this repository)
 3. [Current-state code audit](../reports/2026-07-23-repository-boundaries-current-state-refresh.md)
 4. [Pre-split worktree audit](2026-07-23-pre-split-worktree-audit.md)
 5. [Mempool scalability handoff](2026-07-23-mempool-scalability-profile.md)

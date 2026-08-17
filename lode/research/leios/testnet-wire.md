@@ -203,7 +203,7 @@ decoded from the live relay (`DijkstraBlock` + golden fixture `rb-81117`; `make`
 - The inner shape of `leios_cert`/`peras_cert` is still mocked + pre-freeze (the Leios cert is
   `trustNoVerify`), so `DijkstraBlock` preserves them as raw CBOR rather than parsing them. bean-index
   surfaces `leios_cert` presence per RB (`OnChainLeiosIndex`); the RB→certified-EB join is deferred to
-  the CDDL freeze (see [../../plan/bean-index-leios.md](../../plan/bean-index-leios.md) Phase C).
+  the CDDL freeze (see the indexer's Leios integration plan, Phase C; not retained in this repository).
 
 ## Serving as a relay + verify-before-apply (following IOG)
 

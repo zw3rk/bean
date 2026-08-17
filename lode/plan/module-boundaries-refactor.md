@@ -138,7 +138,7 @@ so the gate is satisfied. The durable rule remains:
 
 ### Phase 4 — Prove no behaviour changed
 - [ ] 4.1 `nix develop -c make ci-local` green on the branch.
-- [ ] 4.2 Re-run the live regression oracles — **M3.5** (a stock cardano-node adopts our forged block on the Conway devnet) and **M4.5** (a stock `cardano-cli` submits a tx through bean's socket). These are the strongest proof the consensus/native moves are behaviour-preserving. See [../runbooks/preview-spo-production.md](../runbooks/preview-spo-production.md) and [../research/devnet/conway-devnet-and-crosscheck.md](../research/devnet/conway-devnet-and-crosscheck.md).
+- [ ] 4.2 Re-run the live regression oracles — **M3.5** (a stock cardano-node adopts our forged block on the Conway devnet) and **M4.5** (a stock `cardano-cli` submits a tx through bean's socket). These are the strongest proof the consensus/native moves are behaviour-preserving. See the preview-spo-production runbook and the Conway devnet-and-crosscheck research note (neither retained in this repository).
 - [ ] 4.3 Confirm scoped `--enable-native-access`: no native-access warnings from modules that shouldn't have it; the node still loads the libsodium VRF at runtime.
 - [ ] 4.4 Merge to master (no `--force`); update the task tracker.
 

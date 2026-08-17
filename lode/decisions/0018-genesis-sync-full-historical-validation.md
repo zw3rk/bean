@@ -13,8 +13,7 @@ title: "ADR-0018: Sync from genesis — full historical validation"
 - **Related:** [ADR-0004](0004-conway-snapshot-bootstrap.md) (the no-Byron
   bootstrap this reverses), [ADR-0013](0013-genesis-sync-and-bootstrap-trust.md)
   (which deferred this and named the trigger), [ADR-0012](0012-era-agnostic-architecture.md)
-  (the `Era` seam genesis sync extends — *backward*), [ADR-0011](0011-bean-index-component.md)
-  (all-era decoders synergy), [ADR-0014](0014-in-node-mithril-download.md) (the
+  (the `Era` seam genesis sync extends — *backward*), [ADR-0014](0014-in-node-mithril-download.md) (the
   in-node snapshot verification that hardens the *fast* path), [ADR-0006](0006-off-heap-storage.md)
   (genesis-scale storage). Grounded in the four-pass
   [genesis-sync research digest](../research/genesis-sync/README.md).
@@ -84,7 +83,7 @@ hashes. Specifically:
   <30-min Mithril fast path. It moves from the "Amaru row" toward the
   cardano-node/Dingo row of [comparison.md](../research/reference-nodes/comparison.md).
 - **+** The all-era **decoders** built here double as the substrate for full
-  *queryable* history via [`bean-index` (ADR-0011)](0011-bean-index-component.md) —
+  *queryable* history via the separate full-history indexing component —
   one decoder set, two consumers (validated history *and* indexed history).
 - **+** The era seam (ADR-0012) is validated in both directions — forward (M7,
   Dijkstra) and backward (M8).

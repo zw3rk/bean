@@ -31,7 +31,7 @@ no capability claims beyond what the cited checks prove.
    merged finding registry (workstreams A-G), fix approaches, acceptance tests. Authoritative.
 2. [2026-07-15 code-security review](../reports/2026-07-15-code-security-review.md) +
    [2026-07-15 deep review](../reports/2026-07-15-deep-code-security-review.md) — the two source reviews.
-3. [enforcement-flips runbook](../runbooks/enforcement-flips.md) — the gate for flipping any B-strict check
+3. The enforcement-flips runbook (not retained in this repository) — the gate for flipping any B-strict check
    from monitor to reject.
 4. Memory: `deep-review-2026-07-15-excluded-modules`, `b1-b6-reject-differential-harness-and-input-index-unsound`,
    `sentry-forensic-capture-all-verify-flag-not-reject`.

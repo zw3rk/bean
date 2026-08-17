@@ -30,10 +30,9 @@ date: 2026-07-23
 ## Read first
 
 1. [Current-state refresh report](../reports/2026-07-23-repository-boundaries-current-state-refresh.md)
-2. [Refreshed execution plan](../plan/2026-07-18-repository-boundaries-and-lean-execution.md)
+2. The refreshed execution plan (not retained in this repository)
 3. [Repository-boundary architecture report](../reports/2026-07-17-repository-boundaries-and-lean-architecture.md)
 4. [Historical execution-plan handoff](2026-07-18-repository-boundaries-execution-plan.md)
-5. [CNT/DEX handoff](2026-07-02-cnt-dex.md)
 
 ## Accepted state represented by these documents
 

@@ -12,10 +12,11 @@ This is a **design/research pass** — no production code changes here. It recon
 (2026-07-04) with the code, verifies the "pv-12 first" hypothesis against CIP-0164's RB-validity
 rules, and lands one concrete, implementable first step.
 
-Read-first companions: [leios-block-adoption-milestone.md](leios-block-adoption-milestone.md) (the B3
-tier ladder — this roadmap re-centres it on the era-version defect), the node-runner handoff
+Read-first companions: the leios block-adoption milestone plan (the B3
+tier ladder — this roadmap re-centres it on the era-version defect; not retained in this
+repository), the node-runner handoff
 [../handoff/2026-07-03-leios-node-runner.md](../handoff/2026-07-03-leios-node-runner.md), the pre-telemetry
-provenance snapshot [../handoff/2026-07-04-forge-provenance-snapshot.md](../handoff/2026-07-04-forge-provenance-snapshot.md),
+provenance snapshot (not retained in this repository),
 and the specs [../research/leios/cip-0164.md](../research/leios/cip-0164.md) +
 [../research/leios/testnet-wire.md](../research/leios/testnet-wire.md). For the crisp "what does bean
 *produce* on Musashi today?" answer — bean forges **nil-cert RBs**, not EBs or certificates (EB
@@ -126,7 +127,6 @@ relevant to tx-carrying blocks (#9, #10).
 3. **KleioScan aggregate (the decisive one).** KleioScan's `/api/leios/leios/summary` over a 2,000-block
    window reports **14.9% cert blocks** — i.e. **~85% of the adopted Musashi chain is cert-less**. A
    cert-less RB is not merely *permitted*; it is the *common case* of the canonical chain.
-   ([../reports/2026-07-03-kleioscan-kalxas-comparison.md](../reports/2026-07-03-kleioscan-kalxas-comparison.md))
 
 Therefore the `has_leios_cert=true` seen on the specific blocks the operator inspected is **not a
 validity requirement** — it just reflects which producers happened to certify an EB that slot. A
@@ -271,7 +271,7 @@ the pv-11 RCA measurement window; the agent prepares it and stops.
 ## 5. Non-negotiables & risks
 
 - **pv-12 is now the live config; `--leios-produce` is the next gated flip.** The pv-11 baseline the
-  original #172 RCA held fixed ([../handoff/2026-07-04-forge-provenance-snapshot.md](../handoff/2026-07-04-forge-provenance-snapshot.md),
+  original #172 RCA held fixed (the forge-provenance snapshot handoff, not retained in this repository,
   now superseded) has been intentionally retired by the pv-12 flip (`eb2fbe0bd`). The remaining
   **deliberate, reversible, owner-gated experiment** is enabling `--leios-produce` (EB production, #115),
   which presupposes pv-12 — never a side effect of unrelated work.
@@ -302,9 +302,5 @@ the pv-11 RCA measurement window; the agent prepares it and stops.
   [../research/leios/testnet-wire.md](../research/leios/testnet-wire.md),
   [../research/leios/from-genesis-utxo-eb-gap.md](../research/leios/from-genesis-utxo-eb-gap.md),
   CIP-0164 (`cardano-foundation/CIPs`), `input-output-hk/ouroboros-leios`, leios.cardano-scaling.org.
-- Live evidence: [../reports/2026-07-03-kleioscan-kalxas-comparison.md](../reports/2026-07-03-kleioscan-kalxas-comparison.md)
-  (KleioScan Leios API + the 14.9%-cert-block figure),
-  [../handoff/2026-07-03-leios-node-runner.md](../handoff/2026-07-03-leios-node-runner.md),
-  [../handoff/2026-07-04-forge-provenance-snapshot.md](../handoff/2026-07-04-forge-provenance-snapshot.md).
-</content>
-</invoke>
+- Live evidence: [../handoff/2026-07-03-leios-node-runner.md](../handoff/2026-07-03-leios-node-runner.md),
+  the forge-provenance snapshot handoff (not retained in this repository).

@@ -37,7 +37,6 @@ key-handling findings. Confidence is stated per finding; `low` means "suspected,
 | CBOR codec + mux | [01-cbor-mux.md](findings/01-cbor-mux.md) | untrusted wire framing / reassembly |
 | N2N mini-protocols | [02-n2n-protocols.md](findings/02-n2n-protocols.md) | peer-facing codecs + state machines |
 | N2C protocols + server | [03-n2c-protocols.md](findings/03-n2c-protocols.md) | local client interface |
-| Relay (Java) | [04-relay-java.md](findings/04-relay-java.md) | crypto-free relay + swarm trust boundary |
 | Cloud deploy infra | [05-cloud-infra.md](findings/05-cloud-infra.md) | fly.io shell / Docker / config |
 | Cloud CF Workers | [06-cloud-cf.md](findings/06-cloud-cf.md) | coordinator + sentry-api (R2 / ClickHouse) |
 | Crypto + native FFM | [07-crypto.md](findings/07-crypto.md) | primitives, verification, key material |
@@ -46,7 +45,6 @@ key-handling findings. Confidence is stated per finding; `low` means "suspected,
 | Plutus UPLC | [10-plutus.md](findings/10-plutus.md) | CEK, flat decode, cost model / budget |
 | Storage | [11-storage.md](findings/11-storage.md) | ImmutableDb + off-heap LSM UTxO (FFM/mmap) |
 | Node-app core + Mithril | [12-node-app.md](findings/12-node-app.md) | follow/accept path, mempool, bootstrap |
-| Relay trust boundary (manual) | [A0-relay-manual.md](findings/A0-relay-manual.md) | orchestrator pass (reconciled into 04) |
 | Key handling (manual) | [A0b-key-handling.md](findings/A0b-key-handling.md) | wallet vault + PoolKeys (no agent) |
 
 **Totals:** ~12 HIGH · ~32 MEDIUM · ~40 LOW · ~24 INFO (several INFO are deliberate *negative*

@@ -86,8 +86,8 @@ that had never met one. Fixed + regression-tested (`MultiEraBlockDecoderTest.ski
   **Since refined by dense-grow (#145) + growable maps (#146,
   [ADR-0024](../../decisions/0024-growable-off-heap-maps.md)):** growing the tables dense-from-small
   moved the RAM wall from ~11 % to ~44 % and cut the index ~10× (now ~100–150 GB, not ~285–320 GB).
-  The current model + per-network build-time estimates are in
-  [index-build-performance](index-build-performance.md).
+  The current model + per-network build-time estimates are in the
+  index-build-performance research note (not retained in this repository).
 - **Two-phase** (used for the mainnet build — the disk is plentiful): Phase 1 `fromGenesisSync` →
   `mainnet-fg.db` (225 GB, 13.59 M blocks, 1h32m, 0 violations); Phase 2 `bean-index --from-genesis
   --immutabledb=… --off-heap-dir=… --network mainnet` folds it into the all-history off-heap index.

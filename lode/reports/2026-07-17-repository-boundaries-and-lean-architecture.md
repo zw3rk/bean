@@ -10,7 +10,7 @@ date: 2026-07-17
 > hot-lane state, `bean-commons`, wallet/tooling, and the retained `/v1/chain` runtime contract have
 > changed. Read
 > [the 2026-07-23 refresh](2026-07-23-repository-boundaries-current-state-refresh.md) and the updated
-> [execution plan](../plan/2026-07-18-repository-boundaries-and-lean-execution.md) before issuing work.
+> execution plan (not retained in this repository) before issuing work.
 > The original two-repository end state is superseded by the later
 > [three-owner boundary](2026-07-23-three-owner-repository-boundary.md): zw3rk owns the Bean
 > node, Bitgongjakso owns node operations/wallet/relay/integration, and Kalxas owns observation/data.
@@ -28,7 +28,7 @@ history, build, packaging, CI, and operations review. It did not change producti
 did not exercise or alter live infrastructure.
 
 The execution-grade, multi-agent implementation sequence for this report is
-[Repository boundaries and lean execution plan](../plan/2026-07-18-repository-boundaries-and-lean-execution.md).
+the "Repository boundaries and lean execution plan" (not retained in this repository).
 
 ## 1. Executive decision
 

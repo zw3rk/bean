@@ -12,8 +12,7 @@ are fully integrated (`master` @ `71e017571`, clean fast-forward; not pushed —
 `origin/master` is 182 commits behind by owner choice). Read-first:
 [2026-07-16-remediation-landing.md](2026-07-16-remediation-landing.md),
 [../reports/2026-07-15-deep-code-security-review.md](../reports/2026-07-15-deep-code-security-review.md),
-[../runbooks/sentry-mempool-feed.md](../runbooks/sentry-mempool-feed.md) (the verify-and-flag directive),
-[../runbooks/enforcement-flips.md](../runbooks/enforcement-flips.md).
+and the enforcement-flips runbook (not retained in this repository).
 
 ## Landing state
 
@@ -35,7 +34,7 @@ are fully integrated (`master` @ `71e017571`, clean fast-forward; not pushed —
 
 ## 1. D-cloud verify-and-flag — CORE LANDED, deploy wiring owner-gated
 
-**Directive** (owner, [../runbooks/sentry-mempool-feed.md](../runbooks/sentry-mempool-feed.md)): capture
+**Directive** (owner): capture
 ALL traffic incl. invalid/malicious bodies for forensics; integrity is verify-and-FLAG, never a
 silent drop; only trusted-serving paths consume verified.
 
@@ -110,8 +109,8 @@ B7's unregistered-reward/deposit → treasury routing is source-verified against
 (`applyRUpd` / `returnProposalDepositsUMap` / `PoolReap.hs`) and covered by synthetic regression
 tests (`Regression_led6_unregistered_reward_to_treasury`, `LedgerStateTest`, the node-app + bean-index
 reward tests). The requested cross-check against a **stock cardano-node oracle** can't run on the soak
-box — no runnable stock node there. **Getting the oracle binary is now documented**:
-[../runbooks/cardano-node-oracle-prebuilds.md](../runbooks/cardano-node-oracle-prebuilds.md) — fetch a
+box — no runnable stock node there. **Getting the oracle binary is now documented** (the
+cardano-node oracle prebuilds runbook, not retained in this repository) — fetch a
 prebuilt native `cardano-node`+`cardano-cli` from **zw3rk Hydra** (the `input-output-hk/haskell-nix-example`
 `#cardano-tools` flake, or a `ci.zw3rk.com/build/<id>/download/1/<platform>-…zip` direct download), the
 same artifact `scripts/oracle.sh` uses. To run B7: put that oracle on the same preprod chain, cross an

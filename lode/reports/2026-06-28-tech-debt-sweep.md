@@ -31,18 +31,13 @@ Run on 2026-06-28 after the MuesliSwap AMM Deposit and bounded OneSideDeposit se
   `jmh-core` in `benchmark`, `bcprov-jdk18on` in `crypto`, `commons-compress` and `zstd-jni` in
   `node-app`, and `rocksdbjni` in `bean-index`.
   - `commons-compress`/`zstd-jni` are the ADR-0014 Mithril snapshot decompression exception.
-  - `rocksdbjni` is backend-local and documented in
-    [configurable-backend-rocksdb-follow-on.md](../plan/configurable-backend-rocksdb-follow-on.md).
+  - `rocksdbjni` is backend-local and documented in the configurable-backend-rocksdb
+    follow-on plan (not retained in this repository).
   - `jmh-core` is confined to the benchmark module, not the product runtime path.
 - `nix develop --accept-flake-config -c make lint`: passed. The test-pairing checker still emits
   broad advisory warnings and exited successfully.
 - `nix develop --accept-flake-config -c make docs-check`: passed with the existing ADR numbering
   warnings.
-- MuesliSwap documentation reconciliation: stale old/new AMM and generic non-swap checklist wording
-  in [muesliswap.md](../research/dex/muesliswap.md) was updated to match current evidence:
-  two old/new vectors plus real `Withdraw`/`Deposit` non-swap vectors are pinned; `OneSideDeposit`,
-  malformed/wrong-address negatives, external comparison, backfill/load, and public evidence remain
-  open.
 - Performance smoke coverage: the lightweight performance/differential script tests under `make lint`
   passed (`bench-compare-test`, `perf-diff-test`, and DEX differential smoke). A full RSS/heap
   measurement was not rerun in this local sweep because it requires the production-like replay/runtime

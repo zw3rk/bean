@@ -20,8 +20,8 @@ proven-exact seed and node-1's own chain bytes the block fold reproduces the cer
 tables and the overlay, and §11.1's non-idempotent `produce` makes that permanent (§13). One
 adjacent defect found and **fixed** (§6).
 
-This supersedes the operational claims of [sigma7-rca](sigma7-rca.md). Its §2 resolution of the
-category error (which epoch's σ) stands and is independently re-confirmed here. Everything it
+This supersedes the operational claims of the prior header-corpus σ-7 measurement. Its resolution
+of the category error (which epoch's σ) stands and is independently re-confirmed here. Everything it
 derived from a header corpus is replaced.
 
 Companion tests:
@@ -60,7 +60,7 @@ SPO set (`signed_entity_type = {"CardanoStakeDistribution": E}`, `sealed_at` the
 CardanoStakeDistribution(E)  ==  nesPd(E + 2)  ==  the mark frozen at the boundary into E+1
 ```
 
-which is the rotation law [sigma7-rca](sigma7-rca.md) §2 derives from `NewEpoch.hs:172` +
+which is the rotation law the prior header-corpus σ-7 measurement derives from `NewEpoch.hs:172` +
 `Snap.hs:111-116`. The artifact is sealed *at* that freeze instant, so it is not a proxy — it is
 the object.
 
@@ -461,6 +461,7 @@ re-run of §12 plus the certified per-pool measurement.
 
 ## Cross-refs
 
-- the superseded operational claims: [sigma7-rca](sigma7-rca.md) (§2's category-error resolution stands)
+- the superseded operational claims: the prior header-corpus σ-7 measurement (not retained in this
+  repository; its category-error resolution stands)
 - the saga map, σ-1…σ-6: [sigma-drift-saga](sigma-drift-saga.md)
 - Gate 1 + the flip plan: [leadership-enforcement-flip](../../plan/leadership-enforcement-flip.md)

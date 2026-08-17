@@ -6,8 +6,8 @@ title: "Diffusion reach — what peer-selection favours, and where bean stands"
 # Diffusion reach — what peer-selection favours, and where bean stands
 
 Why ~40–58% of our forged blocks orphan, what actually drives it, and how bean's peer-selection
-compares to the cardano-node (Haskell) criteria. Companion to
-[light-relay-design.md](light-relay-design.md) and the ouroboros-network governor digest
+compares to the cardano-node (Haskell) criteria. Companion to the light-relay-design research
+note (not retained in this repository) and the ouroboros-network governor digest
 [../ouroboros-network/peer-selection-governor.md](../ouroboros-network/peer-selection-governor.md).
 
 ## 1. The losses are NOT producer-link-bound (measured 2026-06-29)

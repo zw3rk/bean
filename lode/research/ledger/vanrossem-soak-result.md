@@ -12,8 +12,8 @@ title: "van Rossem cross-fork soak — RESULT (2026-06-12): PASSED"
 > bean's served protocol parameters now **follow the chain** instead of being frozen at the
 > bootstrap snapshot.
 >
-> Companion docs: the procedure is [../../runbooks/preprod-vanrossem-fork-soak.md](../../runbooks/preprod-vanrossem-fork-soak.md);
-> the engine/wiring is [../../plan/conway-governance-pparam-enactment.md](../../plan/conway-governance-pparam-enactment.md)
+> Companion docs: the procedure is the preprod-vanrossem-fork-soak runbook (not retained in this
+> repository); the engine/wiring is [../../plan/conway-governance-pparam-enactment.md](../../plan/conway-governance-pparam-enactment.md)
 > + [../../plan/increment-6-handoff.md](../../plan/increment-6-handoff.md). Memory:
 > `increment-6-code-complete`, `conway-decode-leniency`, `preprod-vanrossem-soak-findings`.
 

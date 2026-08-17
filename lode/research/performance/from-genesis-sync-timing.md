@@ -9,7 +9,7 @@ title: "From-genesis sync + bean-index fold — hard timing (Preview & mainnet)"
 **Host:** `ingest.kalxas.com` (`intelligence`) — NixOS, **8 cores, 62 GiB RAM, 446 GiB free disk**, ~25–66 MB/s per-peer bandwidth.
 **Goal:** reliable, uncontended from-genesis numbers to answer *"how long does bean-index need to
 bootstrap from genesis to a full serving index?"*, and to contrast that with the snapshot bootstrap
-([bean-index.md](../indexer/bean-index.md)). Measured on a fast idle machine, not the
+(documented separately; not retained in this repository). Measured on a fast idle machine, not the
 contention-prone laptop.
 
 ## Headline
@@ -19,7 +19,7 @@ contention-prone laptop.
 | **From-genesis node sync** (genesis → tip, builds the bean `ImmutableDb`) | **~10 min** for **2,059,991 blocks** to tip (slot 115,376,168), multi-peer |
 | **bean-index fold** (`ImmutableDb` → full Match serving index) | **71.6 s** (incl. a full index scan-rebuild; see caveat) |
 | **Total from genesis → serving index** | **≈ 11 min** |
-| *Contrast: snapshot bootstrap* (no sync, no fold) | **~51 s** for 2.45M UTxOs ([bean-index.md](../indexer/bean-index.md)) |
+| *Contrast: snapshot bootstrap* (no sync, no fold) | **~51 s** for 2.45M UTxOs (documented separately; not retained in this repository) |
 
 So a from-genesis bean-index is **~11 min** end-to-end on a fast link, of which the **multi-key fold
 itself is only ~72 s** — the chain *sync* dominates. The snapshot bootstrap (~51 s, no sync) remains

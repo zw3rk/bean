@@ -326,7 +326,7 @@ a **pre-freeze prototype**; the CIP-faithful BLS path is the end state. See
   codecs, then run bean as a follower against the testnet. For controlled tests, also extend the
   Conway/Dijkstra `create-testnet-data` recipe to a local multi-node Leios devnet; run bean as
   follower → voter → producer.
-- **Oracle cross-check.** Reuse the soak harness ([m6-soak-crosscheck](../runbooks/m6-soak-crosscheck.md)):
+- **Oracle cross-check.** Reuse the soak harness (m6-soak-crosscheck; not retained in this repository):
   bean vs a stock node, gating ≥1 epoch of zero divergence on tip/pparams/utxo **and** on the
   applied-EB / certificate set under EB-heavy load.
 - **Adversarial suite.** Port the `sim-rs` attack scenarios (equivocation, late-release, tx-withholding,

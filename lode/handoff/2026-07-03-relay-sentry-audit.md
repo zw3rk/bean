@@ -24,10 +24,6 @@ new capability claim.
 1. [Relay and sentry code/security audit - 2026-07-03](../reports/2026-07-03-relay-sentry-code-security-audit.md)
    - full finding catalogue and prioritized fix plan.
 2. [CLAUDE.md](../../CLAUDE.md) - repository operating rules, branch rules, and lode conventions.
-3. [Runbook - feed the bean-sentry mempool](../runbooks/sentry-mempool-feed.md) - production sentry
-   fleet/coordinator/R2 body path.
-4. [CNT/DEX review-fix handoff - 2026-07-02](2026-07-02-cnt-dex.md) - current sentry/CNT/DEX
-   production evidence constraints.
 
 ## Current accepted state
 

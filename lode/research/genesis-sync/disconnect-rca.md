@@ -16,8 +16,8 @@ title: "RCA — from-genesis disconnect churn (handshake + keep-alive exonerated
 - **Scope:** `node-app/.../sync/FromGenesisSync.java` (keep-alive), `network-mux/.../{Mux,MuxChannel}.java`
   (instrumentation + `,AWAIT`), `network-protocols/.../handshake/HandshakeClient.java`. Commits
   `b1c2bc17` (keep-alive immediate), `3c2cb657` (`,AWAIT`). The drop instrumentation itself is master's
-  `707a9f4c`, built in parallel for the sibling [sentry connection-reset
-  RCA](../bean-sentry/connection-reset-rca.md).
+  `707a9f4c`, built in parallel for the sibling connection-reset RCA
+  (not retained in this repository).
 
 ## What "bearer read failed after 0/8 bytes" actually is
 
@@ -89,7 +89,7 @@ Nothing is wrong with our handshake or keep-alive. The from-genesis "bearer read
 one-shot **PeerSharing discovery** connections we close after the exchange and (b) peers **rotating healthy
 fetch connections** via their own governor — the same class of benign churn the sentry investigation found.
 There, one variant *was* a real bug (sending PeerSharing to peers that did not negotiate it → the peer RST;
-fixed in `9c6f0b17` — see the [sentry RCA](../bean-sentry/connection-reset-rca.md)); the from-genesis path
+fixed in `9c6f0b17` — see the sibling connection-reset RCA, not retained in this repository); the from-genesis path
 negotiates PeerSharing and closes locally, so it does not hit that. The instrumentation turned every
 inference into evidence — the lesson being that an alarming-looking transport log needs the mux to name
 *who closed* and *what was outstanding* before any conclusion. These drops are also unrelated to

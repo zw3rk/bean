@@ -7,8 +7,8 @@ title: "Peer stickiness by delivery speed — keep the fastest-serving peers acr
 
 **Date:** 2026-06-21 · **Status:** implemented + deployed + live-validated (churn/retention);
 forge-diffusion KPI pending next forge · **Source:** the
-`--ledger-peers` experiment (#75) and the orphan analysis in
-[research/performance/forge-adopt-latency.md](../research/performance/forge-adopt-latency.md).
+`--ledger-peers` experiment (#75) and the orphan analysis in the
+forge-adopt-latency research note (not retained in this repository).
 
 ## Live validation (darwin-2, bundle `5db34850`, 2026-06-20)
 

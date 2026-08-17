@@ -26,11 +26,9 @@ date: 2026-07-18
 
 ## Read first
 
-1. [Multi-agent execution plan](../plan/2026-07-18-repository-boundaries-and-lean-execution.md)
+1. The multi-agent execution plan (not retained in this repository)
 2. [Updated repository-boundary report](../reports/2026-07-17-repository-boundaries-and-lean-architecture.md)
 3. [Original architecture-review handoff](2026-07-17-repository-boundaries-and-lean-architecture.md)
-4. [Kalxas platform state of the union](../reports/2026-07-03-kalxas-platform-state-of-the-union.md)
-5. [CNT/DEX handoff](2026-07-02-cnt-dex.md)
 
 ## Accepted state represented by these documents
 

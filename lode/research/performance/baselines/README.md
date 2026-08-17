@@ -5,8 +5,8 @@ title: "Replay-benchmark baselines"
 
 # Replay-benchmark baselines
 
-Committed reference numbers for the network-free replay benchmark
-([../chain-sync-and-block-adoption.md](../chain-sync-and-block-adoption.md),
+Committed reference numbers for the network-free replay benchmark (the
+chain-sync-and-block-adoption research note, not retained in this repository;
 [../../../plan/sync-measurement-harness.md](../../../plan/sync-measurement-harness.md)).
 One JSON file per reference machine — comparisons are only valid **within the same
 machine record** (never compare a laptop number to a CI runner).

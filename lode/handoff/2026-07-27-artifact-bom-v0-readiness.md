@@ -28,9 +28,8 @@ status: accepted
 ## Read first
 
 - [Accepted readiness report](../reports/2026-07-27-artifact-bom-v0-readiness.md)
-- [ADR-0041](../decisions/0041-local-three-repository-cut-contracts.md)
-- [Original provisional CUT-04 report](../reports/2026-07-26-cut04-local-artifact-production.md)
-- [Original CUT-04 handoff](2026-07-26-cut04-local-artifact-production.md)
+- ADR-0041 (local three-repository cut contracts; not retained in this repository)
+- The original provisional CUT-04 report and handoff (not retained in this repository)
 - `config/architecture/zw3rk-artifact-family.tsv`
 
 ## Accepted state

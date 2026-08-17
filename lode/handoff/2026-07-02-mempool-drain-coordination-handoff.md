@@ -20,7 +20,7 @@ note, not a capability claim.
 - **leios-m8 status:** full `gradle test` (all modules) = **0 failures**.
 
 ## Read first
-- [../plan/leios-block-adoption-milestone.md](../plan/leios-block-adoption-milestone.md) (B3.4b).
+- The leios block-adoption milestone plan, B3.4b (not retained in this repository).
 - [../research/leios/from-genesis-utxo-eb-gap.md](../research/leios/from-genesis-utxo-eb-gap.md).
 - This session's B3.4b commits: `6c3dfa0a5` (capture), `718b34efc`/`b913d2b58` (docs), `6e065f9f1`
   (demo-wire consumer + fold).

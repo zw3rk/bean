@@ -12,8 +12,8 @@ date: 2026-07-23
 > node, Bitgongjakso owns wallet/relay/control-plane/integration/node-operations products, and Kalxas
 > owns sentry/index/data products. Preparation was subsequently instantiated at
 > `1e24d1e5c903b655edc556e50e39206e7f14a6be`; read the
-> [scoped execution dossier](2026-07-23-three-owner-split-scope-and-execution.md) and updated execution
-> plan before issuing work. The later
+> scoped execution dossier and updated execution
+> plan before issuing work (neither retained in this repository). The later
 > [post-consumer R3 checkpoint](2026-07-24-repository-boundary-post-consumer-r3-checkpoint.md)
 > supersedes this report's measurements, defect list, and next-action advice at merged implementation
 > base `a03b60dc1bc6d4b2cb95437fe7dd6d8dd5b558c2`.

@@ -76,8 +76,7 @@ heap-resident — backing it (and ultimately the block files/indices) with `Memo
 CLAUDE.md carries a one-line caveat so the footprint claim is not overstated.
 
 **The index half — DONE (`bean-index` at genesis scale).** The from-genesis indexer
-([bean-index-from-genesis.md](../plan/bean-index-from-genesis.md) §3.8) now folds every era from
-genesis into a whole-history index that lives **off heap**: `storage.OffHeapHashMap` — a *mutable*,
+now folds every era from genesis into a whole-history index that lives **off heap**: `storage.OffHeapHashMap` — a *mutable*,
 file-backed memory-mapped hash map/multimap (open-addressing slot table + append log, `put`/`add`/
 `getAll`/`forEachLive`), the mutable complement to the immutable `IndexSegment`/`RawUtxoStore` — backs
 `bean-index`'s `OffHeapIndex` (matches + 8 secondary indexes + side tables, all off heap). `--off-heap-dir`

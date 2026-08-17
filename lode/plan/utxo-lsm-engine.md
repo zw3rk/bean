@@ -167,7 +167,7 @@ stay < 1000 lines. `storage` stays byte-oriented (no ledger imports).
     bounded by config (not chain length)** + **0 ledger violations** — runs on a perf
     box via `scripts/rss-sample.sh` + the existing validating engine; depends on the
     Stage-4 `FullNodeMain` cutover.
-- **Reclassified → L3 (indexer, [ADR-0011](../decisions/0011-bean-index-component.md)):**
+- **Reclassified → L3 (the separate indexer component):**
   the `txid → (chunk, offset, len)` index. It is **ledger-aware** (computing a txid means
   parsing each block's txs — `ConwayTx.txId`), so it cannot live in the byte-leaf
   `storage`; it is an indexer projection (built by `node-app`/`bean-index` over a

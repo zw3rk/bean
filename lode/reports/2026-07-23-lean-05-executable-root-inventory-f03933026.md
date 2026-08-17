@@ -581,7 +581,7 @@ git diff --check
 
 The forbidden-edge command exposed the `PoolToolReporter` coupling at the inventory base. Its
 2026-07-26 acceptance result after extraction is empty. The implementation and verification record
-is [the LEAN-05 forge/PoolTool report](2026-07-26-lean-05-forge-pooltool-e5ad10f9b.md).
+for that extraction is not retained in this repository.
 
 `scripts/lode-index.sh --check` is intentionally not an allowlisted acceptance check for this isolated
 report lease: adding a report makes the generated report index stale, while the lease explicitly

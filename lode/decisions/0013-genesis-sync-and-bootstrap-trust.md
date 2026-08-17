@@ -21,8 +21,7 @@ title: "ADR-0013: Genesis sync vs hardening snapshot-bootstrap trust"
 > *download* followed in [ADR-0014](0014-in-node-mithril-download.md). Genesis sync
 > (the trustless cold-start) remains **not** pursued, per this ADR.
 - **Related:** [ADR-0004](0004-conway-snapshot-bootstrap.md) (the bootstrap
-  decision this revisits), [ADR-0011](0011-bean-index-component.md) (where the
-  "full history" angle lives), [ADR-0012](0012-era-agnostic-architecture.md)
+  decision this revisits), [ADR-0012](0012-era-agnostic-architecture.md)
   (the era model genesis-sync would extend),
   [../research/genesis-sync/README.md](../research/genesis-sync/README.md)
   (the four-pass research digest), [../research/mithril/](../research/mithril/),
@@ -59,8 +58,8 @@ grounded in current upstream) settled the facts:
 - **A full indexer needs all-era *decode*, not genesis *validation*.** db-sync
   omits crypto-signature validation; the Java Yaci-Store / Ledger-Sync follows
   the same consume-decode-derive pattern. "Full history index" ⇒ all-era
-  **decoders** (a bounded subset of the genesis-sync surface), fed to
-  [`bean-index`](0011-bean-index-component.md) — *not* PBFT/TPraos consensus.
+  **decoders** (a bounded subset of the genesis-sync surface), fed to the
+  separate full-history indexing component — *not* PBFT/TPraos consensus.
 - **Mithril is a *performance* substitute for genesis sync, not an unconditional
   *security* equivalent.** Its stake-threshold multi-signature covers the
   **immutable block files**; the ledger-state ("ancillary") files are covered by a

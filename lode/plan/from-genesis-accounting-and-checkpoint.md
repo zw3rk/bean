@@ -8,7 +8,7 @@ status: Scoped (not started)
 
 ## Context
 
-The cardanoscan-compat surface ([ADR-0033](../decisions/0033-cardanoscan-compat-surface.md)) serves
+The cardanoscan-compat surface (ADR-0033, not retained in this repository) serves
 its accounting-derived fields — pool live/active stake + saturation, network ada-pots, epoch σ,
 reward balances — from a `LedgerAccountingProjection` that drives `ledger-conway`'s `LedgerState` as
 the index folds blocks. Today that projection is **only seeded from a Conway snapshot**
@@ -281,6 +281,6 @@ re-derivation, so only boundary-straddling gaps strictly need the fresh complete
 - [staking-ledger-from-genesis.md](staking-ledger-from-genesis.md) — the *validating* from-genesis
   staking ledger (#42 reward correctness, #46 wire-up, #47 certify). This plan is the *queryable*
   counterpart for the cardanoscan surface; share the seed + reward math, coordinate #42.
-- [bean-index-from-genesis.md](bean-index-from-genesis.md) — the from-genesis UTxO/projection indexer
-  (landed); this adds the accounting layer on top.
-- [ADR-0033](../decisions/0033-cardanoscan-compat-surface.md) · [ADR-0018](../decisions/0018-genesis-sync-full-historical-validation.md)
+- The from-genesis UTxO/projection indexer (landed; not retained in this repository)
+  — this adds the accounting layer on top.
+- ADR-0033 (not retained in this repository) · [ADR-0018](../decisions/0018-genesis-sync-full-historical-validation.md)

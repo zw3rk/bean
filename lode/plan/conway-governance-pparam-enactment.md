@@ -9,7 +9,7 @@ title: "Plan — live protocol parameters via Conway governance enactment (the \
 > chain** instead of being frozen at the bootstrap snapshot — so that across a hard
 > fork (and any pparam-changing governance enactment) bean stays byte-for-byte with a
 > stock node. This is the "proper" fix for the static-pparams gap the van Rossem
-> cross-fork soak targets ([preprod-vanrossem-fork-soak](../runbooks/preprod-vanrossem-fork-soak.md)).
+> cross-fork soak targets (preprod-vanrossem-fork-soak runbook; not retained in this repository).
 >
 > **Status:** IMPLEMENTED (2026-06-12). Governance enactment is built and wired into
 > `FullNodeMain` (`GovernanceTracker`, `ProtocolVersionEnactor`, `GovernanceEnactor`,

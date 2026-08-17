@@ -49,7 +49,7 @@ title: "Increment 6 (live pparams via governance) — session handoff & continua
 > stake, committee cold→hot), wiring the epoch trigger, and a rebuild+soak on darwin-1.
 >
 > Read this with [conway-governance-pparam-enactment.md](conway-governance-pparam-enactment.md)
-> (the milestone plan) and [../runbooks/preprod-vanrossem-fork-soak.md](../runbooks/preprod-vanrossem-fork-soak.md)
+> (the milestone plan) and the preprod-vanrossem-fork-soak runbook (not retained in this repository)
 > (the soak). Memory: `preprod-vanrossem-soak-findings`, `darwin-1-soak-deployment`,
 > `conway-decode-leniency`.
 

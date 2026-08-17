@@ -7,7 +7,7 @@ date: 2026-07-16
 # B1–B6 strict-decode soak vs a real preprod ImmutableDb
 
 The enforce-flip gate for the 7 source-verified Workstream-B strict decode checks
-([enforcement-flips.md](../runbooks/enforcement-flips.md)): a **zero-false-reject soak** that
+(enforcement-flips runbook, not retained in this repository): a **zero-false-reject soak** that
 replays real *settled* Conway history through the production lenient decode and runs each strict
 `StrictCborReader` check alongside (monitor-mode). Settled history is network-accepted, so **any**
 strict firing on it is a false-reject to fix before enforce.
@@ -75,7 +75,7 @@ strongest form of the settled-history predicate short of a from-genesis full rep
 ## What this unblocks — and what it does NOT
 
 This is the **evidence** for the enforce flip, not the flip. Per the work order and
-[enforcement-flips.md](../runbooks/enforcement-flips.md): **no consensus-enforcement flip on the
+the enforcement-flips runbook (not retained in this repository): **no consensus-enforcement flip on the
 review/soak alone, and never autonomously.** The soak clears the "zero false-rejects over settled
 history" predicate for all 7 checks; flipping any of them from monitor to reject stays an
 owner-gated decision (and B2's validity-slot / ExUnits numerics + the input/redeemer-index remain

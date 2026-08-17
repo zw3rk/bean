@@ -46,7 +46,7 @@ Messages (CBOR array, tag = first element):
 > list arrives as an **indefinite-length** CBOR array (`0x9f … 0xff`), not the
 > definite form we emit — a decoder must accept both (RFC 8949 §3.4). Missing
 > this left the array unconsumed and misaligned the next message; see the M3.5
-> gate writeup in [../devnet/conway-devnet-and-crosscheck.md](../devnet/conway-devnet-and-crosscheck.md)
+> gate writeup in the Conway devnet-and-crosscheck research note (not retained in this repository)
 > and `Regression_chainsync_indefinite_find_intersect`.
 
 ### BlockFetch (3) — body download

@@ -20,8 +20,8 @@ The three-owner boundary remains unchanged:
 This checkpoint measures the clean implementation base
 `a03b60dc1bc6d4b2cb95437fe7dd6d8dd5b558c2`. It supersedes current-state numbers and next-action
 advice in the 2026-07-23 reports, but not the accepted ownership decision or the package cards in the
-[execution plan](../plan/2026-07-18-repository-boundaries-and-lean-execution.md). The
-[coordination ledger](../handoff/2026-07-23-repository-boundary-coordination.md) remains the sole
+execution plan (not retained in this repository). The
+coordination ledger (not retained in this repository) remains the sole
 package/lease authority.
 
 This report authorizes no D-01B extraction tuple, D-02B API acceptance, artifact publication,
@@ -76,7 +76,7 @@ and rehearsal inputs, not cut manifests.
 
 ## Exact R3 supported-API frontier
 
-The [R3 census](2026-07-23-pkg-07r3-supported-zw3rk-api-census-c3a432a6d.md) contains 1,706 data
+The R3 census (not retained in this repository) contains 1,706 data
 rows, including 1,602 production type rows and 517 `PROPOSED` rows. Its table SHA-256 is
 `771a9db80f1b3ca7f88d07853c6bc4f395b6b4ef3152f3c213e2640d8755505f`.
 
@@ -92,7 +92,7 @@ Across every row, 1,189 remain non-`PROPOSED`: 1,096 `REMEDIATION-REQUIRED`, 63
 `OVERAPPROXIMATION`, 19 `BLOCKED-D04B`, and 11 `BLOCKED-D06`. Their sorted-ID SHA-256 is
 `2b51c2c162791a7c66f44d9b4ec9fbb20e605a39c805535c28c3f181855357cd`.
 
-The [R3 fan-out](2026-07-23-pkg-07b-api-remediation-fanout-b3acb8fae.md) assigns those 1,189 rows
+The R3 fan-out (not retained in this repository) assigns those 1,189 rows
 exactly once across 84 bounded cards: 17 Bitgongjakso, 52 Kalxas, and 15 closure/build/runtime
 evidence cards. The exact `(child_id,row_id)` map SHA-256 is
 `59f76de2d52121c622bbf1ff01ad7c3b0a33cf9e91b020ab47319799e9c132fd`; the complete Appendix B

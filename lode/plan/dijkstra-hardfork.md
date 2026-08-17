@@ -299,8 +299,8 @@ and negative golden tests ported from upstream (rules 4/8).
 - **Fork devnet.** Extend the existing `create-testnet-data` devnet recipe to a
   Conway devnet configured to hard-fork to Dijkstra at a chosen epoch (once a
   cardano-node build supports Dijkstra). Run bean as a follower across the boundary.
-- **Oracle cross-check, across a fork.** Reuse the soak harness
-  ([m6-soak-crosscheck](../runbooks/m6-soak-crosscheck.md)): bean vs a stock node on
+- **Oracle cross-check, across a fork.** Reuse the soak harness (m6-soak-crosscheck;
+  not retained in this repository): bean vs a stock node on
   the fork devnet, gating on ≥1 epoch of zero divergence **after** the boundary
   (tip/pparams/utxo). The harness's epoch-boundary path already exercises a
   rollover; here the rollover *also* changes era.

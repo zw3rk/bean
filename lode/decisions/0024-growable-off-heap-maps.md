@@ -9,14 +9,13 @@ title: "ADR-0024 — Growable off-heap maps (self-sizing tables + record arenas)
   remap-grow #146; `OffHeapIndex` seeds small and grows). Proven on the mainnet
   from-genesis fold.
 - **Date:** 2026-06-24
-- **Related:** [ADR-0021](0021-indexer-memory-rca.md) (the off-heap index this backs);
-  #144 (the from-genesis fold was I/O-bound), #145 (dense tables), #146 (growable `.dat`).
+- **Related:** #144 (the from-genesis fold was I/O-bound), #145 (dense tables), #146 (growable `.dat`).
   Research: this is our own mmap hash map + arena; the dense-growth lesson mirrors why
   standard `HashMap`/`ArrayList` grow from small rather than pre-size to a guess.
 
 ## Context
 
-The off-heap index ([ADR-0021](0021-indexer-memory-rca.md)) keeps the whole-history match set,
+The off-heap index keeps the whole-history match set,
 its secondary indexes, and side tables in memory-mapped `OffHeapHashMap`s, so the Java heap does
 not grow with the chain. Each map is **two files**:
 
