@@ -126,12 +126,54 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
    * [bstr96, bstr48]} of {@link #verificationKey()} and {@link #possessionProof()}, ready for
    * {@link com.zw3rk.bean.ledger.conway.PoolRegistrationCert#withRawLeiosKey}.
    *
-   * <p>This is the only path from an operator key to a registration, and it goes through the shared
-   * encode boundary ({@link PoolParameters#encodeLeiosKey}) — so the 96-byte CIP-0164 proof form
-   * cannot reach the wire even by mistake.
+   * <p>This is the only path from an operator key to a registration, and it goes through {@link
+   * #verifiedRegistrationSlot} — so neither the 96-byte CIP-0164 proof form nor a proof that simply
+   * does not verify can reach the wire, even by mistake.
    */
   public byte[] leiosKeyRegistrationSlot() {
-    return PoolParameters.encodeLeiosKey(verificationKey(), possessionProof());
+    return verifiedRegistrationSlot(verificationKey(), possessionProof());
+  }
+
+  /**
+   * Encode a {@code leios_key} slot for a pool registration, refusing a proof of possession that
+   * does not <b>verify</b> against the key.
+   *
+   * <p><b>Why this is not in the ledger encoder.</b> {@link PoolParameters#encodeLeiosKey} is the
+   * shared structural gate: it pins {@code [bstr96, bstr48]} and rejects the 96-byte CIP-0164
+   * {@code mu1 ‖ mu2} form outright. What it cannot do is check that the proof is a proof at all —
+   * {@code BlsVote} lives in {@code crypto-ffi-sodium} while {@code ledger-conway} depends on
+   * {@code :crypto}, and that layering is deliberate ("ledger production remains independent of
+   * network protocols"). So the cryptographic half of the boundary belongs at the call site that
+   * assembles a registration, which has both modules on its classpath. This is that call site.
+   *
+   * <p><b>Why length is not enough.</b> {@code mu1} alone — the first half of the CIP-0164 proof —
+   * is 48 bytes: the right length, the wrong scheme. It passes every structural check, registers
+   * cleanly, and then upstream's {@code mkLeiosCommittee} refuses to key the seat, so the pool is
+   * <em>seated and permanently mute</em> with no error anywhere to explain why. A pool registration
+   * is an irreversible on-chain write, and this is the one cheap check that catches that.
+   *
+   * <p>The proof must be cardano-base's 48-byte {@code createPossessionProofDSIGN} ({@link
+   * BlsVote#possessionProof}) over the key's own 96 compressed bytes — the exact predicate {@link
+   * BlsVote#verifyPossessionProof} evaluates, and the one upstream's committee construction
+   * applies.
+   *
+   * @param leiosPubKey the 96-byte compressed G2 verification key to register
+   * @param leiosPossessionProof the 48-byte {@code createPossessionProofDSIGN} proof for it
+   * @return the verbatim {@code [bstr96, bstr48]} slot
+   * @throws IllegalArgumentException if either component is the wrong length, or if the proof does
+   *     not verify against the key
+   */
+  public static byte[] verifiedRegistrationSlot(byte[] leiosPubKey, byte[] leiosPossessionProof) {
+    // Structural gate first, so the specific "that is the CIP-0164 form" diagnostic survives.
+    byte[] slot = PoolParameters.encodeLeiosKey(leiosPubKey, leiosPossessionProof);
+    if (!BlsVote.verifyPossessionProof(leiosPubKey, leiosPossessionProof)) {
+      throw new IllegalArgumentException(
+          "leios_possessionproof does not verify against leios_pubkey: it must be the 48-byte"
+              + " cardano-base createPossessionProofDSIGN proof (BlsVote.possessionProof) over the"
+              + " key's own compressed bytes. Registering an unverifiable proof leaves the pool's"
+              + " committee seat KEYLESS — seated, silently unable to vote");
+    }
+    return slot;
   }
 
   /**

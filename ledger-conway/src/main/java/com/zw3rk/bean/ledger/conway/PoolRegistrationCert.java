@@ -244,6 +244,12 @@ public record PoolRegistrationCert(
    * <p>{@code leiosPossessionProof} must be the <b>48-byte</b> cardano-base {@code
    * createPossessionProofDSIGN} proof ({@code BlsVote.possessionProof}); see {@link
    * PoolParameters#encodeLeiosKey}, which rejects the 96-byte CIP-0164 form outright.
+   *
+   * <p><b>The proof is not verified here</b> — this module cannot verify it (see {@link
+   * PoolParameters#encodeLeiosKey}). A well-sized wrong-scheme proof registers cleanly and leaves
+   * the pool seated and permanently mute. Assemble a real registration through {@code
+   * LeiosOperatorBlsKey.verifiedRegistrationSlot} (node-app) and attach it with {@link
+   * #withRawLeiosKey}; reach for this overload only with a pair already known good.
    */
   public PoolRegistrationCert withLeiosKey(byte[] leiosPubKey, byte[] leiosPossessionProof) {
     return withRawLeiosKey(

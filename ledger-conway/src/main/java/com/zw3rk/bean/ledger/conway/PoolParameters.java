@@ -241,6 +241,15 @@ public record PoolParameters(
    * looking registered while its seat is admitted <b>keyless</b> — seated, never able to cast a
    * verifiable vote, and with no error anywhere to explain why.
    *
+   * <p><b>This gate is structural only, by design.</b> It checks that the proof is 48 bytes; it
+   * does <em>not</em> check that those 48 bytes are a valid proof of possession for {@code
+   * leiosPubKey}. It cannot: verification needs {@code BlsVote} from the {@code crypto-ffi-sodium}
+   * module, and {@code ledger-conway} deliberately depends only on {@code :crypto}. A well-sized
+   * wrong-scheme proof — {@code mu1} alone is exactly 48 bytes — therefore passes here and produces
+   * a pool that is seated and permanently mute. <b>Callers assembling a real registration must go
+   * through {@code LeiosOperatorBlsKey.verifiedRegistrationSlot} (node-app)</b>, which applies this
+   * gate and then verifies the proof cryptographically.
+   *
    * @throws IllegalArgumentException if either component is not its exact registered length
    */
   public static byte[] encodeLeiosKey(byte[] leiosPubKey, byte[] leiosPossessionProof) {
