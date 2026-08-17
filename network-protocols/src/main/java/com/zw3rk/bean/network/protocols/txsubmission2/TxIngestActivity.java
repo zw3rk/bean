@@ -148,16 +148,55 @@ public final class TxIngestActivity {
   }
 
   /**
-   * The connection label with a trailing {@code :port} removed — the bounded-cardinality metric
-   * label for a socket-address peer. {@code "inbound:/20.0.0.11:51234"} becomes {@code
-   * "inbound:/20.0.0.11"}, so the two ends of a redial share one series.
+   * Label prefixes marking a connection <b>we dialled</b>, whose trailing port is therefore the
+   * DESTINATION's listen port and must be kept: {@code Mux.connect} stamps {@code "out host:port"},
+   * and {@code OutboundN2nCaptureTransport.captureLabel} stamps {@code "capture/ip:port"}.
    *
-   * <p>Only a trailing colon-plus-digits group is removed, and only when what remains is non-empty
-   * and does not itself end in a colon. That keeps bracketed IPv6 ({@code "/[2001:db8::1]:51234"} →
-   * {@code "/[2001:db8::1]"}) and non-address labels ({@code "?"}) intact. Java renders a socket
-   * address with its port always present, which is what makes the trailing group unambiguous here.
+   * <p>Every other producer of an ingest label names a connection we ACCEPTED — {@code RelayServer}
+   * renders {@code "inbound:" + remoteSocketAddress} and {@code "in " + remoteSocketAddress} —
+   * whose trailing port is the peer's ephemeral source port.
+   */
+  private static final List<String> DIALLED_PREFIXES = List.of("out ", "capture/");
+
+  /**
+   * The bounded-cardinality metric label for a connection label. A port that is unique per
+   * connection is removed; a port that identifies WHICH PEER ENDPOINT we are talking to is kept.
+   *
+   * <p><b>Accepted connections lose the port.</b> {@code "inbound:/20.0.0.11:51234"} becomes {@code
+   * "inbound:/20.0.0.11"}: the trailing group is the peer's ephemeral source port, so every redial
+   * would otherwise mint a fresh time series (unbounded label cardinality) and no series would span
+   * the reconnect. That is BEAN-ADR-20260817-22.
+   *
+   * <p><b>Dialled connections keep it</b> ({@link #DIALLED_PREFIXES}). {@code "out
+   * relay.example.com:3000"} is returned verbatim, because there the port is the destination's
+   * LISTENER and it is the only thing that says which network the session belongs to: this
+   * repository's canonical map is mainnet 3000 / preview 3001 / preprod 3002 / leios 3003 on SHARED
+   * hostnames, and one relay JVM serves them all. Collapsing it merged two networks into one {@code
+   * bean_txsub2_ingest_*} series — wedge DETECTION survived (the exposition aggregates to the worst
+   * idle age) but ATTRIBUTION did not, so an operator could not tell which network's ingest died.
+   * It also partly re-opened BEAN-ADR-20260817-16, whose whole point was that {@code
+   * captureLabel}'s port keeps two concurrent capture sessions against one host from publishing the
+   * same label set — a duplicate Prometheus rejects, costing every bean metric from the process. A
+   * listen port costs no cardinality: it comes from the handful of listeners we dial, not from the
+   * 16-bit ephemeral range.
+   *
+   * <p>The split is by known DIALLED prefix, and an unrecognised label is stripped. That direction
+   * is deliberate: stripping a label nobody produces loses attribution nobody was reading, whereas
+   * keeping an unrecognised ephemeral port grows the series set without bound and can take the
+   * whole scrape down with it. A new dialled-label producer must join {@link #DIALLED_PREFIXES}.
+   *
+   * <p>When the port is removed, only a trailing colon-plus-digits group goes, and only when what
+   * remains is non-empty and does not itself end in a colon. That keeps bracketed IPv6 ({@code
+   * "/[2001:db8::1]:51234"} → {@code "/[2001:db8::1]"}) and non-address labels ({@code "?"}) intact.
+   * Java renders a socket address with its port always present, which is what makes the trailing
+   * group unambiguous here.
    */
   public static String stableLabel(String peer) {
+    for (String dialled : DIALLED_PREFIXES) {
+      if (peer.startsWith(dialled)) {
+        return peer; // a destination listen port — see the javadoc above
+      }
+    }
     int colon = peer.lastIndexOf(':');
     if (colon <= 0 || colon == peer.length() - 1 || peer.charAt(colon - 1) == ':') {
       return peer;

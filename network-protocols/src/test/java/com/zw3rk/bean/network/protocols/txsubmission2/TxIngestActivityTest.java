@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.txsubmission2;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -143,6 +144,84 @@ final class TxIngestActivityTest {
     assertEquals("inbound:/20.0.0.11", TxIngestActivity.stableLabel("inbound:/20.0.0.11"));
     assertEquals("/2001:db8::1", TxIngestActivity.stableLabel("/2001:db8::1"));
     assertEquals("in/20.0.0.11:", TxIngestActivity.stableLabel("in/20.0.0.11:"));
+  }
+
+  /**
+   * BEAN-ADR-20260817-22, the half the first fix over-shot: a label for a connection WE DIALLED
+   * must keep its port, because that port is the destination's LISTENER, not an ephemeral source
+   * port.
+   *
+   * <p>This repository's canonical port map is mainnet 3000 / preview 3001 / preprod 3002 / leios
+   * 3003, on SHARED hostnames, with one relay JVM serving every network. Stripping the port off an
+   * outbound label therefore merges two networks' ingest into a single {@code
+   * bean_txsub2_ingest_*{peer="out host"}} series: wedge DETECTION survives (the exposition takes
+   * the worst idle age across the merged sessions) but ATTRIBUTION does not — an operator cannot
+   * tell which network's ingest died. It is also a cardinality-free port to keep: it is drawn from
+   * the handful of listeners we dial, not from the 16-bit ephemeral range.
+   */
+  @Test
+  void aDialledPeersListenPortIsKeptSoTwoNetworksOnOneHostStayDistinct() {
+    // Mux.connect stamps "out host:port" — the port is our dial target, i.e. which network.
+    assertEquals(
+        "out relay.example.com:3000", TxIngestActivity.stableLabel("out relay.example.com:3000"));
+    assertEquals(
+        "out relay.example.com:3003", TxIngestActivity.stableLabel("out relay.example.com:3003"));
+    assertNotEquals(
+        TxIngestActivity.stableLabel("out relay.example.com:3000"),
+        TxIngestActivity.stableLabel("out relay.example.com:3003"),
+        "mainnet and leios on one hostname must not share one ingest series");
+
+    // OutboundN2nCaptureTransport.captureLabel stamps "capture/ip:port" for a peer IT dialled, and
+    // BEAN-ADR-20260817-16 added that port precisely so two concurrent capture sessions cannot
+    // publish the same label set — a duplicate Prometheus rejects, costing EVERY bean metric.
+    assertEquals(
+        "capture/198.51.100.7:3001", TxIngestActivity.stableLabel("capture/198.51.100.7:3001"));
+    assertNotEquals(
+        TxIngestActivity.stableLabel("capture/198.51.100.7:3001"),
+        TxIngestActivity.stableLabel("capture/198.51.100.7:3002"),
+        "two capture sessions against one host's preview and preprod listeners must stay distinct");
+
+    // A bracketed IPv6 destination keeps both its address and its listen port.
+    assertEquals("out [2001:db8::1]:3002", TxIngestActivity.stableLabel("out [2001:db8::1]:3002"));
+    assertNotEquals(
+        TxIngestActivity.stableLabel("out [2001:db8::1]:3002"),
+        TxIngestActivity.stableLabel("out [2001:db8::1]:3003"));
+  }
+
+  /**
+   * The other half, unchanged: an ACCEPTED connection's trailing port is the peer's ephemeral
+   * source port, which changes on every redial, so it must go — otherwise each reconnect mints a
+   * fresh time series and no series spans the redial.
+   */
+  @Test
+  void anAcceptedPeersEphemeralPortIsStrippedSoARedialKeepsItsSeries() {
+    // RelayServer's two renderings: "inbound:" + remoteSocketAddress, and Mux.peerLabel("in " + …).
+    assertEquals(
+        "inbound:/198.51.100.11", TxIngestActivity.stableLabel("inbound:/198.51.100.11:51234"));
+    assertEquals("in /198.51.100.11", TxIngestActivity.stableLabel("in /198.51.100.11:51234"));
+    assertEquals(
+        TxIngestActivity.stableLabel("in /198.51.100.11:51234"),
+        TxIngestActivity.stableLabel("in /198.51.100.11:41002"),
+        "a redial from the same peer must land on the same series");
+    // …including when the socket address resolved a hostname.
+    assertEquals(
+        "in relay-3/198.51.100.11", TxIngestActivity.stableLabel("in relay-3/198.51.100.11:51234"));
+    // Bracketed IPv6 (the JDK 14+ InetSocketAddress rendering) keeps its address, loses its port.
+    assertEquals("in /[2001:db8::1]", TxIngestActivity.stableLabel("in /[2001:db8::1]:51234"));
+    assertEquals(
+        TxIngestActivity.stableLabel("inbound:/[2001:db8::1]:51234"),
+        TxIngestActivity.stableLabel("inbound:/[2001:db8::1]:41002"));
+  }
+
+  /** A label with no port to reason about is returned verbatim, dialled or accepted. */
+  @Test
+  void aPortlessLabelIsNeverRewritten() {
+    assertEquals("?", TxIngestActivity.stableLabel("?")); // Mux's pre-handshake placeholder
+    assertEquals("out relay.example.com", TxIngestActivity.stableLabel("out relay.example.com"));
+    assertEquals("capture/198.51.100.7", TxIngestActivity.stableLabel("capture/198.51.100.7"));
+    assertEquals("in /198.51.100.11", TxIngestActivity.stableLabel("in /198.51.100.11"));
+    assertEquals("out ", TxIngestActivity.stableLabel("out "));
+    assertEquals("", TxIngestActivity.stableLabel(""));
   }
 
   /** {@link TxIngestActivity#open(String)} labels by the peer itself — the label is opt-in. */

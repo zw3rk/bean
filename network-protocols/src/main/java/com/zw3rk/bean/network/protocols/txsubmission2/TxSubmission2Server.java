@@ -263,9 +263,10 @@ public final class TxSubmission2Server {
   /** Pull the peer's transactions until it is done, the channel closes, or the session goes dead. */
   public void run() {
     // The session keeps the full peer identity (with the ephemeral port) for the operator log and
-    // for violation attribution, but is EXPORTED under a port-stripped label: a metric label that is
-    // unique per accepted connection mints a new time series on every redial, so cardinality grows
-    // without bound and nothing is continuous across the reconnect (BEAN-ADR-20260817-22).
+    // for violation attribution, but is EXPORTED under stableLabel: a metric label that is unique
+    // per accepted connection mints a new time series on every redial, so cardinality grows without
+    // bound and nothing is continuous across the reconnect (BEAN-ADR-20260817-22). Only an ACCEPTED
+    // connection's port is dropped — a dialled peer's port is its listener, hence which network.
     try (TxIngestActivity.Session session =
         activity.open(peer, TxIngestActivity.stableLabel(peer))) {
       pull(session);
