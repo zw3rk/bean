@@ -26,8 +26,9 @@ import org.junit.jupiter.api.Test;
  * {@link FollowStallWatchdog} / the partition watch (delivery droughts) and {@link
  * AdoptStuckWatchdog} (peers-ahead-but-cannot-adopt): here the adopted tip is frozen WHILE the node
  * is busy diffusing (a non-empty mempool), so consensus is starved by our own best-effort
- * tx-serving load rather than by any network problem. A ~50 tx/s flood wedged a live leios producer
- * this way (tip + mempool frozen ~90 s) and none of the pre-existing watchdogs fired.
+ * tx-serving load rather than by any network problem. A ~57 tx/s flood froze a live leios producer's
+ * follow this way (~305 s; the RCA records no restart — #23's shed recovered it) and none of the
+ * pre-existing watchdogs fired.
  *
  * <p>A small pure state machine (no clock, no I/O): the follow loop drives it every health tick
  * with the {@code ChainDb.tipVersion()}, a "busy" flag (mempool non-empty), and wall-clock millis.

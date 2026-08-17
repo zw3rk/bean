@@ -41,9 +41,9 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Regression for the <b>liveness / self-inflicted-starvation</b> failure class (#23): a ~50 tx/s
- * flood wedged a live leios producer — the adopted tip AND the mempool sat frozen ~90 s (a restart
- * was needed) while the log was wall-to-wall {@code [txsub]} tx-diffusion. NEITHER pre-existing
+ * Regression for the <b>liveness / self-inflicted-starvation</b> failure class (#23): a ~57 tx/s
+ * flood froze a live leios producer's follow ~305 s while the log was wall-to-wall {@code [txsub]}
+ * tx-diffusion (the RCA records no restart — #23's shed recovered it). NEITHER pre-existing
  * follow watchdog fired: the {@link FollowStallWatchdog} / partition watch key on delivery
  * droughts, and {@link AdoptStuckWatchdog} on peers-ahead-but-cannot-adopt. This was the missing
  * THIRD class — consensus starved by the node's own best-effort tx-serving.

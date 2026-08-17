@@ -53,9 +53,9 @@ import org.junit.jupiter.api.io.TempDir;
  * in-source claim that it "never fires on a healthy producer that keeps adopting" was empirically
  * false.
  *
- * <p><b>Why no threshold can fix it.</b> A defensible ~1 false-positive/day needs {@code T ≈ 170 s},
- * which is ABOVE the 90 s incident the watchdog was built for. A bare elapsed-time gate is the wrong
- * shape.
+ * <p><b>Why no threshold can fix it.</b> A defensible ~1 false-positive/day needs {@code T ≈ 170 s}.
+ * A bare elapsed-time gate is the wrong shape. (The recorded incident was ~305 s, not the ~90 s this
+ * comment used to cite — see {@code Regression_ADR08_liveness_incident_shape_coverage}.)
  *
  * <p><b>The fix.</b> The window still says <em>when</em> to look; a block-evidence gate now says
  * whether a frozen tip means anything. The alarm fires only when the freeze is corroborated by

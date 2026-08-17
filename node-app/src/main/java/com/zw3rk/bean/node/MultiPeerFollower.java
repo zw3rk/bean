@@ -521,10 +521,10 @@ public final class MultiPeerFollower {
   /**
    * #23 the <b>liveness</b> watchdog window (see {@link LivenessWatchdog}): how long the adopted
    * tip may stay frozen WHILE the node is busy (a non-empty mempool driving tx-diffusion) before the
-   * follow loop LOOKS for a self-inflicted consensus stall. A ~50 tx/s flood wedged a live leios
-   * producer with tip + mempool frozen ~90 s; this window sits below that so the alarm can still be
-   * raised in time. Overridable with {@code -Dcardano.bean.liveness.window.millis} for a deployment
-   * with an unusual block cadence.
+   * follow loop LOOKS for a self-inflicted consensus stall. A ~57 tx/s flood froze a live leios
+   * producer's follow ~305 s; this window sits well below that so the alarm can still be raised in
+   * time. Overridable with {@code -Dcardano.bean.liveness.window.millis} for a deployment with an
+   * unusual block cadence.
    *
    * <p><b>The window is a schedule, not a detector (corrected 2026-08-12).</b> This comment used to
    * claim the window "never fires on a healthy producer that keeps adopting" because it sits
@@ -534,8 +534,8 @@ public final class MultiPeerFollower {
    * near-exact fit), so with a continuously non-empty mempool the window is crossed {@code
    * Σ⌊gap/75 s⌋ = 738} times over 6.678 days: 110.5/day, and 442 fires were in fact recorded at a
    * 93-102/day plateau. Nor can a larger window fix it — ~1 false positive/day needs {@code T ≈ 170
-   * s}, already above the 90 s incident. The fire is therefore gated on BLOCK evidence ({@link
-   * #livenessCorroborated}); this constant only decides when that evidence is first consulted.
+   * s}. The fire is therefore gated on BLOCK evidence ({@link #livenessCorroborated}); this constant
+   * only decides when that evidence is first consulted.
    */
   static final long LIVENESS_STALL_WINDOW_MILLIS =
       Long.getLong("cardano.bean.liveness.window.millis", 75_000L);
@@ -2157,7 +2157,8 @@ public final class MultiPeerFollower {
       // watchdogs above key on tipVersion / peer deliveries / adopt outcomes; NONE looks at whether
       // the node is BUSY. This one does: when the adopted tip is frozen WHILE the mempool is
       // non-empty (wall-to-wall tx-diffusion), consensus is being starved by our own best-effort
-      // serving — the ~50 tx/s flood that wedged leios with tip + mempool frozen ~90 s. It sheds
+      // serving — the ~57 tx/s flood that froze a leios follow ~305 s. #28 below reaches for fresh
+      // deliverers first, at 45 s; this is the later, cheaper-action backstop (ADR-20260817-08). It sheds
       // that load (pauses TxSubmission2 serving via livenessShed) until the tip advances, then
       // resumes. On a quiet net (empty mempool) it can never fire — that case is the drought
       // watchdogs' (§livenessTick). Gated on block evidence, not on elapsed time alone — a bare 75 s
@@ -3326,6 +3327,16 @@ public final class MultiPeerFollower {
    *       This is the never-wedge backstop for a stall so total that the peers' candidate tips froze
    *       with it, where no peer can ever look ahead. Density unknown ⇒ this path is off and only
    *       positive evidence can fire, exactly as the other density-gated watchdogs behave.
+   *       <p><b>This — not the positive arm — is what covers the recorded #23 incident
+   *       (BEAN-ADR-20260817-08).</b> Its RCA ({@code
+   *       lode/research/performance/follow-stall-under-diffusion-load.md}) records zero RollForwards
+   *       on the 2 connected bearers, so no peer was ever ahead by height and the ~305 s freeze was
+   *       detected here, at ~240 s. The 75 s latency is deliberately NOT restored for that shape: it
+   *       would mean firing on the window alone whenever no peer is ahead, i.e. the 110/day rule this
+   *       gate exists to replace. The RCA's own remedy is the right one — #28's delivery-drought
+   *       watchdog covers that exact state (busy, no peer ahead, fresh spares reachable) at 45 s with
+   *       an ADDITIVE top-up, so the fast path belongs to the cheap action and #23 stays the late
+   *       backstop.
    * </ul>
    *
    * <p>Pure, so the gate is unit-testable ({@code Regression_23_liveness_requires_block_evidence}).
