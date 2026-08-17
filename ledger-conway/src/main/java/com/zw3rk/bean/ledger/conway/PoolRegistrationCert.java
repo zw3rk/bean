@@ -66,11 +66,18 @@ import java.util.Optional;
  * read off-chain. {@link #from(StakeDelegationCerts.PoolRegistration, int)} therefore re-encodes a
  * decoded registration byte-identically.
  *
- * <p><b>Encode boundary.</b> Any {@code leios_key} this record carries has been validated as
- * exactly {@code [bstr96, bstr48]} by the same {@link PoolParameters} validator the decoder uses —
- * so the 96-byte CIP-0164 {@code mu1 ‖ mu2} proof ({@code BlsVote.makeLeiosPop}) can never be
- * written into a registration. Registering that form would leave the pool seated but <b>keyless</b>
- * upstream: it would look registered and never cast a verifiable vote, with no error anywhere.
+ * <p><b>Encode boundary.</b> Every field a caller supplies is checked here against its CDDL type,
+ * because a certificate is an irreversible on-chain write: hash widths, the reward-account network
+ * nibble, {@code coin} non-negativity, {@code margin} as a real {@code unit_interval} ({@code 0 <=
+ * num <= den} — {@link Ratio} alone permits a negative numerator, which {@code writeTo} would emit
+ * as CBOR major type 1), and {@code pool_owners} as a real <em>set</em> (no duplicate key hash;
+ * {@link #writeOwnerSet} sorts but cannot deduplicate).
+ *
+ * <p>Any {@code leios_key} this record carries has been validated as exactly {@code [bstr96,
+ * bstr48]} by the same {@link PoolParameters} validator the decoder uses — so the 96-byte CIP-0164
+ * {@code mu1 ‖ mu2} proof ({@code BlsVote.makeLeiosPop}) can never be written into a registration.
+ * Registering that form would leave the pool seated but <b>keyless</b> upstream: it would look
+ * registered and never cast a verifiable vote, with no error anywhere.
  *
  * @param poolId {@code operator} — the 28-byte cold-key hash
  * @param vrfKeyHash the 32-byte VRF key hash
@@ -128,6 +135,23 @@ public record PoolRegistrationCert(
     if (pledge < 0 || cost < 0) {
       throw new IllegalArgumentException("pledge and cost are coin (non-negative)");
     }
+    // margin is a unit_interval — #6.30([uint, uint]) with 0 <= num <= den. Ratio normalises the
+    // denominator positive and reduces by gcd but permits a NEGATIVE numerator, and writeTo emits
+    // both with writeInteger, which encodes a negative as CBOR major type 1. That is not a
+    // unit_interval: the cert would be structurally wrong on the wire (upstream reads both terms
+    // with a uint decoder). num > den is equally malformed — an operator cut above 100%.
+    if (margin.numerator().signum() < 0) {
+      throw new IllegalArgumentException(
+          "margin is a unit_interval: the numerator must be non-negative but found "
+              + margin.numerator());
+    }
+    if (margin.numerator().compareTo(margin.denominator()) > 0) {
+      throw new IllegalArgumentException(
+          "margin is a unit_interval: numerator must not exceed denominator but found "
+              + margin.numerator()
+              + "/"
+              + margin.denominator());
+    }
     if ((networkId & ~0x0f) != 0) {
       throw new IllegalArgumentException(
           "network id must fit the header's low nibble: " + networkId);
@@ -136,6 +160,10 @@ public record PoolRegistrationCert(
       throw new IllegalArgumentException(
           "reward_account credential must be " + KEY_HASH_SIZE + " bytes");
     }
+    // pool_owners is a SET. writeOwnerSet sorts but does not deduplicate, so a repeated owner would
+    // be emitted as a 258-tagged "set" containing the same key hash twice — which upstream's
+    // decodeSet rejects as a duplicate, and which silently misstates who pledges.
+    java.util.SortedSet<byte[]> distinctOwners = new java.util.TreeSet<>(UNSIGNED_BYTES);
     for (Credential owner : owners) {
       if (owner.isScript()) {
         throw new IllegalArgumentException(
@@ -143,6 +171,10 @@ public record PoolRegistrationCert(
       }
       if (owner.hash().length != KEY_HASH_SIZE) {
         throw new IllegalArgumentException("pool owner must be " + KEY_HASH_SIZE + " bytes");
+      }
+      if (!distinctOwners.add(owner.hash())) {
+        throw new IllegalArgumentException(
+            "pool_owners is a set: duplicate owner key hash cannot be registered");
       }
     }
     if (relays.length == 0 || (relays[0] & 0xE0) != 0x80) {

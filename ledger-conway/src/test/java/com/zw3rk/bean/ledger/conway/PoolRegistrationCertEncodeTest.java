@@ -289,6 +289,117 @@ final class PoolRegistrationCertEncodeTest {
         "the raw-slot path shares the decoder's structural gate");
   }
 
+  // ---- BEAN-ADR-20260817-19: margin is a unit_interval, pool_owners is a set
+  // ------------------
+
+  private static PoolRegistrationCert withMargin(Ratio margin) {
+    return new PoolRegistrationCert(
+        POOL_ID,
+        VRF,
+        PLEDGE,
+        COST,
+        margin,
+        Credential.keyHash(REWARD_HASH),
+        NETWORK_ID,
+        List.of(Credential.keyHash(OWNER_HI), Credential.keyHash(OWNER_LO)),
+        RELAYS,
+        Optional.empty());
+  }
+
+  /**
+   * (-) {@code margin} is {@code unit_interval = #6.30([uint, uint])}. {@link Ratio} normalises the
+   * denominator positive and reduces by gcd but permits a negative numerator, and {@code writeTo}
+   * emits it with {@code writeInteger} — which encodes a negative as CBOR major type 1, not a uint.
+   * Before the fix the compact constructor only null-checked {@code margin}, so that reached the
+   * wire.
+   */
+  @Test
+  @DisplayName("(-) a negative margin numerator cannot leave the encode boundary as major type 1")
+  void negativeMarginNumeratorIsRejected() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> withMargin(Ratio.of(-1, 50)),
+        "a negative numerator is not a unit_interval");
+    // The denominator-negative spelling normalises to the same value, so it must be refused too.
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> withMargin(Ratio.of(1, -50)),
+        "Ratio moves the sign to the numerator — the check must see through that");
+  }
+
+  /** (-) {@code numerator <= denominator}: an operator cut above 100% is not a unit interval. */
+  @Test
+  @DisplayName("(-) a margin above 1 is rejected")
+  void marginAboveOneIsRejected() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> withMargin(Ratio.of(51, 50)),
+        "51/50 is not a unit_interval");
+  }
+
+  /** (+) The whole legal range still encodes: 0, 1, and a normal operator cut. */
+  @Test
+  @DisplayName("(+) margin 0/1, 1/1 and 1/50 are still accepted and still encode as uints")
+  void theLegalMarginRangeIsStillAccepted() {
+    assertEquals(Ratio.of(0, 1), withMargin(Ratio.of(0, 1)).margin(), "0% is legal");
+    assertEquals(Ratio.of(1, 1), withMargin(Ratio.of(1, 1)).margin(), "100% is legal");
+    assertArrayEquals(
+        golden(null), withMargin(MARGIN).encode(), "1/50 must still produce the same certificate");
+    // Proven through the production decoder, which reads both terms with a uint decoder.
+    assertEquals(Ratio.of(1, 1), decodeOne(withMargin(Ratio.of(1, 1)).encode()).params().margin());
+    assertEquals(Ratio.of(0, 1), decodeOne(withMargin(Ratio.of(0, 1)).encode()).params().margin());
+  }
+
+  /**
+   * (-) {@code pool_owners} is a set. {@code writeOwnerSet} sorts but does not deduplicate, so a
+   * repeated owner was emitted as a {@code 258}-tagged "set" carrying the same key hash twice.
+   */
+  @Test
+  @DisplayName("(-) a duplicated pool owner cannot be registered as a set")
+  void duplicateOwnerIsRejected() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new PoolRegistrationCert(
+                POOL_ID,
+                VRF,
+                PLEDGE,
+                COST,
+                MARGIN,
+                Credential.keyHash(REWARD_HASH),
+                NETWORK_ID,
+                List.of(
+                    Credential.keyHash(OWNER_HI),
+                    Credential.keyHash(OWNER_LO),
+                    Credential.keyHash(OWNER_HI)),
+                RELAYS,
+                Optional.empty()),
+        "a 258-tagged set must not carry a repeated key hash");
+  }
+
+  /** (+) Distinct owners — including none at all — are unaffected. */
+  @Test
+  @DisplayName("(+) distinct owners, and an empty owner set, are still accepted")
+  void distinctOwnersAreStillAccepted() {
+    assertArrayEquals(golden(null), baseRegistration().encode(), "two distinct owners, unchanged");
+    assertEquals(
+        0,
+        new PoolRegistrationCert(
+                POOL_ID,
+                VRF,
+                PLEDGE,
+                COST,
+                MARGIN,
+                Credential.keyHash(REWARD_HASH),
+                NETWORK_ID,
+                List.of(),
+                RELAYS,
+                Optional.empty())
+            .owners()
+            .size(),
+        "an empty set is legal (a pool may pledge nothing)");
+  }
+
   // ---- BEAN-ADR-20260817-25: the slot is ONE item and nothing after it
   // ------------------------
 
