@@ -52,6 +52,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -1130,11 +1131,22 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     } else {
       w.writeMapHeader(size);
     }
-    utxo.forEach(
-        (in, txOut) -> {
-          w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index()); // TxIn key
-          w.writeEncoded(txOut); // TxOut value (verbatim)
-        });
+    // Key ORDER is as load-bearing as the container form. cardano-ledger's UTxO is a Data.Map, so
+    // encodeMap emits entries in `Ord TxIn` order — txId bytes first, then the index. Iterating the
+    // caller's map instead emits hash/scan order, which differs for any reply with more than one
+    // entry, so the bytes diverge even when every key and value is right. Sort explicitly rather
+    // than relying on the caller passing an ordered map; the callers here build LinkedHashMaps in
+    // scan order and decodeTxInSet hands back a HashSet.
+    List<Map.Entry<Transaction.Input, byte[]>> ordered = new ArrayList<>(utxo.entrySet());
+    ordered.sort(
+        Comparator.<Map.Entry<Transaction.Input, byte[]>, byte[]>comparing(
+                e -> e.getKey().txId(), Arrays::compareUnsigned)
+            .thenComparingLong(e -> e.getKey().index()));
+    for (Map.Entry<Transaction.Input, byte[]> e : ordered) {
+      Transaction.Input in = e.getKey();
+      w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index()); // TxIn key
+      w.writeEncoded(e.getValue()); // TxOut value (verbatim)
+    }
     if (indefinite) {
       w.writeBreak(); // … 0xff
     }

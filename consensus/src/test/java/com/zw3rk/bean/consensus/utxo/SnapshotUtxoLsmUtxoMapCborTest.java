@@ -31,6 +31,8 @@ import com.zw3rk.bean.storage.RawUtxoStore;
 import java.lang.foreign.MemorySegment;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -177,5 +179,49 @@ class SnapshotUtxoLsmUtxoMapCborTest {
         new byte[] {(byte) 0xa0}, replies.byTxIn(), "an empty GetUTxOByTxIn reply is map(0)");
     assertArrayEquals(
         new byte[] {(byte) 0xa0}, replies.byAddress(), "an empty GetUTxOByAddress reply is map(0)");
+  }
+
+  /**
+   * Key ORDER is as load-bearing as the container form. cardano-ledger's {@code UTxO} is a {@code
+   * Data.Map}, so {@code encodeMap} emits entries in {@code Ord TxIn} order — txId bytes first, then
+   * the index. Emitting hash or scan order instead diverges for any reply with more than one entry,
+   * even when every key and value is individually correct, so a differential byte comparison fails
+   * while every value-level assertion passes. {@code decodeTxInSet} returns a {@code HashSet} and
+   * both query paths accumulate into a {@code LinkedHashMap}, so the encoder must impose the order
+   * itself rather than trusting its input.
+   */
+  @Test
+  void entriesAreEmittedInOrdTxInOrderNotScanOrder(@TempDir Path dir) throws Exception {
+    // 30 entries: above LENGTH_THRESHOLD (so the indefinite form is exercised too) and enough that
+    // txId(i) byte order and insertion order genuinely disagree.
+    Replies replies = serve(dir, 30);
+    for (byte[] reply : List.of(replies.byTxIn(), replies.byAddress())) {
+      List<Transaction.Input> emitted = new ArrayList<>(decodeUtxoMap(reply).keySet());
+      List<Transaction.Input> sorted = new ArrayList<>(emitted);
+      sorted.sort(
+          Comparator.<Transaction.Input, byte[]>comparing(
+                  Transaction.Input::txId, Arrays::compareUnsigned)
+              .thenComparingLong(Transaction.Input::index));
+      assertEquals(
+          sorted.stream().map(i -> HEX.formatHex(i.txId()) + "#" + i.index()).toList(),
+          emitted.stream().map(i -> HEX.formatHex(i.txId()) + "#" + i.index()).toList(),
+          "UTxO map keys must be emitted in Ord TxIn order (txId bytes, then index)");
+    }
+  }
+
+  /** The same ordering rule must hold below the threshold, where the map header is definite. */
+  @Test
+  void aDefiniteMapIsAlsoOrdered(@TempDir Path dir) throws Exception {
+    Replies replies = serve(dir, 5);
+    List<Transaction.Input> emitted = new ArrayList<>(decodeUtxoMap(replies.byTxIn()).keySet());
+    List<Transaction.Input> sorted = new ArrayList<>(emitted);
+    sorted.sort(
+        Comparator.<Transaction.Input, byte[]>comparing(
+                Transaction.Input::txId, Arrays::compareUnsigned)
+            .thenComparingLong(Transaction.Input::index));
+    assertEquals(
+        sorted.stream().map(i -> HEX.formatHex(i.txId())).toList(),
+        emitted.stream().map(i -> HEX.formatHex(i.txId())).toList(),
+        "a definite-header UTxO map is ordered too");
   }
 }
