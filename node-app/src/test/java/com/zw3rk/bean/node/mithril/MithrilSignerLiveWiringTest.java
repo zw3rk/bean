@@ -185,7 +185,7 @@ final class MithrilSignerLiveWiringTest {
   /**
    * A <b>snapshot-bootstrapped</b> store: its first block number is nonzero (block 1000), so {@link
    * ImmutableDb#holdsGenesis()} is false and a {@code CardanoDatabase} digest from chunk 0 fails —
-   * exactly the ZW3RK mainnet producer's situation (bootstrapped from a Conway Mithril snapshot, it
+   * exactly the mainnet producer's situation (bootstrapped from a Conway Mithril snapshot, it
    * holds no chunk 0). Blocks land in chunks 5, 6, 7 (mainnet 21600), tip in chunk 7.
    */
   private static void seedSnapshotChunks(ImmutableDb db) {

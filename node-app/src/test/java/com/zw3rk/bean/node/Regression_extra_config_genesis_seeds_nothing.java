@@ -39,7 +39,7 @@ import org.junit.jupiter.api.io.TempDir;
  * genesis.
  *
  * <p>Upstream {@code input-output-hk/ouroboros-leios} commit {@code 91b9a643f} ("Re-pin testnet
- * config", 2026-08-11) re-pinned the Musashi (magic 164) genesis into cardano-ledger's newer
+ * config", 2026-08-11) re-pinned the magic-164 genesis into cardano-ledger's newer
  * <em>injection</em> layout: top-level {@code initialFunds} is {@code {}} and top-level {@code
  * staking} is {@code {"pools":{},"stake":{}}}, while the real data moved under {@code
  * extraConfig.initialFunds.data}, {@code extraConfig.stakeCredentials.data} and {@code
@@ -168,7 +168,7 @@ final class Regression_extra_config_genesis_seeds_nothing {
   void topLevelScalarsAreUnaffectedByTheRePin() throws Exception {
     ShelleyGenesis g =
         ShelleyGenesis.parse(new String(genesisBytes(), java.nio.charset.StandardCharsets.UTF_8));
-    assertEquals(164L, g.networkMagic(), "magic 164 (Musashi)");
+    assertEquals(164L, g.networkMagic(), "magic 164");
     assertEquals(MAX_SUPPLY, g.maxLovelaceSupply());
     assertEquals(21_600L, g.epochLength());
     assertEquals(3, g.genDelegsCount(), "the three federated genesis delegates are unchanged");

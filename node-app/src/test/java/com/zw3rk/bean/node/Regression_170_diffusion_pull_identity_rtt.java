@@ -114,12 +114,12 @@ final class Regression_170_diffusion_pull_identity_rtt {
     Fixture f =
         new Fixture(
             Map.of(
-                "relay-egress:149.248.207.219:4001", 3.0,
+                "relay-egress:192.0.2.10:4001", 3.0,
                 "outbound:2.3.4.5:3001", 40.0));
     f.now.set(0);
     f.tracker.register(HASH, 5L, 9L);
     f.now.set(10_000_000); // +10ms: the fly relay egress pulls first
-    f.tracker.onPull(HASH, 5L, "relay-egress:149.248.207.219:4001", DiffusionPath.RELAY_EGRESS);
+    f.tracker.onPull(HASH, 5L, "relay-egress:192.0.2.10:4001", DiffusionPath.RELAY_EGRESS);
     f.now.set(80_000_000); // +80ms: a direct external SPO pulls (inbound, no probed RTT)
     f.tracker.onPull(HASH, 5L, "inbound:/127.0.0.1:40001", DiffusionPath.SOCAT_INBOUND);
     f.now.set(120_000_000); // +120ms: an outbound swarm peer pulls
@@ -137,7 +137,7 @@ final class Regression_170_diffusion_pull_identity_rtt {
     assertTrue(byPath.containsKey("ext"), "inbound direct SPO pull classified as ext");
     assertTrue(byPath.containsKey("swarm"), "outbound peer pull classified as swarm");
 
-    assertEquals("relay-egress:149.248.207.219:4001", byPath.get("relay")[5]);
+    assertEquals("relay-egress:192.0.2.10:4001", byPath.get("relay")[5]);
     assertEquals("3.000", byPath.get("relay")[6]); // relay RTT from the tracker
     assertEquals("10.000", byPath.get("relay")[4]); // relay pulled first (+10ms)
 

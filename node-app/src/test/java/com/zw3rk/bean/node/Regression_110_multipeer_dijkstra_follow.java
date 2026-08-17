@@ -49,7 +49,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Regression for #110 (the remaining two multi-peer-follow bugs, proven live on Musashi
+ * Regression for #110 (the remaining two multi-peer-follow bugs, proven live on magic-164
  * 2026-07-04). The magic-164 (Leios) net is <b>Dijkstra</b> (pv-12), but the multi-peer follow path
  * ({@code --peers}) was Conway-only at four gates: {@code MultiPeerFollower#handle} skipped a
  * non-Conway {@code RollForward} ({@code !header.isConway()}), {@code PeerHeaderValidator#verify} /

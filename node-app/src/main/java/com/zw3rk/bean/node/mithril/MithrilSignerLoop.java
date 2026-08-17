@@ -43,7 +43,7 @@ import java.util.Optional;
  *       Its message is the seed parts only ({@link
  *       MithrilSingleSignature#mithrilStakeDistributionMessage}), needing σ (which bean always has)
  *       and <b>no</b> immutable digest, so a Mithril-snapshot-bootstrapped producer — like the
- *       ZW3RK mainnet node — can sign it natively.
+ *       live mainnet producer — can sign it natively.
  *   <li><b>{@code CardanoDatabase}</b> — attempted only when its from-genesis digest is available;
  *       {@link SignerContext#cardanoDatabaseMerkleRoot} throws on a snapshot store that cannot fold
  *       chunk 0, which the loop catches and reports as {@link

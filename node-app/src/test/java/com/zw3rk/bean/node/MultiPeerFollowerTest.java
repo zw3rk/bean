@@ -398,7 +398,7 @@ final class MultiPeerFollowerTest {
   /**
    * Bug (2026-06-17): under the multi-peer follow the block producer's η came from the shared
    * HeaderMonitor — which {@code followMultiPeer} never feeds — so {@code forEpoch} returned null
-   * at the live epoch and the producer forged NOTHING (a predicted BEAN6 slot was silently missed
+   * at the live epoch and the producer forged NOTHING (a predicted leader slot was silently missed
    * on Preview). The follower must publish the SELECTED chain's η — by construction the winning
    * validator's, which folded every block of that chain — to a {@link LiveEpochNonce} the producer
    * reads, the multi-peer equivalent of {@code NodeFollower} feeding the HeaderMonitor.
@@ -484,7 +484,7 @@ final class MultiPeerFollowerTest {
   }
 
   /**
-   * #67 — the BEAN6 4400466 wedge: when our tip is a block we forged that LOST the height race, it
+   * #67 — the 4400466 wedge: when our tip is a block we forged that LOST the height race, it
    * is an orphan no peer has. A single-point findIntersect at that tip returns IntersectNotFound
    * and the follow re-offers the same dead tip forever (the node sat 33 min frozen on the orphan).
    * The MULTI-point intersect offers the tip plus spaced ancestors, so the peer anchors on the

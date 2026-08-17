@@ -31,7 +31,7 @@ import org.junit.jupiter.api.Test;
  * lib/*}. That fully-qualified name therefore travels as a STRING through shell scripts and Nix
  * expressions, where nothing type-checks it against the bytes it is supposed to launch. On
  * 2026-08-03 that gap produced an outage: the {@code io.iohk} to {@code io.iog} rename rewrote the
- * string in the darwin-2 launchers while the deployed bundles still shipped the old namespace.
+ * string in the deployed launchers while the bundles still shipped the old namespace.
  * Nothing had restarted since the rename, so the mismatch was invisible until a restart turned a
  * wedged preprod into a down preprod — {@code ClassNotFoundException} on every supervisor relaunch.
  *

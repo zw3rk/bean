@@ -49,7 +49,7 @@ import org.junit.jupiter.api.io.TempDir;
  * ChainDb} back to the fork point, adopting the network branch, and re-folding the derived state
  * (UTxO + CertState) along it.
  *
- * <p>Synthetic ground truth (CLAUDE.md): the blocks + fork point are hand-constructed so the
+ * <p>Synthetic ground truth (no oracle): the blocks + fork point are hand-constructed so the
  * expected reorg is known by construction — no network, no oracle.
  */
 final class Regression_170_single_peer_forge_reorg {

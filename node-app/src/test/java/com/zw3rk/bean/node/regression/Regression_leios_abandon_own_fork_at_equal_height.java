@@ -36,11 +36,11 @@ import org.junit.jupiter.api.Test;
  * the {@code abandonOwnForkAtEqualHeight} policy that fixes exactly this (Part B, pinned by {@link
  * Regression_171b_multipeer_producer_equal_height_abandon} at the selection level) was gated on
  * {@code producerMode && cfg.relays().isEmpty()} at the {@code followMultiPeer} call site. The
- * leios node runs {@code --relay 149.248.207.219:4003}, so {@code relays()} is non-empty and the
+ * leios node runs {@code --relay 192.0.2.10:4003}, so {@code relays()} is non-empty and the
  * gate resolved to FALSE — bean applied strict Praos, kept its equal-height forge, and stranded on
  * a 100%-orphan fork, even though the leios supervisor's comment already claimed #171 was active
  * for it. The relay-present assumption ("a relayed producer's block reaches the network and wins")
- * holds on preview/preprod but is VIOLATED on Musashi/magic-164, which orphans bean regardless.
+ * holds on preview/preprod but is VIOLATED on magic-164, which orphans bean regardless.
  *
  * <p>The fix adds {@code --abandon-equal-height-fork} (resolved by {@link
  * NodeConfig#abandonOwnForkAtEqualHeight}) which forces the abandon ON despite an owned relay, and
@@ -62,7 +62,7 @@ final class Regression_leios_abandon_own_fork_at_equal_height {
           "leios",
           "--producer",
           "--relay",
-          "149.248.207.219:4003",
+          "192.0.2.10:4003",
           "--peers",
           "leios-node.play.dev.cardano.org:3001",
           "--abandon-equal-height-fork"
@@ -78,7 +78,7 @@ final class Regression_leios_abandon_own_fork_at_equal_height {
           "preview",
           "--producer",
           "--relay",
-          "149.248.207.219:4001",
+          "192.0.2.10:4001",
           "--peers",
           "preview-node.play.dev.cardano.org:3001"
         });

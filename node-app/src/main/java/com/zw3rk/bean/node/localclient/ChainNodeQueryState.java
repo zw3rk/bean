@@ -40,7 +40,7 @@ import java.util.function.Supplier;
  * follow loop writes to (no second instance) and {@code query utxo} stays current; pass {@code
  * null} (or use the 1-arg ctor) to serve the empty default, as a fresh unsynced node does.
  *
- * <p><b>Staking queries (P1-a, lode/plan/bean-wallet-gaps.md §P1-a).</b> The same live {@link
+ * <p><b>Staking queries (P1-a).</b> The same live {@link
  * LedgerState} the {@code LedgerStateTracker} maintains on the from-genesis path holds the real
  * reward / delegation / pool state; bind it via {@link #bindLedgerState} and {@code query
  * stake-address-info} (tag 10 — {@code [delegations, rewardAccounts]}), {@code query stake-pools}

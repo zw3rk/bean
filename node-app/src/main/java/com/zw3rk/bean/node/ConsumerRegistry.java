@@ -46,9 +46,10 @@ import java.util.function.Supplier;
  * BlockFetch.
  *
  * <p><b>Thread-safety (documented mutable state).</b> The per-connection counters are genuinely
- * mutable shared state updated concurrently from many peer-serving virtual threads, so — as
- * sanctioned in CLAUDE.md for the mempool/KES class of state — each connection's fields are confined
- * behind that connection's own monitor (a fine-grained, per-connection lock; never a global one). The
+ * mutable shared state updated concurrently from many peer-serving virtual threads, so — like the
+ * mempool/KES class of state, where mutation is inherent and the lock can stay fine-grained — each
+ * connection's fields are confined behind that connection's own monitor (a per-connection lock,
+ * never a global one). The
  * connection table is a {@link ConcurrentHashMap}; updates use {@code computeIfPresent} so an update
  * racing an {@link #unregister} (a peer disconnecting mid-serve) is a clean no-op and never
  * resurrects a gone consumer. This is a documented thread-safe <em>instance</em>, injected from the

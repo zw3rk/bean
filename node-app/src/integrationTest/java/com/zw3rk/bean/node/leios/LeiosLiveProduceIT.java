@@ -54,8 +54,8 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * The <b>Musashi-respin live-wiring gate</b> — proves the {@link LeiosProducerService} composition
- * that {@link FullNodeMain}'s {@code --leios-produce} path runs end to end on the respin rules:
+ * The <b>respin live-wiring gate</b> — proves the {@link LeiosProducerService} composition that
+ * {@link FullNodeMain}'s {@code --leios-produce} path runs end to end on the respin rules:
  * the adoption path registers an announcing RB ({@link LeiosProducerService#onRbAnnouncement}),
  * each committee bean votes on its producer tick <em>only</em> when its selected tip IS the
  * announcing RB inside the {@code [announce+3, announce+7]} window with the EB closure held, the

@@ -53,7 +53,7 @@ final class Regression_leios_eb_fetch_folded_at_adoption {
   private static final int BPK = BloomFilter.DEFAULT_BITS_PER_KEY;
   private static final long RB_SLOT = 1_689_116;
 
-  /** The exact input the BEAN2 double-spend consumed on magic-164 (spent only in an EB). */
+  /** The exact input the observed double-spend consumed on magic-164 (spent only in an EB). */
   private static final byte[] TARGET_TXID =
       HexFormat.of().parseHex("01c5d93d0d819cc846211e0503e562014ae8458be55c07a78145e7da6d416a8d");
 

@@ -64,7 +64,7 @@ import org.junit.jupiter.api.io.TempDir;
  *       <b>resurrecting an already-spent output</b>.
  * </ul>
  *
- * <p>Synthetic ground truth (CLAUDE.md §"Synthetic ground truth"): a chain of spends whose expected
+ * <p>Synthetic ground truth (no oracle): a chain of spends whose expected
  * UTxO is known by construction — settled {@code G#0}; {@code T1: G#0→T1#0}; {@code T2: T1#0→T2#0};
  * {@code T3: T2#0→T3#0} — driven through the <b>production</b> {@link EbFoldingBlockSink} + {@link
  * LeiosEbValidatingGate} over a real {@link LedgerHandle}. No oracle.

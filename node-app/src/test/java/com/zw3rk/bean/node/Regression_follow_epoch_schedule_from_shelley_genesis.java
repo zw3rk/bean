@@ -29,7 +29,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * <b>The follow path's epoch schedule must come from the shelley-genesis on a snapshot-less net</b>
- * — the 2026-08-07 Musashi (magic-164) respin regression.
+ * — the 2026-08-07 magic-164 respin regression.
  *
  * <p>{@code followMultiPeer} seeded its per-peer {@link PeerHeaderValidator}s with {@code
  * EpochSchedule.forNetwork(network)}, a fixed per-magic table whose {@code leios} entry hard-codes
@@ -56,7 +56,7 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_follow_epoch_schedule_from_shelley_genesis {
 
-  /** The respun magic-164 Musashi devnet's epoch length. The stale table entry said 86400. */
+  /** The respun magic-164 devnet's epoch length. The stale table entry said 86400. */
   private static final long RESPUN_EPOCH_LENGTH = 21_600L;
 
   /** The pre-respin length, which {@code EpochSchedule.forNetwork("leios")} still hard-codes. */

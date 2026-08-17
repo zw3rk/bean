@@ -37,8 +37,8 @@ import org.junit.jupiter.api.io.TempDir;
  * transaction, not just by a ranking block's own {@code tx_bodies}.
  *
  * <p><b>The bug (proven on magic-164).</b> On the Linear-Leios testnet the producer built and
- * diffused the BEAN2 pool-registration transaction spending {@code
- * 01c5d93d0d819cc846211e0503e562014ae8458be55c07a78145e7da6d416a8d#0} (a 10 000-ADA BEAN1 change
+ * diffused a pool-registration transaction spending {@code
+ * 01c5d93d0d819cc846211e0503e562014ae8458be55c07a78145e7da6d416a8d#0} (a 10 000-ADA change
  * output, created by ranking block 100609). A stock {@code cardano-node 11.0.1.164} on the same
  * chain had that input <b>spent since ranking block 100700 / slot 2 149 134</b> — by a transaction
  * carried in the Endorser Block that block 100700 announces ({@code announced_eb ed1ce3a8…}, 28 407
@@ -61,7 +61,7 @@ final class Regression_129_from_genesis_leios_eb_spend_not_applied {
 
   private static final int BPK = BloomFilter.DEFAULT_BITS_PER_KEY;
 
-  /** The exact input the BEAN2 double-spend consumed on magic-164. */
+  /** The exact input the observed double-spend consumed on magic-164. */
   private static final byte[] TARGET_TXID =
       HexFormat.of().parseHex("01c5d93d0d819cc846211e0503e562014ae8458be55c07a78145e7da6d416a8d");
 
@@ -125,7 +125,7 @@ final class Regression_129_from_genesis_leios_eb_spend_not_applied {
   }
 
   private static SnapshotUtxoLsm withTargetPresent(Path dir) throws Exception {
-    // Seed the base UTxO with the target output present (the 10 000-ADA BEAN1 change).
+    // Seed the base UTxO with the target output present (the 10 000-ADA change).
     RawUtxoStore base =
         RawUtxoStore.build(
             dir.resolve("base"),

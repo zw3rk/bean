@@ -44,7 +44,7 @@ import org.junit.jupiter.api.Test;
  * <p><b>#198 semantics change.</b> An earlier revision of this test pinned {@code rollbackTo} as a
  * forward-only no-op ("a reorg cannot perturb a value that is never forged with") — but the
  * still-evolving candidate a reorg perturbs <em>becomes the next epoch's η at the freeze</em>, and
- * the live Musashi producer's η₁₇ corrupted exactly that way (0/187 post-boundary forges adopted;
+ * the live magic-164 producer's η₁₇ corrupted exactly that way (0/187 post-boundary forges adopted;
  * see {@code Regression_198_leios_ep17_eta_reorg_candidate_window}). The contract now under test is
  * the {@code ReorgCoordinator}'s: {@code rollbackTo} restores the state at the rollback point and
  * the winning branch is re-applied — matching {@code PeerHeaderValidator#rollbackTo}.

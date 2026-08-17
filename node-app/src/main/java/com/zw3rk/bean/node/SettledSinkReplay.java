@@ -37,7 +37,7 @@ import java.util.Optional;
  * {@code FullNodeMain} then let the network follow re-fetch every block in {@code [snapshot, tip]}:
  * {@code NodeFollower}'s resume never starts ahead of the sink, so with the sink reset to the
  * snapshot it {@code findIntersect}s at the snapshot and pulls the whole residue over the wire at
- * ~23 slots/s — ~28 minutes every restart (live: ZW3RK mainnet producer, 2026-07-20). Yet that
+ * ~23 slots/s — ~28 minutes every restart (live: the mainnet producer, 2026-07-20). Yet that
  * residue is <b>already on local disk</b>: {@code ChainDb}'s settler drains every block {@code > k}
  * deep into the {@link com.zw3rk.bean.storage.ImmutableDb}, so {@code [snapshot+1, tip−k]} is
  * a contiguous, durable, reorg-immune chain (the settled tip the {@code #78} nonce checkpoint keys

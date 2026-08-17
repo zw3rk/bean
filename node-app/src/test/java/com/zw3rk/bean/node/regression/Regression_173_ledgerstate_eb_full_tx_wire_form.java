@@ -46,8 +46,8 @@ import org.junit.jupiter.api.Test;
  * <p>The fix (mirroring {@code UtxoBlockDiff.applyEndorserTx}, #172-B): {@code applyTxBody} sniffs
  * the top-level CBOR major type — an <b>array</b> is the standalone-tx wire form ({@code
  * ConwayTx.decodeTransaction}, extract the body bytes, honour {@code is_valid}); a <b>map</b> is a
- * bare body (an RB tx / our own EB forge / the #167 vectors). Synthetic ground truth (CLAUDE.md):
- * the funded amount and delegator count are known by construction, no oracle needed.
+ * bare body (an RB tx / our own EB forge / the #167 vectors). Synthetic ground truth, no oracle:
+ * the funded amount and delegator count are known by construction.
  *
  * <p>RED before the fix: the standalone-tx (array) EB delegation is skipped ⇒ delegators=0, σ=0.
  * GREEN after: it is decoded, its body folded, ⇒ delegators=1, σ=FUNDED.

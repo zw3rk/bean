@@ -59,7 +59,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Regression (#200, 2nd pass) — drives the real {@link TurboResidueCatchUp} against THREE in-process
- * N2N peers that mirror the live ZW3RK mainnet 3-relay topology, pinning both live-shadow defects
+ * N2N peers that mirror the live mainnet 3-relay topology, pinning both live-shadow defects
  * the first hardening pass did not eliminate (lode/plan/turbo-snapshot-residue.md):
  *
  * <ul>
@@ -74,7 +74,7 @@ import org.junit.jupiter.api.io.TempDir;
  *       relays' {@code tip − k}, handing off at the current settled frontier, not the laggard's.
  * </ul>
  *
- * <p>Synthetic ground truth (CLAUDE.md): a linked Conway chain whose settled frontier is known by
+ * <p>Synthetic ground truth (no oracle): a linked Conway chain whose settled frontier is known by
  * construction — no snapshot, no live node.
  */
 final class Regression_200_turbo_residue_multipeer_coverage {

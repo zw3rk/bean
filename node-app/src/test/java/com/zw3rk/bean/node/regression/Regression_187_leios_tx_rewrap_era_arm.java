@@ -35,7 +35,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * LF-8 (#187): the leios producer's pool-registration txs were diffused but never landed on the
- * respun Musashi (magic-164, {@code cardano-node 11.1.0-prototype-2026w27}) network — peers pulled
+ * respun magic-164 net ({@code cardano-node 11.1.0-prototype-2026w27}) network — peers pulled
  * each body, dropped it, and re-requested it, tearing down TxSubmission2 ({@code [txsub] peer link
  * gone — mux channel 4 closed}) in a re-serve loop.
  *

@@ -50,8 +50,9 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * <b>Synthetic fork-choice soak</b> (ADR-0023 L2.3 A4, #67) — the offline equivalent of the live
- * {@code --peers} fork-choice soak. Per CLAUDE.md "synthesize soaks": settled history is canonical,
- * so replaying it through the <b>production multi-fork path</b> ({@link MultiForkUtxoSink} for the
+ * {@code --peers} fork-choice soak. The soak is synthesized rather than waited out on a live net:
+ * settled history is canonical, so replaying it through the <b>production multi-fork path</b>
+ * ({@link MultiForkUtxoSink} for the
  * committed chain + {@link MultiForkCandidateLedger} for the eager candidates) at disk speed — with
  * the adversarial conditions a live multi-peer follow would produce <em>injected</em> — reproduces
  * the gate over far more boundaries than a multi-day wall-clock run, and yields a reusable CI-able

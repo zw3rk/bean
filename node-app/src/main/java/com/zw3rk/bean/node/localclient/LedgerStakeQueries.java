@@ -30,11 +30,11 @@ import java.util.Set;
  * The {@link LedgerState}-backed staking-LSQ answer logic, factored out of {@link
  * SnapshotNodeQueryState} so <b>both</b> query-state paths reuse the byte-identical encoding: the
  * snapshot path ({@link SnapshotNodeQueryState}) and the snapshot-less from-genesis / magic-164
- * path ({@link ChainNodeQueryState}). P1-a (lode/plan/bean-wallet-gaps.md §P1-a): the reward /
+ * path ({@link ChainNodeQueryState}). P1-a: the reward /
  * delegation / pool state already lives in the live {@code LedgerStateTracker}'s {@link
  * LedgerState} on both paths — this helper is the shared seam that serves it, so a {@code query
- * stake-address-info} / {@code query stake-pools} / {@code query pool-params} on Musashi reads the
- * true value instead of the empty default.
+ * stake-address-info} / {@code query stake-pools} / {@code query pool-params} on a from-genesis net
+ * reads the true value instead of the empty default.
  *
  * <p>Every method takes the current {@link LedgerState} and returns the <em>inner</em> result item
  * CBOR the {@link LocalStateQueryDispatcher} wraps, or {@code null} when no ledger is bound (an

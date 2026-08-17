@@ -64,7 +64,7 @@ import org.junit.jupiter.api.io.TempDir;
  * ({@code 2a0f71ef7}) surfaced it: folding is now bounded to the durable tip, so the volatile
  * window is no longer settled into the runs and is consistently dropped on restart.
  *
- * <p><b>Scale-invariant synthetic scaling (CLAUDE.md synthetic-ground-truth).</b> The {@code
+ * <p><b>Scale-invariant synthetic scaling (synthetic ground truth, no oracle).</b> The {@code
  * k}=2160 boundary is scaled to a durable checkpoint of slot 102: the funded output {@code X} is
  * created at slot 104 — in the volatile window {@code (102, 105]}, so fix (1) never folds it into
  * the runs. The oracle is hand-computed: {@code X} is funded at 104 and never spent, so after the

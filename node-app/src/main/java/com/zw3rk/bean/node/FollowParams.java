@@ -32,8 +32,7 @@ import java.util.function.BooleanSupplier;
  * Immutable parameter bundle for {@link NodeFollower#follow(FollowParams)} — the single-peer
  * ({@code --target} / fallback) durable follow.
  *
- * <p><b>REUSE-1 step (3)</b> (2026-07-13 node/relay/sentry deep review §G, {@code
- * lode/reports/2026-07-13-node-relay-sentry-deep-review.md}): this record replaces {@link
+ * <p><b>REUSE-1 step (3)</b> (2026-07-13 deep review §G): this record replaces {@link
  * NodeFollower}'s telescoping {@code follow(...)} overloads, whose sole purpose was to fill
  * trailing optional arguments with {@code null} defaults. Each optional seam here defaults to
  * {@link Optional#empty()}, which the follow loop unwraps with {@code orElse(null)} —

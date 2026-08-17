@@ -48,7 +48,7 @@ import org.junit.jupiter.api.Test;
  * stake and its delegator count is 1. RED before the fix (the default 3-arg ignores the EB txs ⇒
  * σ=0, delegators=0); GREEN after {@code LedgerStateTracker} overrides the 3-arg apply to fold each
  * EB tx body through {@code applyTxBody}, in the same undo frame as the RB. Synthetic ground truth
- * (CLAUDE.md): the funded amount and delegator count are known by construction, no oracle needed.
+ * (no oracle): the funded amount and delegator count are known by construction.
  */
 final class Regression_167_certstate_eb_cert_fold {
 

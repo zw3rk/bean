@@ -66,7 +66,7 @@ public final class LeadershipSchedule {
 
   /**
    * The hard cap on the parallel-sweep worker pool (forge lever L5, #136). Kept deliberately
-   * <b>small</b>: the build runs off the forge path, but the darwin-2 host also runs two other
+   * <b>small</b>: the build runs off the forge path, but a producer host may also run other
    * producer JVMs on 16 GB / 8 cores, so an unbounded sweep would starve the co-tenant producers'
    * live forge/follow threads. {@link #defaultParallelism()} never exceeds this (nor the core
    * count).
@@ -340,7 +340,7 @@ public final class LeadershipSchedule {
    * The bounded default worker count for the off-forge-path sweep (forge lever L5, #136): an ops
    * override ({@code -Dcardano.bean.forge.scheduleBuildThreads}) clamped to {@code [1,
    * availableProcessors]}, else at most half the cores hard-capped at {@link #MAX_SWEEP_THREADS}.
-   * Deliberately small — the darwin-2 host runs two other producer JVMs on 8 cores, so a build must
+   * Deliberately small — a producer host may run several producer JVMs on 8 cores, so a build must
    * never saturate the box and starve their live forge/follow threads.
    */
   static int defaultParallelism() {

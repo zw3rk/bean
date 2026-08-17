@@ -28,7 +28,7 @@ import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression #198 — the leios/Musashi epoch-17 η divergence (0/187 forged blocks adopted from the
+ * Regression #198 — the leios/magic-164 epoch-17 η divergence (0/187 forged blocks adopted from the
  * 16→17 boundary, slot 1468800).
  *
  * <p><b>The live shape.</b> The from-genesis producer forges with {@link FromGenesisEpochNonce},

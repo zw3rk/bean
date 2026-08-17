@@ -440,8 +440,9 @@ public final class MultiPeerFollower {
   /**
    * #69: how long the chain tip may stay frozen while peers are connected before the follow force-
    * reconnects to break a keepalive-masked ChainSync stall. Above the reconcile period (a single
-   * quiet cycle must not trip it) and the steady block gap, yet well below the BEAN6 stall (~6 min
-   * frozen). A genuine network-wide quiet stretch longer than this costs one cheap reconnect.
+   * quiet cycle must not trip it) and the steady block gap, yet well below the 4400466 stall
+   * (~6 min frozen). A genuine network-wide quiet stretch longer than this costs one cheap
+   * reconnect.
    */
   static final long STALL_RECOVERY_MILLIS = 150_000;
 
@@ -997,7 +998,7 @@ public final class MultiPeerFollower {
    * Fix 1: how far behind wall-clock (in slots) bean's tip must be to prove a stale private fork. A
    * documented multiple ({@code 3×}) of the forge-side {@link
    * ForgeSyncGate#MAX_SLOTS_BEHIND_WALLCLOCK} (=90 ⇒ 270), chosen well ABOVE the worst-case healthy
-   * inter-block gap on a low-density net (leios/Musashi: f=0.05, 1 s slots ⇒ up to ~180 s between
+   * inter-block gap on a low-density net (leios/magic-164: f=0.05, 1 s slots ⇒ up to ~180 s between
    * blocks, so a current head is legitimately ~180 slots behind wall-clock) yet far below a genuine
    * multi-minute freeze (the RCA wedge sat 997 slots behind). Larger than the forge-side value
    * because an adopt-side abandon discards bean's own higher chain — a strictly more consequential
@@ -1786,7 +1787,7 @@ public final class MultiPeerFollower {
     Map<String, AtomicBoolean> wanted = new ConcurrentHashMap<>();
     Map<String, Thread> threads = new ConcurrentHashMap<>();
     // #69: detect a keepalive-masked stall — the tip frozen while peers stay "connected" — and
-    // force-reconnect to break it (the BEAN6 4400466 wedge sat ~6 min frozen this way).
+    // force-reconnect to break it (the 4400466 wedge sat ~6 min frozen this way).
     FollowStallWatchdog watchdog =
         new FollowStallWatchdog(
             STALL_RECOVERY_MILLIS, chainDb.tipVersion(), System.currentTimeMillis());
@@ -2038,7 +2039,7 @@ public final class MultiPeerFollower {
       // watchdogs above key on tipVersion, which OUR OWN forges bump — so a partitioned producer
       // (peers connected, keepalives flowing, ZERO network blocks delivered) reset their windows
       // with its own solo forges forever and soloed a doomed fork indefinitely (observed live
-      // twice on leios/Musashi: ~2,400 blocks behind; earlier 61 orphans in ~12 min). The #177
+      // twice on leios/magic-164: ~2,400 blocks behind; earlier 61 orphans in ~12 min). The #177
       // peer-ahead path could not fire either: the candidate fragments froze at the partition-time
       // network height while the solo fork grew PAST them. So judge the NETWORK-DELIVERY drought
       // independently of tip movement: only a SWITCHED commit (peer-fetched blocks) stamps
@@ -2244,7 +2245,7 @@ public final class MultiPeerFollower {
    * <p><b>Scope (a follow-stall reconnect must never kill outbound diffusion).</b> This closes ONLY
    * the entries in {@link #sessions} — the inbound follow-peer ChainSync/BlockFetch sessions. The
    * producer's {@code --relay} EGRESS (the diffusion dial-in to the relay's upstream-listen port,
-   * e.g. 149.248.207.219:4003) is a separate {@code RelayUpstreamClient} connection started in
+   * e.g. 192.0.2.10:4003) is a separate {@code RelayUpstreamClient} connection started in
    * {@code FullNodeMain.startRelayClients} on its own virtual thread; it is never registered in
    * this follower, so a follow-stall reconnect leaves the egress untouched (verified by {@code
    * Regression_177_force_reconnect_preserves_egress}). Package-visible so that test can drive it.
@@ -3877,7 +3878,7 @@ public final class MultiPeerFollower {
           // Skip only eras bean does not parse (pre-Conway legacy). Conway AND Dijkstra (the
           // Leios/magic-164 ranking blocks) ARE parsed and must be adopted — gating on isConway()
           // here silently skipped every Dijkstra header, so the multi-peer follow adopted nothing
-          // on the Dijkstra (pv-12 Musashi) net: the committed tip froze at the boot tip, the
+          // on the Dijkstra (pv-12 magic-164) net: the committed tip froze at the boot tip, the
           // intersect went stale, and the settled db never advanced (the single-peer NodeFollower
           // already uses isParsed() at the same gate, which is why only --peers regressed). #110.
           return true;

@@ -37,7 +37,8 @@ final class ProducerServiceCsvTest {
 
   @Test
   void rowHas14ColumnsWithFractionalSubMsStages() {
-    // BEAN10-like: total 74, wake 28, work 46; vrf 0.8, kes 15.7, enc 0.05, append 4.1 ms.
+    // A real forge's timings: total 74, wake 28, work 46; vrf 0.8, kes 15.7, enc 0.05, append 4.1
+    // ms.
     // total/wake are now threaded in nanos (issue #148) and format %.3f like every other timing
     // column, so 74 ms == 74_000_000 nanos → "74.000".
     ForgeLoop.Forged b = forged(4398374L, 115230955L, new byte[] {0x4b, (byte) 0xb3, 0x1f});

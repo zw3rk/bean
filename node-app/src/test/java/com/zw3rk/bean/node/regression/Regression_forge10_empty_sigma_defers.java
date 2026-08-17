@@ -78,7 +78,7 @@ final class Regression_forge10_empty_sigma_defers {
     long epoch = 1337;
     long firstSlot = preview.firstSlotOf(epoch);
     long liveSlot = firstSlot - STAB; // η frozen (passes the stability gate → reaches the σ gate)
-    Path pool = writePoolKeyDir(tmp.resolve("BEAN1"), (byte) 0x11);
+    Path pool = writePoolKeyDir(tmp.resolve("pool-a"), (byte) 0x11);
     Path out = tmp.resolve("leadership-1337.ics");
 
     // (a) DEFER: an unavailable distribution (Optional.empty) with a real pool to schedule must

@@ -65,8 +65,9 @@ import java.util.TreeMap;
  *       re-reference is simply applied again — today's behaviour, never a skip on stale state.
  * </ul>
  *
- * <p><b>Mutable, confined</b> (not thread-safe, per CLAUDE.md): the follow loop is the single writer
- * through the composite sink, and each fold sink owns its own instance.
+ * <p><b>Mutable, confined</b> (not thread-safe): the allowance applies because the accumulation is
+ * inherently sequential and a single thread owns each instance — the follow loop is the single
+ * writer through the composite sink, and each fold sink owns its own instance.
  */
 public final class LeiosEbReuseSet {
 

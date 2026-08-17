@@ -65,8 +65,8 @@ final class CoinUtxoMapTest {
 
   @Test
   void scaleFillKeepsTheDataOffHeap() {
-    // ADR-0010 Stage 5 / from-genesis to-tip-at-scale, SYNTHESIZED (CLAUDE.md "synthesize soaks —
-    // don't default to wall-clock"): filling the live-coin table to a multi-hundred-MB size keeps
+    // ADR-0010 Stage 5 / from-genesis to-tip-at-scale, SYNTHESIZED (synthesize the soak; never
+    // default to wall-clock): filling the live-coin table to a multi-hundred-MB size keeps
     // the data OFF the JVM heap. The old long[] backing would have grown the heap by the same
     // amount and OOM'd a small -Xmx; here the JVM heap barely moves while the off-heap segment
     // scales. (The live full-mainnet from-genesis run is the non-synthesizable residue.)

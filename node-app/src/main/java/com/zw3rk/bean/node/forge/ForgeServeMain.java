@@ -187,7 +187,8 @@ public final class ForgeServeMain {
     try (RelayServer relay =
             new RelayServer(
                     port, magic, new ChainDbChainReader(chainDb, false, announceBuffer), txConsumer)
-                // Task #26: same empty-store Leios wiring as the light relay / sentry — a v16 leios
+                // Task #26: same empty-store Leios wiring as a light relay or observer — a v16
+                // leios
                 // peer dialing this dev-forge relay must get a protocol-legal held-open
                 // Notify(18)/Fetch(19) instead of an un-serviced protocol.
                 // lode/plan/relay-leios-notify-fetch-serving.md

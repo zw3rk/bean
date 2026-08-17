@@ -28,7 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Casts this node's <b>Leios committee votes</b> on the live magic-164 respin wire (participation
  * Level 2). Pinned byte-exact to {@code intersectmbo/ouroboros-consensus@leios-prototype} at the
- * Musashi respin ({@code LeiosDemoTypes.hs}, PR #2086; see {@code
+ * magic-164 respin ({@code LeiosDemoTypes.hs}, PR #2086; see {@code
  * lode/research/leios/respin-wire-2026-07.md}):
  *
  * <ul>

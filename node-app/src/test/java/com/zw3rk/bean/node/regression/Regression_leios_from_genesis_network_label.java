@@ -25,7 +25,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Regression: the leios-m8 B3 refactor dropped the {@code "leios"} case from {@link
- * EpochSchedule#forNetwork} and {@link NetworkTarget#resolve}, so the magic-164 ("Musashi Dojo")
+ * EpochSchedule#forNetwork} and {@link NetworkTarget#resolve}, so the magic-164
  * from-genesis producer crashed on boot with {@code IllegalArgumentException: unknown network:
  * leios}. The crash site is the UNCONDITIONAL {@code EpochSchedule.forNetwork(network)} the producer
  * hits when it builds its {@code LeadershipScheduleProvider} (ProducerWiring:677) — the sibling site

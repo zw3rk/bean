@@ -43,7 +43,7 @@ import org.junit.jupiter.api.Test;
  * gaps). A same-height fork battle can therefore still be live when the tracker first reads the
  * local-canonical chain: our block temporarily carries the height (MATCHES → ADOPTED) but the
  * network then reorgs it out — and the terminal ADOPTED was never revised, so the KPI CSV disagreed
- * with KleioScan.
+ * with the chain explorer.
  *
  * <p><b>The fix.</b> A verdict is now PROVISIONAL: the entry survives its first resolution and is
  * <em>revised</em> when a later reorg flips the local-canonical answer, until the network has built

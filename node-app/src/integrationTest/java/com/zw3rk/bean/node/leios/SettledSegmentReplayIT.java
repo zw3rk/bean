@@ -41,8 +41,9 @@ import org.junit.jupiter.api.io.TempDir;
  * lode/plan/m9.2-authoritative-leios-eb-validation.md} §3.4). It constructs a <b>synthetic on-disk
  * settled segment</b> — a real {@link ImmutableDb} RB chain + a real {@link EbTxStore} closure store,
  * the exact on-disk artifacts a live magic-164 node persists — and drives the loader over it end-to-end
- * <b>with no darwin-2 / network dependency</b>. So the loader that will one day read a real captured
- * segment ({@code -Dcardano.bean.leios.settledSegment=<dir>}) is itself proven in CI: it walks the RB
+ * <b>with no live-producer / network dependency</b>. So the loader that will one day read a real
+ * captured segment ({@code -Dcardano.bean.leios.settledSegment=<dir>}) is itself proven in CI: it
+ * walks the RB
  * chain, resolves each certified EB's closure by announce slot, and validates it through the production
  * path.
  *

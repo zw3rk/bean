@@ -157,7 +157,7 @@ public final class ReorgCoordinator {
       // the ChainDb as part of the atomic forge step, but nothing feeds it through the sink chain.
       // When the network builds on bean's block, this adoption's common ancestor sits AT (or
       // above) that block, so its UTxO/ledger diff would be gap-skipped forever (live: canonical
-      // Musashi block 51922, bean-forged with 10 txs, invisible to bean's own query utxo/mempool
+      // magic-164 block 51922, bean-forged with 10 txs, invisible to bean's own query utxo/mempool
       // admission). Heal the gap here — the one place every multi-peer adoption commits — by
       // applying the missing local-chain blocks up to the ancestor, restoring the #35 invariant
       // ("the chain store must never lead the derived sinks") mechanically.

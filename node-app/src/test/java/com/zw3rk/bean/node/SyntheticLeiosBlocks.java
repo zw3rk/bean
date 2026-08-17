@@ -25,7 +25,7 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * Test fixtures: structurally-valid Musashi-respin (v2 / 12-field header, non-segwit body)
+ * Test fixtures: structurally-valid magic-164-respin (v2 / 12-field header, non-segwit body)
  * Dijkstra blocks with dummy signatures — enough for every decode path (BlockView, PraosHeader,
  * NonSegregatedBlockBody) without a KES/VRF key ceremony. Used by the WP7 certification-gated
  * EB-fold tests and any test needing an announcing/certifying block shape.

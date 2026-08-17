@@ -853,7 +853,7 @@ final class ProducerWiring {
   /**
    * #68 liveness window: a peer announcement (the running-max network tip) counts as "fresh" —
    * proof the follow is live — only if observed within this many millis. ~4–5 Preview block
-   * intervals: a healthy follow sees a RollForward every ~20 s, while the BEAN6 stall went 6 min
+   * intervals: a healthy follow sees a RollForward every ~20 s, while the 4400466 stall went 6 min
    * without one. An older stamp ⇒ blind follow ⇒ the gate's wall-clock backstop engages (see
    * ForgeSyncGate).
    */
@@ -1517,7 +1517,7 @@ final class ProducerWiring {
         }
       }
     }
-    // Musashi respin: the slot-keyed legacy cert source is retired — the producer's certificates
+    // magic-164 respin: the slot-keyed legacy cert source is retired — the producer's certificates
     // ride the one-shot certify decision below (LeiosProducerService.certifyFor, consulted with
     // the PARENT block on the v2 non-segwit forge path). The legacy segwit path keeps its
     // always-nil leios_cert (the deployed pre-respin behaviour).
@@ -1681,7 +1681,7 @@ final class ProducerWiring {
                 () -> liveMaxBlockBodySize(servedPParams, genesisPParams),
                 leiosHeaderMode,
                 leiosHeaderDetector);
-        // Musashi respin (one-shot certify): a v2 (12-field-header) Dijkstra forge extending an
+        // magic-164 respin (one-shot certify): a v2 (12-field-header) Dijkstra forge extending an
         // announcing RB embeds the assembled [bitfield, aggregate] cert per the one-shot rule —
         // parent announced ∧ gap > 10 ∧ closure held ∧ 3/4 cert ready (certifyFor). Absent (no
         // --leios-produce) the loop keeps its never-certify default.

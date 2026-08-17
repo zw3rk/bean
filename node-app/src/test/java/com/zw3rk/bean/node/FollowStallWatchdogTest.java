@@ -24,7 +24,7 @@ import org.junit.jupiter.api.Test;
 /**
  * #69: the follow-stall watchdog. A peer can keep the mux alive (KeepAlive) while its ChainSync
  * stops serving, so the read timeout never fires and the chain tip freezes with peers still
- * "connected" (the BEAN6 4400466 stall — 6 min frozen). The watchdog fires once the tip has not
+ * "connected" (the 4400466 stall — 6 min frozen). The watchdog fires once the tip has not
  * advanced for the stall window <em>while peers are present</em>, so the follow can force-reconnect.
  */
 final class FollowStallWatchdogTest {

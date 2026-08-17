@@ -45,19 +45,21 @@ final class LeadershipScheduleEmitterTest {
 
   @Test
   void buildsOneVeventPerLeaderSlotScopedToTheEpoch() {
+    // Synthetic fixture labels and pool ids: the emitter echoes both verbatim, so the calendar
+    // assembly is exercised identically whatever they are.
     List<PoolLeaders> leaders =
         List.of(
-            new PoolLeaders("BEAN6", "d5854d7bc2e5cc03", List.of(115024658L, 115064724L)),
-            new PoolLeaders("BEAN8", "0505176ec91c5e6a", List.of(115051677L)));
+            new PoolLeaders("pool-a", "a1a1a1a1a1a1a1a1", List.of(115024658L, 115064724L)),
+            new PoolLeaders("pool-b", "b2b2b2b2b2b2b2b2", List.of(115051677L)));
 
     String ics = LeadershipScheduleEmitter.buildIcal(1331, leaders, PREVIEW_START);
 
     assertTrue(ics.startsWith("BEGIN:VCALENDAR"), "valid iCalendar");
     assertTrue(ics.contains("X-WR-CALNAME:cardano-bean leader slots (epoch 1331)"), "epoch-scoped");
     assertEquals(3, countOccurrences(ics, "BEGIN:VEVENT"), "one VEVENT per leader slot (2+1)");
-    assertTrue(ics.contains("SUMMARY:BEAN6 block (slot 115024658)"), "BEAN6's first slot");
-    assertTrue(ics.contains("SUMMARY:BEAN8 block (slot 115051677)"), "BEAN8's slot");
-    assertTrue(ics.contains("d5854d7bc2e5cc03"), "the pool id is in the description");
+    assertTrue(ics.contains("SUMMARY:pool-a block (slot 115024658)"), "pool-a's first slot");
+    assertTrue(ics.contains("SUMMARY:pool-b block (slot 115051677)"), "pool-b's slot");
+    assertTrue(ics.contains("a1a1a1a1a1a1a1a1"), "the pool id is in the description");
     // wall-clock of slot 115024658 = 2022-10-25T00:00:00Z + 115024658 s.
     assertTrue(
         ics.contains("DTSTART:" + utc(PREVIEW_START.plusSeconds(115024658))),

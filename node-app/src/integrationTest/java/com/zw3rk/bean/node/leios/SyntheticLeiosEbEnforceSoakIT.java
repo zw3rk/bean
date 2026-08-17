@@ -88,8 +88,9 @@ import org.junit.jupiter.api.io.TempDir;
  *
  * <p>All three drive the <b>same</b> {@code EbFoldingBlockSink}/{@code LeiosEbValidatingGate}
  * classes the live producer runs; only the fixture (settled vs adversarial) and the frontier
- * supplier differ. The soak needs no darwin-2 / network dependency, so it always runs in CI. The
- * optional {@link #capturedSettledSegmentReplayNeverFalseParksInEnforce} extends the accept side
+ * supplier differ. The soak needs no live-producer or network dependency, so it always runs in CI.
+ * The optional {@link #capturedSettledSegmentReplayNeverFalseParksInEnforce} extends the accept
+ * side
  * over a <b>real</b> captured magic-164 segment (gated on {@code
  * -Dcardano.bean.leios.settledSegment}).
  */
@@ -282,7 +283,7 @@ final class SyntheticLeiosEbEnforceSoakIT {
 
   /**
    * <b>The rev-2 adversarial injection</b> ({@code lode/plan/leios-fork-recovery.md} §P5,
-   * CLAUDE.md §"Synthesize soaks — inject the adversarial conditions the live path would produce").
+   * synthesizing the soak by injecting the adversarial conditions the live path would produce).
    * The accept-side soak above replays a clean settled history; the live enforce path also sees
    *
    * <ul>
@@ -653,7 +654,7 @@ final class SyntheticLeiosEbEnforceSoakIT {
       named = SETTLED_SEGMENT_PROP,
       matches = ".+",
       disabledReason =
-          "capturing a real settled magic-164 segment needs a live Leios node (darwin-2); this is"
+          "capturing a real settled magic-164 segment needs a live Leios node; this is"
               + " the owner-gated live residue. Supply -Dcardano.bean.leios.settledSegment=<dir> to"
               + " run.")
   void capturedSettledSegmentReplayNeverFalseParksInEnforce() {

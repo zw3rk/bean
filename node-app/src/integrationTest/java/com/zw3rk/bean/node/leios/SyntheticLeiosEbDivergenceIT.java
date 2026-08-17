@@ -63,19 +63,20 @@ import org.junit.jupiter.api.io.TempDir;
  *
  * <h2>Two fixtures — synthetic ground truth (primary) + a real captured segment (owner-gated)</h2>
  *
- * Per CLAUDE.md's <b>synthetic-ground-truth doctrine</b>, the primary gate ({@link
+ * Under the <b>synthetic-ground-truth</b> rule — assert against a result known by construction,
+ * never against another implementation's output — the primary gate ({@link
  * #settledCertifiedEbHistoryNeverFalseRejects}) is a comprehensive synthetic RB+EB fixture whose
  * expected UTxO is <b>known by construction</b> — {@link #LANES} independent lovelace lanes, each a
  * dependent chain of {@link #DEPTH} certified EBs (so {@code LANES × DEPTH} = {@value
  * #TOTAL_BOUNDARIES} certified-EB boundaries / transactions, more than an epoch's worth), driven
- * through the identical production path the live P2 wiring installs. It needs no darwin-2 / network
- * dependency, so it always runs in CI.
+ * through the identical production path the live P2 wiring installs. It needs no live-producer or
+ * network dependency, so it always runs in CI.
  *
  * <p>{@link #capturedSettledSegmentReplayNeverFalseRejects} replays a <b>real</b> captured settled
  * magic-164 segment (the {@code ImmutableDB} RB chain + the {@code EbTxStore} closure store the live
  * node persists, #193) through the same {@link SettledSegmentReplay} loader. It is <b>gated</b> on
  * {@code -Dcardano.bean.leios.settledSegment=<dir>}: capturing a real segment needs a live Leios
- * node (darwin-2), so it is the owner-gated live residue and never blocks the synthetic gate. The
+ * node, so it is the owner-gated live residue and never blocks the synthetic gate. The
  * loader itself is exercised in CI end-to-end over a synthetic on-disk segment by {@code
  * SettledSegmentReplayIT}.
  *
@@ -240,7 +241,7 @@ final class SyntheticLeiosEbDivergenceIT {
       named = SETTLED_SEGMENT_PROP,
       matches = ".+",
       disabledReason =
-          "capturing a real settled magic-164 segment needs a live Leios node (darwin-2); this is the"
+          "capturing a real settled magic-164 segment needs a live Leios node; this is the"
               + " owner-gated live residue. Supply -Dcardano.bean.leios.settledSegment=<dir> to run.")
   void capturedSettledSegmentReplayNeverFalseRejects() {
     Path segment = Path.of(System.getProperty(SETTLED_SEGMENT_PROP));

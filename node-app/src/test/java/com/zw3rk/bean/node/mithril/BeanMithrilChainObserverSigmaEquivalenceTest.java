@@ -42,7 +42,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * The σ-equivalence gate design phase S3 requires (CLAUDE.md "Synthetic ground truth" +
+ * The σ-equivalence gate design phase S3 requires (synthetic ground truth, no oracle, +
  * {@code lode/plan/bean-native-mithril.md} §3's OQ-8): a <b>synthetic</b> ledger scenario where
  * every credential's stake is known by construction, driven through bean's real σ pipeline
  * ({@code applyStakeCerts}/{@code applyTransaction}/{@code tickEpoch}, the exact mechanism {@link
@@ -148,7 +148,7 @@ final class BeanMithrilChainObserverSigmaEquivalenceTest {
       Map<String, Long> observed = observer.stakeDistribution(epoch);
       HexFormat hex = HexFormat.of();
 
-      // (1) Known-by-construction ground truth (CLAUDE.md "Synthetic ground truth"): the numbers
+      // (1) Known-by-construction ground truth (no oracle): the numbers
       // are hand-computable from the scenario above, independent of any pipeline internals.
       assertEquals(2, observed.size());
       assertEquals(500L, observed.get(hex.formatHex(POOL_A)), "pool A = D1(300) + D2(200)");

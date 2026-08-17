@@ -44,7 +44,7 @@ import org.junit.jupiter.api.Test;
  * glue: once the live {@link LedgerState} (the same {@code LedgerStateTracker} the σ path uses) is
  * bound, {@code query stake-address-info} (tag 10) and {@code query stake-pools} (tag 16) / {@code
  * query pool-params} (tag 17) read the <em>real</em> reward / delegation / pool state instead of
- * the empty default they used to fall through to. Before this fix a reward query on Musashi read
+ * the empty default they used to fall through to. Before this fix a reward query on magic-164 read
  * unregistered/0 even though the tracker held the true balance.
  *
  * <p>Positive (bound → real balance / pool set / pool params), and the degrade-to-empty guard (no

@@ -24,7 +24,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Regression for the #149 multi-peer follow wedge — root cause #157 (RESUME σ desync), proven live
- * on darwin-2 (2026-06-24) and cross-checked against Koios.
+ * on a live producer (2026-06-24) and cross-checked against Koios.
  *
  * <p><b>The bug.</b> Restarting the producer while keeping {@code db/preview} resumed the off-heap
  * UTxO overlay from its checkpoint near the tip (Preview epoch ~1337/1338), but the ledger state
@@ -33,9 +33,9 @@ import org.junit.jupiter.api.Test;
  * rather than re-folding from the snapshot, the large mid-history active-stake change during epoch
  * 1334 (Preview active_stake 3.10 B → 1.669 B, Koios-confirmed) was never applied to σ. σ stayed at
  * the pre-drop ~3.09 B — about 2× the real total — so a canonical block's pool σ-fraction halved,
- * its leader-threshold halved, and bean false-rejected BEAN3's on-chain block (slot 115524522) on
- * leadership, banning every peer → hard wedge. A fresh fold (delegations + UTxO advancing together)
- * had the correct σ and did not wedge.
+ * its leader-threshold halved, and bean false-rejected a followed pool's on-chain block (slot
+ * 115524522) on leadership, banning every peer → hard wedge. A fresh fold (delegations + UTxO
+ * advancing together) had the correct σ and did not wedge.
  *
  * <p><b>The fix.</b> {@link OverlayResumePolicy#decide} resumes the overlay only when no live
  * ledger tracker is active; with a tracker it fresh-folds both together from the snapshot. This

@@ -46,7 +46,7 @@ import org.junit.jupiter.api.Test;
  * -Dcardano.bean.peer.leadership.off=true} either asserts the threshold or skips it entirely,
  * with no way to gather live evidence that re-enabling it (after the σ-6 POOLREAP fix,
  * {@code LedgerState.clearDelegationsTo}) is safe — the only way to find out was to enforce it,
- * which is exactly how mainnet (node-1) and preprod (darwin-2) each froze for 8.9–9.5 days in
+ * which is exactly how the live mainnet and preprod producers each froze for 8.9–9.5 days in
  * August. This adds {@link LeadershipMode#MONITOR}: evaluate the threshold, LOG a would-be reject
  * with the detail needed to attribute it, but ADMIT the header regardless.
  *
@@ -169,7 +169,7 @@ final class Regression_156_peer_leadership_gate2_monitor_mode {
 
   @Test
   void parseHonorsTheLegacyOffFlagExactlyAsToday() {
-    // Mainnet (node-1) and preprod (darwin-2)'s actual running config: peer.leadership.off=true,
+    // The live mainnet and preprod producers' actual running config: peer.leadership.off=true,
     // the new property never set.
     assertEquals(LeadershipMode.OFF, LeadershipMode.parse(null, true));
   }

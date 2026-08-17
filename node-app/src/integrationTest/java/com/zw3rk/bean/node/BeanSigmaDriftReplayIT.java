@@ -47,15 +47,17 @@ import org.junit.jupiter.api.Timeout;
  * it — crossing the 1329→1330→1331→1332 boundaries (each a real {@code freezeLiveSnapshot} + reward
  * update) — and inspect bean's self-frozen pool distribution for epoch 1332.
  *
- * <p>Live evidence (the fresh certified epoch-1332 snapshot) shows pools BEAN1/2/3/4/10 hold real
- * delegated stake at epoch 1332. BEAN2–10 were delegated <em>after</em> epoch 1329 (the certified
- * 1329 distribution lists only BEAN1), so they enter bean only via the replayed blocks. The bug:
- * bean's self-frozen mark drops these followed pools, so by epoch 1332 the producer leads ~0 slots.
- * Reproduces that offline (RED before the fix), becomes the regression once green.
+ * <p>Live evidence (the fresh certified epoch-1332 snapshot) shows the tracked pools
+ * pool-a/b/c/d/j hold real delegated stake at epoch 1332. pool-b…pool-j were delegated
+ * <em>after</em> epoch 1329 (the certified 1329 distribution lists only pool-a), so they enter bean
+ * only via the replayed blocks. The bug: bean's self-frozen mark drops these followed pools, so by
+ * epoch 1332 the producer leads ~0 slots. Reproduces that offline (RED before the fix), becomes the
+ * regression once green.
  *
  * <p>Heavy + fixture-gated: needs the epoch-1329 snapshot (state+tables) and the local ImmutableDB
  * chunk directory spanning through epoch 1332. Skipped if absent. Point with {@code
- * -Dsigma.snapshot=…/ledger/<slot>} and {@code -Dsigma.immutable=…/db/immutable}.
+ * -Dsigma.snapshot=…/ledger/<slot>} and {@code -Dsigma.immutable=…/db/immutable}, or place both
+ * under the {@link SnapshotFixtures} root.
  */
 final class BeanSigmaDriftReplayIT {
 
@@ -67,26 +69,29 @@ final class BeanSigmaDriftReplayIT {
   // only used as a search seed — the start chunk is then pinned by first-block slot.
   private static final long APPROX_SLOTS_PER_CHUNK = 4_320L;
 
-  // BEAN pool-id prefixes (first 6 bytes of the 28-byte pool id), from the producer log. BEAN2–10
-  // have real certified stake at epoch 1332; BEAN5/7 legitimately σ=0 (no delegators).
-  private static final Map<String, String> BEAN =
+  // The ten pools this replay tracks, keyed by the first 6 bytes of their 28-byte pool id as they
+  // appear in the epoch-1332 Preview fixture, mapped to a fixture label. The bytes are the only way
+  // to find those pools in a real snapshot, so every assertion below would go vacuous without them;
+  // the labels carry no identity. pool-b…pool-j have real certified stake at epoch 1332;
+  // pool-e/pool-g legitimately σ=0 (no delegators).
+  private static final Map<String, String> TRACKED =
       Map.ofEntries(
-          Map.entry("49ce724ccef4", "BEAN1"), Map.entry("83232a31a7f3", "BEAN2"),
-          Map.entry("f1944857489a", "BEAN3"), Map.entry("e5344c3cc284", "BEAN4"),
-          Map.entry("98c8abb2d4bc", "BEAN5"), Map.entry("d5854d7bc2e5", "BEAN6"),
-          Map.entry("25267055211d", "BEAN7"), Map.entry("0505176ec91c", "BEAN8"),
-          Map.entry("e28eb38204b5", "BEAN9"), Map.entry("63284bbf1e56", "BEAN10"));
+          Map.entry("49ce724ccef4", "pool-a"), Map.entry("83232a31a7f3", "pool-b"),
+          Map.entry("f1944857489a", "pool-c"), Map.entry("e5344c3cc284", "pool-d"),
+          Map.entry("98c8abb2d4bc", "pool-e"), Map.entry("d5854d7bc2e5", "pool-f"),
+          Map.entry("25267055211d", "pool-g"), Map.entry("0505176ec91c", "pool-h"),
+          Map.entry("e28eb38204b5", "pool-i"), Map.entry("63284bbf1e56", "pool-j"));
 
-  private static final String ROOT =
-      "/Users/angerman/Projects/iohk/cardano-bean/.claude/worktrees/golden-spinning-simon/";
   private static final Path SNAPSHOT =
-      Path.of(System.getProperty("sigma.snapshot", ROOT + "db/preview-deploy/db/ledger/114911284"));
+      Path.of(
+          System.getProperty(
+              "sigma.snapshot", SnapshotFixtures.path("preview/ledger/114911284")));
   private static final Path IMMUTABLE =
-      Path.of(System.getProperty("sigma.immutable", ROOT + "db/preview/db/immutable"));
+      Path.of(System.getProperty("sigma.immutable", SnapshotFixtures.path("preview/immutable")));
 
-  private static String beanLabel(byte[] poolId) {
+  private static String trackedLabel(byte[] poolId) {
     String hex = HexFormat.of().formatHex(poolId);
-    for (Map.Entry<String, String> e : BEAN.entrySet()) {
+    for (Map.Entry<String, String> e : TRACKED.entrySet()) {
       if (hex.startsWith(e.getKey())) {
         return e.getValue();
       }
@@ -174,59 +179,59 @@ final class BeanSigmaDriftReplayIT {
               state, utxo, "preview", PREVIEW_MAGIC, java.util.Optional.empty(), null);
       assertNotNull(tracker, "tracker must seed from the snapshot");
 
-      // Seed-vs-follow: which BEAN pools are in the snapshot's nesPd (so seedPoolVrf registers
-      // their
-      // VRF key)? Those NOT here must be registered by a FOLLOWED pool-registration cert during the
-      // replay. The live multi-peer drops BEAN2-10 with registered=false despite their delegations
-      // —
-      // so the question is whether their registration is seeded (then a seed bug) or followed.
+      // Seed-vs-follow: which tracked pools are in the snapshot's nesPd (so seedPoolVrf registers
+      // their VRF key)? Those NOT here must be registered by a FOLLOWED pool-registration cert
+      // during the replay. The live multi-peer drops pool-b…pool-j with registered=false despite
+      // their delegations — so the question is whether their registration is seeded (then a seed
+      // bug) or followed.
       java.util.Set<String> seededRegistered = new java.util.TreeSet<>();
       for (PoolDistribution.PoolStake p : SnapshotLoader.loadPoolDistr(state).pools()) {
-        String lbl = beanLabel(p.poolId());
+        String lbl = trackedLabel(p.poolId());
         if (lbl != null) {
           seededRegistered.add(lbl);
         }
       }
       System.out.println(
-          "[σ-drift] BEAN pools registered in the SEED nesPd (seedPoolVrf): " + seededRegistered);
-      // After ALL seed calls (seedPoolVrf + seedPoolParams + …): which BEAN pools are actually in
-      // registeredPools? If BEAN2-10 are absent here, their VRF key must come from a FOLLOWED
+          "[σ-drift] tracked pools registered in the SEED nesPd (seedPoolVrf): "
+              + seededRegistered);
+      // After ALL seed calls (seedPoolVrf + seedPoolParams + …): which tracked pools end up in
+      // registeredPools? If pool-b…pool-j are absent here, their VRF key must come from a FOLLOWED
       // pool-registration cert during the replay (then the multi-peer follow is what drops it).
-      java.util.Set<String> seedRegBean = new java.util.TreeSet<>();
+      java.util.Set<String> seedRegTracked = new java.util.TreeSet<>();
       for (String pid : tracker.ledgerState().registeredPoolIds()) {
-        String lbl = beanLabel(HexFormat.of().parseHex(pid));
+        String lbl = trackedLabel(HexFormat.of().parseHex(pid));
         if (lbl != null) {
-          seedRegBean.add(lbl);
+          seedRegTracked.add(lbl);
         }
       }
-      System.out.println("[σ-drift] BEAN pools registered after ALL seed calls: " + seedRegBean);
-      // Decisive for the fix direction: are BEAN2-10 in the snapshot's FULL registered-pool set
-      // (psStakePools, the source of loadStakePoolParams) even though they are absent from nesPd?
-      // If
-      // so, seeding VRF keys from psStakePools — not just nesPd — registers them deterministically
-      // at
-      // bootstrap, independent of any followed re-registration the multi-peer follow drops.
+      System.out.println(
+          "[σ-drift] tracked pools registered after ALL seed calls: " + seedRegTracked);
+      // Decisive for the fix direction: are pool-b…pool-j in the snapshot's FULL registered-pool
+      // set (psStakePools, the source of loadStakePoolParams) even though they are absent from
+      // nesPd? If so, seeding VRF keys from psStakePools — not just nesPd — registers them
+      // deterministically at bootstrap, independent of any followed re-registration the multi-peer
+      // follow drops.
       java.util.Set<String> inPsStakePools = new java.util.TreeSet<>();
       for (String pid : SnapshotLoader.loadStakePoolParams(state).keySet()) {
-        String lbl = beanLabel(HexFormat.of().parseHex(pid));
+        String lbl = trackedLabel(HexFormat.of().parseHex(pid));
         if (lbl != null) {
           inPsStakePools.add(lbl);
         }
       }
       System.out.println(
-          "[σ-drift] BEAN pools in psStakePools (full registered set): " + inPsStakePools);
+          "[σ-drift] tracked pools in psStakePools (full registered set): " + inPsStakePools);
 
       // σ-drift #35 regression: every pool registered in the snapshot (psStakePools) must have its
       // VRF key seeded into registeredPools at bootstrap — otherwise a zero-stake-at-snapshot pool
       // is dropped from the leader distribution the moment it gains delegated stake. Before the fix
-      // only BEAN1 (the one in nesPd) was seeded; the FullNodeMain seedPoolVrfKeys(loadStakePool-
+      // only pool-a (the one in nesPd) was seeded; the FullNodeMain seedPoolVrfKeys(loadStakePool-
       // VrfKeys) call now seeds the full set.
       assertTrue(
-          seedRegBean.containsAll(inPsStakePools),
+          seedRegTracked.containsAll(inPsStakePools),
           "every registered pool's VRF key must be seeded (σ-drift #35): psStakePools="
               + inPsStakePools
               + " but only seeded="
-              + seedRegBean);
+              + seedRegTracked);
 
       // Fold forward, buffering each applied (point, raw) so we can replay a reorg across the
       // 1330→1331 boundary. Stop ~80 blocks past the boundary so the boundary is well within the
@@ -282,8 +287,8 @@ final class BeanSigmaDriftReplayIT {
           reached >= TARGET_EPOCH - 1, "chunks did not reach epoch " + (TARGET_EPOCH - 1));
 
       // (1) Forward fold across the boundary — the certified-correct baseline (proven elsewhere).
-      Map<String, Long> forward = beanStakes(tracker, "forward (no reorg)");
-      for (String lbl : List.of("BEAN2", "BEAN3", "BEAN4", "BEAN10")) {
+      Map<String, Long> forward = trackedStakes(tracker, "forward (no reorg)");
+      for (String lbl : List.of("pool-b", "pool-c", "pool-d", "pool-j")) {
         assertTrue(
             forward.getOrDefault(lbl, 0L) > 0,
             lbl + " must be present in the forward self-freeze (baseline)");
@@ -306,10 +311,10 @@ final class BeanSigmaDriftReplayIT {
       for (int i = anchor + 1; i < pts.size(); i++) {
         tracker.applyBlock(pts.get(i), raws.get(i));
       }
-      Map<String, Long> afterReorg = beanStakes(tracker, "after reorg (rollback+re-apply)");
+      Map<String, Long> afterReorg = trackedStakes(tracker, "after reorg (rollback+re-apply)");
 
       // The reorg must be an identity for the leadership distribution.
-      for (String lbl : List.of("BEAN1", "BEAN2", "BEAN3", "BEAN4", "BEAN6", "BEAN10")) {
+      for (String lbl : List.of("pool-a", "pool-b", "pool-c", "pool-d", "pool-f", "pool-j")) {
         assertTrue(
             afterReorg.getOrDefault(lbl, 0L).equals(forward.getOrDefault(lbl, 0L)),
             lbl
@@ -326,26 +331,27 @@ final class BeanSigmaDriftReplayIT {
     }
   }
 
-  /** Capture + dump the BEAN pools' stake in the tracker's pd(TARGET_EPOCH). */
-  private static Map<String, Long> beanStakes(LedgerStateTracker tracker, String label) {
+  /** Capture + dump the tracked pools' stake in the tracker's pd(TARGET_EPOCH). */
+  private static Map<String, Long> trackedStakes(LedgerStateTracker tracker, String label) {
     Optional<PoolDistribution> pd = tracker.poolDistributionForEpoch(TARGET_EPOCH);
     assertTrue(
         pd.isPresent(),
         "epoch " + TARGET_EPOCH + " distribution must be derivable (" + label + ")");
-    Map<String, Long> bean = new java.util.TreeMap<>();
+    Map<String, Long> tracked = new java.util.TreeMap<>();
     for (PoolDistribution.PoolStake p : pd.get().pools()) {
-      String lbl = beanLabel(p.poolId());
+      String lbl = trackedLabel(p.poolId());
       if (lbl != null) {
-        bean.put(lbl, p.totalStake());
+        tracked.put(lbl, p.totalStake());
       }
     }
     System.out.printf(
         "[σ-drift] %s: epoch %d pd has %d pools, totalActiveStake=%d%n",
         label, TARGET_EPOCH, pd.get().pools().size(), pd.get().totalActiveStake());
-    for (String lbl : List.of("BEAN1", "BEAN2", "BEAN3", "BEAN4", "BEAN5", "BEAN6", "BEAN10")) {
-      System.out.printf("[σ-drift]   %-7s stake=%d%n", lbl, bean.getOrDefault(lbl, 0L));
+    for (String lbl :
+        List.of("pool-a", "pool-b", "pool-c", "pool-d", "pool-e", "pool-f", "pool-j")) {
+      System.out.printf("[σ-drift]   %-7s stake=%d%n", lbl, tracked.getOrDefault(lbl, 0L));
     }
-    return bean;
+    return tracked;
   }
 
   /** Index of the first chunk number >= {@code target} (clamped into range). */

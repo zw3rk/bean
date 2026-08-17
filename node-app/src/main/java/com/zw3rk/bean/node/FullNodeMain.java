@@ -124,7 +124,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * The mempool is relaxed (witness-only) until a ledger snapshot is loaded; LocalChainSync serves
  * the real followed chain. The shared {@link Mempool} is the hub: N2C {@code transaction submit} →
  * admit → N2N TxSubmission2 → the network. {@code --admission-mode lenient} additionally surfaces
- * invalid submissions to a sentry observer rather than dropping them (still never forging them).
+ * invalid submissions to an observer rather than dropping them (still never forging them).
  */
 public final class FullNodeMain {
 
@@ -147,13 +147,13 @@ public final class FullNodeMain {
   /**
    * Leios mempool byte budget (M9.2 P3, §7): 24,090,112 B, selected when the Leios wire is active.
    * Linear Leios needs a mempool ≥ {@code 2·(S_RB + S_EB-tx)} so a producer can hold both a Ranking
-   * Block's and its Endorser Block's transactions in flight (CIP-0164 §9); the deployed Musashi
+   * Block's and its Endorser Block's transactions in flight (CIP-0164 §9); the deployed magic-164
    * prototype pins {@code leiosMempoolSize = 24,090,112 B} ({@code
    * lode/research/leios/respin-wire-2026-07.md} §certify-rule 2). Off-Leios keeps {@link
    * #DEFAULT_MEMPOOL_BYTES} (4 MiB) unchanged — the whole enlargement is gated on {@code leiosWire
    * != NONE}.
    *
-   * <p>// CLAUDE: adapt on freeze — this is a Musashi PROTOTYPE value, not yet a frozen protocol
+   * <p>// CLAUDE: adapt on freeze — this is a magic-164 PROTOTYPE value, not yet a frozen protocol
    * parameter; re-pin when the Leios mempool-size parameter freezes (M9.2 §7, §11).
    */
   private static final long LEIOS_MEMPOOL_BYTES = 24_090_112L;
@@ -249,17 +249,18 @@ public final class FullNodeMain {
   }
 
   /**
-   * A sentry observer for {@link AdmissionMode#LENIENT}: log every non-accepted submission (the raw
-   * verdict, tx id when decodable, and reason) to stderr instead of dropping it silently. The door
-   * a richer passive listener replaces with a persisting sink; the mempool still keeps these txs
-   * out of the forge/diffuse set. Cheap and exception-free (the mempool ignores observer failures).
+   * A passive observer for {@link AdmissionMode#LENIENT}: log every non-accepted submission (the
+   * raw verdict, tx id when decodable, and reason) to stderr instead of dropping it silently. The
+   * door a richer passive listener replaces with a persisting sink; the mempool still keeps these
+   * txs out of the forge/diffuse set. Cheap and exception-free (the mempool ignores observer
+   * failures).
    */
-  private static TxObserver sentryLogObserver() {
+  private static TxObserver rejectedTxLogObserver() {
     java.util.HexFormat hex = java.util.HexFormat.of();
     return obs -> {
       if (obs.verdict() != TxObserver.Verdict.ACCEPTED) {
         System.err.printf(
-            "[sentry] %-9s %s — %s%n",
+            "[observer] %-9s %s — %s%n",
             obs.verdict(), obs.txId().map(hex::formatHex).orElse("<undecodable>"), obs.reason());
       }
     };
@@ -460,7 +461,7 @@ public final class FullNodeMain {
     // Fix 2 (tx-count shed-cap, ops/stress-test knob) — disabled (0, unbounded by count) unless an
     // operator sets -Dcardano.bean.mempool.txcount=<N>; a zero-behaviour-change default.
     mempool.setMaxTxCount(FullNodeMain.overriddenMempoolTxCount());
-    // bean-index #120: on a chain past the Conway→Dijkstra fork, normalize a submitted Conway
+    // #120 (indexer): on a chain past the Conway→Dijkstra fork, normalize a submitted Conway
     // 4-element tx to the native Dijkstra 3-element shape at admission, so N2N diffusion, the N2C
     // tx-monitor and the forge all serve/embed the shape the network accepts. Track the live tip
     // era exactly like the N2N diffusion era arm and the N2C served-era supplier below.
@@ -472,13 +473,13 @@ public final class FullNodeMain {
                 .map(era -> era == Era.DIJKSTRA)
                 .orElse(false));
     // Admission policy (orthogonal to relaxed/full validation): STRICT drops invalid txs; LENIENT
-    // also surfaces them to a sentry observer instead of dropping silently. Set before the follow
+    // also surfaces them to a passive observer instead of dropping silently. Set before the follow
     // loop wires the N2C/N2N ingress; preserved across setFullValidation.
     mempool.setAdmissionMode(admissionMode);
     if (admissionMode == AdmissionMode.LENIENT) {
-      mempool.observe(sentryLogObserver());
+      mempool.observe(rejectedTxLogObserver());
       System.err.println(
-          "ℹ️  mempool admission mode = LENIENT (sentry): invalid txs are logged, not dropped; "
+          "ℹ️  mempool admission mode = LENIENT (observing): invalid txs are logged, not dropped; "
               + "still never admitted to the forge/diffuse set");
     }
     // #169 (Lat-1) opportunistic announce: ONE shared fast-path buffer. The producer's ForgeLoops
@@ -1631,7 +1632,7 @@ public final class FullNodeMain {
         // P1-a: the snapshot-less (from-genesis / magic-164) path. The SAME tracker folds
         // the reward / delegation / pool state here too (FullNodeMain.buildLedgerStateTracker seeds
         // it from shelley-genesis and ticks each boundary), but ChainNodeQueryState was never wired
-        // to read it — so `query stake-address-info` (tag 10) read unregistered/0 on Musashi even
+        // to read it — so `query stake-address-info` (tag 10) read unregistered/0 on magic-164 even
         // though the tracker held the true balance. Bind the same synchronized read handle the
         // snapshot path uses, enabling tags 10/16/17. (Deposit/distribution/pool-state queries need
         // served pparams/maxLovelaceSupply not available snapshot-less, so they stay empty here.)
@@ -2488,7 +2489,7 @@ public final class FullNodeMain {
               ? new CheckpointVerifyingBlockSink(
                   settledReplayCoreSink, ledgerResume.get(), ledgerStateTracker, governanceTracker)
               : settledReplayCoreSink;
-      // Musashi respin: observe every adopted Dijkstra RB whose 12-field header carries a
+      // magic-164 respin: observe every adopted Dijkstra RB whose 12-field header carries a
       // leios_announcement and register its announcing-RB voting context with the producer
       // (onRbAnnouncement) — announcements ride ChainSync headers on the respun net, so adoption
       // is where "RB X announced EB Y" is learned. Lazy producer ref (built below); inert on a
@@ -2584,39 +2585,39 @@ public final class FullNodeMain {
       // main so it reaches both the producer wiring below and followMultiPeer; harmless on the
       // pure-relay path (it publishes with no awaiter).
       TipEvents tipEvents = new TipEvents();
-      // --pooltool-api-key: ask an optional, separately distributed tip-event provider for sinks.
-      // The retained node knows only the zw3rk-owned versioned seam; no PoolTool/Bitgong class or
-      // artifact is a declared production dependency. Producer-only, best-effort, and off by
+      // --tip-sink-api-key: ask an optional, separately distributed tip-event provider for sinks.
+      // The retained node knows only this versioned seam (TipEventSinkProviderV1); no sink
+      // implementation is a declared production dependency. Producer-only, best-effort, and off by
       // default (no flag means no discovery and no traffic).
-      if (cfg.pooltoolApiKey() != null && !cfg.pooltoolApiKey().isBlank()) {
+      if (cfg.tipSinkApiKey() != null && !cfg.tipSinkApiKey().isBlank()) {
         if (!producerMode) {
           System.err.println(
-              "--pooltool-api-key ignored: requires --producer (no pool id to report)");
+              "--tip-sink-api-key ignored: requires --producer (no pool id to report)");
         } else {
           java.util.Set<String> poolIds = NodeBootstrap.ownPoolIds(poolKeysDirs, network);
           if (poolIds.isEmpty()) {
             System.err.println(
-                "--pooltool-api-key: no loadable pool id found — reporting disabled");
+                "--tip-sink-api-key: no loadable pool id found — reporting disabled");
           } else {
             TipEventSinkContextV1 context =
                 new TipEventSinkContextV1(
                     Map.of(
-                        "pooltool.api-key",
-                        cfg.pooltoolApiKey(),
-                        "pooltool.node-id",
-                        cfg.pooltoolNodeId() == null ? "" : cfg.pooltoolNodeId(),
-                        "pooltool.platform",
-                        cfg.pooltoolPlatform() == null ? "bean" : cfg.pooltoolPlatform()),
+                        "tip-sink.api-key",
+                        cfg.tipSinkApiKey(),
+                        "tip-sink.node-id",
+                        cfg.tipSinkNodeId() == null ? "" : cfg.tipSinkNodeId(),
+                        "tip-sink.platform",
+                        cfg.tipSinkPlatform() == null ? "bean" : cfg.tipSinkPlatform()),
                     List.copyOf(poolIds),
                     BuildVersion.gitShort());
-            List<TipEventSinkV1> sinks = loadTipEventSinks("pooltool", context);
+            List<TipEventSinkV1> sinks = loadTipEventSinks("tip-sink", context);
             TipEventSinkWiring.start(tipEvents, sinks, running::get);
             if (sinks.isEmpty()) {
               System.err.println(
-                  "--pooltool-api-key: no pooltool tip-event provider found — reporting disabled");
+                  "--tip-sink-api-key: no tip-event sink provider found — reporting disabled");
             } else {
               System.out.printf(
-                  "📡 pooltool: reporting tip health through %d external sink(s)%n", sinks.size());
+                  "📡 tip-sink: reporting tip health through %d external sink(s)%n", sinks.size());
             }
           }
         }
@@ -2675,7 +2676,7 @@ public final class FullNodeMain {
       // inert).
       leiosProducerRef.set(leiosProducer);
       if (leiosProducer != null) {
-        // Musashi respin vote gate: bean votes only when its currently SELECTED TIP is the
+        // magic-164 respin vote gate: bean votes only when its currently SELECTED TIP is the
         // announcing RB — wire the ChainDb tip hash as the selected-tip source.
         leiosProducer.setSelectedTipSupplier(
             () -> chainDb.tip().map(com.zw3rk.bean.storage.ImmutableDb.StoredBlock::hash));
@@ -2718,7 +2719,7 @@ public final class FullNodeMain {
       // deposits
       // the relay's EBs into it, and EbFoldingBlockSink folds them (by slot) at RB adoption.
       demoLeiosStoreRef.set(demoLeiosStore);
-      // Musashi respin: tap every vote batch deposited into the demo store — votes received off
+      // magic-164 respin: tap every vote batch deposited into the demo store — votes received off
       // the wire (the dedicated EB-layer follow forwards them via putVotes) AND bean's own cast
       // votes (diffused through the same store) — into the producer's per-announcing-RB tally.
       // Own votes were already offered at cast time; the tally dedups them.
@@ -3370,7 +3371,7 @@ public final class FullNodeMain {
             // network's branch (the leios/magic-164 case). A relayed producer (preview/preprod)
             // diffuses via --relay and keeps the strict VRF tiebreak; a pure follower never forges.
             // Lever 2 (--abandon-equal-height-fork) forces abandon ON even with an owned relay for
-            // the leios/Musashi net that orphans bean's forge regardless — see
+            // the leios/magic-164 net that orphans bean's forge regardless — see
             // NodeConfig#abandonOwnForkAtEqualHeight.
             cfg.abandonOwnForkAtEqualHeight(),
             // From-genesis multi-peer seed: on a snapshot-less net (magic-164/leios) the per-peer
@@ -3570,7 +3571,7 @@ public final class FullNodeMain {
 
   /**
    * The epoch schedule the follow path's per-peer {@link PeerHeaderValidator}s evolve η on —
-   * extracted as a pure seam so the one decision that wedged the 2026-08-07 Musashi respin is
+   * extracted as a pure seam so the one decision that wedged the 2026-08-07 magic-164 respin is
    * unit-testable without standing up a node.
    *
    * <p>On a snapshot-less net the schedule MUST come from the loaded {@code shelley-genesis},
@@ -4176,7 +4177,7 @@ public final class FullNodeMain {
   }
 
   /**
-   * The Linear Leios parameters in force on the live magic-164 <b>Musashi respin</b> net
+   * The Linear Leios parameters in force on the live <b>respun magic-164</b> net
    * (prototype-2026w27; {@code lode/research/leios/respin-wire-2026-07.md}): {@code L_hdr=1} ⇒ a
    * <b>3-slot</b> post-announcement wait ({@code lHdrWaitSlots=3} upstream — voting opens at {@code
    * announce+3}) and {@code L_vote=4} ⇒ the vote window closes at {@code announce+7} (upstream

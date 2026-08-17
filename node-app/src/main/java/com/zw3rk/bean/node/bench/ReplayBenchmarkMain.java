@@ -376,7 +376,7 @@ public final class ReplayBenchmarkMain {
       // time (the ledger's unit) — mirroring the production follow path (FullNodeMain). Without it,
       // the validator emits RAW SLOTS, and every time-locked validator (DEX deadline checks) reads a
       // ~10^8 slot where the node sees a ~10^12 POSIX ms, diverging the script's branch and budget.
-      // CLAUDE.md: replay the PRODUCTION code path. Unknown-network (synthetic) corpora keep the
+      // A benchmark replays the PRODUCTION code path. Unknown-network (synthetic) corpora keep the
       // legacy raw-slot path.
       if (validator != null) {
         slotTimeForNetwork(net).ifPresent(validator::setSlotTime);

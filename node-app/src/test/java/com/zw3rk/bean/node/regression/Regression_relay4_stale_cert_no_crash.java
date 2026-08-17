@@ -50,7 +50,7 @@ import org.junit.jupiter.api.io.TempDir;
  * These tests pin that: the raw decoder still throws on the bad certs (the crash source), but the
  * loader tames it to an empty result without throwing, while a valid v2 cert still loads.
  *
- * <p>See {@code lode/reports/2026-07-13-node-relay-sentry-deep-review.md} (RELAY-4).
+ * <p>See the 2026-07-13 deep review (RELAY-4).
  */
 final class Regression_relay4_stale_cert_no_crash {
 

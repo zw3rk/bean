@@ -61,7 +61,7 @@ application {
 // hardcode a fully-qualified class name that can drift out of step with the bytes it launches.
 //
 // It already did, with an outage: the io.iohk -> io.iog rename rewrote the class string in the
-// darwin-2 launchers while the deployed bundles still shipped io.iohk, and because nothing had
+// deployed launchers while the deployed bundles still shipped io.iohk, and because nothing had
 // restarted since, the mismatch stayed invisible until a restart turned a wedged preprod into a
 // down preprod (ClassNotFoundException every 30s for ~5 minutes, 2026-08-03). The same hazard exists
 // in the opposite direction the moment a post-rename bundle meets a launcher pinned to the old name.

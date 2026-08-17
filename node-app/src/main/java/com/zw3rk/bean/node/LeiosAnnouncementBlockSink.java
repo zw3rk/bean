@@ -29,7 +29,7 @@ import java.util.Optional;
 import java.util.function.Supplier;
 
 /**
- * Musashi respin — the <b>EB-announcement observation</b> seam: decorates the follow's {@link
+ * magic-164 respin — the <b>EB-announcement observation</b> seam: decorates the follow's {@link
  * BlockSink} so that every ADOPTED Dijkstra ranking block whose 12-field header carries a {@code
  * leios_announcement} registers its announcing-RB voting context with the {@link
  * LeiosProducerService} ({@code onRbAnnouncement(rbHash, rbSlot, announcedEbHash)}). Announcements

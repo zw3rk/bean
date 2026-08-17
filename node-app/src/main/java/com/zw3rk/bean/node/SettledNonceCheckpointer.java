@@ -201,7 +201,7 @@ final class SettledNonceCheckpointer {
         // path) silently stopped the fold at the Conway→Dijkstra hard fork while the cursor below
         // ran on to the settled tip, so the checkpoint's STATE was ~27 epochs behind the POINT it
         // names — and every validator seeded from it rejected the network's next header
-        // (HEADER_CRYPTO; the darwin-2 P4a outage, Regression_seed_checkpoint_state_matches_its_
+        // (HEADER_CRYPTO; the P4a outage, Regression_seed_checkpoint_state_matches_its_
         // point).
         folder.fastForwardThrough(List.of(h));
         if (h.isParsed() && folder.lastFoldedSlot() != b.slotNo()) {

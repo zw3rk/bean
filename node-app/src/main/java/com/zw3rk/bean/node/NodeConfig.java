@@ -83,7 +83,7 @@ public record NodeConfig(
     LeiosWire leiosWire,
     // #171 Lever 2: --abandon-equal-height-fork forces the equal-height self-abandon ON for a
     // producer EVEN WITH a diffusion relay. The default gate (producerMode && relays.isEmpty())
-    // disables abandon whenever --relay is present, which is fatal on Musashi/magic-164: bean owns
+    // disables abandon whenever --relay is present, which is fatal on magic-164: bean owns
     // a relay there yet the network still orphans its forge, so at equal height it must abandon its
     // private fork for the network branch rather than strand on a 100%-orphan fork. Preview/preprod
     // legitimately win with the relay assumption and MUST NOT flip, so this is opt-in per-net (the
@@ -114,17 +114,17 @@ public record NodeConfig(
     // affects a Dijkstra/Leios producer. See ForgeLoop.setLeiosHeaderMode +
     // LeiosHeaderFormatDetector.
     com.zw3rk.bean.consensus.LeiosHeaderMode leiosHeaderMode,
-    // --pooltool-api-key/--pooltool-node-id/--pooltool-platform: the native replacement for the
-    // external cardano-cli+curl "sendmytip" systemd unit — bean POSTs its own adopted tip straight
-    // to PoolTool's public dashboard (PoolToolReporter) instead of an external process shelling
-    // cardano-cli against our own socket. apiKey null/blank ⇒ reporting stays fully off (no
-    // traffic, no reporter constructed); nodeId is optional (PoolTool documents it as reserved);
-    // platform defaults to "bean". The poolId itself is NOT a flag — it is derived from the loaded
-    // --pool-keys (the same cold-vkey-hash identity NodeBootstrap.ownPoolIds already computes), so
-    // this only takes effect together with --producer.
-    String pooltoolApiKey,
-    String pooltoolNodeId,
-    String pooltoolPlatform,
+    // --tip-sink-api-key/--tip-sink-node-id/--tip-sink-platform: credentials this node hands to an
+    // optional, separately distributed tip-event sink (the TipEventSinkProviderV1 seam), replacing
+    // an external cardano-cli+curl tip-reporting unit — bean publishes its own adopted tip, not
+    // a separate process shelling cardano-cli against our own socket. apiKey null/blank ⇒ reporting
+    // stays fully off (no traffic, no sink opened); nodeId is optional (sinks that do not use it
+    // ignore it); platform defaults to "bean". The poolId itself is NOT a flag — it is derived from
+    // the loaded --pool-keys (the same cold-vkey-hash identity NodeBootstrap.ownPoolIds already
+    // computes), so this only takes effect together with --producer.
+    String tipSinkApiKey,
+    String tipSinkNodeId,
+    String tipSinkPlatform,
     // Bean-native Mithril signer (lode/plan/bean-native-mithril.md). --mithril-sign turns the
     // in-JVM
     // signer ON (default OFF, owner-gated like the forge-enforce flip): when set the node also runs
@@ -254,11 +254,11 @@ public record NodeConfig(
    * (wired into {@link com.zw3rk.bean.consensus.MultiPeerSelection}). A <em>producing</em>
    * multi-peer node abandons its own un-diffusable forge for the network's equal-height branch when
    * either it has no diffusion relay (the historical NAT'd-edge gate — {@code relays.isEmpty()}) OR
-   * {@code --abandon-equal-height-fork} forces it on despite an owned relay (the Musashi/magic-164
-   * case, where the network orphans bean's forge even though it owns a relay). A pure follower
-   * never abandons (it does not forge); a relayed producer <em>without</em> the flag keeps the
-   * strict VRF tiebreak (preview/preprod, which win with the relay assumption). This is the single
-   * source of truth for the flag {@code FullNodeMain} passes to {@code followMultiPeer}.
+   * {@code --abandon-equal-height-fork} forces it on despite an owned relay (the magic-164 Leios
+   * prototype testnet, where the network orphans bean's forge even though it owns a relay). A pure
+   * follower never abandons (it does not forge); a relayed producer <em>without</em> the flag keeps
+   * the strict VRF tiebreak (preview/preprod, which win with the relay assumption). This is the
+   * single source of truth for the flag {@code FullNodeMain} passes to {@code followMultiPeer}.
    */
   public boolean abandonOwnForkAtEqualHeight() {
     return producerMode && (relays.isEmpty() || abandonEqualHeightFork);
@@ -335,8 +335,8 @@ public record NodeConfig(
     // diffusion
     // path for a registered, reachable relay address. 0 ⇒ off (outbound-only; Stage 0 still
     // diffuses
-    // best-effort over the outbound duplex). Behind NAT, pair with a public forward (e.g. the
-    // x.zw3rkpool.com tunnel) that delivers inbound connections to this port.
+    // best-effort over the outbound duplex). Behind NAT, pair with a public forward (e.g. an SSH
+    // tunnel from a reachable host) that delivers inbound connections to this port.
     int listenPort = 0;
     // --metrics-port <port> (live performance, lode/plan/live-performance-framework.md §4 C8):
     // expose the bean.block propagation/adoption CDFs + resource gauges on /metrics (Prometheus
@@ -356,12 +356,12 @@ public record NodeConfig(
     // stays the label (db dir + era config); without --snapshot a devnet target is follow-only.
     String targetSpec = null;
     // --admission-mode strict|lenient: how the mempool disposes of an invalid tx. STRICT (default)
-    // drops it; LENIENT surfaces it (incl. malformed/invalid) to a sentry observer instead of
+    // drops it; LENIENT surfaces it (incl. malformed/invalid) to a passive observer instead of
     // dropping silently — the substrate for a passive listener. Neither admits invalid txs to the
     // forge/diffuse set. Settable via BEAN_ADMISSION_MODE.
     AdmissionMode admissionMode = AdmissionMode.parse(System.getenv("BEAN_ADMISSION_MODE"));
     // --forge-spin-to-boundary (#71): the producer's per-slot wakeup is Thread.sleep, which
-    // overshoots the slot boundary by the OS timer granularity (~12 ms on darwin-2's timer
+    // overshoots the slot boundary by the OS timer granularity (~12 ms under macOS timer
     // coalescing) — the `wake` term in forge-metrics. When enabled, the loop instead sleeps to
     // forgeSpinPreBoundaryMillis BEFORE the boundary, then busy-spins (Thread.onSpinWait) the
     // remainder for a precise wakeup, trading a little CPU for ~0 ms wake. OFF by default (a busy
@@ -489,13 +489,13 @@ public record NodeConfig(
     if (isEnvTrue(System.getenv("BEAN_LEIOS_HEADER_V2"))) {
       leiosHeaderMode = com.zw3rk.bean.consensus.LeiosHeaderMode.V2; // legacy env → v2
     }
-    // --pooltool-api-key (env BEAN_POOLTOOL_API_KEY, preferred): read the secret from the
+    // --tip-sink-api-key (env BEAN_TIP_SINK_API_KEY, preferred): read the secret from the
     // environment by default, NOT argv — a CLI arg is visible to any local user via `ps`/
-    // `/proc/<pid>/cmdline`, exactly the secrets-off-argv discipline the sentry fleet already
-    // follows. --pooltool-api-key remains available as an explicit override (e.g. local testing).
-    String pooltoolApiKey = trimToNull(System.getenv("BEAN_POOLTOOL_API_KEY"));
-    String pooltoolNodeId = trimToNull(System.getenv("BEAN_POOLTOOL_NODE_ID"));
-    String pooltoolPlatform = trimToNullOr(System.getenv("BEAN_POOLTOOL_PLATFORM"), "bean");
+    // `/proc/<pid>/cmdline`, so a secret must never have to be spelled on the command line.
+    // --tip-sink-api-key remains available as an explicit override (e.g. local testing).
+    String tipSinkApiKey = trimToNull(System.getenv("BEAN_TIP_SINK_API_KEY"));
+    String tipSinkNodeId = trimToNull(System.getenv("BEAN_TIP_SINK_NODE_ID"));
+    String tipSinkPlatform = trimToNullOr(System.getenv("BEAN_TIP_SINK_PLATFORM"), "bean");
     // Bean-native Mithril signer — OFF by default (BEAN_MITHRIL_SIGN kill-switch to preset on).
     boolean mithrilSign = isEnvTrue(System.getenv("BEAN_MITHRIL_SIGN"));
     String mithrilAggregator = System.getenv("BEAN_MITHRIL_AGGREGATOR");
@@ -565,9 +565,9 @@ public record NodeConfig(
         // #167 legacy alias: --leios-header-v2 == --leios-header-mode v2.
         case "--leios-header-v2" ->
             leiosHeaderMode = com.zw3rk.bean.consensus.LeiosHeaderMode.V2;
-        case "--pooltool-api-key" -> pooltoolApiKey = args[++i];
-        case "--pooltool-node-id" -> pooltoolNodeId = args[++i];
-        case "--pooltool-platform" -> pooltoolPlatform = args[++i];
+        case "--tip-sink-api-key" -> tipSinkApiKey = args[++i];
+        case "--tip-sink-node-id" -> tipSinkNodeId = args[++i];
+        case "--tip-sink-platform" -> tipSinkPlatform = args[++i];
         case "--mithril-sign" -> mithrilSign = true;
         case "--mithril-aggregator" -> mithrilAggregator = args[++i];
         case "--mithril-party-id" -> mithrilPartyId = args[++i];
@@ -652,9 +652,9 @@ public record NodeConfig(
         churnIntervalSeconds,
         ledgerPeerMinDistinct,
         leiosHeaderMode,
-        pooltoolApiKey,
-        pooltoolNodeId,
-        pooltoolPlatform,
+        tipSinkApiKey,
+        tipSinkNodeId,
+        tipSinkPlatform,
         mithrilSign,
         mithrilAggregator,
         mithrilPartyId);

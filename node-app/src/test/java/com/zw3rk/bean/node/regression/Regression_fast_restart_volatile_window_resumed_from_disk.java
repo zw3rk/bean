@@ -49,7 +49,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Regression — fast-restart RCA <b>part 2</b>: the last-{@code k} VOLATILE window must resume from
- * LOCAL DISK, not be network-re-followed (lode/research/consensus/fast-restart-rca.md; live: ZW3RK
+ * LOCAL DISK, not be network-re-followed (lode/research/consensus/fast-restart-rca.md; live: the
  * mainnet producer, 2026-07-20).
  *
  * <p><b>What {@code #18} left.</b> {@link SettledSinkReplay} (issue #18) replays the local SETTLED

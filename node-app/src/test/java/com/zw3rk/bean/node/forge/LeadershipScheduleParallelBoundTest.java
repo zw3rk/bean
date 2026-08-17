@@ -30,7 +30,7 @@ import org.junit.jupiter.api.Test;
 /**
  * The <b>bounded-pool</b> half of forge lever L5 (#136): the parallel schedule sweep must never
  * spawn more workers than the work allows, and its production default must be a small bound — so a
- * build off the forge path can never spike the shared 3-JVM / 8-core darwin-2 box and starve the
+ * build off the forge path can never spike a shared 3-JVM / 8-core producer box and starve the
  * co-tenant producers' live forge/follow threads. Co-located in the {@code forge} package because
  * it exercises the internal pool seam ({@code partitionSlots}, {@code defaultParallelism}, and the
  * injectable {@code ThreadFactory} overload). The byte-identical-result invariant lives in {@code

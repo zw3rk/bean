@@ -33,7 +33,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Regression: {@code cardano-cli query tip}'s client-computed {@code syncProgress} must read
- * ~100.00 for a mainnet/preprod node genuinely at tip — not the ~67.72% the live ZW3RK mainnet
+ * ~100.00 for a mainnet/preprod node genuinely at tip — not the ~67.72% the live mainnet
  * producer reported at tip on 2026-07-20.
  *
  * <p><b>Root cause — {@code Bound.time} is PICOSECONDS, not seconds.</b> {@code syncProgress} is
@@ -221,7 +221,7 @@ final class Regression_n2c_syncprogress_byron_prefix {
 
   @Test
   void mainnetAtTipReadsOneHundredPercent() {
-    // The real ZW3RK mainnet cncli leadership golden (also pinned by
+    // The real mainnet cncli leadership golden (also pinned by
     // Regression_mainnet_byron_slot_offset): slot 192,908,848 begins at 2026-07-19T15:32:19Z. A
     // node genuinely at that tip, queried at that instant, must read 100.00 — not the ~67.72% the
     // seconds-encoded Bound.time yields once cardano-cli reads it as picoseconds (Byron collapses).

@@ -27,8 +27,8 @@ package com.zw3rk.bean.node;
  * the new logic out of an already-oversized file, and (b) makes the exact cadence rule unit-
  * testable in complete isolation, with no live chain — the same "drive the real decision directly,
  * skip the live harness" instinct behind Piece A/B's synthetic {@code
- * Regression_leios_adopt_throughput_under_load} (CLAUDE.md "synthesize soaks — don't default to
- * wall-clock").
+ * Regression_leios_adopt_throughput_under_load} (synthesize the soak; never default to
+ * wall-clock).
  *
  * <p><b>The rule.</b> Skip the idle sleep — re-run the tick immediately — only on GENUINE forward
  * progress (our chain tip's block number strictly advanced across the tick: the observable proxy

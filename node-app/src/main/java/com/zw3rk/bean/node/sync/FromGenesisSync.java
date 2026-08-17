@@ -1307,7 +1307,7 @@ public final class FromGenesisSync {
   /**
    * The keep-alive schedule: probe <b>immediately</b> (so the peer keeps us hot from t=0 — a
    * delayed first probe leaves a fresh connection looking idle during its opening window, the
-   * convention the sentry's {@code periodicKeepAlive} already follows), then probe every {@code
+   * convention this codebase's {@code periodicKeepAlive} already follows), then probe every {@code
    * intervalMillis} until {@code stop} flips or the channel goes away. Parameterised over the probe
    * so the timing is unit-testable without a live mux.
    */

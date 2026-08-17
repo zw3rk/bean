@@ -36,7 +36,7 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * {@link PoolKeys#loadFrom} must work from the stock {@code cardano-node} <em>minimal</em> contract
  * — the three secrets {@code kes.skey}/{@code vrf.skey}/{@code opcert.cert} alone (what agenix
- * hands out on the ZW3RK mainnet producer) — deriving {@code vrf.vkey} / {@code cold.vkey} rather
+ * hands out on the mainnet producer) — deriving {@code vrf.vkey} / {@code cold.vkey} rather
  * than requiring cardano-cli to have pre-computed them. When those two files ARE present, they must
  * still be honored — but cross-checked against the derivation, so a stale or wrong file is a hard
  * load error rather than a silent divergence.

@@ -40,8 +40,8 @@ final class NetworkTargetTest {
   }
 
   @Test
-  void leiosResolvesToTheMusashiTestnet() {
-    // magic-164 "Musashi Dojo" Leios testnet is a first-class named net (restored after the B3
+  void leiosResolvesToTheMagic164Testnet() {
+    // The magic-164 Leios prototype testnet is a first-class named net (restored after the B3
     // refactor dropped it, which crashed --network leios). A --target host:port:164 spec overrides
     // host/port, but the name alone must still resolve to magic 164 + the default leios relay.
     NetworkTarget leios = NetworkTarget.resolve("leios");

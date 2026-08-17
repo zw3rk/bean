@@ -43,11 +43,11 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * <b>The settled seed checkpoint's STATE must correspond to its own POINT</b> — the P4a production
- * regression (bundle {@code cardano-bean-a1df15c5a} on the darwin-2 Musashi producer, rolled back
+ * regression (bundle {@code cardano-bean-a1df15c5a} on the live magic-164 producer, rolled back
  * to {@code efdb9be7b}).
  *
  * <p>P4a made the snapshot-less from-genesis follow seed its per-peer {@link PeerHeaderValidator}s
- * from a {@link PraosNonceCheckpoint} built by {@link SettledNonceCheckpointer}. On darwin-2 that
+ * from a {@link PraosNonceCheckpoint} built by {@link SettledNonceCheckpointer}. In production that
  * checkpoint came out <em>internally inconsistent</em> — the live log line reads
  *
  * <pre>
@@ -70,8 +70,8 @@ import org.junit.jupiter.api.io.TempDir;
  * (hash/slot/block number) over <em>every</em> settled block but only folds a block into the
  * running Praos state when {@code BlockHeader.isConway()} — a gate written for #78's Conway-only
  * snapshot path (23f5d5f8e) and never widened when {@link PeerHeaderValidator} moved to {@code
- * isParsed()} (Conway <em>and</em> Dijkstra, #110). Musashi is a Dijkstra/pv-12 chain with a short
- * Conway prefix, so the fold silently stopped at the hard fork while the cursor ran on to the
+ * isParsed()} (Conway <em>and</em> Dijkstra, #110). magic-164 is a Dijkstra/pv-12 chain with a
+ * short Conway prefix, so the fold silently stopped at the hard fork while the cursor ran on to the
  * settled tip. That breaks the class's own documented contract — "the evolved η is byte-identical
  * to what the per-peer follow validators compute" — and {@code PeerHeaderValidator} assumes its
  * state corresponds <em>exactly</em> to its seed point ({@code lode/plan/leios-fork-recovery.md}
@@ -81,7 +81,7 @@ import org.junit.jupiter.api.io.TempDir;
  * because its fixture chain is Conway-only — it never exercises the era the production node
  * actually runs.
  *
- * <p>Synthetic ground truth, no oracle (CLAUDE.md): a real {@link ChainDb} over real CBOR headers
+ * <p>Synthetic ground truth, no oracle: a real {@link ChainDb} over real CBOR headers
  * on a 10-slot epoch schedule that hard-forks Conway→Dijkstra mid-chain and then crosses two more
  * epoch boundaries, compared against a contiguous fold through the same {@link PeerHeaderValidator}
  * the follow path uses.

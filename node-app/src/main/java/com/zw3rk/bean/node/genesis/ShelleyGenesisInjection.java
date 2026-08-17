@@ -39,7 +39,7 @@ import java.util.Map;
  * </ul>
  *
  * <p>The injection layout is what upstream {@code input-output-hk/ouroboros-leios} re-pinned the
- * Musashi (magic 164) genesis to in commit {@code 91b9a643f} (2026-08-11): the top-level blocks are
+ * magic-164 genesis to in commit {@code 91b9a643f} (2026-08-11): the top-level blocks are
  * emptied to {@code {}} / {@code {"pools":{},"stake":{}}} and the real data moves under {@code
  * extraConfig}. bean previously read only the top level and had no else-branch, so such a file gave
  * a silent 0-entry genesis UTxO, an empty σ, and {@code reserves = maxLovelaceSupply − 0}.

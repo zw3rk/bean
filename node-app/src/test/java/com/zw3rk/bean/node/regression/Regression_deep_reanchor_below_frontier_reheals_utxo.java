@@ -71,7 +71,7 @@ import org.junit.jupiter.api.io.TempDir;
  * that funded UTxO as absent (a wallet balance of 0) even though the node is on the correct chain —
  * until a genesis resync wipes the runs (the observed live signature, 2026-07-21/22).
  *
- * <p><b>Scale-invariant synthetic scaling (CLAUDE.md synthetic-ground-truth).</b> {@code
+ * <p><b>Scale-invariant synthetic scaling (synthetic ground truth, no oracle).</b> {@code
  * maxHistory} is the {@code k}=2160 fold/rollback boundary, here set to 3 so a handful of blocks
  * reproduce "fold a spend past the frontier, then re-anchor below it". The oracle is hand-computed:
  * after the deep re-anchor onto the canonical chain (which never spends {@code X}), the true UTxO

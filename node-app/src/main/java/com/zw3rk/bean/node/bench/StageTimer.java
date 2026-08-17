@@ -24,7 +24,7 @@ import java.util.function.Supplier;
  * StageTimer} and the production composition injects {@link #NOOP}; the benchmark injects a {@link
  * RecordingStageTimer}.
  *
- * <p>Deliberately not a singleton — there is no mutable static state (CLAUDE.md). {@link
+ * <p>Deliberately not a singleton — this codebase keeps no mutable static state. {@link
  * System#nanoTime()} has ~tens-of-ns granularity, so this times whole <em>stages</em> of adoption;
  * individual cryptographic operations (one {@code Ed25519.verify}) belong to the JMH micro layer,
  * not here. Implementations must be thread-safe: the witness-verify stage may run across several

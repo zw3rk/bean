@@ -33,7 +33,7 @@ import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
- * The Level 2 vote-casting policy on the live respin wire (Musashi, prototype-2026w27): a {@link
+ * The Level 2 vote-casting policy on the live respin wire (magic-164, prototype-2026w27): a {@link
  * LeiosVoteCaster} BLS-signs a committee vote with the demo scheme ({@link BlsVote#signDemoVote},
  * IETF POP DST, no augmentation) over the respin's <b>34-byte</b> signable message {@code 0x58 0x20
  * ‖ announcing_rb_hash(32)} (the CBOR bytes-encoding of the RB header hash), and emits a {@link

@@ -64,12 +64,13 @@ import org.junit.jupiter.api.io.TempDir;
  * {@code MemPackTxOut} address/coin decode) feeding {@link LedgerState#seedUtxo}, diffed by {@link
  * StakeConsistencyCheck#diff} (the #159 σ-exactness differ).
  *
- * <p><b>Evidence, never committed</b> (CLAUDE.md). {@code -Dbean.evidence.dir=<dir>} holding
+ * <p><b>Evidence, never committed</b> — raw chain evidence stays outside the repository. {@code
+ * -Dbean.evidence.dir=<dir>} holding
  * {@code boot-<slot>/state} and {@code boot-<slot>/tables} — a read-only copy of the Mithril
  * snapshot directory the producer actually bootstrapped from:
  *
  * <pre>{@code
- * rsync -a node:/home/zw3rk/bean-db/db/ledger/192838212/ ~/bean-156-evidence/boot-192838212/
+ * rsync -a node.example.com:/srv/bean-db/db/ledger/192838212/ ~/bean-156-evidence/boot-192838212/
  * nix develop -c gradle :node-app:sigma7Measurement -Dbean.evidence.dir=$HOME/bean-156-evidence
  * }</pre>
  */

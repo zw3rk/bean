@@ -51,7 +51,7 @@ import java.util.Optional;
  * <p>The investigation (see the WP10 report) proved the forge pipeline itself is <b>sound</b>: the
  * live empty forge happened because the operator's chained batch double-spent a funding input that
  * a <em>previous</em> batch — diffused by bean over N2N and forged by another SPO — had already
- * spent canonically (Musashi block 51762 carried tx {@code 5fe260f4…}, spending {@code
+ * spent canonically (magic-164 block 51762 carried tx {@code 5fe260f4…}, spending {@code
  * d766a031…#0} at 03:08Z; the fresh batch rooted at the same input was admitted at ~03:15Z against
  * bean's still-catching-up UTxO view, then correctly cascade-dropped by {@code
  * revalidateIncremental} — {@code "input spent on-chain"} — when the follow adopted that block).
@@ -172,7 +172,7 @@ final class Regression_wp10_armed_chained_txs_forge_pipeline {
             com.zw3rk.bean.ledger.conway.MultiAsset.EMPTY));
 
     Mempool mempool = Mempool.witnessesValid(1 << 22);
-    // Musashi is a Dijkstra chain: the live node stores the native 3-element shape at admission.
+    // magic-164 is a Dijkstra chain: the live node stores the native 3-element shape at admission.
     mempool.setDijkstraTip(() -> true);
     assertTrue(
         FullNodeMain.armFromGenesisMempool(mempool, liveUtxo, genesis(), 0),
@@ -261,7 +261,7 @@ final class Regression_wp10_armed_chained_txs_forge_pipeline {
 
   /**
    * The live event's ACTUAL mechanism (the WP10 root cause): a competing spend of the chain's root
-   * input lands on-chain (Musashi block 51762 — the previous batch's tx, diffused by bean and
+   * input lands on-chain (magic-164 block 51762 — the previous batch's tx, diffused by bean and
    * forged by another SPO), the follow-path revalidate truthfully cascades ALL held descendants
    * out ({@code "input spent on-chain"}), and the next forge tick correctly packs nothing —
    * an empty block with a nil EB announcement is CORRECT behaviour, not a packer defect.

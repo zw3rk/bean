@@ -20,7 +20,7 @@ package com.zw3rk.bean.node;
  * Detects a <b>keepalive-masked ChainSync stall</b> (#69): the follow's chain tip stops advancing
  * while peers are still "connected", because a peer keeps the mux alive (the KeepAlive
  * mini-protocol, id 8) yet stops serving RollForwards — so the mux-level read timeout never fires.
- * The BEAN6 4400466 wedge sat ~6 min frozen this way: one peer's hung BlockFetch held the
+ * The 4400466 wedge sat ~6 min frozen this way: one peer's hung BlockFetch held the
  * cross-peer selection monitor (the mux died at 266 s, far past the 60 s read timeout), starving
  * adoption.
  *

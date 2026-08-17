@@ -73,13 +73,16 @@ import org.junit.jupiter.api.Test;
  * {@code NewEpoch.hs:172} + {@code Snap.hs:111-116}: σ(E) is the mark frozen at the boundary into
  * E−1. The artifact is sealed at that freeze instant, so it is not a proxy — it is the object.
  *
- * <p><b>Evidence, never committed</b> (CLAUDE.md). {@code -Dbean.evidence.dir=<dir>} holding:
+ * <p><b>Evidence, never committed</b> — raw chain evidence stays outside the repository. {@code
+ * -Dbean.evidence.dir=<dir>} holding:
  *
  * <pre>{@code
  * # node-1's own settled ledger checkpoint — the three marks bean froze itself
- * rsync -a node:/home/zw3rk/bean-db/node/ledger-checkpoint ~/bean-156-evidence/ledger-checkpoint
+ * rsync -a node.example.com:/srv/bean-db/node/ledger-checkpoint \
+ *   ~/bean-156-evidence/ledger-checkpoint
  * # the bootstrap ledger state cardano-node itself wrote (the oracle's cross-check)
- * rsync -a node:/home/zw3rk/bean-db/db/ledger/192838212/state ~/bean-156-evidence/boot-192838212/state
+ * rsync -a node.example.com:/srv/bean-db/db/ledger/192838212/state \
+ *   ~/bean-156-evidence/boot-192838212/state
  * # the certified oracle
  * mkdir -p ~/bean-156-evidence/mithril-csd
  * for e in 640 641 642 643 644 645 646; do curl -s \

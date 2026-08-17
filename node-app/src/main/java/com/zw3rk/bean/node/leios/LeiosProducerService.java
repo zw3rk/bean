@@ -48,8 +48,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * The <b>live producer-side Leios service</b> (M9 T2 → live wiring, reworked to the Musashi respin
- * — {@code lode/research/leios/respin-wire-2026-07.md}): owns the collaborators that turn a forging
+ * The <b>live producer-side Leios service</b> (M9 T2 → live wiring, reworked to the respin wire —
+ * {@code lode/research/leios/respin-wire-2026-07.md}): owns the collaborators that turn a forging
  * bean into a full Leios participant — EB forge, committee vote, vote tallying, and on-chain
  * certificate embedding — and exposes the hooks {@link FullNodeMain}'s forge path needs: {@link
  * #onForgeTick(long)} (forge + publish an EB, then try any due respin votes) and {@link
@@ -192,7 +192,7 @@ public final class LeiosProducerService {
   /**
    * Peer EBs whose tx closure bean acquired — the {@code EBs … received} status gauge. Incremented
    * by the CIP-wire sink ({@link #sink()}'s {@code ebFetched}) AND by demo-wire closure deposits
-   * into the relay store ({@link #countingDemoObserver}; the path Musashi actually runs). Before
+   * into the relay store ({@link #countingDemoObserver}; the path magic-164 actually runs). Before
    * the 2026-07-17 EB-fetch RCA only the CIP path counted, so the line read {@code received=0}
    * forever on a demo-wire net while closures demonstrably flowed — a false "fetch is dead".
    */
@@ -1503,7 +1503,8 @@ public final class LeiosProducerService {
   /**
    * WP16-instr: a per-RB tally dump for the periodic status — every live announcing RB with a
    * non-empty tally, its hash + %, signers-counted, recovered/dropped split, and whether it is
-   * bean's selected tip's announcer. The DECISIVE cross-check: an operator polls KleioScan for an
+   * bean's selected tip's announcer. The DECISIVE cross-check: an operator polls a chain explorer
+   * for an
    * on-chain cert's announcer (its parent RB hash) and greps this dump for THAT hash — if bean
    * never lists it, bean is not tallying the canonical announcer (fragmentation, case A); if bean
    * lists it below 75%, recovery is under-counting on the right RB (case B).

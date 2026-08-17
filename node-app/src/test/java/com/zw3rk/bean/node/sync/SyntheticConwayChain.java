@@ -27,7 +27,7 @@ import java.util.Arrays;
  * HeaderMonitor} fold does) inside era-tagged {@code cardanoBlock} arms with empty transaction
  * segments (so the UTxO fold is a no-op and no real witnesses are needed). Used to drive the TURBO
  * settled-residue catch-up + its multi-peer nonce checkpoint over a chain whose η at every point is
- * hand-derivable by folding the same headers — the CLAUDE.md "synthetic ground truth" pattern.
+ * hand-derivable by folding the same headers — the "synthetic ground truth" pattern.
  *
  * <p>Shared by the {@code .sync} and {@code .node} test packages, hence public.
  */

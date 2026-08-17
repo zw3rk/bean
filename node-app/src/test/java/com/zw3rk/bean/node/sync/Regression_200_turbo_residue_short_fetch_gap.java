@@ -58,7 +58,7 @@ import org.junit.jupiter.api.io.TempDir;
  * Regression (#200): the TURBO snapshot-residue catch-up must be <b>watertight against a
  * short-fetch chain gap</b> before folding it into the Praos nonce a producer forges with — a
  * <em>wrong</em> η fold at the handoff = an orphaned epoch (lode/plan/turbo-snapshot-residue.md,
- * Defect 1). The live shadow (2026-07-20, ZW3RK mainnet) reported {@code chainLinkViol=80
+ * Defect 1). The live shadow (2026-07-20, mainnet) reported {@code chainLinkViol=80
  * witnessViol=20} over 2721 blocks: a batch carrying a gap (a peer served a partial range / {@code
  * NoBlocks} — lacks the range or on a fork — so the blocks did not chain-link) was still folded
  * into the live nonce/UTxO instead of halting.
@@ -71,7 +71,7 @@ import org.junit.jupiter.api.io.TempDir;
  * guard (a short/partial/NoBlocks fetch is retried on another peer, never deposited), a normal
  * settled catch-up reaches the handoff with {@code chainLinkViol=0} and never mis-folds.
  *
- * <p>Synthetic ground truth (CLAUDE.md): a linked Conway chain with one block omitted is a gap
+ * <p>Synthetic ground truth (no oracle): a linked Conway chain with one block omitted is a gap
  * whose corruption is known by construction — no snapshot, no live node.
  */
 final class Regression_200_turbo_residue_short_fetch_gap {

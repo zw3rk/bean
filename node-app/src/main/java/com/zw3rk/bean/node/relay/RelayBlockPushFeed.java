@@ -40,8 +40,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * monitor only to swap the slot + {@code notifyAll}, never blocking the block-producer thread.
  *
  * <p><b>Thread-safety:</b> a small mutable slot guarded by {@code this}; the block-producer thread
- * {@code offer}s, many relay-client virtual threads {@code awaitNext}. Confined here, documented
- * per CLAUDE.md (mutable state kept minimal behind a clear synchronization contract). #197
+ * {@code offer}s, many relay-client virtual threads {@code awaitNext}. Confined here and kept
+ * minimal, behind a synchronization contract stated in full. #197
  * (wedge-birth RCA, lode/reports/2026-07-18-197-wedge-birth-rca.md): those relay-client waiters
  * are <em>virtual</em> threads, and a virtual thread's {@code Object.wait} pins its carrier
  * whenever the JEP 491 preempt-freeze fails (no ForkJoinPool compensation) — so the wait parks on

@@ -38,7 +38,7 @@ import org.junit.jupiter.api.Test;
  * Regression for #110 / P1.3 (leios upstream diversity — see {@code
  * lode/plan/forge-adoption-diffusion-improvement-plan.md} §P1.3).
  *
- * <p><b>Symptom.</b> The magic-164 / Musashi leios producer's "multi-peer" follow can degenerate to
+ * <p><b>Symptom.</b> The magic-164 leios producer's "multi-peer" follow can degenerate to
  * a SINGLE upstream: the on-chain Dijkstra pool-registration relays ARE parsed and fed to
  * ledger-peer discovery, but the discovery is stake-weighted ({@code sqrt(σ)}), and on a
  * from-genesis Dijkstra net the σ fold under-credits SPO stake (the P3.1 σ≈0 storm), so the sample
@@ -82,8 +82,8 @@ final class Regression_110_leios_pool_relay_discovery {
 
   @Test
   void dijkstraPoolRegistrationRelayRecordDecodesToHostPortSet() {
-    // A relays : [* relay] array mirroring what real Musashi SPOs register (ports 3010/3031 and the
-    // literal IPs seen on the live magic-164 follow, e.g. 152.53.17.13:3010):
+    // A relays : [* relay] array mirroring what real magic-164 SPOs register (ports 3010/3031 and
+    // the literal IPs seen on the live magic-164 follow, e.g. 152.53.17.13:3010):
     //   1) single_host_addr ipv4 152.53.17.13 : 3010  -> 84 00 19 0bc2 44 9835110d f6
     //   2) single_host_name "relay.spo.io" : 3031      -> 83 01 19 0bd7 6c <"relay.spo.io">
     //   3) multi_host_name  "_svc.spo.io" (SRV)        -> 82 02 6b <"_svc.spo.io">
@@ -116,7 +116,7 @@ final class Regression_110_leios_pool_relay_discovery {
 
   @Test
   void unknownFutureRelayArmIsSkippedNotFatal() {
-    // Defensive / fail-soft on the moving Musashi CDDL: an unknown relay discriminant (5) is
+    // Defensive / fail-soft on the moving magic-164 CDDL: an unknown relay discriminant (5) is
     // consumed and ignored; a following valid single_host_name still decodes.
     List<Relay> decoded = decodeRelays("82 82 05 18 63 83 01 19 0bc2 62 6869");
     assertEquals(List.of(new Relay.Host("hi", 3010)), decoded);
@@ -129,7 +129,7 @@ final class Regression_110_leios_pool_relay_discovery {
   private static final DnsResolver RESOLVER =
       relay -> {
         if (relay instanceof RelayAccessPoint.Domain d && d.name().startsWith("spo")) {
-          int n = Integer.parseInt(d.name().substring(3, 4)); // "spoN.musashi" -> N
+          int n = Integer.parseInt(d.name().substring(3, 4)); // "spoN.leios" -> N
           return List.of(new PeerAddress.Ipv4(((long) n << 24) | n, 3010)); // N.0.0.N
         }
         return List.of();
@@ -146,14 +146,14 @@ final class Regression_110_leios_pool_relay_discovery {
     return new RelayAccessPoint.Domain(h.dnsName(), h.port());
   }
 
-  private static List<PoolRelays> musashiPools() {
+  private static List<PoolRelays> magic164Pools() {
     // One σ=1 pool + three σ=0 pools — the leios from-genesis under-credit: only the first pool has
     // any draw probability under sqrt(σ) weighting, so the stake-weighted sample sees a single hub.
     return List.of(
-        new PoolRelays(Rational.of(1, 1), List.of(domainRelay("spo1.musashi", 3001))),
-        new PoolRelays(Rational.of(0, 1), List.of(domainRelay("spo2.musashi", 3010))),
-        new PoolRelays(Rational.of(0, 1), List.of(domainRelay("spo3.musashi", 3010))),
-        new PoolRelays(Rational.of(0, 1), List.of(domainRelay("spo4.musashi", 3010))));
+        new PoolRelays(Rational.of(1, 1), List.of(domainRelay("spo1.leios", 3001))),
+        new PoolRelays(Rational.of(0, 1), List.of(domainRelay("spo2.leios", 3010))),
+        new PoolRelays(Rational.of(0, 1), List.of(domainRelay("spo3.leios", 3010))),
+        new PoolRelays(Rational.of(0, 1), List.of(domainRelay("spo4.leios", 3010))));
   }
 
   @Test
@@ -161,13 +161,13 @@ final class Regression_110_leios_pool_relay_discovery {
     // Default (floor off) → the σ-collapsed sample resolves ONE ledger upstream.
     GovernorPeerProvider.GovernorPeers off =
         GovernorPeerProvider.governorPeers(
-            List.of(), musashiPools(), RESOLVER, 8, 0, new Random(3));
+            List.of(), magic164Pools(), RESOLVER, 8, 0, new Random(3));
     assertEquals(1, off.all().size(), "without the floor the follow degenerates to one upstream");
 
     // With --ledger-peer-min-distinct 5 → ≥3 (here all 4) distinct magic-164 SPO upstreams.
     GovernorPeerProvider.GovernorPeers floored =
         GovernorPeerProvider.governorPeers(
-            List.of(), musashiPools(), RESOLVER, 8, 0, new Random(3), 5);
+            List.of(), magic164Pools(), RESOLVER, 8, 0, new Random(3), 5);
     assertTrue(
         floored.all().size() >= 3,
         "the diversity floor discovers ≥3 distinct SPO relays, was " + floored.all());
@@ -178,7 +178,7 @@ final class Regression_110_leios_pool_relay_discovery {
 
   @Test
   void previewPreprodPathIsUnchangedWhenFloorOff() {
-    List<PoolRelays> pools = musashiPools();
+    List<PoolRelays> pools = magic164Pools();
     // The default overload (no minDistinct) and the explicit 0 must produce identical output — this
     // is the guard that preview/preprod (which never set --ledger-peer-min-distinct) do not shift.
     GovernorPeerProvider.GovernorPeers legacy =

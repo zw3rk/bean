@@ -64,7 +64,7 @@ import org.junit.jupiter.api.io.TempDir;
  * DURABLE (immutable) tip. An un-committed fork's blocks are therefore never folded, so a deep
  * re-anchor's {@code truncateTo} fully reverts them.
  *
- * <p><b>Scale-invariant synthetic scaling (CLAUDE.md synthetic-ground-truth).</b> The {@code
+ * <p><b>Scale-invariant synthetic scaling (synthetic ground truth, no oracle).</b> The {@code
  * k}=2160 boundary is scaled to a durable tip of slot 101: the funded output {@code X} is created
  * on the committed common ancestor (101) and spent only on the private suffix (102), above the
  * durable tip. {@code persistUpTo(101)} folds {@code X}'s creation into the runs but NOT the

@@ -1232,8 +1232,8 @@ public final class ProducerService {
                     if (spinToBoundary) {
                       // #71: sleep to spinPreBoundaryMillis BEFORE the boundary, then busy-spin the
                       // remainder for a precise wakeup — removing the Thread.sleep overshoot from
-                      // `wake`. The pre-boundary window must exceed the sleep jitter (~12 ms on
-                      // darwin-2), else the sleep itself overshoots and the spin never engages.
+                      // `wake`. The pre-boundary window must exceed the sleep jitter (~12 ms
+                      // under macOS), else the sleep itself overshoots and the spin never engages.
                       // Recompute from a FRESH now (the produce pass consumed time).
                       long sleepMs =
                           sleepBeforeSpinMillis(

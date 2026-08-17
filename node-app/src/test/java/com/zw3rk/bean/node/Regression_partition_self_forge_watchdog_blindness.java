@@ -51,7 +51,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Regression for the <b>partition self-forge watchdog blind spot</b> (observed live TWICE on
- * leios/Musashi, 2026-07): the producer is <em>partitioned</em> — peers connected, keepalives
+ * leios/magic-164, 2026-07): the producer is <em>partitioned</em> — peers connected, keepalives
  * flowing, but ZERO network blocks delivered — yet its own solo forges keep advancing the tip. The
  * live signature: {@code ⛓ followed} lines stop entirely, {@code ⚒️ forged} continues, no STALL
  * escalation; the node soloed a doomed fork ~2,400 blocks behind the real network before a manual

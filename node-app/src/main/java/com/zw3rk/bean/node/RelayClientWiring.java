@@ -36,7 +36,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Relay-egress client wiring for {@link FullNodeMain}: dials each configured {@code --relay}
  * fan-out over the AUTHENTICATED relay-egress link (serving our chain + draining forged-block
  * pushes), and — for a producer that fronts an owned relay — the startup health gate that waits for
- * the relay swarm to carry the producer tip before block production is allowed. Extracted verbatim
+ * the relay fan-out to carry the producer tip before block production is allowed. Extracted
+ * verbatim
  * from the composition root to keep {@code main()} small (REUSE-3, 2026-07-13 deep review); the
  * boot order, threads, fail-open behaviour, and objects are exactly as they were inline.
  */

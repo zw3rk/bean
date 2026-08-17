@@ -64,7 +64,7 @@ import org.junit.jupiter.api.io.TempDir;
  * everything"). {@link FromGenesisSync}'s header thread stops the pass the moment its connected peer
  * reaches <em>that peer's</em> served tip (a {@code collectUnit} that returns fewer points than
  * asked, driven by an {@code MsgAwaitReply}) — even when the requested {@code maxBlocks} (the quorum
- * {@code T−k}) is still far above it. On the live ZW3RK mainnet shadow the header connection landed
+ * {@code T−k}) is still far above it. On the live mainnet shadow the header connection landed
  * on a lagging / anycast-stale relay whose served header tip sat below the settled frontier, so the
  * pass handed off ~45k slots short of the freshest relay's {@code T−k}, stranding the tail for the
  * serial follower. The #200 fix moved the boundary and the pass's <em>peer set</em>, but not the
@@ -81,7 +81,7 @@ import org.junit.jupiter.api.io.TempDir;
  * and the pass hands off short; after it, the stream migrates across relays and reaches the quorum
  * {@code T−k}.
  *
- * <p>Synthetic ground truth (CLAUDE.md): a linked Conway chain whose settled frontier is known by
+ * <p>Synthetic ground truth (no oracle): a linked Conway chain whose settled frontier is known by
  * construction — no snapshot, no live node.
  */
 final class Regression_19_turbo_residue_header_stream_coverage {

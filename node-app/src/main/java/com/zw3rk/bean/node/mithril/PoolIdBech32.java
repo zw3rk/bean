@@ -25,9 +25,9 @@ import java.util.Optional;
  * {@code /epoch-settings} registered signers — keyed by the bech32 {@code party_id} — with bean's own
  * σ stake distribution, which {@link BeanMithrilChainObserver#stakeDistribution} keys by {@code
  * hex(poolId)} (the {@code Blake2b-224} of the pool's cold key). Bech32 is plain string plumbing, not
- * a cryptographic primitive (rule 10 is unaffected); the algorithm mirrors bean-wallet's
- * {@code core/Bech32} verbatim so the two never diverge, kept here so {@code node-app} needs no upward
- * dependency on {@code bean-wallet}.
+ * a cryptographic primitive (rule 10 is unaffected); the algorithm is a verbatim, self-contained
+ * Bech32 implementation, kept here so {@code node-app} needs no upward dependency on any other
+ * project.
  */
 public final class PoolIdBech32 {
 

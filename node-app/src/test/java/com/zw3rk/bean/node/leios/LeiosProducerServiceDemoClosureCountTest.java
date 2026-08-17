@@ -41,7 +41,7 @@ import org.junit.jupiter.api.Test;
 /**
  * The 2026-07-17 EB-fetch RCA's instrumentation defect: the {@code 🌿 leios status} line's {@code
  * EBs … received} counter incremented ONLY in the CIP-wire sink ({@code sink().ebFetched}) — the
- * demo-wire path Musashi actually runs (dedicated {@code LeiosEbFollower} connection → {@code
+ * demo-wire path magic-164 actually runs (dedicated {@code LeiosEbFollower} connection → {@code
  * LeiosRelayStore.putTxs}) was never counted, so the line read {@code received=0} across every
  * boot while closures demonstrably flowed (votes cast, certs embedded, eb-txs.dat growing). The
  * false "fetch is dead" reading triggered a full RCA.

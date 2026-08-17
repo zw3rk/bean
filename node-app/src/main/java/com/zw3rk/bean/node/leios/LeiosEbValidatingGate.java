@@ -41,9 +41,9 @@ import java.util.function.Supplier;
  * <b>Gate B — the authoritative Leios EB phase-1 validator</b> (M9.2 P2 §6.3, {@code
  * lode/plan/m9.2-authoritative-leios-eb-validation.md}). This is the focused composition helper
  * that turns bean's certified-EB fold from <em>best-effort</em> (fold the closure unvalidated) into
- * <em>authoritative-for-Musashi</em> (fold only if every transaction phase-1-validates). It is the
- * {@link EbFoldingBlockSink.ClosureValidator} the live follow loop installs on the Leios wire — the
- * one place the built-but-previously-unwired validating path (D1 {@link LedgerHandleTxApplier} over
+ * <em>authoritative on the magic-164 rules</em> (fold only if every transaction phase-1-validates).
+ * It is the {@link EbFoldingBlockSink.ClosureValidator} the follow loop installs on the Leios
+ * wire — the one place the built-but-unwired validating path (D1 {@link LedgerHandleTxApplier} over
  * O(1)-forkable {@link LedgerHandle}s → {@code DijkstraLedgerValidator}) meets the production loop.
  *
  * <h2>What it does</h2>

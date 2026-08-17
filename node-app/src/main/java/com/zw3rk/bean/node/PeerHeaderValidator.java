@@ -110,7 +110,7 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
    *
    * <ul>
    *   <li><b>OFF</b> — never compute the threshold (the σ-independent ocert/KES/VRF chain still
-   *       verifies). Mainnet (node-1) and preprod (darwin-2) run this today via the legacy {@code
+   *       verifies). The live mainnet and preprod producers run this today via the legacy {@code
    *       -Dcardano.bean.peer.leadership.off=true} alias, because the σ pipeline computed a wrong,
    *       non-deterministic stake total (the #156 self-frozen-mark drift) that only false-rejected
    *       canonical blocks and wedged the follow.
@@ -363,10 +363,9 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     }
     // Conway AND Dijkstra share the 10-field Praos header layout, so the VRF/KES/opcert/leadership
     // checks below are era-agnostic. Gating on isConway() here rejected every Dijkstra header, so
-    // on
-    // the pv-12 Musashi net the per-peer fragment never extended and the multi-peer follow adopted
-    // nothing (the committed tip froze; the single-peer HeaderMonitor is monitor-only so it did not
-    // regress). #110.
+    // on the pv-12 magic-164 net the per-peer fragment never extended and the multi-peer follow
+    // adopted nothing (the committed tip froze; the single-peer HeaderMonitor is monitor-only so it
+    // did not regress). #110.
     long slot = header.slot();
     String issuerHex = HEX.formatHex(header.issuerVkeyHash());
     long counter = header.opcertCounter();

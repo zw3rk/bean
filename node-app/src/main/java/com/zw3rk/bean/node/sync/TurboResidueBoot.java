@@ -56,7 +56,7 @@ import java.util.Map;
  *   <li><b>Single-peer ({@code --target})</b> — the nonce lives in one {@link HeaderMonitor};
  *       {@link #maybeRunSinglePeer} folds the settled headers through it as turbo stores them, so
  *       at handoff the monitor's η sits at T−k where the follower continues.
- *   <li><b>Multi-peer ({@code --peers}/{@code --ledger-peers}, the ZW3RK mainnet topology)</b> —
+ *   <li><b>Multi-peer ({@code --peers}/{@code --ledger-peers}, the mainnet producer topology)</b> —
  *       the nonce lives in per-peer {@code PeerHeaderValidator}s seeded on boot from a {@link
  *       PraosNonceCheckpoint}. {@link #maybeRunMultiPeer} therefore writes that checkpoint at T−k
  *       ({@link TurboResidueNonceCheckpoint}) so the next {@code --peers} boot seeds every

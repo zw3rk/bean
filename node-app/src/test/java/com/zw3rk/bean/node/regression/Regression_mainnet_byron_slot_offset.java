@@ -38,7 +38,7 @@ import org.junit.jupiter.api.Test;
  * refused to start (ProducerWiring "no system start configured"), the Praos HeaderMonitor never
  * armed, and mempool validity judging fell back to tip-slot.
  *
- * <p>Golden oracle: the ZW3RK pool's real cncli leadership schedule for 2026-07 — five slots whose
+ * <p>Golden oracle: a real pool's cncli leadership schedule for 2026-07 — five slots whose
  * wall-clock times are ground truth from a stock cardano-node on mainnet.
  */
 final class Regression_mainnet_byron_slot_offset {
@@ -62,7 +62,7 @@ final class Regression_mainnet_byron_slot_offset {
 
   @Test
   void cncliLeadershipScheduleRoundTripsExactly() {
-    // ZW3RK mainnet leadership schedule (cncli, 2026-07): slot ↔ wall-clock, both directions.
+    // A real mainnet leadership schedule (cncli, 2026-07): slot ↔ wall-clock, both directions.
     long[] slots = {192_908_848L, 192_909_203L, 193_106_272L, 193_108_871L, 193_205_326L};
     String[] times = {
       "2026-07-19T15:32:19Z",

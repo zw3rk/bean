@@ -38,7 +38,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Regression — the ~28-minute producer restart re-fold (lode/research/consensus/fast-restart-rca.md;
- * live: ZW3RK mainnet producer node-1, 2026-07-20).
+ * live: mainnet producer node-1, 2026-07-20).
  *
  * <p><b>The bug.</b> On a snapshot-bootstrapped producer, #157 fresh-folds the UTxO sink to the
  * SNAPSHOT (σ is not persisted, so resuming the overlay ahead of it desyncs σ). The single-peer

@@ -36,7 +36,7 @@ import org.junit.jupiter.api.Test;
  * false} — no ChainSync message for &gt; {@code NETWORK_TIP_FRESH_MILLIS}, exactly what happens on
  * a low-density net where peers sit silent in {@code await-reply} through a 70-180 s block gap)
  * <b>and</b> bean's tip trails wall-clock by more than {@link
- * ForgeSyncGate#MAX_SLOTS_BEHIND_WALLCLOCK} (90), it refused to lead. But on Musashi (f=0.05, 1 s
+ * ForgeSyncGate#MAX_SLOTS_BEHIND_WALLCLOCK} (90), it refused to lead. But on magic-164 (f=0.05, 1 s
  * slots) a leader slot landing &gt; 90 s into a <em>normal</em> gap satisfies both while bean IS at
  * the true tip — no peer holds a higher block — so a winnable forge was skipped every long gap.
  * #177 fixed exactly this class for the {@code TIP_TOO_STALE} floor (it now gates on {@link

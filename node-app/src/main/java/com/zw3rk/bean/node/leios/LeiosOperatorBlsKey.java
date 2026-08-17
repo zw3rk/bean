@@ -63,7 +63,7 @@ import java.util.regex.Pattern;
  *
  * <h2>Where bean reads it from, and why</h2>
  *
- * bean runs many pools in one process (20 on Musashi), each from its own {@code --pool-keys}
+ * bean runs many pools in one process (20 on magic-164), each from its own {@code --pool-keys}
  * directory, whereas upstream's {@code --shelley-bls-key} is a single file for a single producer
  * ("we vote with the first set of credentials that carries a BLS key"). A single global option
  * therefore cannot express bean's case: each pool registers its <em>own</em> {@code leios_key}

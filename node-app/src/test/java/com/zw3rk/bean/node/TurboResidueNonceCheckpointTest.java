@@ -49,7 +49,7 @@ import org.junit.jupiter.api.io.TempDir;
  * PraosNonceCheckpoint} at T−k, so a {@code --peers} boot seeds every validator + {@code
  * LiveEpochNonce} at the handoff η <em>exactly as if it had followed serially to T−k</em>.
  *
- * <p>Synthetic ground truth (CLAUDE.md): a hand-built linked Conway chain whose η at every point is
+ * <p>Synthetic ground truth (no oracle): a hand-built linked Conway chain whose η at every point is
  * derivable by folding the same headers, so the checkpoint's η is checked against a straight-line
  * reference fold — no snapshot, no live node.
  */

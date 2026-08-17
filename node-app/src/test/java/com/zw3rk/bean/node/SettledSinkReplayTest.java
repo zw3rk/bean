@@ -44,8 +44,8 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * Fast-restart RCA (lode/research/consensus/fast-restart-rca.md) — a snapshot-bootstrapped node must
  * advance its live UTxO + σ sink from the LOCAL settled chain on restart, at disk speed, rather than
- * network-re-following the whole post-snapshot residue (~28 min, ~23 slots/s live on the ZW3RK
- * mainnet producer, 2026-07-20).
+ * network-re-following the whole post-snapshot residue (~28 min, ~23 slots/s live on the mainnet
+ * producer, 2026-07-20).
  *
  * <p>The settled chain IS persisted (the {@link ChainDb} settler drains the beyond-k backlog to the
  * {@link ImmutableDb}); the defect is that #157 resets the UTxO sink to the snapshot and the follow
@@ -199,7 +199,7 @@ final class SettledSinkReplayTest {
       serialHasA0 = serial.liveView().containsKey(a0);
       serialHasB0 = serial.liveView().containsKey(b0);
     }
-    // Hand-computed ground truth (CLAUDE.md — synthetic truth over an oracle): A spends the funding
+    // Hand-computed ground truth (synthetic truth in place of an oracle): A spends the funding
     // and creates A0; B spends A0 and creates B0. So funding + A0 are spent, only B0 is live.
     assertFalse(serialHasFunding, "control: funding spent by A");
     assertFalse(serialHasA0, "control: A0 spent by B");

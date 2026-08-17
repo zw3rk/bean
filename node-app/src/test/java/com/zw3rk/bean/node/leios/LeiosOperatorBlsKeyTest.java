@@ -163,8 +163,8 @@ final class LeiosOperatorBlsKeyTest {
    */
   @Test
   void perPoolKeysAreIndependent(@TempDir Path root) throws IOException {
-    Path a = Files.createDirectories(root.resolve("BEAN1"));
-    Path b = Files.createDirectories(root.resolve("BEAN2"));
+    Path a = Files.createDirectories(root.resolve("pool-a"));
+    Path b = Files.createDirectories(root.resolve("pool-b"));
     new LeiosOperatorBlsKey(BigInteger.valueOf(11))
         .writeTo(a.resolve(LeiosOperatorBlsKey.FILE_NAME));
     new LeiosOperatorBlsKey(BigInteger.valueOf(22))

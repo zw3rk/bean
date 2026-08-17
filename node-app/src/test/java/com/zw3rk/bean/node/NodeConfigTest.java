@@ -99,11 +99,11 @@ final class NodeConfigTest {
         NodeConfig.parse(
             new String[] {
               "--relay-health",
-              "149.248.207.219:3003,relay2.example:3003",
+              "192.0.2.10:3003,relay2.example:3003",
               "--relay-health-timeout-seconds",
               "45"
             });
-    assertEquals(List.of("149.248.207.219:3003", "relay2.example:3003"), c.relayHealth());
+    assertEquals(List.of("192.0.2.10:3003", "relay2.example:3003"), c.relayHealth());
     assertEquals(45, c.relayHealthTimeoutSeconds());
   }
 
@@ -476,12 +476,12 @@ final class NodeConfigTest {
     // The exact leios wiring: a producer that owns a --relay. Without the flag the default gate
     // (producerMode && relays.isEmpty()) disables abandon (the ~99% orphan bug); the flag forces
     // it.
-    String[] relayed = {"--producer", "--relay", "149.248.207.219:4003"};
+    String[] relayed = {"--producer", "--relay", "192.0.2.10:4003"};
     assertFalse(
         NodeConfig.parse(relayed).abandonOwnForkAtEqualHeight(),
         "a relayed producer without the flag keeps the strict tiebreak (preview/preprod)");
     String[] relayedWithFlag = {
-      "--producer", "--relay", "149.248.207.219:4003", "--abandon-equal-height-fork"
+      "--producer", "--relay", "192.0.2.10:4003", "--abandon-equal-height-fork"
     };
     assertTrue(
         NodeConfig.parse(relayedWithFlag).abandonOwnForkAtEqualHeight(),
@@ -501,33 +501,33 @@ final class NodeConfigTest {
         "a follower never abandons even with the flag");
   }
 
-  // --- --pooltool-api-key / --pooltool-node-id / --pooltool-platform (native sendmytip) --------
+  // --- --tip-sink-api-key / --tip-sink-node-id / --tip-sink-platform (native tip reporting) -----
 
   @Test
-  void pooltoolFlagsDefaultToOffWithABeanPlatform() {
-    // (−) no flag ⇒ no api key ⇒ FullNodeMain's gate never constructs a PoolToolReporter (no
-    // pooltool traffic). Assumes the operator env is unset, as in CI.
+  void tipSinkFlagsDefaultToOffWithABeanPlatform() {
+    // (−) no flag ⇒ no api key ⇒ FullNodeMain's gate never discovers a sink provider and never
+    // publishes a tip event. Assumes the operator env is unset, as in CI.
     Assumptions.assumeTrue(
-        System.getenv("BEAN_POOLTOOL_API_KEY") == null,
-        "BEAN_POOLTOOL_API_KEY is set in this environment; skipping the default-off assertion");
+        System.getenv("BEAN_TIP_SINK_API_KEY") == null,
+        "BEAN_TIP_SINK_API_KEY is set in this environment; skipping the default-off assertion");
     NodeConfig c = NodeConfig.parse(new String[] {"--network", "preview"});
-    assertNull(c.pooltoolApiKey(), "omitted ⇒ reporting stays off");
-    assertNull(c.pooltoolNodeId(), "omitted ⇒ nodeId is unset (PoolTool treats it as reserved)");
-    assertEquals("bean", c.pooltoolPlatform(), "default platform label");
+    assertNull(c.tipSinkApiKey(), "omitted ⇒ reporting stays off");
+    assertNull(c.tipSinkNodeId(), "omitted ⇒ nodeId is unset; a sink that ignores it sees nothing");
+    assertEquals("bean", c.tipSinkPlatform(), "default platform label");
   }
 
   @Test
-  void parsesThePooltoolFlags() {
+  void parsesTheTipSinkFlags() {
     NodeConfig c =
         NodeConfig.parse(
             new String[] {
-              "--pooltool-api-key", "00000000-0000-4000-8000-000000000000",
-              "--pooltool-node-id", "test-node-id",
-              "--pooltool-platform", "cardano-bean"
+              "--tip-sink-api-key", "00000000-0000-4000-8000-000000000000",
+              "--tip-sink-node-id", "test-node-id",
+              "--tip-sink-platform", "cardano-bean"
             });
-    assertEquals("00000000-0000-4000-8000-000000000000", c.pooltoolApiKey());
-    assertEquals("test-node-id", c.pooltoolNodeId());
-    assertEquals("cardano-bean", c.pooltoolPlatform());
+    assertEquals("00000000-0000-4000-8000-000000000000", c.tipSinkApiKey());
+    assertEquals("test-node-id", c.tipSinkNodeId());
+    assertEquals("cardano-bean", c.tipSinkPlatform());
   }
 
   // --- A-HIGH-15: a blank comma-list flag must never silently re-route the node ----------------

@@ -24,7 +24,7 @@ import org.junit.jupiter.api.Test;
 /**
  * Regression for #177 — the FOLLOW-STALL RECOVERY half, <b>after the peer-ahead-by-height
  * recalibration</b>. The first #177 fix keyed the fast watchdog on the frozen tip being far behind
- * WALL-CLOCK; on the low-density leios/Musashi net (f=0.05, 1 s slots ⇒ 70-180 s block gaps) a
+ * WALL-CLOCK; on the low-density leios/magic-164 net (f=0.05, 1 s slots ⇒ 70-180 s block gaps) a
  * current head is legitimately 45+ slots behind wall-clock between EVERY normal block, so the
  * watchdog mis-fired on ordinary inter-block gaps and its {@code forceReconnectAll()} thrash WEDGED
  * the follow (the tip stuck at 3251978, falling ever-further behind, reconnecting every ~45 s

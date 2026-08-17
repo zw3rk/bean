@@ -48,7 +48,8 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * The <b>handoff-parity soak</b> — the acceptance gate for the TURBO snapshot-residue catch-up on
  * the multi-peer ({@code --peers}) producer path (lode/plan/turbo-snapshot-residue.md, risk 2).
- * Synthesised offline per CLAUDE.md §"Synthesize soaks": it replays a settled span through the FULL
+ * Synthesised offline so the evidence is reproducible in CI rather than a one-off operational
+ * result: it replays a settled span through the FULL
  * production turbo path — {@link ResidueLedgerStore} advance → {@link TurboResidueNonceCheckpoint}
  * write at T−k → the multi-peer-style resume that seeds a fresh {@link PeerHeaderValidator} from
  * the checkpoint — and asserts byte-equality of the ChainDb tip, the LSM UTxO point, and the epoch

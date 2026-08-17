@@ -64,7 +64,7 @@ import java.util.function.LongSupplier;
  * <em>still-evolving candidate</em> a reorg perturbs <b>becomes the next epoch's η when it
  * freezes</b>: a reorg inside the candidate window (before the ⌈4k/f⌉ freeze slot) left the losing
  * branch's VRF contributions folded forever while the idempotency guard dropped the winning
- * branch's blocks at slots ≤ the losing tip. That corrupted the live Musashi producer's η₁₇ (14
+ * branch's blocks at slots ≤ the losing tip. That corrupted the live magic-164 producer's η₁₇ (14
  * in-window reorgs, 63 forged-then-orphaned own blocks) — every epoch-17 VRF proof was invalid
  * against the network's η and all 187 post-boundary forges were orphaned. A rollback deeper than
  * the undo-log (only the operator-trusted deep re-anchor, LF-2) falls back to a full refold of the

@@ -52,7 +52,7 @@ import org.junit.jupiter.api.io.TempDir;
  * happily applies the later suffix). The chain store permanently LEADS the derived sinks — the very
  * invariant the σ-drift #35 rollback in {@link ReorgCoordinator} exists to protect.
  *
- * <p>Live evidence (leios, bundle b3bc02782): bean forged canonical Musashi block 51922 (slot
+ * <p>Live evidence (leios, bundle b3bc02782): bean forged canonical magic-164 block 51922 (slot
  * 1225866, hash {@code 98554b11a437bfd0…}) carrying the operator's 10-tx flood
  * ({@code 4271ceb8… … 99cf2cfa…}, root {@code 7dc7c053…#0}); the network adopted and built on it;
  * yet 30+ minutes later bean's own {@code query utxo} still showed the root UNSPENT and N2C

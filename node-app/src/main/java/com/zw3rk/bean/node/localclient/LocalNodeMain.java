@@ -37,7 +37,7 @@ import java.util.List;
  * (defaults {@code db/node.socket}, Preview magic {@code 2}, strict). It logs each accepted
  * transaction id and blocks until interrupted; the full node ({@code ForgeServeMain}) wires the
  * same {@link NodeToClientServer} alongside forging and N2N diffusion. {@code --admission-mode
- * lenient} additionally logs invalid/malformed submissions (the passive-sentry door) instead of
+ * lenient} additionally logs invalid/malformed submissions (the passive-observer door) instead of
  * dropping them — still never admitting them to the forge/diffuse set.
  */
 public final class LocalNodeMain {
@@ -70,7 +70,7 @@ public final class LocalNodeMain {
     Mempool mempool = Mempool.witnessesValid(DEFAULT_MEMPOOL_BYTES);
     mempool.setAdmissionMode(admissionMode);
     if (admissionMode == AdmissionMode.LENIENT) {
-      // Sentry mode: surface every invalid/malformed submission instead of dropping it silently
+      // Observing mode: surface every invalid/malformed submission instead of dropping it silently
       // (still never admitting it to the forge/diffuse set).
       HexFormat h = HexFormat.of();
       mempool.observe(

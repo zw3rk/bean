@@ -228,7 +228,7 @@ final class Regression_204_leios_eb_closure_account_pass {
   void undecodableEntryDoesNotBreakThePass(@TempDir Path dir) throws Exception {
     byte[] input = filled(32, 0xAB);
     byte[] tx = withdrawTx(input, BALANCE, 1_330_000, 170_000);
-    byte[] synthetic = {(byte) 0xFF, 0x00, 0x01}; // Musashi-style payload: skipped by the fold
+    byte[] synthetic = {(byte) 0xFF, 0x00, 0x01}; // magic-164-style payload: skipped by the fold
 
     try (LsmUtxoStore store = settled(dir, Map.of(input, 1_000_000L))) {
       LeiosEbValidatingGate gate = gate(store, view(BALANCE));

@@ -27,7 +27,7 @@ import org.junit.jupiter.api.Test;
 /**
  * Regression for #177 (Fix 3): a follow-stall {@link MultiPeerFollower#forceReconnectAll()} must
  * NEVER tear down the producer's outbound {@code --relay} EGRESS (the diffusion dial-in to the
- * relay's upstream-listen port, e.g. 149.248.207.219:4003). During the wedge the fast watchdog
+ * relay's upstream-listen port, e.g. 192.0.2.10:4003). During the wedge the fast watchdog
  * reconnect-thrashed while the leios egress was observed DOWN 840 s; a follow recovery that also
  * killed the egress would double the damage (no blocks pulled AND no blocks diffused).
  *

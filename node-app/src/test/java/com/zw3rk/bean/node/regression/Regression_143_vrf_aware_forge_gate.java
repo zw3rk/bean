@@ -47,7 +47,7 @@ import org.junit.jupiter.api.Test;
  * disagree: bean keeps forging when its own VRF <em>wins</em> the tie and abandons only when it
  * <em>loses</em>.
  *
- * <p><b>Synthetic ground truth</b> (per the CLAUDE.md guidance): over a corpus of equal-height fork
+ * <p><b>Synthetic ground truth</b> (no oracle): over a corpus of equal-height fork
  * pairs with hand-chosen VRF/opcert/slot geometry, the gate's skip/forge decision is asserted
  * <em>byte-exact against {@code ChainOrder.preferCandidate}</em> — the winner is known by
  * construction, no external oracle. RED against the height-only gate (which forges through the

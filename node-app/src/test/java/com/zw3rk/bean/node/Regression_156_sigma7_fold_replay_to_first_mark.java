@@ -99,7 +99,8 @@ import org.junit.jupiter.api.io.TempDir;
  * stake over all credentials and the indexed-output count are sampled per block, so a discrete jump
  * with no duplicate produce is equally visible (and equally attributable to one block).
  *
- * <p><b>Evidence, never committed</b> (CLAUDE.md). {@code -Dbean.evidence.dir=<dir>} holding
+ * <p><b>Evidence, never committed</b> — raw chain evidence stays outside the repository. {@code
+ * -Dbean.evidence.dir=<dir>} holding
  * {@code boot-<slot>/{state,tables}}, {@code immutable/} (a read-only copy of node-1's own settled
  * chain store) and {@code mithril-csd/epoch-<E>.json}. Self-skips without them.
  *

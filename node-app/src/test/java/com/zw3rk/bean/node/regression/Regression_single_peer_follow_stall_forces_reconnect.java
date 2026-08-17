@@ -61,7 +61,7 @@ import org.junit.jupiter.api.io.TempDir;
  * connection is up, it force-closes the bearer. That throws in the blocked {@code receiveNext()} →
  * the follow's {@code catch} → a short backoff → reconnect + {@code findIntersect} re-anchor.
  *
- * <p>Harness (no network, no oracle — CLAUDE.md synthetic ground truth): a loopback {@link
+ * <p>Harness (no network, no oracle — synthetic ground truth): a loopback {@link
  * ServerSocket} "upstream" completes the handshake, keeps answering KeepAlive (so the bearer stays
  * <em>healthy</em> — isolating the stall to ChainSync, exactly the keepalive-masked wedge), and
  * serves ChainSync from an idle reader that intersects then holds the reply open at the tip

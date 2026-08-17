@@ -45,7 +45,7 @@ import org.junit.jupiter.api.io.TempDir;
  * Regression for #137 — the two from-genesis η/σ correctness defects that starve a snapshot-less
  * (magic-164 Leios) producer of correct consensus state, so it forges on a stale/forked parent and
  * orphans (the deep win-rate driver behind the 90%-adoption goal). Both are pinned by <b>synthetic
- * ground truth</b> (CLAUDE.md): the inputs are constructed so the expected η / σ is known by
+ * ground truth</b> (no oracle): the inputs are constructed so the expected η / σ is known by
  * construction — no external oracle.
  *
  * <p><b>Part 1 — the {@code no_eta} boundary-window veto.</b> {@link

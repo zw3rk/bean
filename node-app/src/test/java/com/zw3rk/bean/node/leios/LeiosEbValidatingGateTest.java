@@ -126,7 +126,7 @@ final class LeiosEbValidatingGateTest {
       LeiosEbValidatingGate gate =
           new LeiosEbValidatingGate(() -> base, LeiosEbValidatingGate.Mode.ENFORCE);
 
-      // A synthetic Musashi-style payload that hash-verifies but is not a Conway/Dijkstra tx: it
+      // A synthetic magic-164-style payload that hash-verifies but is not a Conway/Dijkstra tx: it
       // must be SKIPPED (as the live fold does, #172-B), not rejected — else settled history that
       // carries such payloads would false-reject even in enforce mode.
       EbFoldingBlockSink.Verdict v =

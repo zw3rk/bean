@@ -23,7 +23,7 @@ import com.zw3rk.bean.node.ForgeSyncGate.ForgeAction;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression for task #114 — the magic-164 "Musashi" Leios producer forged blocks that ORPHANED,
+ * Regression for task #114 — the magic-164 Leios producer forged blocks that ORPHANED,
  * and the {@code --forge-veto} that was supposed to catch exactly this shape <b>fails open on the
  * single-peer {@code --target} follow</b> so it never fires.
  *

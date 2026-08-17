@@ -46,7 +46,7 @@ import java.util.Locale;
  *
  * <p><b>Wall-clock liveness backstop (#68).</b> The announced network tip is a <em>running max</em>
  * ({@link LiveEpochNonce#observeNetworkTip}); when the follow stalls, no fresh RollForward arrives
- * and that max <em>freezes</em> — at the BEAN6 4400466 wedge it froze at bean's own tip, so {@code
+ * and that max <em>freezes</em> — at the 4400466 wedge it froze at bean's own tip, so {@code
  * networkTip - beanTip = 0} read as "caught up" and bean forged on a 404-slot-stale tip (an instant
  * orphan that then wedged the node). A frozen max is indistinguishable from "level with the
  * network" on the announced-tip axis alone. So the gate adds a second, independent axis: if the
@@ -57,7 +57,7 @@ import java.util.Locale;
  *
  * <p><b>FORGE-3.</b> That wall-clock backstop is additionally gated on the validated
  * peer-ahead-by-height signal ({@link #behindNetworkByHeight}): on a low-density net
- * (leios/Musashi: f=0.05, 70-180 s gaps) the signal legitimately goes stale between blocks and a
+ * (leios/magic-164: f=0.05, 70-180 s gaps) the signal legitimately goes stale between blocks and a
  * current head is legitimately far behind wall-clock even when it IS the true tip, so a stale
  * signal + wall-clock lag with <em>no peer ahead</em> is a normal gap, not a blind follow — bean
  * must still forge. The backstop fires only when a validated peer really is higher, mirroring the
@@ -79,7 +79,7 @@ public final class ForgeSyncGate {
    * its tip is within this many slots of <em>wall-clock</em>. Larger than {@link #MAX_SLOTS_BEHIND}
    * — a healthy tip already trails wall-clock by roughly one block interval (~20–40 slots on
    * Preview) plus reorg jitter, so this must clear that to avoid spurious skips — yet far below a
-   * stall (the BEAN6 wedge sat 404 slots behind wall-clock). A genuine network-wide quiet stretch
+   * stall (the 4400466 wedge sat 404 slots behind wall-clock). A genuine network-wide quiet stretch
    * longer than this with no peer announcement yields a skipped slot, never a born-orphan.
    */
   static final long MAX_SLOTS_BEHIND_WALLCLOCK = 90;
@@ -138,7 +138,10 @@ public final class ForgeSyncGate {
    * equal height via {@link ChainOrder#preferCandidate}.
    */
   public record BestCandidateTip(SelectView view, byte[] tipHash) {
-    /** Defensive copy — the identity hash is a byte array (see the CLAUDE.md byte[] rule). */
+    /**
+     * Defensive copy: a record carrying {@code byte[]} must copy on the way in, so a caller
+     * mutating its own array cannot rewrite a constructed value.
+     */
     public BestCandidateTip {
       tipHash = tipHash.clone();
     }
@@ -262,7 +265,7 @@ public final class ForgeSyncGate {
    *
    * <p><b>Why the floor is height-based, not wall-clock.</b> The original #177 floor used {@link
    * #tipTooStaleToForge}: a tip more than {@code --forge-max-slots-behind} slots behind wall-clock
-   * was skipped. That is <em>miscalibrated for a low-density net</em> (leios/Musashi: f=0.05, 1 s
+   * was skipped. That is <em>miscalibrated for a low-density net</em> (leios/magic-164: f=0.05, 1 s
    * slots ⇒ 70-180 s block gaps): a <b>current head</b> is legitimately many slots behind
    * wall-clock even when it is the true tip, so the wall-clock floor skipped legitimate forges
    * every gap (fewer blocks = worse). The correct "we are behind" signal is not the clock but the
@@ -690,7 +693,7 @@ public final class ForgeSyncGate {
    * always trusted evidence bean is behind. But the second, wall-clock axis (a stale signal + a tip
    * trailing wall-clock) now fires only when {@code behindNetworkByHeight} also holds.
    *
-   * <p><b>Why.</b> On a low-density net (leios/Musashi: f=0.05, 1 s slots ⇒ 70-180 s block gaps)
+   * <p><b>Why.</b> On a low-density net (leios/magic-164: f=0.05, 1 s slots ⇒ 70-180 s block gaps)
    * the signal legitimately goes stale between blocks (peers sit silent in {@code await-reply}) and
    * a <em>current head</em> is legitimately far behind wall-clock — even when it IS the true tip.
    * So the wall-clock axis alone is not evidence of a blind/stalled follow: a stale signal with no

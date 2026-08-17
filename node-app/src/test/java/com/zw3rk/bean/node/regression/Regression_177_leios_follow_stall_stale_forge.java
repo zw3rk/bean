@@ -29,14 +29,14 @@ import com.zw3rk.bean.node.NodeConfig.ForgeVetoMode;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression for #177 — the leios (magic-164 "Musashi") FOLLOW-STALL → STALE-FORGE gate, <b>after
+ * Regression for #177 — the leios (magic-164) FOLLOW-STALL → STALE-FORGE gate, <b>after
  * the peer-ahead-by-height recalibration</b> (the first #177 fix used a raw wall-clock slot floor
  * that MISCALIBRATED for the low-density net and was actively WEDGING the producer).
  *
  * <p><b>Why the original wall-clock floor was wrong.</b> leios runs {@code --forge-veto off}, so
  * {@code ForgeSyncGate.legacyForgeSkip} governs. The first #177 fix added an UNCONDITIONAL floor:
  * skip when bean's tip is &gt; {@code --forge-max-slots-behind} (45) slots behind wall-clock. But
- * on Musashi (f=0.05, 1 s slots ⇒ 70-180 s block gaps) a <b>current head</b> is legitimately 45+
+ * on magic-164 (f=0.05, 1 s slots ⇒ 70-180 s block gaps) a <b>current head</b> is legitimately 45+
  * slots behind wall-clock between EVERY normal block — even when it IS the true tip. So the floor
  * skipped <em>legitimate</em> forges every gap (fewer blocks = worse), the exact symptom of the
  * wedge.

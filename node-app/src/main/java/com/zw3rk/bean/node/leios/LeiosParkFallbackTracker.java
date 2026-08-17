@@ -38,7 +38,7 @@ import java.util.function.LongSupplier;
  * generic reconnect: it rolls back the chain store + ledger, reconnects, re-anchors via {@code
  * findIntersect}, and <b>re-fetches the SAME CertRB → parks again → forever</b> ({@code
  * NodeFollower.follow}'s {@code catch (RuntimeException) → reconnect} path). Post-#131/Option-E this
- * only fires on a <em>genuinely-invalid</em> certified EB, but on Musashi's {@code trustNoVerify}
+ * only fires on a <em>genuinely-invalid</em> certified EB, but on magic-164's {@code trustNoVerify}
  * net that is a non-zero tail with a severe, no-auto-recovery consequence on a live producer. The
  * park preserves the enforce benefit (refuse to fold divergent state, give the network/operator time
  * to resolve) only for a bounded first window; past it, staying live matters more than refusing the

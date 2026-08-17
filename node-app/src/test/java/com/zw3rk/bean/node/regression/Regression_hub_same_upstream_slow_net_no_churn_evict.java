@@ -26,7 +26,7 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression — the residual ~1–5 block tip lag on the hub-and-spoke Musashi/leios net (the
+ * Regression — the residual ~1–5 block tip lag on the hub-and-spoke magic-164/leios net (the
  * follow-on to #110). After #110 the multi-peer follow ADVANCES, but it still trailed the tip by a
  * few blocks with repeated {@code [multipeer] fast-evict N slow/silent peer(s) (behind the field)}
  * churn.

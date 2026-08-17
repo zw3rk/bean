@@ -32,7 +32,7 @@ import org.junit.jupiter.api.Test;
  * Regression #172-B — the Leios Endorser-Block UTxO fold must accept the <b>standalone-transaction
  * wire form</b> and must never let one un-decodable EB payload tear down the follow loop.
  *
- * <p><b>The bug (proven live on magic-164 "Musashi").</b> Bean followed {@code
+ * <p><b>The bug (proven live on magic-164).</b> Bean followed {@code
  * leios-node.play.dev.cardano.org:3001} and folded each adopted ranking block's fetched
  * Endorser-Block transactions into the UTxO ({@link UtxoBlockDiff#of(ConwayBlockBody, List)} →
  * {@code applyEndorserTx}). That path decoded each EB tx with {@code ConwayTx.decodeBody} — which

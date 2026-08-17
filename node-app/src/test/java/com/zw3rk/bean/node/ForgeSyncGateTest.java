@@ -90,7 +90,7 @@ final class ForgeSyncGateTest {
         "no tip but a network tip IS known (even slot 0) ⇒ behind, must catch up");
   }
 
-  // ---- #68: wall-clock liveness backstop (the BEAN6 4400466 frozen-running-max wedge) -----------
+  // ---- #68: wall-clock liveness backstop (the 4400466 frozen-running-max wedge) -----------
 
   @Test
   void frozenRunningMaxTipWhileFarBehindWallClockMustSkip() {

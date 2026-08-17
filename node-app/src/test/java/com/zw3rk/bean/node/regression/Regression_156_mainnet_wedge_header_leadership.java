@@ -64,12 +64,12 @@ import org.junit.jupiter.api.Test;
  *
  * <p><b>Evidence, not fixtures.</b> The header is real mainnet chain data read out of a copy of
  * node-1's own {@link com.zw3rk.bean.storage.ImmutableDb} segments, so it is <em>not</em>
- * committed here (CLAUDE.md: never commit captures or raw evidence). Point {@code
+ * committed here — captures and raw evidence never enter the repository. Point {@code
  * -Dbean.evidence.dir=<dir>} at a directory holding the segment files and the test runs; without
  * it, it skips. Reproduce the directory with:
  *
  * <pre>{@code
- * rsync -a node:/home/zw3rk/bean-db/node/immutable/ ~/bean-156-evidence/immutable/
+ * rsync -a node.example.com:/srv/bean-db/node/immutable/ ~/bean-156-evidence/immutable/
  * ./gradlew :node-app:test --tests '*Regression_156_mainnet_wedge_header_leadership' \
  *     -Dbean.evidence.dir=$HOME/bean-156-evidence
  * }</pre>

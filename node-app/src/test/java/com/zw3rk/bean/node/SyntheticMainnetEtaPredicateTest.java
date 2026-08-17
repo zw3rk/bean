@@ -32,7 +32,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * <b>Offline synthesis of the HE-E5 mainnet header-enforce accept predicate</b> — the "synthesize
- * the soak first" companion (CLAUDE.md §"Synthesize soaks") to {@link
+ * the soak first" companion to {@link
  * SyntheticMainnetEnforceSoakIT}.
  *
  * <p>The full production {@link HeaderMonitor} in enforce mode cannot be driven with synthetic
