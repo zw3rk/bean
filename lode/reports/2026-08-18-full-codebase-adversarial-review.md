@@ -413,13 +413,26 @@ it on trust cost four findings.
 - **-21** UTxO runs carry no integrity metadata — local-corruption class, needs a checksum format.
 - **-23** from-genesis mempool pparams frozen at genesis — scope-bounded to the create-testnet-data/leios family.
 - **-26** enacted `TreasuryWithdrawals` never move the pot — a ledger-accounting feature, not a patch.
-- **-28** already recorded by this report as a deliberate documented residual, not a defect to fix.
-- **-30** confirmed real and upstream-verified (`Conway/Translation.hs:162-172` drops pending
-  proposals at the hard fork), but it cannot be gated on `firstRatifyEpoch`: that field means "the
-  epoch enactment is ARMED from", which callers also use as a plain seeding cursor. Gating on it
-  discarded a legitimately in-force main-window update and failed
-  `Regression_amed09_preconway_ppu_adoption_boundary`. Needs the hard-fork epoch modelled separately
-  from the arming epoch — the same missing representation as -41.
+- **-28** the only finding left open, and deliberately. This report already designates it a
+  documented fail-closed residual rather than a defect to fix, and that stands — but one correction:
+  the semantics are **not** unspecified upstream. At the pinned rev the Dijkstra era carries a full
+  sub-transaction rule family (`SubLedger`, `SubLedgers`, `SubUtxo`, `SubUtxow`, `SubCerts`,
+  `SubDeleg`, `SubGovCert`) and `Rules/Ledger.hs` defines the drain failures directly
+  (`DijkstraIncompleteWithdrawals`, `DijkstraWithdrawalsMissingAccounts`). The parent/sub ordering
+  bean is missing is what `SUBLEDGERS` sequences. That pointer is now recorded at the refusal site so
+  it is not rediscovered.
+
+  It stays a refusal because the failure directions are asymmetric: refusing costs a network-valid EB
+  a body-only fold (bounded liveness, MONITOR by default), while an ordering implemented from a guess
+  would ADMIT withdrawals unchecked — the defect class #204 exists to close. Narrowing it the way -29
+  was narrowed is not available either: a sub-transaction's certificates can deregister the very
+  account a parent withdrawal drains, so even the parent-only case is undecidable without the
+  ordering.
+- **-30** **CLOSED.** The hard-fork epoch did not need modelling — the ERA IS ON THE BLOCK.
+  `MultiEraStakingReplay` already decodes `SegwitBlock.era()` on every fold, so the fork is the epoch
+  of the first Conway-era block: no configuration, and impossible to confuse with an operator's
+  arming choice. Gating on `firstRatifyEpoch` was the mistake (it is also used as a plain seeding
+  cursor, which is why it failed `Regression_amed09_preconway_ppu_adoption_boundary`).
 - **-42** partly closed by the `-06` fix (`classifyData` now fails loudly). The remaining half — `UplcFlatDecoder` storing `con data` bytes unvalidated — is a materially larger decode-time change.
 
 ### Lows

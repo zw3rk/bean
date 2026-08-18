@@ -368,6 +368,23 @@ public final class DijkstraLedgerValidator {
   /**
    * #204: refuse a withdrawal on the sub-transaction path, where the drain rule cannot yet be
    * evaluated. See the call site for why this is a refusal rather than a silent skip.
+   *
+   * <p><b>BEAN-AR-20260818-28 — where to start when implementing this.</b> The semantics are NOT
+   * unspecified upstream, which is worth recording because the refusal reads as if they were. At
+   * bean's pinned cardano-ledger rev {@code 9edd1c66} the Dijkstra era carries a full sub-transaction
+   * rule family — {@code Rules/SubLedger.hs}, {@code SubLedgers.hs}, {@code SubUtxo.hs}, {@code
+   * SubUtxow.hs}, {@code SubCerts.hs}, {@code SubDeleg.hs}, {@code SubGovCert.hs} — and {@code
+   * Rules/Ledger.hs} defines the drain failures directly ({@code DijkstraIncompleteWithdrawals},
+   * {@code DijkstraWithdrawalsMissingAccounts}) alongside {@code DijkstraSubLedgersFailure}. The
+   * parent/sub ordering this refusal is missing is exactly what {@code SUBLEDGERS} sequences.
+   *
+   * <p>It stays a refusal because porting that family is a feature, not a patch, and the failure
+   * directions are asymmetric: refusing costs a network-valid EB a body-only fold (bounded liveness,
+   * MONITOR by default), while an ordering implemented from a guess would ADMIT withdrawals
+   * unchecked — precisely the defect class #204 exists to close. Narrowing it the way
+   * BEAN-AR-20260818-29 narrowed the pool-registration carve-out is not available either: a
+   * sub-transaction's certificates can deregister the very account a parent withdrawal drains, so
+   * even the parent-only case is undecidable without the ordering.
    */
   private static void requireNoUncheckedWithdrawals(Transaction tx, String level) {
     if (!tx.withdrawalEntries().isEmpty()) {
