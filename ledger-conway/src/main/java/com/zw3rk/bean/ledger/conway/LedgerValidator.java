@@ -547,7 +547,32 @@ public final class LedgerValidator {
     recordGovernanceEffects(tx);
   }
 
-  /** M5: Evaluate phase-2 Plutus scripts (validRange in POSIX when {@code slotTime} is wired). */
+  /**
+   * M5: Evaluate phase-2 Plutus scripts (validRange in POSIX when {@code slotTime} is wired).
+   *
+   * <p><b>BEAN-AR-20260818-41: the protocol major below is a CONSTANT, and it cannot honestly be
+   * made otherwise yet.</b> Script costing depends on it — at PV10 a V3 script must be costed under
+   * cost-model variant C, at PV11 under E — so a wrong value mis-costs scripts and false-rejects
+   * budget-marginal ones at admission.
+   *
+   * <p>Neither available source is the right one:
+   *
+   * <ul>
+   *   <li>{@link ProtocolParams} does not carry a protocol version at all, so the ledger state bean
+   *       validates against simply does not know it.
+   *   <li>The block header's {@code protocolMajor} is the <em>signalled</em> version, not the
+   *       enacted one. Producers stamp the next version to vote a hard fork in while the network
+   *       still runs the lower enacted rules — bean's own CONS-10 note in {@code HeaderMonitor}
+   *       records this, and records that treating the signalled value as authoritative was already a
+   *       false positive once, on Preview signalling PV12 over enacted PV11. Reading it here would
+   *       mis-cost every script for the whole signalling window, which is exactly when it matters.
+   * </ul>
+   *
+   * <p>The enacted version lives in the governance-enacted protocol parameters, which this
+   * projection does not carry — the same missing prerequisite as BEAN-AR-20260818-04 and -25. Until
+   * it does, a constant that is correct on the deployed networks beats a plumbed value that is wrong
+   * during hard-fork signalling.
+   */
   private Phase2Validator.Result evaluatePhase2(
       Transaction tx, WitnessSet witnessSet, ScriptPurposePlan.Plan plan) {
     return Phase2Validator.evaluateScripts(

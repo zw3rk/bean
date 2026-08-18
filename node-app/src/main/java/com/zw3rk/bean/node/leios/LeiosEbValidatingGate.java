@@ -159,6 +159,25 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    * the cascade's ratchet: a PARK computed against one base was served for up to {@link
    * #MEMO_RETENTION_SLOTS} slots, including after a reorg onto a fork where the EB WOULD validate.
    */
+  /**
+   * <b>BEAN-AR-20260818-32 — a precondition on flipping {@link Mode#ENFORCE}, recorded here because
+   * this is the field that carries the hazard.</b>
+   *
+   * <p>The key is the EB hash alone; nothing binds a verdict to the UTxO base it was computed
+   * against, and the only eviction is slot age. So a rollback and re-advance that re-presents the
+   * same EB is served the pre-reorg FOLD verdict — on a base that may no longer validate it.
+   *
+   * <p>Harmless under MONITOR, the shipped default, where the verdict routes nothing. Under ENFORCE
+   * it is a park-bypass, on a network with documented equal-height races.
+   *
+   * <p>Deliberately not "fixed" by binding the base hash: the memo exists precisely because the σ
+   * wrapper consults the gate AFTER the UTxO fold has spent the EB's inputs, so a re-validation
+   * against the then-current base false-rejects (see the P2d note above — memoizing the other
+   * verdicts caused exactly that cascade). Base-binding would reintroduce that. The correct fix is
+   * to INVALIDATE on rollback, and this class has no rollback hook — it prunes by slot age only, so
+   * wiring one is a change in the leios adoption path rather than in this file. That work belongs
+   * with the ENFORCE decision, which is owner-gated, not ahead of it.
+   */
   private final Map<String, Long> foldMemo = new ConcurrentHashMap<>();
 
   /** Closure entries skipped because they are not standalone Dijkstra transactions (P2c). */
