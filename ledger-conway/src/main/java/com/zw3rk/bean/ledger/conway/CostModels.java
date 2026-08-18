@@ -107,11 +107,25 @@ public record CostModels(Map<Integer, long[]> byLanguage) {
       }
       return java.util.Arrays.copyOf(buf, n);
     }
-    long[] costs = new long[(int) len];
-    for (int j = 0; j < costs.length; j++) {
-      costs[j] = r.readInt();
+    // BEAN-AR-20260818-14: grow to fit the DATA, never to fit the header's claim. A 9-byte definite
+    // array header could ask for 2^31 longs — a multi-GiB allocation demanded before a single
+    // element is read, and `(int) len` wraps negative for counts >= 2^31 (NegativeArraySizeException
+    // rather than a clean rejection). Only reachable from a corrupted or hostile snapshot file
+    // today, because governance updates keep cost_models verbatim, but a length header is attacker
+    // data wherever it comes from.
+    //
+    // No magic cap is needed: reading incrementally makes the allocation proportional to the bytes
+    // actually present, and a header that overstates simply runs the reader out of input and throws
+    // there. This is the same growth the indefinite-length branch above already uses.
+    long[] costs = new long[(int) Math.min(len, 64)];
+    int n = 0;
+    for (long j = 0; j < len; j++) {
+      if (n == costs.length) {
+        costs = java.util.Arrays.copyOf(costs, Math.max(8, costs.length * 2));
+      }
+      costs[n++] = r.readInt();
     }
-    return costs;
+    return java.util.Arrays.copyOf(costs, n);
   }
 
   /**

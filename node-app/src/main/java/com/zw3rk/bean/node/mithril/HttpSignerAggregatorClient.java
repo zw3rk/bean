@@ -51,7 +51,12 @@ final class HttpSignerAggregatorClient implements SignerAggregatorClient {
     this.base = aggregatorBaseUrl.replaceAll("/+$", "");
     this.http =
         HttpClient.newBuilder()
-            .followRedirects(HttpClient.Redirect.NORMAL)
+            // BEAN-AR-20260818-31: NEVER, matching this class's own javadoc. It said "it does not
+            // follow cross-host redirects (an aggregator base URL is a fixed, operator-configured
+            // endpoint)" while building the client with Redirect.NORMAL, which follows them — so a
+            // compromised or misconfigured aggregator could bounce the signer to any other host,
+            // and the operator's pinned base URL stopped meaning anything.
+            .followRedirects(HttpClient.Redirect.NEVER)
             .connectTimeout(CONNECT_TIMEOUT)
             .build();
   }
@@ -142,9 +147,28 @@ final class HttpSignerAggregatorClient implements SignerAggregatorClient {
     return send(req);
   }
 
+  /**
+   * BEAN-AR-20260818-31 — the body cap has to bound what is BUFFERED, not what has already been
+   * buffered.
+   *
+   * <p>This class's javadoc says it "caps response bodies so a hostile aggregator cannot OOM the
+   * node with an unbounded reply". The implementation used {@code BodyHandlers.ofString}, which
+   * reads the entire response into memory, and only then compared its length to {@link #MAX_BODY} —
+   * so by the time the cap was consulted the allocation it was meant to prevent had already
+   * happened. Against a hostile aggregator the check could not fire before the damage.
+   *
+   * <p>{@code BodySubscribers.limiting} enforces the bound during delivery: the subscription is
+   * cancelled and the exchange fails once the cap is exceeded, so the node never holds more than
+   * {@code MAX_BODY} of a hostile reply. The post-hoc length check is kept as well — it is now
+   * genuinely unreachable, which is the point.
+   */
   private HttpResponse<String> send(HttpRequest req) throws IOException {
     try {
-      return http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+      return http.send(
+          req,
+          info ->
+              HttpResponse.BodySubscribers.limiting(
+                  HttpResponse.BodySubscribers.ofString(StandardCharsets.UTF_8), MAX_BODY));
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new IOException("interrupted calling " + req.uri(), e);
