@@ -470,6 +470,21 @@ public final class GenesisStakingReplay {
     NavigableMap<Long, Map<String, byte[]>> due = pendingPreConwayUpdates.headMap(epoch, true);
     while (!due.isEmpty()) {
       Map.Entry<Long, Map<String, byte[]>> adopted = due.pollFirstEntry();
+      // BEAN-AR-20260818-30 — NOT enforced here, and the attempt is worth recording.
+      //
+      // Upstream drops pending proposals at the Conway hard fork: translateGovState builds the
+      // Conway gov-state from `emptyGovState` and carries across only
+      // curPParams/prevPParams/futurePParams (cardano-ledger 9edd1c66,
+      // Conway/Translation.hs:162-172), so a PPU voted in the LAST pre-Conway epoch never takes
+      // effect. bean applies it, which is the divergence.
+      //
+      // Gating this on `firstRatifyEpoch` looks right and is wrong: that field means "the epoch from
+      // which Conway enactment is ARMED", which the production driver happens to align with the hard
+      // fork but which callers also use purely as a seeding cursor —
+      // Regression_amed09_preconway_ppu_adoption_boundary arms it at `epoch - 1` just to advance to
+      // `epoch`, so the gate discarded a main-window update that is legitimately in force and broke
+      // that test. Closing this needs a hard-fork epoch modelled separately from the arming epoch,
+      // which this replay does not have.
       PreConwayPParamUpdate.quorumWinner(
               new PreConwayPParamUpdate.Proposals(adopted.getValue(), adopted.getKey() - 1),
               updateQuorum)
