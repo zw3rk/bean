@@ -40,10 +40,32 @@ public final class BlockFetchClient {
    */
   private static final long MAX_BATCH_BYTES = 256L * 1024 * 1024;
 
+  /**
+   * BEAN-AR-20260818-16 — how long the server may take to send a message it already owes.
+   *
+   * <p>Unlike chain-sync, every message in a fetch batch is owed promptly: after {@code
+   * MsgRequestRange} the server sends {@code StartBatch}, the blocks, then {@code BatchDone}, and it
+   * has no protocol state in which waiting is correct. So the whole batch collection is bounded.
+   *
+   * <p>This is a PER-MESSAGE deadline, not a whole-batch one, which is what a large honest range
+   * needs: a 200k-block catch-up may legitimately take many minutes in total while no single message
+   * is ever slow. The mux read timeout does not cover this — it fires only on total bearer silence,
+   * and a peer that answers KeepAlive while withholding the owed {@code BatchDone} keeps the bearer
+   * lively and the fetch parked forever.
+   */
+  public static final long DEFAULT_MESSAGE_TIMEOUT_NANOS = 60_000_000_000L;
+
   private final MuxChannel channel;
+  private final long messageTimeoutNanos;
 
   public BlockFetchClient(MuxChannel channel) {
+    this(channel, DEFAULT_MESSAGE_TIMEOUT_NANOS);
+  }
+
+  /** As above, with an explicit per-message deadline (tests, and callers with tighter budgets). */
+  public BlockFetchClient(MuxChannel channel, long messageTimeoutNanos) {
     this.channel = channel;
+    this.messageTimeoutNanos = messageTimeoutNanos;
   }
 
   /**
@@ -52,7 +74,8 @@ public final class BlockFetchClient {
    */
   public List<byte[]> fetchRange(Point from, Point to) {
     channel.send(BlockFetch.requestRange(from, to));
-    return collectBatch(() -> channel.receive(BlockFetch::decode), maxBlocksFor(from, to));
+    return collectBatch(
+        () -> channel.receive(BlockFetch::decode, messageTimeoutNanos), maxBlocksFor(from, to));
   }
 
   /**
@@ -64,7 +87,7 @@ public final class BlockFetchClient {
    */
   public List<byte[]> fetchRange(Point from, Point to, long maxBlocks) {
     channel.send(BlockFetch.requestRange(from, to));
-    return collectBatch(() -> channel.receive(BlockFetch::decode), maxBlocks);
+    return collectBatch(() -> channel.receive(BlockFetch::decode, messageTimeoutNanos), maxBlocks);
   }
 
   /**

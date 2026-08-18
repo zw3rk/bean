@@ -29,15 +29,39 @@ import java.util.List;
 public final class ChainSyncClient {
 
   private final MuxChannel channel;
+  private final long agencyTimeoutNanos;
+
+  /**
+   * BEAN-AR-20260818-16 — how long a peer may take to send a reply it <b>already owes</b>.
+   *
+   * <p>Applied only where the peer has no legitimate reason to wait: the reply to a
+   * {@code MsgFindIntersect}, and the first reply to a {@code MsgRequestNext}. It is deliberately
+   * NOT applied to the wait that follows a {@code MsgAwaitReply} — see {@link #requestNext()} — and
+   * that distinction is the whole difficulty of this finding: a blanket deadline would tear down
+   * healthy peers on a quiet chain, which is a worse failure than the one being fixed.
+   *
+   * <p>60 s is far above any honest round trip (Preview measures ~263 ms) and far below "parked
+   * forever", which was the previous bound. {@code KeepAliveClient} and {@code PeerSharingClient}
+   * already bounded themselves with the same timed primitive; these two were simply never wired to
+   * it.
+   */
+  public static final long DEFAULT_AGENCY_TIMEOUT_NANOS = 60_000_000_000L;
 
   public ChainSyncClient(MuxChannel channel) {
+    this(channel, DEFAULT_AGENCY_TIMEOUT_NANOS);
+  }
+
+  /** As above, with an explicit owed-reply deadline (tests, and callers with tighter budgets). */
+  public ChainSyncClient(MuxChannel channel, long agencyTimeoutNanos) {
     this.channel = channel;
+    this.agencyTimeoutNanos = agencyTimeoutNanos;
   }
 
   /** Propose intersection points; returns IntersectFound or IntersectNotFound. */
   public ChainSyncMessage findIntersect(List<Point> points) {
     channel.send(ChainSync.findIntersect(points));
-    ChainSyncMessage reply = channel.receive(ChainSync::decode);
+    // The peer owes this reply immediately: it either holds one of our points or it does not.
+    ChainSyncMessage reply = channel.receive(ChainSync::decode, agencyTimeoutNanos);
     return switch (reply) {
       case ChainSyncMessage.IntersectFound f -> f;
       case ChainSyncMessage.IntersectNotFound n -> n;
@@ -56,8 +80,14 @@ public final class ChainSyncClient {
    */
   public ChainSyncMessage requestNext() {
     channel.send(ChainSync.requestNext());
-    ChainSyncMessage message = channel.receive(ChainSync::decode);
+    // Owed immediately: the peer either has the next update or says it must wait (AwaitReply).
+    ChainSyncMessage message = channel.receive(ChainSync::decode, agencyTimeoutNanos);
     if (message instanceof ChainSyncMessage.AwaitReply) {
+      // BEAN-AR-20260818-16: deliberately UNBOUNDED. Having sent AwaitReply the peer is at its tip
+      // and owes the Roll* only once a block exists, which on a quiet chain is genuinely minutes.
+      // A deadline here would disconnect honest idle peers — the common case — to bound a peer that
+      // stalls at its tip, which is a chain-progress problem for peer selection to solve, not a
+      // protocol-deadline one. Bounding it would trade a rare stall for routine churn.
       message = channel.receive(ChainSync::decode);
     }
     return switch (message) {
