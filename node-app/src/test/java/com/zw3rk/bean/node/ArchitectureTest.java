@@ -15,48 +15,152 @@
  */
 package com.zw3rk.bean.node;
 
-import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.tngtech.archunit.core.importer.ClassFileImporter;
-import com.tngtech.archunit.core.importer.ImportOption;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
 /**
- * Architecture guardrails — build-breaking tests that enforce ADR-0008
- * (native access confined) and ADR-0009 (consensus isolation).
+ * Architecture guardrails — build-breaking tests that enforce ADR-0008 (native access confined) and
+ * ADR-0009 (consensus isolation).
  *
- * <p>The convention plugin (R3) now prohibits --enable-native-access globally;
- * only crypto-ffi-sodium and storage grant it locally. The consensus module
- * depends DOWNWARD on ledger-conway, never the reverse — tested here by
- * scanning compiled .class files.
+ * <p><b>These were rewritten because they were checking nothing (BEAN-AR-20260818-39).</b> They used
+ * ArchUnit over compiled classes, and ArchUnit 1.3.0's bundled ASM cannot parse Java 25 class files
+ * (major version 69): it imported <em>zero</em> classes from a directory holding 627 of them, through
+ * every API form, and {@code allowEmptyShould(true)} turned that into a green. So both ADRs have been
+ * unenforced since the Java 25 toolchain landed, and the finding's "vacuous after a clean" was
+ * optimistic — they were vacuous on a fully built tree.
+ *
+ * <p>Upgrading ArchUnit is not available here (network fetch plus lockfile and
+ * verification-metadata churn, which the offline strict-verification posture blocks), so these scan
+ * <b>sources</b> instead. That is a real substitute for these two rules specifically: a Java source
+ * cannot reference a type without naming it, by import or by fully-qualified use, and both are
+ * audited below. It does not see transitive or reflective dependencies, which is stated here rather
+ * than implied.
+ *
+ * <p>Every check asserts its input is non-empty first. An architecture rule that holds over nothing
+ * is the defect being fixed, not a pass.
  */
 class ArchitectureTest {
 
-  /** ADR-0009: ledger-conway must not reference consensus classes. */
-  @Test void consensusDoesNotLeakIntoLedgerConway() {
-    var ledgerClasses = new ClassFileImporter()
-        .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
-        .importPath(Paths.get("../ledger-conway/build/classes/java/main"));
+  private static final String CONSENSUS_PKG = "com.zw3rk.bean.consensus";
+  private static final String SODIUM_PKG = "com.zw3rk.bean.crypto.sodium";
 
-    noClasses()
-        .that().resideInAPackage("com.zw3rk.bean.ledger.conway..")
-        .should().dependOnClassesThat()
-        .resideInAPackage("com.zw3rk.bean.consensus..")
-        .allowEmptyShould(true).check(ledgerClasses);
+  /** Repo root, found by walking up to the settings file rather than assuming a working directory. */
+  private static Path repoRoot() {
+    Path p = Paths.get("").toAbsolutePath();
+    for (Path c = p; c != null; c = c.getParent()) {
+      if (Files.isRegularFile(c.resolve("settings.gradle.kts"))) {
+        return c;
+      }
+    }
+    throw new AssertionError("could not locate the repository root above " + p);
   }
 
-  /** ADR-0008: crypto-ffi-sodium is a leaf — only node-app and storage may use it. */
-  @Test void cryptoFfiSodiumIsLeaf() {
-    var sodiumClasses = new ClassFileImporter()
-        .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
-        .importPath(Paths.get("../crypto-ffi-sodium/build/classes/java/main"));
+  /** Every main-source Java file of {@code module}; fails rather than returning an empty list. */
+  private static List<Path> mainSources(Path root, String module) {
+    Path dir = root.resolve(module).resolve("src/main/java");
+    assertTrue(Files.isDirectory(dir), () -> "not a source directory: " + dir);
+    try (Stream<Path> s = Files.walk(dir)) {
+      List<Path> files =
+          s.filter(f -> f.toString().endsWith(".java")).collect(Collectors.toList());
+      assertTrue(!files.isEmpty(), () -> "no Java sources under " + dir + " — the rule would be vacuous");
+      return files;
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
 
-    // crypto-ffi-sodium exports SodiumVrf — no downstream module may re-export it
-    noClasses()
-        .that().resideInAPackage("com.zw3rk.bean.crypto..")
-        .should().dependOnClassesThat()
-        .resideInAPackage("com.zw3rk.bean.crypto.sodium..")
-        .allowEmptyShould(true).check(sodiumClasses);
+  private static boolean references(Path file, String pkg) {
+    try {
+      // Import or fully-qualified use; a name-clash dodge by FQN is still a dependency. This is the
+      // same both-forms audit the node-diagnostics consumer gate performs.
+      return Files.readString(file, StandardCharsets.UTF_8).contains(pkg + ".");
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
+  /** ADR-0009: ledger-conway must not reference consensus classes (the dependency runs downward). */
+  @Test
+  void consensusDoesNotLeakIntoLedgerConway() {
+    Path root = repoRoot();
+    List<Path> sources = mainSources(root, "ledger-conway");
+    List<String> offenders =
+        sources.stream()
+            .filter(f -> references(f, CONSENSUS_PKG))
+            .map(f -> root.relativize(f).toString())
+            .sorted()
+            .collect(Collectors.toList());
+    assertEquals(
+        List.of(),
+        offenders,
+        "ADR-0009: ledger-conway must not depend on consensus — the dependency runs downward only");
+  }
+
+  /**
+   * ADR-0008: crypto-ffi-sodium is a leaf, and the set of modules reaching its native binding is
+   * pinned in both directions.
+   *
+   * <p>The old rule's javadoc claimed "only node-app and storage may use it". Both halves were wrong
+   * — {@code storage} does not reference it at all and three other modules do — which is precisely
+   * what an unenforceable guard permits. The manifest records the real set with per-module reasons;
+   * a new consumer must be added deliberately, and a module that stops using it must be pruned.
+   */
+  @Test
+  void cryptoFfiSodiumConsumersAreExactlyTheDeclaredSet() {
+    Path root = repoRoot();
+    Path manifest = root.resolve("config/architecture/crypto-sodium-consumers.txt");
+    assertTrue(Files.isRegularFile(manifest), () -> "missing manifest: " + manifest);
+
+    Set<String> declared;
+    try {
+      declared =
+          Files.readAllLines(manifest).stream()
+              .map(l -> l.replaceAll("#.*$", "").trim())
+              .filter(l -> !l.isEmpty())
+              .collect(Collectors.toCollection(TreeSet::new));
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    assertTrue(!declared.isEmpty(), "the manifest declares no modules; it cannot vouch for anything");
+
+    Set<String> actual = new TreeSet<>();
+    try (Stream<Path> modules = Files.list(root)) {
+      for (Path m : modules.filter(Files::isDirectory).collect(Collectors.toList())) {
+        Path src = m.resolve("src/main/java");
+        if (!Files.isDirectory(src)) {
+          continue;
+        }
+        try (Stream<Path> s = Files.walk(src)) {
+          if (s.filter(f -> f.toString().endsWith(".java")).anyMatch(f -> references(f, SODIUM_PKG))) {
+            actual.add(m.getFileName().toString());
+          }
+        }
+      }
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    assertTrue(!actual.isEmpty(), "found no consumer at all — the scan is broken, not the tree");
+
+    assertEquals(
+        declared,
+        actual,
+        "ADR-0008: the modules reaching "
+            + SODIUM_PKG
+            + " must match config/architecture/crypto-sodium-consumers.txt exactly. Adding a"
+            + " consumer widens native-access reach and must be a reviewed edit; a declared module"
+            + " that no longer uses it must be pruned, or the manifest stops describing anything.");
   }
 }

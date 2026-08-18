@@ -1,0 +1,36 @@
+# The EXACT set of modules whose main sources may reference com.zw3rk.bean.crypto.sodium
+# (ADR-0008: crypto-ffi-sodium is a leaf; native access stays confined).
+#
+# Why this file exists. ArchitectureTest enforced ADR-0008 by importing compiled classes with
+# ArchUnit. That check was VACUOUS — ArchUnit 1.3.0's bundled ASM cannot parse Java 25 class files
+# (major version 69), so it imported zero classes and every rule passed over an empty set. It had
+# been silently checking nothing since the Java 25 toolchain landed, and `allowEmptyShould(true)`
+# ensured the emptiness never surfaced.
+#
+# What that hid: the rule's own javadoc said "only node-app and storage may use it". Neither half was
+# true. `storage` does not reference it at all, and three modules that the sentence excludes do. The
+# stated architecture and the real one had drifted apart with nothing able to detect it — the same
+# shape as the node-diagnostics boundary, and closed the same way: a manifest diffed BOTH ways, so
+# adding a consumer is a deliberate reviewable act and a stale entry cannot linger.
+#
+# Upgrading ArchUnit is not available here: it needs a network fetch plus lockfile and
+# verification-metadata churn, which the offline, strict-dependency-verification posture blocks. A
+# source-level scan is a genuine substitute for THIS rule, because a Java source cannot reference a
+# type without naming it — by import or by fully-qualified use, both of which are audited.
+#
+# One module per line; `#` comments and blank lines ignored.
+
+# The module that owns the binding. Its own sources obviously reference it.
+crypto-ffi-sodium
+
+# Ed25519/VRF verification on the header-validation path.
+consensus
+
+# Wires the node's crypto providers at boot and runs the forge/KES paths.
+node-app
+
+# Mithril STM/BLS verification lives here.
+node-diagnostics
+
+# Plutus BLS12-381 builtins are backed by the same native binding.
+plutus-uplc
