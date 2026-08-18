@@ -142,12 +142,33 @@ public final class GovStateCheckpointCodec {
     return out;
   }
 
+  /**
+   * BEAN-AR-20260818-24 — the tabled map is written in the govstate's own ITERATION order, not
+   * sorted, because for this one map the order is semantic rather than cosmetic.
+   *
+   * <p>{@code GovernanceEnactment} walks {@code govState.tabledProposals().entrySet()} to build the
+   * ratification list, and {@code GovState} holds it in a {@code LinkedHashMap} — so live
+   * ratification follows the order proposals were TABLED. Sorting on the way out and restoring into
+   * a {@code LinkedHashMap} on the way back in meant a resumed node ratified in sorted order while a
+   * continuous node ratified in arrival order: with two concurrently ratifiable actions the two
+   * nodes could enact different winners, from the same chain. The round-trip test could not see it
+   * because record equality ignores map order — replay differing from live is exactly the class of
+   * bug a round-trip test is blind to.
+   *
+   * <p>Writing insertion order costs no determinism: two nodes that followed the same chain tabled
+   * the same proposals in the same sequence, so they still produce byte-identical checkpoints. It is
+   * also the SAFE direction — it changes only what the checkpoint records, leaving the live
+   * ratification path (which is the one that has to match the network) untouched. Making the live
+   * path sort instead would have been a consensus change made to fix a serialization bug.
+   *
+   * <p>Older checkpoints, written sorted, still decode: they simply restore in the order they were
+   * written, which is the behaviour they already had. No format bump is needed for that.
+   */
   private static void writeTabledMap(CborWriter w, Map<GovActionId, ProposalProcedure> tabled) {
-    List<GovActionId> keys = sortedGovActionIds(tabled.keySet());
-    w.writeMapHeader(keys.size());
-    for (GovActionId id : keys) {
-      writeGovActionId(w, id);
-      writeProposalProcedure(w, tabled.get(id));
+    w.writeMapHeader(tabled.size());
+    for (Map.Entry<GovActionId, ProposalProcedure> e : tabled.entrySet()) {
+      writeGovActionId(w, e.getKey());
+      writeProposalProcedure(w, e.getValue());
     }
   }
 
@@ -182,6 +203,8 @@ public final class GovStateCheckpointCodec {
   }
 
   private static void writeMetaMap(CborWriter w, Map<GovActionId, ProposalMeta> meta) {
+    // Meta stays sorted: it is looked up by id and nothing iterates it for a decision, so a
+    // canonical order here is free (BEAN-AR-20260818-24 concerns the tabled map only).
     List<GovActionId> keys = sortedGovActionIds(meta.keySet());
     w.writeMapHeader(keys.size());
     for (GovActionId id : keys) {
@@ -399,9 +422,18 @@ public final class GovStateCheckpointCodec {
     return new GovStateCheckpoint(gov, voteDelegation);
   }
 
+  /**
+   * BEAN-AR-20260818-24 — LinkedHashMap, because the ENCODED order is the ratification order.
+   *
+   * <p>This read into a {@code HashMap}, so the restored order was neither the written order nor the
+   * sorted one: it was hash order, decided by {@code GovActionId.hashCode()}. {@code
+   * GovState.restore} then froze that into a {@code LinkedHashMap} and {@code GovernanceEnactment}
+   * ratified in it. The encode-side sort was the only thing making any of this look stable, and it
+   * was never the order the live node used.
+   */
   private static Map<GovActionId, ProposalProcedure> readTabledMap(CborReader r) {
     long n = requireMap(r, "tabled proposals map");
-    Map<GovActionId, ProposalProcedure> out = new HashMap<>(Math.max(16, (int) (n * 2)));
+    Map<GovActionId, ProposalProcedure> out = new LinkedHashMap<>(Math.max(16, (int) (n * 2)));
     for (long i = 0; i < n; i++) {
       GovActionId id = readGovActionId(r);
       out.put(id, readProposalProcedure(r));

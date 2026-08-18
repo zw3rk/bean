@@ -189,6 +189,19 @@ public final class LedgerState implements RewardAccountView {
    * poolDeposit} is a constant 500 ADA that has never changed, so the flat parameter is byte-exact
    * with {@code psDeposits} here (a per-pool refinement would only matter on a chain that changed
    * it).
+   *
+   * <p><b>BEAN-AR-20260818-25 proposed reading {@link CertState#poolDeposits()} here instead. Do not
+   * — it would refund ZERO.</b> That map exists, but nothing populates it with real deposits: the
+   * projection at {@code #validationCertState} fills it with {@code 0L} markers (see the {@code
+   * poolDepositsAtPoint.put(poolId, 0L)} below), exactly as it does for stake deposits. Switching
+   * the refund to it would credit every retiring pool's reward account 0 instead of 500 ADA, which
+   * is a monotone reward divergence in the direction the finding is trying to prevent — and unlike
+   * the current approximation it would be wrong on EVERY network rather than only on a hypothetical
+   * one that changed the parameter.
+   *
+   * <p>The prerequisite is the same one BEAN-AR-20260818-04 names: the projection has to carry the
+   * real recorded deposits before any consumer can read them. Until then the flat parameter is not
+   * an oversight, it is the only correct source available.
    */
   private long poolDeposit = -1;
 
