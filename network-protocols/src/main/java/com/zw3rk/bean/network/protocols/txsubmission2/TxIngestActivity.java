@@ -70,6 +70,33 @@ public final class TxIngestActivity {
   // moment ingest breaks (BEAN-ADR-20260817-09). These three survive that, so "ingest is dead" and
   // "ingest is churning" are both readable from the metric rather than from its absence.
   private final AtomicLong closedSessions = new AtomicLong();
+
+  /**
+   * BEAN-AR-20260818-17 — sessions ended by an ingest VERDICT, as distinct from sessions that merely
+   * closed.
+   *
+   * <p>A conviction ends the responder and nothing restarts it: on an inbound relay link the stock
+   * peer never redials its provider role, so that ingest source is gone for the life of the
+   * connection. {@code closedSessions} cannot show this — a convicted session and a peer that simply
+   * hung up look identical in it — so the only trace was a stderr line and a gauge quietly dropping
+   * by one. On a quiet testnet, where peer-relative verdicts are routine, that is indistinguishable
+   * from normal churn.
+   */
+  private final AtomicLong convictedSessions = new AtomicLong();
+
+  /**
+   * Record that an ingest session was ended by a verdict. Production wires this through {@code
+   * TxSubmission2Server}'s {@code onDead}, which the class documents as the owner's decision point
+   * and which both production call sites previously left unwired.
+   */
+  public void recordConviction() {
+    convictedSessions.incrementAndGet();
+  }
+
+  /** How many ingest sessions have been ended by a verdict for the life of this process. */
+  public long convictedSessions() {
+    return convictedSessions.get();
+  }
   private final AtomicLong totalOffers = new AtomicLong();
   private final AtomicLong totalTxIds = new AtomicLong();
 

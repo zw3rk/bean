@@ -32,6 +32,7 @@ import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Server;
 import java.util.List;
 import java.util.function.IntFunction;
@@ -162,7 +163,13 @@ public final class N2nResponders {
                       mux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
                       txConsumer,
                       peer,
-                      violations)
+                      violations,
+                      // BEAN-AR-20260818-17: onDead is the owner's decision point and this site
+                      // left it unwired, so a conviction dropped an ingest source with nothing but
+                      // a stderr line to show for it. Recorded rather than restarted: re-running a
+                      // responder that was just judged dead is how a conviction loop starts, and
+                      // the peer owns re-establishing its provider role.
+                      TxIngestActivity.shared()::recordConviction)
                   ::run);
     }
     // Leios relay (participation Level 1): serve the followed Leios layer to downstream peers. The

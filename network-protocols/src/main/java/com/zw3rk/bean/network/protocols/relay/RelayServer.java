@@ -37,6 +37,7 @@ import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Server;
 import java.io.IOException;
 import java.io.InputStream;
@@ -811,7 +812,15 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                             liveMux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
                             txConsumer,
                             peer,
-                            vlog)
+                            vlog,
+                            // BEAN-AR-20260818-17: the class documents onDead as the owner's
+                            // decision point, and this site left it unwired — so a conviction
+                            // removed an ingest source with no trace but a stderr line. This is an
+                            // INBOUND link: the peer owns the redial, so we deliberately do not
+                            // restart anything (restarting a session judged dead is how a
+                            // conviction loop starts). We record it, so the loss is attributable
+                            // instead of looking like ordinary churn.
+                            TxIngestActivity.shared()::recordConviction)
                         ::run);
         // #131: honour the PeerSharingEnabled advertisement — serve the responder so a peer can
         // query our public peers (and we stay a valid peer-sharing source, not a dead protocol).

@@ -221,6 +221,23 @@ public final class TxSubmission2Server {
   }
 
   /**
+   * As the four-argument form, with an explicit {@code onDead} action (BEAN-AR-20260818-17).
+   *
+   * <p>This exists because the {@code onDead} overload below also takes the ingest-registry and
+   * idle-policy TEST seams, so wiring the owner's decision in production meant restating two
+   * defaults at every call site — which is why both production sites had quietly resolved to the
+   * no-op form instead, leaving the documented "the owner decides" wired to nobody.
+   */
+  public TxSubmission2Server(
+      MuxChannel channel,
+      TxConsumer consumer,
+      String peer,
+      ProtocolViolationLog violations,
+      Runnable onDead) {
+    this(channel, consumer, peer, violations, TxIngestActivity.shared(), IdlePolicy.defaults(), onDead);
+  }
+
+  /**
    * As above with an explicit ingest-activity registry and idle policy — the test seam for the
    * ingest-wedge regression (it needs a private registry and sub-second deadlines). Production goes
    * through the four-argument form, which uses {@link TxIngestActivity#shared()} and {@link
