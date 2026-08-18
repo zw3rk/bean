@@ -18,7 +18,6 @@ package com.zw3rk.bean.network.protocols.txsubmission2;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -245,14 +244,24 @@ public final class TxIngestActivity {
    * idle-age gauge. An entry whose {@link Sample#idleNanos()} is climbing without bound while other
    * entries stay near zero is the wedge signature from the 2026-08-05 incident.
    *
-   * <p><b>Every sample carries a distinct peer label</b> — BEAN-ADR-20260817-16. These labels become
-   * {@code bean_txsub2_ingest_*{peer="…"}}, and a scrape that repeats one label set is rejected by
-   * Prometheus <em>in full</em>: one duplicate costs every bean metric from the process, not just
-   * this family. Two sessions can share a label whenever the caller has no identity to give (the
+   * <p><b>Samples may share a peer label, and that is handled downstream</b> —
+   * BEAN-AR-20260818-19. Two sessions collide whenever the caller has no identity to give (the
    * {@code "?"} placeholder of {@code TxSubmission2Server}'s two-argument form and of {@code
-   * Mux.peerLabel} before a label is set) or when a redial overlaps the old session's close. The
-   * earliest-registered session keeps the bare label and any later collision is suffixed with its
-   * registration sequence, so the common case stays byte-identical for existing dashboards.
+   * Mux.peerLabel} before a label is set) or when a redial overlaps the old session's close. It
+   * matters because these labels become {@code bean_txsub2_ingest_*{peer="…"}} and a scrape
+   * repeating one label set is rejected by Prometheus <em>in full</em> — one duplicate costs every
+   * bean metric from the process, not just this family.
+   *
+   * <p>{@code MetricsServer} resolves it by AGGREGATING same-label samples into one series (pinned
+   * by {@code MetricsServerTest}), which is why this method returns them verbatim.
+   *
+   * <p>This paragraph previously promised the opposite — that "the earliest-registered session keeps
+   * the bare label and any later collision is suffixed with its registration sequence". No such
+   * suffixing exists here. It was implemented on one side of the 2026-08-17 tx-ingest merge and
+   * deliberately not taken: a {@code #seq} suffix defeats the downstream aggregation and mints an
+   * unbounded label series per collision, which re-creates the cardinality problem
+   * BEAN-ADR-20260817-22 exists to prevent. The code was right and the javadoc was left describing
+   * the road not taken, so a reader had a documented invariant that was simply false.
    */
   public List<Sample> samples() {
     List<Sample> out = new ArrayList<>(live.size());
