@@ -382,6 +382,16 @@ final class LedgerAccountingGovernanceState {
         GovernanceEnactment.enactForEpoch(govState, rawProtocol, relation, enteredEpoch, inputs);
 
     ledger.returnEnactedProposalDeposits(outcome.enactedIds());
+    // BEAN-AR-20260818-26: an enacted TreasuryWithdrawals actually moves ADA. Applied HERE, before
+    // the proposals are removed below, because this is the last point at which the enacted ids can
+    // still be resolved back to their actions.
+    for (GovActionId id : outcome.enactedIds()) {
+      Governance.ProposalProcedure proposal = govState.tabledProposals().get(id);
+      if (proposal != null
+          && proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals w) {
+        ledger.applyEnactedTreasuryWithdrawals(w.rewardAccounts(), w.coins());
+      }
+    }
     List<GovActionId> removed = new ArrayList<>(outcome.enactedIds());
     removed.addAll(outcome.expiredIds());
     GovState nextGov = govState.removeProposals(removed);

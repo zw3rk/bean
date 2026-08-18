@@ -1856,6 +1856,64 @@ public final class LedgerState implements RewardAccountView {
     }
   }
 
+  /**
+   * BEAN-AR-20260818-26 — apply an ENACTED {@code TreasuryWithdrawals}: debit the treasury by the
+   * total and route each withdrawal to its reward account.
+   *
+   * <p>bean tracked neither half. {@code RatifyLoop} treats the action as inert (it changes no
+   * served pparam) and no boundary code touched {@link Pots#treasury} or the targets' reward
+   * balances, so the tracked treasury overstated by every enacted withdrawal, permanently, and the
+   * withdrawn ADA never reached anyone.
+   *
+   * <p>Upstream at bean's pinned rev {@code 9edd1c66}
+   * ({@code eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Enact.hs:97-103}):
+   *
+   * <pre>
+   * TreasuryWithdrawals wdrls _ ->
+   *   let wdrlsAmount = fold wdrls
+   *       wdrlsNoNetworkId = Map.mapKeys (^. accountAddressCredentialL) wdrls
+   *    in st { ensWithdrawals = Map.unionWith (&lt;&gt;) wdrlsNoNetworkId $ ensWithdrawals st
+   *          , ensTreasury = ensTreasury st &lt;-&gt; wdrlsAmount }
+   * </pre>
+   *
+   * <p>So the treasury is debited by the TOTAL, and the withdrawals are keyed by the account's
+   * CREDENTIAL with the network id stripped — which is what {@code Addresses.rewardAccountCredential}
+   * produces. Upstream accumulates them for payout rather than crediting inline; both happen within
+   * the same boundary sequence, so the end state is the same and this applies them directly, the way
+   * {@link #returnEnactedProposalDeposits} already applies an enacted deposit return.
+   *
+   * <p>Routing an unregistered target through {@link #creditRewardOrTreasury} is what keeps ADA
+   * conserved in bean's own books: the coin is debited from the treasury with the total and then
+   * returns to it, so the net movement is zero rather than the amount vanishing. Debiting without
+   * crediting would have been the worse half-fix — a correct treasury with the withdrawn ADA gone
+   * from the ledger entirely.
+   *
+   * <p>Reversible: the pots write and each reward credit record their inverse, so a reorg across the
+   * boundary restores both.
+   */
+  public void applyEnactedTreasuryWithdrawals(List<byte[]> rewardAccounts, List<Long> coins) {
+    if (rewardAccounts == null || coins == null || rewardAccounts.size() != coins.size()) {
+      return; // structurally absent or malformed: nothing enacted, nothing to move
+    }
+    long total = 0;
+    for (Long c : coins) {
+      total += c == null ? 0 : c;
+    }
+    if (total <= 0) {
+      return;
+    }
+    if (pots != null) {
+      setPots(new Pots(pots.treasury() - total, pots.reserves(), pots.fees()));
+    }
+    for (int i = 0; i < rewardAccounts.size(); i++) {
+      long coin = coins.get(i) == null ? 0 : coins.get(i);
+      if (coin <= 0) {
+        continue;
+      }
+      creditRewardOrTreasury(Addresses.rewardAccountCredential(rewardAccounts.get(i)), coin);
+    }
+  }
+
   /** Roll the per-pool block counts at the boundary: {@code nesBprev ← nesBcur; nesBcur ← {}}. */
   private void rotateBlocks() {
     Map<String, Long> priorPrev = new HashMap<>(blocksPrevEpoch);

@@ -47,10 +47,17 @@ import java.util.function.Predicate;
  * NoConfidence}) are <em>delaying</em>, so once one enacts nothing further is processed.
  *
  * <p><b>Scope:</b> {@code validCommitteeTerm} (only an {@code UpdateCommittee} concern) and {@code
- * withdrawalCanWithdraw} (only a {@code TreasuryWithdrawals} concern) are taken as satisfied — bean
- * models those actions structurally (it does not decode committee terms or withdrawal amounts), and
+ * withdrawalCanWithdraw} (only a {@code TreasuryWithdrawals} concern) are taken as satisfied, and
  * neither affects the served pparams. For the pparams-affecting actions ({@code ParameterChange},
  * {@code HardForkInitiation}) the fold is exact.
+ *
+ * <p>That sentence used to add "bean models those actions structurally (it does not decode committee
+ * terms or withdrawal amounts)". The withdrawal half was false: {@code
+ * Governance.GovAction.TreasuryWithdrawals} carries its reward accounts, its per-account coins and
+ * the total. Believing it was the reason nothing ever moved the ADA — see BEAN-AR-20260818-26, now
+ * applied at the boundary in {@code LedgerState.applyEnactedTreasuryWithdrawals}. An enacted
+ * withdrawal still changes no pparam, so this loop remains the wrong place to apply it; the point is
+ * that it is applied somewhere.
  */
 public final class RatifyLoop {
 

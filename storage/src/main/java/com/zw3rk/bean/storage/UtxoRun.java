@@ -679,6 +679,15 @@ public final class UtxoRun implements AutoCloseable {
     // The three run files have no cross-bound integrity metadata yet, so a parse-valid Bloom cannot
     // be trusted to rule a key out. Confirm every answer against the authoritative sorted index;
     // this avoids both false negatives and an O(total-records) eager validation scan at startup.
+    //
+    // BEAN-AR-20260818-21 reads the unconsulted Bloom as dead weight ("built, fsynced, mapped and
+    // never consulted"). It is deliberate, and the two halves of that finding are the same problem:
+    // consulting the Bloom means letting it rule a key ABSENT, and a bit-rotted Bloom then returns a
+    // false negative — silently wrong ledger data, which is the exact failure class the finding's
+    // other half is about. Wiring mightContain() in before the runs carry integrity metadata would
+    // CREATE the defect, not close it. The order is: bind the files with a checksum first, then the
+    // Bloom becomes trustworthy enough to short-circuit on. That format change is not free — it
+    // invalidates every existing run — so it is a deliberate decision, not a drive-by.
     long rec = find(k);
     if (rec < 0) {
       return UtxoLookup.ABSENT;
