@@ -130,6 +130,30 @@ public final class LedgerValidator {
   private boolean bootstrapWitnessEnforce = false;
 
   /** Enable or disable the authoritative script-purpose acceptance checks (default: disabled). */
+  /**
+   * BEAN-AR-20260818-41 — the ENACTED protocol major, or {@link Phase2Validator#DEFAULT_PROTOCOL_MAJOR}
+   * when no caller supplied one.
+   *
+   * <p>Script costing depends on it: at PV10 a V3 script must be costed under cost-model variant C,
+   * at PV11 under E, so a wrong value mis-costs scripts and false-rejects budget-marginal ones at
+   * admission. This used to be the constant, unconditionally.
+   *
+   * <p>The right source is the SERVED pparams array, whose index-12 protocol version {@code
+   * Enact.applyHardFork} maintains on enactment — i.e. the version the chain has actually enacted.
+   * Deliberately NOT the block header's {@code protocolMajor}: that is the SIGNALLED version, which
+   * producers stamp to vote a fork in while the network still runs the lower rules, and bean's own
+   * CONS-10 note records that trusting it already produced a false positive on Preview signalling
+   * PV12 over enacted PV11.
+   *
+   * <p>Defaulting to the constant keeps every unwired path byte-identical to before.
+   */
+  private int protocolMajor = Phase2Validator.DEFAULT_PROTOCOL_MAJOR;
+
+  /** Supply the enacted protocol major (see {@link #protocolMajor}). */
+  public void setProtocolMajor(int enactedMajor) {
+    this.protocolMajor = enactedMajor;
+  }
+
   public void setScriptPlanEnforce(boolean enforce) {
     this.scriptPlanEnforce = enforce;
   }
@@ -550,8 +574,15 @@ public final class LedgerValidator {
   /**
    * M5: Evaluate phase-2 Plutus scripts (validRange in POSIX when {@code slotTime} is wired).
    *
-   * <p><b>BEAN-AR-20260818-41: the protocol major below is a CONSTANT, and it cannot honestly be
-   * made otherwise yet.</b> Script costing depends on it — at PV10 a V3 script must be costed under
+   * <p><b>BEAN-AR-20260818-41 — CLOSED.</b> The protocol major is now {@link #protocolMajor}, wired
+   * from the ENACTED version in the served pparams array (index 12, maintained by {@code
+   * Enact.applyHardFork}) via {@code BlockValidator.setEnactedProtocolMajor}. It falls back to the
+   * compiled-in constant only where no served pparams exist, so unwired paths are unchanged.
+   *
+   * <p>The note below is kept because its reasoning is what makes the chosen source the right one —
+   * in particular why the block header's version is NOT it.
+   *
+   * <p><b>Superseded framing: the protocol major here used to be a CONSTANT.</b> Script costing depends on it — at PV10 a V3 script must be costed under
    * cost-model variant C, at PV11 under E — so a wrong value mis-costs scripts and false-rejects
    * budget-marginal ones at admission.
    *
@@ -576,7 +607,7 @@ public final class LedgerValidator {
   private Phase2Validator.Result evaluatePhase2(
       Transaction tx, WitnessSet witnessSet, ScriptPurposePlan.Plan plan) {
     return Phase2Validator.evaluateScripts(
-        tx, witnessSet, pparams, utxo, slotTime, Phase2Validator.DEFAULT_PROTOCOL_MAJOR, plan);
+        tx, witnessSet, pparams, utxo, slotTime, protocolMajor, plan);
   }
 
   /**

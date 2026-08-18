@@ -179,6 +179,17 @@ public final class BlockValidator {
    * lock-step with the recurring-enactment apply (so the served {@code govActionDeposit} tracks the
    * network). Off by default (the carve-out holds, monitor-only); see the carve-out comment.
    */
+  /**
+   * BEAN-AR-20260818-41 — a source of the ENACTED protocol major, or {@code null} to keep the
+   * compiled-in default. Read per block, because a hard fork enacts at an epoch boundary.
+   */
+  private java.util.function.Supplier<Integer> enactedProtocolMajor;
+
+  /** Wire the enacted protocol major (see {@link #enactedProtocolMajor}). */
+  public void setEnactedProtocolMajor(java.util.function.Supplier<Integer> source) {
+    this.enactedProtocolMajor = source;
+  }
+
   public void setRatifyEnact(boolean ratifyEnact) {
     this.ratifyEnact = ratifyEnact;
   }
@@ -309,6 +320,15 @@ public final class BlockValidator {
         new LedgerValidator(
             new OverlayUtxoMap(liveView), pparams, networkId, govResolver, slotTime);
     validator.setBootstrapWitnessEnforce(bootstrapWitnessEnforce);
+    // BEAN-AR-20260818-41: cost scripts under the ENACTED protocol version when a source for it is
+    // wired, instead of the compiled-in constant. Unset leaves the constant, so this changes nothing
+    // on paths that have no served pparams to read.
+    if (enactedProtocolMajor != null) {
+      Integer enacted = enactedProtocolMajor.get();
+      if (enacted != null) {
+        validator.setProtocolMajor(enacted);
+      }
+    }
     if (validationCertStateRequired) {
       validator.requireCertState();
     }

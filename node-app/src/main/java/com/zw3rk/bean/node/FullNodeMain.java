@@ -43,6 +43,7 @@ import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores;
 import com.zw3rk.bean.ledger.conway.AdmissionMode;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Mempool;
@@ -2146,6 +2147,26 @@ public final class FullNodeMain {
         // follow path (the served govActionDeposit now tracks the network — carve-out removed).
         if (blockValidatorForEnact != null) {
           blockValidatorForEnact.setRatifyEnact(ratifyEnact);
+          // BEAN-AR-20260818-41: cost phase-2 scripts under the ENACTED protocol version rather than
+          // the compiled-in PV11 constant. The served pparams array carries it at index 12 and
+          // Enact.applyHardFork maintains it through enactment, so this reads what the chain has
+          // actually enacted — not the block header's protocolMajor, which is the SIGNALLED version
+          // (bean's CONS-10 note records that trusting it already produced a false positive on
+          // Preview signalling PV12 over enacted PV11).
+          final SnapshotNodeQueryState pvSource = snapshotQueryState;
+          if (pvSource != null) {
+            blockValidatorForEnact.setEnactedProtocolMajor(
+                () -> {
+                  try {
+                    byte[] served = pvSource.protocolParametersCbor();
+                    return served == null
+                        ? null
+                        : Math.toIntExact(Enact.protocolVersionOf(served).major());
+                  } catch (RuntimeException unreadable) {
+                    return null; // fall back to the compiled-in default rather than guess
+                  }
+                });
+          }
         }
         final SnapshotNodeQueryState sqs = snapshotQueryState;
         java.util.function.BiConsumer<Long, byte[]> ratifyEnactSink =
