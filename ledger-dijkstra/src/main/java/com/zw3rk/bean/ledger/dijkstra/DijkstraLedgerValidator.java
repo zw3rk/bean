@@ -519,9 +519,11 @@ public final class DijkstraLedgerValidator {
    *
    * <p>The key/pool-deposit handling matches Conway's single-level path: key deposits are accounted
    * only when protocol parameters are available ({@code keyDeposit}); a level carrying a pool
-   * registration retains Conway's carve-out (its pool deposit depends on registered-pool state this
-   * validator does not track), so the ADA equality is skipped for the whole aggregate if any level
-   * registers a pool — native-asset conservation still holds.
+   * registration retains Conway's carve-out for the ADA EQUALITY, because its pool deposit depends
+   * on registered-pool state this validator does not track. It no longer skips the check entirely:
+   * deposits only add to produced, so {@code consumed >= produced} holds for every legitimate
+   * hierarchy and fund creation is still refused (BEAN-AR-20260818-29). Native-asset conservation is
+   * unaffected either way.
    */
   private void requireAggregateConservation(Transaction parent, List<Transaction> subs) {
     requireAggregateAssetConservation(parent, subs);
@@ -531,15 +533,6 @@ public final class DijkstraLedgerValidator {
     for (Transaction sub : subs) {
       anyPoolRegistration |= sub.certificates().poolRegistration();
     }
-    if (anyPoolRegistration) {
-      // CARVE-OUT (mirrors LedgerValidator): a pool deposit is charged only on a FIRST
-      // registration,
-      // which depends on the registered-pool set this validator does not see. Skip the ADA equality
-      // (asset conservation above still holds) rather than risk a false-reject of a legitimate
-      // first-time registration.
-      return;
-    }
-
     BigInteger consumed = BigInteger.ZERO;
     BigInteger produced = BigInteger.ZERO;
     for (Transaction level : allLevels(parent, subs)) {
@@ -550,6 +543,37 @@ public final class DijkstraLedgerValidator {
       consumed = consumed.add(ValueConservation.consumedBig(resolvedInputCoin, level, keyDeposit));
       produced = produced.add(ValueConservation.producedBig(level, keyDeposit));
     }
+
+    if (anyPoolRegistration) {
+      // CARVE-OUT (mirrors LedgerValidator): a pool deposit is charged only on a FIRST
+      // registration, which depends on the registered-pool set this validator does not see.
+      //
+      // BEAN-AR-20260818-29: this used to `return` here and check NOTHING, dropping the ADA
+      // equality for the whole aggregate because one level might register a pool. That is more than
+      // the uncertainty requires. `producedBig` omits pool deposits entirely, so the true produced
+      // is `produced + k * poolDeposit` for some k >= 0 (k = the number of FIRST registrations,
+      // which is what this validator cannot know). Conservation therefore implies
+      //
+      //     consumed - produced = k * poolDeposit >= 0
+      //
+      // regardless of k. So `consumed >= produced` holds for every legitimate hierarchy and cannot
+      // false-reject a first-time registration — the reason the carve-out exists — while still
+      // refusing outright fund CREATION, which is the direction that matters and was previously
+      // unchecked here. The exact upper bound needs k, and `Certificates` records only a boolean
+      // rather than a count, so the equality stays carved out.
+      if (consumed.compareTo(produced) < 0) {
+        throw new ValidationException(
+            "aggregate value created (consumed "
+                + consumed
+                + " < produced "
+                + produced
+                + ") — a pool-registration carve-out cannot explain a shortfall, deposits only add"
+                + " to produced — in tx "
+                + idHex(parentLevelId(parent)));
+      }
+      return;
+    }
+
     if (!consumed.equals(produced)) {
       throw new ValidationException(
           "aggregate value not conserved (consumed "
