@@ -121,6 +121,17 @@ public final class EbFoldingBlockSink implements BlockSink {
    */
   @FunctionalInterface
   public interface ClosureValidator {
+
+    /**
+     * BEAN-AR-20260818-32 — the applied chain rolled back to {@code slot}; discard any verdict that
+     * was computed against a UTxO base that no longer exists.
+     *
+     * <p>Default no-op, because a stateless validator ({@link #ACCEPT_ALL}, every lambda in tests)
+     * has nothing to invalidate. A validator that MEMOISES must override it: a verdict keyed only by
+     * EB hash outlives the base it was computed on, so a rollback-and-re-advance re-presenting the
+     * same EB is otherwise served the pre-reorg answer.
+     */
+    default void rollbackTo(long slot) {}
     /**
      * The verdict for an obtained closure: fold it, drop to body-only, or park (see {@link
      * Verdict}).
@@ -507,6 +518,9 @@ public final class EbFoldingBlockSink implements BlockSink {
     // folded above the rollback point is no longer applied and must be re-applied if a later
     // branch references it — a global set would poison the winning fork here.
     reuse.rollbackTo(point.slot());
+    // BEAN-AR-20260818-32: Gate B's memo is a property of the applied chain too — a FOLD verdict was
+    // computed against a UTxO base that this rollback has just discarded.
+    closureValidator.rollbackTo(point.slot());
     delegate.rollbackTo(point);
   }
 

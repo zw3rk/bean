@@ -173,10 +173,14 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    * <p>Deliberately not "fixed" by binding the base hash: the memo exists precisely because the σ
    * wrapper consults the gate AFTER the UTxO fold has spent the EB's inputs, so a re-validation
    * against the then-current base false-rejects (see the P2d note above — memoizing the other
-   * verdicts caused exactly that cascade). Base-binding would reintroduce that. The correct fix is
-   * to INVALIDATE on rollback, and this class has no rollback hook — it prunes by slot age only, so
-   * wiring one is a change in the leios adoption path rather than in this file. That work belongs
-   * with the ENFORCE decision, which is owner-gated, not ahead of it.
+   * verdicts caused exactly that cascade). Base-binding would reintroduce that.
+   *
+   * <p><b>CLOSED by invalidation instead</b> — see {@link #rollbackTo}. An earlier pass recorded
+   * this as blocked because "this class has no rollback hook", which was wrong: {@code
+   * EbFoldingBlockSink.rollbackTo} already unwinds {@code LeiosEbReuseSet} for exactly this reason
+   * ("the reuse set is a property of the APPLIED chain, so it unwinds with it"), and Gate B's memo is
+   * a property of the applied chain in precisely the same way. The signal was one line away the
+   * whole time.
    */
   private final Map<String, Long> foldMemo = new ConcurrentHashMap<>();
 
@@ -408,6 +412,40 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
     return mode == Mode.ENFORCE
         ? EbFoldingBlockSink.Verdict.park(reason)
         : EbFoldingBlockSink.Verdict.bodyOnly(reason);
+  }
+
+  /**
+   * BEAN-AR-20260818-32 — drop every memoised verdict at or above the rollback point.
+   *
+   * <p>The memo is keyed by EB hash alone, so nothing in the key ties a verdict to the UTxO base it
+   * was computed against; slot-age pruning alone let a rollback-and-re-advance re-present the same EB
+   * and be served the pre-reorg answer. Harmless under MONITOR, a park-bypass under ENFORCE on a net
+   * with documented equal-height races.
+   *
+   * <p>Invalidating on rollback rather than binding the base hash into the key is deliberate: the
+   * memo exists precisely because the sigma wrapper consults the gate AFTER the UTxO fold has spent
+   * the EB's inputs, so re-validating against the then-current base false-rejects (the P2d note
+   * above — memoising the other verdicts caused exactly that cascade). Dropping stale entries keeps
+   * that protection for the entries that are still live.
+   */
+  @Override
+  public void rollbackTo(long slot) {
+    foldMemo.values().removeIf(announceSlot -> announceSlot >= slot);
+  }
+
+  /** Test seam: memoise a FOLD verdict directly (BEAN-AR-20260818-32). */
+  void memoiseForTest(String ebHashHex, long announceSlot) {
+    foldMemo.put(ebHashHex, announceSlot);
+  }
+
+  /** Test seam: how many verdicts are memoised. */
+  int memoSizeForTest() {
+    return foldMemo.size();
+  }
+
+  /** Test seam: whether a verdict is still memoised. */
+  boolean memoContainsForTest(String ebHashHex) {
+    return foldMemo.containsKey(ebHashHex);
   }
 
   private void pruneMemo(long nowSlot) {
