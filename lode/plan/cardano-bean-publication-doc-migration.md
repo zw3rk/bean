@@ -219,14 +219,28 @@ High-confidence examples include:
 Keep the original relative `lode/` category when a document is owner-specific and the filename
 remains accurate.
 
-#### Reconcile `ops/darwin-2`
+#### Reconcile `ops/darwin-2` — **DONE 2026-08-18**
+
+Completed at `bitgongjakso/bean-ops@9b6dffc`; `ops/darwin-2/` is deleted from this repository
+(`9b859c765`). The procedure below was followed and is retained because step 2 is what made the
+difference.
+
+The direction was **not** uniform. `leios-supervisor.sh` here was the accurate side (642 lines vs 285;
+the operational history, RCA notes and rollback pins), so it became the base — but Bean Ops was ahead
+in `resolve_main_class`, and its own `darwin-main-class-resolution-test.sh` proved it by failing the
+source version on the `near-match` fixture. So the port ran both ways: the Bean Ops resolver was kept,
+the source body was kept, and the source's guard test moved across and was wired into
+`relay-topology-check`. The README kept Bean Ops' whole-box structure and gained the source's
+leios-specific rules; time-bound claims were restated rather than copied, because the source text had
+gone stale on which bundle the box runs.
 
 Do not overwrite the Bean Ops versions. Both files have diverged.
 
 For each file:
 
 1. Compare the source and Bean Ops histories.
-2. Identify source-only fixes and Bean-Ops-only fixes.
+2. Identify source-only fixes and Bean-Ops-only fixes. **Run the destination's tests against the
+   source version — that is what revealed the one place Bean Ops was ahead.**
 3. Port valid source-only behavior into the Bean Ops version.
 4. Preserve Bean Ops' newer owner-specific structure.
 5. Add or update tests for launcher behavior where a test seam exists.
@@ -915,6 +929,27 @@ one you created from one you inherited.
 
 Two live defects of this class to fix regardless of routing: `scripts/make-dist-cross.sh:52` and
 `:91` both point at deleted runbooks, and **`:91` prints the broken path into user-facing output**.
+**Both fixed 2026-08-18.** `:91` was inside the heredoc written into the shipped bundle README, so it
+printed a nonexistent path to whoever unzipped the bundle; the guidance (`set -Xmx explicitly`) is now
+stated inline instead of delegated to a missing document.
+
+**Measured state, 2026-08-18.** Distinguish the two classes, because only one is a defect:
+
+| class | count | status |
+|---|---|---|
+| broken **relative markdown links** (`[x](../y.md)`) | **0** across 304 tracked `.md` files | clean — keep it there |
+| bare `lode/…` path mentions that no longer resolve | 63 distinct targets | backlog, see below |
+
+Of the bare mentions, **1** could reach output (an integration-test skip message, fixed) and **97 are
+javadoc/comment provenance** across 84 source files. Those are **not** dead information: the targets
+survive in the migration archive (checked: `live-performance-framework.md`, `adoption-latency.md`,
+`uplc-attack-surface.md`, `enforcement-flips.md` all resolve under
+`bean-migration-archive/worktrees/`). They are stale *pointers* to relocated documents.
+
+So the remaining backlog is a routing decision, not a repair: either repoint the citations at wherever
+each document finally lands, or drop the paths and keep the prose. Doing it before the destinations are
+final would mean editing 84 source files twice. Deferred deliberately; the relative-link gate above
+stays green in the meantime and is the one that must not regress.
 
 Do not treat legitimate Cardano relay data types as owner-product residue.
 

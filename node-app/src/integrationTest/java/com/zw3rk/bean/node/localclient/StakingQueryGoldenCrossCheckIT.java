@@ -94,7 +94,7 @@ final class StakingQueryGoldenCrossCheckIT {
     Assumptions.assumeTrue(
         statePath != null && goldensPath != null,
         "staking cross-check skipped: set -Dstaking.crosscheck.state and"
-            + " -Dstaking.crosscheck.goldens (see lode/runbooks/staking-crosscheck.md)");
+            + " -Dstaking.crosscheck.goldens to a fold state file and its golden directory");
 
     Path stateFile = Path.of(statePath);
     Path goldensDir = Path.of(goldensPath);

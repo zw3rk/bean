@@ -476,7 +476,8 @@ all hard gates:
 - **σ gate must be green** on mainnet (the node caught up, pool credited) — the registration is fail-closed
   otherwise, so a not-yet-synced node simply will not register (safe).
 - **preprod trial passed** §6.5.1 + the σ cross-check §6.5.2.
-- Add the three flags to the mainnet producer (`ops/darwin-2/` or the node command), tag the deploy
+- Add the three flags to the mainnet producer (the node command, or `ops/darwin-2/` in the Bean Ops
+  repository), tag the deploy
   (`deploy/darwin2-mainnet/<UTC>`), and restart the mainnet producer JVM (owner-gated).
 - Confirm bean's `party_id` appears in a **release-mainnet** `CardanoDatabase` certificate's signer set after
   the warm-up (§6.5.1 step 3 against the mainnet aggregator). Forge metrics must be unaffected (the signer is

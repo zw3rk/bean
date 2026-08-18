@@ -10,6 +10,35 @@ in this document.
 
 ---
 
+## 0. Superseded — read this before §3, §4 and §5 (added 2026-08-18, later the same day)
+
+The cleanup this document describes is **done**, and three of its claims were wrong when written.
+
+- **§3 "None are merged. There is no single tree where all 28 coexist" was false at the time of
+  writing.** All six branches had been merged into `fix/pooltool-test-api-key` eight hours earlier
+  (`898b98d08`…`c2fdb2190`, 08-18 00:16–00:30), and this handoff's own commit is a descendant of all
+  six. §3 also omits the entire 2026-08-18 full-codebase adversarial review and its remediations,
+  which landed after those merges. Verify with `git merge-base --is-ancestor`, not with this prose.
+- **§3's open `-10` decision had already been taken** in `10d5dc3e2`, which inverted the
+  `LeiosProducerServiceW32Test` assertion and added a 382-line regression. Approved retroactively by
+  the owner on 2026-08-18.
+- **§4 correction (c) inverted the pins.** Bean Ops pinned **`b10d18f08`**; `efdb9be7b` appears only
+  as the ROLLBACK target inside that pin's comment.
+- **§7's `ops/darwin-2/Blake2b256.java` no longer exists** — `28fd08ffc` reverted it out as unreviewed
+  scope creep. It survives only on `fix/adr-20260817-tx-ingest-bearer-collapse`, which was deleted as
+  a merged branch on 2026-08-18; recover it from history if the blake2b helper is needed on darwin-2.
+
+**What is now true.** `master` carries all of it (`9b859c765`), verified green — 90/90 tasks,
+1104 classes, 7465 tests, 0 failures, `policy-check` clean. `ops/darwin-2/` and its guard test are
+deleted here and live in `bitgongjakso/bean-ops@9b6dffc`. The local directory renames in §5 are done
+and all 14 worktrees repaired. The fourth bundle is built and verified
+(`0.1.0-cut.b6e24ac6e09e`) but **the pin was deliberately not moved to it** — that belongs to a deploy,
+not to this cleanup. See `lode/runbooks/owner-gated-publication-actions.md` §2.
+
+**§1 and §2 stand.** The Leios orphan problem in §2 is untouched and is still the live issue.
+
+---
+
 ## 1. Live state — verified
 
 | surface | bundle | state |

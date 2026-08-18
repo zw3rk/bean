@@ -56,7 +56,7 @@ chmod +x "$OUT/bin/cardano-bean"
 # Pi OS (>=2.36) satisfies, so we just repoint the ELF loader to the system ld-linux
 # and let LD_LIBRARY_PATH (set by the launcher) resolve the JDK's own libs; the stale
 # /nix/store rpaths are harmless (the loader skips missing dirs). The compiled code is
-# untouched. Root-caused in lode/research/deployment/single-board-computer.md.
+# untouched.
 LOADER_PATH="/lib/ld-linux-aarch64.so.1"
 echo "▶ [3b/4] relocating ELFs off /nix/store (system loader: $LOADER_PATH)…"
 command -v patchelf >/dev/null || { echo "patchelf missing — run inside the nix dev shell" >&2; exit 2; }
@@ -94,9 +94,9 @@ BEAN_JAVA_OPTS="-Xmx3g" ./bin/cardano-bean --network preview --snapshot <snapsho
 \`\`\`
 Provide at runtime (not bundled): a Conway snapshot dir (\`--snapshot\`); to produce,
 the pool key dirs (\`--pool-keys\`). On boot, CRY-1 must NOT print a libsodium error.
-On a memory-constrained board set the heap (the on-heap UTxO needs it): see
-lode/runbooks/sbc-deployment.md. Mainnet validating is not yet supported on small
-boards (on-heap UTxO ≈ 24 GB until ADR-0010 lands).
+On a memory-constrained board set the heap explicitly with \`-Xmx\` — the on-heap
+UTxO needs it. Mainnet validating is not yet supported on small boards (on-heap
+UTxO ≈ 24 GB until ADR-0010 lands).
 EOF
 
 echo "▶ [4/4] zipping…"
