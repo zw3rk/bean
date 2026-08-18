@@ -308,6 +308,83 @@ decoder still admits a malformed `con data` literal that upstream rejects at dec
   (crypto, cbor, consensus, ledger-conway, network-mux, network-protocols, storage, plutus-uplc),
   even if evidence-gated ITs stay local.
 
+## Remediation of the Mediums and Lows — status as of 2026-08-18
+
+Worked off `master` on `fix/adversarial-20260818-medium-low`. Every behavioural fix below was
+red-proved before it was made green; where a finding's suggested remedy turned out to be worse than
+the defect, that is stated with the evidence rather than quietly skipped.
+
+### Fixed
+
+| # | What was actually wrong |
+|---|---|
+| **-11** | `datum_option` accepted any tag ≠ 0 as inline datum, and any arity. Upstream CDDL at pinned rev `9edd1c66` is a closed two-arm union; both are now enforced. |
+| **-12** *(fee half)* | `referenceScriptSize` returned 0 on an unparseable inner structure — reference-script bytes carried for free. Now charges the whole inner payload. |
+| **-14** | `new long[(int) len]` sized a cost-model vector from the header; now grows to fit the DATA, so an overstated header runs the reader out of input instead of the allocator. |
+| **-16** | Chain-sync/block-fetch had no deadline on replies a peer already owed. Bounded — except the post-`AwaitReply` wait, which is legitimately long (see "corrections"). |
+| **-17** | `onDead` was wired to nobody at both production sites, so a conviction removed an ingest source indistinguishably from ordinary churn. Now counted as `convictedSessions`; deliberately not auto-restarted. |
+| **-19** | The false half was the JAVADOC, not the code (see "corrections"). |
+| **-22** | The block producer was the only non-daemon thread in the node — the thing that turned a main-thread death into an unsupervisable zombie. Now `.daemon()`, like every sibling worker. |
+| **-24** | Worse than reported: the decoder read into a `HashMap`, so restored ratification order was `hashCode()` order, not sorted order. Fixed on both sides, in the safe direction. |
+| **-27** | Byron `protocolMagic` read and discarded; upstream compares it first thing in `updateBlock`. Now a distinct `WrongProtocolMagic` verdict. |
+| **-31** | Both javadoc claims were false: the body cap was checked *after* buffering, and `Redirect.NORMAL` followed cross-host redirects. Both fixed. |
+| **-37** | The owner pool DNS is inside signed-over CBOR, so it was re-encoded, not edited — which also surfaced a second owner reference the finding missed (a GitHub metadata URL). |
+| **-38, -40** | Not made to run — their inputs are prohibited from the tree. Made **impossible to miss**: every skipping suite must now be declared with its reason, and an undeclared skip fails the evidence gate. |
+| **-39** | Far worse than reported (see "corrections"). |
+
+**Already closed before this pass:** -34, -35, -36.
+
+### Corrections to this report, established while fixing
+
+- **-39 understates it.** The guards were not "vacuous after a clean" — they were vacuous *on a fully
+  built tree*. ArchUnit 1.3.0's bundled ASM cannot parse Java 25 class files (major 69), so it
+  imported ZERO classes from a directory holding 627, through every API form. ADR-0008 and ADR-0009
+  have been unenforced since the Java 25 upgrade. Rewritten as source scans, with non-emptiness
+  asserted first. That vacuum was also hiding a real drift: ADR-0008's own javadoc claimed "only
+  node-app and storage may use it" — `storage` does not reference it at all, and three other modules
+  do.
+- **-19 has the polarity backwards.** The suffixing was not "dropped"; it was deliberately rejected in
+  the tx-ingest merge because a `#seq` suffix defeats MetricsServer's aggregation and mints an
+  unbounded label series. The code is right; the javadoc described the road not taken. Restoring the
+  suffixing — the obvious reading — would have reintroduced a defect.
+- **-24 is deeper than described.** Not "decode restores in sorted order": `readTabledMap` built a
+  `HashMap`, so the restored order was `GovActionId.hashCode()` order. The encode-side sort was the
+  only thing making it look stable.
+- **-12's leniency is load-bearing.** Making the ref-script decode strict broke three tests whose
+  names state the design (`…FiresButLenientAccepts`). `StrictRefScriptCheck` is a monitor calibrated
+  to fire exactly where the decoder fails open, so a zero count over settled history is a real gate.
+  Strictness would destroy that calibration. The genuine question is -13, the strict facade's default
+  posture, which is an owner decision.
+
+### Deliberately NOT changed — the proposed fix is worse
+
+| # | Why |
+|---|---|
+| **-25** | `CertState.poolDeposits` is populated with **0L markers**, so refunding from it would credit every retiring pool ZERO instead of 500 ADA — wrong on every network, where the current flat parameter is wrong only on a chain that changed a parameter that never has. Recorded at the site. |
+| **-32** | Binding the base hash reintroduces the false-reject the memo exists to prevent (the sigma wrapper runs *after* the fold spent the inputs). The correct fix is rollback invalidation, and the class has no rollback hook — that belongs with the owner-gated ENFORCE decision it protects. |
+| **-33** | Whether an empty DST should hash literally or select blst's default depends on upstream, and it could not be established: the cardano-base checkout available here does not contain the wrapper that decides it. Guessing changes what a script evaluates to. Needs one cross-implementation vector. |
+| **-41** | Neither source is right. `ProtocolParams` has no protocol version; the header's `protocolMajor` is the **signalled** version, and bean's own CONS-10 note records that trusting it already caused a false positive. Reading it would mis-cost scripts through every signalling window. |
+
+### Open, with reasons
+
+- **-13** the strict-wire default posture — an owner architecture decision, and the real subject of -12.
+- **-15** the undo journal is shorter than the anchor-hold fragment — self-healing, and a malicious peer poisons only its own validator; needs consensus design.
+- **-18** confirmed **latent**: no production capture constructor exists in-tree (verified).
+- **-20** one FileChannel per retained segment — real; lazy reopen of sealed segments is an invasive storage change.
+- **-21** UTxO runs carry no integrity metadata — local-corruption class, needs a checksum format.
+- **-23** from-genesis mempool pparams frozen at genesis — scope-bounded to the create-testnet-data/leios family.
+- **-26** enacted `TreasuryWithdrawals` never move the pot — a ledger-accounting feature, not a patch.
+- **-28** already recorded by this report as a deliberate documented residual, not a defect to fix.
+- **-29, -30** advisory-gate-bounded / inert under the default driver.
+- **-42** partly closed by the `-06` fix (`classifyData` now fails loudly). The remaining half — `UplcFlatDecoder` storing `con data` bytes unvalidated — is a materially larger decode-time change.
+
+### Lows
+
+Swept for the ones that are real and cheap; the bulk are documented latents, deliberate
+approximations, or bounded by ingress caps as the report itself notes. Two were closed as a side
+effect of the work above: the orphaned `HashSet` import (-19's residue) and the ops-script Lows,
+whose files left the repository with `ops/darwin-2/`.
+
 ## Medium findings
 
 ### -11 — `datum_option` accepts any tag ≠ 0 as an inline datum
