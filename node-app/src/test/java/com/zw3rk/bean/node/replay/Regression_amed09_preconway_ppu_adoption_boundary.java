@@ -201,6 +201,32 @@ final class Regression_amed09_preconway_ppu_adoption_boundary {
    * bootstrap epoch is set to {@code epoch - 1} to make {@code epoch} exactly that boundary: the
    * returned value is the served surface for {@code epoch}.
    */
+  // ── BEAN-AR-20260818-30: a pending pre-Conway update is DROPPED at the hard fork ──────────────
+
+  @Test
+  void aPendingUpdateIsDroppedAtTheConwayHardFork() throws IOException {
+    // Upstream's translateGovState builds the Conway gov-state from `emptyGovState`, carrying across
+    // only curPParams/prevPParams/futurePParams (cardano-ledger 9edd1c66,
+    // Conway/Translation.hs:162-172) — the pending proposal maps are not translated. So a PPU voted
+    // in the LAST pre-Conway epoch, which would take effect AT the fork, never takes effect at all.
+    byte[] update = rewriteUpdate(MAX_BLOCK_BODY_90112, /* votes in epoch */ 1); // effect: epoch 2
+
+    GenesisStakingReplay replay = replay(/* bootstrapEpoch */ 1L);
+    replay.applyBlock(new LedgerPoint(UPDATE_BLOCK_SLOT, new byte[32]), update);
+    // The hard fork: the first CONWAY-ERA block, folded inside epoch 2. The era comes from the block
+    // itself, which is what makes this independent of the operator's arming choice — gating on
+    // firstRatifyEpoch instead discarded the legitimately in-force update in the tests above.
+    replay.applyBlock(
+        new LedgerPoint(PREVIEW.firstSlotOf(2L), new byte[32]), fixture("preview-conway-block.cbor"));
+    replay.advanceEpochTo(PREVIEW.firstSlotOf(2L));
+
+    assertEquals(
+        GENESIS_MAX_BLOCK_BODY_SIZE,
+        servedMaxBlockBodySize(replay),
+        "a pre-Conway update whose effect epoch is the fork itself must be dropped, not enacted —"
+            + " the chain never enacted it");
+  }
+
   private static long servedMaxBlockBodySizeEnteringEpoch(long epoch, byte[] updateBlock)
       throws IOException {
     GenesisStakingReplay replay = replay(/* bootstrapEpoch */ epoch - 1);

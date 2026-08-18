@@ -139,7 +139,7 @@ final class Regression_101_server_accept_runtime_exception {
       // Survival proof: after the injected cap-path RuntimeException the loop must reach accept()
       // AGAIN. Pre-fix it dies after the first throw, so this latch never fires (RED).
       assertTrue(
-          socket.secondAcceptReached.await(5, TimeUnit.SECONDS),
+          socket.secondAcceptReached.await(30, TimeUnit.SECONDS),
           "acceptLoop must survive a cap-path RuntimeException and re-accept, not die");
 
       // End-to-end proof: a subsequent dial-in is genuinely admitted and served — activeConnections
@@ -148,7 +148,13 @@ final class Regression_101_server_accept_runtime_exception {
       int baseline = relay.activeConnections();
       try (Socket dialIn = new Socket()) {
         dialIn.connect(new InetSocketAddress("127.0.0.1", relay.port()), 2_000);
-        await(() -> relay.activeConnections() > baseline, 5_000);
+        // 30 s, not 5 s. The property under test is SURVIVAL — that the accept loop admits a
+        // later connection at all — not that it does so within a wall-clock budget. Five seconds is
+        // ample on an idle machine and not always ample under a fully parallel `make check`, where
+        // this failed once with "condition not met within 5000 ms" while passing 3/3 in isolation.
+        // A liveness test that fails on scheduling luck teaches people to ignore red, which costs
+        // more than it catches; the assertion itself is unchanged and still fails if the loop dies.
+        await(() -> relay.activeConnections() > baseline, 30_000);
       }
     }
   }

@@ -127,6 +127,17 @@ public final class GenesisStakingReplay {
   private GovRelation enactRelation = GovRelation.ROOT;
   private long ratifyGovActionLifetime;
   private long firstRatifyEpoch = Long.MAX_VALUE;
+
+  /**
+   * BEAN-AR-20260818-30 — the epoch of the FIRST Conway-era block this replay folded, i.e. the hard
+   * fork, or {@code Long.MAX_VALUE} until one is seen.
+   *
+   * <p>Deliberately separate from {@link #firstRatifyEpoch}. That field means "the epoch Conway
+   * enactment is ARMED from"; the production driver aligns it with the fork, but callers also use it
+   * purely as a seeding cursor, so gating the hard-fork rule on it discarded a legitimately in-force
+   * update. The era is on the block itself, which is the honest source.
+   */
+  private long conwayFirstEpoch = Long.MAX_VALUE;
   private RatifyLoop.Outcome lastCandidate;
 
   // The constitutional committee for RATIFY, assembled from genesis (not from a snapshot's VState):
@@ -197,6 +208,10 @@ public final class GenesisStakingReplay {
    * transactions), then fold its stake and governance state.
    */
   public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+    // BEAN-AR-20260818-30: observe the era BEFORE crossing the boundary. advanceEpochTo is what
+    // drains the pending pre-Conway updates, so learning "this is a Conway block" afterwards is too
+    // late — the update the hard fork should have dropped has already been applied.
+    observeConwayTransition(point, rawBlock);
     advanceEpochTo(point.slot());
     MultiEraStakingReplay.applyBlock(ledgerState, rawBlock, committeeAuthSink());
     governance.applyBlock(point, rawBlock);
@@ -466,11 +481,47 @@ public final class GenesisStakingReplay {
    * and only then does UPEC install {@code pp'}, so the boundary's snapshot never sees the new
    * values.
    */
+  /**
+   * BEAN-AR-20260818-30 — record the hard fork the first time a Conway-era block is folded.
+   *
+   * <p>The era is carried by the block itself ({@code SegwitBlock.era()}), so this needs no
+   * configuration and cannot be confused with an operator's arming choice. Cheap: only consulted
+   * until the first Conway block is seen.
+   */
+  private void observeConwayTransition(LedgerPoint point, byte[] rawBlock) {
+    if (conwayFirstEpoch != Long.MAX_VALUE || epochs == null) {
+      return;
+    }
+    try {
+      com.zw3rk.bean.network.protocols.era.Era era =
+          com.zw3rk.bean.consensus.SegwitBlock.decode(rawBlock).era().orElse(null);
+      if (era != null
+          && era.protocolMajorLow()
+              >= com.zw3rk.bean.network.protocols.era.Era.CONWAY.protocolMajorLow()) {
+        conwayFirstEpoch = epochs.epochOf(point.slot());
+      }
+    } catch (RuntimeException undecodable) {
+      // Not a reason to fail the replay: leaving conwayFirstEpoch unset simply keeps the previous
+      // behaviour for this block rather than guessing a fork epoch.
+    }
+  }
+
   private void applyPreConwayUpdatesAt(long epoch) {
     NavigableMap<Long, Map<String, byte[]>> due = pendingPreConwayUpdates.headMap(epoch, true);
     while (!due.isEmpty()) {
       Map.Entry<Long, Map<String, byte[]>> adopted = due.pollFirstEntry();
-      // BEAN-AR-20260818-30 — NOT enforced here, and the attempt is worth recording.
+      // BEAN-AR-20260818-30: a pre-Conway proposal that would only take effect AT OR AFTER the hard
+      // fork never takes effect at all. Upstream's translateGovState builds the Conway gov-state from
+      // `emptyGovState`, carrying across only curPParams/prevPParams/futurePParams (cardano-ledger
+      // 9edd1c66, Conway/Translation.hs:162-172) — the pending proposal maps are not translated, so
+      // anything still in flight at the fork is dropped.
+      //
+      // Gated on the epoch of the first CONWAY-ERA BLOCK, never on firstRatifyEpoch — see
+      // #conwayFirstEpoch for why that distinction is the whole difficulty here.
+      if (adopted.getKey() >= conwayFirstEpoch) {
+        continue; // dropped at the hard fork, exactly as upstream drops it
+      }
+      // Superseded note:
       //
       // Upstream drops pending proposals at the Conway hard fork: translateGovState builds the
       // Conway gov-state from `emptyGovState` and carries across only
