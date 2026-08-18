@@ -187,6 +187,15 @@ final class MempoolTxProviderLockFreeServeTest {
     AtomicLong serveCount = new AtomicLong();
     AtomicReference<Throwable> err = new AtomicReference<>();
     CountDownLatch go = new CountDownLatch(1);
+    // Serve rounds that completed while a revalidate was IN FLIGHT — the direct evidence that the
+    // serve path is not gated behind the revalidate's monitor. See the assertion below.
+    // The revalidate ROUND number, incremented as each one starts. A boolean is not enough: the
+    // revalidator loops back-to-back, so a serve round that BLOCKED on the monitor could finish
+    // inside the NEXT revalidate and still look concurrent. Same round in and out is the real test.
+    AtomicLong revalidateRound = new AtomicLong();
+    java.util.concurrent.atomic.AtomicBoolean inRevalidate =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    AtomicLong servedDuringRevalidate = new AtomicLong();
 
     // Stand-in for the adopt-path cost (MempoolPruneBlockSink.endReorgBatch -> revalidate): an
     // O(mempool) synchronized rescan, run back-to-back on its own thread.
@@ -196,7 +205,13 @@ final class MempoolTxProviderLockFreeServeTest {
               try {
                 go.await();
                 while (run.get()) {
-                  mempool.revalidate();
+                  revalidateRound.incrementAndGet();
+                  inRevalidate.set(true);
+                  try {
+                    mempool.revalidate();
+                  } finally {
+                    inRevalidate.set(false);
+                  }
                   revalidateCount.incrementAndGet();
                 }
               } catch (Throwable t) {
@@ -212,8 +227,15 @@ final class MempoolTxProviderLockFreeServeTest {
               try {
                 go.await();
                 while (run.get()) {
+                  boolean during = inRevalidate.get();
+                  long round = revalidateRound.get();
                   provider.entriesFrom(0, 50);
                   serveCount.incrementAndGet();
+                  if (during && inRevalidate.get() && revalidateRound.get() == round) {
+                    // Entered and left this serve round inside the SAME revalidate: impossible if
+                    // the serve path had to take the monitor that revalidate is holding.
+                    servedDuringRevalidate.incrementAndGet();
+                  }
                 }
               } catch (Throwable t) {
                 err.compareAndSet(null, t);
@@ -235,16 +257,24 @@ final class MempoolTxProviderLockFreeServeTest {
     assertTrue(revalidateCount.get() > 0, "the O(mempool) revalidate kept making progress");
     assertTrue(serveCount.get() > 0, "the serve loop kept making progress");
     // THE KEY ASSERTION: the lock-free serve path is NOT gated behind the revalidate holding the
-    // monitor — it completes far more rounds in the same window than the (comparatively expensive,
-    // monitor-holding) revalidate. Pre-fix (a synchronized snapshot()) this ratio collapses because
-    // every serve round queues behind the O(mempool) revalidate.
+    // monitor. This used to be expressed as a THROUGHPUT RATIO (serve > revalidate * 5), which is a
+    // proxy for the property and depends on how the two threads happen to be scheduled: under a
+    // fully parallel tree run it measured serve=296 revalidate=80 and failed, while passing every
+    // time in isolation. A test that fails for reasons unrelated to what it tests is how a suite
+    // gets its failures ignored.
+    //
+    // The property itself is load-independent: a serve round that both began and ended while a
+    // revalidate was in flight cannot have taken the monitor that revalidate holds. Pre-fix (a
+    // synchronized snapshot()) that count is necessarily ZERO, so this is strictly more
+    // discriminating than the ratio it replaces, not weaker.
     assertTrue(
-        serveCount.get() > revalidateCount.get() * 5,
-        "lock-free serve vastly outpaces the O(mempool) revalidate (serve="
-            + serveCount.get()
-            + " revalidate="
-            + revalidateCount.get()
-            + ")");
+        servedDuringRevalidate.get() > 0,
+        () ->
+            "no serve round completed while a revalidate held the mempool monitor (serve="
+                + serveCount.get()
+                + " revalidate="
+                + revalidateCount.get()
+                + ") — the serve path is gated behind the O(mempool) revalidate");
   }
 
   @Test
