@@ -76,7 +76,7 @@ final class Segment implements AutoCloseable {
 
   private final int id;
   private final Path file;
-  private final FileChannel channel;
+  private FileChannel channel;
   private final boolean readOnly;
   private final AtomicInteger inflight = new AtomicInteger();
 
@@ -106,8 +106,44 @@ final class Segment implements AutoCloseable {
     this.id = id;
     this.file = file;
     this.readOnly = readOnly;
+    // The descriptor is opened lazily (see channel()), but the SYMLINK refusal stays here, at
+    // construction, where it has always been. A symlink standing where a segment belongs is a
+    // redirection attempt, and deferring that verdict to the first read would mean a store could
+    // open, look healthy, and only refuse when someone finally touched the segment. The
+    // LinkOption.NOFOLLOW_LINKS on the real open below still closes the TOCTOU window; this makes
+    // the failure immediate and diagnosable, which is what it was before laziness (-20).
+    if (Files.isSymbolicLink(file)) {
+      throw new StorageException("segment path is a symbolic link, refusing to follow it: " + file);
+    }
+  }
+
+  /**
+   * BEAN-AR-20260818-20 — the descriptor is opened on FIRST USE, not at construction.
+   *
+   * <p>{@code ImmutableDb} constructs a {@code Segment} for every retained segment when the store
+   * opens, and each one used to open its {@code FileChannel} in the constructor and hold it for the
+   * store's lifetime. Under the archival default ({@code RetentionPolicy.none()}) with 512 MiB
+   * segments, that is one descriptor per 512 MiB of chain held permanently — an EMFILE crash-loop
+   * once the retained count passes the process limit (256 by default on macOS, so roughly 128 GiB).
+   * The store could not even open.
+   *
+   * <p>Opening lazily bounds descriptors by the segments actually READ rather than the segments
+   * retained, which for a node serving recent blocks is a small and roughly constant set, while a
+   * from-genesis replay still opens each one exactly once as it walks forward.
+   *
+   * <p>Deliberately no eviction. An LRU that closes descriptors would have to exclude a channel that
+   * a concurrent reader is mid-{@code read} on, and getting that wrong yields
+   * {@code ClosedChannelException} on the block-fetch path — trading a bounded, diagnosable startup
+   * failure for an intermittent one under load. Lazy opening removes the startup cliff without
+   * introducing a close race; a hard bound needs reference counting and belongs with its own tests.
+   */
+  private synchronized FileChannel channel() {
+    FileChannel c = channel;
+    if (c != null) {
+      return c;
+    }
     try {
-      channel =
+      c =
           readOnly
               ? FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
               : FileChannel.open(
@@ -119,6 +155,18 @@ final class Segment implements AutoCloseable {
     } catch (IOException e) {
       throw new StorageException("opening segment " + file + " failed", e);
     }
+    channel = c;
+    CHANNEL_OPENS.incrementAndGet();
+    return c;
+  }
+
+  /** Descriptors opened process-wide — the test seam that pins the laziness (-20). */
+  static final java.util.concurrent.atomic.AtomicLong CHANNEL_OPENS =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** Whether this segment currently holds an open descriptor (test seam, -20). */
+  synchronized boolean hasOpenChannel() {
+    return channel != null;
   }
 
   int id() {
@@ -192,11 +240,11 @@ final class Segment implements AutoCloseable {
   IdentityCursor openIdentityCursor() throws IOException {
     Arena arena = Arena.ofConfined();
     try {
-      long size = channel.size();
+      long size = channel().size();
       MemorySegment mapping =
           size == 0
               ? MemorySegment.NULL
-              : channel.map(FileChannel.MapMode.READ_ONLY, 0, size, arena);
+              : channel().map(FileChannel.MapMode.READ_ONLY, 0, size, arena);
       return new IdentityCursor(arena, mapping, size);
     } catch (IOException | RuntimeException failure) {
       arena.close();
@@ -323,7 +371,7 @@ final class Segment implements AutoCloseable {
     }
     List<Located> out = new ArrayList<>();
     try {
-      long fileSize = channel.size();
+      long fileSize = channel().size();
       long pos = 0;
       while (pos + RECORD_PREFIX <= fileSize) {
         if (out.size() >= maximumRecords) {
@@ -385,8 +433,8 @@ final class Segment implements AutoCloseable {
       // length is metadata, so the shortened file must be durable before anything is appended past
       // it. EbTxStore.scan already does exactly this (BEAN-AR-20260818-07).
       if (!readOnly && pos < fileSize) {
-        channel.truncate(pos);
-        channel.force(true);
+        channel().truncate(pos);
+        channel().force(true);
       }
       return out;
     } catch (IOException e) {
@@ -427,7 +475,7 @@ final class Segment implements AutoCloseable {
       suffix.putInt(header.length).put(header).putInt(body.length).put(body).flip();
       appendOffset = writeFullyAt(suffix, p);
       if (fsync) {
-        channel.force(false); // fsync the settled block so a crash cannot lose it (C-2)
+        channel().force(false); // fsync the settled block so a crash cannot lose it (C-2)
         dirty = false;
       } else {
         dirty = true;
@@ -453,7 +501,7 @@ final class Segment implements AutoCloseable {
       return false;
     }
     try {
-      channel.force(false);
+      channel().force(false);
       dirty = false;
       return true;
     } catch (IOException e) {
@@ -517,9 +565,13 @@ final class Segment implements AutoCloseable {
   public void close() {
     try {
       if (!readOnly) {
-        channel.force(true);
+        channel().force(true);
       }
-      channel.close();
+      // Never opened (a sealed segment nobody read) means nothing to close — see channel().
+      FileChannel c = channel;
+      if (c != null) {
+        c.close();
+      }
     } catch (IOException e) {
       throw new StorageException("closing segment " + file + " failed", e);
     }
@@ -544,7 +596,7 @@ final class Segment implements AutoCloseable {
   private long writeFullyAt(ByteBuffer src, long position) throws IOException {
     long p = position;
     while (src.hasRemaining()) {
-      p += channel.write(src, p);
+      p += channel().write(src, p);
     }
     return p;
   }
@@ -552,7 +604,7 @@ final class Segment implements AutoCloseable {
   private void readFullyAt(ByteBuffer dst, long position) throws IOException {
     long p = position;
     while (dst.hasRemaining()) {
-      int n = channel.read(dst, p);
+      int n = channel().read(dst, p);
       if (n < 0) {
         throw new IOException("unexpected end of file at " + p);
       }
