@@ -9,14 +9,13 @@ COLD_PROOF_INPUTS := $(addsuffix /gradle.lockfile,$(OWNER_PROJECTS)) \
 	buildSrc/gradle.lockfile \
 	gradle/verification-metadata.xml
 
-.PHONY: help boundary-check ops-supervisor-check policy-check cut-cold-preflight cut-cold-check \
+.PHONY: help boundary-check policy-check cut-cold-preflight cut-cold-check \
   build check test-report test-report-selftest test-pairing-check tech-debt-check secret-scan \
   install-hooks publish release deploy materialize
 
 help:
 	@printf '%s\n' \
 	  'boundary-check  Validate distribution closure and the diagnostics API boundary' \
-	  'ops-supervisor-check  Execute the ops/darwin-2 supervisor guards (exit status, single-instance, reap)' \
 	  'policy-check  Validate the retained zw3rk node boundary' \
 	  'build/check  Build or test the retained node with exact artifact inputs' \
 	  'check  Forces re-execution and fails unless the JUnit XML proves tests ran' \
@@ -43,14 +42,10 @@ boundary-check:
 	@scripts/test/secret-scan-test.sh
 	@scripts/test/push-secrets-check-test.sh
 
-ops-supervisor-check:
-	@scripts/test/leios-supervisor-guard-test.sh
-
-# ops-supervisor-check is deliberately NOT a prerequisite here, for the same reason
-# test-pairing-check and tech-debt-check are not: CLAUDE.md defines policy-check as the STATIC
-# boundary policy, and that suite is not static — it spawns processes, sends SIGKILL, and asserts on
-# load-sensitive elapsed times, so on a loaded or slower CI runner it can fail for reasons that have
-# nothing to do with the publication boundary. Run it directly with `make ops-supervisor-check`.
+# The darwin-2 producer launchers and their supervisor guards moved to the operations repository
+# (ops/darwin-2/ and scripts/test/leios-supervisor-guard-test.sh, deleted here 2026-08-18) — they are
+# operator tooling, not part of the retained node boundary, and that repository is where they are
+# deployed from. Run them there with `make relay-topology-check`.
 policy-check: boundary-check
 	@test -f settings.gradle.kts
 	@test -f build.gradle.kts

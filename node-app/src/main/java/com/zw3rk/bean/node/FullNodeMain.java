@@ -3604,8 +3604,8 @@ public final class FullNodeMain {
    * snapshot-less producer on a <b>Byron-era</b> named network from taking the from-genesis branch:
    * {@code fromGenesis(432_000)} would answer {@code epochOf(4_492_800) = 10} where mainnet's real
    * schedule answers 208, η would never roll at a real boundary, and every followed header would
-   * fail VRF. No in-repo launcher does this ({@code ops/darwin-2/leios-supervisor.sh} is the only
-   * one, and it runs {@code --network leios}, which has no Byron prefix), but nothing in {@code
+   * fail VRF. No launcher does this — the producer launchers live in the operations repository and
+   * the Leios one runs {@code --network leios}, which has no Byron prefix — but nothing in {@code
    * NodeConfig} rejects the combination either, so it is reachable from the command line.
    *
    * <p>It is fixed here by <b>failing closed</b>, not by flipping this branch onto {@code
