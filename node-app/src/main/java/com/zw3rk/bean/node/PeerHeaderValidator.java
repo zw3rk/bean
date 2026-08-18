@@ -211,6 +211,12 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
   private long lastFoldedSlot = Long.MIN_VALUE;
 
   /**
+   * Whether the undo journal has ever dropped its oldest step (BEAN-AR-20260818-15). Once it has,
+   * an unwind that empties the journal can no longer prove it reached the requested point.
+   */
+  private boolean trimmed;
+
+  /**
    * The live per-epoch stake-pool distribution (the shared ledger-state tracker), preferred over
    * the static snapshot distribution past the snapshot epoch (G1b). Shared across peers'
    * validators: the leadership σ for epoch E is the set/mark snapshot frozen ~1 epoch earlier,
@@ -493,7 +499,12 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     foldBlock(header);
     steps.addLast(new Step(slot, prevNonces, prevEpoch, issuerHex, m != null, m == null ? 0L : m));
     while (steps.size() > maxHistory) {
-      steps.removeFirst(); // drop the oldest; reorgs never roll back past k
+      steps.removeFirst(); // drop the oldest
+      // BEAN-AR-20260818-15: remember that we dropped, because the comment this replaces ("reorgs
+      // never roll back past k") is not true during forward catch-up: the #184 anchor-hold lets the
+      // fragment retain up to 64*k headers, so an in-window RollBackward can ask this journal to
+      // undo more steps than it kept.
+      trimmed = true;
     }
     return true;
   }
@@ -640,7 +651,7 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
    * undoing every header strictly after it — the nonce/epoch/opcert state is restored exactly as of
    * that point. Call alongside {@link CandidateFragment#rollback}.
    */
-  public void rollbackTo(long pointSlot) {
+  public boolean rollbackTo(long pointSlot) {
     while (!steps.isEmpty() && steps.peekLast().slot() > pointSlot) {
       Step s = steps.removeLast();
       nonces = s.prevNonces();
@@ -651,12 +662,22 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
         opcertCounters.remove(s.issuerHex());
       }
     }
+    // BEAN-AR-20260818-15: the loop above stops when the journal runs out, NOT when it reached the
+    // target. If it emptied a journal that had already been trimmed, the nonce is still evolved past
+    // pointSlot and nothing said so — every subsequent header of the re-anchored fork is then scored
+    // against a wrong eta and false-rejects. Report it instead, so the caller can rebuild; this
+    // mirrors HeaderMonitor's rollback, which already returns false when a target is deeper than its
+    // retained history.
+    if (steps.isEmpty() && trimmed) {
+      return false;
+    }
     // Rewind the idempotency cursor to the rollback point (always a folded block on the shared
     // chain, never below the fast-forward floor): a header on the re-adopted fork at a slot > this
     // must fold again, so the guard must not still hold the pre-rollback tip slot.
     if (lastFoldedSlot > pointSlot) {
       lastFoldedSlot = pointSlot;
     }
+    return true;
   }
 
   /** Advance the maintained nonce across any epoch boundaries up to {@code epoch}. */

@@ -4209,7 +4209,20 @@ public final class MultiPeerFollower {
             return false; // below the anchor → re-intersect on reconnect
           }
           // Rewind the validator's nonce/opcert state in lock-step with the fragment.
-          state.validator.rollbackTo(rollBackward.point().slotNo());
+          // BEAN-AR-20260818-15: false means the undo journal could not reach that point — it had
+          // already dropped steps, which the #184 anchor-hold makes reachable because the fragment
+          // retains far more headers than the journal keeps. The nonce is then still evolved past
+          // the rollback point, so every header of the re-anchored fork would false-reject against a
+          // wrong eta. Take the existing re-intersect path instead of continuing with state we
+          // cannot vouch for.
+          if (!state.validator.rollbackTo(rollBackward.point().slotNo())) {
+            System.err.printf(
+                "[multipeer] peer %s: nonce undo journal does not reach %s — dropping this peer's"
+                    + " validator state to re-intersect rather than follow on a mis-evolved eta"
+                    + " (BEAN-AR-20260818-15)%n",
+                peer, rollBackward.point());
+            return false; // re-intersect on reconnect, same as a below-anchor fragment rollback
+          }
           state.pending = 0; // the buffered run was truncated; re-buffer from the new tip
         }
         return true;
