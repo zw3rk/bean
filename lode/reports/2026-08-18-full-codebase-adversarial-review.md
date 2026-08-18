@@ -362,8 +362,8 @@ the defect, that is stated with the evidence rather than quietly skipped.
 |---|---|
 | **-25** | `CertState.poolDeposits` is populated with **0L markers**, so refunding from it would credit every retiring pool ZERO instead of 500 ADA — wrong on every network, where the current flat parameter is wrong only on a chain that changed a parameter that never has. Recorded at the site. |
 | **-32** | **Now CLOSED — that reason was wrong.** Binding the base hash would indeed reintroduce the false-reject the memo prevents, but the claim that "the class has no rollback hook" did not survive re-checking: `EbFoldingBlockSink.rollbackTo` already unwinds `LeiosEbReuseSet` because "the reuse set is a property of the APPLIED chain", and Gate B's memo is one in exactly the same way. Invalidation wired through a default no-op hook on `ClosureValidator`. |
-| **-33** | Whether an empty DST should hash literally or select blst's default depends on upstream, and it could not be established: the cardano-base checkout available here does not contain the wrapper that decides it. Guessing changes what a script evaluates to. Needs one cross-implementation vector. |
-| **-41** | Neither source is right. `ProtocolParams` has no protocol version; the header's `protocolMajor` is the **signalled** version, and bean's own CONS-10 note records that trusting it already caused a false positive. Reading it would mis-cost scripts through every signalling window. |
+| **-33** | **REFUTED — no divergence exists.** Settled in blst's own source (`src/hash_to_field.c`): `expand_message_xmd` touches DST only inside `for (i = 0; i < DST_len; i++) p[i] = DST[i];`, so at length 0 the pointer is never dereferenced and the length byte written is `0` either way. `(NULL,0)` and `(non-NULL,0)` are byte-identical, and blst substitutes no default DST anywhere. Upstream agrees on the surrounding rules: plutus's `hashToGroup` passes `Just dst` unconditionally and caps DST at 255 bytes, which `BuiltinBls` already enforces. Pinned by a regression. |
+| **-41** | **CLOSED** — the source did exist. See the fourth pass. |
 
 ### Second pass — items initially deferred, then fixed
 
@@ -377,6 +377,23 @@ Re-examined rather than left as "documented". Six more closed:
 | **-23** | The frozen-pparams assumption is now stated loudly at the moment it is made. A real refresh needs the enacted parameters (same plumbing as -41); a heuristic detector was deliberately not faked. |
 | **-26** | Enacted `TreasuryWithdrawals` now debit the treasury and pay the targets, verified against `Enact.hs:97-103`. Unregistered targets route back to the treasury so ADA stays conserved — debiting without crediting would have been the worse half-fix. Also corrected `RatifyLoop`'s false claim that bean "does not decode withdrawal amounts". |
 | **-42** *(truncation half)* | A `Constr` promising more fields than it carried returned fewer fields and no error — a silently wrong answer from truncated input. Now rejected. The `ai=27` half stays open: the two possible errors point in opposite directions and it needs upstream's canonicity rule. |
+
+### Fourth pass — the last "unfixable" items, re-tested
+
+Every one of these I had recorded as blocked. Re-testing the blocker rather than the finding closed
+four of them, and refuted a fifth.
+
+| # | What the blocker actually was |
+|---|---|
+| **-41** | I wrote "neither available source is the right one". Wrong: the SERVED pparams array carries the protocol version at index 12, `Enact.applyHardFork` maintains it through enactment, and `Enact.protocolVersionOf` already reads it — `ProtocolVersionEnactor` had been using exactly that all along. The enacted version was available; it simply was not threaded to the code that costs scripts. Now wired, defaulting to the old constant where no served pparams exist. |
+| **-42** *(ai=27)* | I wrote that it "needs upstream's canonicity rule, not a guess". The rule is readable: `PlutusCore.Data.decodeData` uses `decodeListLenOrIndef`/`decodeInteger` — the plain cborg decoders, no `decodeCanonical*` anywhere — so upstream accepts an 8-byte length and bean's rejection was a false-reject. Fixed, with a `>= 2^63` guard so the length cannot wrap negative and silently truncate. |
+| **-32** | I wrote "this class has no rollback hook". `EbFoldingBlockSink.rollbackTo` already unwound `LeiosEbReuseSet` for precisely this reason. |
+| **-29** | Assumed blocked by the same missing `CertState` as -04/-25. It is not: deposits only ADD to produced, so `consumed >= produced` holds for every legitimate hierarchy without knowing any deposit. |
+| **-33** | REFUTED outright — see above. |
+
+The pattern is worth stating plainly: in every case the finding was real and my *reason for deferring
+it* was the thing that was wrong. Re-running the specific check a blocker names costs minutes; taking
+it on trust cost four findings.
 
 ### Open, with reasons
 

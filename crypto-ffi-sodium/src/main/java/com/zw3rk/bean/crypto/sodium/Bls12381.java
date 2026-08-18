@@ -765,23 +765,30 @@ public final class Bls12381 {
    * matching blst's {@code DEFNULL} parameters.
    */
   /**
-   * BEAN-AR-20260818-33 — <b>this collapses "absent" and "present but empty" into a NULL pointer,
-   * and that distinction is observable to blst.</b> An explicitly-empty DST reaches
-   * {@code blst_hash_to_g1} as {@code (NULL, 0)} rather than {@code (non-NULL, 0)}, which is how
-   * blst is told to use its ciphersuite default DST instead of hashing with a literally empty one.
+   * BEAN-AR-20260818-33 — <b>REFUTED.</b> This collapses "absent" and "present but empty" into a NULL
+   * pointer, and the finding reads that as an explicitly-empty DST being "replaced by the ciphersuite
+   * default". blst has no such substitution, and the distinction is not observable.
    *
-   * <p><b>Deliberately not changed.</b> Which behaviour is correct depends on what upstream does for
-   * an empty DST, and that could not be established here: Plutus 1.65 delegates to cardano-base's
-   * {@code BLS12_381.G1.hashToGroup}, whose marshalling ({@code withMaybeCStringLen}) maps
-   * {@code Nothing} to {@code (nullPtr, 0)} and {@code Just bs} through
-   * {@code unsafeUseAsCStringLen} — so everything turns on whether the wrapper passes {@code Just ""}
-   * or {@code Nothing}, and the cardano-base checkout available here (2025-05) does not contain that
-   * wrapper at all. Guessing it either way would change what a script evaluates to.
+   * <p>Settled in blst's own source ({@code src/hash_to_field.c}, {@code expand_message_xmd}). DST is
+   * consumed only as:
    *
-   * <p>Closing this needs one cross-implementation vector: {@code hashToGroup(msg, "")} evaluated on
-   * a stock node, compared against bean. Until then the exposure is bounded and stated rather than
-   * silently resolved — the Leios and Mithril paths both pass non-empty DSTs, so only a Plutus script
-   * calling the BLS builtin with an empty DST is affected, and those builtins are not live yet.
+   * <pre>
+   *   for (i = 0; i &lt; DST_len; i++)
+   *       p[i] = DST[i];
+   *   p[i++] = (unsigned char)DST_len;
+   * </pre>
+   *
+   * <p>With {@code DST_len == 0} the loop body never runs, so the pointer is never dereferenced, and
+   * the length byte written is {@code 0} either way. {@code (NULL, 0)} and {@code (non-NULL, 0)}
+   * therefore produce byte-identical output, and nothing in blst substitutes a default DST.
+   *
+   * <p>Upstream agrees on the surrounding rules too: Plutus's {@code hashToGroup} passes {@code Just
+   * dst} unconditionally and rejects a DST above 255 bytes ({@code HashToCurveDstTooBig}, plutus
+   * 252301cbb7, {@code PlutusCore.Crypto.BLS12_381.G1}), and {@code BuiltinBls} already enforces the
+   * same 255-byte bound on both curves. An empty DST is a legitimate, exercised input — plutus's own
+   * BLS benchmarks pass one.
+   *
+   * <p>Pinned by {@code Regression_ar33_empty_dst_is_not_a_default}.
    */
   private static MemorySegment optBytes(Arena arena, byte[] b) {
     if (b == null || b.length == 0) return MemorySegment.NULL;
