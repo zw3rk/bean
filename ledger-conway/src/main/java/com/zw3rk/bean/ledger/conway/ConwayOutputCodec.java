@@ -94,7 +94,8 @@ final class ConwayOutputCodec {
           if (key == 3) {
             // Peel tag 24 + the byte string, then descend into [type, content] and measure the
             // content's originalBytes — not the [type, content] union (cf. decodeReferenceScript).
-            CborReader sr = new CborReader(r.readCborInCbor());
+            var inner = r.readCborInCbor();
+            CborReader sr = new CborReader(inner);
             try {
               sr.readArrayHeader(); // [type, content]
               int type = (int) sr.readUInt();
@@ -103,9 +104,13 @@ final class ConwayOutputCodec {
                       ? (int) sr.readRawItem().byteSize() // native: the timelock's own CBOR
                       : (int) sr.readByteString().byteSize(); // plutus: the flat program payload
             } catch (RuntimeException malformed) {
-              // A script_ref we cannot parse as [type, content] (not seen on-chain) — leave it 0
-              // rather than wedge the whole TxOut decode; the script is unresolved for phase-2 too.
-              size[0] = 0;
+              // BEAN-AR-20260818-12: charge the WHOLE inner payload rather than zero. Falling back
+              // to 0 was a fee bypass — the TX-3 reference-script surcharge is levied on real bytes
+              // the transaction carries, so a peer that made the inner structure unparseable paid
+              // nothing for them. Over-charging on an unparseable body is the safe direction (it can
+              // only refuse an underpaying tx, never admit one), and it is unreachable in practice
+              // now that decodeReferenceScript rejects a malformed outer shape outright.
+              size[0] = (int) inner.byteSize();
             }
           } else {
             r.skipValue();
@@ -141,8 +146,23 @@ final class ConwayOutputCodec {
    * the inner plutus_data CBOR).
    */
   private static Transaction.Output.OutputDatum decodeDatumOption(CborReader r) {
-    r.readArrayHeader(); // [tag, ...]
-    int tag = (int) r.readUInt();
+    // BEAN-AR-20260818-11: this is a CLOSED two-arm union, not "0 means hash, anything else means
+    // inline". Upstream at bean's pinned cardano-ledger rev 9edd1c66
+    // (eras/conway/impl/cddl/data/conway.cddl:204, identical in babbage.cddl:159 and dijkstra):
+    //
+    //     datum_option = [0, hash32 // 1, data]
+    //
+    // Both the arity and the tag domain are part of it. Accepting `[5, <arbitrary>]` as an inline
+    // datum — or a 3-element array — admits an output the network rejects, on a field the peer
+    // controls, which is an accept-vs-reject divergence rather than mere leniency.
+    long arity = r.readArrayHeader(); // [tag, value]
+    if (arity != 2) {
+      throw new IllegalStateException("datum_option must be a 2-element array, got " + arity);
+    }
+    long tag = r.readUInt();
+    if (tag != 0 && tag != 1) {
+      throw new IllegalStateException("datum_option tag must be 0 (hash) or 1 (inline), got " + tag);
+    }
     if (tag == 0) {
       byte[] datumHash = bytes(r.readByteString());
       // The datum hash is hash32 (exactly 32 bytes); cardano-node's Hash decoder rejects any other
@@ -214,6 +234,16 @@ final class ConwayOutputCodec {
       // leave it unresolved for phase-2 rather than wedge the whole tx decode. Its byte size for
       // the
       // TX-3 reference-script min-fee surcharge is computed separately (referenceScriptSize).
+      //
+      // BEAN-AR-20260818-12 proposed making this strict. It is deliberately NOT strict: this
+      // leniency is load-bearing for the strict/lenient split the repository already ships.
+      // StrictRefScriptCheck is a MONITOR calibrated to fire exactly here, and
+      // StrictRefScriptCheckTest asserts BOTH halves ("...FiresButLenientAccepts") so that a zero
+      // count over settled history proves the leniency never mattered on real chain data. Making
+      // the decoder reject would destroy that calibration and risk refusing a block the network
+      // accepted. The real question is the strict facade's DEFAULT POSTURE, which is
+      // BEAN-AR-20260818-13 and an owner decision. The fee-bypass half of -12 is independent of
+      // accept/reject and IS fixed, in referenceScriptSize.
       return RefScript.NONE;
     }
   }
