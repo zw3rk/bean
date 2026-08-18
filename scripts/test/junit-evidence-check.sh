@@ -85,6 +85,18 @@ classes=$(printf '%s\n' "$files" | wc -l | tr -d ' ')
 # literal '<testsuite' inside captured stdout (CDATA) from being counted.
 out=$(
   printf '%s\n' "$files" | tr '\n' '\0' | xargs -0 awk -v RS='>' '
+    function sattr(rec, name,   re, m) {
+      # The string-valued twin of attr(): testsuite@name is not numeric, and skip attribution needs
+      # to say WHICH suite skipped, not just how many did (BEAN-AR-20260818-38/-40).
+      re = "[ \t\r\n]" name "[ \t\r\n]*=[ \t\r\n]*\"[^\"]*\""
+      if (match(rec, re) == 0) {
+        return ""
+      }
+      m = substr(rec, RSTART, RLENGTH)
+      sub(/^[^"]*"/, "", m)
+      sub(/"$/, "", m)
+      return m
+    }
     function attr(rec, name,   re, m) {
       re = "[ \t\r\n]" name "[ \t\r\n]*=[ \t\r\n]*\"[0-9]+\""
       if (match(rec, re) == 0) {
@@ -110,6 +122,9 @@ out=$(
       skipped += s
       failures += f
       errors += e
+      if (s + 0 > 0) {
+        printf "SKIPSUITE %s\n", sattr($0, "name")
+      }
     }
     END {
       # Tagged, not positional: xargs splits the file list at ARG_MAX and runs awk once per batch,
@@ -135,6 +150,7 @@ suites=$5
 bad=$6
 batches=$7
 offenders=$(printf '%s\n' "$out" | sed -n 's/^OFFENDER //p')
+skipsuites=$(printf '%s\n' "$out" | sed -n 's/^SKIPSUITE //p' | sort -u)
 
 if [ "$batches" -eq 0 ]; then
   printf '%s\n' \
@@ -157,6 +173,47 @@ if [ "$suites" -eq 0 ]; then
   printf '%s\n' \
     'NO_TESTSUITES_IN_JUNIT_XML — files were found but none holds a testsuite element.' >&2
   exit 1
+fi
+
+# BEAN-AR-20260818-38 / -40: a SKIP is not a pass, and an unattributed skip is indistinguishable from
+# a test that quietly stopped running. Two of this repository's most consensus-critical suites are
+# environment-gated — the sigma-7 stake-distribution regressions want -Dbean.evidence.dir, and the
+# deployed-cost-model cross-check wants a local snapshot — so they skip silently wherever those are
+# absent, which includes CI. The counts said "37 skipped" and nothing said which, or whether that
+# was the same 37 as yesterday.
+#
+# A numeric ceiling would be the obvious control and the wrong one: the count legitimately varies
+# with the environment (PluC binary present or not, snapshots present or not), so it would fire for
+# reasons that have nothing to do with test integrity and would be silenced. Instead every suite
+# that skips must be DECLARED, with its reason — the same both-ways manifest discipline the
+# node-diagnostics and crypto-sodium boundaries use. A newly-skipping suite fails the gate; a
+# declared suite that stops skipping is reported so the manifest can be pruned.
+SKIP_MANIFEST=${JUNIT_SKIP_MANIFEST:-config/architecture/junit-permitted-skips.txt}
+if [ -n "$skipsuites" ]; then
+  if [ ! -f "$SKIP_MANIFEST" ]; then
+    printf '%s\n' \
+      "JUNIT_SKIP_MANIFEST_MISSING — suites skipped but $SKIP_MANIFEST does not exist," \
+      'so nothing vouches for them. Skipping suites:' >&2
+    printf '  %s\n' $skipsuites >&2
+    exit 1
+  fi
+  declared=$(sed -e 's/#.*$//' -e '/^[[:space:]]*$/d' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+    "$SKIP_MANIFEST" | sort -u)
+  undeclared=$(comm -23 <(printf '%s\n' "$skipsuites") <(printf '%s\n' "$declared") || true)
+  if [ -n "$undeclared" ]; then
+    printf '%s\n' \
+      'UNDECLARED_TEST_SKIPS — these suites skipped tests and are not in the manifest:' >&2
+    printf '  %s\n' $undeclared >&2
+    printf '%s\n' \
+      "Declare them in $SKIP_MANIFEST with the reason, or make them run. A skip that nobody" \
+      'declared is how a suite stops running without anyone noticing.' >&2
+    exit 1
+  fi
+  stale=$(comm -13 <(printf '%s\n' "$skipsuites") <(printf '%s\n' "$declared") || true)
+  if [ -n "$stale" ]; then
+    printf 'note: declared-skip entries that did not skip this run (prune when durable):\n'
+    printf '  %s\n' $stale
+  fi
 fi
 
 if [ "$tests" -eq 0 ]; then

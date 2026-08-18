@@ -30,6 +30,13 @@ trap 'rm -rf "$WORK"' EXIT
 
 failures=0
 
+# The pre-existing fixtures below carry incidental skips on synthetic suites; they exist to test
+# counting and failure detection, not skip attribution. Declare them once so those cases keep
+# testing what they test — the two skip-attribution fixtures at the end override this deliberately.
+FIXTURE_SKIPS="$WORK/fixture-skips.txt"
+printf '%s\n' 'a.B' >"$FIXTURE_SKIPS"
+export JUNIT_SKIP_MANIFEST="$FIXTURE_SKIPS"
+
 # Write $2.. as an XML file at $WORK/$1, creating its result directory.
 fixture() {
   path="$WORK/$1"
@@ -188,8 +195,32 @@ OFFENDER /b/TEST-two.xml'
 # No TOTALS at all means the scanner never ran — a hard failure, not a clean zero.
 check_sum 'no batches at all is reported as zero batches' '0 0 0 0 0 0 0' ''
 
+# BEAN-AR-20260818-38/-40: a skip must be DECLARED. These two fixtures are the ratchet — without
+# them the manifest could be emptied and the gate would go quiet again, which is the failure mode
+# the manifest exists to prevent.
+work="$WORK/skipfix"
+mkdir -p "$work/m/build/test-results/test"
+cat >"$work/m/build/test-results/test/TEST-x.Skipper.xml" <<'XML'
+<testsuite name="x.Skipper" tests="3" skipped="1" failures="0" errors="0"></testsuite>
+XML
+
+printf '%s\n' 'x.Skipper' >"$work/declared.txt"
+if (cd "$work" && JUNIT_SKIP_MANIFEST="$work/declared.txt" "$GATE" >/dev/null 2>&1); then
+  printf '  ✓ %s\n' 'a DECLARED skipping suite passes'
+else
+  printf '  ✗ %s\n' 'a declared skipping suite should pass' >&2; failures=$((failures + 1))
+fi
+
+: >"$work/empty.txt"
+if (cd "$work" && JUNIT_SKIP_MANIFEST="$work/empty.txt" "$GATE" >/dev/null 2>&1); then
+  printf '  ✗ %s\n' 'an UNDECLARED skipping suite must be rejected' >&2; failures=$((failures + 1))
+else
+  printf '  ✓ %s\n' 'an undeclared skipping suite is rejected'
+fi
+
 if [ "$failures" -ne 0 ]; then
   printf '%s\n' "JUNIT_EVIDENCE_GATE_SELFTEST_FAILED ($failures case(s))" >&2
   exit 1
 fi
 printf '%s\n' 'JUNIT_EVIDENCE_GATE_SELFTEST_OK'
+

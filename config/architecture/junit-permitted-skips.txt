@@ -1,0 +1,47 @@
+# Test suites permitted to SKIP, with the reason each one does.
+#
+# Why this file exists. `make check` reported "skipped=37" and nothing said WHICH suites, or whether
+# it was the same 37 as the previous run. That is indistinguishable from a suite quietly ceasing to
+# run — which is what BEAN-AR-20260818-38 and -40 are: the sigma-7 stake-distribution regressions and
+# the deployed-cost-model cross-check are among the most consensus-critical tests in the repository
+# and both skip silently wherever their environment input is absent, CI included.
+#
+# A numeric ceiling would be the obvious control and the wrong one: the count legitimately varies
+# with the environment (PluC binary present or not, snapshots present or not), so it would fire for
+# reasons unrelated to test integrity and would end up silenced. So every skipping suite is declared
+# here instead, and the evidence gate fails on any UNDECLARED skip.
+#
+# Adding a line is a deliberate act: it says "this suite proving nothing in this environment is
+# expected". Prefer making the suite run.
+#
+# One fully-qualified suite name per line; `#` comments and blank lines ignored.
+
+# -- BEAN-AR-20260818-38: gated on -Dbean.evidence.dir (recorded mainnet evidence, which is
+# -- deliberately not committed — CLAUDE.md forbids committing captures/evidence).
+com.zw3rk.bean.node.Regression_156_sigma7_fold_replay_to_first_mark
+com.zw3rk.bean.node.regression.Regression_156_mainnet_wedge_header_leadership
+com.zw3rk.bean.node.regression.Regression_156_sigma7_seed_vs_snapshot_incremental_stake
+com.zw3rk.bean.node.regression.Regression_156_sigma7_selffrozen_vs_certified_distribution
+
+# -- BEAN-AR-20260818-40: gated on a local chain snapshot being present.
+com.zw3rk.bean.ledger.conway.DeployedCostModelCrossCheckTest
+
+# -- Gated on a local snapshot / probe input (diagnostic probes over real chain data).
+com.zw3rk.bean.ledger.conway.CostModelsTest
+com.zw3rk.bean.ledger.conway.GovStateProbeTest
+com.zw3rk.bean.ledger.conway.MithrilSnapshotLoadTest
+com.zw3rk.bean.ledger.conway.StakePoolRelaysProbeTest
+com.zw3rk.bean.ledger.conway.TranslationGoldenTest
+com.zw3rk.bean.node.forge.LeadershipCrosscheckDiagnostic
+com.zw3rk.bean.node.mithril.CardanoDatabaseDigestsTest
+com.zw3rk.bean.node.mithril.MithrilAggregatorClientTest
+
+# -- Gated on an out-of-tree differential oracle (the PluC binary / an on-chain script corpus).
+com.zw3rk.bean.plutus.uplc.OnChainScriptDifferentialTest
+com.zw3rk.bean.plutus.uplc.PluCDifferentialTest
+com.zw3rk.bean.plutus.uplc.UplcDifferentialProperties
+
+# -- Gated on optional native/soak inputs.
+com.zw3rk.bean.crypto.sodium.Ed25519BatchNativeTest
+com.zw3rk.bean.node.replay.DalekBatchVerifierTest
+com.zw3rk.bean.node.NetworkReadTimeoutSoak
