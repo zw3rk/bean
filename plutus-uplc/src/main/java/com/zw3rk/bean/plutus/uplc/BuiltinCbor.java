@@ -703,12 +703,33 @@ final class BuiltinCbor {
               | (cbor[pos + 3] & 0xFF);
       pos += 4;
     } else {
+      // BEAN-AR-20260818-42 notes that `additional == 27` (an 8-byte length) lands here and is
+      // rejected, and reads that as a false-reject of CBOR upstream accepts. Deliberately NOT
+      // changed: whether Plutus's Data decoder accepts a non-canonical 8-byte header for a small
+      // length depends on cborg's canonicity requirement, which could not be established from the
+      // sources available offline — and the two possible errors point opposite ways. Accepting it
+      // when upstream does not means evaluating a script upstream fails (accept-what-the-node-
+      // rejects); rejecting it when upstream accepts is the liveness divergence the finding names.
+      // A real 8-byte array length cannot occur in a compiled script, so the exposure is confined to
+      // deliberately unusual Data constants either way. This needs the upstream rule, not a guess.
       throw new IllegalArgumentException("unConstrData: invalid array length encoding");
     }
 
     List<UplcAst.Const> elems = new ArrayList<>();
     int[] posRef = new int[] {pos};
-    for (long i = 0; i < numElements && posRef[0] < cbor.length; i++) {
+    for (long i = 0; i < numElements; i++) {
+      if (posRef[0] >= cbor.length) {
+        // BEAN-AR-20260818-42: this loop used to carry `&& posRef[0] < cbor.length` as a condition,
+        // so a Constr whose header promised N fields but whose bytes ran out returned FEWER fields
+        // and no error at all. A script destructuring it then saw a short field list and evaluated
+        // to something, instead of failing — a silently wrong answer from truncated input, which is
+        // strictly worse than a rejection whichever way the canonicity question above resolves.
+        throw new IllegalArgumentException(
+            "unConstrData: Constr claims "
+                + numElements
+                + " fields but the data ends after "
+                + elems.size());
+      }
       int itemStart = posRef[0];
       skipCborValue(cbor, posRef);
       byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, posRef[0]);
