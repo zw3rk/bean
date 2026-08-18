@@ -702,16 +702,33 @@ final class BuiltinCbor {
               | ((long) (cbor[pos + 2] & 0xFF) << 8)
               | (cbor[pos + 3] & 0xFF);
       pos += 4;
+    } else if (additional == 27 && pos + 7 < cbor.length) {
+      // BEAN-AR-20260818-42: an 8-byte length header is legal CBOR and upstream ACCEPTS it, so
+      // rejecting it was a false-reject — bean refusing a script the network evaluates.
+      //
+      // Established at bean's pinned plutus rev 252301cbb7: PlutusCore.Data.decodeData reads array
+      // and map headers with CBOR.decodeListLenOrIndef / decodeMapLenOrIndef and integers with
+      // CBOR.decodeInteger — the PLAIN cborg decoders. There is no decodeCanonical* anywhere in that
+      // module, so cborg accepts any valid width, including the non-canonical 8-byte form for a
+      // small count.
+      numElements =
+          ((long) (cbor[pos] & 0xFF) << 56)
+              | ((long) (cbor[pos + 1] & 0xFF) << 48)
+              | ((long) (cbor[pos + 2] & 0xFF) << 40)
+              | ((long) (cbor[pos + 3] & 0xFF) << 32)
+              | ((long) (cbor[pos + 4] & 0xFF) << 24)
+              | ((long) (cbor[pos + 5] & 0xFF) << 16)
+              | ((long) (cbor[pos + 6] & 0xFF) << 8)
+              | (cbor[pos + 7] & 0xFF);
+      pos += 8;
+      if (numElements < 0) {
+        // >= 2^63 elements can never be satisfied. Rejecting beats letting it wrap negative, which
+        // would make the element loop below run zero times and return an EMPTY Constr — the silent
+        // truncation this same finding is about, reintroduced through the back door.
+        throw new IllegalArgumentException(
+            "unConstrData: array length exceeds the signed 64-bit bound");
+      }
     } else {
-      // BEAN-AR-20260818-42 notes that `additional == 27` (an 8-byte length) lands here and is
-      // rejected, and reads that as a false-reject of CBOR upstream accepts. Deliberately NOT
-      // changed: whether Plutus's Data decoder accepts a non-canonical 8-byte header for a small
-      // length depends on cborg's canonicity requirement, which could not be established from the
-      // sources available offline — and the two possible errors point opposite ways. Accepting it
-      // when upstream does not means evaluating a script upstream fails (accept-what-the-node-
-      // rejects); rejecting it when upstream accepts is the liveness divergence the finding names.
-      // A real 8-byte array length cannot occur in a compiled script, so the exposure is confined to
-      // deliberately unusual Data constants either way. This needs the upstream rule, not a guess.
       throw new IllegalArgumentException("unConstrData: invalid array length encoding");
     }
 

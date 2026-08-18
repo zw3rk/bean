@@ -48,6 +48,29 @@ final class Regression_ar42_constr_truncation {
   }
 
   @Test
+  void anEightByteLengthHeaderIsAcceptedAsUpstreamAcceptsIt() {
+    // d879 = tag(121); 9b + 8 length bytes = array(3) written non-canonically; then three integers.
+    // Upstream's decodeData reads array headers with cborg's plain decodeListLenOrIndef (plutus
+    // 252301cbb7, PlutusCore.Data) — no decodeCanonical* anywhere — so it accepts any valid width.
+    // bean rejected it, which is a false-reject: refusing a script the network evaluates.
+    byte[] eightByteLen = hex("d879" + "9b0000000000000003" + "010203");
+    UplcAst.Const.ProtoPair decoded = BuiltinCbor.decodeCborConstr(eightByteLen);
+    UplcAst.Const.ProtoList fields = (UplcAst.Const.ProtoList) decoded.snd();
+    assertEquals(3, fields.elements().size(), "a non-canonical 8-byte length must still decode");
+  }
+
+  @Test
+  void anUnsatisfiableEightByteLengthIsRejected() {
+    // >= 2^63 wraps negative as a long, which would make the element loop run zero times and return
+    // an EMPTY Constr — the silent truncation this class exists to prevent, through the back door.
+    byte[] absurd = hex("d879" + "9b8000000000000000" + "01");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> BuiltinCbor.decodeCborConstr(absurd),
+        "an unsatisfiable length must be refused, not silently truncated to nothing");
+  }
+
+  @Test
   void aWellFormedConstrStillDecodesEveryField() {
     // The over-rejection direction: the new bound must not start refusing complete input.
     byte[] complete = hex("d879830102" + "03");
