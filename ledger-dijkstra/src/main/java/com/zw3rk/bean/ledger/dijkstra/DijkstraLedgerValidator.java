@@ -241,6 +241,15 @@ public final class DijkstraLedgerValidator {
     this.govStateRequired = true;
   }
 
+  /**
+   * A Conway validator for the parent level, used for the pre-hierarchy withdrawal check
+   * (BEAN-AR-20260818-28). Built from the parent's own resolved inputs, exactly as the per-level
+   * validation below does.
+   */
+  private LedgerValidator parentValidatorFor(Transaction parentConway) {
+    return conwayValidator(resolveInputs(parentConway));
+  }
+
   private LedgerValidator conwayValidator(Map<Transaction.Input, UtxoEntry> resolved) {
     LedgerValidator validator =
         new LedgerValidator(
@@ -429,13 +438,30 @@ public final class DijkstraLedgerValidator {
 
     // #204: this hierarchical path runs requireInputsAndWitnesses PER LEVEL and aggregates
     // conservation itself — it never reaches Conway's applyTransaction, and so never reaches the
-    // withdrawal drain rule. Getting that right needs the parent and its sub-transactions to share
-    // ONE atomic account snapshot with a pass-local overlay sequenced across levels (the upstream
-    // ordering for nested withdrawals is not something bean has pinned down yet). Until it is,
-    // refuse rather than accept unchecked: an unenforceable rule must never degrade into a skipped
-    // one, which is the entire defect class #204 exists to close. Withdrawal-free hierarchies —
-    // every sub-transaction bean has seen on the Leios testnet — are unaffected.
-    requireNoUncheckedWithdrawals(parentConway, "parent transaction");
+    // withdrawal drain rule on its own. It therefore has to invoke that rule explicitly, which is
+    // what the parent line below does.
+    //
+    // BEAN-AR-20260818-28: this used to refuse BOTH levels, on the grounds that the upstream
+    // ordering for nested withdrawals was "not something bean has pinned down yet". It is pinned
+    // now, and it turned out the parent needs no overlay at all — see the citation below. The
+    // sub-transaction refusal stands, because those genuinely do need the sequenced overlay.
+    // BEAN-AR-20260818-28: the PARENT's withdrawal is now checked rather than refused. The upstream
+    // ordering is pinned (cardano-ledger 9edd1c66, Dijkstra/Rules/Ledger.hs
+    // `dijkstraLedgerTransition`): sub-transactions run FIRST, via a sequential SUBLEDGERS fold, but
+    // the parent's drain rule is evaluated against
+    //
+    //     let LedgerState _ certState = ledgerState     -- the ORIGINAL, pre-SUBLEDGERS state
+    //         accounts = certState ^. certDStateL . accountsL
+    //     Shelley.testIncompleteAndMissingWithdrawals accounts withdrawals
+    //
+    // i.e. the accounts as of the START of the hierarchy, NOT certStateAfterSubLedgers. So no
+    // pass-local overlay is needed for the parent at all — the pre-hierarchy snapshot this validator
+    // is already pinned to IS the upstream input. That is what the note below said bean had not
+    // pinned down; it is pinned down now.
+    //
+    // Sub-transaction withdrawals stay refused: those DO need the sequenced overlay, because each
+    // SUBLEDGER sees the state left by the preceding one.
+    parentValidatorFor(parentConway).requireWithdrawalsDrainAccounts(parentConway);
     for (SubTransaction sub : subs) {
       requireNoUncheckedWithdrawals(withGuards(sub.body()), "sub-transaction");
     }

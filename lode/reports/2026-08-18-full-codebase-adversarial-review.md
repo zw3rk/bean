@@ -413,27 +413,24 @@ it on trust cost four findings.
 - **-21** UTxO runs carry no integrity metadata — local-corruption class, needs a checksum format.
 - **-23** from-genesis mempool pparams frozen at genesis — scope-bounded to the create-testnet-data/leios family.
 - **-26** enacted `TreasuryWithdrawals` never move the pot — a ledger-accounting feature, not a patch.
-- **-28** the only finding left open, and deliberately. This report already designates it a
-  documented fail-closed residual rather than a defect to fix, and that stands — but one correction:
-  the semantics are **not** unspecified upstream. At the pinned rev the Dijkstra era carries a full
-  sub-transaction rule family (`SubLedger`, `SubLedgers`, `SubUtxo`, `SubUtxow`, `SubCerts`,
-  `SubDeleg`, `SubGovCert`) and `Rules/Ledger.hs` defines the drain failures directly
-  (`DijkstraIncompleteWithdrawals`, `DijkstraWithdrawalsMissingAccounts`). The parent/sub ordering
-  bean is missing is what `SUBLEDGERS` sequences. That pointer is now recorded at the refusal site so
-  it is not rediscovered.
+- **-28** **PARTLY CLOSED — the parent half is now validated, not refused.** This report designated it
+  a deliberate fail-closed residual, and bean's own comment said "the upstream ordering for nested
+  withdrawals is not something bean has pinned down yet". It is pinned now, and the answer removes the
+  obstacle rather than working around it: at the pinned rev,
+  `Dijkstra/Rules/Ledger.hs :: dijkstraLedgerTransition` runs sub-transactions FIRST through a
+  sequential `SUBLEDGERS` fold, but evaluates the parent's drain rule against
+  `let LedgerState _ certState = ledgerState` — the accounts as of the START of the hierarchy, **not**
+  `certStateAfterSubLedgers`. So the parent needs no pass-local overlay at all; the pre-hierarchy
+  snapshot bean already pins IS the upstream input.
 
-  It stays a refusal because the failure directions are asymmetric: refusing costs a network-valid EB
-  a body-only fold (bounded liveness, MONITOR by default), while an ordering implemented from a guess
-  would ADMIT withdrawals unchecked — the defect class #204 exists to close. Narrowing it the way -29
-  was narrowed is not available either: a sub-transaction's certificates can deregister the very
-  account a parent withdrawal drains, so even the parent-only case is undecidable without the
-  ordering.
-- **-30** **CLOSED.** The hard-fork epoch did not need modelling — the ERA IS ON THE BLOCK.
-  `MultiEraStakingReplay` already decodes `SegwitBlock.era()` on every fold, so the fork is the epoch
-  of the first Conway-era block: no configuration, and impossible to confuse with an operator's
-  arming choice. Gating on `firstRatifyEpoch` was the mistake (it is also used as a plain seeding
-  cursor, which is why it failed `Regression_amed09_preconway_ppu_adoption_boundary`).
-- **-42** partly closed by the `-06` fix (`classifyData` now fails loudly). The remaining half — `UplcFlatDecoder` storing `con data` bytes unvalidated — is a materially larger decode-time change.
+  That also refutes my own earlier reason for declining ("a sub-transaction's certificates can
+  deregister the very account a parent withdrawal drains, so even the parent-only case is
+  undecidable") — upstream simply does not look at post-sub state for this rule.
+
+  Sub-transaction withdrawals remain refused, because each `SUBLEDGER` sees the state left by the
+  preceding one, which does need the sequenced overlay. Fail-closed behaviour is preserved
+  throughout: with no reward-account view wired the parent withdrawal is still refused, now by the
+  drain rule's own fail-closed path rather than a blanket refusal.
 
 ### Lows
 

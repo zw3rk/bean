@@ -1766,7 +1766,16 @@ public final class LedgerValidator {
    * against are the pre-transaction ones — this transaction's own certificates have not been
    * applied. Calling it ahead of {@link #requireValueConservation} preserves that.
    */
-  void requireWithdrawalsDrainAccounts(Transaction tx) {
+  /**
+   * The #204 withdrawal drain rule for ONE transaction, against the accounts this validator was
+   * pinned to.
+   *
+   * <p>Public for the Dijkstra hierarchical path (BEAN-AR-20260818-28), which validates each level
+   * itself and never reaches {@link #applyTransaction}, so it has to invoke this rule explicitly.
+   * Fails closed with no reward-account view wired, so exposing it cannot be used to skip the rule —
+   * the worst a missing view does is refuse withdrawal-bearing transactions.
+   */
+  public void requireWithdrawalsDrainAccounts(Transaction tx) {
     List<Transaction.Withdrawal> withdrawals = tx.withdrawalEntries();
     if (withdrawals.isEmpty()) {
       return; // nothing to check — the overwhelmingly common case, and never needs the view

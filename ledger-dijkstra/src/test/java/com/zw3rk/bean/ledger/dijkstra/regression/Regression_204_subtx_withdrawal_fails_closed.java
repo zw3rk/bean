@@ -25,6 +25,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
@@ -59,12 +60,11 @@ final class Regression_204_subtx_withdrawal_fails_closed {
 
   private static final byte[] SEED = filled(32, 0x42);
   private static final byte[] ADDRESS = filled(29, 0x00);
-  private static final byte[] STAKE = filled(28, 0x77);
 
   // ---- (-) a withdrawal on the PARENT of a sub-tx hierarchy is refused -------
 
   @Test
-  void parentWithdrawalWithSubTransactionsIsRefused() {
+  void parentWithdrawalWithSubTransactionsIsRefusedWithoutAccountState() {
     byte[] parentIn = filled(32, 0xA1);
     byte[] subIn = filled(32, 0xB2);
 
@@ -78,11 +78,92 @@ final class Regression_204_subtx_withdrawal_fails_closed {
 
     ValidationException refused =
         assertThrows(ValidationException.class, () -> validator(parentIn, subIn).validate(decode(tx)));
+    // BEAN-AR-20260818-28 changed WHY this is refused, not WHETHER. It used to be a blanket
+    // "hierarchies with withdrawals are refused"; the parent's withdrawal is now put through the
+    // real drain rule, which fails closed when no reward-account state is wired. The safety property
+    // this test exists for — never admitted unchecked — is unchanged and still asserted.
     assertTrue(
-        refused.getMessage().contains("parent transaction")
-            && refused.getMessage().contains("refused rather than admitted unchecked"),
+        refused.getMessage().contains("no reward-account state is wired")
+            && refused.getMessage().contains("unchecked"),
         "the refusal must say WHY, so it is not mistaken for a rule verdict: "
             + refused.getMessage());
+  }
+
+  // ---- (+) a PARENT withdrawal IS validated once the account state is wired --
+
+  @Test
+  void parentWithdrawalWithSubTransactionsIsValidatedWhenAccountsAreWired() {
+    // The fix. Upstream's ordering is pinned (cardano-ledger 9edd1c66,
+    // Dijkstra/Rules/Ledger.hs `dijkstraLedgerTransition`): sub-transactions run first via a
+    // sequential SUBLEDGERS fold, but the parent's drain rule is evaluated against
+    // `let LedgerState _ certState = ledgerState` — the accounts as of the START of the hierarchy,
+    // NOT certStateAfterSubLedgers. So the parent needs no pass-local overlay at all, which is
+    // exactly what bean said it had not pinned down.
+    byte[] parentIn = filled(32, 0xA1);
+    byte[] subIn = filled(32, 0xB2);
+
+    byte[] subBody = subBody(subIn, ADDRESS, 400_000);
+    byte[] sub = tx3(subBody, vkeyWitnessSet(vkey(), bodyId(subBody)));
+    byte[] rawBody = parentBody(parentIn, ADDRESS, 950_000, 300_000, 250_000, List.of(sub));
+    byte[] tx = tx3(rawBody, vkeyWitnessSet(vkey(), bodyId(rawBody)));
+
+    DijkstraLedgerValidator validator = validator(parentIn, subIn);
+    // Registered with exactly the withdrawn amount: the drain rule requires a withdrawal to empty
+    // its account, so this is the one balance that satisfies it.
+    validator.setRewardAccounts(registeredAccounts(Map.of(payCred(), 250_000L)));
+
+    assertDoesNotThrow(
+        () -> validator.validate(decode(tx)),
+        "a parent withdrawal that drains its account exactly must now be ACCEPTED — refusing it was"
+            + " the #204 residual, and the ordering it waited on is pinned");
+  }
+
+  @Test
+  void aParentWithdrawalThatDoesNotDrainIsStillRejected() {
+    // The rule has teeth, not just a pass: the same hierarchy against an account holding MORE than
+    // the withdrawal must fail, or "validated" would mean "waved through".
+    byte[] parentIn = filled(32, 0xA1);
+    byte[] subIn = filled(32, 0xB2);
+
+    byte[] subBody = subBody(subIn, ADDRESS, 400_000);
+    byte[] sub = tx3(subBody, vkeyWitnessSet(vkey(), bodyId(subBody)));
+    byte[] rawBody = parentBody(parentIn, ADDRESS, 950_000, 300_000, 250_000, List.of(sub));
+    byte[] tx = tx3(rawBody, vkeyWitnessSet(vkey(), bodyId(rawBody)));
+
+    DijkstraLedgerValidator validator = validator(parentIn, subIn);
+    validator.setRewardAccounts(registeredAccounts(Map.of(payCred(), 999_999L)));
+
+    assertThrows(
+        ValidationException.class,
+        () -> validator.validate(decode(tx)),
+        "a withdrawal that leaves a balance behind must be rejected by the drain rule");
+  }
+
+  /** A fixed {@link RewardAccountView}: listed credentials are registered, anything else is not. */
+  private static RewardAccountView registeredAccounts(Map<Credential, Long> balances) {
+    return new RewardAccountView() {
+      @Override
+      public Accounts lookup(java.util.Collection<Credential> credentials) {
+        java.util.Set<Credential> queried = new java.util.LinkedHashSet<>();
+        Map<Credential, Long> resolved = new HashMap<>();
+        for (Credential c : credentials) {
+          if (c == null) {
+            continue;
+          }
+          queried.add(c);
+          Long b = balances.get(c);
+          if (b != null) {
+            resolved.put(c, b);
+          }
+        }
+        return new Accounts(queried, resolved, 1L);
+      }
+
+      @Override
+      public long accountsVersion() {
+        return 1L; // constant: this fixture never advances the ledger under the validator
+      }
+    };
   }
 
   // ---- (-) a withdrawal on a SUB-TRANSACTION is refused ---------------------
@@ -254,10 +335,18 @@ final class Regression_204_subtx_withdrawal_fails_closed {
   }
 
   /** {@code 0xE0 || stake key hash} — a testnet key-hash reward account. */
+  /**
+   * The withdrawal's reward account, over the SIGNING key's hash.
+   *
+   * <p>It used to be an arbitrary constant, which was fine while every withdrawal here was refused
+   * before witnesses were ever examined. Now that a parent withdrawal is actually validated
+   * (BEAN-AR-20260818-28), the reward-account credential must authorize it — so it has to be a key
+   * this fixture can sign with, or the tests measure a missing witness instead of the drain rule.
+   */
   private static byte[] rewardAddress() {
     byte[] addr = new byte[29];
     addr[0] = (byte) 0xE0;
-    System.arraycopy(STAKE, 0, addr, 1, 28);
+    System.arraycopy(Blake2b.hash224(vkey()), 0, addr, 1, 28);
     return addr;
   }
 }
