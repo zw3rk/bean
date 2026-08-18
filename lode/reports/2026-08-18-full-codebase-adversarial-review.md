@@ -361,7 +361,7 @@ the defect, that is stated with the evidence rather than quietly skipped.
 | # | Why |
 |---|---|
 | **-25** | `CertState.poolDeposits` is populated with **0L markers**, so refunding from it would credit every retiring pool ZERO instead of 500 ADA — wrong on every network, where the current flat parameter is wrong only on a chain that changed a parameter that never has. Recorded at the site. |
-| **-32** | Binding the base hash reintroduces the false-reject the memo exists to prevent (the sigma wrapper runs *after* the fold spent the inputs). The correct fix is rollback invalidation, and the class has no rollback hook — that belongs with the owner-gated ENFORCE decision it protects. |
+| **-32** | **Now CLOSED — that reason was wrong.** Binding the base hash would indeed reintroduce the false-reject the memo prevents, but the claim that "the class has no rollback hook" did not survive re-checking: `EbFoldingBlockSink.rollbackTo` already unwinds `LeiosEbReuseSet` because "the reuse set is a property of the APPLIED chain", and Gate B's memo is one in exactly the same way. Invalidation wired through a default no-op hook on `ClosureValidator`. |
 | **-33** | Whether an empty DST should hash literally or select blst's default depends on upstream, and it could not be established: the cardano-base checkout available here does not contain the wrapper that decides it. Guessing changes what a script evaluates to. Needs one cross-implementation vector. |
 | **-41** | Neither source is right. `ProtocolParams` has no protocol version; the header's `protocolMajor` is the **signalled** version, and bean's own CONS-10 note records that trusting it already caused a false positive. Reading it would mis-cost scripts through every signalling window. |
 
@@ -380,7 +380,16 @@ Re-examined rather than left as "documented". Six more closed:
 
 ### Open, with reasons
 
-- **-13** the strict-wire default posture — an owner architecture decision, and the real subject of -12.
+- **-13** the strict-wire default posture — an owner architecture decision, and the real subject of
+  -12. **Two of this finding's premises are wrong, checked 2026-08-18.** "`StrictCborReader` has zero
+  production callers" is false: `ByronTx:146` uses `readUInt32Exact` and `StrictMintQuantityCheck`
+  uses `readNonZeroInt64`. And the posture is not shipped *silently* — `StrictWireValidation` is wired
+  into the live follow path (`NodeFollower:1450,1498`, `MultiPeerFollower:5019,5054`) and the node
+  prints it at boot with the property name and its unblock condition: `raw-wire: OFF (set
+  -Dcardano.bean.strict-wire.enforce=true only after reject-differential clearance)`. What genuinely
+  remains is the DEFAULT, which is gated on that clearance — a differential run proving the strict
+  checks reject nothing the network accepts. That is the owner's call and it has a real prerequisite,
+  not an oversight.
 - **-15** the undo journal is shorter than the anchor-hold fragment — self-healing, and a malicious peer poisons only its own validator; needs consensus design.
 - **-18** confirmed **latent**: no production capture constructor exists in-tree (verified).
 - **-20** one FileChannel per retained segment — real; lazy reopen of sealed segments is an invasive storage change.
@@ -388,7 +397,12 @@ Re-examined rather than left as "documented". Six more closed:
 - **-23** from-genesis mempool pparams frozen at genesis — scope-bounded to the create-testnet-data/leios family.
 - **-26** enacted `TreasuryWithdrawals` never move the pot — a ledger-accounting feature, not a patch.
 - **-28** already recorded by this report as a deliberate documented residual, not a defect to fix.
-- **-29, -30** advisory-gate-bounded / inert under the default driver.
+- **-30** confirmed real and upstream-verified (`Conway/Translation.hs:162-172` drops pending
+  proposals at the hard fork), but it cannot be gated on `firstRatifyEpoch`: that field means "the
+  epoch enactment is ARMED from", which callers also use as a plain seeding cursor. Gating on it
+  discarded a legitimately in-force main-window update and failed
+  `Regression_amed09_preconway_ppu_adoption_boundary`. Needs the hard-fork epoch modelled separately
+  from the arming epoch — the same missing representation as -41.
 - **-42** partly closed by the `-06` fix (`classifyData` now fails loudly). The remaining half — `UplcFlatDecoder` storing `con data` bytes unvalidated — is a materially larger decode-time change.
 
 ### Lows
