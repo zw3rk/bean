@@ -365,6 +365,19 @@ the defect, that is stated with the evidence rather than quietly skipped.
 | **-33** | Whether an empty DST should hash literally or select blst's default depends on upstream, and it could not be established: the cardano-base checkout available here does not contain the wrapper that decides it. Guessing changes what a script evaluates to. Needs one cross-implementation vector. |
 | **-41** | Neither source is right. `ProtocolParams` has no protocol version; the header's `protocolMajor` is the **signalled** version, and bean's own CONS-10 note records that trusting it already caused a false positive. Reading it would mis-cost scripts through every signalling window. |
 
+### Second pass — items initially deferred, then fixed
+
+Re-examined rather than left as "documented". Six more closed:
+
+| # | What was done |
+|---|---|
+| **-15** | `rollbackTo` stopped when the undo journal ran out, which is not the same as reaching the target — the #184 anchor-hold retains 64x what the journal keeps, so a deep in-window reorg left η evolved past the rollback point *silently*. It now reports failure and the follower takes its existing re-intersect path. The trim loop's own comment ("reorgs never roll back past k") was what made it look safe. |
+| **-20** | Segment descriptors are opened on first use instead of at store open, so retained segments no longer cost an fd each — the EMFILE cliff. The symlink refusal was kept fail-fast at construction (laziness initially deferred it, which a test caught). |
+| **-21** *(bloom half)* | Deliberate, and now recorded at the call site: consulting the bloom means letting it rule a key ABSENT, so a bit-rotted bloom returns a false negative. Wiring it in before the runs are checksummed would CREATE the finding's other half. |
+| **-23** | The frozen-pparams assumption is now stated loudly at the moment it is made. A real refresh needs the enacted parameters (same plumbing as -41); a heuristic detector was deliberately not faked. |
+| **-26** | Enacted `TreasuryWithdrawals` now debit the treasury and pay the targets, verified against `Enact.hs:97-103`. Unregistered targets route back to the treasury so ADA stays conserved — debiting without crediting would have been the worse half-fix. Also corrected `RatifyLoop`'s false claim that bean "does not decode withdrawal amounts". |
+| **-42** *(truncation half)* | A `Constr` promising more fields than it carried returned fewer fields and no error — a silently wrong answer from truncated input. Now rejected. The `ai=27` half stays open: the two possible errors point in opposite directions and it needs upstream's canonicity rule. |
+
 ### Open, with reasons
 
 - **-13** the strict-wire default posture — an owner architecture decision, and the real subject of -12.
