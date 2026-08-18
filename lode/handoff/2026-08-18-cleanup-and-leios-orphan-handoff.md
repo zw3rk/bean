@@ -22,7 +22,7 @@ The cleanup this document describes is **done**, and three of its claims were wr
 - **§3's open `-10` decision had already been taken** in `10d5dc3e2`, which inverted the
   `LeiosProducerServiceW32Test` assertion and added a 382-line regression. Approved retroactively by
   the owner on 2026-08-18.
-- **§4 correction (c) inverted the pins.** Bean Ops pinned **`b10d18f08`**; `efdb9be7b` appears only
+- **§4 correction (c) inverted the pins.** The destination pinned **`b10d18f08`**; `efdb9be7b` appears only
   as the ROLLBACK target inside that pin's comment.
 - **§7's `ops/darwin-2/Blake2b256.java` no longer exists** — `28fd08ffc` reverted it out as unreviewed
   scope creep. It survives only on `fix/adr-20260817-tx-ingest-bearer-collapse`, which was deleted as
@@ -30,7 +30,7 @@ The cleanup this document describes is **done**, and three of its claims were wr
 
 **What is now true.** `master` carries all of it (`9b859c765`), verified green — 90/90 tasks,
 1104 classes, 7465 tests, 0 failures, `policy-check` clean. `ops/darwin-2/` and its guard test are
-deleted here and live in `bitgongjakso/bean-ops@9b6dffc`. The local directory renames in §5 are done
+deleted here and are maintained in the operations repository (commit `9b6dffc`). The renames in §5 are done
 and all 14 worktrees repaired. The fourth bundle is built and verified
 (`0.1.0-cut.b6e24ac6e09e`) but **the pin was deliberately not moved to it** — that belongs to a deploy,
 not to this cleanup. See `lode/runbooks/owner-gated-publication-actions.md` §2.
@@ -148,75 +148,22 @@ which is why it restarted clean with no re-fold — the hazard is `-05` specific
 
 ---
 
-## 4. PRIORITY 3 — one authoritative `leios-supervisor.sh`, in Bean Ops
+## 4-5. PRIORITIES 3 and 4 — **DONE 2026-08-18, superseded by §0**
 
-**Verified facts** (the earlier briefing was wrong on three counts, corrected here):
+Both are complete. The supervisor now has a single authoritative home in the operations repository and
+`ops/darwin-2/` is deleted here; the local checkout directories were renamed to match their remotes and
+all 14 registered worktrees repaired. The full record, including the ordering constraint that made the
+sequence load-bearing and the two claims in this section that turned out to be wrong, is in
+`lode/runbooks/owner-gated-publication-actions.md` §2.
 
-| location | tracked copy | lines | pin |
-|---|---|---|---|
-| `zw3rk/cardano-bean` | `ops/darwin-2/leios-supervisor.sh` | **642** | `549411804` |
-| `bitgongjakso/cardano-bean` (remote: `bitgongjakso/bean-ops`) | `ops/darwin-2/leios-supervisor.sh` | **285** | **`efdb9be7b`** |
-| `zw3rk/bean-pool-ops` | **none** | — | — |
-| `kalxas/cardano-bean` | **none** | — | — |
-| darwin-2, running | — | — | **`549411804`**, sha `5c2cee93…`, inode 6778885 |
+Two things from this section are durable and worth keeping in view:
 
-Corrections to the earlier briefing: (a) the Bean Ops tree **is** on this machine; (b) it pins
-`efdb9be7b`, **not** `b10d18f08` — and `efdb9be7b` appears in this repo's own comments as a rollback
-target *older* than `b10d18f08`, so the "oldest surviving pin" hazard is worse than described;
-(c) the box no longer runs `9816c8b1a` — it runs `549411804` as of 08-17.
-
-**463 differing lines**, and Bean Ops is **less than half the size** (285 vs 642). This is a real
-semantic merge, not a copy — Bean Ops is missing most of the operational history, RCA notes and
-rollback pins. **This repo is the accurate side.**
-
-**`zw3rk/bean-pool-ops` is not a third home.** It is a local-only staging repo (`0fc8240`, 11 signed
-commits, 53 files, no remotes) holding the Dijkstra pool registration/submission tooling. Deliverable
-14 already decided it is reconciled *into* Bean Ops, not kept — task #62. It contains no supervisor.
-
-**Order (do not reorder):**
-
-1. Merge the six branches; build and pin the fourth bundle from post-merge master.
-2. Semantic-merge the 642-line version into Bean Ops, taking this repo's content as the base.
-3. Confirm the deploy path reads from Bean Ops.
-4. **Then** delete `ops/darwin-2/` from `zw3rk/cardano-bean`.
-
-Deleting first strands the accurate copy and leaves `efdb9be7b` as the surviving tracked source.
-Note also: the ops-supervisor branch moved the single-instance lock to a directory, so an old-script
-and a new-script supervisor cannot see each other — **that changeover is stop-then-start, never
-rolling.**
-
----
-
-## 5. PRIORITY 4 — repo directory renames
-
-The **remotes are already correct**; only the local directories are stale.
-
-```
-bitgongjakso/cardano-bean → git@github.com:bitgongjakso/bean-ops.git
-kalxas/cardano-bean       → git@github.com:bitgongjakso/kalxas.git
-```
-
-So `bitgongjakso/kalxas` is not a boundary change — it is already the remote. (I objected to this
-on a false premise; withdrawn.)
-
-**Hazard:** these are real repos with **8 and 6 registered worktrees**. Git stores absolute paths in
-`.git/worktrees/<name>/gitdir` and in each worktree's `.git` file, so a plain `mv` breaks all 14.
-
-```bash
-mv ~/Projects/bitgongjakso/cardano-bean ~/Projects/bitgongjakso/bean-ops
-git -C ~/Projects/bitgongjakso/bean-ops worktree repair
-git -C ~/Projects/bitgongjakso/bean-ops worktree list      # verify all 8 resolve
-
-mv ~/Projects/kalxas/cardano-bean ~/Projects/bitgongjakso/kalxas
-git -C ~/Projects/bitgongjakso/kalxas worktree repair
-git -C ~/Projects/bitgongjakso/kalxas worktree list        # verify all 6
-```
-
-`worktree repair` may also need running *from* individual worktrees. **One file under
-`zw3rk/cardano-bean` references the old absolute paths** and needs updating; no memory file does.
-Nothing live depends on the directory names.
-
----
+- **The changeover is stop-then-start, never rolling.** The single-instance claim is a directory, so a
+  pre-lock supervisor and a current one cannot see each other. See
+  [[leios-supervisor-lock-path-changed]].
+- **A pin in a repository is not a deployed state.** Copying a launcher to the box does not restart the
+  node, so a new `BUNDLE=` takes effect only at the next supervisor start, and the deploy tag is owed
+  after that restart on the bundle actually running — not before.
 
 ## 6. Corrections to the record — mistakes I made this session
 
@@ -236,8 +183,8 @@ Recorded so the next session does not inherit them as fact.
 4. **I launched four agents into one shared working tree**; one ran `git checkout -b` and reverted
    files under the others. No commits were lost. Always give each agent its own `git worktree`.
    (`make check`'s `find … -delete` also did not prune `.claude`; the metrics branch fixes that.)
-5. **I objected to the kalxas rename on a false premise** — the remote was already
-   `bitgongjakso/kalxas`.
+5. **I objected to one of the local directory renames on a false premise** — the remote already
+   matched the new name, so the rename was not a boundary change at all.
 
 ---
 

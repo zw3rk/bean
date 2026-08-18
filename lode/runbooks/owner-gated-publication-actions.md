@@ -91,26 +91,26 @@ that actually revokes it is rotation at PoolTool.
 ## 2. Delete `ops/darwin-2/` (catalogue P-1)
 
 **Status: DONE, 2026-08-18.** `ops/darwin-2/` and `scripts/test/leios-supervisor-guard-test.sh` are
-deleted here; the tooling lives in Bean Ops at `bitgongjakso/bean-ops@9b6dffc`. The four-step order
-below was followed in order. What follows the "Done" subsection is the pre-deletion analysis, kept
-because two of its claims were wrong and the corrections are worth carrying.
+deleted here; the tooling is maintained in the operations repository (commit `9b6dffc`). The four-step
+order below was followed in order. What follows the "Done" subsection is the pre-deletion analysis,
+kept because two of its claims were wrong and the corrections are worth carrying.
 
 ### Done
 
-1. **Pin (R8/F1) — resolved by making the divergence moot.** Bean Ops now carries the accurate
-   642-line supervisor pinned to `549411804`, the bundle the box actually runs. The hazard was that
-   deleting here would leave Bean Ops' *older* `b10d18f08` as the surviving tracked source; it no
-   longer is. The pin was deliberately **not** moved to the newly built post-merge bundle — see below.
-2. **Semantic merge performed** against the real Bean Ops tree. Not a copy: Bean Ops was ahead in
-   `resolve_main_class` (exact `grep -Fxq` on a materialized listing), and its own
-   `darwin-main-class-resolution-test.sh` failed the zw3rk version on the `near-match` fixture, so that
-   implementation was kept and the zw3rk body taken for everything else.
-3. **Deploy path confirmed to read from Bean Ops**: `ops/darwin-2/deploy.sh` rsyncs
-   `leios-supervisor.sh` from the Bean Ops checkout to `darwin-2:bean/leios/`, refuses a dirty
-   `ops/darwin-2` tree, and cuts the `darwin2-ops-<UTC>` tag.
-4. **Deleted here.** Verified in Bean Ops before deleting: `darwin-main-class-resolution-test.sh` PASS,
-   `leios-supervisor-guard-test.sh` PASS (10 guards, now wired into `relay-topology-check`),
-   `make license-check` PASS.
+1. **Pin (R8/F1) — resolved by making the divergence moot.** The operations repository now carries the
+   accurate 642-line supervisor pinned to `549411804`, the bundle the box actually runs. The hazard was
+   that deleting here would leave its *older* `b10d18f08` as the surviving tracked source; it no longer
+   is. The pin was deliberately **not** moved to the newly built post-merge bundle — see below.
+2. **Semantic merge performed** against the real destination tree. Not a copy: the destination was
+   ahead in `resolve_main_class` (exact `grep -Fxq` on a materialized listing), and its own
+   `darwin-main-class-resolution-test.sh` failed this repository's version on the `near-match` fixture,
+   so that implementation was kept and this repository's body taken for everything else.
+3. **Deploy path confirmed** to read from the destination: its `ops/darwin-2/deploy.sh` rsyncs
+   `leios-supervisor.sh` to `darwin-2:bean/leios/`, refuses a dirty `ops/darwin-2` tree, and cuts the
+   `darwin2-ops-<UTC>` tag.
+4. **Deleted here.** Verified at the destination before deleting: `darwin-main-class-resolution-test.sh`
+   PASS, `leios-supervisor-guard-test.sh` PASS (10 guards, wired into its test target), license check
+   PASS.
 
 **Still open, and deliberately so:** a post-merge bundle *was* built and verified
 (`0.1.0-cut.b6e24ac6e09e`, jars correctly versioned), but the tracked pin was **not** moved to it. A
@@ -121,90 +121,34 @@ old-script and a new-script supervisor cannot see each other and the changeover 
 
 ### Two corrections established while doing it
 
-- **"The semantic merge cannot be performed here."** False. It was performed on this machine. The
-  check behind that claim read the `bean-pool-ops` checkout, which is a frozen Dijkstra
-  pool-registration donor and has never held a supervisor. The real Bean Ops tree is
-  `~/Projects/bitgongjakso/bean-ops` (renamed from `bitgongjakso/cardano-bean` on 2026-08-18; remote
-  `git@github.com:bitgongjakso/bean-ops.git`). `bean-pool-ops` is not `bean-ops` — the same name
-  collision the section below warns about, walked into anyway.
-- **Bean Ops pinned `b10d18f08`, not `efdb9be7b`.** `efdb9be7b` appears only as the ROLLBACK target
-  inside that pin's comment. A later briefing inverted the two.
+- **"The semantic merge cannot be performed here."** False. It was performed on this machine. The check
+  behind that claim read the local `bean-pool-ops` checkout, which is a frozen Dijkstra
+  pool-registration donor and has never held a supervisor, and generalised from it to the operations
+  repository. Those are different repositories with confusingly similar names; verify a destination by
+  its configured remote, never by a similar directory name.
+- **The destination pinned `b10d18f08`, not `efdb9be7b`.** `efdb9be7b` appears only as the ROLLBACK
+  target inside that pin's comment. A later briefing inverted the two.
 
-### Correcting the stated blocker
+### Why it was blocked, and what was wrong about that
 
-The catalogue said deleting this "destroys the only copy". That is **wrong**, and worth correcting: the
-files are in git history and this repository is the restricted provenance archive, so deletion from
-HEAD loses nothing recoverable.
+Kept short, because the item is closed and the reasoning was repeatedly wrong in ways worth naming.
 
-The real blocker is operational. Two files remain:
+- **"Deleting destroys the only copy" — false.** The files are in git history and this repository is
+  the restricted provenance archive, so deletion from HEAD loses nothing recoverable.
+- **The real blocker was the pin.** The two tracked supervisors named different bundles, and the
+  coordinator ruling deliberately recorded that divergence rather than resolving it, leaving the
+  decision to the owner. Deleting first would have left the *older* pin as the surviving tracked source
+  of live producer tooling. That is what made the ordering load-bearing, not the import: the import was
+  already recorded as approved with a destination commit and content digest.
+- **It was a three-way split, not two-way**, because the archive froze this repository before the pin
+  moved again. The resolution was none of the three: build from post-merge `master` and pin that.
+- **The standing rule that made it urgent:** these scripts are never hand-edited on the box (see
+  [[darwin2-ops-git-tracked]]). Deleting the tracked source before a tracked home exists elsewhere means
+  the next change is made on the producer by hand — the exact failure the rule prevents.
 
-- `ops/darwin-2/leios-supervisor.sh` — the launcher that runs the **live** Leios producer
-- `ops/darwin-2/README.md` — its operating notes
-
-Deleting them removes the *tracked source* of live tooling, and the standing rule is that these
-scripts are never hand-edited on the box (see [[darwin2-ops-git-tracked]]). So deletion must not
-precede the tooling having a tracked home in the Bean Ops repository — otherwise the next change is
-made on the producer by hand, which is the failure mode the rule exists to prevent.
-
-Note the three files that arrived here as unreviewed scope creep on the tx-ingest branch
-(`Blake2b256.java`, `rereg-leios-metadata.sh`, `leios-pool-metadata.tsv`) **were** removed, in
-`28fd08ffc` — they were recoverable from an unmerged branch and they invoked a removed product.
-
-### What the migration archive already records (checked 2026-08-18, not assumed)
-
-The import is further along than "not started", and the precise state matters because it changes what
-is left to decide:
-
-- `bean-migration-archive/phase1/MANIFEST.tsv:477` — this row is **`approved`**, destination
-  `bean-ops`, sensitivity `S2`, noting "Bean Ops semantic-merge target; diverged copy already in Bean
-  Ops".
-- `bean-migration-archive/phase1/PHASE2-DESTINATIONS.tsv:13` — a destination **is** recorded
-  (`beanops-doc-import`, imported `yes`, with commit hashes and a content digest). So the plan's "every
-  migrated row has a destination commit/hash" condition is satisfied *for this row*.
-
-**So the remaining blocker is not the import. It is `F1`**, recorded in
-`bean-migration-archive/phase1/COORDINATOR-RULINGS.md:309-323`: the two supervisors **pin different
-bundles**, and R8 *deliberately left that pin to the owner* — the ruling explicitly "records the
-divergence, not a recommendation".
-
-The archive states this as a two-way split, but at HEAD it is a **three-way** one — the archive froze
-`cardano-bean` at `85340483d`, and the pin moved afterwards:
-
-| | pins | note |
-|---|---|---|
-| Bean Ops, frozen `b099e17a75f6` | `b10d18f08` | oldest; what survives if `ops/darwin-2/` is deleted first |
-| cardano-bean at **HEAD** | `549411804` | `d0e1bc8e4`; branch-1 only — predates branches 2-6 *and* every fix in this sweep |
-| darwin-2, actually **running** | `9816c8b1a` | `0edb1e68c`; the only one of the three carrying a `deploy/darwin2-leios/*` tag |
-
-The pre-merge review's instruction was "drop `d0e1bc8e4` and pin post-merge". `d0e1bc8e4` was **not**
-dropped, and no post-merge bundle has been built, so the tracked pin still names a branch-1-only
-bundle. `ops/darwin-2/README.md:99-112` already records the discrepancy ("the pin in this file is ahead
-of the box") and correctly refuses to tag it as a deployed state.
-
-The practical consequence: the real choice is almost certainly **none of the three** — it is to build a
-bundle from post-merge `master` and pin that, which is what "pin post-merge" meant.
-
-Deleting `ops/darwin-2/` here therefore leaves the **older** pin as the surviving copy. Two further
-facts make that worse than a cosmetic regression: the cardano-bean copy's committed comment states
-that a deploy carrying it must discard `db/leios/utxo*` generations (the raw-base cache key is
-`sha256(genesis)+networkId+basePoint` and excludes the bean version), and `F3` records that the Bean
-Ops README is stale enough to give **three different answers** for the leios bundle in one repository.
-
-Also checked: the local `bean-pool-ops` checkout contains no `leios-supervisor.sh` on any ref and does
-not contain commit `b099e17a75f6`, so the Bean Ops tree the archive cites is **not reachable from this
-machine**. The semantic merge cannot be performed here even setting the pin decision aside — both
-sides are required and only one is present.
-
-### The plan that was followed (retained for the reasoning)
-
-1. **Decide the bundle pin (R8/F1).** This is a live-operations decision, not a merge conflict, and it
-   is the thing actually holding the deletion. Nothing downstream is safe to mechanise until it is made.
-2. Perform the semantic merge into Bean Ops against the real Bean Ops tree, reconciling the pin per (1).
-   Not a copy — both sides have diverged.
-3. Confirm the operator's deploy path reads from Bean Ops.
-4. Then delete `ops/darwin-2/` here. **Before deploying a supervisor built from the imported copy,
-   read [[leios-supervisor-lock-path-changed]]** — the single-instance lock moved to a directory, so an
-   old-script and a new-script supervisor cannot see each other and the changeover is stop-then-start.
+Also removed along the way: three files that arrived as unreviewed scope creep on the tx-ingest branch
+(`Blake2b256.java`, `rereg-leios-metadata.sh`, `leios-pool-metadata.tsv`), in `28fd08ffc` — recoverable
+from an unmerged branch, and they invoked a removed product.
 
 ---
 

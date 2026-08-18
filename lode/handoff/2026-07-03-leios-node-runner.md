@@ -55,7 +55,7 @@ darwin-2 runs **three** legitimate bean producers at once (see [[leios-node-move
 > `ops/darwin-2/bean-node.sh`** (uniform `-Xmx5g`+G1+forge-log; resumes never clears) and kept up by a
 > **crash supervisor `ops/darwin-2/bean-supervise.sh`** (nohup loop — launchd can't load over SSH). Deploy
 > is rsync-**from-git** + a tag per deploy (`ops/darwin-2/deploy.sh`); **never hand-edit scripts on the
-> box.** See `ops/darwin-2/README.md` (moved to the Bean Ops repository 2026-08-18) + the CLAUDE.md "darwin-2 producer
+> box.** See `ops/darwin-2/README.md` (moved to the operations repository 2026-08-18) + the CLAUDE.md "darwin-2 producer
 > ops" section. The old `~/bean/restart-*.sh` sprawl is being retired (#103). **The preprod db is
 > `/Users/angerman/db/preprod`** (cwd `/Users/angerman`, default `db/preprod`) — the earlier
 > `~/bean/preprod/db` here was wrong (that dir holds only its `node.log`). leios keeps its own supervisor

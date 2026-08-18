@@ -63,8 +63,8 @@ reversible one-flag flip**, not new code — and that flip is now **live** (see 
 
 ### Live command line (post-flip, 2026-07-04)
 
-From the Leios supervisor (`ops/darwin-2/leios-supervisor.sh`, now in the Bean Ops repository —
-see [[darwin2-ops-git-tracked]]), reconciled to the live
+From the Leios supervisor (`ops/darwin-2/leios-supervisor.sh`, maintained in the operations
+repository), reconciled to the live
 pv-12 config (`bc65627f9`):
 
 ```
@@ -248,7 +248,7 @@ which is what makes it safe to land during a design pass.
 A reversible operator flip + a KleioScan adoption predicate. **This is owner-gated** because it costs
 the pv-11 RCA measurement window; the agent prepares it and stops.
 
-- **Reversible flip:** in the Leios supervisor (`ops/darwin-2/leios-supervisor.sh` in Bean Ops),
+- **Reversible flip:** in the Leios supervisor (`ops/darwin-2/leios-supervisor.sh`, operations repository),
   change `--protocol-major 11` → `--protocol-major 12` for a bounded measurement window. The supervisor
   already keeps the prior bundle for instant rollback; revert the flag to restore the RCA baseline.
   (Alternatively run a *separate*, time-boxed pv-12 producer, but the 16 GB box already hosts 3 JVMs at
@@ -294,7 +294,7 @@ the pv-11 RCA measurement window; the agent prepares it and stops.
 - Code: `network-protocols/.../era/Era.java`, `consensus/.../ForgeLoop.java`,
   `consensus/.../leios/DijkstraBlock.java`, `node-app/.../ProducerWiring.java`,
   `node-app/.../leios/LeiosProducerService.java`, `node-app/.../FullNodeMain.java`,
-  `ops/darwin-2/leios-supervisor.sh` (Bean Ops repository).
+  `ops/darwin-2/leios-supervisor.sh` (operations repository).
 - Tests/fixtures: `DijkstraBlockTest` + `rb-81117-dijkstra.cbor`, `DijkstraRbAdoptionProxyTest`,
   `BeanAdoptsForgedDijkstraRbTest`, `Regression_125_dijkstra_leios_cert_definite_list`,
   `FromGenesisCertStateReplayTest`, `SyntheticLeiosSigmaExactnessTest`, `SyntheticLeiosEtaReorgFoldTest`,
