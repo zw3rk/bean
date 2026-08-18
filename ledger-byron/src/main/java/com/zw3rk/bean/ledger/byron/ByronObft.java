@@ -110,6 +110,18 @@ public final class ByronObft {
     record NotSlotLeader() implements ObftResult {}
 
     /**
+     * The header's {@code protocolMagic} is not this network's (BEAN-AR-20260818-27) — the block
+     * belongs to a different chain.
+     *
+     * <p>Kept distinct from {@link InvalidSignature} for the reason upstream keeps
+     * {@code ChainValidationProtocolMagicMismatch} distinct: the magic is <b>not</b> part of the
+     * signed bytes, so the cryptography can verify perfectly on a block from another network. Only
+     * an explicit comparison rejects it, which is why upstream's {@code updateBlock} performs one
+     * before anything else.
+     */
+    record WrongProtocolMagic() implements ObftResult {}
+
+    /**
      * True iff this is {@link Valid} — the boolean projection for callers that only need pass/fail.
      */
     default boolean isValid() {
@@ -137,7 +149,9 @@ public final class ByronObft {
       byte[] headerGenesisKey,
       BlockSignature sig,
       long epoch,
-      long slotInEpoch) {}
+      long slotInEpoch,
+      /** The header's own protocolMagic — checked, not assumed (BEAN-AR-20260818-27). */
+      long headerProtocolMagic) {}
 
   /** A Byron extended public key: 32-byte Ed25519 key ‖ 32-byte chain code. */
   private static final int XPUB_BYTES = 64;
@@ -221,6 +235,14 @@ public final class ByronObft {
    * {@code SignBlock(headerGenesisKey)}, and (c) the certificate itself is valid.
    */
   private static ObftResult checkSignatureChain(Parsed p, long protocolMagic) {
+    // BEAN-AR-20260818-27: the header's protocolMagic must be THIS network's. bean read the field
+    // and discarded it. Upstream checks it first thing in Block/Validation.hs `updateBlock`
+    // (ChainValidationProtocolMagicMismatch) and must, because the magic is not covered by the
+    // block signature: a block from another Byron network can carry perfectly valid cryptography,
+    // so nothing downstream would reject it.
+    if (p.headerProtocolMagic() != protocolMagic) {
+      return new ObftResult.WrongProtocolMagic();
+    }
     BlockSignature bs = p.sig();
     // The header names its genesis key; the block only carries a certificate. A certificate issued
     // by some other genesis key says nothing about this header, and building the SignBlock tag from
@@ -256,7 +278,7 @@ public final class ByronObft {
     }
     long tag = r.readUInt();
     if (tag == 0) {
-      return Optional.of(new Parsed(true, null, null, null, 0, 0));
+      return Optional.of(new Parsed(true, null, null, null, 0, 0, 0));
     }
     if (tag != 1) {
       return Optional.empty();
@@ -270,7 +292,7 @@ public final class ByronObft {
     // bytes
     CborReader hr = new CborReader(MemorySegment.ofArray(header));
     hr.readArrayHeader();
-    hr.readUInt(); // protocolMagic
+    long headerProtocolMagic = hr.readUInt(); // checked in checkSignatureChain (-27)
     byte[] prev = bytes(hr.readRawItem());
     byte[] proof = bytes(hr.readRawItem());
     byte[] consensus = bytes(hr.readRawItem());
@@ -302,7 +324,9 @@ public final class ByronObft {
     long slotInEpoch = sr.readUInt();
 
     byte[] toSign = concat(new byte[] {(byte) 0x85}, prev, proof, slot, difficulty, extra);
-    return Optional.of(new Parsed(false, toSign, headerGenesisKey, sig.get(), epoch, slotInEpoch));
+    return Optional.of(
+        new Parsed(
+            false, toSign, headerGenesisKey, sig.get(), epoch, slotInEpoch, headerProtocolMagic));
   }
 
   /** The genesis-key hash: {@code Blake2b224(SHA3-256(CBOR(xpub)))} (Byron {@code hashKey}). */

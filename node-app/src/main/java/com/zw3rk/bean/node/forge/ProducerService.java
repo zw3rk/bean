@@ -1093,6 +1093,16 @@ public final class ProducerService {
     }
     return Thread.ofPlatform()
         .name("block-producer")
+        // BEAN-AR-20260818-22: DAEMON, like every other worker this node starts
+        // (ConsensusScheduler, LeadershipScheduleEmitter, LeadershipScheduleProvider). This was the
+        // only non-daemon thread in the node, and that is what turned a main-thread death into an
+        // unsupervisable zombie: if anything escapes the follow loops, main ends, and a non-daemon
+        // producer keeps the JVM alive — forging on a tip that will never advance again, with no
+        // sockets, while the supervisor waits for an exit that cannot come because the supervisor
+        // restarts only on JVM exit. As a daemon the JVM exits with main and the supervisor does its
+        // job. Nothing legitimate wants a producer outliving the follow loop that feeds it a tip:
+        // that state produces only blocks on a frozen chain.
+        .daemon()
         .start(
             () -> {
               System.out.printf(

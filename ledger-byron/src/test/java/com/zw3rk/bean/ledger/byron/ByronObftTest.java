@@ -81,12 +81,22 @@ final class ByronObftTest {
 
   @Test
   void rejectsAWrongProtocolMagic() throws IOException {
-    // The protocol magic is part of the SignBlock tag, so a wrong magic yields a different signed
-    // message and the (otherwise valid) signature no longer verifies.
+    // BEAN-AR-20260818-27 refined this from InvalidSignature to WrongProtocolMagic. The rejection
+    // itself is unchanged and is still what this test exists to pin — only its attribution moved,
+    // and it moved to the correct one.
+    //
+    // Before, the block was rejected as a side effect: the magic feeds the SignBlock tag, so a
+    // caller-supplied mismatch produced a different signed message and the signature failed. bean
+    // read the header's OWN magic field and discarded it, so it never actually compared networks —
+    // it just happened to fail for an adjacent reason. Upstream compares explicitly, first thing in
+    // Block/Validation.hs `updateBlock` (ChainValidationProtocolMagicMismatch), because the magic is
+    // not covered by the signature and "the cryptography verified" therefore says nothing about
+    // which network a block belongs to.
     assertInstanceOf(
-        ByronObft.ObftResult.InvalidSignature.class,
+        ByronObft.ObftResult.WrongProtocolMagic.class,
         ByronObft.verifyBlockSignature(block(1), 2),
-        "a wrong protocol magic must fail signature verification");
+        "a block whose header magic is not this network's must be rejected AS a magic mismatch,"
+            + " not incidentally as a bad signature");
   }
 
   // The 7 preprod Byron genesis delegate key hashes (bootStakeholders), sorted ascending — the
