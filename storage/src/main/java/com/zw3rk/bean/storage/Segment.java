@@ -131,11 +131,13 @@ final class Segment implements AutoCloseable {
    * retained, which for a node serving recent blocks is a small and roughly constant set, while a
    * from-genesis replay still opens each one exactly once as it walks forward.
    *
-   * <p>Deliberately no eviction. An LRU that closes descriptors would have to exclude a channel that
-   * a concurrent reader is mid-{@code read} on, and getting that wrong yields
+   * <p>Deliberately no eviction on the READ path. An LRU that closes descriptors would have to
+   * exclude a channel that a concurrent reader is mid-{@code read} on, and getting that wrong yields
    * {@code ClosedChannelException} on the block-fetch path — trading a bounded, diagnosable startup
    * failure for an intermittent one under load. Lazy opening removes the startup cliff without
    * introducing a close race; a hard bound needs reference counting and belongs with its own tests.
+   * The open path, which is single-threaded by construction, does hand its descriptors back — see
+   * {@link #releaseChannel()} (AR2-08).
    */
   private synchronized FileChannel channel() {
     FileChannel c = channel;
@@ -158,6 +160,49 @@ final class Segment implements AutoCloseable {
     channel = c;
     CHANNEL_OPENS.incrementAndGet();
     return c;
+  }
+
+  /**
+   * AR2-08 — hand this segment's descriptor back, returning whether one was actually closed.
+   *
+   * <p>The -20 laziness above was defeated at the store level: every {@code ImmutableDb} open walks
+   * <em>every</em> retained segment — the sidecar identity walk ({@link #openIdentityCursor()}) on
+   * the fast path, the recovery scan on the fallback — and each walk forced the channel open and
+   * left it cached for the store's lifetime. One descriptor per retained segment is exactly the
+   * EMFILE cliff -20 set out to close. The walks genuinely need the descriptor; they do not need to
+   * keep it, so they release it here and the segment falls back to costing nothing until it is read.
+   *
+   * <p><b>Safe only where nothing can be using the channel.</b> Reads are lock-free once {@link
+   * #channel()} has handed the descriptor out, so the {@code inflight} guard below is the one that
+   * matters: a reader increments {@code inflight} <em>before</em> its first {@code channel()} call
+   * and holds it for the whole read, so a non-zero count means "someone may be mid-read" and this
+   * declines. If the count is zero, any reader that starts afterwards must take this monitor in
+   * {@code channel()} and will simply re-open. The remaining channel users ({@link #scan}, {@link
+   * #append}, {@link #sync}) do not use {@code inflight} because they all run under {@code
+   * ImmutableDb}'s monitor or during its construction — so callers must release under that same
+   * discipline, which the two open paths do.
+   */
+  synchronized boolean releaseChannel() {
+    FileChannel c = channel;
+    if (c == null) {
+      return false; // never opened, or already released
+    }
+    if (inflight.get() != 0) {
+      return false; // a read may be mid-flight on this descriptor — never close under it
+    }
+    try {
+      if (!readOnly && dirty) {
+        // Deferred appends must not outlive the descriptor that buffered them: force with the same
+        // durability close() would have given them, so releasing is never weaker than closing.
+        c.force(true);
+        dirty = false;
+      }
+      channel = null;
+      c.close();
+      return true;
+    } catch (IOException e) {
+      throw new StorageException("releasing segment " + file + " failed", e);
+    }
   }
 
   /** Descriptors opened process-wide — the test seam that pins the laziness (-20). */
@@ -236,16 +281,32 @@ final class Segment implements AutoCloseable {
    * payloads without materialising them. This lets {@link ImmutableDb} authenticate a persisted
    * sidecar against the authoritative record stream without the per-record allocations made by a
    * recovery scan.
+   *
+   * <p>AR2-08 — the descriptor is handed straight back once the mapping exists. {@code ImmutableDb}
+   * holds one cursor per retained segment simultaneously (they are consumed interleaved, in sidecar
+   * entry order), so a cursor that kept its channel would put one descriptor per retained segment on
+   * every store open. It does not have to: a mapping, once established, is independent of the
+   * channel that created it ({@code FileChannel.map} — "Closing the channel, in particular, has no
+   * effect upon the validity of the mapping"), and the mapping's lifetime is the confined {@link
+   * Arena} the cursor closes. A channel the caller already held is left alone.
    */
   IdentityCursor openIdentityCursor() throws IOException {
     Arena arena = Arena.ofConfined();
     try {
-      long size = channel().size();
-      MemorySegment mapping =
-          size == 0
-              ? MemorySegment.NULL
-              : channel().map(FileChannel.MapMode.READ_ONLY, 0, size, arena);
-      return new IdentityCursor(arena, mapping, size);
+      IdentityCursor cursor;
+      boolean borrowedAnAlreadyOpenChannel;
+      synchronized (this) {
+        borrowedAnAlreadyOpenChannel = channel != null;
+        FileChannel c = channel();
+        long size = c.size();
+        MemorySegment mapping =
+            size == 0 ? MemorySegment.NULL : c.map(FileChannel.MapMode.READ_ONLY, 0, size, arena);
+        cursor = new IdentityCursor(arena, mapping, size);
+      }
+      if (!borrowedAnAlreadyOpenChannel) {
+        releaseChannel();
+      }
+      return cursor;
     } catch (IOException | RuntimeException failure) {
       arena.close();
       throw failure;
@@ -563,15 +624,25 @@ final class Segment implements AutoCloseable {
 
   @Override
   public void close() {
+    FileChannel c;
+    synchronized (this) {
+      c = channel;
+      channel = null;
+    }
+    // Never opened (a sealed segment nobody read), or already released — either way there is
+    // nothing buffered behind a descriptor we do not hold, so there is nothing to force. Opening
+    // one here purely to force() it would be an open+fsync per retained segment at every store
+    // close, and worse: the writable open carries CREATE, so it would recreate a segment file
+    // unlinked in the meantime. #releaseChannel forces before it lets go, so this stays exactly as
+    // durable as the unconditional force it replaces.
+    if (c == null) {
+      return;
+    }
     try {
       if (!readOnly) {
-        channel().force(true);
+        c.force(true);
       }
-      // Never opened (a sealed segment nobody read) means nothing to close — see channel().
-      FileChannel c = channel;
-      if (c != null) {
-        c.close();
-      }
+      c.close();
     } catch (IOException e) {
       throw new StorageException("closing segment " + file + " failed", e);
     }

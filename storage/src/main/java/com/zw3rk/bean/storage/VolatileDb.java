@@ -19,6 +19,7 @@ package com.zw3rk.bean.storage;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Optional;
@@ -47,12 +48,16 @@ public final class VolatileDb implements AutoCloseable {
 
   public VolatileDb(Path file) {
     try {
+      // NOFOLLOW_LINKS: a store-owned file, so a symlink standing where it belongs is a
+      // redirection attempt, not a layout (STORE-01, as ImmutableDb/EbTxStore). CREATE still
+      // creates a genuinely absent file; this only refuses an existing path that is a link.
       channel =
           FileChannel.open(
               file,
               StandardOpenOption.CREATE,
               StandardOpenOption.READ,
-              StandardOpenOption.WRITE);
+              StandardOpenOption.WRITE,
+              LinkOption.NOFOLLOW_LINKS);
       rebuildIndex();
     } catch (IOException e) {
       throw new StorageException("opening VolatileDb at " + file + " failed", e);
@@ -65,6 +70,19 @@ public final class VolatileDb implements AutoCloseable {
    * bound (M-10). On success the record is fsync'd so a crash/power-loss cannot lose it (C-2).
    */
   public synchronized boolean put(long blockNo, byte[] block) {
+    // Reject at the door what the scan would reject on the next open. A negative number can never
+    // come back (rebuildIndex refuses it), and a block past MAX_BLOCK_LEN writes a length the scan
+    // treats as a corrupt tail — silently dropping that record AND every record appended after it.
+    if (blockNo < 0) {
+      throw new StorageException("negative block number: " + blockNo);
+    }
+    if (block == null) {
+      throw new StorageException("null block for block number " + blockNo);
+    }
+    if (block.length > MAX_BLOCK_LEN) {
+      throw new StorageException(
+          "block " + blockNo + " is " + block.length + " bytes, past the " + MAX_BLOCK_LEN + " cap");
+    }
     if (index.containsKey(blockNo)) {
       return false; // already stored; do not append a duplicate on-disk record
     }
@@ -103,8 +121,12 @@ public final class VolatileDb implements AutoCloseable {
     return index.size();
   }
 
+  /**
+   * Force and close the file. {@code synchronized} so it cannot interleave with an in-flight {@link
+   * #put}, which would close the channel mid-append (LOWLVL-7, as {@code ImmutableDb.close}).
+   */
   @Override
-  public void close() {
+  public synchronized void close() {
     try {
       channel.force(true);
       channel.close();
@@ -123,13 +145,23 @@ public final class VolatileDb implements AutoCloseable {
       long blockNo = header.getLong();
       int length = header.getInt();
       long dataOffset = pos + RECORD_HEADER;
-      if (length < 0 || length > MAX_BLOCK_LEN || dataOffset + length > fileSize) {
+      if (blockNo < 0 || length < 0 || length > MAX_BLOCK_LEN || dataOffset + length > fileSize) {
         break; // truncated or corrupt tail from a crash mid-append; ignore it
       }
       index.put(blockNo, new long[] {dataOffset, length});
       pos = dataOffset + length;
     }
     appendOffset = pos;
+    // Heal the torn tail ON DISK, not only in memory (BEAN-AR-20260818-07, as Segment.scan and
+    // EbTxStore.scan). Setting appendOffset alone leaves the half-written bytes past pos in the
+    // file, and re-appending does not reliably cover them: a shorter record leaves stale bytes
+    // between its end and the old end, which the NEXT open parses as a record header — resurrecting
+    // a bogus (blockNo, length) pair from garbage. force(true) because the length is metadata, so
+    // the shortened file must be durable before anything is appended past it.
+    if (pos < fileSize) {
+      channel.truncate(pos);
+      channel.force(true);
+    }
   }
 
   private void writeFullyAt(ByteBuffer src, long position) throws IOException {

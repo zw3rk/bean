@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -154,12 +155,17 @@ public final class EbTxStore implements AutoCloseable {
       // A prune interrupted before its atomic publish leaves this staging file behind; it is never
       // a read target, so drop it before opening (the live file is still the pre-prune one).
       Files.deleteIfExists(dir.resolve(COMPACTING_FILE));
+      // NOFOLLOW_LINKS on every open of a store-owned file (STORE-01, as ImmutableDb's segments and
+      // sidecar already do). A symlink standing where the data file belongs is a redirection
+      // attempt, not a layout: without this the store would append EB bodies, and later TRUNCATE,
+      // wherever the link points. CREATE still creates a genuinely absent file.
       FileChannel opened =
           FileChannel.open(
               dataFile,
               StandardOpenOption.CREATE,
               StandardOpenOption.READ,
-              StandardOpenOption.WRITE);
+              StandardOpenOption.WRITE,
+              LinkOption.NOFOLLOW_LINKS);
       Snapshot opening = new Snapshot(opened, new ConcurrentHashMap<>());
       this.writeOffset = scan(opening);
       this.snapshot = opening;
@@ -304,7 +310,8 @@ public final class EbTxStore implements AutoCloseable {
               staging,
               StandardOpenOption.CREATE,
               StandardOpenOption.WRITE,
-              StandardOpenOption.TRUNCATE_EXISTING)) {
+              StandardOpenOption.TRUNCATE_EXISTING,
+              LinkOption.NOFOLLOW_LINKS)) {
         long at = 0;
         for (Map.Entry<EbKey, long[]> survivor : survivors) {
           long from = survivor.getValue()[0];
@@ -323,7 +330,11 @@ public final class EbTxStore implements AutoCloseable {
           staging, dataFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
       forceDirectory(dir);
       FileChannel reopened =
-          FileChannel.open(dataFile, StandardOpenOption.READ, StandardOpenOption.WRITE);
+          FileChannel.open(
+              dataFile,
+              StandardOpenOption.READ,
+              StandardOpenOption.WRITE,
+              LinkOption.NOFOLLOW_LINKS);
       Snapshot rewritten = new Snapshot(reopened, new ConcurrentHashMap<>());
       writeOffset = scan(rewritten); // index the survivors at their new offsets BEFORE publishing
       snapshot = rewritten;
@@ -335,8 +346,16 @@ public final class EbTxStore implements AutoCloseable {
     return removed;
   }
 
+  /**
+   * Force and close the data file. {@code synchronized} so it cannot interleave with an in-flight
+   * {@link #put}/{@link #pruneBelow} — the same posture {@code ImmutableDb.close} takes (LOWLVL-7).
+   * Both of those mutate under this monitor, so an unsynchronised close could close the channel
+   * mid-append (a {@code ClosedChannelException} out of a settled write), or read {@code snapshot}
+   * before a prune's publish and then force+close the superseded channel while the rewritten one
+   * leaks. Safe to hold the monitor: nothing here re-enters it.
+   */
   @Override
-  public void close() {
+  public synchronized void close() {
     Snapshot current = snapshot;
     try {
       current.channel().force(true);

@@ -475,6 +475,23 @@ public final class ImmutableDb implements AutoCloseable {
     return sidecarRecordIdentityInspections;
   }
 
+  /**
+   * Test seam (BEAN-AR-20260818-20 / AR2-08): how many retained segments currently hold an open file
+   * descriptor. This is the quantity the EMFILE cliff is measured in — {@code CHANNEL_OPENS} counts
+   * opens over time, which cannot distinguish "one descriptor per retained segment, held for the
+   * store's lifetime" from "one descriptor opened, used and released per segment". Never used in
+   * production.
+   */
+  synchronized long heldSegmentDescriptorCountForTest() {
+    long held = 0;
+    for (Segment seg : segments.values()) {
+      if (seg.hasOpenChannel()) {
+        held++;
+      }
+    }
+    return held;
+  }
+
   // ---- internals --------------------------------------------------------------------------------
 
   private void requireWritable(String operation) {
@@ -690,6 +707,15 @@ public final class ImmutableDb implements AutoCloseable {
         indexLocated(id, loc);
         previousBlock = loc.blockNo();
         previousSlot = loc.slotNo();
+      }
+      if (id != highestSegment) {
+        // AR2-08: the scan needed this sealed segment's descriptor and is now done with it. Nothing
+        // else touches it until someone reads a block out of it, so hand it back rather than hold
+        // one descriptor per retained segment for the store's lifetime — the EMFILE cliff. The tail
+        // keeps its descriptor: it becomes `active`, the append target. Safe here with no inflight
+        // check needed beyond releaseChannel's own — we are inside the constructor, so the store is
+        // not yet published and no reader exists.
+        seg.releaseChannel();
       }
     }
     active = segments.get(ids.get(ids.size() - 1)); // highest id is the tail
@@ -1034,7 +1060,14 @@ public final class ImmutableDb implements AutoCloseable {
                     tmp,
                     StandardOpenOption.CREATE,
                     StandardOpenOption.WRITE,
-                    StandardOpenOption.TRUNCATE_EXISTING)))) {
+                    StandardOpenOption.TRUNCATE_EXISTING,
+                    // NOFOLLOW_LINKS here too, not only on the read side. loadIndex already refuses
+                    // a symlinked `index`, but the staging file it is published from was opened
+                    // following links: a symlink pre-placed at `index.tmp` made this write (and
+                    // TRUNCATE) the sidecar's bytes through it, anywhere the link pointed. The
+                    // rename that follows moves the link itself, so the store then merely falls back
+                    // to a full scan — the damage is the write, and this closes it.
+                    LinkOption.NOFOLLOW_LINKS)))) {
       out.writeInt(INDEX_MAGIC);
       out.writeInt(INDEX_VERSION);
       out.writeInt(segments.size());
@@ -1076,7 +1109,8 @@ public final class ImmutableDb implements AutoCloseable {
 
   /** fsync one file's data (and metadata) so a crash after the rename cannot expose torn bytes. */
   private static void forceFile(Path file) throws IOException {
-    try (FileChannel channel = FileChannel.open(file, StandardOpenOption.WRITE)) {
+    try (FileChannel channel =
+        FileChannel.open(file, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
       channel.force(true);
     }
   }
