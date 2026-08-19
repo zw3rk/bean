@@ -9,8 +9,18 @@ COLD_PROOF_INPUTS := $(addsuffix /gradle.lockfile,$(OWNER_PROJECTS)) \
 	buildSrc/gradle.lockfile \
 	gradle/verification-metadata.xml
 
+# BEAN-AR2-30: the projects that own an `integrationTest` source set. This list is the ONLY place it
+# is written down, and scripts/check-integration-suite-wiring.sh (run by boundary-check) fails if it
+# and the tree disagree in either direction — so a new module's integration suites cannot quietly
+# fall outside the closure again, and a stale entry cannot make the evidence look broader than it is.
+INTEGRATION_PROJECTS := ledger-conway network-protocols node-app
+INTEGRATION_TASKS := $(addprefix :,$(addsuffix :integrationTest,$(INTEGRATION_PROJECTS)))
+INTEGRATION_RESULT_DIRS := \
+	$(addsuffix /build/test-results/integrationTest,$(INTEGRATION_PROJECTS))
+
 .PHONY: help boundary-check policy-check cut-cold-preflight cut-cold-check \
-  build check test-report test-report-selftest test-pairing-check tech-debt-check secret-scan \
+  build check integration-check test-report test-report-selftest test-pairing-check \
+  tech-debt-check secret-scan push-gate-check \
   install-hooks publish release deploy materialize
 
 help:
@@ -18,7 +28,8 @@ help:
 	  'boundary-check  Validate distribution closure and the diagnostics API boundary' \
 	  'policy-check  Validate the retained zw3rk node boundary' \
 	  'build/check  Build or test the retained node with exact artifact inputs' \
-	  'check  Forces re-execution and fails unless the JUnit XML proves tests ran' \
+	  'check  Forces re-execution and fails unless the JUnit XML proves tests ran (unit+property)' \
+	  'integration-check  The integrationTest suites, with the same JUnit evidence gate' \
 	  'test-report  Count what the JUnit XML says actually EXECUTED (not the console)' \
 	  'test-report-selftest  Prove that gate REJECTS unreadable/empty/failing evidence' \
 	  'cut-cold-preflight/cut-cold-check  Strict empty-cache dependency and test proof' \
@@ -26,6 +37,7 @@ help:
 	  'tech-debt-check  Fails when a tech-debt sweep is due; advisory only via the pre-push hook' \
 	  'secret-scan  Run gitleaks over the tracked tree and verify the .gitleaksignore digest' \
 	  'push-secret gate  Installed by install-hooks; refuses to push a range carrying the unrotated key (S-2)' \
+	  'push-gate-check  Prove that gate is actually armed in THIS clone (AR2-29)' \
 	  'install-hooks  Symlink the committed governance hooks into .git/hooks' \
 	  'publish/release/deploy/materialize  Intentionally blocked'
 
@@ -41,6 +53,12 @@ boundary-check:
 	@scripts/test/artifact-version-provenance-test.sh
 	@scripts/test/secret-scan-test.sh
 	@scripts/test/push-secrets-check-test.sh
+	@scripts/test/push-gate-installed-test.sh
+	@scripts/test/ci-preflight-test.sh
+	@scripts/test/ci-runner-contract-test.sh
+	@scripts/check-ci-runner-contract.sh
+	@scripts/test/integration-suite-wiring-test.sh
+	@scripts/check-integration-suite-wiring.sh $(INTEGRATION_PROJECTS)
 
 # The darwin-2 producer launchers and their supervisor guards moved to the operations repository
 # (ops/darwin-2/ and scripts/test/leios-supervisor-guard-test.sh, deleted here 2026-08-18) — they are
@@ -119,6 +137,36 @@ check:
 	$(GRADLE) --no-daemon --max-workers=1 --dependency-verification strict \
 	  check --rerun-tasks --no-build-cache
 	@$(MAKE) --no-print-directory test-report
+	@# BEAN-AR2-30: say what this closure does NOT contain. Gradle's `check` depends on `test` and
+	@# `propertyTest`; the integrationTest suites are a separate target. Printing the boundary is
+	@# the difference between "the tests passed" and a claim about which tests.
+	@printf '%s\n' \
+	  'COVERAGE  suites=test,propertyTest. The integrationTest suites are NOT in this closure —' \
+	  '          run `make integration-check` (CI runs it as its own job).'
+
+# BEAN-AR2-30: the integrationTest suites — 68 sources across $(INTEGRATION_PROJECTS), including the
+# devnet end-to-end harnesses — were attached to no target at all, because the convention plugin
+# wires only `propertyTest` into `check`. They ran when somebody typed the Gradle task name, which
+# is to say: never, in any automated pipeline.
+#
+# A separate target rather than a `check` dependency, deliberately. Most of these suites are gated
+# on inputs this repository does not commit (recorded chain evidence, local snapshots, an
+# out-of-tree differential oracle), so folding them into `check` would make the default developer
+# command fail for a missing fixture. The gating is NOT silent: the same JUnit evidence gate runs
+# here, so every suite that skips must be declared with its reason in
+# config/architecture/junit-permitted-skips.txt, and an undeclared skip fails the target.
+integration-check:
+	@# Scoped to the integration result directories: unlike `check` this must not touch another
+	@# suite's evidence, and unlike a bare `find .` it must not sweep .claude worktrees.
+	@find $(INTEGRATION_RESULT_DIRS) -name 'TEST-*.xml' -delete 2>/dev/null || true
+	$(GRADLE) --no-daemon --max-workers=1 --dependency-verification strict \
+	  $(INTEGRATION_TASKS) --rerun-tasks --no-build-cache
+	@$(MAKE) --no-print-directory test-report-selftest
+	@# Only the integration results are counted, so "it ran" cannot be inherited from the unit XML
+	@# that happens to be lying around. Missing directories yield zero files, which the gate treats
+	@# as NO_TESTS_EXECUTED rather than as clean. The stale-skip note is off because a partial scan
+	@# cannot judge staleness — every unit-suite entry would be listed as a prune candidate.
+	@JUNIT_REPORT_STALE_SKIPS=0 scripts/test/junit-evidence-check.sh $(INTEGRATION_RESULT_DIRS)
 
 test-report-selftest:
 	@scripts/test/junit-evidence-check-test.sh
@@ -150,6 +198,23 @@ tech-debt-check:
 secret-scan:
 	@scripts/secret-scan.sh
 
+# BEAN-AR2-29: the push-secret gate is the whole compensating control for a live, deliberately
+# unrotated credential, and it protects exactly one thing — a clone that installed it. A clone that
+# never ran `install-hooks`, a `core.hooksPath` pointing elsewhere, and a hand-edited hook that no
+# longer calls the gate are all silent: every other gate stays green and the first symptom is the
+# push that publishes the key. This makes that state loud.
+#
+# Deliberately NOT a policy-check prerequisite, for the same reason tech-debt-check and
+# test-pairing-check are not: a CI checkout legitimately has no hooks installed, and wiring an
+# unavoidable red into the publication-boundary gate is how gates get switched off.
+#
+# It proves the hook is ARMED. It cannot prove it will be consulted: `git push --no-verify` bypasses
+# every pre-push hook and no repository content can prevent that. The controls that bind regardless
+# of the client are server-side; the fix that ends the exposure is rotating the key.
+push-gate-check:
+	@scripts/test/push-gate-installed-test.sh
+	@scripts/check-push-gate-installed.sh
+
 # The committed governance hooks live at scripts/hooks/ (tracked, reconstructible) because
 # .git/hooks/* is never tracked by Git. Re-run this after cloning or after `git init` resets
 # .git/hooks. Symlinks (not copies) so edits to scripts/hooks/* take effect without re-running.
@@ -160,6 +225,9 @@ install-hooks:
 	  ln -sf "../../scripts/hooks/$$name" ".git/hooks/$$name"; \
 	  printf 'installed .git/hooks/%s -> scripts/hooks/%s\n' "$$name" "$$name"; \
 	done
+	@# Verify rather than assume: `core.hooksPath` set elsewhere makes every symlink above inert,
+	@# and the installer would still have printed success for each one (AR2-29).
+	@scripts/check-push-gate-installed.sh
 
 publish release deploy materialize:
 	@printf '%s\n' 'SEPARATE_AUTHORITY_REQUIRED' >&2

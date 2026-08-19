@@ -120,6 +120,61 @@ else
   note_fail "a branch deletion should not be blocked: $out"
 fi
 
+# 6) BEAN-AR2-29, the override's own denial. The test used to be `-n`, so `BEAN_ALLOW_SECRET_PUSH=0`
+#    — what an operator types to mean "no" — opened the gate. Falsy and unrecognised values must
+#    REFUSE, and must say the value was ignored rather than behave as if it were unset.
+repo=$(new_repo falsy_override)
+printf 'pooltool_api_key=%s\n' "$FAKE_UUID_KEY" >"$repo/ops.env"
+git -C "$repo" add -A && git -C "$repo" commit -q -m "add reporter"
+for value in 0 false no maybe; do
+  if out=$(cd "$repo" && BEAN_ALLOW_SECRET_PUSH="$value" "$GATE" --range "HEAD~1..HEAD" 2>&1); then
+    note_fail "BEAN_ALLOW_SECRET_PUSH=$value must NOT open the gate"
+  else
+    case "$out" in
+      *"not an affirmative value"*)
+        note_pass "BEAN_ALLOW_SECRET_PUSH=$value refuses, and says the value was ignored" ;;
+      *) note_fail "BEAN_ALLOW_SECRET_PUSH=$value refused but never said why: $out" ;;
+    esac
+  fi
+done
+
+# 7) BEAN-AR2-29, the `--not --remotes` range edge. Pushing a NEW ref used to subtract everything
+#    reachable from ANY remote-tracking ref. With a second remote configured, the credential commit
+#    is reachable from `other/master`, so it was subtracted from the scan — while still being an
+#    object the TARGET remote would newly receive. The gate reported clean for a push that publishes
+#    the key. The exclusion must be scoped to the target remote's own refs.
+repo=$(new_repo two_remotes)
+git -C "$repo" init -q --bare "$WORK/origin.git"
+git -C "$repo" init -q --bare "$WORK/other.git"
+git -C "$repo" remote add origin "$WORK/origin.git"
+git -C "$repo" remote add other "$WORK/other.git"
+base=$(git -C "$repo" rev-parse HEAD)
+# The target remote holds the clean baseline, so the exclusion it DOES apply is non-vacuous.
+git -C "$repo" push -q origin "HEAD:refs/heads/master"
+printf 'pooltool_api_key=%s\n' "$FAKE_UUID_KEY" >"$repo/ops.env"
+git -C "$repo" add -A && git -C "$repo" commit -q -m "add reporter"
+tip=$(git -C "$repo" rev-parse HEAD)
+# The OTHER remote already has the credential commit; the target remote does not.
+git -C "$repo" push -q other "HEAD:refs/heads/master"
+ZERO=$(git -C "$repo" hash-object --stdin </dev/null | tr '0-9a-f' '0')
+if [ "$base" = "$tip" ]; then
+  note_fail "fixture error: the credential commit was not created"
+elif out=$(cd "$repo" && printf 'refs/heads/feature %s refs/heads/feature %s\n' "$tip" "$ZERO" \
+  | "$GATE" origin 2>&1); then
+  note_fail "a new ref carrying the credential must be REJECTED even when ANOTHER remote has it: $out"
+else
+  note_pass "a new ref is scanned against the TARGET remote's refs, not every remote's"
+fi
+
+# 8) The other direction of the same edge: a new ref whose commits the target remote already holds
+#    must still pass, or every new branch rescans all history and the gate becomes intolerable.
+if out=$(cd "$repo" && printf 'refs/heads/copy %s refs/heads/copy %s\n' "$base" "$ZERO" \
+  | "$GATE" origin 2>&1); then
+  note_pass "a new ref the target remote already covers is not rescanned into a false block"
+else
+  note_fail "a new ref already covered by the target remote must pass: $out"
+fi
+
 if [ "$failures" -ne 0 ]; then
   printf '%s\n' "PUSH_SECRET_GATE_SELFTEST_FAILED ($failures case(s))" >&2
   exit 1

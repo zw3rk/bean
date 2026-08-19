@@ -1,16 +1,36 @@
 name: retained-node-static-policy
 
+# BEAN-AR2-27: the trigger set used to be `workflow_dispatch` + `pull_request` alone, so every merge
+# to master and every direct push executed ZERO tests. A gate that only fires on the review window
+# does not cover the branch anyone actually builds from — and the review window is exactly the state
+# the branch is NOT in once the merge commit exists. `scripts/check-ci-runner-contract.sh` (run by
+# `make policy-check`) now asserts both triggers, so this cannot silently narrow again.
 on:
   workflow_dispatch:
   pull_request:
+  push:
+    branches: [master]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Superseding a review push is fine; superseding a master commit is not. Cancelling there would
+  # leave the merge with no verdict at all, which is indistinguishable from a green.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
+# RUNNER CONTRACT. Every job below preflights against
+# config/architecture/ci-runner-requirements.txt, which records the runner this workflow expects and
+# why each tool is load-bearing. Read that file before changing a job.
+#
+# The short version, because it is the thing most likely to be "fixed" wrongly: the toolchain comes
+# from `nix develop` (JDK 25 + Gradle, pinned by flake.lock) and the boundary scan needs gitleaks, so
+# a stock hosted image cannot run either job. This workflow deliberately does NOT install any of
+# that itself — every route to it is either a third-party action this repository would have to pin
+# to a SHA it cannot independently verify, or `curl | sh` of unpinned remote code, and neither
+# belongs in the workflow that certifies the retained-node boundary. The preflight therefore fails
+# with a named reason instead of skipping: a skipped gate is a green that no evidence stands behind.
 jobs:
   policy:
     runs-on: ubuntu-latest
@@ -19,6 +39,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      # BEAN-AR2-28: this job had no preflight and died several minutes in, at the first gitleaks
+      # call inside `make policy-check`, with an error that says nothing about provisioning.
+      - name: Preflight — the runner must meet the declared contract
+        run: scripts/ci-preflight.sh policy
       - name: Check retained node policy
         run: |
           set -euo pipefail
@@ -40,13 +64,9 @@ jobs:
   # This repository has a recorded incident where `check` reported SUCCESS having executed 13 of 90
   # tasks, so "the build was green" is not by itself evidence and the evidence gate is the point.
   #
-  # RUNNER REQUIREMENT, stated rather than worked around: the toolchain comes from `nix develop`
-  # (JDK 25 + Gradle, pinned by flake.lock), so this job needs a runner with Nix already available.
-  # It deliberately does NOT install Nix itself — every route to that is either a third-party action
-  # this repository would have to pin by SHA, or `curl | sh` of unpinned remote code into CI, and
-  # neither belongs in the workflow that certifies the publication boundary. The preflight below
-  # fails LOUDLY with the reason instead of skipping, so a runner without Nix reads as a broken gate
-  # rather than a passing one.
+  # Scope, stated rather than assumed (BEAN-AR2-30): `check` covers the unit and property suites.
+  # The `integrationTest` suites run in the job below, because they are a separate closure with a
+  # separate runner cost and their own environment gating.
   tests:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -54,18 +74,8 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Preflight — the toolchain must be present
-        run: |
-          set -euo pipefail
-          if ! command -v nix >/dev/null 2>&1; then
-            printf '%s\n' \
-              'TEST_GATE_UNAVAILABLE — no `nix` on this runner.' \
-              'The suite runs inside `nix develop` (JDK 25 + Gradle, pinned by flake.lock).' \
-              'Provide a Nix-enabled runner, or add a SHA-pinned installer action deliberately.' \
-              'Failing rather than skipping: a skipped test gate is a green that proves nothing.' >&2
-            exit 1
-          fi
-          nix --version
+      - name: Preflight — the runner must meet the declared contract
+        run: scripts/ci-preflight.sh tests
       - name: Run the suite and prove it executed
         run: |
           set -euo pipefail
@@ -80,6 +90,49 @@ jobs:
           grep -qE '^EXECUTED  classes=[0-9]+ suites=[0-9]+ tests=[0-9]+' /tmp/check.out
           if grep -qE 'tests=0( |$)' /tmp/check.out; then
             printf '%s\n' 'TEST_GATE_EMPTY — the evidence line reports zero executed tests.' >&2
+            exit 1
+          fi
+
+  # BEAN-AR2-30: the `integrationTest` suites — 68 source files across ledger-conway,
+  # network-protocols and node-app, including the devnet end-to-end harnesses — were attached to no
+  # target at all. `check` depends on `test` and `propertyTest` only, so the closure the -10 job
+  # certified was unit+property, and the most expensive tests in the repository ran only when
+  # somebody happened to type the task name. That is the same "a suite nothing executes" defect -10
+  # was raised to fix, one suite over.
+  #
+  # It is a separate job rather than a `check` dependency on purpose: most of these suites are
+  # gated on inputs that are deliberately not committed (recorded chain evidence, local snapshots,
+  # an out-of-tree differential oracle), and folding them into `check` would make the default
+  # developer command fail for a missing fixture. The gating is not silent — `make integration-check`
+  # runs the same JUnit evidence gate, so every suite that skips must be declared in
+  # config/architecture/junit-permitted-skips.txt with its reason, and an undeclared skip fails.
+  #
+  # EXPECT RED ON THE FIRST RUN, and read it as information rather than as a broken job. Running
+  # these suites for the first time (2026-08-19, ledger-conway + network-protocols) found 22 skips
+  # nothing had ever declared and one real failure — LeiosFollowTestnetIT, "expected byte string
+  # (major 2) but found major 0", the known Musashi w32 ChainSync header desync. The skips are now
+  # declared. The failure is a live-testnet dependency in a test that aborts rather than assumes,
+  # and it is a Java-side fix. A red here means the suite is red; that is exactly the fact this job
+  # exists to surface, and it was invisible for as long as nothing ran them.
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Preflight — the runner must meet the declared contract
+        run: scripts/ci-preflight.sh integration
+      - name: Run the integration suites and prove they executed
+        run: |
+          set -euo pipefail
+          make integration-check 2>&1 | tee /tmp/integration-check.out
+      - name: Executed-test evidence
+        run: |
+          set -euo pipefail
+          grep -qE '^EXECUTED  classes=[0-9]+ suites=[0-9]+ tests=[0-9]+' /tmp/integration-check.out
+          if grep -qE 'tests=0( |$)' /tmp/integration-check.out; then
+            printf '%s\n' 'INTEGRATION_GATE_EMPTY — the evidence line reports zero executed tests.' >&2
             exit 1
           fi
 

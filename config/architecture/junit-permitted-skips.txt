@@ -45,3 +45,39 @@ com.zw3rk.bean.plutus.uplc.UplcDifferentialProperties
 com.zw3rk.bean.crypto.sodium.Ed25519BatchNativeTest
 com.zw3rk.bean.node.replay.DalekBatchVerifierTest
 com.zw3rk.bean.node.NetworkReadTimeoutSoak
+
+# -- BEAN-AR2-30: integrationTest suites. Until `make integration-check` existed these ran in no
+# -- target at all, so nothing here was ever counted and no skip of theirs was ever declared. The
+# -- entries below were observed by actually running the suite, not predicted; declare further ones
+# -- the same way (run it, read the skip message, record the reason).
+#
+# -- Gated on the JVM exporting sun.net.dns: without system nameservers the UDP fast path is
+# -- inactive, so the differential has nothing to compare ("no system nameservers (sun.net.dns not
+# -- exported) — UDP fast path inactive, nothing to diff").
+com.zw3rk.bean.network.protocols.peerselection.NonBlockingDnsResolverDifferentialIT
+
+# -- Gated on a local Preview ledger snapshot under snapshots/ (not committed — CLAUDE.md forbids
+# -- committing state/captures). Skip message: "snapshot state (file) not present: snapshots/...".
+com.zw3rk.bean.ledger.conway.BeanStakeDriftDiagnosticIT
+com.zw3rk.bean.ledger.conway.BlockCountSeedDriftIT
+com.zw3rk.bean.ledger.conway.LedgerStateCrossCheckIT
+com.zw3rk.bean.ledger.conway.Regression158GovDepositReturnRealSnapshotIT
+com.zw3rk.bean.ledger.conway.SnapshotLoaderIT
+com.zw3rk.bean.ledger.conway.SnapshotUtxoIT
+
+# -- Gated on a settled ImmutableDB for the strict-decode differential soak
+# -- (-Dcardano.bean.strictdiff.immutable=<dir>). Each of these runs its unit-scale cases and skips
+# -- only the soak case, so the suite is NOT wholly inert — but the soak is the part that reads real
+# -- chain bytes, and it is the part that does not run by default.
+com.zw3rk.bean.ledger.conway.RejectDifferentialHarnessIT
+com.zw3rk.bean.ledger.conway.StrictDonationHarnessIT
+com.zw3rk.bean.ledger.conway.StrictMapDuplicateKeyCheckIT
+com.zw3rk.bean.ledger.conway.StrictRedeemerTagHarnessIT
+com.zw3rk.bean.ledger.conway.StrictRefScriptCheckIT
+com.zw3rk.bean.ledger.conway.StrictTxArityCheckHarnessIT
+
+# -- STILL UNCATALOGUED: node-app's 43 integrationTest sources. `:node-app:integrationTest` could
+# -- not be run when the entries above were collected (2026-08-19) because the tree was mid-edit and
+# -- :node-diagnostics:compileJava failed. Whoever first runs `make integration-check` on a
+# -- compiling tree will get UNDECLARED_TEST_SKIPS for that project: collect each suite's skip
+# -- message and declare it here with its reason. Do not guess the entries — read them from the run.

@@ -30,6 +30,25 @@
 #
 # This closes that gap: it scans the COMMIT RANGE being pushed, not the tree, and fails the push.
 #
+# WHAT THIS GATE CANNOT DO, stated because a compensating control whose limits are unwritten gets
+# mistaken for a guarantee (catalogue AR2-29). It is a local pre-push hook, so it binds the client
+# and nothing else:
+#
+#   * `git push --no-verify` skips every pre-push hook. Git provides no way for a hook to refuse
+#     that, and no repository content can. Unclosable from inside this repository.
+#   * A clone that never ran `make install-hooks` has no hook to skip. `make push-gate-check`
+#     detects that state (and `core.hooksPath` pointing elsewhere, which makes the committed hooks
+#     inert), but something has to run it.
+#   * `BEAN_ALLOW_SECRET_PUSH` is a deliberate override; it now demands an affirmative value and
+#     says out loud what it is about to do, but it remains an override.
+#   * Any other clone of this repository — a colleague's, a backup, an agent worktree — carries the
+#     same history and none of this repository's controls.
+#
+# The only controls that bind regardless of the client are server-side (a remote-side pre-receive
+# rule, or provider branch protection that rejects the offending objects), and the only fix that
+# ends the exposure outright is ROTATING THE KEY. Both are owner decisions outside this tree. What
+# is achievable locally is implemented here and pinned by scripts/test/push-secrets-check-test.sh.
+#
 # Scope, deliberately narrow. Only rules named in BLOCKING_RULES fail a push. A history scan also
 # reports the long-known benign findings (test genesis fixtures, an all-zeros key constant) whose
 # .gitleaksignore rows cannot match here, because those fingerprints are tree-mode
@@ -68,6 +87,21 @@ if [[ ${1:-} == "--range" ]]; then
   [[ -n ${2:-} ]] || fail "--range needs a git range"
   ranges+=("$2")
 else
+  # The remote being pushed to. Git passes its NAME when the push names a configured remote, and a
+  # bare URL when it does not (`git push git@host:org/repo …`). Which one it is decides how much
+  # history a new ref has to be scanned against — see the exclusion below.
+  target_remote=${1:-}
+  exclude=""
+  if [[ -n "$target_remote" ]] && git config --get "remote.$target_remote.url" >/dev/null 2>&1; then
+    # AR2-29: this used to be a bare `--not --remotes`, which excludes commits reachable from ANY
+    # remote-tracking ref — every remote, not just this one. With a second remote configured (a
+    # fork, an `upstream`, a backup mirror) the credential-carrying commits are reachable from
+    # `<other>/master`, so they were excluded from the scan while still being objects THIS remote
+    # would newly receive. The gate reported a clean range for a push that publishes the key.
+    # Scoping the exclusion to the target remote's own refs is the correct set: what the remote
+    # already holds, and nothing else.
+    exclude=" --not --remotes=$target_remote"
+  fi
   # git's pre-push protocol: "<local ref> <local sha> <remote ref> <remote sha>" per line.
   ZERO=$(git hash-object --stdin </dev/null | tr '0-9a-f' '0')
   while read -r _local_ref local_sha _remote_ref remote_sha; do
@@ -76,10 +110,11 @@ else
       continue # a branch deletion pushes no objects
     fi
     if [[ "${remote_sha:-$ZERO}" == "$ZERO" ]]; then
-      # A ref the remote does not have yet: everything reachable from it is being published, minus
-      # whatever the remote already holds. `--not --remotes` keeps this from rescanning all history
-      # on every new branch while still covering every object the remote would newly receive.
-      ranges+=("$local_sha --not --remotes")
+      # A ref the remote does not have yet: everything reachable from it is being pushed, minus
+      # whatever THAT remote already holds. When the push named a URL rather than a configured
+      # remote there are no tracking refs to subtract, so `exclude` is empty and the whole
+      # reachable history is scanned — slower, and the only conservative answer available.
+      ranges+=("$local_sha$exclude")
     else
       ranges+=("$remote_sha..$local_sha")
     fi
@@ -135,7 +170,23 @@ for range in "${ranges[@]}"; do
 done
 
 if ((blocking_total > 0)); then
-  if [[ -n ${BEAN_ALLOW_SECRET_PUSH:-} ]]; then
+  # AR2-29: the test used to be `-n`, so ANY non-empty value opened the gate — including
+  # `BEAN_ALLOW_SECRET_PUSH=0` and `=false`, which an operator writes precisely to say "no". An
+  # override that fires on its own denial is not an override. Only an affirmative value counts, and
+  # anything else is reported as ignored rather than dropped, so a mistyped override is visible
+  # instead of being read as an unset one.
+  override=${BEAN_ALLOW_SECRET_PUSH:-}
+  allow=0
+  case "$(printf '%s' "$override" | tr '[:upper:]' '[:lower:]')" in
+    1 | y | yes | true) allow=1 ;;
+    "") ;;
+    *)
+      printf '⚠ BEAN_ALLOW_SECRET_PUSH=%s is not an affirmative value — treating it as NOT set.\n' \
+        "$override" >&2
+      printf '⚠ Use 1/yes/true if you really mean to override; the push is refused below.\n' >&2
+      ;;
+  esac
+  if ((allow)); then
     printf '⚠ BEAN_ALLOW_SECRET_PUSH is set — publishing %s credential finding(s) ANYWAY.\n' \
       "$blocking_total" >&2
     printf '⚠ The PoolTool key is live and unrotated (catalogue S-2). This makes it public.\n' >&2

@@ -209,10 +209,18 @@ if [ -n "$skipsuites" ]; then
       'declared is how a suite stops running without anyone noticing.' >&2
     exit 1
   fi
-  stale=$(comm -13 <(printf '%s\n' "$skipsuites") <(printf '%s\n' "$declared") || true)
-  if [ -n "$stale" ]; then
-    printf 'note: declared-skip entries that did not skip this run (prune when durable):\n'
-    printf '  %s\n' $stale
+  # The stale note only makes sense for a scan that covered every suite. `make integration-check`
+  # scans the integrationTest result directories alone, where every unit-suite entry in the manifest
+  # trivially "did not skip" — printing 19 spurious prune candidates each run, which is how a
+  # reader learns to skim past the gate's output and eventually prunes a real one. Informational
+  # either way: this note has never failed the gate, so silencing it weakens nothing.
+  # BEAN-AR2-30.
+  if [ "${JUNIT_REPORT_STALE_SKIPS:-1}" = "1" ]; then
+    stale=$(comm -13 <(printf '%s\n' "$skipsuites") <(printf '%s\n' "$declared") || true)
+    if [ -n "$stale" ]; then
+      printf 'note: declared-skip entries that did not skip this run (prune when durable):\n'
+      printf '  %s\n' $stale
+    fi
   fi
 fi
 

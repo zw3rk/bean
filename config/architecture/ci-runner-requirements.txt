@@ -1,0 +1,37 @@
+# The runner contract for .github/workflows/ci.yml — one row per (job, tool) the job cannot run
+# without, with the reason that tool is load-bearing.
+#
+# Why this file exists (BEAN-AR2-28). The workflow was written to fail LOUDLY rather than silently
+# skip when its toolchain is absent, which is the right call — but only the `tests` job actually had
+# a preflight, and nothing anywhere recorded WHICH runner the workflow expects. On a stock
+# GitHub-hosted image both jobs are structurally red: `tests` has no `nix`, and `policy` dies inside
+# `make policy-check` the moment it reaches `scripts/secret-scan.sh`, which needs gitleaks. A gate
+# whose green depends on an unrecorded runner is one toleration away from being decoration, because
+# the first person to see permanent red has no written statement of what the job was owed.
+#
+# So the expectation is written down here, both jobs preflight against it (`scripts/ci-preflight.sh
+# <job>`), and `scripts/check-ci-runner-contract.sh` — run by `make boundary-check`, hence by
+# `make policy-check` — asserts in both directions that this file and the workflow agree.
+#
+# THE RUNNER THIS WORKFLOW EXPECTS. A runner that provides Nix (the toolchain — JDK 25 + Gradle —
+# comes from `nix develop`, pinned by flake.lock) and the scanning tools below on PATH. On a stock
+# hosted image that is not true, and the preflight will say so by name. The workflow deliberately
+# does NOT install any of this itself: every route to that is either a third-party action this
+# repository would have to pin to a SHA it cannot independently verify, or `curl | sh` of unpinned
+# remote code — neither belongs in the workflow that certifies the retained-node boundary. Failing
+# with a named reason is the honest outcome; a skip that reports green is not.
+#
+# Format: <job><TAB><tool><TAB><reason>.  `#` comments and blank lines ignored.
+# Adding a row is a deliberate act: it widens what the runner owes the gate.
+
+# -- policy: `make policy-check` (boundary + forbidden-token screens + the secret scan).
+policy	git	the boundary scripts read the tracked tree via `git ls-files`
+policy	gitleaks	scripts/secret-scan.sh scans the tracked tree for credentials
+policy	jq	scripts/secret-scan.sh parses the gitleaks JSON report
+policy	shasum	scripts/secret-scan.sh verifies the .gitleaksignore digests
+
+# -- tests: `make check` (unit + property suites, forced re-execution, JUnit evidence gate).
+tests	nix	the JDK 25 + Gradle toolchain comes from `nix develop`, pinned by flake.lock
+
+# -- integration: `make integration-check` (the integrationTest suites; BEAN-AR2-30).
+integration	nix	the JDK 25 + Gradle toolchain comes from `nix develop`, pinned by flake.lock
