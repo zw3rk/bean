@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.relay;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.Optional;
@@ -56,14 +57,21 @@ public record RelayEgressAuth(byte[] authSecret, RelayAuthCert cert) {
   }
 
   /**
+   * How long before expiry the loader starts nagging. Certs are minted with a ~90 day TTL, so a
+   * fortnight is several restarts' worth of warning without being background noise.
+   */
+  private static final Duration EXPIRY_WARNING_WINDOW = Duration.ofDays(14);
+
+  /**
    * Load + decode the relay-egress auth material, fail-open.
    *
    * <p>Returns {@link Optional#empty()} (after a 🔐 ALARM) on a missing {@code --relay-auth-*}
    * flag, an unreadable file, malformed hex, or a stale / garbage / legacy-v1 cert — it never
    * throws for those, so the producer keeps forging, following and serving N2C with relay egress
    * simply skipped (RELAY-4). On success it logs the cert's version + magic + expiry + counter boot
-   * line, and — if the cert's magic does not match {@code networkMagic} — a non-fatal warning that
-   * the relay will reject it (the relay will refuse a wrong-net cert; the node still stays up).
+   * line, and — if the cert's magic does not match {@code networkMagic}, or the cert has expired
+   * or expires within {@link #EXPIRY_WARNING_WINDOW} — a non-fatal warning that the relay will
+   * reject it (the relay refuses a wrong-net or expired cert; the node still stays up).
    *
    * @param skeyPath the {@code --relay-auth-skey} file (hex of the online relay-auth secret)
    * @param certPath the {@code --relay-auth-cert} file (hex of the cold-signed v2 cert)
@@ -104,6 +112,33 @@ public record RelayEgressAuth(byte[] authSecret, RelayAuthCert cert) {
           "🔐 [relay-auth] ⚠ cert magic %d != this node's network magic %d — the relay will REJECT"
               + " this cert; re-mint a v2 cert for magic %d%n",
           cert.networkMagic(), networkMagic, networkMagic);
+    }
+    // An expired cert is the SAME operator error as a wrong magic — the relay rejects the dial-in
+    // and egress silently stops — so it gets the same loud treatment. The boot line above already
+    // printed expiresAt, and that was not enough: during the 2026-08-04..19 leios outage the date
+    // was on screen for sixteen days and read as routine, while the only downstream symptom was a
+    // slow orphan-rate climb (blocks nobody fetches adopt ~1.9% of the time, versus ~77% fetched).
+    // Compare it to the clock and say so.
+    //
+    // NOT fatal, by the same RELAY-4 contract that makes this whole loader fail-open: a cert
+    // problem must never take down forging, follow or N2C. Refusing to boot would convert degraded
+    // egress into a dead producer.
+    long secondsLeft = cert.expiresAtEpochSecond() - Instant.now().getEpochSecond();
+    if (secondsLeft <= 0) {
+      System.err.printf(
+          "🔐 [relay-auth] ⚠ cert EXPIRED %s (%d day(s) ago) — the relay will REJECT this cert and"
+              + " relay egress is DEAD; re-mint with counter > %d (see the relay-auth-keygen"
+              + " runbook)%n",
+          Instant.ofEpochSecond(cert.expiresAtEpochSecond()),
+          Duration.ofSeconds(-secondsLeft).toDays(),
+          cert.counter());
+    } else if (secondsLeft <= EXPIRY_WARNING_WINDOW.toSeconds()) {
+      System.err.printf(
+          "🔐 [relay-auth] ⚠ cert expires in %d day(s) (%s) — rotate BEFORE then or relay egress"
+              + " stops silently; re-mint with counter > %d%n",
+          Duration.ofSeconds(secondsLeft).toDays(),
+          Instant.ofEpochSecond(cert.expiresAtEpochSecond()),
+          cert.counter());
     }
     return Optional.of(new RelayEgressAuth(authSecret, cert));
   }
