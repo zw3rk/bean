@@ -27,6 +27,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -296,5 +297,72 @@ final class ByronObftTest {
         ByronObft.verify(
                 rewritten, PREPROD_MAGIC, sortedGenesisKeyHashes(), PREPROD_BYRON_SLOTS_PER_EPOCH)
             .isValid());
+  }
+
+  // ── round-robin index (unsigned Word64 reduction) ─────────────────────────
+
+  /**
+   * The leader index upstream would compute: the header's epoch and slot are unbounded CBOR uints,
+   * cardano-ledger flattens them with wrapping {@code Word64} arithmetic ({@code toSlotNumber} /
+   * {@code flattenEpochNumber}, cardano-ledger 9edd1c664054803348e5f9edfa13529e4e844284) and the
+   * PBFT round-robin reduces that {@code Word64} — i.e. an <b>unsigned</b> reduction. Computed here
+   * in {@link BigInteger} so the oracle shares no arithmetic with the code under test.
+   */
+  private static int upstreamLeaderIndex(long epoch, long slot, long slotsPerEpoch, int n) {
+    BigInteger word64 = BigInteger.ONE.shiftLeft(64);
+    BigInteger absSlot =
+        new BigInteger(Long.toUnsignedString(epoch))
+            .multiply(new BigInteger(Long.toUnsignedString(slotsPerEpoch)))
+            .add(new BigInteger(Long.toUnsignedString(slot)))
+            .mod(word64); // the Word64 wrap upstream performs silently
+    return absSlot.mod(BigInteger.valueOf(n)).intValue();
+  }
+
+  @Test
+  void theRoundRobinIndexReducesTheFlattenedSlotAsAnUnsignedWord64() {
+    long spe = PREPROD_BYRON_SLOTS_PER_EPOCH;
+    int n = 7;
+    // (epoch, slotInEpoch) pairs whose flattened absolute slot has the high bit set — i.e. a Word64
+    // ≥ 2^63, which reads as a NEGATIVE Java long. Byron never left epoch 208, so these are
+    // hostile-header values, not chain history.
+    long[][] cases = {
+      {0x0004_0000_0000_0000L, 0}, // epoch·21600 wraps past 2^64
+      {0x7FFF_FFFF_FFFF_FFFFL, 5},
+      {0xFFFF_FFFF_FFFF_FFFFL, 0}, // the CBOR uint 2^64-1, decoded to -1L
+      {0x0001_0000_0000_0000L, 0xFFFF_FFFF_FFFF_FFFFL},
+    };
+    boolean sawSignedDivergence = false;
+    for (long[] c : cases) {
+      long epoch = c[0];
+      long slot = c[1];
+      int expected = upstreamLeaderIndex(epoch, slot, spe, n);
+      assertEquals(
+          expected,
+          ByronObft.leaderIndex(epoch, slot, spe, n),
+          "leader index for epoch=" + Long.toUnsignedString(epoch));
+      // The pre-fix implementation reduced the same bits with Math.floorMod, i.e. as a SIGNED long.
+      int signed = Math.floorMod(epoch * spe + slot, n);
+      sawSignedDivergence |= signed != expected;
+    }
+    assertTrue(
+        sawSignedDivergence,
+        "at least one case must expose the signed/unsigned split, or this test proves nothing");
+  }
+
+  @Test
+  void theRoundRobinIndexAgreesWithTheSignedFormOnEveryRealByronSlot() {
+    // Below 2^63 the two reductions coincide, so the fix cannot move a verdict on real history
+    // (Byron ended at epoch 208). Sweep the whole Byron epoch range plus the epoch boundaries.
+    long spe = PREPROD_BYRON_SLOTS_PER_EPOCH;
+    for (int n = 1; n <= 9; n++) {
+      for (long epoch = 0; epoch <= 208; epoch++) {
+        for (long slot : new long[] {0, 1, spe / 2, spe - 1}) {
+          assertEquals(
+              Math.floorMod(epoch * spe + slot, n),
+              ByronObft.leaderIndex(epoch, slot, spe, n),
+              "epoch " + epoch + " slot " + slot + " n " + n);
+        }
+      }
+    }
   }
 }

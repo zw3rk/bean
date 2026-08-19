@@ -196,7 +196,8 @@ public final class CborReader {
   }
 
   /**
-   * Read a UTF-8 text string (major type 3), definite- or indefinite-length.
+   * Read a UTF-8 text string (major type 3), definite- or indefinite-length. The indefinite form is
+   * validated <em>per chunk</em>, exactly as upstream does — see {@link #readIndefiniteText()}.
    *
    * <p><b>Invalid UTF-8 is rejected, not repaired</b> (audit item A-HIGH-02). {@code new String(…,
    * UTF_8)} silently substitutes U+FFFD for every malformed or unmappable byte sequence, but
@@ -219,14 +220,7 @@ public final class CborReader {
    */
   public String readTextString() {
     if (atIndefiniteString(3)) { // 0x7F … chunks … 0xFF
-      // Validity is decided on the concatenation of the chunks. RFC 8949 §3.2.3 additionally
-      // requires each chunk to end on a character boundary, so a character split across two chunks
-      // is ill-formed by the letter of the spec; we do not enforce that, because we have not
-      // established on primary sources whether cborg rejects it, and a chain-following decoder that
-      // rejects what the network accepts forks the node off (the CBOR-5 lesson above). The
-      // concatenation is the strictly wider set, so accepting it cannot cause that — and no Cardano
-      // encoder emits indefinite-length text at all: cborg's encodeString is definite-length.
-      return decodeUtf8(readIndefiniteString(3));
+      return readIndefiniteText();
     }
     long len = readLength(3);
     long start = pos;
@@ -523,10 +517,60 @@ public final class CborReader {
    */
   private byte[] readIndefiniteString(int major) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
+    forEachIndefiniteChunk(major, chunk -> out.write(chunk, 0, chunk.length));
+    return out.toByteArray();
+  }
+
+  /**
+   * Read an indefinite-length <b>text</b> string, validating the UTF-8 of <em>each chunk on its
+   * own</em> and concatenating the decoded pieces.
+   *
+   * <p>This is what upstream does, not a stricter reading of RFC 8949 §3.2.3. Cardano's only
+   * indefinite-text consumer is the transaction-metadata decoder, and it decodes chunk by chunk —
+   * cardano-ledger {@code libs/cardano-ledger-core/src/Cardano/Ledger/Metadata.hs} at
+   * 9edd1c664054803348e5f9edfa13529e4e844284:
+   *
+   * <pre>
+   *   decodeStringIndefLen acc = do
+   *     stop &lt;- decodeBreakOr
+   *     if stop then return $! T.concat (reverse acc)
+   *             else do !str &lt;- decodeString
+   *                     decodeStringIndefLen (str : acc)
+   * </pre>
+   *
+   * <p>Every chunk goes through cborg's {@code decodeString}, i.e. {@code T.decodeUtf8'} per chunk,
+   * so a multi-byte character split across a chunk boundary fails the whole decode upstream. bean
+   * used to validate the concatenation instead and accept such a split — an <b>accept-invalid</b>
+   * divergence (bean's mempool would admit, and a forge would pack, a transaction the network
+   * rejects), not the reject-valid direction the CBOR-5 leniency guards against. Every chunk that is
+   * individually valid UTF-8 still decodes exactly as before: the per-chunk texts concatenate to the
+   * same string, and the RFC's own encoder contract produces nothing else.
+   *
+   * <p>Note this only tightens <em>text</em>. Indefinite <em>byte</em> strings keep concatenating
+   * verbatim ({@code decodeBytesIndefLen} does the same upstream), and {@link #skipValue()} still
+   * passes over text without validating it at all.
+   */
+  private String readIndefiniteText() {
+    StringBuilder out = new StringBuilder();
+    forEachIndefiniteChunk(3, chunk -> out.append(decodeUtf8(chunk)));
+    return out.toString();
+  }
+
+  /** Receives each definite-length chunk of an indefinite-length string, in order. */
+  @FunctionalInterface
+  private interface ChunkSink {
+    void accept(byte[] chunk);
+  }
+
+  /**
+   * Feed every definite-length chunk of an indefinite-length string of {@code major} to {@code sink}
+   * up to the {@code 0xFF} break. The initial {@code 0x5F}/{@code 0x7F} must already be consumed.
+   */
+  private void forEachIndefiniteChunk(int major, ChunkSink sink) {
     while (true) {
       int b = readRawByte() & 0xFF;
       if (b == 0xFF) {
-        return out.toByteArray(); // the break terminates the indefinite-length string
+        return; // the break terminates the indefinite-length string
       }
       if ((b >>> 5) != major || (b & 0x1F) == 31) {
         throw new CborException(
@@ -536,8 +580,7 @@ public final class CborReader {
       long len = readArgument(b & 0x1F);
       long start = pos;
       advance(len);
-      byte[] chunk = src.asSlice(start, len).toArray(ValueLayout.JAVA_BYTE);
-      out.write(chunk, 0, chunk.length);
+      sink.accept(src.asSlice(start, len).toArray(ValueLayout.JAVA_BYTE));
     }
   }
 

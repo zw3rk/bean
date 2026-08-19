@@ -104,13 +104,17 @@ public final class SodiumBip32Ed25519 {
     requireLen(kL, SCALAR, "kL");
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment a = reducedScalar(arena, kL);
-      MemorySegment q = arena.allocate(SCALAR);
-      int rc = (int) SCALARMULT_BASE_NOCLAMP.invoke(q, a);
-      if (rc != 0) {
-        // rc != 0 means n was zero or the result was the identity — not a valid public key.
-        throw new IllegalArgumentException("scalar does not yield a valid Ed25519 point");
+      try {
+        MemorySegment q = arena.allocate(SCALAR);
+        int rc = (int) SCALARMULT_BASE_NOCLAMP.invoke(q, a);
+        if (rc != 0) {
+          // rc != 0 means n was zero or the result was the identity — not a valid public key.
+          throw new IllegalArgumentException("scalar does not yield a valid Ed25519 point");
+        }
+        return toBytes(q, SCALAR);
+      } finally {
+        a.fill((byte) 0); // the reduced private scalar (LOWLVL-10) — q is the public key
       }
-      return toBytes(q, SCALAR);
     } catch (RuntimeException e) {
       throw e;
     } catch (Throwable t) {
@@ -137,35 +141,51 @@ public final class SodiumBip32Ed25519 {
     try (Arena arena = Arena.ofConfined()) {
       // a = kL mod ℓ, and A = [a]·B (the public key used in the challenge hash).
       MemorySegment a = reducedScalar(arena, kL);
-      MemorySegment aPoint = arena.allocate(SCALAR);
-      if ((int) SCALARMULT_BASE_NOCLAMP.invoke(aPoint, a) != 0) {
-        throw new IllegalArgumentException("kL does not yield a valid Ed25519 point");
+      // r = SHA512(kR ‖ m) mod ℓ, allocated up front so the finally can wipe it on every path.
+      MemorySegment r = arena.allocate(SCALAR);
+      byte[] rHash = null;
+      try {
+        MemorySegment aPoint = arena.allocate(SCALAR);
+        if ((int) SCALARMULT_BASE_NOCLAMP.invoke(aPoint, a) != 0) {
+          throw new IllegalArgumentException("kL does not yield a valid Ed25519 point");
+        }
+        byte[] pubKey = toBytes(aPoint, SCALAR);
+
+        // R = [r]·B.
+        rHash = sha512(kR, message);
+        reduceWideInto(arena, rHash, r);
+        MemorySegment bigR = arena.allocate(SCALAR);
+        if ((int) SCALARMULT_BASE_NOCLAMP.invoke(bigR, r) != 0) {
+          throw new IllegalStateException("nonce scalar yields the identity point");
+        }
+        byte[] rBytes = toBytes(bigR, SCALAR);
+
+        // hram = SHA512(R ‖ A ‖ m) mod ℓ — public (it is a hash of public values).
+        MemorySegment hram = arena.allocate(SCALAR);
+        reduceWideInto(arena, sha512(rBytes, pubKey, message), hram);
+
+        // S = (hram · a + r) mod ℓ.
+        MemorySegment s = arena.allocate(SCALAR);
+        SCALAR_MUL.invoke(s, hram, a);
+        SCALAR_ADD.invoke(s, s, r);
+        byte[] sBytes = toBytes(s, SCALAR);
+
+        byte[] signature = new byte[2 * SCALAR];
+        System.arraycopy(rBytes, 0, signature, 0, SCALAR);
+        System.arraycopy(sBytes, 0, signature, SCALAR, SCALAR);
+        return signature;
+      } finally {
+        // Wipe the private scalar and the per-signature nonce before the confined arena frees them
+        // (LOWLVL-10, the SodiumVrf discipline): `a` is kL mod ℓ (the signing key) and `r` is the
+        // deterministic nonce, which leaks kL if it is ever recovered alongside a signature. The
+        // signature halves R and S are public and stay as-is. `rHash` is the heap SHA-512 the nonce
+        // came from — scrubbed for the same reason Sum6Kes scrubs spent seed arrays.
+        a.fill((byte) 0);
+        r.fill((byte) 0);
+        if (rHash != null) {
+          java.util.Arrays.fill(rHash, (byte) 0);
+        }
       }
-      byte[] pubKey = toBytes(aPoint, SCALAR);
-
-      // r = SHA512(kR ‖ m) mod ℓ ; R = [r]·B.
-      byte[] rHash = sha512(kR, message);
-      MemorySegment r = reduceWide(arena, rHash);
-      MemorySegment bigR = arena.allocate(SCALAR);
-      if ((int) SCALARMULT_BASE_NOCLAMP.invoke(bigR, r) != 0) {
-        throw new IllegalStateException("nonce scalar yields the identity point");
-      }
-      byte[] rBytes = toBytes(bigR, SCALAR);
-
-      // hram = SHA512(R ‖ A ‖ m) mod ℓ.
-      byte[] hramHash = sha512(rBytes, pubKey, message);
-      MemorySegment hram = reduceWide(arena, hramHash);
-
-      // S = (hram · a + r) mod ℓ.
-      MemorySegment s = arena.allocate(SCALAR);
-      SCALAR_MUL.invoke(s, hram, a);
-      SCALAR_ADD.invoke(s, s, r);
-      byte[] sBytes = toBytes(s, SCALAR);
-
-      byte[] signature = new byte[2 * SCALAR];
-      System.arraycopy(rBytes, 0, signature, 0, SCALAR);
-      System.arraycopy(sBytes, 0, signature, SCALAR, SCALAR);
-      return signature;
     } catch (RuntimeException e) {
       throw e;
     } catch (Throwable t) {
@@ -173,22 +193,37 @@ public final class SodiumBip32Ed25519 {
     }
   }
 
-  /** {@code kL mod ℓ} as a native 32-byte scalar segment (kL zero-extended to 64 then reduced). */
+  /**
+   * {@code kL mod ℓ} as a native 32-byte scalar segment (kL zero-extended to 64 then reduced). The
+   * 64-byte staging buffer holds a verbatim copy of the private kL, so it is wiped before it goes
+   * out of scope (LOWLVL-10); the caller owns wiping the returned scalar.
+   */
   private static MemorySegment reducedScalar(Arena arena, byte[] kL) throws Throwable {
     MemorySegment wide = arena.allocate(2 * SCALAR); // zero-initialised
-    MemorySegment.copy(kL, 0, wide, ValueLayout.JAVA_BYTE, 0, SCALAR);
-    MemorySegment out = arena.allocate(SCALAR);
-    SCALAR_REDUCE.invoke(out, wide);
-    return out;
+    try {
+      MemorySegment.copy(kL, 0, wide, ValueLayout.JAVA_BYTE, 0, SCALAR);
+      MemorySegment out = arena.allocate(SCALAR);
+      SCALAR_REDUCE.invoke(out, wide);
+      return out;
+    } finally {
+      wide.fill((byte) 0);
+    }
   }
 
-  /** Reduce a 64-byte hash to a 32-byte scalar {@code mod ℓ}. */
-  private static MemorySegment reduceWide(Arena arena, byte[] hash64) throws Throwable {
+  /**
+   * Reduce a 64-byte hash into the caller's 32-byte scalar segment {@code mod ℓ}. The staging buffer
+   * carries the whole hash — the signing nonce, for {@code r} — and is wiped before it goes out of
+   * scope (LOWLVL-10); the caller owns wiping {@code out}.
+   */
+  private static void reduceWideInto(Arena arena, byte[] hash64, MemorySegment out)
+      throws Throwable {
     MemorySegment wide = arena.allocate(2 * SCALAR);
-    MemorySegment.copy(hash64, 0, wide, ValueLayout.JAVA_BYTE, 0, 2 * SCALAR);
-    MemorySegment out = arena.allocate(SCALAR);
-    SCALAR_REDUCE.invoke(out, wide);
-    return out;
+    try {
+      MemorySegment.copy(hash64, 0, wide, ValueLayout.JAVA_BYTE, 0, 2 * SCALAR);
+      SCALAR_REDUCE.invoke(out, wide);
+    } finally {
+      wide.fill((byte) 0);
+    }
   }
 
   private static byte[] toBytes(MemorySegment seg, int len) {

@@ -158,6 +158,24 @@ final class BlsVoteTest {
   }
 
   @Test
+  void verifyProofOfPossessionReturnsFalseForNullInputsInsteadOfThrowing() {
+    // verifyLeiosPop read `pop.length` OUTSIDE its try, so a null proof escaped as an NPE from a
+    // method documented "never throws" — alone among the verifiers here (verifyPossessionProof,
+    // verifyLeios, verifyDemoVote and verifyCertFa all return false). Its callers are registration
+    // paths (LeiosVotingKey), where a missing proof is a rejected registration, not a crash.
+    BigInteger sk = BlsVote.secretKeyFromSeed(msg("pool-pop"));
+    byte[] pk = BlsVote.publicKey(sk);
+    byte[] pop = BlsVote.makeLeiosPop(sk, pk);
+    assertTrue(BlsVote.verifyLeiosPop(pk, pop), "the genuine proof of possession still verifies");
+    assertFalse(BlsVote.verifyLeiosPop(pk, null), "a null proof is invalid, not an exception");
+    assertFalse(BlsVote.verifyLeiosPop(null, pop), "a null key is invalid, not an exception");
+    assertFalse(BlsVote.verifyLeiosPop(null, null));
+    assertFalse(
+        BlsVote.verifyLeiosPop(new byte[BlsVote.PUBLIC_KEY_SIZE - 1], pop),
+        "a short key is invalid");
+  }
+
+  @Test
   void verifyRejectsWrongLengthPublicKey() {
     BigInteger sk = BlsVote.secretKeyFromSeed(msg("pool-1"));
     byte[] m = msg("m");

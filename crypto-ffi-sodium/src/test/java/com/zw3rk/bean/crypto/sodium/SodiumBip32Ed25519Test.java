@@ -63,6 +63,26 @@ final class SodiumBip32Ed25519Test {
   }
 
   @Test
+  void zeroizingSecretBuffersLeavesResultsAndCallerInputUntouched() {
+    // LOWLVL-10 characterization, matching SodiumVrfTest's: pointFromScalar/signExtended now wipe
+    // the native private scalar, the kL/nonce staging buffers and the signing nonce before the
+    // confined arena frees them. Results must stay byte-identical, and — the assertion that can
+    // actually go red — the caller's kL/kR arrays must come back untouched: the extended key is
+    // long-lived and reused, so a wipe reaching into it would silently break every later signature.
+    byte[] kl = KL.clone();
+    byte[] kr = KR.clone();
+    byte[] msg = "extended ed25519 message".getBytes();
+    byte[] sig = SodiumBip32Ed25519.signExtended(kl, kr, msg);
+    for (int i = 0; i < 64; i++) {
+      assertArrayEquals(EXPECTED_PUBKEY, SodiumBip32Ed25519.pointFromScalar(kl), "pk at " + i);
+      assertArrayEquals(sig, SodiumBip32Ed25519.signExtended(kl, kr, msg), "sig at " + i);
+      assertArrayEquals(KL, kl, "caller kL must not be wiped, iteration " + i);
+      assertArrayEquals(KR, kr, "caller kR must not be wiped, iteration " + i);
+    }
+    assertTrue(Ed25519.verify(EXPECTED_PUBKEY, msg, sig), "the signature still verifies");
+  }
+
+  @Test
   void emptyMessageIsSignable() {
     byte[] pub = SodiumBip32Ed25519.pointFromScalar(KL);
     byte[] sig = SodiumBip32Ed25519.signExtended(KL, KR, new byte[0]);

@@ -165,10 +165,11 @@ public final class ByronObft {
    *       names, and its epoch is not later than the block's (see {@link #verifyBlockSignature});
    *   <li>the delegate's block signature is valid (see {@link #verifyBlockSignature});
    *   <li>the heavyweight delegation certificate is valid ({@link #verifyCertificate});
-   *   <li>the header's genesis key is a registered genesis delegate — its key hash {@code
-   *       Blake2b224(SHA3-256(CBOR(genesisXPub)))} is in {@code sortedGenesisKeyHashes};
-   *   <li>that genesis key is the round-robin <b>slot leader</b>: the key at sorted index {@code
-   *       absSlot mod N} (ouroboros-consensus PBFT {@code n mod numCoreNodes}).
+   *   <li>the header's genesis key is the round-robin <b>slot leader</b>: its key hash {@code
+   *       Blake2b224(SHA3-256(CBOR(genesisXPub)))} equals {@code sortedGenesisKeyHashes} at index
+   *       {@code absSlot mod N} (ouroboros-consensus PBFT {@code n mod numCoreNodes}). This
+   *       subsumes "is a registered genesis delegate": the compared hash is drawn from that list, so
+   *       matching it is membership.
    * </ol>
    *
    * EBBs (tag 0) are deterministic boundary blocks with no leader signature → {@code true}.
@@ -203,13 +204,44 @@ public final class ByronObft {
       throw new IllegalArgumentException(
           "no genesis delegate key hashes — Byron OBFT needs at least one");
     }
-    long absSlot = p.epoch() * byronSlotsPerEpoch + p.slotInEpoch();
-    byte[] leader = sortedGenesisKeyHashes.get((int) Math.floorMod(absSlot, n));
-    // The header's genesis key is a registered genesis delegate AND it is this slot's round-robin
-    // leader.
-    boolean isLeader =
-        java.util.Arrays.equals(issuerHash, leader) && contains(sortedGenesisKeyHashes, issuerHash);
-    return isLeader ? new ObftResult.Valid() : new ObftResult.NotSlotLeader();
+    byte[] leader =
+        sortedGenesisKeyHashes.get(
+            leaderIndex(p.epoch(), p.slotInEpoch(), byronSlotsPerEpoch, n));
+    // Matching the slot's leader also settles membership: `leader` was drawn from the list, so
+    // equality with it *is* the "registered genesis delegate" check — a separate `contains` call
+    // could never fail once this one passed, and the version that made it a second conjunct only
+    // looked like a defence in depth.
+    return java.util.Arrays.equals(issuerHash, leader)
+        ? new ObftResult.Valid()
+        : new ObftResult.NotSlotLeader();
+  }
+
+  /**
+   * The round-robin genesis-delegate index for a Byron header's {@code (epoch, slotInEpoch)}:
+   * {@code absSlot mod n}, computed the way upstream computes it.
+   *
+   * <p>Both header fields are unbounded CBOR uints — cardano-ledger decodes them straight into
+   * {@code Word64} with no range check ({@code EpochNumber}/{@code SlotCount} {@code DecCBOR}
+   * instances, cardano-ledger 9edd1c664054803348e5f9edfa13529e4e844284) — and flattens them with
+   * plain, silently wrapping {@code Word64} arithmetic:
+   *
+   * <pre>
+   *   toSlotNumber es eas          = SlotNumber $ pastSlots + slots
+   *   flattenEpochNumber es (EpochNumber i) = SlotNumber $ i * unEpochSlots es
+   * </pre>
+   *
+   * <p>Java's {@code long} multiply/add wrap identically (two's complement is mod 2^64), so the
+   * flattening below reproduces upstream's absolute slot bit for bit — including its wrap. What did
+   * <em>not</em> match was the reduction: {@code Math.floorMod} reads the flattened value as a
+   * <b>signed</b> long, so for any absolute slot ≥ 2^63 it picks a different delegate than the
+   * unsigned {@code mod} upstream performs. {@link Long#remainderUnsigned} is the faithful one, and
+   * is non-negative for {@code n > 0} (the caller rejects {@code n == 0}), so it indexes safely.
+   * Real Byron never left epoch 208, so this is a hardening of an unreachable corner, not a fix to a
+   * live verdict.
+   */
+  static int leaderIndex(long epoch, long slotInEpoch, long byronSlotsPerEpoch, int n) {
+    long absSlot = epoch * byronSlotsPerEpoch + slotInEpoch; // mod 2^64, exactly as upstream
+    return (int) Long.remainderUnsigned(absSlot, n);
   }
 
   /**
@@ -332,15 +364,6 @@ public final class ByronObft {
   /** The genesis-key hash: {@code Blake2b224(SHA3-256(CBOR(xpub)))} (Byron {@code hashKey}). */
   private static byte[] genesisKeyHash(byte[] xpub) {
     return Blake2b.hash224(Sha3.hash256(cborByteString(xpub)));
-  }
-
-  private static boolean contains(java.util.List<byte[]> hashes, byte[] h) {
-    for (byte[] x : hashes) {
-      if (java.util.Arrays.equals(x, h)) {
-        return true;
-      }
-    }
-    return false;
   }
 
   /**

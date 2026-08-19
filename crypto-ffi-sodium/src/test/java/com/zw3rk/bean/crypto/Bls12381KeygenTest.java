@@ -127,6 +127,23 @@ final class Bls12381KeygenTest {
     assertThrows(IllegalArgumentException.class, () -> Bls12381.blstKeygen(null));
   }
 
+  @Test
+  void zeroizingKeygenSecretBuffersLeavesResultsAndCallerInputUntouched() {
+    // LOWLVL-10 characterization, matching SodiumVrfTest's: blstKeygen now wipes the native IKM
+    // copy, blst's internal scalar and the serialised secret key before the confined arena frees
+    // them. Two things must hold, and the second is the one that can actually go red: the derived
+    // key stays byte-identical across repeated calls, and the CALLER's IKM array — a heap array the
+    // wipe must never touch, because callers reuse it — comes back unchanged.
+    byte[] ikm = HEX.parseHex("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff");
+    byte[] ikmBefore = ikm.clone();
+    byte[] first = Bls12381.blstKeygen(ikm);
+    for (int i = 0; i < 64; i++) {
+      assertArrayEquals(first, Bls12381.blstKeygen(ikm), "keygen deterministic at " + i);
+      assertArrayEquals(ikmBefore, ikm, "caller IKM must not be wiped, iteration " + i);
+    }
+    assertFalse(Arrays.equals(new byte[32], first), "the derived key must not come back zeroed");
+  }
+
   // ---- G1 generator ---------------------------------------------------------
 
   @Test

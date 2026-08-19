@@ -475,9 +475,18 @@ public final class BlsVote {
    * Verify a Leios proof of possession (reference {@code check_pop}): both {@code mu1} (over the
    * 192-byte serialized key, aug {@code "PoP"}) and {@code mu2} (over empty, aug empty) must verify
    * under {@code publicKey}. Returns {@code false} (never throws) on malformed input.
+   *
+   * <p>The null/length guard is the same shape as {@link #verifyPossessionProof}'s. It used to read
+   * {@code pop.length} outside the {@code try}, so a null proof threw {@link NullPointerException}
+   * out of a method whose whole contract is "never throws" — the one sibling in this class that did.
+   * Registration data reaches it from the chain (via {@code LeiosVotingKey}), where a decode that
+   * yields no proof is a rejected registration, not a crashed caller.
    */
   public static boolean verifyLeiosPop(byte[] publicKey, byte[] pop) {
-    if (pop.length != 2 * SIGNATURE_SIZE) {
+    if (publicKey == null
+        || pop == null
+        || publicKey.length != PUBLIC_KEY_SIZE
+        || pop.length != 2 * SIGNATURE_SIZE) {
       return false;
     }
     try {

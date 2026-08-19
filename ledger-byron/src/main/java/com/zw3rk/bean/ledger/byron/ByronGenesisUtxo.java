@@ -45,6 +45,25 @@ import java.util.zip.CRC32;
  * For a mainnet redeem address the attribute set is empty ({@code 0xa0}, an empty CBOR map) — no HD
  * derivation path and no network-magic attribute (mainnet is {@code NetworkMainOrStage}).
  *
+ * <p><b>Mainnet only by construction — a real bound, not a stylistic note.</b> Upstream's {@code
+ * makeRedeemAddress :: NetworkMagic -> RedeemVerificationKey -> Address} takes the magic and puts it
+ * in the attributes (cardano-ledger 9edd1c664054803348e5f9edfa13529e4e844284, {@code
+ * eras/byron/ledger/impl/src/Cardano/Chain/Common/AddrAttributes.hs}):
+ *
+ * <pre>
+ *   NetworkMainOrStage -&gt; []                                    ; attribute OMITTED =&gt; a0
+ *   NetworkTestnet x   -&gt; [(2, \_ -&gt; serialize byronProtVer x)]  ; key 2, Word32    =&gt; a1 02 45 1a XXXXXXXX
+ * </pre>
+ *
+ * <p>{@link #redeemAddress} hardcodes the {@code a0} arm, so on a network with a non-zero {@code
+ * protocolMagic} it would derive the wrong address root, hence the wrong address and the wrong
+ * genesis {@code TxId} — silently, with no decode left to fail. Nothing exercises that today:
+ * mainnet is the only Cardano network with a non-empty {@code avvmDistr} (preview's is {@code {}}),
+ * and non-AVVM genesis balances go through {@link #addressEntry(ByronAddress, long)}, which takes an
+ * already-decoded address and therefore carries whatever attributes it really has. A genesis with
+ * both a testnet magic and AVVM entries would need the magic threaded in from the caller — only the
+ * caller knows it — so that fix belongs at the {@code GenesisUtxo.fromByronGenesis} seam, not here.
+ *
  * <p><b>Verified against real mainnet data:</b> seeding a UTxO set with the {@code (redeemTxId, 0)}
  * of all 14,505 AVVM keys and replaying every Byron transaction in mainnet immutable chunks 0–80
  * (811,102 txs) leaves <b>zero dangling inputs</b> — every spent input resolves either to a prior

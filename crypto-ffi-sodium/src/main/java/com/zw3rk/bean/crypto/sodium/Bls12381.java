@@ -608,12 +608,23 @@ public final class Bls12381 {
     }
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment ikmSeg = arena.allocate(ikm.length);
-      MemorySegment.copy(ikm, 0, ikmSeg, ValueLayout.JAVA_BYTE, 0, ikm.length);
       MemorySegment scalar = arena.allocate(SCALAR); // blst_scalar out_SK
-      KEYGEN.invokeExact(scalar, ikmSeg, (long) ikm.length, MemorySegment.NULL, 0L);
       MemorySegment out = arena.allocate(SCALAR);
-      BENDIAN_FROM_SCALAR.invokeExact(out, scalar); // canonical sk.to_bytes() (big-endian)
-      return out.toArray(ValueLayout.JAVA_BYTE);
+      try {
+        MemorySegment.copy(ikm, 0, ikmSeg, ValueLayout.JAVA_BYTE, 0, ikm.length);
+        KEYGEN.invokeExact(scalar, ikmSeg, (long) ikm.length, MemorySegment.NULL, 0L);
+        BENDIAN_FROM_SCALAR.invokeExact(out, scalar); // canonical sk.to_bytes() (big-endian)
+        return out.toArray(ValueLayout.JAVA_BYTE);
+      } finally {
+        // Wipe every native buffer that held key material — the input keying material, blst's
+        // internal scalar, and the serialised secret key — before the confined arena frees them, so
+        // freed native pages retain no live BLS key (LOWLVL-10; the same discipline SodiumVrf
+        // applies to the VRF seed/secret key). The returned array is an independent heap copy read
+        // out above, so the result is byte-identical.
+        ikmSeg.fill((byte) 0);
+        scalar.fill((byte) 0);
+        out.fill((byte) 0);
+      }
     } catch (Throwable t) {
       throw rethrow("bls12_381_keygen", t);
     }
