@@ -277,12 +277,19 @@ final class LedgerDryRunTest {
     LedgerDryRun.InputRef spent = input(0x0C);
     WitnessSet.PlutusScript failing = v3Script("(program 1.0.0 (lam ctx (error)))");
     byte[] scriptLocked = scriptTxOut(1_000_000, failing.scriptHash());
+    // AR2-02: a redeemers-bearing tx must pledge collateral, so the fixture pledges a vkey-locked
+    // entry. Without it the transaction is one no stock node would admit, and this test would be
+    // measuring that instead of the phase-one/phase-two split it is about.
+    LedgerDryRun.InputRef collateral = input(0x0D);
     byte[] tx =
         standalone(
-            body(spent, 1_000_000, 0, OptionalLong.empty(), List.of(), List.of()),
+            body(spent, 1_000_000, 0, OptionalLong.empty(), List.of(collateral), List.of()),
             witnesses(failing));
     LedgerDryRun.InputResolver resolver =
-        ref -> ref.equals(spent) ? Optional.of(scriptLocked) : Optional.empty();
+        ref ->
+            ref.equals(spent)
+                ? Optional.of(scriptLocked)
+                : ref.equals(collateral) ? Optional.of(txOut(5_000_000)) : Optional.empty();
 
     LedgerDryRun.Outcome phaseOne =
         LedgerDryRun.validate(
@@ -306,16 +313,24 @@ final class LedgerDryRunTest {
     LedgerDryRun.InputRef spent = input(0x0E);
     WitnessSet.PlutusScript passing = v3Script("(program 1.0.0 (lam ctx (con unit ())))");
     byte[] scriptLocked = scriptTxOut(1_000_000, passing.scriptHash());
+    // AR2-02: see phaseOneDefersButScriptModeRejectsAFailingPlutusScript — a redeemers-bearing tx
+    // must pledge collateral for any stock node to admit it.
+    LedgerDryRun.InputRef collateral = input(0x0F);
     byte[] tx =
         standalone(
-            body(spent, 1_000_000, 0, OptionalLong.empty(), List.of(), List.of()),
+            body(spent, 1_000_000, 0, OptionalLong.empty(), List.of(collateral), List.of()),
             witnesses(passing));
 
     LedgerDryRun.Outcome outcome =
         LedgerDryRun.validate(
             request(
                 tx,
-                ref -> ref.equals(spent) ? Optional.of(scriptLocked) : Optional.empty(),
+                ref ->
+                    ref.equals(spent)
+                        ? Optional.of(scriptLocked)
+                        : ref.equals(collateral)
+                            ? Optional.of(txOut(5_000_000))
+                            : Optional.empty(),
                 OptionalLong.empty(),
                 LedgerDryRun.ValidationMode.PHASE_ONE_AND_SCRIPTS));
 

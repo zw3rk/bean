@@ -326,6 +326,11 @@ public final class ConwayTx {
     Transaction.Output[] collateralReturn = {null};
     long[] totalCollateral = {0};
     List<byte[]> requiredSigners = new ArrayList<>();
+    // The "absent" sentinel for these three optional fields is a NEGATIVE long. `readUInt` returns
+    // the raw 64 bits, so a declared CBOR uint in [2^63, 2^64-1] also lands negative and used to
+    // alias "not present" — bean then silently skipped the rule the field exists to trigger. Each
+    // arm below now range-checks before assigning, so an accepted value is always >= 0 and the
+    // sentinel is unambiguous (BEAN-AR2 cbor-Low, upgraded: three of the four were accept-invalid).
     long[] validityStart = {-1}; // invalid_before (key 8); -1 => unconstrained
     long[] validityEnd = {-1}; // invalid_hereafter (key 3); -1 => unconstrained
     MultiAsset[] mint = {MultiAsset.EMPTY};
@@ -353,7 +358,13 @@ public final class ConwayTx {
             case 0 -> inputs.addAll(decodeInputs(r, preConway));
             case 1 -> outputs.addAll(decodeOutputs(r, preConway));
             case 2 -> fee[0] = r.readUInt();
-            case 3 -> validityEnd[0] = r.readUInt(); // invalid_hereafter (ttl)
+            // invalid_hereafter (ttl). A declared value >= 2^63 lands negative and is read as
+            // "unconstrained" — deliberately left alone, because that is what upstream computes
+            // too: `inInterval slot (ValidityInterval _ (SJust top)) = slot < top`
+            // (cardano-ledger 9edd1c66, eras/allegra/impl/.../Allegra/Scripts.hs:504-509), and no
+            // representable chain slot is >= 2^63, so every such tx is inside its interval either
+            // way. Unlike keys 8/15/21 below there is no divergence to close here.
+            case 3 -> validityEnd[0] = r.readUInt();
             case 4 ->
                 certificates[0] =
                     decodeCertificates(r, requiredKeyWitnesses, requiredScriptWitnesses, preConway);
@@ -372,12 +383,43 @@ public final class ConwayTx {
               r.skipValue();
             }
             case 7 -> r.skipValue(); // auxiliary_data_hash (validated elsewhere)
-            case 8 -> validityStart[0] = r.readUInt(); // invalid_before
+            case 8 -> { // invalid_before
+              long invalidBefore = r.readUInt();
+              if (invalidBefore < 0) {
+                // Raw value >= 2^63. Upstream keeps it (SlotNo is a Word64) and then fails the
+                // UTXO rule for every representable slot: `inInterval slot (ValidityInterval
+                // (SJust bottom) _) = bottom <= slot` (cardano-ledger 9edd1c66,
+                // eras/allegra/impl/.../Allegra/Scripts.hs:504-509) via
+                // validateOutsideValidityIntervalUTxO (.../Allegra/Rules/Utxo.hs:235-237). bean
+                // used to read it as "unconstrained" and ADMIT the transaction. Refusing it here
+                // matches upstream's verdict exactly — no chain slot can ever reach 2^63.
+                throw new IllegalStateException(
+                    "transaction_body key 8 (invalid_before) declares an unreachable slot >= 2^63:"
+                        + " the transaction can never be valid");
+              }
+              validityStart[0] = invalidBefore;
+            }
             case 9 -> mint[0] = ConwayOutputCodec.decodeMultiAsset(r, true, preConway); // mint/burn
             case 11 -> r.skipValue(); // script_data_hash (phase-2 / deferred)
             case 13 -> collateralInputs.addAll(decodeInputs(r, preConway)); // collateral inputs
             case 14 -> requiredSigners.addAll(decodeKeyHashes(r)); // required_signers
-            case 15 -> networkId[0] = (int) r.readUInt(); // network_id (0 testnet / 1 mainnet)
+            case 15 -> { // network_id (0 testnet / 1 mainnet)
+              long declaredNetwork = r.readUInt();
+              if (declaredNetwork != 0 && declaredNetwork != 1) {
+                // Upstream decodes this field as `StrictMaybe Network` and `Network` has exactly
+                // two constructors: `fromCBOR = Plain.decodeWord8 >>= word8ToNetwork`, failing
+                // with DecoderErrorCustom "Network" "Unknown network id" outside 0..1
+                // (cardano-ledger 9edd1c66,
+                // libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:884-904; field wiring
+                // at eras/conway/impl/.../Conway/TxBody.hs:138, 233). bean narrowed the raw uint
+                // with `(int)`, so 2^64-1 became -1 (read as "not declared", skipping
+                // requireBodyNetworkId entirely) and any value whose low 32 bits were 0/1 — e.g.
+                // 0x1_0000_0001 — was silently accepted AS a valid network id.
+                throw new IllegalStateException(
+                    "transaction_body key 15 (network_id) must be 0 or 1, got " + declaredNetwork);
+              }
+              networkId[0] = (int) declaredNetwork;
+            }
             case 16 ->
                 collateralReturn[0] =
                     ConwayOutputCodec.decodeSizedOutput(r, preConway); // collateral return
@@ -394,7 +436,25 @@ public final class ConwayTx {
               hasGovernanceActions[0] = true;
               collectProposalScriptNeeds(bytes(r.readRawItem()), requiredScriptWitnesses);
             }
-            case 21 -> currentTreasuryValue[0] = r.readUInt(); // current_treasury_value
+            case 21 -> { // current_treasury_value
+              long declaredTreasury = r.readUInt();
+              if (declaredTreasury < 0) {
+                // Raw value >= 2^63. Upstream decodes it fine (`Coin` is `Word64 -> Integer`,
+                // cardano-ledger 9edd1c66 libs/cardano-ledger-core/.../Coin.hs:107-112) and then
+                // fails the LEDGER rule, because the declared value must EQUAL the actual
+                // treasury: `SJust submitted -> failureUnless (submitted == actual)
+                // ConwayTreasuryValueMismatch` (.../Conway/Rules/Ledger.hs:442-454). The real
+                // treasury is bounded by the 45e15-lovelace ada supply, far under 2^63, so every
+                // such transaction is rejected upstream. bean read it as "not declared" and
+                // admitted it — and handed the Plutus script context `Nothing` where upstream
+                // hands `Just 18446744073709551615` (ScriptContextBuilder:842), a phase-2 verdict
+                // divergence on top of the admission one.
+                throw new IllegalStateException(
+                    "transaction_body key 21 (current_treasury_value) declares >= 2^63, which no"
+                        + " treasury can match");
+              }
+              currentTreasuryValue[0] = declaredTreasury;
+            }
             case 22 -> donation[0] = r.readUInt(); // treasury donation
             // Conway's decoder is strict: an out-of-range key is a malformed body, not skippable.
             default -> throw new IllegalStateException("unknown transaction_body key " + key);

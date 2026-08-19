@@ -2683,6 +2683,33 @@ public final class Mempool {
   }
 
   /**
+   * The ENACTED protocol major this mempool costs Plutus scripts under — the mempool-side half of
+   * BEAN-AR-20260818-41, whose block-path half is {@link LedgerValidator#setProtocolMajor} (see its
+   * javadoc for why the served pparams' index-12 version is the right source and the block header's
+   * signalled version is not).
+   *
+   * <p><b>BEAN-AR2-26.</b> Until this existed, {@link #validatePhase2} passed the compiled-in
+   * {@link Phase2Validator#DEFAULT_PROTOCOL_MAJOR} (PV11) while the block path used the enacted
+   * value. On any network whose enacted major is not PV11 the two arms cost V1/V2 scripts under
+   * different cost-model variants, so the mempool admits — or refuses — on different terms than the
+   * block path then applies: a budget-marginal transaction bean admits and packs can be one its own
+   * block-apply rejects, and vice versa.
+   *
+   * <p>Defaulting to the constant keeps every unwired path byte-identical to before.
+   */
+  private int protocolMajor = Phase2Validator.DEFAULT_PROTOCOL_MAJOR;
+
+  /** Supply the enacted protocol major (see {@link #protocolMajor}). */
+  public synchronized void setProtocolMajor(int enactedMajor) {
+    this.protocolMajor = enactedMajor;
+  }
+
+  /** The enacted protocol major currently in force for phase-2 costing. */
+  public synchronized int protocolMajor() {
+    return protocolMajor;
+  }
+
+  /**
    * Evaluate a Plutus transaction's phase-2 scripts; empty = passed (continue to phase-1), present
    * = the reject reason. Requires full-validation mode (a resolved working UTxO to build the {@code
    * ScriptContext}); otherwise — or when enforcement is disabled — the transaction is unsupported.
@@ -2700,7 +2727,7 @@ public final class Mempool {
                   pparams,
                   working,
                   slotTime,
-                  Phase2Validator.DEFAULT_PROTOCOL_MAJOR,
+                  protocolMajor, // BEAN-AR2-26: the ENACTED major, not the compiled-in constant
                   ScriptPurposePlan.build(tx.transaction(), tx.witnessSet(), working))
               : Phase2Validator.evaluateScripts(
                   tx.transaction(),
@@ -2708,7 +2735,7 @@ public final class Mempool {
                   pparams,
                   working,
                   slotTime,
-                  Phase2Validator.DEFAULT_PROTOCOL_MAJOR,
+                  protocolMajor, // BEAN-AR2-26: the ENACTED major, not the compiled-in constant
                   null);
       return r.valid()
           ? Optional.empty()

@@ -508,6 +508,17 @@ public final class LedgerValidator {
     // the chain-invalid branch too (BEAN-AR-20260818-04).
     requireCertificateDeposits(tx);
     requireExUnits(tx, blockTx.witnessSet()); // ExUnitsTooBigUTxO
+    // BEAN-AR2-02 — feesOK Part 2 (Babbage Rules/Utxo.hs:194-196 at 9edd1c66):
+    //   unless (null $ tx ^. witsTxL . rdmrsTxWitsL . unRedeemersL) $
+    //     validateTotalCollateral pp txBody utxoCollateral
+    // binds on EVERY redeemers-bearing tx, is_valid irrelevant. The chain-INVALID branch reaches
+    // the same family through applyInvalid below (unconditionally, see its javadoc), so only the
+    // chain-VALID branch needs it here. Ordered AFTER the ExUnits cap so the cheap
+    // attacker-declared-budget gate keeps firing first (LED-1/C2/POOL-02); upstream's STS
+    // accumulates every failure, so the relative order of two rejections is free.
+    if (blockTx.valid() && !blockTx.witnessSet().redeemers().isEmpty()) {
+      requireCollateralRules(tx);
+    }
     ScriptPurposePlan.Plan scriptPlan =
         ScriptPurposePlan.enforce(tx, blockTx.witnessSet(), utxo, scriptPlanEnforce);
     // M5: evaluate Plutus phase-2 scripts. Deferred-authorized for now — all scripts
@@ -624,21 +635,58 @@ public final class LedgerValidator {
   }
 
   /**
-   * Apply a phase-2-failed (invalid) transaction. The script validation failed, so the regular
-   * inputs/outputs are <em>not</em> applied; instead the collateral inputs are consumed and the
-   * collateral return (if any) is produced at {@code TxIx = number of regular outputs} (Babbage
-   * {@code collOuts}). When a total-collateral coin is declared we also check the collateral
-   * balance {@code Σ collateral inputs == collateral return + total}.
+   * The collateral rule family — cardano-ledger {@code Babbage.Rules.Utxo.validateTotalCollateral}
+   * (rev {@code 9edd1c66}, {@code eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:226-242}),
+   * Parts 3-7 of {@code feesOK}:
+   *
+   * <pre>
+   * validateTotalCollateral pp txBody utxoCollateral =
+   *   sequenceA_
+   *     [ -- Part 3: (∀(a,_,_) ∈ range (collateral txb ◁ utxo), a ∈ Addrvkey)
+   *       fromAlonzoValidation $ Alonzo.validateScriptsNotPaidUTxO utxoCollateral
+   *     , -- Part 4: isAdaOnly balance
+   *       fromAlonzoValidation $ validateCollateralContainsNonADA txBody utxoCollateral
+   *     , -- Part 5: balance ≥ ⌈txfee txb ∗ (collateralPercent pp) / 100⌉
+   *       fromAlonzoValidation $ Alonzo.validateInsufficientCollateral pp txBody bal
+   *     , -- Part 6: (txcoll tx ≠ ◇) ⇒ balance = txcoll tx
+   *       first (fmap injectFailure) $ validateCollateralEqBalance bal (txBody ^. totalCollateralTxBodyL)
+   *     , -- Part 7: collInputs tx ≠ ∅
+   *       fromAlonzoValidation $ failureIf (null utxoCollateral) (Alonzo.NoCollateralInputs @era)
+   *     ]
+   * </pre>
+   *
+   * <p>Side-effect-free: it only validates, so it can run before {@code spendAndProduce} /
+   * {@link #applyInvalid} mutate the UTxO.
+   *
+   * <p><b>BEAN-AR2-02.</b> This used to live inline in {@link #applyInvalid} — i.e. it bound only
+   * on the chain-<em>invalid</em> branch of a followed block. Upstream runs it inside {@code
+   * feesOK} (Utxo.hs:194-196) for <em>every</em> transaction with non-empty redeemers, {@code
+   * is_valid} irrelevant, so the mempool and the chain-valid block branch enforce it too. A crafted
+   * redeemers-bearing {@code is_valid=true} transaction with no / script-locked / short collateral
+   * was admitted, diffused and packed by bean while every stock node's mempool rejected it.
+   *
+   * <p><b>Missing collateral inputs.</b> Upstream restricts the UTxO to the declared collateral
+   * ({@code utxoCollateral = Map.restrictKeys utxo collateral}) and then catches the unresolvable
+   * ones in the immediately following {@code validateBadInputsUTxO utxo allInputs}, where {@code
+   * allInputs = spendInputs ∪ collInputs ∪ refInputs} (Utxo.hs:373-375). Both failures are raised
+   * for the same transaction, so the accept/reject verdict is identical to reporting the
+   * BadInputsUTxO here.
+   *
+   * <p><b>Part 5 charges the DECLARED fee</b>, not the min-fee: {@code txfee = txBody ^.
+   * feeTxBodyL} (Alonzo Utxo.hs:343-350). {@code feesOK} Part 1 already guarantees {@code minFee ≤
+   * txfee} ({@link #requireMinFee}), so this is the stricter of the two and cannot false-reject a
+   * transaction the network accepts.
+   *
+   * <p><b>Part 6 is skipped for a declared total of 0.</b> Upstream skips it only when the field is
+   * <em>absent</em> ({@code SNothing}); {@link Transaction.Collateral#total()} represents "absent"
+   * as 0, so bean cannot tell the two apart. The residue is unreachable in practice: an explicit
+   * {@code total_collateral = 0} needs {@code balance = 0}, which Part 5 already refuses for any
+   * non-zero fee at any non-zero {@code collateralPercentage}. Distinguishing them needs a
+   * presence flag threaded from the codec; tightening without one would false-reject every
+   * transaction that simply omits the field.
    */
-  private void applyInvalid(ConwayBlockBody.BlockTransaction blockTx) {
-    Transaction tx = blockTx.tx();
+  private void requireCollateralRules(Transaction tx) {
     Transaction.Collateral collateral = tx.collateral();
-    if (collateral.inputs().isEmpty()) {
-      // ConwayUtxoPredFailure.NoCollateralInputs (UTXO Sum 19, no args) — #102.
-      throw new ValidationException(
-          "phase-2-failed tx has no collateral inputs: " + id(tx),
-          new ConwayApplyTxErr.NoCollateralInputs());
-    }
     // Babbage (CIP-40) relaxed the Alonzo per-input ada-only rule: collateral inputs MAY carry
     // multi-assets, as long as the collateral BALANCE (Σ inputs − collateral return) is ada-only —
     // the collateral return takes the assets back. Upstream
@@ -648,20 +696,55 @@ public final class LedgerValidator {
     // here and require it empty below.
     BigInteger collateralIn = BigInteger.ZERO;
     Map<AssetId, BigInteger> collateralBalance = new HashMap<>();
+    List<Transaction.Input> missing = new ArrayList<>();
+    List<ConwayApplyTxErr.CollateralEntry> scriptLocked = new ArrayList<>();
+    int resolved = 0;
     for (Transaction.Input input : collateral.inputs()) {
       UtxoEntry entry = utxo.get(input);
       if (entry == null) {
-        // A collateral input absent from the UTxO is the same UTXO BadInputsUTxO failure as a
-        // missing spend input (cardano-ledger collects collateral + spend inputs into one
-        // BadInputsUTxO set); surface the structured form so the N2C reject decodes (#102).
-        throw new ValidationException(
-            "collateral input not found in UTxO: " + input,
-            new ConwayApplyTxErr.BadInputsUtxo(List.of(input)));
+        missing.add(input);
+        continue;
+      }
+      resolved++;
+      // Part 3 (Alonzo validateScriptsNotPaidUTxO / vKeyLocked, Alonzo Utxo.hs:252-266): a
+      // collateral input must be vkey-locked. `isKeyHashAddr` is True for a bootstrap (Byron)
+      // address and for a KeyHashObj payment credential, False for a script — and bean's UtxoEntry
+      // carries a null payment credential exactly for Byron/bootstrap outputs.
+      if (entry.paymentCredential() != null && entry.paymentCredential().isScript()) {
+        scriptLocked.add(
+            new ConwayApplyTxErr.CollateralEntry(
+                input,
+                // UtxoEntry does not retain the raw output address (see its javadoc), so the
+                // reject's TxOut address is empty; the load-bearing part of ScriptsNotPaidUTxO is
+                // the input reference.
+                new ConwayApplyTxErr.OutputTooBig.Output(
+                    new byte[0], entry.coin(), entry.assets())));
       }
       collateralIn = ExactCoinArithmetic.add(collateralIn, entry.coin(), "collateral input coin");
       entry.assets().addInto(collateralBalance, +1); // Σ collateral inputs
     }
-    requireWitnesses(tx, blockTx.witnessSet(), collateral.inputs()); // collateral keys must sign
+    if (resolved == 0) {
+      // Part 7: ConwayUtxoPredFailure.NoCollateralInputs (UTXO Sum 19, no args) — #102. Upstream
+      // tests `null utxoCollateral`, the UTxO-RESTRICTED map, so "declared none" and "declared only
+      // unresolvable ones" are the same failure.
+      throw new ValidationException(
+          "tx with redeemers has no collateral inputs in the UTxO: " + id(tx),
+          new ConwayApplyTxErr.NoCollateralInputs());
+    }
+    if (!missing.isEmpty()) {
+      // validateBadInputsUTxO over allInputs (Utxo.hs:373-375): collateral inputs join the spend
+      // and reference inputs in one BadInputsUTxO set; surface the structured form (#102).
+      throw new ValidationException(
+          "collateral input not found in UTxO: "
+              + (missing.size() == 1 ? missing.get(0).toString() : missing.toString()),
+          new ConwayApplyTxErr.BadInputsUtxo(missing));
+    }
+    if (!scriptLocked.isEmpty()) {
+      // ScriptsNotPaidUTxO (UTXO Sum 13): the script-locked collateral inputs (#102).
+      throw new ValidationException(
+          "script-locked collateral input(s) in tx " + id(tx),
+          new ConwayApplyTxErr.ScriptsNotPaidUtxo(scriptLocked));
+    }
     BigInteger returned = BigInteger.ZERO;
     if (collateral.returnOutput() != null) {
       returned =
@@ -709,32 +792,28 @@ public final class LedgerValidator {
                   collected.longValueExact(), collateral.total())
               : null);
     }
-    // Collateral must cover minFee * collateralPercentage% (feesOK /
-    // validateInsufficientCollateral,
-    // M-4). Compared without division: collected * 100 >= minFee * collateralPercentage.
+    // Part 5: collateral must cover fee * collateralPercentage% (Alonzo
+    // validateInsufficientCollateral). Compared without division: collected * 100 >= fee * pct.
     if (pparams != null && pparams.collateralPercentage() < 0) {
       throw new ValidationException("negative collateral percentage in tx " + id(tx));
     }
     if (pparams != null && pparams.collateralPercentage() > 0) {
-      BigInteger minFee =
-          ExactCoinArithmetic.linear(
-              blockTx.size(), pparams.minFeeA(), pparams.minFeeB(), "minimum fee");
+      BigInteger fee = ExactCoinArithmetic.coin(tx.fee(), "declared fee");
       BigInteger supplied =
           ExactCoinArithmetic.multiply(collected, 100, "collateral comparison multiplier");
       BigInteger requiredProduct =
-          ExactCoinArithmetic.multiply(
-              minFee, pparams.collateralPercentage(), "collateral percentage");
+          ExactCoinArithmetic.multiply(fee, pparams.collateralPercentage(), "collateral percentage");
       if (supplied.compareTo(requiredProduct) < 0) {
         // ConwayUtxoPredFailure.InsufficientCollateral (UTXO Sum 12): DeltaCoin balanceComputed
-        // (the collateral collected) then Coin required (minFee * collateralPercentage / 100,
-        // rounded up — cardano-ledger `collOuts`/`scriptsNeeded` round-up) (#102).
+        // (the collateral collected) then Coin required (fee * collateralPercentage / 100, rounded
+        // up — upstream rationalToCoinViaCeiling) (#102).
         BigInteger required =
             requiredProduct.add(BigInteger.valueOf(99)).divide(BigInteger.valueOf(100));
         throw new ValidationException(
             "insufficient collateral: "
                 + collected
-                + " * 100 < minFee "
-                + minFee
+                + " * 100 < fee "
+                + fee
                 + " * "
                 + pparams.collateralPercentage()
                 + "% in tx "
@@ -745,6 +824,45 @@ public final class LedgerValidator {
                 : null);
       }
     }
+  }
+
+  /**
+   * Apply a phase-2-failed (invalid) transaction. The script validation failed, so the regular
+   * inputs/outputs are <em>not</em> applied; instead the collateral inputs are consumed and the
+   * collateral return (if any) is produced at {@code TxIx = number of regular outputs} (Babbage
+   * {@code collOuts}).
+   *
+   * <p>The rule family itself is {@link #requireCollateralRules}, run here <b>unconditionally</b>
+   * rather than under upstream's {@code unless (null redeemers)} gate. That is verdict-equivalent,
+   * not a divergence (BEAN-AR2-21 <b>refuted</b>): an {@code is_valid=false} transaction with empty
+   * redeemers is rejected upstream anyway, one rule further down. At cardano-ledger 9edd1c66,
+   * {@code eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxos.hs:201-222}:
+   *
+   * <pre>
+   * babbageEvalScriptsTxInvalid stAnnTx = do
+   *   …
+   *   Alonzo.when2Phase $ whenFailureFree $
+   *     forM_ scriptsWithContextEither $ \scriptsWithContext ->
+   *       case evalPlutusScripts scriptsWithContext of
+   *         Passes _ -> failBecause $ injectFailure $
+   *           Alonzo.ValidationTagMismatch (tx ^. isValidTxL) Alonzo.PassedUnexpectedly
+   * </pre>
+   *
+   * and with no Plutus script to run the case scrutinee is {@code Passes []}: {@code
+   * evalPlutusScriptsWithLogs [] = mempty} ({@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/Evaluate.hs:186}) with {@code instance Monoid
+   * ScriptResult where mempty = Passes mempty} ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Evaluate.hs:186-187}). A failing Plutus
+   * script needs a redeemer, so a legitimately {@code is_valid=false} transaction always has
+   * non-empty redeemers and upstream's gate is always satisfied for it; no ledger-valid block can
+   * contain the redeemer-less case at all, and bean's unconditional enforcement therefore cannot
+   * false-reject a followed block.
+   */
+  private void applyInvalid(ConwayBlockBody.BlockTransaction blockTx) {
+    Transaction tx = blockTx.tx();
+    Transaction.Collateral collateral = tx.collateral();
+    requireCollateralRules(tx);
+    requireWitnesses(tx, blockTx.witnessSet(), collateral.inputs()); // collateral keys must sign
     for (Transaction.Input input : collateral.inputs()) {
       spend(input);
     }
@@ -787,6 +905,23 @@ public final class LedgerValidator {
   private void requireMinFee(Transaction tx, long size) {
     if (pparams == null) {
       return;
+    }
+    // ADR-08/ADR-18 exact arithmetic: a negative modeled min-fee scalar cannot be an on-chain
+    // protocol parameter (both are uints on the wire), and `pparams.minFee` computes in `long`, so
+    // one would silently produce a negative minimum every transaction clears. Reject it, exactly as
+    // the sibling `collateralPercentage < 0` guard in requireCollateralRules does. Until the
+    // BEAN-AR2-02 rework this was caught only incidentally, by the ExactCoinArithmetic.linear call
+    // the collateral ratio used to make (Regression_adr08_adr18_exact_arithmetic
+    // .invalidCollateralRejectsNegativeModeledProtocolScalars); that call now charges the DECLARED
+    // fee, per upstream, so the guard belongs here — at the site that actually models min-fee.
+    if (pparams.minFeeA() < 0 || pparams.minFeeB() < 0) {
+      throw new ValidationException(
+          "negative modeled min-fee scalar (minFeeA "
+              + pparams.minFeeA()
+              + ", minFeeB "
+              + pparams.minFeeB()
+              + ") for tx "
+              + id(tx));
     }
     long minFee = pparams.minFee(size, totalReferenceScriptsSize(tx));
     if (tx.fee() < minFee) {
@@ -831,6 +966,34 @@ public final class LedgerValidator {
   /**
    * Each output must hold at least the minimum coin for its serialized size: {@code coin >= (160 +
    * serializedSize) * coinsPerUTxOByte}. Skipped without protocol parameters (the bare test path).
+   *
+   * <p><b>The wire size is the right size here</b> — unlike {@link #requireValueSize} below, which
+   * really does have to re-encode. BEAN-AR2-03 claimed the opposite (that the node charges a
+   * canonical re-serialization, making bean's minimum too large); it is refuted at cardano-ledger
+   * 9edd1c66. Upstream charges {@code babbageMinUTxOValue pp sizedTxOut = Coin $ (constantOverhead
+   * + sizedSize sizedTxOut) * cpb} ({@code
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/TxOut.hs:665-689}, wired in via {@code
+   * validateOutputTooSmallUTxO}'s {@code getMinCoinSizedTxOut}, {@code
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:303-311}), and for a transaction
+   * that arrived on the wire that {@code sizedSize} is the <em>transmitted byte span</em>:
+   *
+   * <pre>
+   * decodeSized decoder = do
+   *   Annotated v (ByteSpan start end) &lt;- annotatedDecoder decoder
+   *   pure $! Sized v $! end - start
+   * </pre>
+   *
+   * ({@code libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Sized.hs}), which is the
+   * {@code DecCBOR (Sized a)} instance the Conway TxBody's {@code outputs} field uses ({@code
+   * bodyFields 1 = field (\x tx -> tx {ctbrOutputs = x}) From} over {@code StrictSeq (Sized (TxOut
+   * era))}, {@code eras/conway/impl/src/Cardano/Ledger/Conway/TxBody.hs:127, 191}). The
+   * re-serializing {@code mkSized} is used only by the {@code outputsTxBodyL} <em>setter</em>, i.e.
+   * when Haskell code builds or edits a body — and {@code Sized.hs} says so explicitly: "CBOR
+   * serialization is not canonical, therefore it is *NOT* a requirement that this property holds:
+   * {@code sizedSize (mkSized a) === sizedSize (unsafeDeserialize (serialize a) :: a)}". So
+   * {@link Transaction.Output#serializedSize()} — {@code raw.length} of the output's own wire item,
+   * see {@code ConwayOutputCodec.decodeSizedOutput} — is exactly what the node charges. Re-encoding
+   * here would <em>introduce</em> the reject-valid window, not close one.
    */
   private void requireMinUtxo(Transaction tx) {
     if (pparams == null || pparams.coinsPerUtxoByte() <= 0) {
@@ -1268,6 +1431,14 @@ public final class LedgerValidator {
     requireValueSize(tx);
     requireCollateralInputs(tx);
     requireExUnits(tx, witnessSet);
+    // BEAN-AR2-02: feesOK Part 2 binds at admission too — the node's mempool refuses a
+    // redeemers-bearing tx whose collateral is absent, script-locked, non-ada, short of the
+    // percentage, or mismatched against the declared total, so bean must not admit (and then
+    // diffuse and pack) one. Before this, admission ran the count cap alone. Ordered after the
+    // ExUnits cap for the same reason as the block path.
+    if (!witnessSet.redeemers().isEmpty()) {
+      requireCollateralRules(tx);
+    }
     // Network checks bind in the mempool too, not only on the block path — the node rejects a
     // wrong-network output / withdrawal / body-network at admission (TX-6).
     requireNetwork(tx);
@@ -2022,7 +2193,20 @@ public final class LedgerValidator {
     // (~2^55) so this is identical to the long sum. Regression_value_conservation_coin_overflow.
     BigInteger consumed = u64(tx.withdrawals()).add(u64(certs.explicitRefunds()));
     for (Transaction.Input input : tx.inputs()) {
-      consumed = consumed.add(u64(utxo.get(input).coin())); // present: requireInputs ran first
+      UtxoEntry entry = utxo.get(input);
+      if (entry == null) {
+        // BEAN-AR2 CONWAY-5 (Low). On the two apply paths requireInputs has already run and every
+        // input resolves, but requireParentStateRules — the forge/revalidate re-check seam — calls
+        // this directly, and its own javadoc names the case where an input may be gone: "supplied
+        // by a mempool predecessor omitted from the packed subset". Dereferencing null there threw
+        // a NullPointerException out of a seam whose callers catch ValidationException to drop one
+        // transaction, so an unresolvable input aborted the whole pass instead of that transaction.
+        // The verdict is unchanged — an input outside the UTxO is BadInputsUTxO either way.
+        throw new ValidationException(
+            "input not found in UTxO: " + input,
+            new ConwayApplyTxErr.BadInputsUtxo(List.of(input)));
+      }
+      consumed = consumed.add(u64(entry.coin()));
     }
     BigInteger produced = u64(tx.fee()).add(u64(tx.donation())).add(u64(certs.explicitDeposits()));
     for (Transaction.Output output : tx.outputs()) {
@@ -2125,7 +2309,16 @@ public final class LedgerValidator {
       output.value().multiAsset().addInto(net, +1); // produced
     }
     for (Transaction.Input input : tx.inputs()) {
-      utxo.get(input).assets().addInto(net, -1); // consumed (present: requireInputs ran first)
+      UtxoEntry entry = utxo.get(input);
+      if (entry == null) {
+        // BEAN-AR2 CONWAY-5 (Low) — the sibling of the guard in requireValueConservation. Reached
+        // through requireParentStateRules, which re-checks conservation with NO requireInputs in
+        // front of it; see that guard's comment for why an input can be absent there.
+        throw new ValidationException(
+            "input not found in UTxO: " + input,
+            new ConwayApplyTxErr.BadInputsUtxo(List.of(input)));
+      }
+      entry.assets().addInto(net, -1); // consumed
     }
     tx.mint().addInto(net, -1); // produced - consumed must equal mint
     for (Map.Entry<AssetId, BigInteger> entry : net.entrySet()) {

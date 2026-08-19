@@ -78,11 +78,24 @@ final class Regression_led5_honour_block_is_valid {
   @Test
   void appliesAsValidWhenChainSaysValidButBeanPhase2SaysInvalid() {
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    // AR2-02: upstream's feesOK runs the collateral family for ANY redeemers-bearing tx, gated on
+    // redeemers alone and independent of is_valid (Babbage Utxo.hs:194-196). This tx carries a
+    // redeemer, so a real one on chain would pledge collateral; the fixture now does too. The
+    // subject is unchanged — whether a followed is_valid=true tx is applied as valid despite bean's
+    // phase-2 verdict — and the collateral is deliberately never consumed on that path.
+    Transaction.Input collateral = new Transaction.Input(filled(32, 0xCC), 0);
     byte[] txId = Blake2b.hash256(new byte[] {5, 1});
     // in 1_000_000 == out 998_000 + fee 2_000. Conserves on the valid path.
     Transaction tx =
         new Transaction(
-            txId, List.of(spent), List.of(output(998_000)), 2_000, 0, 0, Certificates.NONE);
+            txId,
+            List.of(spent),
+            List.of(output(998_000)),
+            2_000,
+            0,
+            0,
+            Certificates.NONE,
+            new Transaction.Collateral(List.of(collateral), null, 0));
     // A SPEND redeemer with no matching script → bean phase-2 evaluates the tx as INVALID, while
     // the
     // block carries is_valid=true. (No vkey witness is needed: the spent output has no payment
@@ -103,6 +116,7 @@ final class Regression_led5_honour_block_is_valid {
 
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
     utxo.put(spent, UtxoEntry.ofCoin(1_000_000));
+    utxo.put(collateral, UtxoEntry.ofCoin(5_000_000));
     LedgerValidator validator = new LedgerValidator(utxo);
 
     assertDoesNotThrow(

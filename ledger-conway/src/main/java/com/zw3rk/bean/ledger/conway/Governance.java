@@ -493,7 +493,20 @@ public final class Governance {
       case 4 -> {
         Optional<GovActionId> prev = readOptGovActionId(r);
         List<Credential> removed = new ArrayList<>();
-        forEachItem(r, () -> removed.add(readCredential(r))); // set<committee_cold_credential>
+        // set<committee_cold_credential>. BEAN-AR2-23: upstream decodes it with `decodeSet`, which
+        // at decoder version >= 9 is `decodeSetEnforceNoDuplicates` — a repeated member fails the
+        // whole decode (`decodeListLikeEnforceNoDuplicates` compares the decoded count against the
+        // resulting Set's size; Decoder.hs:921-945). bean's plain list accepted duplicates.
+        forEachItem(
+            r,
+            () -> {
+              Credential cold = readCredential(r);
+              if (removed.contains(cold)) {
+                throw new IllegalStateException(
+                    "duplicate committee_cold_credential in UpdateCommittee removed set");
+              }
+              removed.add(cold);
+            });
         List<CommitteeMember> added = new ArrayList<>();
         forEachMapEntry(
             r,
@@ -652,10 +665,26 @@ public final class Governance {
 
   // ---- small CBOR helpers (mirroring ConwayTx's private conventions) --------------------------
 
-  /** Iterate a CBOR array (definite or indefinite), tolerating an optional set tag (258). */
+  /**
+   * Iterate a CBOR array (definite or indefinite), tolerating an optional set tag — which, when
+   * present, must be exactly 258.
+   *
+   * <p><b>BEAN-AR2-23.</b> This private copy used to swallow a tag of <em>any</em> value, while the
+   * F5 fix ({@link ConwayCbor#requireSetTag258}) had already tightened the 15+ {@code ConwayTx}
+   * sites. Upstream's set-like decoders are {@code allowTag setTag} with {@code setTag = 258}
+   * (cardano-ledger 9edd1c66, {@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:872-873, 1052-1055,
+   * 1357-1364}): the tag is optional, but a different tag fails the decode. Both callers here are
+   * reachable from a wire transaction body — {@code proposal_procedures} (key 20, an {@code OSet}
+   * decoded by {@code decodeOSet = decodeSetLikeEnforceNoDuplicates …}, {@code
+   * libs/cardano-data/src/Data/OSet/Strict.hs:109-110}) and {@code UpdateCommittee}'s {@code
+   * removed} ({@code Set (Credential ColdCommitteeRole)}, {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:844}) — so bean admitted
+   * governance transactions the node rejects at decode.
+   */
   private static void forEachItem(CborReader r, Runnable item) {
     if (r.peekMajorType() == 6) {
-      r.readTag(); // optional set tag (258)
+      ConwayCbor.requireSetTag258(r); // optional set tag — if present must be 258
     }
     long n = r.readArrayHeader();
     if (n < 0) {

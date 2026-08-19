@@ -407,17 +407,38 @@ final class MempoolTest {
         WitnessSet.PlutusScript.Language.V3, UplcFlatEncoder.encode(p));
   }
 
+  /**
+   * The vkey-locked collateral every redeemers-bearing transaction must pledge (BEAN-AR2-02).
+   *
+   * <p>Upstream's {@code feesOK} runs the whole collateral family for any transaction carrying
+   * redeemers, gated on redeemers alone and independent of {@code is_valid} (Babbage {@code
+   * Utxo.hs:194-196}). A Plutus fixture with no collateral is therefore one no stock node would
+   * admit; pledging it keeps these tests exercising their own subjects rather than tripping over an
+   * invalid transaction.
+   */
+  private static final Transaction.Input COLLATERAL = new Transaction.Input(filled(32, 0xCC), 0);
+
   /** A full-validation mempool whose single input {@code in} is locked by {@code script}. */
   private Mempool plutusMempool(Transaction.Input in, WitnessSet.PlutusScript script, long coin) {
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
     utxo.put(in, new UtxoEntry(coin, Credential.scriptHash(script.scriptHash()), MultiAsset.EMPTY));
+    utxo.put(COLLATERAL, UtxoEntry.ofCoin(5_000_000L));
     return new Mempool(utxo, new ProtocolParams(44, 155_381), -1, 1 << 20);
   }
 
   /** A tx spending {@code in} (script-locked), carrying {@code script} + a SPEND redeemer. */
   private static Mempool.Tx plutusTx(
       byte[] txId, Transaction.Input in, WitnessSet.PlutusScript script, long coin) {
-    Transaction t = new Transaction(txId, List.of(in), List.of(out(coin)), 0);
+    Transaction t =
+        new Transaction(
+            txId,
+            List.of(in),
+            List.of(out(coin)),
+            0,
+            0,
+            0,
+            Certificates.NONE,
+            new Transaction.Collateral(List.of(COLLATERAL), null, 0));
     WitnessSet ws =
         new WitnessSet(
             List.of(),

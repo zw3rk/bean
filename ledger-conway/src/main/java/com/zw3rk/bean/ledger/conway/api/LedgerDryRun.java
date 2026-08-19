@@ -21,6 +21,7 @@ import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.OverlayUtxoMap;
@@ -392,7 +393,12 @@ public final class LedgerDryRun {
       if (request.mode == ValidationMode.PHASE_ONE_AND_SCRIPTS) {
         Phase2Validator.Result phaseTwo =
             Phase2Validator.evaluateScripts(
-                transaction, decoded.witnessSet(), protocolParams, preSpend, slotTime);
+                transaction,
+                decoded.witnessSet(),
+                protocolParams,
+                preSpend,
+                slotTime,
+                enactedProtocolMajor(request.protocolParamsCbor()));
         if (!phaseTwo.valid()) {
           String details =
               phaseTwo.errors().isEmpty()
@@ -481,6 +487,33 @@ public final class LedgerDryRun {
     }
     requireSingleCborItem(protocolParamsCbor, "protocol parameters");
     return SnapshotLoader.protocolParamsFromArray(protocolParamsCbor);
+  }
+
+  /**
+   * The ENACTED protocol major to cost Plutus scripts under — index 12 of the request's own served
+   * pparams array, the same source {@code Enact.applyHardFork} maintains and {@code
+   * LedgerValidator.setProtocolMajor} is fed from.
+   *
+   * <p><b>BEAN-AR2-26.</b> This path used to take {@link Phase2Validator}'s compiled-in PV11
+   * constant while the block path took the enacted value, so on any network whose enacted major is
+   * not PV11 a dry-run costed V1/V2 scripts under a different cost-model variant than the block
+   * apply that follows — the facade would report a budget-marginal transaction valid that bean's
+   * own block path then rejects. Deriving it from the caller's pparams needs no new API: the array
+   * is already in the request, and it is the authoritative source (deliberately not the block
+   * header's SIGNALLED version).
+   *
+   * <p>Falls back to the constant when no pparams are supplied (the relaxed phase-one path) or when
+   * the array is too short to carry index 12, so every unwired caller stays byte-identical.
+   */
+  private static int enactedProtocolMajor(byte[] protocolParamsCbor) {
+    if (protocolParamsCbor == null) {
+      return Phase2Validator.DEFAULT_PROTOCOL_MAJOR;
+    }
+    try {
+      return (int) Enact.protocolVersionOf(protocolParamsCbor).major();
+    } catch (RuntimeException noProtocolVersionField) {
+      return Phase2Validator.DEFAULT_PROTOCOL_MAJOR;
+    }
   }
 
   /**

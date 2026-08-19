@@ -64,6 +64,10 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_led1_mempool_exunits_before_phase2 {
 
+  /** The vkey-locked collateral every redeemers-bearing transaction must pledge (BEAN-AR2-02). */
+  private static final Transaction.Input COLLATERAL =
+      new Transaction.Input(new byte[32], 0xCC);
+
   /** A V3 Plutus script from a UPLC program, flat-encoded as the witness carries it. */
   private static WitnessSet.PlutusScript v3Script(String program) {
     UplcAst.Program p = UplcParser.toDeBruijn(UplcParser.parse(program));
@@ -94,6 +98,10 @@ final class Regression_led1_mempool_exunits_before_phase2 {
       long maxExUnitsSteps) {
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
     utxo.put(in, new UtxoEntry(coin, Credential.scriptHash(script.scriptHash()), MultiAsset.EMPTY));
+    // AR2-02: upstream's feesOK runs the collateral family for any redeemers-bearing tx, so a
+    // Plutus fixture without collateral is one no stock node would admit. Pledged here so this test
+    // keeps measuring ExUnits-before-phase-2 ordering rather than tripping over an invalid tx.
+    utxo.put(COLLATERAL, UtxoEntry.ofCoin(5_000_000L));
     // 12-arg ProtocolParams: (minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize,
     // coinsPerUtxoByte, minFeeRefScriptCostPerByte, collateralPercentage, maxValSize,
     // maxCollateralInputs, maxTxExUnitsMem, maxTxExUnitsSteps). Only the exec-units cap matters here.
@@ -111,7 +119,16 @@ final class Regression_led1_mempool_exunits_before_phase2 {
       long coin,
       long exUnitsMem,
       long exUnitsSteps) {
-    Transaction t = new Transaction(txId, List.of(in), List.of(out(coin)), 0);
+    Transaction t =
+        new Transaction(
+            txId,
+            List.of(in),
+            List.of(out(coin)),
+            0,
+            0,
+            0,
+            com.zw3rk.bean.ledger.conway.Certificates.NONE,
+            new Transaction.Collateral(List.of(COLLATERAL), null, 0));
     WitnessSet ws =
         new WitnessSet(
             List.of(),

@@ -24,6 +24,7 @@ import com.zw3rk.bean.ledger.conway.Governance.Vote;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -123,6 +124,23 @@ public final class GovernanceEnactment {
               committeeRatio));
     }
 
+    // BEAN-AR2-22 — upstream reorders the RATIFY signal by action priority before running the
+    // rule, in exactly this seam (cardano-ledger 9edd1c66,
+    // Conway/Governance/DRepPulser.hs:370-374):
+    //   runConwayRatify globals ratifyEnv ratifyState (RatifySignal ratifySig) =
+    //     … applySTS @(RATIFY era) $ TRC (ratifyEnv, ratifyState, RatifySignal $ reorderActions ratifySig)
+    // with (Conway/Governance/Internal.hs:534-544)
+    //   actionPriority NoConfidence{} = 0; UpdateCommittee{} = 1; NewConstitution{} = 2;
+    //   HardForkInitiation{} = 3; ParameterChange{} = 4; TreasuryWithdrawals{} = 5; InfoAction{} = 6
+    //   reorderActions = SS.fromList . sortOn (actionPriority . gasAction) . toList
+    // `sortOn` is STABLE, so ties keep tabling order — which is what the -24 remediation pinned.
+    // This matters for the enacted SET, not just its order: a higher-priority DELAYING action
+    // (NoConfidence/UpdateCommittee/NewConstitution/HardForkInitiation) enacted first sets
+    // rsDelayed and defers everything after it to the next epoch. Ratifying in tabling order let
+    // bean enact both a lower-priority action and a delaying one in the same boundary, serving
+    // pparams the network never enacted.
+    proposals.sort(Comparator.comparingInt(p -> actionPriority(p.action())));
+
     RatifyLoop.CommitteeStatus status =
         new RatifyLoop.CommitteeStatus(
             inputs.committee().quorum(),
@@ -142,6 +160,23 @@ public final class GovernanceEnactment {
   /** Whether the served pparams is in the Conway bootstrap phase (protocol major 9). */
   private static boolean isBootstrap(byte[] pparams) {
     return Enact.protocolVersionOf(pparams).major() == 9;
+  }
+
+  /**
+   * Upstream {@code actionPriority} (cardano-ledger 9edd1c66,
+   * {@code Conway/Governance/Internal.hs:534-541}) — the RATIFY sort key. Public so a test can pin
+   * the exact table.
+   */
+  public static int actionPriority(GovAction action) {
+    return switch (action) {
+      case GovAction.NoConfidence a -> 0;
+      case GovAction.UpdateCommittee a -> 1;
+      case GovAction.NewConstitution a -> 2;
+      case GovAction.HardForkInitiation a -> 3;
+      case GovAction.ParameterChange a -> 4;
+      case GovAction.TreasuryWithdrawals a -> 5;
+      case GovAction.InfoAction a -> 6;
+    };
   }
 
   /**

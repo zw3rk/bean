@@ -200,10 +200,17 @@ public final class DelegationCerts {
 
   // ---- small CBOR helpers (mirroring Governance's / ConwayTx's private conventions) -----------
 
-  /** Iterate a CBOR array (definite or indefinite), tolerating an optional set tag (258). */
+  /**
+   * Iterate a CBOR array (definite or indefinite), tolerating an optional set tag — which, when
+   * present, must be exactly 258 (BEAN-AR2-23; upstream {@code allowTag setTag}, cardano-ledger
+   * 9edd1c66 {@code Binary/Decoding/Decoder.hs:872-873, 1357-1364}). The {@code certificates} field
+   * this reads (tx body key 4) is an {@code OSet TxCert} upstream, so a non-258 tag fails the whole
+   * transaction decode; {@link ConwayTx#decodeCertificates} on the validation path already enforced
+   * it, this monitor-side copy did not.
+   */
   private static void forEachItem(CborReader r, Runnable item) {
     if (r.peekMajorType() == 6) {
-      r.readTag(); // optional set tag (258)
+      ConwayCbor.requireSetTag258(r); // optional set tag — if present must be 258
     }
     long n = r.readArrayHeader();
     if (n < 0) {
