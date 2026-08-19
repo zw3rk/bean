@@ -21,7 +21,9 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * The decoded Dijkstra {@code guards} (transaction_body key 14) — the new Dijkstra witness source
@@ -81,6 +83,15 @@ public record DijkstraGuards(List<Credential> credentials) {
    * The set is non-empty on the wire (the CDDL {@code nonempty_*}); an empty one is rejected so a
    * malformed body cannot slip through as "no guards". The raw item must be consumed in full — a
    * trailing byte means the preserved value was not one well-formed {@code guards}.
+   *
+   * <p>A <b>repeated</b> element is rejected. Both CDDL alternatives are distinctness-bearing —
+   * {@code guards = nonempty_set<addr_keyhash> / nonempty_oset<credential>} — and upstream decodes
+   * either shape into one {@code OSet (Credential Guard)} (cardano-ledger {@link
+   * PinnedCddl#COMMIT}, {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs}:1371-1387,
+   * {@code decodeGuards … decodeOSet decodeElement}), whose decoder is {@code
+   * decodeSetLikeEnforceNoDuplicates} — a repeat is a decode FAILURE, not a silent collapse
+   * ({@code libs/cardano-data/src/Data/OSet/Strict.hs}:109-110). Accepting one left bean deciding a
+   * body the network rejects as malformed, while the txid still covered the original bytes.
    */
   public static DijkstraGuards decode(byte[] rawGuards) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawGuards));
@@ -93,16 +104,42 @@ public record DijkstraGuards(List<Credential> credentials) {
     long n = r.readArrayHeader();
     boolean indef = n < 0;
     List<Credential> credentials = new ArrayList<>();
+    Set<Credential> seen = new HashSet<>();
     long i = 0;
+    // Which of the two CDDL alternatives this set is written in, latched by the FIRST element.
+    // Upstream decides the shape once and then applies that element decoder to every element:
+    // `decodeGuards` peeks the token type into an STRef only while it is Nothing, after which it is
+    // `Just True -> decCBOR` (credential array) or `Just False -> KeyHashObj <$> decCBOR` (bare
+    // keyhash) for the whole set (TxBody.hs:1371-1387). A mixed set therefore fails upstream on the
+    // first element of the other shape. Deciding per element instead — which is what bean did —
+    // accepts `[h1, [0, h2]]`, a body the network rejects as malformed: the same over-accept class
+    // as the duplicate-element rule above, and the same consequence, since the txid still covers
+    // the original bytes (BEAN-AR-20260819-19).
+    Boolean elementsAreCredentialArrays = null;
     while (indef ? !r.tryReadBreak() : i < n) {
       i++;
       // The element is either a bare byte-string (addr_keyhash) or a [type, hash] credential array.
-      if (r.peekMajorType() == 2) {
-        byte[] keyHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-        credentials.add(Credential.keyHash(keyHash));
-      } else {
-        credentials.add(DijkstraCredentials.decode(r));
+      boolean isBareKeyHash = r.peekMajorType() == 2;
+      if (elementsAreCredentialArrays == null) {
+        elementsAreCredentialArrays = !isBareKeyHash;
+      } else if (elementsAreCredentialArrays == isBareKeyHash) {
+        throw new IllegalStateException(
+            "guards (body key 14) mixes both CDDL alternatives: the first element fixes the set as "
+                + (elementsAreCredentialArrays ? "nonempty_oset<credential>" : "nonempty_set<addr_keyhash>")
+                + ", so every element must use that shape");
       }
+      Credential credential;
+      if (isBareKeyHash) {
+        credential = Credential.keyHash(r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+      } else {
+        credential = DijkstraCredentials.decode(r);
+      }
+      if (!seen.add(credential)) {
+        throw new IllegalStateException(
+            "duplicate element in guards (body key 14): it is a set, so every element must be"
+                + " distinct");
+      }
+      credentials.add(credential);
     }
     if (credentials.isEmpty()) {
       throw new IllegalStateException("guards (body key 14) must be a non-empty set");

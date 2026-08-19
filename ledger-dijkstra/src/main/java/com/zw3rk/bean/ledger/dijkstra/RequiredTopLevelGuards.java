@@ -21,8 +21,10 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * The decoded Dijkstra {@code required_top_level_guards} (sub_transaction_body key 24) — a {@code
@@ -94,16 +96,31 @@ public record RequiredTopLevelGuards(List<Entry> entries) {
    * nil}. An empty map is rejected (the CDDL {@code {+ ...}}), a malformed {@code credential} key
    * throws ({@link DijkstraCredentials} enforces its arity and type tag), and the raw item must be
    * consumed in full.
+   *
+   * <p>A <b>repeated</b> {@code credential} key is rejected, matching key 25 ({@link DirectDeposits})
+   * and the top-level body key rule. Upstream decodes this field with {@code decodeMap decCBOR
+   * (decodeNullStrictMaybe decCBOR)} (cardano-ledger {@link PinnedCddl#COMMIT}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs}:424-431), and {@code decodeMap} at
+   * decoder version ≥ 9 is {@code decodeMapLikeEnforceNoDuplicates} — a duplicate key is a decode
+   * FAILURE, not last-wins ({@code libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/
+   * Decoder.hs}:784-799). Dijkstra decodes at version 12. Accepting one let a repeated credential
+   * silently drop the first datum, so {@link #malformedKeyHashGuardDatums} judged the wrong half of
+   * a body the node never admits at all.
    */
   public static RequiredTopLevelGuards decode(byte[] rawGuards) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawGuards));
     long n = r.readMapHeader();
     boolean indef = n < 0;
     List<Entry> entries = new ArrayList<>();
+    Set<Credential> seen = new HashSet<>();
     long i = 0;
     while (indef ? !r.tryReadBreak() : i < n) {
       i++;
       Credential credential = DijkstraCredentials.decode(r);
+      if (!seen.add(credential)) {
+        throw new IllegalStateException(
+            "duplicate credential key in required_top_level_guards (body key 24)");
+      }
       Optional<byte[]> datum;
       if (r.peekMajorType() == 7) {
         r.readNull(); // plutus_data = nil

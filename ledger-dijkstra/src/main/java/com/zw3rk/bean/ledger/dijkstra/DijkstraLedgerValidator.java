@@ -220,6 +220,11 @@ public final class DijkstraLedgerValidator {
    * LedgerValidator#openAccountsPass} over the whole closure and pin that same instance into every
    * validator in the pass. Takes precedence over {@link #setRewardAccounts}, which resolves a fresh
    * instant per transaction and so cannot sequence.
+   *
+   * <p>An accepted transaction's effects are folded into the overlay <b>by this validator</b> —
+   * Conway's {@code applyTransaction} on the single-level path, {@link #recordAccountEffects} on the
+   * hierarchical one — so the pass driver only has to pin. It must not fold them itself, or every
+   * drain is counted twice (BEAN-AR-20260819-19).
    */
   public void pinAccounts(RewardAccountView.Overlay pinnedAccounts) {
     this.pinnedAccounts = pinnedAccounts;
@@ -443,21 +448,31 @@ public final class DijkstraLedgerValidator {
     //
     // BEAN-AR-20260818-28: this used to refuse BOTH levels, on the grounds that the upstream
     // ordering for nested withdrawals was "not something bean has pinned down yet". It is pinned
-    // now, and it turned out the parent needs no overlay at all — see the citation below. The
-    // sub-transaction refusal stands, because those genuinely do need the sequenced overlay.
-    // BEAN-AR-20260818-28: the PARENT's withdrawal is now checked rather than refused. The upstream
-    // ordering is pinned (cardano-ledger 9edd1c66, Dijkstra/Rules/Ledger.hs
-    // `dijkstraLedgerTransition`): sub-transactions run FIRST, via a sequential SUBLEDGERS fold, but
-    // the parent's drain rule is evaluated against
+    // now, and the PARENT's withdrawal is checked rather than refused. cardano-ledger
+    // 9edd1c664054803348e5f9edfa13529e4e844284,
+    // eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Ledger.hs `dijkstraLedgerTransition`:
+    // sub-transactions run FIRST, via a sequential SUBLEDGERS fold (:374-387), but the parent's
+    // drain rule is evaluated against
     //
-    //     let LedgerState _ certState = ledgerState     -- the ORIGINAL, pre-SUBLEDGERS state
-    //         accounts = certState ^. certDStateL . accountsL
-    //     Shelley.testIncompleteAndMissingWithdrawals accounts withdrawals
+    //     let LedgerState _ certState = ledgerState     -- :390, the ORIGINAL pre-SUBLEDGERS state
+    //         accounts = certState ^. certDStateL . accountsL                            -- :403
+    //     Shelley.testIncompleteAndMissingWithdrawals accounts withdrawals               -- :408
     //
-    // i.e. the accounts as of the START of the hierarchy, NOT certStateAfterSubLedgers. So no
-    // pass-local overlay is needed for the parent at all — the pre-hierarchy snapshot this validator
-    // is already pinned to IS the upstream input. That is what the note below said bean had not
-    // pinned down; it is pinned down now.
+    // i.e. the accounts as of the START of the hierarchy, NOT certStateAfterSubLedgers. So the
+    // parent needs no overlay of its own SUB-transactions' effects — the pre-hierarchy instant this
+    // validator is pinned to IS the upstream input.
+    //
+    // BEAN-AR-20260819-19 (the residual of the above): that is the INTRA-transaction question only.
+    // ACROSS transactions the parent's drain very much is sequenced — upstream carries it into the
+    // state the next transaction meets:
+    //
+    //     & certDStateL . accountsL %~ drainAccounts withdrawals   -- :417, feeds CERTS
+    //     pure $ LedgerState utxoStateFinal certStateAfterCERTS    -- :455, the LEDGER result
+    //
+    // so this path must fold the parent's effects into the pinned pass overlay once every rule has
+    // passed, exactly as the single-level path does inside Conway's applyTransaction. See the
+    // recordAccountEffects call at the end of this method; without it two closure transactions each
+    // drain the same account and both pass, and an ENFORCE fold accepts a chain-invalid EB.
     //
     // Sub-transaction withdrawals stay refused: those DO need the sequenced overlay, because each
     // SUBLEDGER sees the state left by the preceding one.
@@ -518,6 +533,36 @@ public final class DijkstraLedgerValidator {
 
     // Aggregate value conservation across the parent and every sub-transaction.
     requireAggregateConservation(parentConway, subConways);
+
+    // BEAN-AR-20260819-19: every rule has passed, so this transaction is ACCEPTED — fold its
+    // reward-account effects into the pass. Last, and only here, so a hierarchy rejected by any
+    // rule above leaves no trace in the overlay (the same discipline as Conway's applyTransaction,
+    // which folds after spendAndProduce). Parent-only, because upstream's LEDGER discards
+    // certStateAfterSubLedgers on the valid path (Ledger.hs:455 returns certStateAfterCERTS, which
+    // is derived from the ORIGINAL certState at :390 — a sub-transaction's certificates never reach
+    // the next transaction's accounts).
+    recordAccountEffects(parentConway);
+  }
+
+  /**
+   * Fold an accepted hierarchy's reward-account effects into the pinned pass overlay, so the next
+   * transaction in the pass is judged against the state it will actually meet on-chain. A no-op
+   * outside a pass — there each admission resolves live state for itself and there is nothing to
+   * sequence.
+   *
+   * <p>Called from the hierarchical path only. The single-level path reaches Conway's {@code
+   * applyTransaction}, which does exactly this itself ({@code LedgerValidator.recordAccountEffects})
+   * on the same pinned {@link RewardAccountView.Overlay} instance — this validator hands that
+   * instance to every Conway validator it builds — so folding here as well would double-count.
+   *
+   * <p>Deliberately invoked by the validator rather than by the pass driver: a driver that forgets
+   * costs a self-invalidated EB, which is the same "a construction site forgot to wire it" bypass
+   * class #204 already had to close once (BEAN-AR-20260819-19).
+   */
+  private void recordAccountEffects(Transaction tx) {
+    if (pinnedAccounts != null) {
+      pinnedAccounts.applyValidated(tx);
+    }
   }
 
   /**

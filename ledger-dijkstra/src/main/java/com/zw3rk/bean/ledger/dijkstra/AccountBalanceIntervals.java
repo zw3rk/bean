@@ -20,8 +20,10 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.Credential;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.OptionalLong;
+import java.util.Set;
 
 /**
  * The decoded Dijkstra {@code account_balance_intervals} (transaction_body key 26) — a per-account
@@ -104,16 +106,32 @@ public record AccountBalanceIntervals(List<Entry> entries) {
    * rejected (the CDDL {@code {+ ...}}); a malformed interval throws; a malformed {@code credential}
    * key throws ({@link DijkstraCredentials} enforces its arity and type tag); and the raw item must
    * be consumed in full.
+   *
+   * <p>A <b>repeated</b> {@code credential} key is rejected, matching key 25 ({@link DirectDeposits})
+   * and the top-level body key rule. Upstream this field is a {@code Map} (cardano-ledger {@link
+   * PinnedCddl#COMMIT}, {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Scripts.hs}:654-658 —
+   * {@code newtype AccountBalanceIntervals … Map.Map AccountId (AccountBalanceInterval era) …
+   * deriving newtype (… DecCBOR)}), and {@code DecCBOR (Map k v)} is {@code decodeMap}, which at
+   * decoder version ≥ 9 is {@code decodeMapLikeEnforceNoDuplicates} — a duplicate key is a decode
+   * FAILURE, not last-wins (cardano-ledger-binary {@code Decoding/Decoder.hs}:784-799). Dijkstra
+   * decodes at version 12, so accepting one would leave bean deciding a body the network never
+   * admits, with the surviving entry's interval check applied to a body the node discarded.
    */
   public static AccountBalanceIntervals decode(byte[] rawIntervals) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawIntervals));
     long n = r.readMapHeader();
     boolean indef = n < 0;
     List<Entry> entries = new ArrayList<>();
+    Set<Credential> seen = new HashSet<>();
     long i = 0;
     while (indef ? !r.tryReadBreak() : i < n) {
       i++;
-      entries.add(new Entry(DijkstraCredentials.decode(r), decodeInterval(r)));
+      Credential credential = DijkstraCredentials.decode(r);
+      if (!seen.add(credential)) {
+        throw new IllegalStateException(
+            "duplicate credential key in account_balance_intervals (body key 26)");
+      }
+      entries.add(new Entry(credential, decodeInterval(r)));
     }
     if (entries.isEmpty()) {
       throw new IllegalStateException(
