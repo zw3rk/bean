@@ -1,0 +1,349 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.plutus.uplc;
+
+/**
+ * Validates that a byte sequence is a well-formed Plutus {@code Data} CBOR encoding — bean's
+ * transliteration of upstream {@code PlutusCore.Data.decodeData}.
+ *
+ * <p><b>Why this exists (AR2-25).</b> bean stores {@code Data} as <em>raw CBOR bytes</em> ({@link
+ * UplcAst.Const.DataValue}) and only inspects them when a {@code un*Data} / {@code chooseData}
+ * builtin looks. Upstream does the opposite: {@code Data} is a validated ADT and its {@code Flat}
+ * instance is derived {@code via FlatViaSerialise} ({@code
+ * IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4}, {@code
+ * plutus-core/plutus-core/src/PlutusCore/FlatInstances.hs:126}), whose decoder is
+ *
+ * <pre>
+ *   decode = do
+ *     errOrX &lt;- deserialiseOrFail &lt;$&gt; decode
+ *     case errOrX of
+ *       Left err -&gt; fail $ show err -- Here we embed a 'Serialise' error into a 'Flat' one.
+ *       Right x -&gt; pure $ FlatViaSerialise x
+ * </pre>
+ *
+ * ({@code Codec/Extras/FlatViaSerialise.hs:35-39}). So the moment a {@code con data} constant is
+ * flat-decoded, upstream runs the full validating {@code decodeData} over its bytes and rejects the
+ * whole script if anything is off — including trailing bytes, which {@code deserialiseOrFail}
+ * reports rather than ignoring. Without this pass a crafted {@code con data} constant carrying a
+ * &gt;64-byte definite bytestring, an oversized bignum limb, a tag-102 index beyond {@code Word64},
+ * a text string, a float, or trailing garbage decoded and evaluated in bean while the network
+ * rejected the script.
+ *
+ * <p><b>The rule set, verbatim</b> — {@code plutus-core/plutus-core/src/PlutusCore/Data.hs:208-307}:
+ *
+ * <pre>
+ *   decodeData :: Decoder s Data
+ *   decodeData =
+ *     CBOR.peekTokenType &gt;&gt;= \case
+ *       CBOR.TypeUInt -&gt; I &lt;$&gt; CBOR.decodeInteger
+ *       CBOR.TypeUInt64 -&gt; I &lt;$&gt; CBOR.decodeInteger
+ *       CBOR.TypeNInt -&gt; I &lt;$&gt; CBOR.decodeInteger
+ *       CBOR.TypeNInt64 -&gt; I &lt;$&gt; CBOR.decodeInteger
+ *       CBOR.TypeInteger -&gt; I &lt;$&gt; decodeBoundedBigInteger
+ *       CBOR.TypeBytes -&gt; B &lt;$&gt; decodeBoundedBytes
+ *       CBOR.TypeBytesIndef -&gt; B . BSL.toStrict &lt;$&gt; decodeBoundedBytesIndef
+ *       CBOR.TypeListLen -&gt; decodeList
+ *       CBOR.TypeListLen64 -&gt; decodeList
+ *       CBOR.TypeListLenIndef -&gt; decodeList
+ *       CBOR.TypeMapLen -&gt; decodeMap
+ *       CBOR.TypeMapLen64 -&gt; decodeMap
+ *       CBOR.TypeMapLenIndef -&gt; decodeMap
+ *       CBOR.TypeTag -&gt; decodeConstr
+ *       CBOR.TypeTag64 -&gt; decodeConstr
+ *       t -&gt; fail ("Unrecognized value of type " ++ show t)
+ *
+ *   decodeBoundedBytes = do
+ *     b &lt;- CBOR.decodeBytes
+ *     unless (BS.length b &lt;= 64) $ fail "ByteString exceeds 64 bytes"
+ *     pure b
+ *
+ *   decodeBoundedBigInteger = do
+ *     tag &lt;- CBOR.decodeTag
+ *     bs &lt;- CBOR.peekTokenType &gt;&gt;= \case
+ *             CBOR.TypeBytes -&gt; decodeBoundedBytes
+ *             CBOR.TypeBytesIndef -&gt; BSL.toStrict &lt;$&gt; decodeBoundedBytesIndef
+ *             t -&gt; fail ("Bignum must contain a byte string, got: " ++ show t)
+ *     case tag of
+ *       2 -&gt; pure $ CBOR.uintegerFromBytes bs
+ *       3 -&gt; pure $ CBOR.nintegerFromBytes bs
+ *       t -&gt; fail ("Bignum tag must be one of 2 or 3, got: " ++ show t)
+ *
+ *   decodeConstr =
+ *     CBOR.decodeTag64 &gt;&gt;= \case
+ *       102 -&gt; decodeConstrExtended
+ *       t | 121 &lt;= t &amp;&amp; t &lt; 128 -&gt; Constr (fromIntegral t - 121) &lt;$&gt; decodeListOf decodeData
+ *       t | 1280 &lt;= t &amp;&amp; t &lt; 1401 -&gt; Constr ((fromIntegral t - 1280) + 7) &lt;$&gt; decodeListOf decodeData
+ *       t -&gt; fail ("Unrecognized tag " ++ show t)
+ *     where
+ *       decodeConstrExtended = do
+ *         len &lt;- CBOR.decodeListLenOrIndef
+ *         i &lt;- CBOR.decodeWord64
+ *         args &lt;- decodeListOf decodeData
+ *         case len of
+ *           Nothing -&gt; do
+ *             done &lt;- CBOR.decodeBreakOr
+ *             unless done $ fail "Expected exactly two elements"
+ *           Just n -&gt; unless (n == 2) $ fail "Expected exactly two elements"
+ *         pure $ Constr (fromIntegral i) args
+ * </pre>
+ *
+ * <p><b>Deliberately not canonicity-checking.</b> Upstream reads every header with cborg's plain
+ * {@code decodeListLenOrIndef}/{@code decodeMapLenOrIndef}/{@code decodeInteger} — there is no
+ * {@code decodeCanonical*} anywhere in {@code PlutusCore.Data} — so a non-minimal length header
+ * (e.g. the 8-byte form for a count of 3) is <em>accepted</em>, exactly as the -42 remediation
+ * established for the array path. Rejecting those would be a false-reject.
+ *
+ * <p><b>Failure class.</b> Raising from the flat decoder makes an invalid {@code Data} constant
+ * fail the script's decode, which {@code Phase2Validator} turns into a failed redeemer — the same
+ * shape upstream produces, where the flat decode failure fails the whole script deserialisation.
+ *
+ * <p><b>Why this is not wired in yet.</b> The enforcement site is {@code
+ * UplcFlatDecoder.decodeConstValue}'s {@code DATA} case (one call, marked there). Making that call
+ * moves the C1/DOS-01 adversarial vector's failure from <em>evaluation</em> to <em>decode</em>, and
+ * an existing regression pins that it must be caught at evaluation — {@code
+ * ledger-conway/src/test/java/com/zw3rk/bean/ledger/conway/regression/Regression_C1_phase2_fail_closed_on_adversarial_cbor.java:123-127}:
+ *
+ * <pre>
+ *   // Prove the failure is the length-guard rejection (i.e. the adversarial decodeCborByteString was
+ *   // actually reached and refused the ~2 GB allocation), not some unrelated eval error.
+ *   assertTrue(
+ *       r.errors().stream().anyMatch(e -&gt; e.contains("out of bounds")),
+ *       "expected the CBOR bytestring length-guard rejection, got: " + r.errors());
+ * </pre>
+ *
+ * That assertion exists deliberately, to keep the C1 regression from going vacuous. With decode-time
+ * validation the C1 vector never reaches {@code decodeCborByteString}, so the assertion fails while
+ * the test's actual subject (fail closed, {@code valid == false}, no escaping {@code
+ * OutOfMemoryError}) still holds. Resolving that — re-pointing the C1 anti-vacuity assertion at a
+ * vector that still reaches the length guard, or at the decode-time rejection — is an owner
+ * decision in another module, so the call is left unmade rather than the assertion re-baselined.
+ * Everything below is exercised directly by {@code
+ * Regression_ar2_25_con_data_constant_validation}.
+ */
+final class PlutusDataValidator {
+
+  private PlutusDataValidator() {}
+
+  /** Upstream's {@code decodeBoundedBytes} limit: {@code unless (BS.length b <= 64)}. */
+  private static final int MAX_LEAF_BYTES = 64;
+
+  /**
+   * Validate {@code cbor} as one complete Plutus {@code Data} value with nothing after it.
+   *
+   * @throws IllegalArgumentException if the bytes are not a well-formed {@code Data} encoding
+   */
+  static void validate(byte[] cbor) {
+    int[] pos = {0};
+    validateValue(cbor, pos, 0);
+    if (pos[0] != cbor.length) {
+      // deserialiseOrFail reports leftover input as a failure, so a `con data` constant whose flat
+      // payload carries anything after the Data is rejected upstream too.
+      throw new IllegalArgumentException(
+          "data: " + (cbor.length - pos[0]) + " trailing byte(s) after the Data value");
+    }
+  }
+
+  private static void validateValue(byte[] b, int[] pos, int depth) {
+    if (depth > BuiltinCbor.MAX_DATA_DEPTH) {
+      throw new IllegalArgumentException(
+          "data: CBOR nesting exceeds " + BuiltinCbor.MAX_DATA_DEPTH);
+    }
+    int initial = readByte(b, pos, "value");
+    int major = initial >> 5;
+    int additional = initial & 0x1F;
+    switch (major) {
+      case 0, 1 -> skipDefiniteHeaderValue(b, pos, additional); // TypeUInt/TypeNInt (+64 forms)
+      case 2 -> validateBoundedBytes(b, pos, additional);
+      case 4 -> validateSequence(b, pos, additional, depth, 1); // list: one Data per item
+      case 5 -> validateSequence(b, pos, additional, depth, 2); // map: a key and a value per item
+      case 6 -> validateTagged(b, pos, additional, depth);
+      default ->
+          // major 3 = text string, major 7 = simple/float/bool/null: upstream's peekTokenType
+          // catch-all `fail ("Unrecognized value of type " ++ show t)`.
+          throw new IllegalArgumentException(
+              "data: CBOR major type " + major + " is not a Plutus Data value");
+    }
+  }
+
+  /** A definite-length bytestring (≤64 bytes) or an indefinite one whose chunks are each ≤64. */
+  private static void validateBoundedBytes(byte[] b, int[] pos, int additional) {
+    if (additional == 31) {
+      // decodeBoundedBytesIndef: a sequence of definite chunks, each itself size-checked.
+      while (true) {
+        int next = readByte(b, pos, "bytestring chunk");
+        if (next == 0xFF) {
+          return;
+        }
+        if ((next >> 5) != 2) {
+          throw new IllegalArgumentException(
+              "data: indefinite-length bytestring chunk is not a bytestring");
+        }
+        int chunkAdditional = next & 0x1F;
+        if (chunkAdditional == 31) {
+          throw new IllegalArgumentException("data: nested indefinite-length bytestring chunk");
+        }
+        requireBoundedChunk(b, pos, chunkAdditional);
+      }
+    }
+    requireBoundedChunk(b, pos, additional);
+  }
+
+  private static void requireBoundedChunk(byte[] b, int[] pos, int additional) {
+    long len = definiteLength(b, pos, additional);
+    if (len > MAX_LEAF_BYTES) {
+      throw new IllegalArgumentException("data: ByteString exceeds 64 bytes (" + len + ")");
+    }
+    advance(b, pos, len, "bytestring payload");
+  }
+
+  /**
+   * A list ({@code itemsPerEntry == 1}) or map ({@code itemsPerEntry == 2}) of {@code Data}.
+   * Definite forms must carry exactly the declared count; indefinite forms must reach a break —
+   * upstream's {@code decodeSequenceLenN} / {@code decodeSequenceLenIndef}.
+   */
+  private static void validateSequence(
+      byte[] b, int[] pos, int additional, int depth, int itemsPerEntry) {
+    if (additional == 31) {
+      while (true) {
+        if (pos[0] >= b.length) {
+          throw new IllegalArgumentException(
+              "data: indefinite-length sequence is not terminated by a break");
+        }
+        if ((b[pos[0]] & 0xFF) == 0xFF) {
+          pos[0]++;
+          return;
+        }
+        for (int i = 0; i < itemsPerEntry; i++) {
+          validateValue(b, pos, depth + 1);
+        }
+      }
+    }
+    long n = definiteLength(b, pos, additional);
+    if (n < 0) {
+      throw new IllegalArgumentException("data: sequence length exceeds the signed 64-bit bound");
+    }
+    for (long i = 0; i < n; i++) {
+      for (int k = 0; k < itemsPerEntry; k++) {
+        validateValue(b, pos, depth + 1);
+      }
+    }
+  }
+
+  /** A CBOR tag: bignum (2/3) or a Constr tag (121-127, 1280-1400, 102). */
+  private static void validateTagged(byte[] b, int[] pos, int additional, int depth) {
+    if (additional == 31) {
+      throw new IllegalArgumentException("data: indefinite-length CBOR tag");
+    }
+    long tag = definiteLength(b, pos, additional);
+    if (tag == 2 || tag == 3) {
+      int inner = readByte(b, pos, "bignum payload");
+      if ((inner >> 5) != 2) {
+        throw new IllegalArgumentException("data: Bignum must contain a byte string");
+      }
+      validateBoundedBytes(b, pos, inner & 0x1F);
+      return;
+    }
+    if ((tag >= 121 && tag < 128) || (tag >= 1280 && tag < 1401)) {
+      int header = readByte(b, pos, "Constr fields");
+      if ((header >> 5) != 4) {
+        throw new IllegalArgumentException("data: Constr fields must be a CBOR array");
+      }
+      validateSequence(b, pos, header & 0x1F, depth, 1);
+      return;
+    }
+    if (tag == 102) {
+      // decodeConstrExtended: [ i, args ] — exactly two elements, i a Word64.
+      int header = readByte(b, pos, "general Constr");
+      if ((header >> 5) != 4) {
+        throw new IllegalArgumentException("data: general Constr must be a CBOR array");
+      }
+      int arrAdditional = header & 0x1F;
+      boolean indefinite = arrAdditional == 31;
+      if (!indefinite) {
+        long n = definiteLength(b, pos, arrAdditional);
+        if (n != 2) {
+          throw new IllegalArgumentException("data: Expected exactly two elements, got " + n);
+        }
+      }
+      // `CBOR.decodeWord64`: an unsigned integer in [0, 2^64). A negative integer, a bignum or any
+      // other token fails — so a tag-102 index beyond Word64 is a decode error, not a big Constr
+      // tag.
+      int idxInitial = readByte(b, pos, "general Constr index");
+      if ((idxInitial >> 5) != 0) {
+        throw new IllegalArgumentException(
+            "data: general Constr index must be an unsigned 64-bit integer");
+      }
+      skipDefiniteHeaderValue(b, pos, idxInitial & 0x1F);
+      int argsHeader = readByte(b, pos, "general Constr fields");
+      if ((argsHeader >> 5) != 4) {
+        throw new IllegalArgumentException("data: general Constr fields must be a CBOR array");
+      }
+      validateSequence(b, pos, argsHeader & 0x1F, depth, 1);
+      if (indefinite) {
+        int brk = readByte(b, pos, "general Constr break");
+        if (brk != 0xFF) {
+          throw new IllegalArgumentException("data: Expected exactly two elements");
+        }
+      }
+      return;
+    }
+    throw new IllegalArgumentException("data: Unrecognized tag " + tag);
+  }
+
+  /**
+   * Consume the value that the {@code additional} bits of an already-read initial byte introduce,
+   * for the header-only major types (unsigned/negative integer, tag). {@code additional} 28-30 is
+   * not a valid CBOR encoding; 31 is indefinite and never valid here.
+   */
+  private static void skipDefiniteHeaderValue(byte[] b, int[] pos, int additional) {
+    definiteLength(b, pos, additional);
+  }
+
+  /** Read a definite CBOR argument (the {@code additional} bits and any following length bytes). */
+  private static long definiteLength(byte[] b, int[] pos, int additional) {
+    if (additional < 24) {
+      return additional;
+    }
+    int width =
+        switch (additional) {
+          case 24 -> 1;
+          case 25 -> 2;
+          case 26 -> 4;
+          case 27 -> 8;
+          default -> throw new IllegalArgumentException("data: invalid CBOR argument encoding");
+        };
+    long v = 0;
+    for (int i = 0; i < width; i++) {
+      v = (v << 8) | readByte(b, pos, "CBOR argument");
+    }
+    return v;
+  }
+
+  private static int readByte(byte[] b, int[] pos, String what) {
+    if (pos[0] >= b.length) {
+      throw new IllegalArgumentException("data: end of input reading " + what);
+    }
+    return b[pos[0]++] & 0xFF;
+  }
+
+  private static void advance(byte[] b, int[] pos, long n, String what) {
+    if (n < 0 || pos[0] + n > b.length) {
+      throw new IllegalArgumentException("data: end of input reading " + what);
+    }
+    pos[0] += (int) n;
+  }
+}

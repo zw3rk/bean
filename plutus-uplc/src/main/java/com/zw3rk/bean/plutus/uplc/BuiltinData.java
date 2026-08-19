@@ -79,10 +79,25 @@ final class BuiltinData {
     return new UplcAst.Const.ByteStringValue(bs);
   }
 
-  static UplcAst.Const constrData(List<UplcAst.Const> args) {
+  /**
+   * {@code constrData i [Data] -> Data}. The constructor index's type is <b>semantics-variant
+   * keyed</b> upstream: an unbounded {@code Integer} before van Rossem, a {@code Word64} from van
+   * Rossem on — see {@link CostModelFromFlat.CostModelTemplate#constrDataIndexMustFitWord64()} for
+   * the pinned source. bean rejected every negative index unconditionally, which false-rejected a
+   * script the deployed chain evaluates, and accepted indices at or above {@code 2^64}, which van
+   * Rossem's {@code Word64} unlifting refuses.
+   */
+  static UplcAst.Const constrData(
+      List<UplcAst.Const> args, CostModelFromFlat.CostModelTemplate variant) {
     Builtins.checkArgCount(Builtins.builtinName("constrData"), args, 2);
     var tag = Builtins.getInteger(args, 0, "constrData");
     var list = Builtins.getProtoList(args, 1, "constrData");
+
+    if (variant.constrDataIndexMustFitWord64()
+        && (tag.signum() < 0 || tag.bitLength() > 64)) {
+      throw new CekMachine.CekException(
+          "constrData: constructor index must fit an unsigned 64-bit integer, got " + tag);
+    }
 
     // Validate that list elements are Data values
     for (int i = 0; i < list.elements().size(); i++) {

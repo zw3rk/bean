@@ -49,9 +49,18 @@ final class BuiltinBls {
     return new UplcAst.Const.Bls12_381_G1_Element(Bls12381.g1Neg(g1Elem(args, 0)));
   }
 
-  static UplcAst.Const blsG1ScalarMul(List<UplcAst.Const> args) {
+  static UplcAst.Const blsG1ScalarMul(
+      List<UplcAst.Const> args, CostModelFromFlat.CostModelTemplate variant) {
     Builtins.checkArgCount(Builtins.builtinName("bls12_381_G1_scalarMul"), args, 2);
     BigInteger s = Builtins.getInteger(args, 0, "bls12_381_G1_scalarMul");
+    // AR2-07: the 512-byte scalar bound is variant-keyed upstream (scalarMulE for the "ensurable"
+    // variants D/E = PV>=11, the unbounded scalarMul before that) — see
+    // CostModelTemplate.scalarMulEnforcesScalarBound() for the pinned source. blst reduces the
+    // scalar modulo the group order, so without the check an out-of-bound scalar SUCCEEDS where
+    // van Rossem fails it.
+    if (variant.scalarMulEnforcesScalarBound()) {
+      checkMsmScalarBound(s, "bls12_381_G1_scalarMul");
+    }
     return new UplcAst.Const.Bls12_381_G1_Element(Bls12381.g1ScalarMul(g1Elem(args, 1), s));
   }
 
@@ -93,9 +102,15 @@ final class BuiltinBls {
     return new UplcAst.Const.Bls12_381_G2_Element(Bls12381.g2Neg(g2Elem(args, 0)));
   }
 
-  static UplcAst.Const blsG2ScalarMul(List<UplcAst.Const> args) {
+  static UplcAst.Const blsG2ScalarMul(
+      List<UplcAst.Const> args, CostModelFromFlat.CostModelTemplate variant) {
     Builtins.checkArgCount(Builtins.builtinName("bls12_381_G2_scalarMul"), args, 2);
     BigInteger s = Builtins.getInteger(args, 0, "bls12_381_G2_scalarMul");
+    // AR2-07 — see blsG1ScalarMul; upstream G2.scalarMulE carries the identical bound
+    // (PlutusCore/Crypto/BLS12_381/G2.hs:95-99).
+    if (variant.scalarMulEnforcesScalarBound()) {
+      checkMsmScalarBound(s, "bls12_381_G2_scalarMul");
+    }
     return new UplcAst.Const.Bls12_381_G2_Element(Bls12381.g2ScalarMul(g2Elem(args, 1), s));
   }
 
@@ -124,30 +139,53 @@ final class BuiltinBls {
         Bls12381.g2Uncompress(Builtins.getByteString(args, 0, "bls12_381_G2_uncompress")));
   }
 
+  /**
+   * Unlift argument {@code idx} as a <b>tagged</b> {@code bls12_381_G1_element}.
+   *
+   * <p>AR2-07: a raw {@code bytestring} is NOT accepted. Upstream unlifts every BLS argument
+   * through the tagged {@code DefaultUni} type, and {@code readKnownConstant}
+   * ({@code IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4},
+   * {@code plutus-core/plutus-core/src/PlutusCore/Builtin/KnownType.hs:310-323}) compares the
+   * expected tag with the actual one and fails the evaluation when they differ:
+   *
+   * <pre>
+   *   case uniExp `geqL` uniAct of
+   *     EvaluationSuccess Refl -&gt; pure x
+   *     EvaluationFailure -&gt;
+   *       throwError . BuiltinUnliftingEvaluationError $ typeMismatchError uniExp uniAct
+   * </pre>
+   *
+   * The only way to obtain a G1/G2 element on-chain is {@code bls12_381_G*_uncompress}, which
+   * validates the encoding, curve membership AND subgroup membership; upstream additionally
+   * refuses to flat-decode a G1/G2 constant at all ({@code PlutusCore/Crypto/BLS12_381/G1.hs:75-79}
+   * — {@code decode = fail "Flat decoding is not supported for objects of type
+   * bls12_381_G1_element…"}). Accepting a bytestring here let a crafted script hand 48/96 raw bytes
+   * straight to blst and skip that gate — accept-invalid at every protocol version from PV9 on
+   * (bean's own {@code builtins-introduced-in.txt} puts the BLS family in PlutusV3 from Chang).
+   */
   private static byte[] g1Elem(List<UplcAst.Const> args, int idx) {
     var a = args.get(idx);
     if (a instanceof UplcAst.Const.Bls12_381_G1_Element g1) return g1.compressed();
-    if (a instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
-    throw new IllegalArgumentException("arg " + idx + " must be G1 element or bytestring");
+    throw new IllegalArgumentException(
+        "arg " + idx + " must be a bls12_381_G1_element, got " + a.getClass().getSimpleName());
   }
 
+  /** Unlift argument {@code idx} as a tagged {@code bls12_381_G2_element} — see {@link #g1Elem}. */
   private static byte[] g2Elem(List<UplcAst.Const> args, int idx) {
     var a = args.get(idx);
     if (a instanceof UplcAst.Const.Bls12_381_G2_Element g2) return g2.compressed();
-    if (a instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
     throw new IllegalArgumentException(
-        "arg " + idx + " must be G2 element or bytestring, got " + a.getClass().getSimpleName());
+        "arg " + idx + " must be a bls12_381_G2_element, got " + a.getClass().getSimpleName());
   }
 
   private static byte[] getBlsG1Element(List<UplcAst.Const> args, int idx, String name) {
     var arg = args.get(idx);
     if (arg instanceof UplcAst.Const.Bls12_381_G1_Element g1) return g1.compressed();
-    if (arg instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
     throw new IllegalArgumentException(
         name
             + ": argument "
             + idx
-            + " must be Bls12_381_G1_Element or ByteStringValue, got "
+            + " must be Bls12_381_G1_Element, got "
             + arg.getClass().getSimpleName());
   }
 
@@ -257,25 +295,26 @@ final class BuiltinBls {
         name + ": expected integer scalar, got " + c.getClass().getSimpleName());
   }
 
+  // The multi-scalar-mul element accessors: tagged constants only, exactly as g1Elem/g2Elem
+  // (AR2-07). The list literal `(con (list bls12_381_G1_element) [0x…])` now yields TAGGED elements
+  // straight from UplcParser, so the textual corpus reaches these unchanged.
+
   private static byte[] constG1(UplcAst.Const c, String name) {
     if (c instanceof UplcAst.Const.Bls12_381_G1_Element g) return g.compressed();
-    if (c instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
     throw new CekMachine.CekException(
-        name + ": expected G1 element, got " + c.getClass().getSimpleName());
+        name + ": expected a bls12_381_G1_element, got " + c.getClass().getSimpleName());
   }
 
   private static byte[] constG2(UplcAst.Const c, String name) {
     if (c instanceof UplcAst.Const.Bls12_381_G2_Element g) return g.compressed();
-    if (c instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
     throw new CekMachine.CekException(
-        name + ": expected G2 element, got " + c.getClass().getSimpleName());
+        name + ": expected a bls12_381_G2_element, got " + c.getClass().getSimpleName());
   }
 
   private static byte[] mlResultBytes(List<UplcAst.Const> args, int idx) {
     var arg = args.get(idx);
     if (arg instanceof UplcAst.Const.Bls12_381_MlResult mr) return mr.bytes();
-    if (arg instanceof UplcAst.Const.ByteStringValue bs) return bs.bytes();
     throw new IllegalArgumentException(
-        "arg " + idx + " must be MlResult or bytestring, got " + arg.getClass().getSimpleName());
+        "arg " + idx + " must be a bls12_381_MlResult, got " + arg.getClass().getSimpleName());
   }
 }

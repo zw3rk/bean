@@ -105,6 +105,29 @@ public final class UplcFlatDecoder {
     r.language = language;
     r.protocolMajor = protocolMajor;
     UplcAst.Version version = decodeVersion(r);
+    // AR2-05: the declared PLC language version must be one this ledger language ENABLES at this
+    // protocol version. Upstream checks exactly this in `mkTermToEvaluate`
+    // (PlutusLedgerApi/Common/Eval.hs:118-121, `v `Set.member` plcVersionsAvailableIn ll pv` →
+    // PlutusCoreLanguageNotAvailableError), and its own Note [Checking the Plutus Core language
+    // version] (Eval.hs:311-316) records that this makes it a PHASE-2 failure — which is precisely
+    // what throwing here yields, because Phase2Validator runs the decode inside the per-redeemer
+    // try/catch. Ungated (language == null) this is the tooling path, exactly as for builtins.
+    // Without it a script declaring 2.0.0 / 0.0.0 / 999.0.0 — rejected upstream at every protocol
+    // version — decoded and evaluated in bean, and a V1/V2 1.1.0 script was additionally granted
+    // Constr/Case on a pre-vanRossem chain. See PlcVersionAvailability for the pinned table.
+    if (language != null && !PlcVersionAvailability.isAvailable(version, language, protocolMajor)) {
+      throw new IllegalArgumentException(
+          "flat: Plutus Core language version "
+              + version.major()
+              + "."
+              + version.minor()
+              + "."
+              + version.patch()
+              + " is not available in language "
+              + language
+              + " at protocol version "
+              + protocolMajor);
+    }
     // Term decoding is version-sensitive (Constr/Case are 1.1.0+), so publish the header version on
     // the reader before descending. Reading it and then discarding it let the on-chain path accept
     // sums-of-products terms in a 1.0.0 program that cardano-node rejects.
@@ -259,10 +282,26 @@ public final class UplcFlatDecoder {
   // ---- Version --------------------------------------------------------------
 
   private static UplcAst.Version decodeVersion(FlatReader r) {
-    int major = (int) r.readNaturalLong();
-    int minor = (int) r.readNaturalLong();
-    int patch = (int) r.readNaturalLong();
-    return new UplcAst.Version(major, minor, patch);
+    return new UplcAst.Version(
+        versionComponent(r, "major"), versionComponent(r, "minor"), versionComponent(r, "patch"));
+  }
+
+  /**
+   * Read one version component, bounding it BEFORE the narrowing cast. Upstream's {@code
+   * PlutusCore.Version} carries three unbounded {@code Natural}s (Version.hs:44-45), so a component
+   * above {@code Integer.MAX_VALUE} is a version upstream simply never admits — but {@code (int)}
+   * narrowing WRAPS it: {@code 4294967297.1.0} became {@code 1.1.0}, which both flipped the
+   * Constr/Case gate open and (post-AR2-05) would have satisfied the availability check for a
+   * version upstream rejects. Failing closed on the range keeps a wrapped component from ever
+   * becoming an accepted version — the same discipline {@code decodeBuiltinIndex} applies to the
+   * builtin tag.
+   */
+  private static int versionComponent(FlatReader r, String which) {
+    long v = r.readNaturalLong(); // already fails closed above 63 bits
+    if (v > Integer.MAX_VALUE) {
+      throw new IllegalArgumentException("flat: version " + which + " component too large: " + v);
+    }
+    return (int) v;
   }
 
   // ---- Term -----------------------------------------------------------------
@@ -452,6 +491,13 @@ public final class UplcFlatDecoder {
                     new String(readChunkedBytes(r), java.nio.charset.StandardCharsets.UTF_8));
             case UNIT -> new UplcAst.Const.UnitValue();
             case BOOL -> new UplcAst.Const.BoolValue(r.readBit() == 1);
+            // AR2-25 (NOT YET ENFORCED — see PlutusDataValidator's "Why this is not wired in"):
+            // upstream validates a `con data` constant's CBOR right here, at flat decode. bean
+            // stores it raw and only looks when a un*Data builtin does. The one-line enforcement is
+            //     byte[] d = readChunkedBytes(r);
+            //     PlutusDataValidator.validate(d);           // <- the missing call
+            //     yield new UplcAst.Const.DataValue(d);
+            // and it is blocked by an existing ledger-conway regression, quoted in that class.
             case DATA -> new UplcAst.Const.DataValue(readChunkedBytes(r)); // CBOR bytes
             case G1 -> new UplcAst.Const.Bls12_381_G1_Element(readChunkedBytes(r));
             case G2 -> new UplcAst.Const.Bls12_381_G2_Element(readChunkedBytes(r));

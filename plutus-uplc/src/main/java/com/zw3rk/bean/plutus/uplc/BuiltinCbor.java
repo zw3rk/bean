@@ -235,9 +235,13 @@ final class BuiltinCbor {
     // large index (e.g. 2^64-1) reaches the general (tag-102) branch instead of overflowing a
     // signed Java long (2^64-1 -> -1, which wrongly tripped the "negative tag" guard and broke the
     // round trip of node-produced data). See Regression_unconstrdata_word64_tag.
-    if (tag.signum() < 0) {
-      throw new IllegalArgumentException("constrData: negative tag not allowed");
-    }
+    // A NEGATIVE index is legal for the pre-vanRossem denotation (see BuiltinData.constrData): it
+    // takes the general (tag-102) form, whose index upstream writes with `CBOR.encodeInteger i`
+    // when it does not fit a Word64 (Data.hs:151-160). The caller decides whether a negative index
+    // is admissible at all; this encoder only has to place it in the right form. (Note the general
+    // form of a negative index does NOT round-trip through decodeData — upstream calls that a
+    // "soft failure" in the same comment — so `serialiseData` output of such a Constr is
+    // deliberately not re-readable, on either side.)
 
     // Calculate total size
     int argsCborLen = 0;
@@ -245,8 +249,8 @@ final class BuiltinCbor {
       argsCborLen += ((UplcAst.Const.DataValue) arg).cbor().length;
     }
 
-    if (tag.compareTo(SEVEN) < 0) {
-      // Compact: tag 121+t, then array of args. t < 7, so the int cast is safe.
+    if (tag.signum() >= 0 && tag.compareTo(SEVEN) < 0) {
+      // Compact: tag 121+t, then array of args. 0 <= t < 7, so the int cast is safe.
       int t = tag.intValueExact();
       int arrayHeaderSize = headerSize(args.elements().size());
       byte[] cbor = new byte[2 + arrayHeaderSize + argsCborLen];
@@ -256,7 +260,7 @@ final class BuiltinCbor {
       pos = encodeCborHeader(cbor, pos, 4, args.elements().size()); // array
       copyDataCbor(cbor, pos, args);
       return cbor;
-    } else if (tag.compareTo(ONE_TWENTY_EIGHT) < 0) {
+    } else if (tag.signum() >= 0 && tag.compareTo(ONE_TWENTY_EIGHT) < 0) {
       // Alternative: tag 1280+(t-7) as 2-byte tag (0xD9). 7 <= t < 128, so the int cast is safe.
       int t = tag.intValueExact();
       int cborTag = 1280 + (t - 7);
@@ -388,10 +392,11 @@ final class BuiltinCbor {
    *
    * <p>The single definite-length unroll the Data codec shares, so the 24/25/26/27 cursor advance
    * and the bounds guard live in exactly one place (the prior per-method copies had subtly
-   * divergent guards — an off-by-one hazard in a consensus-critical decoder). The deliberately
-   * narrower unrolls — {@code decodeCborConstr}'s tag and {@code decodeCborArrayElements}' count
-   * cap at 26 bytes, and {@code readCborLength} is lenient on truncation — keep their own form:
-   * routing them here would widen what they accept.
+   * divergent guards — an off-by-one hazard in a consensus-critical decoder). The Constr TAG reads
+   * in {@code decodeCborConstr} and {@code classifyData} now route here too: upstream reads tags
+   * with {@code CBOR.decodeTag64}, so their old 2-/4-byte caps false-rejected the wider — legal,
+   * non-canonical — forms. {@code decodeCborArrayElements}' count unroll and the truncation-lenient
+   * {@code readCborLength} keep their own form.
    */
   private static long decodeCborLength(byte[] data, int[] posRef, int additional) {
     int pos = posRef[0];
@@ -504,25 +509,18 @@ final class BuiltinCbor {
           "unConstrData: expected tagged CBOR, got major type " + majorType);
     }
 
-    // Read tag value
+    // Read the tag value at any definite width — upstream uses `CBOR.decodeTag64`
+    // (Data.hs:288), which accepts the 8-byte form as well. A tag in [2^63, 2^64) comes back as a
+    // negative long and matches no Data tag range, so it lands on the "not a constructor" verdict
+    // below, i.e. upstream's `fail ("Unrecognized tag " ++ show t)`.
     long tag;
-    if (additional < 24) {
-      tag = additional;
-    } else if (additional == 24 && pos < cbor.length) {
-      tag = cbor[pos++] & 0xFF;
-    } else if (additional == 25 && pos + 1 < cbor.length) {
-      tag = ((cbor[pos] & 0xFF) << 8) | (cbor[pos + 1] & 0xFF);
-      pos += 2;
-    } else if (additional == 26 && pos + 3 < cbor.length) {
-      tag =
-          ((long) (cbor[pos] & 0xFF) << 24)
-              | ((long) (cbor[pos + 1] & 0xFF) << 16)
-              | ((long) (cbor[pos + 2] & 0xFF) << 8)
-              | (cbor[pos + 3] & 0xFF);
-      pos += 4;
-    } else {
+    int[] tagPos = {pos};
+    try {
+      tag = decodeCborLength(cbor, tagPos, additional);
+    } catch (RuntimeException e) {
       throw new IllegalArgumentException("unConstrData: invalid tag encoding");
     }
+    pos = tagPos[0];
 
     // The Plutus Data Constr index is an arbitrary-precision Integer (the node keeps it unbounded),
     // so it must stay a BigInteger end-to-end. The general (tag-102) form can carry an index up to
@@ -588,13 +586,40 @@ final class BuiltinCbor {
       int[] lenRef = {pos};
       numPairs = decodeCborLength(cbor, lenRef, additional);
       pos = lenRef[0];
+      // AR2-24: >= 2^63 pairs wraps negative as a long, which would make the loop below run zero
+      // times and return an EMPTY map — `0x5b FFFFFFFFFFFFFFFF` decoding as `Map []`. The array
+      // path already refuses this (see decodeCborArrayElements); the map path did not.
+      if (numPairs < 0) {
+        throw new IllegalArgumentException("unMapData: map length exceeds the signed 64-bit bound");
+      }
     }
 
     List<UplcAst.Const> pairList = new ArrayList<>();
-    for (long i = 0; i < numPairs && pos < cbor.length; i++) {
+    boolean sawBreak = false;
+    for (long i = 0; i < numPairs; i++) {
+      // AR2-24: running out of input mid-map is a DECODE FAILURE, not a short map. Upstream reads a
+      // definite-length map with `decodeSequenceLenN … n decodePair`
+      // (IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4,
+      // plutus-core/plutus-core/src/PlutusCore/Data.hs:277-283), which runs the pair decoder
+      // exactly n times and fails on end-of-input; the indefinite form uses
+      // `decodeSequenceLenIndef`, which requires the break. bean's loop carried
+      // `&& pos < cbor.length`, so a map header promising N pairs over truncated bytes silently
+      // yielded fewer — the same silent-truncation class the array path closed under -42.
+      if (pos >= cbor.length) {
+        if (additional == 31) {
+          throw new IllegalArgumentException(
+              "unMapData: indefinite-length map is not terminated by a break");
+        }
+        throw new IllegalArgumentException(
+            "unMapData: map claims "
+                + numPairs
+                + " pairs but the data ends after "
+                + pairList.size());
+      }
       // Check for break in indefinite-length map
       if (additional == 31 && (cbor[pos] & 0xFF) == 0xFF) {
         pos++;
+        sawBreak = true;
         break;
       }
 
@@ -617,6 +642,10 @@ final class BuiltinCbor {
       pairList.add(
           new UplcAst.Const.ProtoPair(
               new UplcAst.Const.DataValue(keyCbor), new UplcAst.Const.DataValue(valCbor)));
+    }
+    if (additional == 31 && !sawBreak) {
+      throw new IllegalArgumentException(
+          "unMapData: indefinite-length map is not terminated by a break");
     }
 
     return new UplcAst.Const.ProtoList(pairList);
@@ -648,9 +677,15 @@ final class BuiltinCbor {
         byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, pos);
         elements.add(new UplcAst.Const.DataValue(itemCbor));
       }
-      if (pos < cbor.length && (cbor[pos] & 0xFF) == 0xFF) {
-        pos++; // skip break
+      // AR2-24: the break is MANDATORY. Upstream decodes an indefinite list with
+      // `decodeSequenceLenIndef` (Data.hs:271-275), which terminates only on a break token and
+      // fails on end-of-input; bean returned the prefix it had managed to read, so a truncated
+      // indefinite list silently became a shorter list a script could destructure.
+      if (pos >= cbor.length || (cbor[pos] & 0xFF) != 0xFF) {
+        throw new IllegalArgumentException(
+            "unListData: indefinite-length array is not terminated by a break");
       }
+      pos++; // skip break
     } else {
       // decodeCborArrayElements re-reads the array header itself, so pass its
       // position (0), not the position past it.
@@ -661,8 +696,12 @@ final class BuiltinCbor {
   }
 
   private static List<UplcAst.Const> decodeCborArrayElements(byte[] cbor, int pos) {
+    // AR2-24: no array header at all is a decode failure, not an empty field list. `d8 79` (tag
+    // 121) with nothing after it decoded as `Constr 0 []` — a Constr a script could destructure,
+    // conjured out of two bytes. Upstream's decodeConstr runs `decodeListOf decodeData`
+    // unconditionally (Data.hs:286-296) and fails on end-of-input.
     if (pos >= cbor.length) {
-      return List.of();
+      throw new IllegalArgumentException("expected CBOR array but the data ends");
     }
     int initial = cbor[pos++] & 0xFF;
     int majorType = initial >> 5;
@@ -686,8 +725,10 @@ final class BuiltinCbor {
         byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, pos);
         elems.add(new UplcAst.Const.DataValue(itemCbor));
       }
-      if (pos < cbor.length && (cbor[pos] & 0xFF) == 0xFF) {
-        // skip break
+      // AR2-24: the break is mandatory — see decodeCborList.
+      if (pos >= cbor.length || (cbor[pos] & 0xFF) != 0xFF) {
+        throw new IllegalArgumentException(
+            "indefinite-length CBOR array is not terminated by a break");
       }
       return elems;
     } else if (additional == 24 && pos < cbor.length) {
@@ -801,17 +842,21 @@ final class BuiltinCbor {
         // Read the CBOR tag value (inline for ai<24, 1-byte for 24, 2-byte for 25).
         // Plutus Data uses: tag 2/3 = bignum integer; tags 121-127 / 1280-1400 /
         // 102 = Constr. (There are NO "iData/bData/list/mapData wrapper" tags.)
+        // Every definite tag width, not just 1 and 2 bytes: upstream reads the tag with
+        // `CBOR.decodeTag64` (Data.hs:288), i.e. cborg's plain decoder, which accepts the 4- and
+        // 8-byte forms too. Refusing them was a FALSE REJECT — `da 00000079 80` is `Constr 0 []`
+        // upstream and threw here — the same non-canonical-header direction the -42 remediation
+        // settled for array lengths.
         long tag;
-        if (additional < 24) {
-          tag = additional;
-        } else if (additional == 24 && cbor.length > 1) {
-          tag = cbor[1] & 0xFF;
-        } else if (additional == 25 && cbor.length > 2) {
-          tag = ((long) (cbor[1] & 0xFF) << 8) | (cbor[2] & 0xFF);
-        } else {
+        try {
+          tag = decodeCborLength(cbor, new int[] {1}, additional);
+        } catch (RuntimeException e) {
           throw new CekMachine.CekException(
               "classifyData: truncated/unrecognised CBOR tag encoding is not a valid Data shape");
         }
+        // An 8-byte tag in [2^63, 2^64) comes back as a negative long. No such tag is a Data tag,
+        // so it falls through to the "not a valid Data Constr/bignum tag" verdict below — which is
+        // exactly upstream's `fail ("Unrecognized tag " ++ show t)`.
         if (tag == 2 || tag == 3) {
           yield 4; // bignum → integer
         }

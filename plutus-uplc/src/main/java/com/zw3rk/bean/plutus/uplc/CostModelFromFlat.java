@@ -145,6 +145,92 @@ public final class CostModelFromFlat {
     }
 
     /**
+     * Whether {@code bls12_381_G{1,2}_scalarMul} enforces the 512-byte scalar bound (upstream
+     * {@code msmScalarOutOfBounds}) rather than silently reducing the scalar modulo the group
+     * order. Like {@link #consByteStringWrapsByte()} this is a <em>semantics</em> property keyed to
+     * the same {@code BuiltinSemanticsVariant} upstream selects on — upstream {@code ensurable}.
+     *
+     * <p>Verbatim from {@code IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4},
+     * {@code plutus-core/plutus-core/src/PlutusCore/Default/Builtins.hs:1893-1909}:
+     *
+     * <pre>
+     *   toBuiltinMeaning semvar Bls12_381_G1_scalarMul
+     *     | ensurable semvar =
+     *         let bls12_381_G1_scalarMulD
+     *               :: Integer -&gt; BLS12_381.G1.Element -&gt; BuiltinResult BLS12_381.G1.Element
+     *             bls12_381_G1_scalarMulD = BLS12_381.G1.scalarMulE
+     *         ...
+     *     | otherwise =
+     *         let bls12_381_G1_scalarMulD :: Integer -&gt; BLS12_381.G1.Element -&gt; BLS12_381.G1.Element
+     *             bls12_381_G1_scalarMulD = BLS12_381.G1.scalarMul
+     * </pre>
+     *
+     * with ({@code Builtins.hs:2725-2730})
+     *
+     * <pre>
+     *   ensurable :: BuiltinSemanticsVariant DefaultFun -&gt; Bool
+     *   ensurable = \case
+     *     DefaultFunSemanticsVariantD -&gt; True
+     *     DefaultFunSemanticsVariantE -&gt; True
+     *     _ -&gt; False
+     * </pre>
+     *
+     * and ({@code PlutusCore/Crypto/BLS12_381/G1.hs:107-115})
+     *
+     * <pre>
+     *   scalarMul :: Integer -&gt; Element -&gt; Element
+     *   scalarMul = coerce $ flip (BlstBindings.blsMult @BlstBindings.Curve1)
+     *
+     *   scalarMulE :: Integer -&gt; Element -&gt; BuiltinResult Element
+     *   scalarMulE x
+     *     | msmScalarOutOfBounds x = const $ fail "Scalar exceeds 512-byte bound for G1.scalarMul"
+     *     | otherwise = pure . (coerce . flip (BlstBindings.blsMult @BlstBindings.Curve1) $ x)
+     * </pre>
+     *
+     * <p>So the bound is <b>van Rossem and later only</b> (variants D/E = PV≥11). Applying it
+     * earlier would false-reject a script the deployed chain evaluates — the mirror-image error of
+     * not applying it at all. (AR2-07.)
+     */
+    public boolean scalarMulEnforcesScalarBound() {
+      return switch (this) {
+        case VARIANT_A, VARIANT_B, VARIANT_C -> false; // ensurable = False → BLS12_381.G*.scalarMul
+        case VARIANT_D, VARIANT_E -> true; // ensurable = True → BLS12_381.G*.scalarMulE
+      };
+    }
+
+    /**
+     * Whether {@code constrData}'s constructor index is unlifted as a {@code Word64} (so a negative
+     * or {@code >= 2^64} index fails evaluation) rather than as an unbounded {@code Integer}.
+     *
+     * <p>The same upstream {@code ensurable} switch quoted on {@link #scalarMulEnforcesScalarBound()}
+     * — {@code IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4}, {@code
+     * plutus-core/plutus-core/src/PlutusCore/Default/Builtins.hs:1737-1751}:
+     *
+     * <pre>
+     *   toBuiltinMeaning semvar ConstrData
+     *     | ensurable semvar =
+     *         let constrDataD :: Word64 -&gt; [Data] -&gt; Data
+     *             constrDataD = Constr . toInteger
+     *          in makeBuiltinMeaning constrDataD (runCostingFunTwoArguments . paramConstrData)
+     *     | otherwise =
+     *         let constrDataD :: Integer -&gt; [Data] -&gt; Data
+     *             constrDataD = Constr
+     *          in makeBuiltinMeaning constrDataD (runCostingFunTwoArguments . paramConstrData)
+     * </pre>
+     *
+     * <p>So before van Rossem a NEGATIVE constructor index is perfectly legal and yields {@code
+     * Constr (-1) args}; bean rejected it unconditionally, which false-rejects a script the
+     * deployed chain evaluates. From van Rossem on, the {@code Word64} unlifting refuses both a
+     * negative index and one at or above {@code 2^64}, which bean accepted.
+     */
+    public boolean constrDataIndexMustFitWord64() {
+      return switch (this) {
+        case VARIANT_A, VARIANT_B, VARIANT_C -> false; // ensurable = False → Integer index
+        case VARIANT_D, VARIANT_E -> true; // ensurable = True → Word64 index
+      };
+    }
+
+    /**
      * The builtin-semantics-variant template a {@code language} script uses at protocol-major
      * version {@code protocolMajor} — mirrors upstream {@code toSemVar}. PlutusV3 is variant E
      * regardless; V1/V2 step A→B→D at the Chang (9) and vanRossem (11) boundaries.

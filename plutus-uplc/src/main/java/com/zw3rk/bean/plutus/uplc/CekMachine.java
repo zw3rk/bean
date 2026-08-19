@@ -567,9 +567,12 @@ public final class CekMachine {
   }
 
   /**
-   * Apply a function value to an argument value. If the function is a {@link CekValue.Delayed}
-   * wrapping a lambda, perform beta-reduction. If it's a {@link CekValue.BuiltinApp}, collect the
-   * argument and evaluate when saturated.
+   * Apply a function value to an argument value. If the function is a lambda closure (a {@link
+   * CekValue.Delayed} with {@code fromDelay == false}), perform beta-reduction. If it's a {@link
+   * CekValue.BuiltinApp}, collect the argument and evaluate when saturated. Anything else — a
+   * constant, a constructor value, or a {@code (delay …)} thunk — is a non-functional application
+   * and errors, matching upstream {@code applyEvaluate}'s catch-all {@code
+   * NonFunctionalApplicationMachineError}.
    */
   static CekState applyFunToArg(
       CekValue fun,
@@ -579,7 +582,24 @@ public final class CekMachine {
       CostModel costModel,
       int reentryDepth) {
     return switch (fun) {
-      case CekValue.Delayed(UplcAst.Term body, CekEnvironment closureEnv, boolean _) -> {
+      // A `Delayed` is bean's representation of BOTH a lambda closure (fromDelay == false, body is
+      // the Lambda term — see step()'s Term.Lambda case) and a `(delay …)` thunk (fromDelay ==
+      // true). Only the former is a function.
+      case CekValue.Delayed(UplcAst.Term body, CekEnvironment closureEnv, boolean fromDelay) -> {
+        if (fromDelay) {
+          // AR2-06: applying a delayed computation is an ERROR upstream, whatever its body.
+          // IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4,
+          // untyped-plutus-core/src/UntypedPlutusCore/Evaluation/Machine/Cek/Internal.hs:991-1008 —
+          // `applyEvaluate` has clauses for VLamAbs and VBuiltin only, and everything else falls to
+          //     applyEvaluate !_ val _ =
+          //       throwErrorDischarged (StructuralError NonFunctionalApplicationMachineError) val
+          // which covers VDelay. bean instead beta-reduced `[(delay (lam x x)) (con integer 1)]`
+          // and force-evaluated any other delayed body before applying it, so a script upstream
+          // fails succeeded here — invalid-script-accepted at every protocol version, and a
+          // `delay`-wrapping route around the -06 chooseData fix.
+          yield new CekState.Error(
+              "Cannot apply a delayed computation to an argument (not a function)");
+        }
         yield switch (body) {
           case UplcAst.Term.Lambda(var name, var lambdaBody) -> {
             var newEnv =
@@ -588,12 +608,11 @@ public final class CekMachine {
                     : new CekEnvironment(arg, CekEnvironment.EMPTY));
             yield new CekState.Computing(lambdaBody, newEnv);
           }
-          default -> {
-            // Body is not a lambda — evaluate it first, then apply the result
-            stack.add(new CekFrame.ApplyArg(callEnv, arg));
-            yield new CekState.Computing(
-                body, closureEnv != null ? closureEnv : CekEnvironment.EMPTY);
-          }
+          // Unreachable: a non-delay Delayed is only ever built from a Lambda term. Fail closed
+          // rather than silently evaluating-then-applying, which is what upstream rejects above.
+          default ->
+              new CekState.Error(
+                  "Cannot apply value of type: " + body.getClass().getSimpleName());
         };
       }
 

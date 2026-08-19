@@ -56,11 +56,14 @@ public final class Builtins {
 
   /**
    * As {@link #evaluateBuiltin(UplcAst.BuiltinFunction, List)}, but with the builtin-semantics
-   * {@code variant} a script is evaluated under. All builtins but {@code consByteString} are
-   * variant-invariant; {@code consByteString}'s integer-argument handling is PV/variant-keyed (wrap
-   * mod 256 under the PlutusV1/V2 "V1-meaning" variants A/B/D, strict {@code [0,255]} under the
-   * PlutusV3 "V2-meaning" variants C/E — see {@link
-   * CostModelFromFlat.CostModelTemplate#consByteStringWrapsByte()}). The {@link CekMachine} threads
+   * {@code variant} a script is evaluated under. Two builtin families are variant-keyed: {@code
+   * consByteString}'s integer-argument handling (wrap mod 256 under the PlutusV1/V2 "V1-meaning"
+   * variants A/B/D, strict {@code [0,255]} under the PlutusV3 "V2-meaning" variants C/E — see
+   * {@link CostModelFromFlat.CostModelTemplate#consByteStringWrapsByte()}), and {@code
+   * bls12_381_G{1,2}_scalarMul}'s 512-byte scalar bound, which upstream enables only for the
+   * "ensurable" variants D/E (see {@link
+   * CostModelFromFlat.CostModelTemplate#scalarMulEnforcesScalarBound()}). The {@link CekMachine}
+   * threads
    * this from the active {@link CostModel}'s variant so a pre-Conway V1/V2 script is evaluated with
    * the wrapping denotation the chain accepted.
    *
@@ -111,7 +114,7 @@ public final class Builtins {
 
       // ---- Data (36-51) ----
       case CHOOSE_DATA -> BuiltinData.chooseData(args);
-      case CONSTR_DATA -> BuiltinData.constrData(args);
+      case CONSTR_DATA -> BuiltinData.constrData(args, variant);
       case MAP_DATA -> BuiltinData.mapData(args);
       case LIST_DATA -> BuiltinData.listData(args);
       case I_DATA -> BuiltinData.iData(args);
@@ -169,14 +172,14 @@ public final class Builtins {
       // ---- BLS12-381 (52-68, 73-77) ----
       case BLS12_381_G1_ADD -> BuiltinBls.blsG1Add(args);
       case BLS12_381_G1_NEG -> BuiltinBls.blsG1Neg(args);
-      case BLS12_381_G1_SCALAR_MUL -> BuiltinBls.blsG1ScalarMul(args);
+      case BLS12_381_G1_SCALAR_MUL -> BuiltinBls.blsG1ScalarMul(args, variant);
       case BLS12_381_G1_EQUAL -> BuiltinBls.blsG1Equal(args);
       case BLS12_381_G1_HASH_TO_GROUP -> BuiltinBls.blsG1HashToGroup(args);
       case BLS12_381_G1_COMPRESS -> BuiltinBls.blsG1Compress(args);
       case BLS12_381_G1_UNCOMPRESS -> BuiltinBls.blsG1Uncompress(args);
       case BLS12_381_G2_ADD -> BuiltinBls.blsG2Add(args);
       case BLS12_381_G2_NEG -> BuiltinBls.blsG2Neg(args);
-      case BLS12_381_G2_SCALAR_MUL -> BuiltinBls.blsG2ScalarMul(args);
+      case BLS12_381_G2_SCALAR_MUL -> BuiltinBls.blsG2ScalarMul(args, variant);
       case BLS12_381_G2_EQUAL -> BuiltinBls.blsG2Equal(args);
       case BLS12_381_G2_HASH_TO_GROUP -> BuiltinBls.blsG2HashToGroup(args);
       case BLS12_381_G2_COMPRESS -> BuiltinBls.blsG2Compress(args);
