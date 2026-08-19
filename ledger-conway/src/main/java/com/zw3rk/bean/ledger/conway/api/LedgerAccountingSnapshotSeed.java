@@ -88,6 +88,9 @@ final class LedgerAccountingSnapshotSeed {
               }
             });
     ledger.seedRewards(rewards);
+    // AR2-01: the accounting seed carried the identical delegated-only filter. Registration
+    // membership is the accounts map's key set; delegation is a separate fact about a subset.
+    ledger.seedRegisteredStake(rewards.keySet());
     ledger.seedDelegations(delegations);
 
     // These facets affect later accounting boundaries. A malformed facet fails the exact seed

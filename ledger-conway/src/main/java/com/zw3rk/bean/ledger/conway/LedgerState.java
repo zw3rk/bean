@@ -1442,6 +1442,35 @@ public final class LedgerState implements RewardAccountView {
    * empty, and the producer leads nothing from epoch+2 on. Each seeded credential is also a
    * registered staker.
    */
+  /**
+   * AR2-01 — seed the REGISTERED stake credentials, independently of whether they delegate.
+   *
+   * <p>{@link #seedDelegations} was the only bootstrap writer of {@code registeredStake}, so bean's
+   * registered population was silently the DELEGATED population. That was tolerable while nothing
+   * enforced membership; the #204 withdrawal-drain work then began enforcing it
+   * ({@code requireWithdrawalsDrainAccounts} throws {@code WithdrawalsMissingAccounts} when {@link
+   * #lookup} reports a credential unregistered, and {@code lookup} resolves a credential only when
+   * {@code registeredStake.contains(c)} while marking it {@code queried} regardless — so the
+   * {@code covers} guard passes and the membership verdict fires). A credential registered on chain
+   * but not delegating therefore false-rejects a chain-valid withdrawal, and the same seed drives
+   * {@code ProposalReturnAccountDoesNotExist}.
+   *
+   * <p>The population is real rather than theoretical: bean's own POOLREAP path
+   * ({@code clearDelegationsTo}) manufactures registered-undelegated credentials at every pool
+   * retirement, and re-registering an already-registered credential is itself invalid, so such a
+   * credential can never re-enter the set once missed.
+   *
+   * <p>In a Cardano snapshot the DState accounts map IS the registered set — an account exists iff
+   * the stake credential is registered — so its key set is exactly this input, and both seed sites
+   * already decode the whole map to seed rewards from it. This is the credential-side twin of the
+   * fix the pool side already got ({@link #seedPoolVrfKeys} loads the full map because "a pool
+   * registered with zero stake is absent from nesPd").
+   */
+  public void seedRegisteredStake(java.util.Collection<Credential> registeredCredentials) {
+    registeredStake.addAll(registeredCredentials);
+    bumpAccountsVersion();
+  }
+
   public void seedDelegations(Map<Credential, byte[]> delegationsByCredential) {
     delegations.putAll(delegationsByCredential);
     registeredStake.addAll(delegationsByCredential.keySet());

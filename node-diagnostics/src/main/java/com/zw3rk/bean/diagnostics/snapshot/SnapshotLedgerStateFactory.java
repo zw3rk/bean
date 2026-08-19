@@ -223,6 +223,12 @@ public final class SnapshotLedgerStateFactory {
                 }
               });
       ls.seedRewards(rewardBalances);
+      // AR2-01: registration membership comes from the FULL accounts map, not from the delegated
+      // subset. The DState accounts map IS the registered set, and it is already decoded here — the
+      // delegation filter below is about who delegates, which is a different question. Seeding
+      // membership from `delegations` alone made every registered-but-undelegated credential look
+      // unregistered to the enforced #204 rules, false-rejecting chain-valid withdrawals.
+      ls.seedRegisteredStake(rewardBalances.keySet());
       ls.seedDelegations(delegations);
       try {
         ls.seedStakeDeposits(SnapshotLoader.loadAccountDeposits(snapshotStateBytes));
