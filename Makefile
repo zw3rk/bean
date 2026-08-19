@@ -59,6 +59,7 @@ boundary-check:
 	@scripts/check-ci-runner-contract.sh
 	@scripts/test/integration-suite-wiring-test.sh
 	@scripts/check-integration-suite-wiring.sh $(INTEGRATION_PROJECTS)
+	@scripts/test/stale-junit-prune-test.sh
 
 # The darwin-2 producer launchers and their supervisor guards moved to the operations repository
 # (ops/darwin-2/ and scripts/test/leios-supervisor-guard-test.sh, deleted here 2026-08-18) — they are
@@ -130,10 +131,15 @@ build:
 	$(GRADLE) --no-daemon --max-workers=1 --dependency-verification strict build
 
 check:
-	@# Prune .claude: an agent worktree's build/ results are not this run's evidence,
+	@# Exclude .claude: an agent worktree's build/ results are not this run's evidence,
 	@# and deleting them would destroy someone else's proof (BEAN-ADR-20260817-24).
-	@find . -name .claude -prune -o \
-	  -path '*/build/test-results/*' -name 'TEST-*.xml' -delete 2>/dev/null || true
+	@#
+	@# `! -path` and NOT `-name .claude -prune`. `-delete` implies `-depth`, and `-depth` makes
+	@# `-prune` a no-op — so the pruning form deleted the very worktree evidence this comment says
+	@# it protects, silently, because `2>/dev/null || true` hides everything. A filter predicate
+	@# works under `-depth`; a traversal-control one does not.
+	@find . -path '*/build/test-results/*' -name 'TEST-*.xml' ! -path '*/.claude/*' -delete \
+	  2>/dev/null || true
 	$(GRADLE) --no-daemon --max-workers=1 --dependency-verification strict \
 	  check --rerun-tasks --no-build-cache
 	@$(MAKE) --no-print-directory test-report
