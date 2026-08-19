@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.consensus;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
@@ -115,7 +116,7 @@ public final class HeaderValidator {
       if (DIAG) {
         System.err.println("[hdr-diag] REJECT MALFORMED (undecodable header)");
       }
-      return false; // malformed header (e.g. a negative slot)
+      return false; // malformed header (a negative slot, a wrong-size ocert key, bad CBOR)
     }
     DecodedHeader d = decoded.get();
 
@@ -215,10 +216,64 @@ public final class HeaderValidator {
 
   /**
    * Decode {@code [header_body, kes_signature]} and the 10-field {@code header_body} into the
-   * fields {@link #verify} needs. Empty when the header is structurally malformed (a negative slot)
-   * — the one decode-boundary check, kept apart from the cryptographic trust-chain checks.
+   * fields {@link #verify} needs. Empty when the header is structurally malformed — the
+   * decode-boundary checks, kept apart from the cryptographic trust-chain checks.
+   *
+   * <p><b>This method must be TOTAL over peer-supplied bytes</b> (BEAN-AR-20260818-09 / AR2-09).
+   * Every other input {@link #verify} hands to a cryptographic primitive is already length-guarded
+   * to a {@code false} verdict — {@code Ed25519.verify} (issuer cold key, ocert signature), {@code
+   * SodiumVrf.verify} (VRF key, proof) and {@code Sum6Kes.verify} (hot KES key, KES signature) all
+   * return false rather than throw. The ocert hot KES key was the exception: {@code
+   * OperationalCert}'s compact constructor throws {@link IllegalArgumentException} for anything
+   * other than 32 bytes, and {@code verify} built one straight from the wire. An escaping exception
+   * is not a stricter verdict, it is <em>no</em> verdict, and both callers are written around a
+   * boolean:
+   *
+   * <ul>
+   *   <li>multi-peer — {@code CandidateFragment.extend} → {@code MultiPeerFollower}'s {@code
+   *       failOpenOrBan}: a {@code false} bans a lone adversary (or trips the #77 quorum fail-open
+   *       for a likely bean bug), while a throw unwinds past both, all the way to {@code
+   *       runPeer}'s {@code catch (RuntimeException disconnect)} — no ban entry, no reject
+   *       evidence, just a reconnect. One registered peer could replay the same header forever at
+   *       backoff rate;
+   *   <li>single-peer — {@code PeerHeaderValidator.verify} evolves its epoch nonce to the header's
+   *       epoch <em>before</em> the crypto chain and restores it on a rejection ("a rejected header
+   *       must not advance the nonce"); {@code HeaderMonitor.check} evolves the same way. A throw
+   *       skips that restore, so a header that was never validated leaves the maintained η — and a
+   *       monotone {@code currentEpoch} — advanced, and every later legitimate header is scored
+   *       against the wrong epoch nonce.
+   * </ul>
+   *
+   * <p>So the ocert key size is checked here, at the wire boundary, exactly as the structural rule
+   * states it: {@code operational_cert = [hot_vkey : kes_vkey, …]} with {@code kes_vkey = bytes
+   * .size 32} (golden {@code dijkstra.cddl:80-87}; {@code Sum6Kes.VERIFICATION_KEY_SIZE} on bean's
+   * own encode side, and {@code Sum6Kes.verify} already refuses any other size). Nothing broader is
+   * asserted: a 32-byte key is admitted whatever it contains, and the verdict stays with the
+   * cryptographic checks. {@code OperationalCert}'s own invariant is deliberately left throwing —
+   * it guards bean's <em>forge</em> side, where a wrong-size key is a local configuration fault.
+   *
+   * <p>The {@link CborException} catch covers the same defect for the fields the network decoder
+   * skipped rather than typed. {@code BlockHeader.readPraosFields} — which runs first, and whose
+   * success is why {@code verify} is reached at all — uses {@code skipValue()} for {@code vrf_vkey},
+   * the VRF proof, {@code hot_vkey}, {@code kes_period} and {@code sigma}, so a header carrying, say,
+   * a {@code uint} where the VRF key belongs reaches this decode and raises out of {@code
+   * readByteString}. That is the identical escape with the identical consequences. It is caught here
+   * and nowhere else: the scope is this decode, never the crypto chain, so a fault inside a
+   * cryptographic primitive still propagates. A header the network accepts is by construction a
+   * well-formed Conway header and cannot reach the catch; were bean's own decoder ever wrong about
+   * one, the resulting {@code false} is what the follow path's fail-open machinery is built to
+   * detect and alert on, whereas today's escaping throw is silent.
    */
   private static Optional<DecodedHeader> decodeHeader(byte[] header) {
+    try {
+      return readHeaderFields(header);
+    } catch (CborException notAConwayHeader) {
+      return Optional.empty();
+    }
+  }
+
+  /** {@link #decodeHeader}'s body; raises {@link CborException} on bytes that are not a header. */
+  private static Optional<DecodedHeader> readHeaderFields(byte[] header) {
     CborReader r = new CborReader(MemorySegment.ofArray(header));
     r.readArrayHeader(); // [header_body, kes_signature]
     byte[] headerBody = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
@@ -245,6 +300,12 @@ public final class HeaderValidator {
     h.readByteString(); // 7 block_body_hash
     h.readArrayHeader(); // 8 operational_cert
     byte[] hotKesVkey = h.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    if (hotKesVkey.length != Sum6Kes.VERIFICATION_KEY_SIZE) {
+      // `kes_vkey = bytes .size 32` — a structural rule, not a cryptographic judgement. Refused
+      // here so the OperationalCert built below (which throws on any other size) never sees a size
+      // the wire chose. See this method's contract.
+      return Optional.empty();
+    }
     long counter = h.readUInt();
     long ocertKesPeriod = h.readUInt();
     byte[] ocertSigma = h.readByteString().toArray(ValueLayout.JAVA_BYTE);
