@@ -31,15 +31,38 @@ public final class MithrilBlsVerifier {
 
   private static final byte[] EMPTY_DST = new byte[0];
 
+  /**
+   * CBOR/ZCash compressed-point encoding: bit 6 (0x40) of the first byte flags the point at
+   * infinity.
+   */
+  private static final int INFINITY_FLAG = 0x40;
+
   private MithrilBlsVerifier() {}
+
+  /**
+   * Reject the identity element before it reaches a pairing. {@code g1Uncompress}/{@code
+   * g2Uncompress} check encoding, on-curve and prime-order subgroup, but the identity <em>is</em> in
+   * the subgroup, so it passes all three. It cannot be allowed through: {@code e(H(m), O)} and
+   * {@code e(O, g2)} are both 1, so an identity verification key paired with an identity signature
+   * makes {@code finalVerify} accept <em>every</em> message — a universal forgery, not a corner
+   * case. {@code BlsVote.validG1}/{@code validG2} already reject it for the Leios path; this is the
+   * same check, and the Mithril path needed it just as much.
+   */
+  private static byte[] notTheIdentity(byte[] compressedPoint, byte[] uncompressed) {
+    if ((compressedPoint[0] & INFINITY_FLAG) != 0) {
+      throw new IllegalArgumentException("BLS point is the identity (point at infinity)");
+    }
+    return uncompressed;
+  }
 
   /** Verify one Mithril min-sig BLS signature. */
   public static boolean verify(byte[] signature, byte[] verificationKey, byte[] message) {
     byte[] signaturePoint;
     byte[] verificationKeyPoint;
     try {
-      signaturePoint = Bls12381.g1Uncompress(signature);
-      verificationKeyPoint = Bls12381.g2Uncompress(verificationKey);
+      signaturePoint = notTheIdentity(signature, Bls12381.g1Uncompress(signature));
+      verificationKeyPoint =
+          notTheIdentity(verificationKey, Bls12381.g2Uncompress(verificationKey));
     } catch (RuntimeException invalidPoint) {
       return false;
     }
@@ -73,8 +96,11 @@ public final class MithrilBlsVerifier {
     byte[] aggregateVerificationKeyPoint;
     try {
       if (size == 1) {
-        aggregateSignaturePoint = Bls12381.g1Uncompress(signatures.getFirst());
-        aggregateVerificationKeyPoint = Bls12381.g2Uncompress(verificationKeys.getFirst());
+        aggregateSignaturePoint =
+            notTheIdentity(signatures.getFirst(), Bls12381.g1Uncompress(signatures.getFirst()));
+        aggregateVerificationKeyPoint =
+            notTheIdentity(
+                verificationKeys.getFirst(), Bls12381.g2Uncompress(verificationKeys.getFirst()));
       } else {
         ByteArrayOutputStream allSignatures = new ByteArrayOutputStream();
         for (byte[] signature : signatures) {
@@ -89,8 +115,13 @@ public final class MithrilBlsVerifier {
           preimage.writeBytes(scalarBase);
           preimage.writeBytes(bigEndianU64(i));
           scalars[i] = littleEndianScalar(Blake2b.hash128(preimage.toByteArray()));
-          signaturePoints[i] = Bls12381.g1Uncompress(signatures.get(i));
-          verificationKeyPoints[i] = Bls12381.g2Uncompress(verificationKeys.get(i));
+          // Every contributor is checked, not just the aggregate: the rogue-key scalars make one
+          // identity contributor hard to spot in the sum, and a signer set that admits one has
+          // already lost the property the aggregate is supposed to carry.
+          signaturePoints[i] =
+              notTheIdentity(signatures.get(i), Bls12381.g1Uncompress(signatures.get(i)));
+          verificationKeyPoints[i] =
+              notTheIdentity(verificationKeys.get(i), Bls12381.g2Uncompress(verificationKeys.get(i)));
         }
         aggregateSignaturePoint = Bls12381.g1MultiScalarMul(scalars, signaturePoints);
         aggregateVerificationKeyPoint = Bls12381.g2MultiScalarMul(scalars, verificationKeyPoints);
