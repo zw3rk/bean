@@ -204,12 +204,18 @@ final class Regression_amed09_preconway_ppu_adoption_boundary {
   // ── BEAN-AR-20260818-30: a pending pre-Conway update is DROPPED at the hard fork ──────────────
 
   @Test
-  void aPendingUpdateIsDroppedAtTheConwayHardFork() throws IOException {
-    // Upstream's translateGovState builds the Conway gov-state from `emptyGovState`, carrying across
-    // only curPParams/prevPParams/futurePParams (cardano-ledger 9edd1c66,
-    // Conway/Translation.hs:162-172) — the pending proposal maps are not translated. So a PPU voted
-    // in the LAST pre-Conway epoch, which would take effect AT the fork, never takes effect at all.
-    byte[] update = rewriteUpdate(MAX_BLOCK_BODY_90112, /* votes in epoch */ 1); // effect: epoch 2
+  void aStillPendingUpdateIsDroppedAtTheConwayHardFork() throws IOException {
+    // BEAN-AR2-20260818-11 re-fixtured. This case previously used a MAIN-WINDOW update whose effect
+    // epoch was the fork epoch itself, and asserted it was dropped. That is the wrong bucket: an
+    // update effective AT the fork is no longer a pending proposal by then, and upstream adopts it
+    // (see theUpdateEffectiveAtTheForkItselfIsAdopted below). The genuinely dropped bucket is the
+    // LATE-WINDOW one — still sitting in `futureProposals` when the era changes, and therefore lost
+    // with the untranslated proposal maps.
+    //
+    // Votes in epoch 2 ⇒ tallied at the END of epoch 2 ⇒ effective epoch 3, while the fork epoch is
+    // 2. So effect > conwayFirstEpoch: still a bare proposal at the fork, dropped.
+    byte[] update = rewriteUpdate(MAX_BLOCK_BODY_90112, /* votes in epoch */ 2); // effect: epoch 3
+    assertEquals(2L, updateOf(update).voteEpoch(), "fixture: a late-window (next-epoch) proposal");
 
     GenesisStakingReplay replay = replay(/* bootstrapEpoch */ 1L);
     replay.applyBlock(new LedgerPoint(UPDATE_BLOCK_SLOT, new byte[32]), update);
@@ -218,13 +224,41 @@ final class Regression_amed09_preconway_ppu_adoption_boundary {
     // firstRatifyEpoch instead discarded the legitimately in-force update in the tests above.
     replay.applyBlock(
         new LedgerPoint(PREVIEW.firstSlotOf(2L), new byte[32]), fixture("preview-conway-block.cbor"));
-    replay.advanceEpochTo(PREVIEW.firstSlotOf(2L));
+    replay.advanceEpochTo(PREVIEW.firstSlotOf(3L));
 
     assertEquals(
         GENESIS_MAX_BLOCK_BODY_SIZE,
         servedMaxBlockBodySize(replay),
-        "a pre-Conway update whose effect epoch is the fork itself must be dropped, not enacted —"
-            + " the chain never enacted it");
+        "a pre-Conway update still pending at the hard fork must be dropped, not enacted — the"
+            + " chain never enacted it");
+  }
+
+  @Test
+  void theUpdateEffectiveAtTheForkItselfIsAdopted() throws IOException {
+    // The bucket the gate used to swallow. A main-window pre-Conway update is materialised into
+    // `futurePParams` at SUBMISSION (Shelley/Rules/Ppup.hs:190-191) and solidified two stability
+    // windows before the epoch ends (Shelley/Rules/Tick.hs solidifyNextEpochPParams), so by the fork
+    // it is a decided outcome rather than a proposal. translateGovState carries that field across
+    // explicitly — `& cgsFuturePParamsL .~ futurePParams` (Conway/Translation.hs:172) — and Conway's
+    // first boundary adopts it via `& cgsCurPParamsL .~ nextEpochPParams govState0`
+    // (Conway/Rules/Epoch.hs:323), which reads `knownFuturePParams` off that same carried field.
+    //
+    // This is not an edge case: it is the mechanism by which the fork's own protocol-version update
+    // takes effect, so a node that drops it disagrees with the chain about every parameter the fork
+    // was supposed to change.
+    byte[] update = rewriteUpdate(MAX_BLOCK_BODY_90112, /* votes in epoch */ 1); // effect: epoch 2
+
+    GenesisStakingReplay replay = replay(/* bootstrapEpoch */ 1L);
+    replay.applyBlock(new LedgerPoint(UPDATE_BLOCK_SLOT, new byte[32]), update);
+    replay.applyBlock(
+        new LedgerPoint(PREVIEW.firstSlotOf(2L), new byte[32]), fixture("preview-conway-block.cbor"));
+    replay.advanceEpochTo(PREVIEW.firstSlotOf(2L));
+
+    assertEquals(
+        PROPOSED_MAX_BLOCK_BODY_SIZE,
+        servedMaxBlockBodySize(replay),
+        "an update whose effect epoch IS the fork epoch was already decided before the era changed,"
+            + " so it crosses in futurePParams and Conway's first boundary adopts it");
   }
 
   private static long servedMaxBlockBodySizeEnteringEpoch(long epoch, byte[] updateBlock)

@@ -21,7 +21,9 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.EnumSet;
 import java.util.Optional;
 import java.util.Set;
@@ -124,8 +126,7 @@ final class MithrilSignerKeyStore {
     Path target = fileFor(epoch);
     Path tmp = dir.resolve(PREFIX + epoch + SUFFIX + ".tmp");
     try {
-      Files.write(tmp, sk32);
-      restrictPermissions(tmp);
+      writeOwnerOnly(tmp, sk32);
       try {
         Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
       } catch (java.nio.file.AtomicMoveNotSupportedException noAtomic) {
@@ -171,16 +172,49 @@ final class MithrilSignerKeyStore {
     }
   }
 
-  /** Best-effort {@code 0600} hardening — a platform without POSIX perms just inherits the umask. */
-  private static void restrictPermissions(Path file) {
+  /**
+   * Write {@code bytes} to {@code file}, owner-only <b>from the moment the file exists</b>.
+   *
+   * <p>The previous form was {@code Files.write} followed by a {@code chmod}: the secret was written
+   * into a file created under the process umask (0644 on a stock box) and only narrowed afterwards,
+   * at a fully predictable path — {@code bls-epoch-<N>.key.tmp} beside the keystore. Two consequences,
+   * both closed here:
+   *
+   * <ul>
+   *   <li>the 0600 mode is now a <b>creation attribute</b>, so there is no window in which the key
+   *       file is group/world readable;
+   *   <li>{@code CREATE_NEW} means the open fails on an existing path — including a symlink planted
+   *       at the predictable temp name, which {@code Files.write} would have followed, writing the key
+   *       through it. The stale-temp delete is the store's own leftover cleanup, and it unlinks the
+   *       link itself, never its target.
+   * </ul>
+   *
+   * <p>On a platform without POSIX permissions the creation attribute is unavailable, so it falls
+   * back to create-then-narrow — the same best-effort posture as before, with the {@code CREATE_NEW}
+   * protection retained.
+   */
+  private static void writeOwnerOnly(Path file, byte[] bytes) throws IOException {
+    Files.deleteIfExists(file); // our own leftover temp; unlinks a planted symlink, not its target
+    Set<PosixFilePermission> ownerOnly =
+        EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
+    Set<StandardOpenOption> create =
+        EnumSet.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+    boolean posix;
     try {
-      if (Files.getFileStore(file).supportsFileAttributeView("posix")) {
-        Set<PosixFilePermission> ownerOnly =
-            EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
-        Files.setPosixFilePermissions(file, ownerOnly);
+      posix = Files.getFileStore(file.getParent()).supportsFileAttributeView("posix");
+    } catch (IOException | UnsupportedOperationException noStore) {
+      posix = false;
+    }
+    if (posix) {
+      try (var ch =
+          Files.newByteChannel(
+              file, create, PosixFilePermissions.asFileAttribute(ownerOnly))) {
+        ch.write(java.nio.ByteBuffer.wrap(bytes));
       }
-    } catch (IOException | UnsupportedOperationException ignored) {
-      // best-effort hardening only — never disturb signing over a permissions quirk
+      return;
+    }
+    try (var ch = Files.newByteChannel(file, create)) {
+      ch.write(java.nio.ByteBuffer.wrap(bytes));
     }
   }
 }

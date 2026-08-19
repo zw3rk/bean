@@ -2180,6 +2180,17 @@ public final class FullNodeMain {
                   }
                   if (mempoolForEnact != null) {
                     mempoolForEnact.setProtocolParams(en); // mempool admission
+                    // BEAN-AR2-26: and the enacted MAJOR, not just the scalars. -41 threaded it
+                    // through the block path only, so the mempool kept costing phase-2 scripts at
+                    // the compiled-in constant — admitting (or refusing) on different terms than
+                    // the block path would then apply. Same source as the pparams beside it.
+                    try {
+                      mempoolForEnact.setProtocolMajor(
+                          Math.toIntExact(Enact.protocolVersionOf(pp).major()));
+                    } catch (RuntimeException unreadable) {
+                      // Leave the previous major in place rather than guess; the block path's own
+                      // supplier falls back the same way.
+                    }
                   }
                 }
                 : (effectiveEpoch, pp) -> {

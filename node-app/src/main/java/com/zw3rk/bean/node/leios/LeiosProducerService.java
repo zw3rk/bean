@@ -200,27 +200,92 @@ public final class LeiosProducerService {
   static final int EB_RETENTION = 1024;
 
   /**
+   * BEAN-AR-20260818-17 — the <b>byte</b> ceiling on retained EB tx closures, the second half of the
+   * bound above.
+   *
+   * <p>A count bound alone is not a memory bound when the counted thing is unbounded in size. Each
+   * {@link #ebTxsByHash} entry is a whole EB closure, sized by the peer: up to the mux per-message
+   * ceiling per fetched EB, {@value #EB_RETENTION} of them retained. That product is orders of
+   * magnitude above the producers' {@code -Xmx3g}, and every input is remote — so the count bound
+   * that closed the honest leak (BEAN-AR-20260818-08) still leaves a per-entry amplifier on the
+   * CIP-wire follow path.
+   *
+   * <p>128 MiB caps the retained closure arena at a few percent of that heap while holding several
+   * worst-case closures — far more than the announce→certify gap ({@link
+   * com.zw3rk.bean.consensus.leios.LeiosParams#MIN_CERTIFICATION_GAP} slots) needs to resolve a
+   * CertRB's own EB. Exceeding it evicts oldest-first, which degrades exactly like never having
+   * fetched the closure: the fold takes the loud body-only fallback rather than the node exhausting
+   * its heap.
+   */
+  static final long EB_RETENTION_BYTES = 128L << 20;
+
+  /**
    * Insertion-ordered map of at most {@link #EB_RETENTION} EB hashes: a put makes its key the newest
    * and, once the bound is reached, evicts the oldest. Re-putting an existing key refreshes its
    * recency — the same remove-then-put {@code LeiosDualLedgerState.certify} performs on its winner —
    * so an EB announced by a peer and then re-announced by its adopted RB is not evicted for the age
    * of its first sighting.
    *
+   * <p><b>Bounded by count AND by bytes</b> (BEAN-AR-20260818-17). A {@code weigher} of {@code null}
+   * means the values are constant-size (the announce-slot map) and the count bound is the whole
+   * bound; a weigher makes the total retained weight a second eviction trigger, evaluated on the
+   * same oldest-first order. The newest entry is never evicted by the byte budget — a single closure
+   * larger than the whole budget is retained alone rather than dropped on arrival, so the budget can
+   * never turn into "retain nothing".
+   *
    * <p>Synchronized rather than a {@code ConcurrentHashMap}: the bound and the insertion order are
-   * one invariant, and the follow, forge and pulse threads all write. Every operation is O(1) over a
-   * map of at most {@value #EB_RETENTION} entries, on paths that already hash and decode CBOR.
+   * one invariant, and the follow, forge and pulse threads all write. Every operation is O(1)
+   * amortized over a map of at most {@value #EB_RETENTION} entries, on paths that already hash and
+   * decode CBOR.
    */
-  private static final class BoundedEbMap<V> {
+  static final class BoundedEbMap<V> {
 
     private final Map<String, V> entries = new java.util.LinkedHashMap<>();
+    private final Map<String, Long> weights = new java.util.HashMap<>();
+    private final java.util.function.ToLongFunction<V> weigher;
+    private final long maxBytes;
+    private long totalBytes;
+
+    /** Count-bounded only — for constant-size values. */
+    BoundedEbMap() {
+      this(null, Long.MAX_VALUE);
+    }
+
+    /** Count- and byte-bounded: {@code weigher} sizes one value, {@code maxBytes} the total. */
+    BoundedEbMap(java.util.function.ToLongFunction<V> weigher, long maxBytes) {
+      this.weigher = weigher;
+      this.maxBytes = maxBytes;
+    }
 
     synchronized void put(String key, V value) {
-      entries.remove(key); // re-insert: a repeat put counts as newest, not as its first sighting
+      forget(key); // re-insert: a repeat put counts as newest, not as its first sighting
       entries.put(key, value);
+      if (weigher != null) {
+        long weight = Math.max(0L, weigher.applyAsLong(value));
+        weights.put(key, weight);
+        totalBytes += weight;
+      }
       java.util.Iterator<String> oldest = entries.keySet().iterator();
-      while (entries.size() > EB_RETENTION && oldest.hasNext()) {
-        oldest.next();
+      // Never evict the entry just put (it is the last in insertion order), so an oversized closure
+      // is retained alone instead of making the map permanently empty.
+      while (entries.size() > 1
+          && (entries.size() > EB_RETENTION || totalBytes > maxBytes)
+          && oldest.hasNext()) {
+        String evicted = oldest.next();
         oldest.remove();
+        Long weight = weights.remove(evicted);
+        if (weight != null) {
+          totalBytes -= weight;
+        }
+      }
+    }
+
+    private void forget(String key) {
+      if (entries.remove(key) != null) {
+        Long weight = weights.remove(key);
+        if (weight != null) {
+          totalBytes -= weight;
+        }
       }
     }
 
@@ -235,6 +300,20 @@ public final class LeiosProducerService {
     synchronized int size() {
       return entries.size();
     }
+
+    /** The total retained weight (0 when no weigher was supplied). */
+    synchronized long bytes() {
+      return totalBytes;
+    }
+  }
+
+  /** The retained weight of one EB closure: the sum of its transaction bodies' lengths. */
+  private static long closureBytes(List<byte[]> txs) {
+    long total = 0;
+    for (byte[] tx : txs) {
+      total += tx == null ? 0 : tx.length;
+    }
+    return total;
   }
 
   /**
@@ -260,7 +339,8 @@ public final class LeiosProducerService {
    * <p>Bounded by {@link #EB_RETENTION}, newest-first. This is the expensive half of the leak — each
    * entry carries a whole EB's referenced tx bodies — and its input is entirely remote.
    */
-  private final BoundedEbMap<List<byte[]>> ebTxsByHash = new BoundedEbMap<>();
+  private final BoundedEbMap<List<byte[]>> ebTxsByHash =
+      new BoundedEbMap<>(LeiosProducerService::closureBytes, EB_RETENTION_BYTES);
 
   /**
    * #193 (RCA #189): notified with each fetched EB's (announce slot, EB hash, tx bodies) so an
@@ -943,6 +1023,15 @@ public final class LeiosProducerService {
   /** How many fetched EB tx closures are retained right now — bounded by {@link #EB_RETENTION}. */
   int retainedEbClosures() {
     return ebTxsByHash.size();
+  }
+
+  /**
+   * How many closure BYTES are retained right now — bounded by {@link #EB_RETENTION_BYTES}
+   * (BEAN-AR-20260818-17). The count gauge above cannot see the amplifier: 1024 retained entries is
+   * a fixed number of unbounded-size closures.
+   */
+  long retainedEbClosureBytes() {
+    return ebTxsByHash.bytes();
   }
 
   /**

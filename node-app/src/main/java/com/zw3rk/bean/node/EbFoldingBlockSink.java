@@ -132,11 +132,31 @@ public final class EbFoldingBlockSink implements BlockSink {
      * same EB is otherwise served the pre-reorg answer.
      */
     default void rollbackTo(long slot) {}
+
     /**
      * The verdict for an obtained closure: fold it, drop to body-only, or park (see {@link
      * Verdict}).
      */
     Verdict validate(long announceSlot, byte[] ebHash, List<byte[]> closure);
+
+    /**
+     * BEAN-AR-20260818-18 — as above, additionally naming the slot at which the verdict is being
+     * computed: the <b>certifying</b> RB's slot, which is where this decision joins the applied
+     * chain (announce + at least {@code MIN_CERTIFICATION_GAP} slots later).
+     *
+     * <p>A memoising validator must key its invalidation off THIS slot, not the announce slot. The
+     * fold, the reuse marks and the UTxO base a verdict was computed against all belong to the
+     * certifying block; a rollback landing inside the announce→certify window unwinds every one of
+     * them while leaving an announce-keyed memo in place, so the next fork's certifying RB is served
+     * the pre-reorg answer without re-validation.
+     *
+     * <p>Defaults to the announce-slot form, which is correct for a stateless validator ({@link
+     * #ACCEPT_ALL}, every lambda in tests): with nothing memoised there is nothing to invalidate.
+     */
+    default Verdict validate(
+        long announceSlot, long certifySlot, byte[] ebHash, List<byte[]> closure) {
+      return validate(announceSlot, ebHash, closure);
+    }
 
     /** Accept every closure — folds byte-identically to the pre-M9.2 (unvalidated) path. */
     ClosureValidator ACCEPT_ALL = (announceSlot, ebHash, closure) -> Verdict.FOLD;
@@ -446,7 +466,11 @@ public final class EbFoldingBlockSink implements BlockSink {
       // path — closure THEN the (empty-bodied) cert block, one undo frame via the 3-arg apply. On
       // BODY_ONLY (monitor: a divergent EB) banner + body-only, never wedging. On PARK (enforce:
       // owner-gated) refuse to fold the divergent state (halt on the CertRB).
-      Verdict verdict = closureValidator.validate(parent.announceSlot(), parent.ebHash(), toApply);
+      // BEAN-AR-20260818-18: the verdict is computed HERE, at the certifying RB's slot — that is the
+      // slot a rollback must invalidate it by, not the (earlier) announce slot.
+      Verdict verdict =
+          closureValidator.validate(
+              parent.announceSlot(), point.slot(), parent.ebHash(), toApply);
       switch (verdict.decision()) {
         case FOLD -> {
           delegate.applyBlock(point, rawBlock, toApply);

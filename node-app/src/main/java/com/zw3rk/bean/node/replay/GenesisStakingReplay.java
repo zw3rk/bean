@@ -513,12 +513,32 @@ public final class GenesisStakingReplay {
       // BEAN-AR-20260818-30: a pre-Conway proposal that would only take effect AT OR AFTER the hard
       // fork never takes effect at all. Upstream's translateGovState builds the Conway gov-state from
       // `emptyGovState`, carrying across only curPParams/prevPParams/futurePParams (cardano-ledger
-      // 9edd1c66, Conway/Translation.hs:162-172) — the pending proposal maps are not translated, so
+      // 9edd1c66, Conway/Translation.hs:162-172) — the pending PROPOSAL MAPS are not translated, so
       // anything still in flight at the fork is dropped.
+      //
+      // BEAN-AR2-20260818-11: `>` and not `>=`. The distinction is which of the two pre-Conway
+      // buckets this is. `futurePParams` is NOT a pending proposal — it is the already-decided
+      // outcome, and translateGovState carries it across explicitly:
+      //
+      //     & cgsFuturePParamsL .~ futurePParams          -- Conway/Translation.hs:172
+      //
+      // Conway's very first epoch boundary then adopts it:
+      //
+      //     & cgsCurPParamsL .~ nextEpochPParams govState0   -- Conway/Rules/Epoch.hs:323
+      //
+      // and `nextEpochPParams` reads `knownFuturePParams` off that same carried field
+      // (State/Governance.hs:131-133). This is the mechanism by which the fork's OWN protocol
+      // version update takes effect at all, so it cannot be the dropped bucket.
+      //
+      // A main-window pre-Conway update (`te == curEpoch`) is materialised into futurePParams at
+      // submission (Shelley/Rules/Ppup.hs:190-191) and solidified two stability windows before the
+      // epoch end (Shelley/Rules/Tick.hs solidifyNextEpochPParams). So effective-at-C is ADOPTED;
+      // only the late-window bucket, effective at C+1 or later, is still a bare proposal at the
+      // fork and dies with the untranslated maps.
       //
       // Gated on the epoch of the first CONWAY-ERA BLOCK, never on firstRatifyEpoch — see
       // #conwayFirstEpoch for why that distinction is the whole difficulty here.
-      if (adopted.getKey() >= conwayFirstEpoch) {
+      if (adopted.getKey() > conwayFirstEpoch) {
         continue; // dropped at the hard fork, exactly as upstream drops it
       }
       // Superseded note:

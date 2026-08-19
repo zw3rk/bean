@@ -36,6 +36,7 @@ import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.forge.BlockProducer;
@@ -359,6 +360,61 @@ final class ProducerWiring {
     return packMempoolSnapshotForForge(forgeable, limits, extraBodyBytes);
   }
 
+  /**
+   * BEAN-AR-20260818-04 — retain only the candidates whose validity interval <b>contains the forging
+   * slot</b>.
+   *
+   * <p>The rule is upstream's {@code inInterval} verbatim (cardano-ledger 9edd1c66,
+   * {@code eras/allegra/impl/src/Cardano/Ledger/Allegra/Scripts.hs:504-509}: {@code bottom <= slot &&
+   * slot < top}, an absent bound unconstrained), applied at the block's own slot by
+   * {@code validateOutsideValidityIntervalUTxO} ({@code
+   * eras/allegra/impl/src/Cardano/Ledger/Allegra/Rules/Utxo.hs:175,235-237}), which Conway inherits.
+   * It is the same predicate {@code LedgerValidator.requireValidityInterval} enforces on the follow
+   * path — so a packed transaction failing it is a block <b>every stock node rejects</b>.
+   *
+   * <p>Nothing else re-checked it at forge time. The mempool checks the interval at admission and in
+   * {@code revalidate}, whose only production callers are block-adoption events: across a quiet
+   * window (no block adopted between admission and expiry) nothing prunes, and {@code setCurrentSlot}
+   * advances the clock without pruning. A transaction admitted with a short remaining TTL therefore
+   * survived into a body signed at a slot past its {@code invalid_hereafter}. bean folds its own
+   * block byte-exact (no self phase-1 validation), so the divergence lands silently.
+   *
+   * <p>Applied to the <b>snapshot before packing</b> rather than to the packed subset, so the packer
+   * fills the body with the transactions that are actually forgeable instead of leaving the dropped
+   * one's bytes unused; the EB overflow share of the same snapshot is filtered by construction.
+   * Drops are logged through the caller's telemetry sink (never inline — T22).
+   */
+  static List<Mempool.Tx> retainValidAtForgeSlot(
+      List<Mempool.Tx> candidates, long slot, ForgeTelemetrySink sink) {
+    List<Mempool.Tx> kept = new java.util.ArrayList<>(candidates.size());
+    for (Mempool.Tx tx : candidates) {
+      Transaction.ValidityInterval interval = tx.transaction().validityInterval();
+      boolean tooEarly = interval.start().isPresent() && slot < interval.start().getAsLong();
+      boolean expired = interval.end().isPresent() && slot >= interval.end().getAsLong();
+      if (!tooEarly && !expired) {
+        kept.add(tx);
+        continue;
+      }
+      if (sink != null) {
+        String id = HexFormat.of().formatHex(tx.transaction().txId());
+        String why =
+            expired
+                ? "slot " + slot + " >= invalid_hereafter " + interval.end().getAsLong()
+                : "slot " + slot + " < invalid_before " + interval.start().getAsLong();
+        sink.submit(
+            () ->
+                System.err.println(
+                    "⚒️  dropping tx "
+                        + id.substring(0, Math.min(12, id.length()))
+                        + " before packing: outside its validity interval at the forging slot ("
+                        + why
+                        + ") — forging it would build a block every node rejects"
+                        + " (BEAN-AR-20260818-04)"));
+      }
+    }
+    return kept;
+  }
+
   static List<Mempool.Tx> forgeableMempoolSnapshot(
       Mempool mempool, java.util.concurrent.atomic.AtomicBoolean warnedRelaxed) {
     if (mempool == null) {
@@ -430,6 +486,10 @@ final class ProducerWiring {
                 .filter(tx -> !reservedTx.test(tx.transaction().txId(), slot))
                 .toList();
       }
+      // BEAN-AR-20260818-04: the interval must contain THIS slot. Nothing between admission and the
+      // forge re-checks it (revalidate runs on adoption events only), so a short-TTL transaction held
+      // across a quiet window is otherwise signed into a block every stock node rejects.
+      forgeSnapshot = retainValidAtForgeSlot(forgeSnapshot, slot, sink);
       if (forgeSnapshot.isEmpty()) {
         capturedEbOverflow.set(List.of());
         submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false);

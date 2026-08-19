@@ -417,6 +417,24 @@ public final class HeaderMonitor {
       return false;
     }
 
+    // BEAN-AR-20260818-09 (single-peer arm) — capture the pre-tick nonce state for the ENFORCE undo
+    // below. The tick that follows mutates η ahead of every crypto check, and `currentEpoch` is
+    // monotone: without this, a header the monitor REFUSES (enforce ⇒ throw, block never adopted,
+    // this header never folded) leaves the nonce state permanently one or more epochs ahead of the
+    // chain, and every subsequent legitimate header is then scored against the wrong epoch nonce.
+    // Reachable since the consensus-side fix turned a malformed operational cert from an exception
+    // out of the header crypto into an ordinary `false` verdict here.
+    //
+    // Deliberately NOT restored on the MONITOR path: there the follow loop adopts the block anyway
+    // (NodeFollower discards this method's boolean — only the enforce throw stops adoption), and the
+    // code below folds the header's VRF output into the nonce regardless of the verdict. Undoing the
+    // tick while the block joins the chain would make η MISS an adopted block — the same η-corruption
+    // in the opposite direction. Monitor mode's "the state follows the adopted chain" is pinned by
+    // Regression_ar20260818_01_header_monitor_far_future_slot#aGapOfExactlyTheAdvanceBoundIsStill-
+    // Processed, whose fixture header also fails crypto.
+    PraosNonces preTickNonces = nonces;
+    long preTickEpoch = currentEpoch;
+
     // Advance the maintained nonce across any epoch boundaries this header crossed (normally one):
     // the new epoch nonce is the previous epoch's frozen candidate ⭒ its last-block nonce.
     long epoch = epochs.epochOf(slot);
@@ -490,6 +508,9 @@ public final class HeaderMonitor {
                 + " %d..%d — a replayed/stale or skipped KES key the network rejects (CONS-5)%n",
             issuerHex, slot, opcertCounter, m, m + 1);
         if (enforce) {
+          // BEAN-AR-20260818-09: this header is refused and never folded — unwind the epoch tick.
+          nonces = preTickNonces;
+          currentEpoch = preTickEpoch;
           throw new HeaderValidationException(
               slot,
               raw,
@@ -567,11 +588,17 @@ public final class HeaderMonitor {
               + " the network accepted — investigate before enforce mode%n",
           slot, currentEpoch, stake != null ? ", leadership checked" : ", crypto-only");
       if (enforce) {
+        // BEAN-AR-20260818-09: this header is refused and never folded — unwind the epoch tick
+        // before leaving, so a rejected header cannot leave η permanently ahead of the chain. The
+        // message keeps the epoch the verdict was COMPUTED at, which is the one worth reporting.
+        long verdictEpoch = currentEpoch;
+        nonces = preTickNonces;
+        currentEpoch = preTickEpoch;
         throw new HeaderValidationException(
             slot,
             raw,
             "Praos header validation failed (epoch "
-                + currentEpoch
+                + verdictEpoch
                 + (stake != null ? ", leadership checked)" : ", crypto-only)"));
       }
     }

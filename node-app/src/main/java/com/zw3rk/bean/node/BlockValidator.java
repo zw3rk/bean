@@ -190,6 +190,18 @@ public final class BlockValidator {
     this.enactedProtocolMajor = source;
   }
 
+  /**
+   * The enacted protocol major if one is wired and readable, else {@link
+   * Phase2Validator#DEFAULT_PROTOCOL_MAJOR} — so an unwired path stays byte-identical to before.
+   */
+  int enactedProtocolMajorOrDefault() {
+    if (enactedProtocolMajor == null) {
+      return Phase2Validator.DEFAULT_PROTOCOL_MAJOR;
+    }
+    Integer enacted = enactedProtocolMajor.get();
+    return enacted == null ? Phase2Validator.DEFAULT_PROTOCOL_MAJOR : enacted;
+  }
+
   public void setRatifyEnact(boolean ratifyEnact) {
     this.ratifyEnact = ratifyEnact;
   }
@@ -323,12 +335,7 @@ public final class BlockValidator {
     // BEAN-AR-20260818-41: cost scripts under the ENACTED protocol version when a source for it is
     // wired, instead of the compiled-in constant. Unset leaves the constant, so this changes nothing
     // on paths that have no served pparams to read.
-    if (enactedProtocolMajor != null) {
-      Integer enacted = enactedProtocolMajor.get();
-      if (enacted != null) {
-        validator.setProtocolMajor(enacted);
-      }
-    }
+    validator.setProtocolMajor(enactedProtocolMajorOrDefault());
     if (validationCertStateRequired) {
       validator.requireCertState();
     }
@@ -411,8 +418,18 @@ public final class BlockValidator {
       if (bt.witnessSet().hasPlutus()) {
         String id = HEX.formatHex(bt.tx().txId());
         try {
+          // BEAN-AR-20260818-26: cost under the ENACTED protocol major, exactly as the enforcing
+          // path above does. The five-argument overload keys to Phase2Validator's compiled-in PV11
+          // constant, so on a pre-PV11 network this monitor costed V1/V2 scripts under the wrong
+          // cost-model variant and reported divergences bean's own follow path would not produce.
           Phase2Validator.Result r =
-              Phase2Validator.evaluateScripts(bt.tx(), bt.witnessSet(), pparams, working, slotTime);
+              Phase2Validator.evaluateScripts(
+                  bt.tx(),
+                  bt.witnessSet(),
+                  pparams,
+                  working,
+                  slotTime,
+                  enactedProtocolMajorOrDefault());
           if (r.valid() != bt.valid()) {
             out.add(
                 id

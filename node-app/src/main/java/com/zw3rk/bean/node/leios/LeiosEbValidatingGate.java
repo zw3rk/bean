@@ -243,6 +243,15 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
   @Override
   public EbFoldingBlockSink.Verdict validate(
       long announceSlot, byte[] ebHash, List<byte[]> closure) {
+    // No certifying slot supplied (a direct caller / fixture): the announce slot is the only slot
+    // known, so it is what the memo is keyed by — the pre-BEAN-AR-20260818-18 behaviour, kept for
+    // callers that have nothing better. The production path goes through the four-argument form.
+    return validate(announceSlot, announceSlot, ebHash, closure);
+  }
+
+  @Override
+  public EbFoldingBlockSink.Verdict validate(
+      long announceSlot, long certifySlot, byte[] ebHash, List<byte[]> closure) {
     String key = HexFormat.of().formatHex(ebHash);
     if (foldMemo.containsKey(key)) {
       // The sibling fold sink already validated this EB as FOLD — route identically rather than
@@ -251,8 +260,14 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
     }
     EbFoldingBlockSink.Verdict verdict = computeVerdict(announceSlot, ebHash, closure);
     if (verdict.decision() == EbFoldingBlockSink.Verdict.Decision.FOLD) {
-      foldMemo.put(key, announceSlot);
-      pruneMemo(announceSlot);
+      // BEAN-AR-20260818-18: memoise by the CERTIFY slot — the slot at which this verdict joins the
+      // applied chain. The announce slot is up to MIN_CERTIFICATION_GAP slots EARLIER, so a rollback
+      // into the announce→certify window unwound the fold and the reuse marks while leaving the memo
+      // in place; fork B's certifying RB then hit it and folded without re-validation. certifySlot
+      // is never below announceSlot on the production path, but max() keeps the invariant local.
+      long memoAt = Math.max(announceSlot, certifySlot);
+      foldMemo.put(key, memoAt);
+      pruneMemo(memoAt);
     }
     return verdict;
   }
@@ -422,6 +437,11 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    * and be served the pre-reorg answer. Harmless under MONITOR, a park-bypass under ENFORCE on a net
    * with documented equal-height races.
    *
+   * <p>BEAN-AR-20260818-18: the value compared here is the <b>certify</b> slot (see {@link
+   * #validate(long, long, byte[], java.util.List)}) — the slot the verdict joined the applied chain
+   * at. Comparing the announce slot left a window the width of the announce→certify gap in which a
+   * rollback unwound the fold but not the memo.
+   *
    * <p>Invalidating on rollback rather than binding the base hash into the key is deliberate: the
    * memo exists precisely because the sigma wrapper consults the gate AFTER the UTxO fold has spent
    * the EB's inputs, so re-validating against the then-current base false-rejects (the P2d note
@@ -433,9 +453,12 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
     foldMemo.values().removeIf(announceSlot -> announceSlot >= slot);
   }
 
-  /** Test seam: memoise a FOLD verdict directly (BEAN-AR-20260818-32). */
-  void memoiseForTest(String ebHashHex, long announceSlot) {
-    foldMemo.put(ebHashHex, announceSlot);
+  /**
+   * Test seam: memoise a FOLD verdict directly (BEAN-AR-20260818-32). {@code certifySlot} is the
+   * slot the verdict joined the applied chain at — what {@link #rollbackTo} compares against.
+   */
+  void memoiseForTest(String ebHashHex, long certifySlot) {
+    foldMemo.put(ebHashHex, certifySlot);
   }
 
   /** Test seam: how many verdicts are memoised. */
