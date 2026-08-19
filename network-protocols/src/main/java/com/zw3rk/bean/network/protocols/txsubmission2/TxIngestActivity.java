@@ -93,10 +93,21 @@ public final class TxIngestActivity {
     convictedSessions.incrementAndGet();
   }
 
-  /** How many ingest sessions have been ended by a verdict for the life of this process. */
+  /**
+   * How many ingest sessions have been ended by a verdict for the life of this process.
+   *
+   * <p>BEAN-AR2-20260818-12: this must be <em>read</em> somewhere, or the counter is a fix that
+   * changed nothing an operator can see. It is rendered here by {@link #describe()} (the operator
+   * log line) and is the value the Prometheus exposition publishes as {@code
+   * bean_txsub2_ingest_sessions_convicted_total} alongside its {@code …_sessions_closed_total}
+   * sibling. Invariant: a conviction always ends its session, and {@link Session#close()} runs
+   * before the verdict is handled (try-with-resources closes a resource before any catch clause), so
+   * this can never exceed {@code totals().closedSessions()}.
+   */
   public long convictedSessions() {
     return convictedSessions.get();
   }
+
   private final AtomicLong totalOffers = new AtomicLong();
   private final AtomicLong totalTxIds = new AtomicLong();
 
@@ -114,26 +125,38 @@ public final class TxIngestActivity {
   private final AtomicLong lastBackstopNanos = new AtomicLong(NEVER_CLAIMED);
 
   /**
-   * Reserve the single backstop conviction allowed per {@code cooldownNanos}, process-wide. Returns
-   * true at most once per window, whoever asks: the compare-and-set makes concurrent pollers on
-   * different sessions race for one slot instead of all winning. The first claim of the process is
-   * always granted, so a genuine wedge is still convicted at the deadline, not a window later.
+   * When the PEER-RELATIVE arm last convicted <em>any</em> session, or {@link #NEVER_CLAIMED} —
+   * BEAN-AR2-20260818-13. See {@link Session#claimPeerRelativeConviction(long)}.
+   *
+   * <p>A <b>separate</b> slot from {@link #lastBackstopNanos} on purpose. The two arms bound
+   * different things over very different windows (10 min vs 2 h), and sharing one slot would let a
+   * single peer-relative conviction disable the absolute backstop for two hours — the backstop being
+   * the only recovery available when every session is silent at once, which is precisely the case
+   * the peer-relative arm cannot see.
+   */
+  private final AtomicLong lastPeerRelativeNanos = new AtomicLong(NEVER_CLAIMED);
+
+  /**
+   * Reserve the single conviction allowed on {@code slot} per {@code cooldownNanos}, process-wide.
+   * Returns true at most once per window, whoever asks: the compare-and-set makes concurrent pollers
+   * on different sessions race for one slot instead of all winning. The first claim of the process
+   * is always granted, so a genuine wedge is still convicted at the deadline, not a window later.
    *
    * <p>The reading is stored verbatim, and "never fired" is a distinct sentinel rather than 0.
    * Clamping the stored value into the positives (the shape this arrived with) is a fail-open on any
    * JVM where {@code System.nanoTime()} is negative — permitted, since its origin is arbitrary:
    * every subsequent {@code now - last} is then hugely negative, hence below any cooldown, so the
-   * backstop is disabled for the life of the process after its first fire. The sentinel is compared
-   * by equality before any subtraction, so it cannot underflow either.
+   * arm is disabled for the life of the process after its first fire. The sentinel is compared by
+   * equality before any subtraction, so it cannot underflow either.
    */
-  private boolean claimBackstop(long cooldownNanos) {
+  private boolean claim(AtomicLong slot, long cooldownNanos) {
     long now = nanoClock.getAsLong();
     while (true) {
-      long last = lastBackstopNanos.get();
+      long last = slot.get();
       if (last != NEVER_CLAIMED && now - last < cooldownNanos) {
         return false;
       }
-      if (lastBackstopNanos.compareAndSet(last, now)) {
+      if (slot.compareAndSet(last, now)) {
         return true;
       }
     }
@@ -258,6 +281,10 @@ public final class TxIngestActivity {
    * session with zeroed counters; and {@code offers}/{@code txIds} are cumulative over every session
    * this process ever had, so a flat {@code offers} is positive evidence that ingest is delivering
    * nothing rather than an empty query result.
+   *
+   * <p>The fifth process-lifetime total, {@link TxIngestActivity#convictedSessions()}, is read
+   * separately: it is the subset of {@code closedSessions} we ended by verdict rather than the peer
+   * hanging up, and an exporter should publish both (BEAN-AR2-20260818-12).
    */
   public record Totals(long liveSessions, long closedSessions, long offers, long txIds) {}
 
@@ -303,6 +330,12 @@ public final class TxIngestActivity {
    * A one-line log form of {@link #samples()}, e.g. {@code tx-ingest: 3 sessions; in/20.0.0.11:3000
    * idle=2s offers=9331 txs=41207, …} — the periodic diagnostic an operator watches. Empty string
    * when no session is live (nothing to say).
+   *
+   * <p>A trailing {@code convicted=N} is appended once this process has passed at least one ingest
+   * verdict (BEAN-AR2-20260818-12). Without it the line is identical whether the missing sessions
+   * were dropped by our own verdict or the peers hung up, and a conviction is the one of those two
+   * that does not come back on an inbound link — so it is the one an operator must be able to see.
+   * It is suppressed while the count is zero so a healthy node's line is unchanged.
    */
   public String describe() {
     List<Sample> samples = samples();
@@ -319,6 +352,10 @@ public final class TxIngestActivity {
           .append(s.offers())
           .append(" txids=")
           .append(s.txIds());
+    }
+    long convicted = convictedSessions.get();
+    if (convicted > 0) {
+      out.append("; convicted=").append(convicted);
     }
     return out.toString();
   }
@@ -498,7 +535,30 @@ public final class TxIngestActivity {
      * true on every session. The rate limit is what actually recovers peers one at a time.
      */
     public boolean claimHardBackstop(long cooldownNanos) {
-      return isMostIdle() && claimBackstop(cooldownNanos);
+      return isMostIdle() && claim(lastBackstopNanos, cooldownNanos);
+    }
+
+    /**
+     * Whether this session may be convicted by the PEER-RELATIVE arm <b>now</b>: no session has been
+     * convicted by that arm within the last {@code cooldownNanos}. A true answer consumes the
+     * window, so a caller must convict when it gets one — and must call this LAST, after the
+     * idle-age and {@link #anotherSessionFedWithin(long)} tests, so a session that was never going
+     * to be convicted does not spend the window.
+     *
+     * <p>BEAN-AR2-20260818-13. BEAN-ADR-20260817-03 gave the absolute backstop a process-wide rate
+     * limit and left this arm with none, although it is the arm that fires in practice. Its trigger
+     * — "another live session was fed inside the window I have been silent for" — is a statement
+     * about the NETWORK, not about this peer, so it is true simultaneously for every quiet session
+     * the moment any one peer delivers. One peer trickling valid transactions therefore convicted
+     * every ever-fed quiet session within a single poll slice, and on an inbound link that loss is
+     * permanent: the responder ends, {@code startNonFatalResponder} keeps the bearer alive, and a
+     * stock peer that dialled us never re-initiates its provider role. Restarting the responder is
+     * not the answer either — a fresh one misreads the peer's buffered {@code ReplyTxIds} as a
+     * missing {@code MsgInit} and slanders it — so the rate limit is what keeps the blast radius to
+     * one ingest source per window.
+     */
+    public boolean claimPeerRelativeConviction(long cooldownNanos) {
+      return claim(lastPeerRelativeNanos, cooldownNanos);
     }
 
     /**

@@ -313,12 +313,35 @@ public final class TxSubmission2Server {
               + " unaffected)");
       onDead.run();
     } catch (OwnerCallbackFailure ownerFailure) {
-      // The owner capability failed. End this responder, but do not attribute it to the peer.
+      // The owner capability (our mempool) failed. End this responder — we cannot admit anything —
+      // but do not attribute it to the peer, and do NOT stay silent about it.
+      //
+      // BEAN-AR2-20260818-14: this used to be a catch with a comment and nothing else. The fault is
+      // ours and it is not per-peer, so a persistent one (the mempool bug class) ends ingest on
+      // every peer in turn as each next batch reaches the callback — the node stops taking
+      // transactions entirely, and the only trace was the session gauge quietly draining. That is
+      // exactly the "nothing on the node said so" shape of the 50.5 h incident this file exists to
+      // prevent. One line, named as OUR fault, is what makes it diagnosable.
+      Throwable cause = ownerFailure.getCause();
+      System.err.println(
+          "tx-submission2: the ingest sink rejected a callback while serving "
+              + peer
+              + " — this is OUR fault, not the peer's ("
+              + (cause == null ? ownerFailure.toString() : cause.toString())
+              + "); ending this tx-submission2 responder. A recurring one stops ingest on every"
+              + " peer.");
     } catch (RuntimeException violation) {
       // F1: a malformed message, or a window-violation we raised against the untrusted peer (the
-      // N2N-5 over-window / over-reply / wrong-type cases) — end cleanly; the supervisor closes the
-      // mux on our exit (MUX-W2), tearing the connection down, instead of dying on a bare thread.
-      // Attribute the violation to the peer so it is logged + counted (peer de-peerable).
+      // N2N-5 over-window / over-reply / wrong-type cases) — end cleanly, instead of dying on a bare
+      // virtual thread with no uncaught-exception handler. Attribute the violation to the peer so it
+      // is logged + counted (peer de-peerable).
+      //
+      // This responder does NOT tear the bearer down, and neither does either production call site:
+      // RelayServer runs it under startNonFatalResponder (which deliberately contains no
+      // mux.close()) and N2nResponders starts a plain virtual thread that closes nothing. The
+      // comment here used to claim "the supervisor closes the mux on our exit (MUX-W2)", which is
+      // the opposite of the design — a bad tx from an untrusted peer must cost at most this
+      // mini-protocol, never the block diffusion multiplexed on the same bearer.
       Responders.endOnViolation(violations, peer, "tx-submission2", violation);
     }
   }
@@ -367,9 +390,17 @@ public final class TxSubmission2Server {
     if (!session.everFed()) {
       return false;
     }
+    // BEAN-AR2-20260818-13: claimPeerRelativeConviction LAST. The two tests before it are true
+    // simultaneously for every ever-fed quiet session the moment any one peer delivers — the trigger
+    // is a statement about the network, not about this peer — so without a process-wide claim a
+    // single peer trickling valid transactions convicted every quiet session inside one poll slice.
+    // On an inbound link that is permanent: the responder ends, the bearer survives, and a stock
+    // peer that dialled us never re-initiates its provider role. Claiming last means a session that
+    // was never going to be convicted does not spend the window.
     if (policy.peerRelativeIdleNanos() > 0
         && idleNanos >= policy.peerRelativeIdleNanos()
-        && session.anotherSessionFedWithin(policy.peerRelativeIdleNanos())) {
+        && session.anotherSessionFedWithin(policy.peerRelativeIdleNanos())
+        && session.claimPeerRelativeConviction(policy.peerRelativeIdleNanos())) {
       return true;
     }
     // BEAN-ADR-20260817-03: claimHardBackstop, not isMostIdle. The idlest-only rule cannot stagger

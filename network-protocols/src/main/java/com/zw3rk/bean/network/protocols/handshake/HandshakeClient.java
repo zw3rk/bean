@@ -36,6 +36,28 @@ public final class HandshakeClient {
    */
   public static final int MAX_VERSION = 16;
 
+  /**
+   * BEAN-AR2-20260818-15 — <b>total wall-clock budget for the peer's reply to our proposal</b>, used
+   * by every overload that does not name its own. The client-side mirror of {@link
+   * HandshakeServer#DEFAULT_PROPOSAL_TIMEOUT_NANOS}.
+   *
+   * <p>{@code negotiate} used an untimed {@code MuxChannel.receive}, which parks on {@code
+   * awaitUninterruptibly}: no socket read timeout and no thread interrupt ends that wait, only the
+   * peer closing the connection. The dial set is remote-influenceable (IOG bootstraps, on-chain
+   * relay registrations, PeerSharing gossip) and several dial paths are single-threaded, so one
+   * unresponsive candidate parks the whole path indefinitely.
+   *
+   * <p><b>What the peer owes.</b> Once we have sent {@code MsgProposeVersions} the peer holds agency
+   * and owes exactly one reply — {@code MsgAcceptVersion}, {@code MsgRefuse} or {@code
+   * MsgQueryReply}. There is no handshake state in which a conforming peer legitimately waits (this
+   * is not a blocking TxSubmission2 request or a ChainSync {@code MustReply} at the tip): upstream
+   * ouroboros-network bounds it at {@code shortWait} in {@code timeLimitsHandshake}, and gives the
+   * whole handshake 10 s. 60 s is six times that, so no conforming peer — however slow, however
+   * many pieces it arrives in — can be dropped by it, while an unresponsive one costs a minute
+   * instead of the connection's lifetime.
+   */
+  public static final long DEFAULT_RESPONSE_TIMEOUT_NANOS = 60_000_000_000L;
+
   private HandshakeClient() {}
 
   /** Negotiate over the full known version range as a pure initiator (we do not serve). */
@@ -83,10 +105,38 @@ public final class HandshakeClient {
       int maxVersion,
       boolean initiatorOnly,
       int peerSharing) {
+    return negotiate(
+        handshakeChannel,
+        networkMagic,
+        minVersion,
+        maxVersion,
+        initiatorOnly,
+        peerSharing,
+        DEFAULT_RESPONSE_TIMEOUT_NANOS);
+  }
+
+  /**
+   * As above, with an explicit total wall-clock budget for the peer's reply
+   * (BEAN-AR2-20260818-15). A non-positive {@code responseTimeoutNanos} waits indefinitely — never
+   * pass that for a dialled peer; see {@link #DEFAULT_RESPONSE_TIMEOUT_NANOS} for why the socket
+   * layer is no substitute.
+   *
+   * @throws com.zw3rk.bean.network.mux.MuxException if the peer's reply is not complete within
+   *     the budget (the caller's teardown then frees the dial slot), or if the channel closes first
+   */
+  public static HandshakeResult negotiate(
+      MuxChannel handshakeChannel,
+      long networkMagic,
+      int minVersion,
+      int maxVersion,
+      boolean initiatorOnly,
+      int peerSharing,
+      long responseTimeoutNanos) {
     handshakeChannel.send(
         Handshake.proposeVersions(
             networkMagic, minVersion, maxVersion, initiatorOnly, peerSharing));
-    HandshakeResult result = handshakeChannel.receive(Handshake::decodeResponse);
+    HandshakeResult result =
+        handshakeChannel.receive(Handshake::decodeResponse, responseTimeoutNanos);
     return validateAccepted(result, networkMagic, minVersion, maxVersion);
   }
 

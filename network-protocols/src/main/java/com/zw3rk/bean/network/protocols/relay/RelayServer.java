@@ -690,18 +690,26 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       // Slow-loris: bound the time a peer can hold a slot without completing the handshake. Cleared
       // below once a version is agreed, so steady-state idle (ChainSync at tip) is not torn down.
       socket.setSoTimeout(handshakeTimeoutMillis);
+      // BEAN-AR2-20260818-16: ONE total budget covers everything this connection does before it is
+      // serving — the optional PROXY header AND the handshake. Arming it only at the handshake left
+      // the header outside every bound but the (restartable) per-read SO_TIMEOUT, so a dribbled
+      // header held a pre-auth slot for days. A non-positive handshakeDeadlineMillis still means "no
+      // deadline" on both legs, as it always did for the handshake.
+      long connectBudgetNanos = handshakeDeadlineMillis * 1_000_000L;
+      long connectStartNanos = System.nanoTime();
       InputStream muxInput = socket.getInputStream();
       // #96: on a load-balanced fan-out, read the PROXY protocol header (v1/v2) before the mux
       // handshake and recover the real client IP for the peer label — otherwise every external peer
       // arrives from the balancer's private-network address, indistinguishable from a sibling (the
       // #89 gauge blind spot). A direct private-network sibling / loopback peer reaches the same
       // listener with no header ⇒ Absent (bytes pushed back) ⇒ keep the socket address; a
-      // malformed/truncated header ⇒ reject this connection, logged.
+      // malformed/truncated/over-long/too-slow header ⇒ reject this connection, logged.
       if (expectProxyHeader) {
         PushbackInputStream pin = new PushbackInputStream(muxInput, ProxyProtocolHeader.PEEK_BYTES);
         muxInput = pin;
         try {
-          if (ProxyProtocolHeader.parse(pin) instanceof ProxyProtocolHeader.Proxied proxied) {
+          if (ProxyProtocolHeader.parse(pin, connectBudgetNanos)
+              instanceof ProxyProtocolHeader.Proxied proxied) {
             // The real client endpoint becomes the peer identity for the registry/gauge/logs. Match
             // the `/ip:port` rendering RelayPeerRegistry.hostKey parses (no hostname component).
             peer = "inbound:/" + proxied.source().getHostAddress() + ":" + proxied.sourcePort();
@@ -740,13 +748,18 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       final IntFunction<List<PeerAddress>> sharing = this.peerSource;
       // BEAN-AR-20260818-03: bound the handshake by a TOTAL deadline, not only the per-read
       // SO_TIMEOUT set above — a peer that dribbles one byte per read window restarts that timeout
-      // forever and parks a global + per-IP slot for hours. See handshakeDeadlineMillis.
+      // forever and parks a global + per-IP slot for hours. See handshakeDeadlineMillis. The
+      // handshake gets what the PROXY header above did not already spend of the connection budget
+      // (BEAN-AR2-20260818-16); at least one nanosecond, so an exhausted budget fails the handshake
+      // immediately rather than silently reverting it to "no deadline".
       HandshakeResult handshake =
           HandshakeServer.respond(
               mux.responderChannel(MiniProtocolId.HANDSHAKE),
               networkMagic,
               sharing != null ? 1 : 0,
-              handshakeDeadlineMillis * 1_000_000L);
+              connectBudgetNanos <= 0
+                  ? 0L
+                  : Math.max(1L, connectBudgetNanos - (System.nanoTime() - connectStartNanos)));
       if (handshake instanceof HandshakeResult.Accepted accepted) {
         // HS-2: bound how long a now-silent peer may hold this slot (was 0 = infinite). A
         // protocol-compliant peer sends periodic KeepAlives, so a healthy idle peer is not torn

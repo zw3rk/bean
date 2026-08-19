@@ -92,8 +92,31 @@ public sealed interface ProxyProtocolHeader
   int PEEK_BYTES = 12;
 
   /**
+   * BEAN-AR2-20260818-16 — the largest v2 {@code len} (address block <em>plus</em> any TLV vector)
+   * this reader will accept.
+   *
+   * <p>The field is a {@code u16}, so a sender may declare 65 535 bytes; the spec explicitly permits
+   * a receiver to refuse a header larger than it supports. Refusing on the declared value, before
+   * the read, is what stops the whole class: a header declaring 65 535 bytes and dribbled one byte
+   * per read window holds a pre-auth connection slot for roughly 7.5 days, and on an {@code
+   * expectProxyHeader} listener the per-IP cap is waived, so one source can hold the whole surface.
+   *
+   * <p>The cap is deliberately <b>not</b> the bare family size (AF_INET 12, AF_INET6 36), which is
+   * what a first reading of the finding suggests. {@code len} covers the address block plus any TLV
+   * vector, and real balancers emit them — AWS NLB's VPC-endpoint TLV, HAProxy's {@code CRC32C} /
+   * {@code UNIQUE_ID} / SSL TLVs. Capping at the family size would refuse a conforming sender, which
+   * is the more expensive of the two failures: it would silently break every peer behind such a
+   * balancer. 1 KiB is ~28x the largest address block and far above any real TLV set, while leaving
+   * the adversary a 64x smaller lever even before the deadline below applies.
+   */
+  int V2_MAX_LEN = 1024;
+
+  /**
    * Read a PROXY protocol header off {@code in}, consuming exactly the header bytes (and only
    * those) so the caller may continue reading the mux frames that follow from the same stream.
+   *
+   * <p>Unbounded in wall-clock time: prefer {@link #parse(PushbackInputStream, long)} on any
+   * untrusted accept path, where the header must share the connection's total pre-handshake budget.
    *
    * <p>{@code in} must be a {@link PushbackInputStream} with an unread buffer of at least {@link
    * #PEEK_BYTES}, because the {@linkplain Absent no-signature} path pushes the peeked prefix back.
@@ -105,8 +128,31 @@ public sealed interface ProxyProtocolHeader
    * @throws IOException on an underlying stream error
    */
   static ProxyProtocolHeader parse(PushbackInputStream in) throws IOException {
+    return parse(in, 0L);
+  }
+
+  /**
+   * As {@link #parse(PushbackInputStream)}, bounded by a <b>total</b> wall-clock budget
+   * (BEAN-AR2-20260818-16). A non-positive {@code timeoutNanos} means no deadline.
+   *
+   * <p>A per-read socket timeout cannot bound this: any read returning ≥ 1 byte restarts it, so a
+   * sender dribbling one byte per window never trips it while holding a pre-auth connection slot.
+   * The budget is therefore checked before every read of the header, which is enough because a
+   * socket read returns as soon as anything has arrived — the dribbler's own bytes are what re-enter
+   * the check.
+   *
+   * <p><b>What the sender owes.</b> The PROXY header is the balancer's own preamble: it is written
+   * in full before the balancer forwards a single client byte, so there is no state in which a
+   * conforming sender pauses inside it. Bounding it disconnects nobody who is behaving.
+   *
+   * @throws ProxyProtocolException if the header is malformed, over-long, or not complete within
+   *     {@code timeoutNanos}
+   */
+  static ProxyProtocolHeader parse(PushbackInputStream in, long timeoutNanos) throws IOException {
+    boolean bounded = timeoutNanos > 0;
+    long deadline = bounded ? System.nanoTime() + timeoutNanos : 0L;
     byte[] head = new byte[PEEK_BYTES];
-    int n = in.readNBytes(head, 0, head.length);
+    int n = read(in, head, 0, head.length, deadline, bounded);
     if (n < head.length) {
       // Fewer bytes than any valid PROXY header (v1 ≥ 15, v2 ≥ 16). Not proxied — push back + bail.
       if (n > 0) {
@@ -115,26 +161,62 @@ public sealed interface ProxyProtocolHeader
       return new Absent();
     }
     if (Arrays.equals(head, V2_SIGNATURE)) {
-      return parseV2(in);
+      return parseV2(in, deadline, bounded);
     }
     if (startsWith(head, V1_PREFIX)) {
-      return parseV1(in, head);
+      return parseV1(in, head, deadline, bounded);
     }
     // Neither signature: a direct (un-proxied) connection. Push the prefix back so the mux sees it.
     in.unread(head, 0, head.length);
     return new Absent();
   }
 
-  /** Parse a v1 text line given the already-consumed {@code head} prefix (its first 12 bytes). */
-  private static ProxyProtocolHeader parseV1(PushbackInputStream in, byte[] head)
+  /**
+   * Read exactly {@code len} bytes, re-checking the total budget before each read, and returning
+   * short only on EOF (so the callers' truncation verdicts are unchanged). The deadline comparison
+   * is {@code now - deadline >= 0}, which is correct across the whole {@code nanoTime} range.
+   */
+  private static int read(
+      PushbackInputStream in, byte[] buf, int off, int len, long deadline, boolean bounded)
       throws IOException {
+    int read = 0;
+    while (read < len) {
+      expire(deadline, bounded, read, len);
+      int step = in.read(buf, off + read, len - read);
+      if (step < 0) {
+        return read; // EOF — the caller decides whether that is "absent" or "truncated"
+      }
+      read += step;
+    }
+    return read;
+  }
+
+  /** One byte, budget re-checked first — the v1 line's read-to-CRLF loop. */
+  private static int read(PushbackInputStream in, long deadline, boolean bounded)
+      throws IOException {
+    expire(deadline, bounded, 0, 1);
+    return in.read();
+  }
+
+  private static void expire(long deadline, boolean bounded, int have, int want)
+      throws ProxyProtocolException {
+    if (bounded && System.nanoTime() - deadline >= 0) {
+      throw new ProxyProtocolException(
+          "PROXY header not complete within the connection deadline (" + have + " of " + want
+              + " bytes)");
+    }
+  }
+
+  /** Parse a v1 text line given the already-consumed {@code head} prefix (its first 12 bytes). */
+  private static ProxyProtocolHeader parseV1(
+      PushbackInputStream in, byte[] head, long deadline, boolean bounded) throws IOException {
     ByteArrayOutputStream buf = new ByteArrayOutputStream();
     buf.write(head, 0, head.length);
     // Read to the terminating LF; the byte before it must be CR. The shortest valid v1 line
     // ("PROXY UNKNOWN\r\n" = 15 bytes) is longer than the 12-byte prefix, so the CRLF always lies
     // beyond `head` — we never over-read into the following mux frames.
     while (true) {
-      int b = in.read();
+      int b = read(in, deadline, bounded);
       if (b < 0) {
         throw new ProxyProtocolException("truncated PROXY v1 header (EOF before CRLF)");
       }
@@ -179,9 +261,10 @@ public sealed interface ProxyProtocolHeader
   }
 
   /** Parse a v2 binary header; the 12-byte signature has already been consumed. */
-  private static ProxyProtocolHeader parseV2(PushbackInputStream in) throws IOException {
+  private static ProxyProtocolHeader parseV2(
+      PushbackInputStream in, long deadline, boolean bounded) throws IOException {
     byte[] meta = new byte[4]; // ver+cmd, family+transport, len(hi), len(lo)
-    if (in.readNBytes(meta, 0, 4) < 4) {
+    if (read(in, meta, 0, 4, deadline, bounded) < 4) {
       throw new ProxyProtocolException("truncated PROXY v2 header (meta)");
     }
     int verCmd = meta[0] & 0xFF;
@@ -191,8 +274,18 @@ public sealed interface ProxyProtocolHeader
       throw new ProxyProtocolException(
           "unsupported PROXY version (want v2): 0x" + Integer.toHexString(verCmd));
     }
+    // BEAN-AR2-20260818-16: judge the DECLARED length before allocating or reading it. Past this
+    // point every byte the sender owes us is one we have agreed to wait for.
+    if (len > V2_MAX_LEN) {
+      throw new ProxyProtocolException(
+          "PROXY v2 declares a "
+              + len
+              + "-byte address block, over the "
+              + V2_MAX_LEN
+              + "-byte cap");
+    }
     byte[] addr = new byte[len];
-    if (in.readNBytes(addr, 0, len) < len) {
+    if (read(in, addr, 0, len, deadline, bounded) < len) {
       throw new ProxyProtocolException("truncated PROXY v2 address block");
     }
     int cmd = verCmd & 0x0F; // 0x0 = LOCAL, 0x1 = PROXY
