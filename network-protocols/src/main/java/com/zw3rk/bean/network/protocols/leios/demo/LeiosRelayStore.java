@@ -120,9 +120,30 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
     this.voteObserver = observer == null ? votes -> {} : observer;
   }
 
-  /** Forward committee votes to all downstream peers (and the local vote observer). */
-  public synchronized void putVotes(List<DemoLeiosNotify.Vote> votes) {
-    broadcast(new DemoLeiosNotify.Votes(votes));
+  /**
+   * Forward committee votes to all downstream peers (and the local vote observer).
+   *
+   * <p><b>The broadcast is under the monitor; the observer callback is NOT.</b> The monitor exists
+   * to give every subscriber one agreed order of offers and votes, and that is all it is for.
+   * Running the observer under it made the store monitor an edge in a lock graph it has no business
+   * being in: the live wiring points {@code voteObserver} at {@code
+   * LeiosProducerService.onDemoVotes}, which takes the producer's FAIR committee-lifecycle read
+   * lock, so a follow thread inside this method held {store monitor} and waited for {lifecycle
+   * read} behind a queued committee refresh, while the vote caster held {lifecycle read} and waited
+   * for the store monitor. A permanent wedge of the whole vote path, and the reason the producer
+   * used to publish its votes after releasing that read lock — which let a vote naming a SUPERSEDED
+   * committee seat go out after a refresh.
+   *
+   * <p>{@code voteObserver} is {@code volatile}, so reading it off the monitor is safe; it is
+   * installed once at wiring time, before any follow starts. Two concurrent batches may therefore
+   * reach the observer in an order other than the broadcast order — the observer tallies votes
+   * against a per-RB context and is order-independent by construction, while the ORDERED fan-out
+   * every subscriber depends on is unchanged.
+   */
+  public void putVotes(List<DemoLeiosNotify.Vote> votes) {
+    synchronized (this) {
+      broadcast(new DemoLeiosNotify.Votes(votes));
+    }
     voteObserver.accept(votes);
   }
 
