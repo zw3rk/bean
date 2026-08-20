@@ -80,6 +80,8 @@ final class LeiosProducerServiceTest {
 
     Optional<LeiosProducerService> built =
         LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
                   LeiosTestStake.keyed(boot),
                   LeiosTestStake.operators(localPoolIds),
                   localPoolIds,
@@ -97,7 +99,7 @@ final class LeiosProducerServiceTest {
     // The tracker catches up to the tip: all three pools now carry stake.
     List<PoolStake> tip =
         List.of(new PoolStake(p0, 100), new PoolStake(p1, 200), new PoolStake(p2, 300));
-    assertTrue(svc.refreshCommittee(LeiosTestStake.keyed(tip)), "the committee changed, so the refresh swapped it in");
+    assertTrue(svc.refreshCommittee(0, LeiosTestStake.keyed(tip)), "the committee changed, so the refresh swapped it in");
 
     assertEquals(3, svc.committeeSize(), "committee now reflects the live tip stake");
     assertEquals(3, svc.localCommitteeCount(), "all three local pools are now committee members");
@@ -114,6 +116,8 @@ final class LeiosProducerServiceTest {
     List<PoolStake> dist = List.of(new PoolStake(p0, 100), new PoolStake(pool(40), 200));
     LeiosProducerService svc =
         LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
                   LeiosTestStake.keyed(dist),
                   LeiosTestStake.operators(List.of(p0)),
                   List.of(p0),
@@ -123,7 +127,7 @@ final class LeiosProducerServiceTest {
             .orElseThrow();
     assertEquals(2, svc.committeeSize());
 
-    assertFalse(svc.refreshCommittee(LeiosTestStake.keyed(dist)), "re-observing the same stake must not churn");
+    assertFalse(svc.refreshCommittee(0, LeiosTestStake.keyed(dist)), "re-observing the same stake must not churn");
     assertEquals(2, svc.committeeSize(), "committee unchanged");
   }
 
@@ -143,6 +147,8 @@ final class LeiosProducerServiceTest {
     byte[] p0 = pool(0);
     LeiosProducerService svc =
         LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
                   LeiosTestStake.keyed(List.of(new PoolStake(p0, 100))),
                   LeiosTestStake.operators(List.of(p0)),
                   List.of(p0),
@@ -152,7 +158,7 @@ final class LeiosProducerServiceTest {
             .orElseThrow();
 
     assertFalse(
-        svc.refreshCommittee(LeiosTestStake.keyed(List.of())), "nothing was swapped in");
+        svc.refreshCommittee(0, LeiosTestStake.keyed(List.of())), "nothing was swapped in");
     assertEquals(1, svc.committeeSize(), "the committee is preserved, not wiped");
     assertTrue(svc.committeeContains(p0));
     assertTrue(

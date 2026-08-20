@@ -63,6 +63,8 @@ final class LeiosProducerServiceEbCaptureTest {
     LeiosProducerStore store = new LeiosProducerStore();
     List<PoolStake> dist = List.of(new PoolStake(poolId, 1000));
     return LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
                   LeiosTestStake.keyed(dist),
                   LeiosTestStake.operators(List.of(poolId)),
                   List.of(poolId),

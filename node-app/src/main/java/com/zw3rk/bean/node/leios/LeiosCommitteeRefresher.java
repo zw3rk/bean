@@ -106,7 +106,7 @@ public final class LeiosCommitteeRefresher {
       onSkip(epoch);
       return;
     }
-    if (producer.refreshCommittee(w32.get())) {
+    if (producer.refreshCommittee(epoch, w32.get())) {
       System.out.printf(
           "🌿 Leios committee refreshed at epoch %d — %s%n", epoch, producer.status());
     }

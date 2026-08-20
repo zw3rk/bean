@@ -110,6 +110,20 @@ public final class LeiosProducerService {
   private volatile CommitteeState committeeState;
 
   /**
+   * Absolute slot → epoch, the other half of THE INVARIANT stated on {@link CommitteeState}: a vote
+   * may be cast, and a certificate returned, only for a slot whose epoch is the one the committee in
+   * force was derived for.
+   *
+   * <p>Supplied by the caller rather than reconstructed from a network name, and deliberately so:
+   * the follow and forge paths already agree on ONE schedule ({@code
+   * FullNodeMain.followEpochSchedule} → {@code EpochSchedule.epochOf}), and a second, independently
+   * built one is exactly the follow/forge skew that put every epoch boundary in the wrong place on
+   * the 2026-08-07 magic-164 respin. A Leios committee bound to a different boundary from the chain
+   * it votes on would reproduce that class of failure with the seat table instead of η.
+   */
+  private final java.util.function.LongUnaryOperator slotToEpoch;
+
+  /**
    * The committee <b>lifecycle</b> lock: it serializes replacing {@link #committeeState} against
    * every operation that consumes or publishes per-RB state stamped with a generation.
    *
@@ -537,16 +551,42 @@ public final class LeiosProducerService {
    * <p>The generation is deliberately NOT part of {@link #sameEffectiveState}: no vote depends on
    * it, and folding it into the comparison would make every rebuilt snapshot look different and
    * churn the committee on every poll.
+   *
+   * <p><b>{@code sourceEpoch} is the epoch this committee was DERIVED FOR</b>, and it carries THE
+   * INVARIANT of this class: <b>a node may cast a vote or return a certificate only when {@code
+   * committeeState.sourceEpoch == slotToEpoch(operationSlot)}.</b> A generation orders two
+   * committees against each other but says nothing about which slots they are valid for, and that
+   * gap is a live defect: {@link LeiosCommitteeRefresher} is driven by a 15-second poll, so for up
+   * to a poll interval after an epoch boundary the committee "in force" is the PREVIOUS epoch's.
+   * Winning a slot in the new epoch during that window used to hand the forge the old epoch's
+   * certificate — which every peer validates against the NEW epoch's committee and rejects, losing
+   * the leader slot. The lifecycle lock reports that sequence as perfectly linearizable, which is
+   * exactly why the generation alone cannot catch it.
+   *
+   * <p>Like the generation, {@code sourceEpoch} is deliberately NOT part of {@link
+   * #sameEffectiveState}: no vote depends on it, and folding it in would make every boundary an
+   * "effective change" that discards in-flight tallies for a committee that did not move.
    */
   record CommitteeState(
       LeiosCommittee committee,
       List<byte[]> committeeKeys,
       List<LocalPool> localPools,
+      long sourceEpoch,
       long generation) {
 
     /** The same committee, stamped with the generation {@link #refreshCommittee} installs it as. */
     CommitteeState withGeneration(long generation) {
-      return new CommitteeState(committee, committeeKeys, localPools, generation);
+      return new CommitteeState(committee, committeeKeys, localPools, sourceEpoch, generation);
+    }
+
+    /**
+     * The same committee and the SAME generation, re-labelled for the epoch it has now been
+     * re-derived for. The relabel path: an epoch boundary that produces a byte-identical committee
+     * is not an effective change (nothing a vote depends on moved), but leaving the old epoch label
+     * on it would keep {@link #certifyFor} and the vote cast refusing every slot in the new epoch.
+     */
+    CommitteeState withSourceEpoch(long sourceEpoch) {
+      return new CommitteeState(committee, committeeKeys, localPools, sourceEpoch, generation);
     }
 
     /** This bean's local (seated, keyed) pool with that id, or empty if it holds no votable seat. */
@@ -664,6 +704,19 @@ public final class LeiosProducerService {
       return new GenerationTally(
           state, tally, localVoted, new ReadyCertificate(state.generation(), encoded));
     }
+
+    /**
+     * The same generation re-labelled onto {@code state} — the SAME committee, the same generation,
+     * only a new {@code sourceEpoch}. The tally, the local-vote guard and the certificate are
+     * carried over UNTOUCHED: the committee bytes, keys, weights and denominator are identical, so
+     * every one of them is still exactly as valid as it was a moment ago and rebuilding them would
+     * be pure churn. What must not survive is the old epoch label INSIDE a live context, which
+     * would make the context internally contradictory — its committee re-derived for epoch E+1
+     * while the state it names still says E.
+     */
+    GenerationTally relabelled(CommitteeState state) {
+      return new GenerationTally(state, tally, localVoted, certificate);
+    }
   }
 
   /**
@@ -732,6 +785,27 @@ public final class LeiosProducerService {
     /** The committee generation this context's tally, certificate and vote guard belong to. */
     synchronized long generation() {
       return gen.state().generation();
+    }
+
+    /** The epoch the committee this context's state names was derived for. */
+    synchronized long sourceEpoch() {
+      return gen.state().sourceEpoch();
+    }
+
+    /**
+     * Re-label this context's generation-owned state onto {@code current} — the SAME committee and
+     * the SAME generation, re-derived for a new epoch. Nothing is rebuilt: see {@link
+     * GenerationTally#relabelled}.
+     *
+     * <p>A generation mismatch is a no-op rather than a relabel. The relabel is only ever issued
+     * for a committee that compared EQUAL to the one in force, so a context on a different
+     * generation is not describing that committee at all, and forcing it onto one would be the
+     * backwards rebind {@link #advanceTo} exists to refuse.
+     */
+    synchronized void relabelEpoch(CommitteeState current) {
+      if (current.generation() == gen.state().generation()) {
+        gen = gen.relabelled(current);
+      }
     }
 
     /**
@@ -890,11 +964,13 @@ public final class LeiosProducerService {
 
   private LeiosProducerService(
       CommitteeState initialState,
+      java.util.function.LongUnaryOperator slotToEpoch,
       List<byte[]> localPoolIds,
       LeiosParams params,
       Mempool mempool,
       LeiosProducerStore store) {
     this.committeeState = initialState;
+    this.slotToEpoch = java.util.Objects.requireNonNull(slotToEpoch, "slotToEpoch");
     this.localPoolIds = deepCopyIds(localPoolIds);
     this.params = params;
     this.store = store;
@@ -918,6 +994,16 @@ public final class LeiosProducerService {
    * their operator BLS signing keys. Returns empty when the join carried nothing or no local pool
    * holds a keyed seat — Leios production then stays off (the node still forges plain Dijkstra RBs).
    *
+   * <p><b>The epoch is REQUIRED, and there is no "unknown epoch" sentinel.</b> A committee only
+   * means anything relative to the epoch its stake distribution was read for, and the caller always
+   * knows it: {@code FullNodeMain} reads the tracker's current epoch and fetches THAT epoch's
+   * distribution on the next line. Admitting a sentinel would let a producer boot with a committee
+   * that matches no slot's epoch — either voting for every slot or for none, both silently.
+   *
+   * @param sourceEpoch the epoch {@code w32Distribution} was read for — THE INVARIANT's left-hand
+   *     side (see {@link CommitteeState})
+   * @param slotToEpoch absolute slot → epoch, which MUST be the same schedule the follow and forge
+   *     paths use ({@code FullNodeMain.followEpochSchedule} → {@code EpochSchedule::epochOf})
    * @param w32Distribution the joined distribution <b>and the ledger's total active stake</b>;
    *     empty entries mean the join failed, and this refuses to build rather than voting under a
    *     committee it cannot verify (BEAN-ADR-20260817-10)
@@ -929,6 +1015,8 @@ public final class LeiosProducerService {
    * @param store the shared producer store (announce/serve/diffuse)
    */
   public static Optional<LeiosProducerService> build(
+      long sourceEpoch,
+      java.util.function.LongUnaryOperator slotToEpoch,
       LeiosBlsStakeDistribution w32Distribution,
       Map<String, BigInteger> operatorSecretsByPoolIdHex,
       List<byte[]> localPoolIds,
@@ -939,12 +1027,14 @@ public final class LeiosProducerService {
       return Optional.empty();
     }
     Optional<CommitteeState> initial =
-        buildCommitteeState(w32Distribution, operatorSecretsByPoolIdHex, localPoolIds);
+        buildCommitteeState(
+            sourceEpoch, w32Distribution, operatorSecretsByPoolIdHex, localPoolIds);
     if (initial.isEmpty()) {
       return Optional.empty();
     }
     LeiosProducerService svc =
-        new LeiosProducerService(initial.get(), localPoolIds, params, mempool, store);
+        new LeiosProducerService(
+            initial.get(), slotToEpoch, localPoolIds, params, mempool, store);
     svc.w32Operators = Map.copyOf(operatorSecretsByPoolIdHex);
     logCommittee("Leios producer", initial.get(), params);
     return Optional.of(svc);
@@ -966,13 +1056,15 @@ public final class LeiosProducerService {
    * entry per distribution pool, so an empty list here means the join itself failed.
    */
   static Optional<CommitteeState> buildCommitteeState(
+      long sourceEpoch,
       LeiosBlsStakeDistribution w32Distribution,
       Map<String, BigInteger> operatorSecretsByPoolIdHex,
       List<byte[]> localPoolIds) {
     if (w32Distribution.isEmpty()) {
       return Optional.empty();
     }
-    return buildW32CommitteeState(w32Distribution, operatorSecretsByPoolIdHex, localPoolIds);
+    return buildW32CommitteeState(
+        sourceEpoch, w32Distribution, operatorSecretsByPoolIdHex, localPoolIds);
   }
 
   /**
@@ -1003,6 +1095,7 @@ public final class LeiosProducerService {
    * skipped and the reason logged.
    */
   private static Optional<CommitteeState> buildW32CommitteeState(
+      long sourceEpoch,
       LeiosBlsStakeDistribution w32Distribution,
       Map<String, BigInteger> operatorSecretsByPoolIdHex,
       List<byte[]> localPoolIds) {
@@ -1090,7 +1183,8 @@ public final class LeiosProducerService {
     // stamps the real generation at the moment it installs one (under the write lock), which is the
     // only place that knows what the predecessor was.
     return Optional.of(
-        new CommitteeState(committee, List.copyOf(committeeKeys), List.copyOf(locals), 0L));
+        new CommitteeState(
+            committee, List.copyOf(committeeKeys), List.copyOf(locals), sourceEpoch, 0L));
   }
 
   /**
@@ -1118,19 +1212,31 @@ public final class LeiosProducerService {
    *
    * <p><b>A successful refresh also lifts a suspension</b> imposed by an earlier failed one — on the
    * swap path AND on the no-op path, see {@link #liftSuspensionAfterSuccessfulRefresh}.
+   *
+   * <p><b>{@code sourceEpoch} travels with the distribution.</b> It is the epoch the distribution
+   * was read for, and it is what makes THE INVARIANT (see {@link CommitteeState}) checkable at the
+   * vote and certify points. {@link LeiosCommitteeRefresher#onEpoch} already has it — its whole
+   * decision is keyed on it — so nothing has to be re-derived here.
+   *
+   * @param sourceEpoch the epoch {@code w32Distribution} was read for
+   * @return whether the committee was EFFECTIVELY replaced. A pure epoch relabel (same committee,
+   *     new epoch) installs a re-labelled state but returns {@code false}: nothing a vote depends on
+   *     changed, and reporting it as a change would print a "committee refreshed" line per boundary
+   *     on a stable network.
    */
-  public boolean refreshCommittee(LeiosBlsStakeDistribution w32Distribution) {
-    return refreshCommittee(w32Distribution, refreshEntry.incrementAndGet());
+  public boolean refreshCommittee(long sourceEpoch, LeiosBlsStakeDistribution w32Distribution) {
+    return refreshCommittee(sourceEpoch, w32Distribution, refreshEntry.incrementAndGet());
   }
 
   /**
-   * {@link #refreshCommittee(LeiosBlsStakeDistribution)} with its entry ticket supplied.
+   * {@link #refreshCommittee(long, LeiosBlsStakeDistribution)} with its entry ticket supplied.
    * Package-private purely as a test seam: the ticket is the freshness ordering, and handing it
    * over is the only way to exercise a slow refresh deterministically instead of racing one.
    */
-  boolean refreshCommittee(LeiosBlsStakeDistribution w32Distribution, long entryTicket) {
+  boolean refreshCommittee(
+      long sourceEpoch, LeiosBlsStakeDistribution w32Distribution, long entryTicket) {
     Optional<CommitteeState> next =
-        buildCommitteeState(w32Distribution, w32Operators, localPoolIds);
+        buildCommitteeState(sourceEpoch, w32Distribution, w32Operators, localPoolIds);
     if (next.isEmpty()) {
       // FAIL CLOSED (BEAN-ADR-20260817-10). Under w32-only semantics an empty distribution is not
       // "no stake yet": #build refuses to construct a producer from one, so a live service always

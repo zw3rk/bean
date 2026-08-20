@@ -89,6 +89,8 @@ final class LeiosProducerServiceEpochRotationTest {
     byte[] p4 = pool(4);
     LeiosProducerService svc =
         LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
                   LeiosTestStake.keyed(List.of(new PoolStake(p1, 100), new PoolStake(p2, 300))),
                   LeiosTestStake.operators(List.of(p1, p3)),
                   List.of(p1, p3),
@@ -111,7 +113,7 @@ final class LeiosProducerServiceEpochRotationTest {
     // THE ROTATION (the live epoch-14 shape): new members join, weights shift, seats renumber,
     // and one of bean's OWN pools (P3) activates.
     assertTrue(
-        svc.refreshCommittee(LeiosTestStake.keyed(List.of(
+        svc.refreshCommittee(0, LeiosTestStake.keyed(List.of(
                 new PoolStake(p1, 100),
                 new PoolStake(p2, 250),
                 new PoolStake(p3, 50),
@@ -136,6 +138,7 @@ final class LeiosProducerServiceEpochRotationTest {
             new PoolStake(p4, 400));
     LeiosProducerService.CommitteeState after =
         LeiosProducerService.buildCommitteeState(
+                0,
                 LeiosTestStake.keyed(rotated),
                 LeiosTestStake.operators(List.of(p1, p3)),
                 List.of(p1, p3))
@@ -178,6 +181,8 @@ final class LeiosProducerServiceEpochRotationTest {
     byte[] p5 = pool(5);
     LeiosProducerService svc =
         LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
                   LeiosTestStake.keyed(List.of(new PoolStake(p1, 100), new PoolStake(p2, 300))),
                   LeiosTestStake.operators(List.of(p1)),
                   List.of(p1),
@@ -194,7 +199,7 @@ final class LeiosProducerServiceEpochRotationTest {
 
     // The boundary hits INSIDE rbX's window: P5 joins with weight that renumbers every seat.
     assertTrue(
-        svc.refreshCommittee(LeiosTestStake.keyed(List.of(new PoolStake(p1, 100), new PoolStake(p2, 300), new PoolStake(p5, 10)))));
+        svc.refreshCommittee(0, LeiosTestStake.keyed(List.of(new PoolStake(p1, 100), new PoolStake(p2, 300), new PoolStake(p5, 10)))));
 
     svc.onVoteTick(3004); // still inside [3003, 3007]
     assertEquals(1, diffused.size(), "the straddling context still casts after the rotation");
@@ -216,6 +221,8 @@ final class LeiosProducerServiceEpochRotationTest {
     byte[] p2 = pool(2);
     LeiosProducerService svc =
         LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
                   LeiosTestStake.keyed(List.of(new PoolStake(p1, 100), new PoolStake(p2, 300))),
                   LeiosTestStake.operators(List.of(pool(9))),
                   List.of(pool(9)),

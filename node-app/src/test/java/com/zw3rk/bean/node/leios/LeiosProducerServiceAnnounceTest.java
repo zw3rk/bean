@@ -116,6 +116,8 @@ final class LeiosProducerServiceAnnounceTest {
     Mempool mempool = armedMempool(filled(32, 0x0A), filled(32, 0x0B));
     LeiosProducerService svc =
         LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
                   LeiosTestStake.keyed(List.of(new PoolStake(p0, 100))),
                   LeiosTestStake.operators(List.of(p0)),
                   List.of(p0),
@@ -162,6 +164,8 @@ final class LeiosProducerServiceAnnounceTest {
     Mempool mempool = armedMempool(filled(32, 0x0C));
     LeiosProducerService svc =
         LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
                   LeiosTestStake.keyed(List.of(new PoolStake(p0, 100))),
                   LeiosTestStake.operators(List.of(p0)),
                   List.of(p0),
@@ -184,6 +188,8 @@ final class LeiosProducerServiceAnnounceTest {
     Mempool mempool = armedMempool(filled(32, 0x0D));
     LeiosProducerService svc =
         LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
                   LeiosTestStake.keyed(List.of(new PoolStake(p0, 100))),
                   LeiosTestStake.operators(List.of(p0)),
                   List.of(p0),

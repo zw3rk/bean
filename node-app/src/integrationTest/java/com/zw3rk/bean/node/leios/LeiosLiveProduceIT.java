@@ -29,6 +29,7 @@ import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
 import com.zw3rk.bean.consensus.leios.PoolStake;
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
@@ -72,6 +73,22 @@ import org.junit.jupiter.api.io.TempDir;
 final class LeiosLiveProduceIT {
 
   private static final long SLOTS_PER_KES_PERIOD = 129_600;
+
+  /**
+   * The devnet slot→epoch mapping this gate runs under: 86 400-slot epochs from genesis (the
+   * magic-164 shape), supplied explicitly rather than derived from a network name — the same
+   * {@link EpochSchedule#fromGenesis} the from-genesis follow and forge paths use.
+   *
+   * <p>A committee is only valid for the epoch its distribution was read for, so a producer refuses
+   * to vote or certify for a slot in any other epoch. This gate's slots are around 100, all inside
+   * epoch 0, and it builds its beans for {@link #BOOT_EPOCH} — so the invariant holds throughout and
+   * certification stays enabled with no committee refresh at all.
+   */
+  private static final java.util.function.LongUnaryOperator DEVNET_EPOCHS =
+      EpochSchedule.fromGenesis(86_400)::epochOf;
+
+  /** The epoch this gate's committee is derived for; every slot it exercises is inside it. */
+  private static final long BOOT_EPOCH = 0L;
 
   private static byte[] bytes(int b, int n) {
     byte[] a = new byte[n];
@@ -202,6 +219,8 @@ final class LeiosLiveProduceIT {
       Mempool mempool = i == 0 ? svcAMempool : producerMempool();
       beans.add(
           LeiosProducerService.build(
+                  BOOT_EPOCH,
+                  DEVNET_EPOCHS,
                   dist,
                   Map.of(HexFormat.of().formatHex(pid(i + 1)), operatorSecret(pid(i + 1))),
                   List.of(pid(i + 1)),
@@ -297,7 +316,8 @@ final class LeiosLiveProduceIT {
     // The peer's view of the committee comes from the same construction the producers used, so the
     // seat table and the registered keys cannot drift from what actually signed.
     LeiosProducerService.CommitteeState peerView =
-        LeiosProducerService.buildCommitteeState(dist, Map.of(), List.of()).orElseThrow();
+        LeiosProducerService.buildCommitteeState(BOOT_EPOCH, dist, Map.of(), List.of())
+            .orElseThrow();
     LeiosCommittee committee = peerView.committee();
     List<byte[]> committeeKeys = peerView.committeeKeys();
     assertEquals(List.of(0, 1, 2), onChain.voterIds(committee.size()), "all three seats signed");

@@ -91,6 +91,7 @@ final class LeiosProducerServiceW32Test {
     // These cases turn on seat ORDER and the per-seat key, both functions of σ alone, so the quorum
     // denominator is irrelevant here and Σ(listed) is a fine stand-in for the ledger's total.
     return LeiosProducerService.buildCommitteeState(
+                0,
         LeiosTestStake.distribution(w32Dist), operators, localPoolIds);
   }
 
@@ -345,6 +346,8 @@ final class LeiosProducerServiceW32Test {
         "a failed join must never produce a committee");
     assertTrue(
         LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
                 LeiosTestStake.distribution(List.of()),
                 Map.of(),
                 List.of(poolId(1)),

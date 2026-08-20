@@ -75,6 +75,8 @@ final class LeiosProducerServiceDemoClosureCountTest {
   private static LeiosProducerService service(byte[] poolId) {
     Mempool mempool = new Mempool(Map.of(), null, -1, 1 << 20);
     return LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
                   LeiosTestStake.keyed(List.of(new PoolStake(poolId, 1000))),
                   LeiosTestStake.operators(List.of(poolId)),
                   List.of(poolId),
@@ -204,6 +206,8 @@ final class LeiosProducerServiceDemoClosureCountTest {
     mempool.add(Mempool.Tx.decode(standaloneTx(input)));
     LeiosProducerService svc =
         LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
                   LeiosTestStake.keyed(List.of(new PoolStake(p0, 100))),
                   LeiosTestStake.operators(List.of(p0)),
                   List.of(p0),

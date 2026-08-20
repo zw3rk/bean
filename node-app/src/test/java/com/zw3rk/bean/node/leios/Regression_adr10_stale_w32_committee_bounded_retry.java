@@ -99,6 +99,8 @@ final class Regression_adr10_stale_w32_committee_bounded_retry {
     Harness() {
       svc =
           LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
                   LeiosTestStake.keyed(epochN()),
                   LeiosTestStake.operators(List.of(p0)),
                   List.of(p0),
@@ -336,6 +338,7 @@ final class Regression_adr10_stale_w32_committee_bounded_retry {
       System.setErr(new PrintStream(buf, true, StandardCharsets.UTF_8));
       state =
           LeiosProducerService.buildCommitteeState(
+                0,
                   LeiosTestStake.distribution(w32), java.util.Map.of(), List.of())
               .orElseThrow();
     } finally {

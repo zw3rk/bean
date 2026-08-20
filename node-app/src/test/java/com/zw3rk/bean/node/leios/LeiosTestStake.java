@@ -20,12 +20,14 @@ import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import com.zw3rk.bean.consensus.leios.LeiosSeatCommittee;
 import com.zw3rk.bean.consensus.leios.PoolStake;
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.crypto.BlsVote;
 import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.LongUnaryOperator;
 
 /**
  * Test fixtures for the w32 committee: turn a plain {@link PoolStake} distribution into one whose
@@ -47,6 +49,19 @@ public final class LeiosTestStake {
   private LeiosTestStake() {}
 
   private static final HexFormat HEX = HexFormat.of();
+
+  /**
+   * The slot→epoch mapping these fixtures run under: 86 400-slot epochs from genesis — the magic-164
+   * devnet shape, and the REAL production mapping ({@link EpochSchedule#fromGenesis}), not a
+   * hand-rolled division.
+   *
+   * <p>A committee is only valid for the epoch its distribution was read for ({@code
+   * LeiosProducerService.CommitteeState.sourceEpoch}), so every producer a test builds needs a
+   * mapping and an epoch. Fixture slots are small, so a fixture built for epoch 0 satisfies the
+   * invariant at every slot it exercises and each test keeps proving the property it was written
+   * for. A test whose subject IS the epoch binding supplies its own epochs.
+   */
+  public static final LongUnaryOperator DEVNET_EPOCHS = EpochSchedule.fromGenesis(86_400)::epochOf;
 
   /**
    * A deterministic BLS scalar for a pool id. IETF KeyGen already hashes and reduces its IKM, so

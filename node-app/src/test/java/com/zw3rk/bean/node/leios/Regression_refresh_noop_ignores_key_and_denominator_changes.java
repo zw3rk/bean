@@ -72,6 +72,8 @@ final class Regression_refresh_noop_ignores_key_and_denominator_changes {
   /** A producer seated from {@code dist}, running pool {@code P0}. */
   private static LeiosProducerService serviceFrom(List<LeiosBlsStake> dist) {
     return LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
             distribution(dist),
             LeiosTestStake.operators(List.of(P0)),
             List.of(P0),
@@ -116,7 +118,7 @@ final class Regression_refresh_noop_ignores_key_and_denominator_changes {
     // Same stake, same seat, key withdrawn on chain.
     List<LeiosBlsStake> after = List.of(keyless(P0, 100, 400), keyed(P1, 300, 400));
     assertTrue(
-        svc.refreshCommittee(distribution(after)),
+        svc.refreshCommittee(0, distribution(after)),
         "the seat is now KEYLESS — a members-only comparison misses it and keeps a withdrawn key");
     assertEquals(
         0, svc.localCommitteeCount(), "and this bean must no longer hold a votable local seat");
@@ -148,7 +150,7 @@ final class Regression_refresh_noop_ignores_key_and_denominator_changes {
         "premise: the rotated leios_key must differ from the one originally registered");
 
     assertTrue(
-        svc.refreshCommittee(distribution(List.of(keyed(P0, 100, 400), p1Rotated))),
+        svc.refreshCommittee(0, distribution(List.of(keyed(P0, 100, 400), p1Rotated))),
         "the seat's verification key changed — the committee must be swapped");
   }
 
@@ -173,7 +175,7 @@ final class Regression_refresh_noop_ignores_key_and_denominator_changes {
     List<LeiosBlsStake> after =
         List.of(keyed(P0, 99, 401), keyed(P1, 300, 401), keyed(pool(2), 2, 401));
     assertTrue(
-        svc.refreshCommittee(distribution(after)),
+        svc.refreshCommittee(0, distribution(after)),
         "the τ denominator changed — a stale one can certify what the network rejects");
     assertEquals(2, svc.committeeSize(), "and the seat table itself is unchanged");
   }
@@ -186,7 +188,7 @@ final class Regression_refresh_noop_ignores_key_and_denominator_changes {
     LeiosProducerService svc = serviceFrom(dist);
     assertEquals(
         false,
-        svc.refreshCommittee(distribution(List.of(keyed(P0, 100, 400), keyed(P1, 300, 400)))),
+        svc.refreshCommittee(0, distribution(List.of(keyed(P0, 100, 400), keyed(P1, 300, 400)))),
         "an equal distribution must not swap — a per-epoch re-poll must not churn the committee");
   }
 }

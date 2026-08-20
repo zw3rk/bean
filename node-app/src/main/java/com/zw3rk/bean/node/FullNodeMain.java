@@ -2713,7 +2713,18 @@ public final class FullNodeMain {
       // failure disables Leios production, never the node.
       final LeiosProducerService leiosProducer =
           (cfg.leiosProduce() && producerMode)
-              ? buildLeiosProducerService(ledgerStateTracker, poolKeysDirs, network, mempool)
+              ? buildLeiosProducerService(
+                  ledgerStateTracker,
+                  poolKeysDirs,
+                  network,
+                  mempool,
+                  // The SAME seam the follow path resolves its schedule through (and the same shape
+                  // ProducerWiring's forgeEpochs uses), so the Leios committee's epoch boundaries
+                  // cannot drift from the chain the node follows and forges.
+                  followEpochSchedule(
+                      snapshotStateBytes == null && shelleyGenesis.isPresent(),
+                      shelleyGenesis,
+                      network))
               : null;
       // B3.4b: publish the producer to the EB-fold decorator's lazy source (null ⇒ decorator
       // inert).
@@ -4462,7 +4473,11 @@ public final class FullNodeMain {
   }
 
   private static LeiosProducerService buildLeiosProducerService(
-      LedgerStateTracker tracker, List<Path> poolKeysDirs, String network, Mempool mempool) {
+      LedgerStateTracker tracker,
+      List<Path> poolKeysDirs,
+      String network,
+      Mempool mempool,
+      EpochSchedule epochs) {
     if (tracker == null) {
       System.err.println(
           "🌿 --leios-produce: no ledger-state tracker (no stake distribution) — Leios production"
@@ -4506,7 +4521,14 @@ public final class FullNodeMain {
                 + " committee cannot be keyed and this node must not vote");
         return null;
       }
+      // The committee is bound to the epoch its distribution was read for (`epoch`, above) and to
+      // the SAME slot→epoch schedule the follow and forge paths use — so a vote or a certificate is
+      // only ever produced for a slot inside that epoch. Without the binding a leader slot won just
+      // past a boundary, before the 15-second refresher poll fires, gets the PREVIOUS epoch's
+      // certificate and forges a block every peer rejects.
       return LeiosProducerService.build(
+              epoch,
+              epochs::epochOf,
               w32Input.get(),
               credentials.operatorSecretsByPoolIdHex(),
               credentials.localPoolIds(),

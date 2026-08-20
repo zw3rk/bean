@@ -78,6 +78,8 @@ final class Regression_wp17_certify_gate_embeds_when_aligned {
     List<PoolStake> dist = List.of(new PoolStake(p0, 100), new PoolStake(p1, 300));
     LeiosProducerService svc =
         LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
                   LeiosTestStake.keyed(dist),
                   LeiosTestStake.operators(List.of(p0)),
                   List.of(p0),
@@ -108,6 +110,7 @@ final class Regression_wp17_certify_gate_embeds_when_aligned {
   private LeiosProducerService.CommitteeState state() {
     List<PoolStake> dist = List.of(new PoolStake(p0, 100), new PoolStake(p1, 300));
     return LeiosProducerService.buildCommitteeState(
+                0,
             LeiosTestStake.keyed(dist), LeiosTestStake.operators(List.of(p0)), List.of(p0))
         .orElseThrow();
   }

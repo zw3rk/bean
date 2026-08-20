@@ -95,6 +95,8 @@ final class Regression_refresh_success_resumes_suspended_voting {
   private LeiosProducerService producer() {
     LeiosProducerService svc =
         LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
                 LeiosTestStake.keyed(epochN()),
                 LeiosTestStake.operators(List.of(P0)),
                 List.of(P0),
@@ -122,7 +124,7 @@ final class Regression_refresh_success_resumes_suspended_voting {
   /** Suspend voting the way production does: a refresh whose join produced nothing. */
   private void suspendViaEmptyRefresh(LeiosProducerService svc) {
     assertFalse(
-        svc.refreshCommittee(LeiosTestStake.keyed(List.of())), "an empty refresh swaps nothing");
+        svc.refreshCommittee(0, LeiosTestStake.keyed(List.of())), "an empty refresh swaps nothing");
     assertTrue(svc.votingSuspended(), "precondition: the empty refresh suspended voting");
   }
 
@@ -139,7 +141,7 @@ final class Regression_refresh_success_resumes_suspended_voting {
     suspendViaEmptyRefresh(svc);
     assertEquals(1, announceAndTick(svc, 2, 2000), "precondition: casting stopped");
 
-    assertTrue(svc.refreshCommittee(LeiosTestStake.keyed(epochNext())), "the committee changed");
+    assertTrue(svc.refreshCommittee(0, LeiosTestStake.keyed(epochNext())), "the committee changed");
 
     assertFalse(
         svc.votingSuspended(),
@@ -160,7 +162,7 @@ final class Regression_refresh_success_resumes_suspended_voting {
     suspendViaEmptyRefresh(svc);
 
     assertFalse(
-        svc.refreshCommittee(LeiosTestStake.keyed(epochN())),
+        svc.refreshCommittee(0, LeiosTestStake.keyed(epochN())),
         "same stake, same keys ⇒ nothing to swap — the refresh still SUCCEEDED");
 
     assertFalse(
@@ -185,8 +187,8 @@ final class Regression_refresh_success_resumes_suspended_voting {
     ByteArrayOutputStream buf = new ByteArrayOutputStream();
     try {
       System.setErr(new PrintStream(buf, true, StandardCharsets.UTF_8));
-      svc.refreshCommittee(LeiosTestStake.keyed(epochNext()));
-      svc.refreshCommittee(LeiosTestStake.keyed(epochNext())); // no-op, already voting
+      svc.refreshCommittee(0, LeiosTestStake.keyed(epochNext()));
+      svc.refreshCommittee(0, LeiosTestStake.keyed(epochNext())); // no-op, already voting
     } finally {
       System.setErr(saved);
     }

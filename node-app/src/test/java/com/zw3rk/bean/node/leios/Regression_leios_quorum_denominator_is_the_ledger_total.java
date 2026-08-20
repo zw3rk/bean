@@ -88,6 +88,8 @@ final class Regression_leios_quorum_denominator_is_the_ledger_total {
 
   private static LeiosProducerService serviceFromFilteredDistribution() {
     return LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
             LeiosTestStake.keyed(listed(), LEDGER_TOTAL),
             LeiosTestStake.operators(List.of(P0)),
             List.of(P0),
@@ -129,6 +131,7 @@ final class Regression_leios_quorum_denominator_is_the_ledger_total {
   void anInflatedDenominatorCertifiesWhatTheNetworkRejects() {
     LeiosProducerService.CommitteeState state =
         LeiosProducerService.buildCommitteeState(
+                0,
                 LeiosTestStake.keyed(listed(), LEDGER_TOTAL),
                 LeiosTestStake.operators(List.of(P0)),
                 List.of(P0))
@@ -169,6 +172,8 @@ final class Regression_leios_quorum_denominator_is_the_ledger_total {
   void anUnfilteredDistributionIsUnchanged() {
     LeiosProducerService svc =
         LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
                 LeiosTestStake.keyed(List.of(new PoolStake(P0, 100), new PoolStake(P1, 300))),
                 LeiosTestStake.operators(List.of(P0)),
                 List.of(P0),

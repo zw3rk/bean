@@ -64,6 +64,15 @@ final class Regression_wp14_self_forged_announcement_unvotable {
   private static final LeiosParams PARAMS =
       new LeiosParams(1, 4, 40, 90_000, 65_536, 10_000_000, 1, 1, 3, 4);
 
+  /**
+   * The epoch the live slots this regression replays (≈1.24 M, under {@link
+   * LeiosTestStake#DEVNET_EPOCHS}) fall in. A committee may only vote for slots inside the epoch it
+   * was derived for, so the fixture is built for the epoch its own slots belong to — otherwise every
+   * assertion below would pass or fail for the epoch binding rather than for the closure gate it is
+   * about.
+   */
+  private static final long LIVE_EPOCH = LeiosTestStake.DEVNET_EPOCHS.applyAsLong(1_240_486L);
+
   private static byte[] pool(int n) {
     byte[] b = new byte[28];
     for (int i = 0; i < 28; i++) {
@@ -95,6 +104,8 @@ final class Regression_wp14_self_forged_announcement_unvotable {
       List<PoolStake> dist = List.of(new PoolStake(p0, 100), new PoolStake(pool(40), 300));
       svc =
           LeiosProducerService.build(
+                  LIVE_EPOCH,
+                  LeiosTestStake.DEVNET_EPOCHS,
                   LeiosTestStake.keyed(dist),
                   LeiosTestStake.operators(List.of(p0)),
                   List.of(p0),
@@ -217,7 +228,9 @@ final class Regression_wp14_self_forged_announcement_unvotable {
     List<PoolStake> dist = List.of(new PoolStake(pool(0), 100), new PoolStake(pool(40), 300));
     LeiosProducerService svc =
         LeiosProducerService.build(
-                  LeiosTestStake.keyed(dist),
+                LIVE_EPOCH,
+                LeiosTestStake.DEVNET_EPOCHS,
+                LeiosTestStake.keyed(dist),
                   LeiosTestStake.operators(List.of(pool(0))),
                   List.of(pool(0)),
                   PARAMS,

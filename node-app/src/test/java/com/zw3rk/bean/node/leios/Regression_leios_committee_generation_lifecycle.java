@@ -162,6 +162,8 @@ final class Regression_leios_committee_generation_lifecycle {
   /** A producer seated under committee A, running bean's own pool P0. */
   private static LeiosProducerService serviceOnA() {
     return LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
             distA(),
             LeiosTestStake.operators(List.of(P0)),
             List.of(P0),
@@ -182,6 +184,7 @@ final class Regression_leios_committee_generation_lifecycle {
   /** The committee state a distribution yields, from the same construction production uses. */
   private static LeiosProducerService.CommitteeState stateOf(LeiosBlsStakeDistribution dist) {
     return LeiosProducerService.buildCommitteeState(
+                0,
             dist, LeiosTestStake.operators(List.of(P0)), List.of(P0))
         .orElseThrow();
   }
@@ -227,7 +230,7 @@ final class Regression_leios_committee_generation_lifecycle {
         "precondition: the cert assembled under committee A and certifyFor would embed it");
 
     // The epoch boundary. NOTHING votes afterwards — the whole point.
-    assertTrue(svc.refreshCommittee(distB()), "the changed distribution must swap the committee");
+    assertTrue(svc.refreshCommittee(0, distB()), "the changed distribution must swap the committee");
     assertEquals(1L, svc.currentCommitteeState().generation(), "an effective swap advances by one");
     assertEquals(
         1L,
@@ -266,7 +269,7 @@ final class Regression_leios_committee_generation_lifecycle {
     byte[] rbX = rb(2);
     announceWithClosure(svc, rbX, 2000);
 
-    assertTrue(svc.refreshCommittee(distB()), "the boundary swaps A → B");
+    assertTrue(svc.refreshCommittee(0, distB()), "the boundary swaps A → B");
 
     // A peer vote under the CURRENT committee: P1 is 300 of B's 800 total.
     svc.onDemoVotes(List.of(voteOf(P1, rbX, committeeOf(distB()))));
@@ -323,7 +326,7 @@ final class Regression_leios_committee_generation_lifecycle {
         diffused.get(0).voterId(),
         "precondition: stamped with P0's seat on A");
 
-    assertTrue(svc.refreshCommittee(distB()), "the boundary reseats P0");
+    assertTrue(svc.refreshCommittee(0, distB()), "the boundary reseats P0");
 
     svc.onVoteTick(3004); // still inside the window, now under committee B
 
@@ -361,7 +364,7 @@ final class Regression_leios_committee_generation_lifecycle {
     svc.onDemoVotes(List.of(voteOf(P1, rbX, committeeOf(distA()))));
     assertTrue(svc.certifyFor(4015, rbX, 4000).isPresent(), "precondition: certified under A");
 
-    assertFalse(svc.refreshCommittee(distA()), "an equal distribution must not swap");
+    assertFalse(svc.refreshCommittee(0, distA()), "an equal distribution must not swap");
     assertEquals(
         0L,
         svc.currentCommitteeState().generation(),
@@ -461,7 +464,7 @@ final class Regression_leios_committee_generation_lifecycle {
               try {
                 start.await();
                 for (int i = 0; i < rounds; i++) {
-                  if (svc.refreshCommittee(i % 2 == 0 ? distAprime() : distA())) {
+                  if (svc.refreshCommittee(0, i % 2 == 0 ? distAprime() : distA())) {
                     swaps.incrementAndGet();
                   }
                 }
@@ -527,7 +530,7 @@ final class Regression_leios_committee_generation_lifecycle {
 
     // (1) WEIGHT-DISTANT reseat — the fixtures' own A → B move (P0: seat 1 of 400 → seat 2 of 800).
     LeiosProducerService.CommitteeState peer =
-        LeiosProducerService.buildCommitteeState(distB(), Map.of(), List.of()).orElseThrow();
+        LeiosProducerService.buildCommitteeState(0, distB(), Map.of(), List.of()).orElseThrow();
     LeiosVoteTally distant =
         new LeiosVoteTally(peer.committee(), peer.committeeKeys(), rbX, 3, 4);
     DemoLeiosNotify.Vote underA = voteOf(P0, rbX, committeeOf(distA()));
@@ -549,7 +552,7 @@ final class Regression_leios_committee_generation_lifecycle {
     // (2) WEIGHT-NEAR reseat — inside the σ-drift tolerance, so identity recovery fires and the
     // dedup has to happen on the RECOVERED seat instead.
     LeiosProducerService.CommitteeState nearPeer =
-        LeiosProducerService.buildCommitteeState(nearDist(), Map.of(), List.of()).orElseThrow();
+        LeiosProducerService.buildCommitteeState(0, nearDist(), Map.of(), List.of()).orElseThrow();
     LeiosCommittee nearCommittee = nearPeer.committee();
     int p0Seat = nearCommittee.voterId(P0).orElseThrow();
     int neighbourSeat = nearCommittee.voterId(NEAR).orElseThrow();
@@ -596,7 +599,7 @@ final class Regression_leios_committee_generation_lifecycle {
   void aStaleFirstArrivalMustNotLeaveTheWrongBitInACertificate() {
     byte[] rbX = rb(8);
     LeiosProducerService.CommitteeState peer =
-        LeiosProducerService.buildCommitteeState(nearDist(), Map.of(), List.of()).orElseThrow();
+        LeiosProducerService.buildCommitteeState(0, nearDist(), Map.of(), List.of()).orElseThrow();
     LeiosCommittee committee = peer.committee();
     int p0Seat = committee.voterId(P0).orElseThrow();
     int obsoleteSeat = committee.voterId(NEAR).orElseThrow();
@@ -657,7 +660,7 @@ final class Regression_leios_committee_generation_lifecycle {
     // SAFETY. Committee B, bean's own P0 votes at its true seat, then its own superseded A-seat
     // cast arrives (weight-distant ⇒ unrecoverable), then P1 and P2 vote correctly.
     LeiosProducerService.CommitteeState peer =
-        LeiosProducerService.buildCommitteeState(distB(), Map.of(), List.of()).orElseThrow();
+        LeiosProducerService.buildCommitteeState(0, distB(), Map.of(), List.of()).orElseThrow();
     LeiosVoteTally tally =
         new LeiosVoteTally(peer.committee(), peer.committeeKeys(), rbX, 3, 4);
     int ownSeat = committeeOf(distB()).voterId(P0).orElseThrow();
@@ -688,7 +691,7 @@ final class Regression_leios_committee_generation_lifecycle {
         LeiosTestStake.keyed(
             List.of(new PoolStake(Q0, 500), new PoolStake(Q1, 300), new PoolStake(Q2, 200)));
     LeiosProducerService.CommitteeState q =
-        LeiosProducerService.buildCommitteeState(loadBearing, Map.of(), List.of()).orElseThrow();
+        LeiosProducerService.buildCommitteeState(0, loadBearing, Map.of(), List.of()).orElseThrow();
     LeiosVoteTally scarce = new LeiosVoteTally(q.committee(), q.committeeKeys(), rbX, 3, 4);
     assertTrue(scarce.offerOwn(voteOf(Q1, rbX, q.committee())), "our own vote (300)");
     byte[] sigQ2 = BlsVote.signDemoVote(LeiosTestStake.secretFor(Q2), LeiosVoteTally.preimage(rbX));
@@ -765,7 +768,7 @@ final class Regression_leios_committee_generation_lifecycle {
               return; // one probe is enough; a re-entrant cast must not spawn another
             }
             Thread boundary =
-                new Thread(() -> svc.refreshCommittee(distB()), "refresh-between-cast-and-publish");
+                new Thread(() -> svc.refreshCommittee(0, distB()), "refresh-between-cast-and-publish");
             refresher.set(boundary);
             boundary.start();
             // Exact, not timed: a refresh that CAN proceed acquires the write lock without ever
@@ -841,13 +844,13 @@ final class Regression_leios_committee_generation_lifecycle {
     assertTrue(svc.certifyFor(14_015, rbX, 14_000).isPresent(), "precondition: certified under A");
 
     // Epoch E+1 (ticket 2) builds fast and installs committee B.
-    assertTrue(svc.refreshCommittee(distB(), 2), "the later-started refresh installs its committee");
+    assertTrue(svc.refreshCommittee(0, distB(), 2), "the later-started refresh installs its committee");
     assertEquals(1L, svc.currentCommitteeState().generation());
     assertEquals(3, svc.currentCommitteeState().committee().size(), "precondition: B is in force");
 
     // Epoch E (ticket 1) finally finishes building A, an epoch too late.
     assertFalse(
-        svc.refreshCommittee(distA(), 1),
+        svc.refreshCommittee(0, distA(), 1),
         "a candidate from an EARLIER refresh must be dropped, not installed as the newest");
     assertEquals(
         1L,
@@ -875,15 +878,15 @@ final class Regression_leios_committee_generation_lifecycle {
   @DisplayName("(+) refreshes that arrive in entry order still install, one generation each")
   void refreshesInEntryOrderStillInstall() {
     LeiosProducerService svc = serviceOnA();
-    assertTrue(svc.refreshCommittee(distB(), 1), "the first effective swap installs");
+    assertTrue(svc.refreshCommittee(0, distB(), 1), "the first effective swap installs");
     assertEquals(1L, svc.currentCommitteeState().generation());
-    assertFalse(svc.refreshCommittee(distB(), 2), "an unchanged committee is still a no-op");
+    assertFalse(svc.refreshCommittee(0, distB(), 2), "an unchanged committee is still a no-op");
     assertEquals(1L, svc.currentCommitteeState().generation());
-    assertTrue(svc.refreshCommittee(distA(), 3), "and a later change still installs");
+    assertTrue(svc.refreshCommittee(0, distA(), 3), "and a later change still installs");
     assertEquals(2L, svc.currentCommitteeState().generation());
     // A no-op does not merely pass through: it moves the freshness watermark too, so an older
     // candidate cannot slip in behind a refresh that confirmed the committee in force.
-    assertFalse(svc.refreshCommittee(distB(), 2), "ticket 2 is behind the no-op at ticket 3");
+    assertFalse(svc.refreshCommittee(0, distB(), 2), "ticket 2 is behind the no-op at ticket 3");
     assertEquals(2L, svc.currentCommitteeState().generation());
   }
 
@@ -897,13 +900,13 @@ final class Regression_leios_committee_generation_lifecycle {
   void theGenerationIsMonotoneAcrossEffectiveSwapsOnly() {
     LeiosProducerService svc = serviceOnA();
     assertEquals(0L, svc.currentCommitteeState().generation(), "a booted committee is generation 0");
-    assertFalse(svc.refreshCommittee(distA()));
+    assertFalse(svc.refreshCommittee(0, distA()));
     assertEquals(0L, svc.currentCommitteeState().generation(), "no-op ⇒ no bump");
-    assertTrue(svc.refreshCommittee(distB()));
+    assertTrue(svc.refreshCommittee(0, distB()));
     assertEquals(1L, svc.currentCommitteeState().generation());
-    assertFalse(svc.refreshCommittee(distB()), "re-observing B is a no-op");
+    assertFalse(svc.refreshCommittee(0, distB()), "re-observing B is a no-op");
     assertEquals(1L, svc.currentCommitteeState().generation());
-    assertTrue(svc.refreshCommittee(distA()), "back to A is still an EFFECTIVE change");
+    assertTrue(svc.refreshCommittee(0, distA()), "back to A is still an EFFECTIVE change");
     assertEquals(
         2L,
         svc.currentCommitteeState().generation(),
@@ -967,7 +970,7 @@ final class Regression_leios_committee_generation_lifecycle {
             Thread refresher =
                 daemon(
                     "committee-refresh",
-                    () -> refreshResult.set(svc.refreshCommittee(distB())),
+                    () -> refreshResult.set(svc.refreshCommittee(0, distB())),
                     failure);
             refresherRef.set(refresher);
             refresher.start();

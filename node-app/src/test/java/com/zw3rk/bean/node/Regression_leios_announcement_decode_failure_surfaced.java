@@ -64,6 +64,8 @@ final class Regression_leios_announcement_decode_failure_surfaced {
     byte[] p0 = pool(0x10);
     List<PoolStake> dist = List.of(new PoolStake(p0, 100));
     return LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
             LeiosTestStake.keyed(dist),
             LeiosTestStake.operators(List.of(p0)),
             List.of(p0),
