@@ -24,21 +24,28 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression: the CEK machine must charge execution budget for a builtin argument that is a delayed
- * thunk forced during builtin evaluation.
+ * Regression: the CEK machine must charge execution budget for the work inside a forced thunk that
+ * feeds a strict builtin argument.
  *
- * <p>Before the fix, {@code forceToConst} drove a <em>second, duplicate</em> stepper that took no
- * {@link CostModel} (and passed {@code null} into {@code handleReturn}), so the entire forced
- * sub-evaluation ran uncharged — a latent correctness gap in a consensus-critical phase-2 budget
- * evaluator (and the seam where the two steppers had already drifted). The single-stepper fix
- * threads the cost model through, so the work is charged exactly as the canonical evaluator does.
+ * <p>History, and why the fixture changed. The original defect was that {@code forceToConst} drove
+ * a <em>second, duplicate</em> stepper taking no {@link CostModel}, so a delayed builtin argument's
+ * sub-evaluation ran entirely uncharged — a latent correctness gap in a consensus-critical phase-2
+ * budget evaluator. That was fixed by threading the cost model through the single stepper, and the
+ * fixture used to be {@code [(builtin addInteger) (delay BODY) (con integer 3)]}.
  *
- * <p>Construction: {@code [(builtin addInteger) (delay BODY) (con integer 3)]}. The outer machine
- * evaluates {@code (delay BODY)} to a thunk <em>without</em> entering BODY, so the outer cost is
- * identical regardless of BODY's size. Only when {@code addInteger} forces its first argument is
- * BODY evaluated — therefore a larger BODY may only cost more if that forced sub-evaluation is
- * charged. With the duplicate (uncharged) stepper the two budgets were equal; with the single
- * charged stepper the deeper BODY costs strictly more.
+ * <p>AR2-06 then removed the {@code forceToConst} re-entry altogether: upstream's {@code asConstant}
+ * (IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4,
+ * {@code untyped-plutus-core/src/UntypedPlutusCore/Evaluation/Machine/Cek/Internal.hs:711-713})
+ * throws {@code notAConstant} on a {@code VDelay} rather than forcing it, so a bare {@code (delay
+ * …)} in a strict argument slot is now an evaluation error and the old fixture is a shape upstream
+ * refuses. The budget property survives on a shape upstream <em>accepts</em>: {@code force} is what
+ * legitimately peels a thunk, and the work under it must still be charged.
+ *
+ * <p>Construction: {@code [(builtin addInteger) (force (delay BODY)) (con integer 3)]}. The forced
+ * thunk's contents are evaluated by the one driver loop; a deeper BODY reaching the same constant
+ * must therefore cost strictly more CPU while producing the same answer. If the {@code Force}
+ * frame's continuation were ever to skip {@code addTermCost} — the same class of gap as the removed
+ * duplicate stepper — the two budgets would be equal again and this fails.
  */
 final class Regression_cek_forced_subeval_charges_budget {
 
@@ -63,27 +70,26 @@ final class Regression_cek_forced_subeval_charges_budget {
     return new UplcAst.Term.Builtin(0);
   }
 
-  /** [(builtin addInteger) (delay body) (con integer 3)] — forces arg0's thunk during eval. */
-  private static UplcAst.Term addWithDelayedArg(UplcAst.Term body) {
-    return app(app(addInteger(), delay(body)), conInt(3));
+  /** [(builtin addInteger) (force (delay body)) (con integer 3)] — arg0 is a forced thunk. */
+  private static UplcAst.Term addWithForcedThunkArg(UplcAst.Term body) {
+    return app(app(addInteger(), force(delay(body))), conInt(3));
   }
 
   @Test
-  @DisplayName("forcing a delayed builtin argument charges budget; deeper body costs strictly more")
+  @DisplayName("work inside a forced thunk charges budget; a deeper body costs strictly more")
   void forcedSubEvaluationIsCharged() {
-    // addWithDelayedArg wraps its body in one (delay …), so arg0 is doubly-delayed and is forced
-    // (once) during builtin evaluation. The forced run evaluates `body` with one Force frame, so
-    // `body` must itself reduce to a forceable thunk.
+    // addWithForcedThunkArg wraps its body in (force (delay …)) — the upstream-accepted way to hand
+    // a thunk's contents to a strict builtin argument. `body` is evaluated only after the Force
+    // frame peels the thunk, so a deeper body may only cost more if that work is charged.
     //
-    // bodyA = (delay 5)               → arg0 = (delay (delay 5)); forced run charges Delay+Const.
-    UplcAst.Term bodyA = delay(conInt(5));
-    // bodyB = (force (delay (delay 5))) → arg0 = (delay (force (delay (delay 5)))); the inner force
-    // peels one layer and the pre-pushed Force peels the other, so it still reduces to the constant
-    // 5 — but charges two extra terms (Force+Delay) inside the forced sub-evaluation.
-    UplcAst.Term bodyB = force(delay(delay(conInt(5))));
+    // bodyA = 5                     → arg0 = (force (delay 5)).
+    UplcAst.Term bodyA = conInt(5);
+    // bodyB = (force (delay 5))     → arg0 = (force (delay (force (delay 5)))); reduces to the same
+    // constant 5 but charges two extra terms (Force+Delay) under the outer force.
+    UplcAst.Term bodyB = force(delay(conInt(5)));
 
-    var resultA = CekMachine.evaluateWithBudget(addWithDelayedArg(bodyA));
-    var resultB = CekMachine.evaluateWithBudget(addWithDelayedArg(bodyB));
+    var resultA = CekMachine.evaluateWithBudget(addWithForcedThunkArg(bodyA));
+    var resultB = CekMachine.evaluateWithBudget(addWithForcedThunkArg(bodyB));
 
     // Both compute 5 + 3 = 8 (the forced thunk reduces to 5).
     assertEquals(BigInteger.valueOf(8), intOf(resultA.value()));

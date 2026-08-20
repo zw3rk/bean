@@ -491,14 +491,17 @@ public final class UplcFlatDecoder {
                     new String(readChunkedBytes(r), java.nio.charset.StandardCharsets.UTF_8));
             case UNIT -> new UplcAst.Const.UnitValue();
             case BOOL -> new UplcAst.Const.BoolValue(r.readBit() == 1);
-            // AR2-25 (NOT YET ENFORCED — see PlutusDataValidator's "Why this is not wired in"):
-            // upstream validates a `con data` constant's CBOR right here, at flat decode. bean
-            // stores it raw and only looks when a un*Data builtin does. The one-line enforcement is
-            //     byte[] d = readChunkedBytes(r);
-            //     PlutusDataValidator.validate(d);           // <- the missing call
-            //     yield new UplcAst.Const.DataValue(d);
-            // and it is blocked by an existing ledger-conway regression, quoted in that class.
-            case DATA -> new UplcAst.Const.DataValue(readChunkedBytes(r)); // CBOR bytes
+            // AR2-25: upstream validates a `con data` constant's CBOR right here, at flat decode —
+            // Data's Flat instance is `deriving via FlatViaSerialise` (FlatInstances.hs:126), whose
+            // decode runs the full PlutusCore.Data.decodeData (Data.hs:208-307). bean used to store
+            // the bytes raw and only look when a un*Data builtin did, so a constant carrying a
+            // >64-byte leaf, an oversized bignum limb or a tag-102 index beyond Word64 evaluated
+            // here while every other node refused the script outright.
+            case DATA -> {
+              byte[] d = readChunkedBytes(r);
+              PlutusDataValidator.validateFlatConstant(d);
+              yield new UplcAst.Const.DataValue(d); // CBOR bytes
+            }
             case G1 -> new UplcAst.Const.Bls12_381_G1_Element(readChunkedBytes(r));
             case G2 -> new UplcAst.Const.Bls12_381_G2_Element(readChunkedBytes(r));
             case MLRESULT -> new UplcAst.Const.Bls12_381_MlResult(readChunkedBytes(r));

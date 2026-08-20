@@ -111,28 +111,23 @@ package com.zw3rk.bean.plutus.uplc;
  * fail the script's decode, which {@code Phase2Validator} turns into a failed redeemer — the same
  * shape upstream produces, where the flat decode failure fails the whole script deserialisation.
  *
- * <p><b>Why this is not wired in yet.</b> The enforcement site is {@code
- * UplcFlatDecoder.decodeConstValue}'s {@code DATA} case (one call, marked there). Making that call
- * moves the C1/DOS-01 adversarial vector's failure from <em>evaluation</em> to <em>decode</em>, and
- * an existing regression pins that it must be caught at evaluation — {@code
- * ledger-conway/src/test/java/com/zw3rk/bean/ledger/conway/regression/Regression_C1_phase2_fail_closed_on_adversarial_cbor.java:123-127}:
+ * <p><b>Where this is enforced.</b> {@code UplcFlatDecoder.decodeConstValue}'s {@code DATA} case
+ * calls {@link #validateFlatConstant} — one call, on every {@code con data} constant, before the
+ * bytes become a {@code DataValue}. That moves the C1/DOS-01 adversarial vector's failure from
+ * evaluation (the {@code BuiltinCbor.decodeCborByteString} length guard) to decode; the
+ * ledger-conway regression {@code Regression_C1_phase2_fail_closed_on_adversarial_cbor} still pins
+ * it end-to-end at the {@code Phase2Validator} surface, now against the decode-time message, and
+ * the length guard itself is pinned directly by {@code
+ * Regression_ar2_25_con_data_constant_validation}. Everything below is exercised there too.
  *
- * <pre>
- *   // Prove the failure is the length-guard rejection (i.e. the adversarial decodeCborByteString was
- *   // actually reached and refused the ~2 GB allocation), not some unrelated eval error.
- *   assertTrue(
- *       r.errors().stream().anyMatch(e -&gt; e.contains("out of bounds")),
- *       "expected the CBOR bytestring length-guard rejection, got: " + r.errors());
- * </pre>
- *
- * That assertion exists deliberately, to keep the C1 regression from going vacuous. With decode-time
- * validation the C1 vector never reaches {@code decodeCborByteString}, so the assertion fails while
- * the test's actual subject (fail closed, {@code valid == false}, no escaping {@code
- * OutOfMemoryError}) still holds. Resolving that — re-pointing the C1 anti-vacuity assertion at a
- * vector that still reaches the length guard, or at the decode-time rejection — is an owner
- * decision in another module, so the call is left unmade rather than the assertion re-baselined.
- * Everything below is exercised directly by {@code
- * Regression_ar2_25_con_data_constant_validation}.
+ * <p><b>What is deliberately NOT enforced.</b> Trailing bytes after the Data value — see
+ * {@link #validateFlatConstant}; upstream's {@code deserialiseOrFail} discards them, so refusing
+ * them would be a false-reject. A residual over-accept also remains: cborg routes a bignum to
+ * {@code decodeBoundedBigInteger} only for the exact header bytes {@code 0xC2}/{@code 0xC3}
+ * ({@code Codec.CBOR.Read.decodeTokenTypeTable} maps {@code encodeHeader 6 2}/{@code 6 3} to
+ * {@code TypeInteger}), so a wide-form tag 2 ({@code 0xD8 0x02}) reaches {@code decodeConstr} and
+ * fails "Unrecognized tag 2" upstream, while this validator accepts it as a bignum — the same
+ * leniency {@code BuiltinCbor.classifyData} has at eval, and best closed on both paths at once.
  */
 final class PlutusDataValidator {
 
@@ -142,19 +137,52 @@ final class PlutusDataValidator {
   private static final int MAX_LEAF_BYTES = 64;
 
   /**
+   * Validate a flat {@code con data} constant's payload — <b>the production entry point</b>, and an
+   * exact match for what {@code FlatViaSerialise.decode} does to it.
+   *
+   * <p>It validates the Data value at the start of {@code cbor} and stops there: bytes after it are
+   * <em>tolerated</em>, because upstream tolerates them. {@code FlatViaSerialise.decode} runs
+   * {@code Codec.Serialise.deserialiseOrFail} over the flat bytestring payload, and that function
+   * discards the undecoded remainder (serialise-0.2.6.1, {@code Codec/Serialise.hs}):
+   *
+   * <pre>
+   *   supplyAllInput _bs (CBOR.Read.Done _ _ x) = return (Right x)
+   * </pre>
+   *
+   * <p>There is no leftover check anywhere on that path, so a payload carrying trailing bytes
+   * decodes to a perfectly good {@code Data} upstream and the script runs. Rejecting it here would
+   * be a false-reject — bean refusing a transaction the network accepts, which is the chain-split
+   * direction and strictly worse than the over-accept this class closes.
+   *
+   * @throws IllegalArgumentException if the bytes do not start with a well-formed {@code Data}
+   *     encoding
+   */
+  static void validateFlatConstant(byte[] cbor) {
+    validatePrefix(cbor);
+  }
+
+  /**
    * Validate {@code cbor} as one complete Plutus {@code Data} value with nothing after it.
+   *
+   * <p>This is the stricter, self-delimiting contract — <em>not</em> the flat-constant contract; see
+   * {@link #validateFlatConstant} for why upstream's flat decoder does not require it. Kept for
+   * callers that own the whole buffer.
    *
    * @throws IllegalArgumentException if the bytes are not a well-formed {@code Data} encoding
    */
   static void validate(byte[] cbor) {
+    int end = validatePrefix(cbor);
+    if (end != cbor.length) {
+      throw new IllegalArgumentException(
+          "data: " + (cbor.length - end) + " trailing byte(s) after the Data value");
+    }
+  }
+
+  /** Validate the Data value at offset 0 and return the offset just past it. */
+  private static int validatePrefix(byte[] cbor) {
     int[] pos = {0};
     validateValue(cbor, pos, 0);
-    if (pos[0] != cbor.length) {
-      // deserialiseOrFail reports leftover input as a failure, so a `con data` constant whose flat
-      // payload carries anything after the Data is rejected upstream too.
-      throw new IllegalArgumentException(
-          "data: " + (cbor.length - pos[0]) + " trailing byte(s) after the Data value");
-    }
+    return pos[0];
   }
 
   private static void validateValue(byte[] b, int[] pos, int depth) {

@@ -50,6 +50,15 @@ import org.junit.jupiter.api.Test;
  * Phase2Validator.Result} with {@code valid == false} and the redeemer marked failed — no
  * {@code OutOfMemoryError} escapes. The script must RESOLVE (so the failure is an eval failure, not a
  * "no Plutus script found" resolution miss).
+ *
+ * <p><b>AR2-25 moved where the refusal happens.</b> {@code UplcFlatDecoder} now validates every
+ * {@code con data} constant as upstream's {@code decodeData} does, so this vector is refused at
+ * <em>decode</em> and no longer reaches {@code decodeCborByteString} at all. The subject of this
+ * test is unchanged — the adversarial script fails closed at the {@code Phase2Validator} surface
+ * with no escaping {@code Error} — and the anti-vacuity assertion is re-pointed at the decode-time
+ * rejection of the same crafted length header. The {@code decodeCborByteString} guard itself, whose
+ * only coverage this used to be, is pinned directly by {@code plutus-uplc}'s
+ * {@code Regression_ar2_25_con_data_constant_validation}.
  */
 final class Regression_C1_phase2_fail_closed_on_adversarial_cbor {
 
@@ -120,10 +129,18 @@ final class Regression_C1_phase2_fail_closed_on_adversarial_cbor {
     assertFalse(
         r.errors().stream().anyMatch(e -> e.contains("no Plutus script found")),
         "the script must resolve — the failure is an eval failure, not a resolution miss");
-    // Prove the failure is the length-guard rejection (i.e. the adversarial decodeCborByteString was
-    // actually reached and refused the ~2 GB allocation), not some unrelated eval error.
+    // Prove the adversarial path was actually reached and refused, not that "some error occurred".
+    // Since AR2-25 the refusal happens at flat decode, in PlutusDataValidator: the crafted 8-byte
+    // length header IS parsed (0x5b + 800000007fffffff), found to declare a payload the constant
+    // does not carry, and rejected before anything allocates. Both halves are asserted — the
+    // redeemer this failure belongs to, and the specific rejection that proves the vector was
+    // driven all the way into the Data decoder.
     assertTrue(
-        r.errors().stream().anyMatch(e -> e.contains("out of bounds")),
-        "expected the CBOR bytestring length-guard rejection, got: " + r.errors());
+        r.errors().stream().anyMatch(e -> e.contains("redeemer 0 (V3 MINT)")),
+        "the failure must be attributed to the adversarial redeemer, got: " + r.errors());
+    assertTrue(
+        r.errors().stream()
+            .anyMatch(e -> e.contains("data: end of input reading bytestring payload")),
+        "expected the con-data length-header rejection, got: " + r.errors());
   }
 }

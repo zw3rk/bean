@@ -29,29 +29,14 @@ import java.util.List;
  * <p>CEK values, environments, and frames are immutable records; the continuation is a mutable
  * {@link java.util.ArrayList} stack used as a per-evaluation scratch buffer for performance. All
  * evaluation is driven by an exhaustive pattern-matching switch on the current state, in a single
- * stepper ({@link #step}) shared by {@link #evaluate} and {@link #forceToConst} — so there is
- * exactly one place that interprets terms (no duplicated, drift-prone second evaluator).
+ * stepper ({@link #step}) entered exactly once per evaluation ({@link #run}) — so there is exactly
+ * one place that interprets terms, and the driver never recurses on the native stack.
  *
  * @see <a href="https://plutus.readthedocs.io/en/latest/">Plutus Core specification</a>
  */
 public final class CekMachine {
 
   private CekMachine() {}
-
-  /**
-   * Maximum {@code forceToConst → run} re-entry depth (U-6,
-   * lode/research/fuzzing/uplc-attack-surface.md). Forcing a delayed builtin argument re-enters the
-   * CEK driver on the native stack; a crafted chain of nested forced thunks (e.g. {@code (force
-   * chooseUnit) (delay <inner>) (delay ())} nested) recurses one level per layer, each layer
-   * charged only a cheap builtin cost — so the budget alone does not bound the native recursion
-   * below the stack limit. We run evaluation on a depth-safe worker stack (see {@link
-   * #evaluateWithinBudget}), and this explicit cap — not the host {@code -Xss} — is the fail-closed
-   * boundary: exceeding it throws a {@link CekException} rather than a host-dependent (and thus
-   * consensus-diverging) StackOverflowError. The bound is astronomically above any legitimate
-   * script (real scripts nest {@code forceToConst} only single digits deep) yet safely below the
-   * worker's overflow threshold.
-   */
-  private static final int MAX_FORCE_REENTRY_DEPTH = 10_000;
 
   // ── CEK Values ──────────────────────────────────────────────────────────
 
@@ -336,23 +321,19 @@ public final class CekMachine {
    * @throws CekException on error
    */
   static CekValue evaluate(UplcAst.Term term, CekEnvironment initialEnv, CostModel costModel) {
-    return run(new CekState.Computing(term, initialEnv), new ArrayList<>(), costModel, 0);
+    return run(new CekState.Computing(term, initialEnv), new ArrayList<>(), costModel);
   }
 
   /**
    * Drive the CEK machine from {@code state} (with {@code stack} as the initial continuation) until
-   * it halts, returning the final value. This is the single driver loop: {@link #evaluate} starts
-   * it with an empty stack; {@link #forceToConst} reuses it with a {@link CekFrame.Force} frame
-   * already pushed — so there is exactly one stepper and no duplicated, drift-prone evaluator.
+   * it halts, returning the final value. This is the single driver loop, entered once per
+   * evaluation by {@link #evaluate} with an empty stack — there is exactly one stepper, no
+   * duplicated drift-prone evaluator, and (since AR2-06 removed the {@code forceToConst} re-entry)
+   * no native recursion: every continuation lives on the heap-allocated {@code stack}.
    */
-  private static CekValue run(
-      CekState state, List<CekFrame> stack, CostModel costModel, int reentryDepth) {
-    if (reentryDepth > MAX_FORCE_REENTRY_DEPTH) {
-      // Fail closed before the native stack overflows (U-6) — see MAX_FORCE_REENTRY_DEPTH.
-      throw new CekException("forceToConst re-entry depth exceeded " + MAX_FORCE_REENTRY_DEPTH);
-    }
+  private static CekValue run(CekState state, List<CekFrame> stack, CostModel costModel) {
     while (true) {
-      state = step(state, stack, costModel, reentryDepth);
+      state = step(state, stack, costModel);
       if (state instanceof CekState.Halted(var result)) {
         if (result instanceof CekValue.BuiltinApp(var b, var args, var f)) {
           int req = requiredForceCount(b);
@@ -381,8 +362,7 @@ public final class CekMachine {
    * Perform a single CEK transition: interpret the current {@code state} against the continuation
    * {@code stack}. The only place UPLC terms are interpreted.
    */
-  private static CekState step(
-      CekState state, List<CekFrame> stack, CostModel costModel, int reentryDepth) {
+  private static CekState step(CekState state, List<CekFrame> stack, CostModel costModel) {
     return switch (state) {
       case CekState.Computing(UplcAst.Term t, CekEnvironment env) -> {
         if (costModel != null) {
@@ -445,22 +425,16 @@ public final class CekMachine {
           yield new CekState.Halted(value);
         }
         var frame = stack.removeLast();
-        yield handleReturn(value, frame, stack, costModel, reentryDepth);
+        yield handleReturn(value, frame, stack, costModel);
       }
 
       case CekState.Halted _, CekState.Error _ -> state;
     };
   }
 
-  /** Handle a value being returned against the top-of-stack frame (re-entry depth 0). */
-  static CekState handleReturn(
-      CekValue value, CekFrame frame, List<CekFrame> stack, CostModel costModel) {
-    return handleReturn(value, frame, stack, costModel, 0);
-  }
-
   /** Handle a value being returned against the top-of-stack frame. */
   static CekState handleReturn(
-      CekValue value, CekFrame frame, List<CekFrame> stack, CostModel costModel, int reentryDepth) {
+      CekValue value, CekFrame frame, List<CekFrame> stack, CostModel costModel) {
     return switch (frame) {
       case CekFrame.ApplyFun(CekEnvironment env, UplcAst.Term arg) -> {
         stack.add(new CekFrame.ApplyArg(env, value));
@@ -468,7 +442,7 @@ public final class CekMachine {
       }
 
       case CekFrame.ApplyArg(CekEnvironment env, CekValue fun) -> {
-        yield applyFunToArg(fun, value, env, stack, costModel, reentryDepth);
+        yield applyFunToArg(fun, value, env, stack, costModel);
       }
 
       case CekFrame.Force() -> {
@@ -561,7 +535,7 @@ public final class CekMachine {
       }
 
       case CekFrame.AppValue(CekValue arg) -> {
-        yield applyFunToArg(value, arg, CekEnvironment.EMPTY, stack, costModel, reentryDepth);
+        yield applyFunToArg(value, arg, CekEnvironment.EMPTY, stack, costModel);
       }
     };
   }
@@ -579,8 +553,7 @@ public final class CekMachine {
       CekValue arg,
       CekEnvironment callEnv,
       List<CekFrame> stack,
-      CostModel costModel,
-      int reentryDepth) {
+      CostModel costModel) {
     return switch (fun) {
       // A `Delayed` is bean's representation of BOTH a lambda closure (fromDelay == false, body is
       // the Lambda term — see step()'s Term.Lambda case) and a `(delay …)` thunk (fromDelay ==
@@ -630,7 +603,7 @@ public final class CekMachine {
                     + saturated.forces());
           }
           try {
-            CekValue r = evalBuiltin(builtin, saturated.args(), costModel, reentryDepth);
+            CekValue r = evalBuiltin(builtin, saturated.args(), costModel);
             if (TRACE) {
               traceBuiltin(builtin, saturated.args(), r);
             }
@@ -711,7 +684,7 @@ public final class CekMachine {
    * underlying Const and delegates to {@link Builtins#evaluateBuiltin}.
    */
   static CekValue evalBuiltin(
-      UplcAst.BuiltinFunction builtin, List<CekValue> args, CostModel costModel, int reentryDepth) {
+      UplcAst.BuiltinFunction builtin, List<CekValue> args, CostModel costModel) {
     // The "special" builtins below may return non-constant values (a branch,
     // a function, the second argument), so they bypass the generic
     // const-argument path that charges builtin cost. Each is constant_cost in
@@ -753,7 +726,7 @@ public final class CekMachine {
       // chooseUnit: the second argument is returned as-is (may be non-constant)
       case CHOOSE_UNIT -> {
         if (args.size() != 2) throw new CekException("chooseUnit expects 2 args");
-        UplcAst.Const u = forceToConst(args.get(0), costModel, reentryDepth);
+        UplcAst.Const u = forceToConst(args.get(0));
         if (!(u instanceof UplcAst.Const.UnitValue))
           throw new CekException("chooseUnit first arg must be unit");
         return args.get(1);
@@ -766,7 +739,7 @@ public final class CekMachine {
       // chooseList: may have non-constant arguments
       case CHOOSE_LIST -> {
         if (args.size() != 3) throw new CekException("chooseList expects 3 args");
-        var list = forceToConst(args.get(0), costModel, reentryDepth);
+        var list = forceToConst(args.get(0));
         if (!(list instanceof UplcAst.Const.ProtoList))
           throw new CekException("chooseList first arg must be list");
         var pList = (UplcAst.Const.ProtoList) list;
@@ -776,7 +749,7 @@ public final class CekMachine {
       // chooseData: may have non-constant arguments (case functions)
       case CHOOSE_DATA -> {
         if (args.size() != 6) throw new CekException("chooseData expects 6 args");
-        var data = forceToConst(args.get(0), costModel, reentryDepth);
+        var data = forceToConst(args.get(0));
         // Upstream (IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4,
         // plutus-core/plutus-core/src/PlutusCore/Default/Builtins.hs:1724-1734) types this builtin
         // as `chooseDataDenotation :: Data -> a -> a -> a -> a -> a -> a` — the first argument is
@@ -807,7 +780,7 @@ public final class CekMachine {
     }
     List<UplcAst.Const> constArgs = new ArrayList<>(args.size());
     for (CekValue arg : args) {
-      UplcAst.Const c = forceToConst(arg, costModel, reentryDepth);
+      UplcAst.Const c = forceToConst(arg);
       if (c == null) {
         throw new CekException(
             "Builtin argument must be a constant, got " + arg.getClass().getSimpleName());
@@ -906,28 +879,38 @@ public final class CekMachine {
   }
 
   /**
-   * Force a CEK value to its underlying constant. A {@link CekValue.Con} is returned directly; a
-   * {@link CekValue.Delayed} wrapping a bare constant is unwrapped; any other delayed thunk is
-   * force-evaluated by running the single CEK stepper ({@link #run}) with a {@link CekFrame.Force}
-   * frame pre-pushed — threading {@code costModel} so the forced sub-evaluation is charged exactly
-   * as the main loop charges it. Returns {@code null} for a value that is neither a constant nor a
-   * forceable thunk.
+   * Unlift a CEK value to its underlying constant, or {@code null} if it is not one.
+   *
+   * <p>AR2-06 ({@code forceToConst} half). This is bean's {@code asConstant}, and upstream's has
+   * exactly two clauses (IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4,
+   * {@code untyped-plutus-core/src/UntypedPlutusCore/Evaluation/Machine/Cek/Internal.hs:711-713}):
+   *
+   * <pre>
+   *   instance HasConstant (CekValue uni fun ann) where
+   *     asConstant (VCon val) = pure val
+   *     asConstant _ = throwError notAConstant
+   * </pre>
+   *
+   * <p>bean had two more: a {@code Delayed} whose body was a bare {@code Constant} was silently
+   * unwrapped, and any other {@code Delayed} was force-evaluated by re-entering {@link #run} with a
+   * {@link CekFrame.Force} frame pre-pushed. Both accept a {@code VDelay} where upstream throws
+   * {@code notAConstant}, so a script that errors on every other node succeeded here — bean could
+   * rule a transaction valid where the network does not, at every protocol version. A thunk reaches
+   * a constant slot only by being {@code force}d first, which the {@link CekFrame.Force} case of
+   * {@link #handleReturn} already does.
+   *
+   * <p>Only five {@code DefaultFun}s take an argument that is <em>not</em> unlifted — the branch
+   * positions of {@code ifThenElse}, {@code chooseUnit}, {@code trace}, {@code chooseList} and
+   * {@code chooseData} (Builtins.hs:1605, 1613, 1623, 1656, 1725) — and {@link #evalBuiltin}
+   * handles all five ahead of the generic constant-argument loop, so nothing legitimate is refused.
+   *
+   * <p>Removing the re-entry also removed the machine's only native recursion: the driver is now
+   * iterative over a heap-allocated frame stack, so the U-6 nested-thunk stack-exhaustion surface
+   * (and the explicit depth cap that bounded it) is closed by construction rather than by a limit.
    */
-  private static UplcAst.Const forceToConst(CekValue v, CostModel costModel, int reentryDepth) {
+  private static UplcAst.Const forceToConst(CekValue v) {
     return switch (v) {
       case CekValue.Con(var c) -> c;
-      case CekValue.Delayed(UplcAst.Term.Constant(var c), var _, boolean _) -> c;
-      case CekValue.Delayed(var body, var env, boolean _) -> {
-        var stack = new ArrayList<CekFrame>();
-        stack.add(new CekFrame.Force());
-        // U-6: this is the sole native re-entry into the CEK driver — bump the depth so a crafted
-        // chain of nested forced thunks fails closed at MAX_FORCE_REENTRY_DEPTH (checked in run).
-        CekValue r = run(new CekState.Computing(body, env), stack, costModel, reentryDepth + 1);
-        if (r instanceof CekValue.Con(var fc)) {
-          yield fc;
-        }
-        throw new CekException("Delayed value forced to non-constant: " + r);
-      }
       default -> null;
     };
   }

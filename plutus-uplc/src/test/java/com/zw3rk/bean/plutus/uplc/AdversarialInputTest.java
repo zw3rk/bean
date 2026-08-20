@@ -156,13 +156,36 @@ class AdversarialInputTest {
                 }));
   }
 
+  /**
+   * An {@code n}-deep chain of {@code (force chooseUnit) (con unit ()) <inner>}. Every scrutinee is
+   * a real constant and every branch is the next layer, so upstream accepts this whole term: {@code
+   * chooseUnitDenotation :: () -> a -> a} (Builtins.hs:1613) unlifts the scrutinee and returns the
+   * branch untouched. Each layer costs two continuation frames on the heap-allocated stack and no
+   * native recursion.
+   */
+  private static UplcAst.Term chooseUnitChain(int depth) {
+    UplcAst.Term forcedChooseUnit =
+        new UplcAst.Term.Force(
+            new UplcAst.Term.Builtin(UplcAst.BuiltinFunction.CHOOSE_UNIT.index()));
+    UplcAst.Term unit = new UplcAst.Term.Constant(new UplcAst.Const.UnitValue());
+    UplcAst.Term t = unit;
+    for (int i = 0; i < depth; i++) {
+      t = new UplcAst.Term.Apply(new UplcAst.Term.Apply(forcedChooseUnit, unit), t);
+    }
+    return t;
+  }
+
   @Test
   @Timeout(60)
-  void moderatelyDeepForceToConstChainEvaluates() {
-    // Below the cap: a legitimately deep chain evaluates on the worker stack (real scripts nest
-    // forceToConst only single digits deep, so this is already wildly generous).
+  void moderatelyDeepChooseUnitChainEvaluates() {
+    // The over-rejection control for AR2-06's forceToConst half. Retargeted from the delay-wrapped
+    // chain (`chooseUnitReentryChain`), which upstream rejects outright — its scrutinee is a VDelay
+    // and `asConstant` throws notAConstant (Cek/Internal.hs:711-713), so bean must reject it too
+    // and it can no longer prove anything about depth. This shape is the one upstream ACCEPTS, and
+    // it must still evaluate: a legitimately deep script is not a stack hazard now that the driver
+    // has no native re-entry at all.
     ExBudget huge = new ExBudget(Long.MAX_VALUE, Long.MAX_VALUE);
-    assertDoesNotThrow(() -> CekMachine.evaluateWithinBudget(chooseUnitReentryChain(5_000), huge));
+    assertDoesNotThrow(() -> CekMachine.evaluateWithinBudget(chooseUnitChain(5_000), huge));
   }
 
   // ---- Free / out-of-range de Bruijn must error cleanly at eval (closed-term guard) ----
