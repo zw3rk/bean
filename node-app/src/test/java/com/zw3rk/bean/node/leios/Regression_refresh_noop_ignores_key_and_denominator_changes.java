@@ -17,7 +17,7 @@
 package com.zw3rk.bean.node.leios;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
@@ -138,10 +138,14 @@ final class Regression_refresh_noop_ignores_key_and_denominator_changes {
     LeiosBlsStake p1Rotated =
         new LeiosBlsStake(
             P1, 300, 300, 400, BlsVote.publicKey(rotated), BlsVote.possessionProof(rotated));
-    assertNotEquals(
-        java.util.List.of(),
-        java.util.List.of(p1Rotated),
-        "sanity: the rotated entry is a distinct value");
+    // Assert the rotation is REAL: the registered key must actually differ from the original.
+    // (The previous form compared a one-element list against the empty list, which cannot fail and
+    // would have passed even if the "rotated" key were identical — leaving the test's premise
+    // unchecked.)
+    assertFalse(
+        java.util.Arrays.equals(
+            keyed(P1, 300, 400).blsPublicKey(), p1Rotated.blsPublicKey()),
+        "premise: the rotated leios_key must differ from the one originally registered");
 
     assertTrue(
         svc.refreshCommittee(distribution(List.of(keyed(P0, 100, 400), p1Rotated))),
