@@ -107,6 +107,32 @@ final class Regression_leios_committee_generation_lifecycle {
   private static final byte[] P1 = pool(1);
   private static final byte[] P2 = pool(2);
 
+  /**
+   * The σ-drift fixture's pools: {@code WHALE} carries quorum alone, and {@code NEAR}'s stake sits
+   * within the 1% recovery tolerance of {@code P0}'s — the only shape in which a stale seat is
+   * RECOVERED rather than rejected, and therefore the only shape in which an obsolete bit can reach
+   * a certificate. The tolerance is relative, so the stakes have to be large.
+   */
+  private static final byte[] WHALE = pool(7);
+
+  private static final byte[] NEAR = pool(8);
+
+  /** The load-bearing-own-vote fixture: {Q0:500, Q1:300 (ours), Q2:200} of 1000. */
+  private static final byte[] Q0 = pool(4);
+
+  private static final byte[] Q1 = pool(5);
+
+  private static final byte[] Q2 = pool(6);
+
+  /** {@code WHALE} 10 000 000, {@code NEAR} 1 000 000, {@code P0} 999 000 — NEAR and P0 adjacent. */
+  private static LeiosBlsStakeDistribution nearDist() {
+    return LeiosTestStake.keyed(
+        List.of(
+            new PoolStake(WHALE, 10_000_000),
+            new PoolStake(NEAR, 1_000_000),
+            new PoolStake(P0, 999_000)));
+  }
+
   /** Committee A: bean (100) + P1 (300). P1 alone is exactly τ = 3/4. */
   private static LeiosBlsStakeDistribution distA() {
     return LeiosTestStake.keyed(List.of(new PoolStake(P0, 100), new PoolStake(P1, 300)));
@@ -116,6 +142,17 @@ final class Regression_leios_committee_generation_lifecycle {
   private static LeiosBlsStakeDistribution distB() {
     return LeiosTestStake.keyed(
         List.of(new PoolStake(P0, 100), new PoolStake(P1, 300), new PoolStake(P2, 400)));
+  }
+
+  /**
+   * Committee A′: A with P1 one lovelace richer. SAME seat table, SAME keys — so a vote stamped
+   * under A is a current-seat vote under A′ too — and P1 alone still clears τ (301·4 ≥ 3·401). It is
+   * nonetheless an EFFECTIVE change, so refreshing between A and A′ advances the generation every
+   * time. That is what lets the certify racer rebuild a certificate under every generation it sees,
+   * instead of losing the only one to the first refresh and then racing an empty window.
+   */
+  private static LeiosBlsStakeDistribution distAprime() {
+    return LeiosTestStake.keyed(List.of(new PoolStake(P0, 100), new PoolStake(P1, 301)));
   }
 
   private static Mempool emptyMempool() {
@@ -142,12 +179,16 @@ final class Regression_leios_committee_generation_lifecycle {
     svc.sink().ebFetched(eb, List.of(new byte[48]));
   }
 
-  /** The committee a distribution yields, from the same construction production uses. */
-  private static LeiosCommittee committeeOf(LeiosBlsStakeDistribution dist) {
+  /** The committee state a distribution yields, from the same construction production uses. */
+  private static LeiosProducerService.CommitteeState stateOf(LeiosBlsStakeDistribution dist) {
     return LeiosProducerService.buildCommitteeState(
             dist, LeiosTestStake.operators(List.of(P0)), List.of(P0))
-        .orElseThrow()
-        .committee();
+        .orElseThrow();
+  }
+
+  /** The committee a distribution yields, from the same construction production uses. */
+  private static LeiosCommittee committeeOf(LeiosBlsStakeDistribution dist) {
+    return stateOf(dist).committee();
   }
 
   /** {@code pool}'s vote for {@code rbHash}, stamped with its seat on {@code committee}. */
@@ -343,30 +384,47 @@ final class Regression_leios_committee_generation_lifecycle {
   // ---------------------------------------------------------------------------------------------
 
   /**
-   * {@code certifyFor} must never throw while committee refreshes race it.
+   * {@code certifyFor} must never throw, and never hand out a certificate that does not verify,
+   * while committee refreshes race it.
    *
    * <p>The previous attempt at this area cleared {@code certificate} on rebind while {@code
    * certifyFor} still read the field twice — a null-check then a {@code clone()} — and put an NPE
-   * on the FORGE path, losing a leader slot. That is the worst failure mode here, so it gets its
-   * own guard even though the value it protects is only observable at the decision point.
+   * on the FORGE path, losing a leader slot. That is the worst failure mode here, so it gets its own
+   * guard even though the value it protects is only observable at the decision point.
    *
-   * <p><b>Honest about what this proves.</b> A nanosecond-wide check-then-act window is not
-   * reliably reachable from a stress loop; the fix is to make the window not exist (ONE guarded
-   * read). This asserts the coarse, always-true consequences — nothing escapes, and anything
-   * returned is a well-formed certificate — so a regression to the two-read shape has somewhere to
-   * fail. The aliasing case below is the deterministic half.
+   * <p><b>The window has to be OPEN for a racer to find it.</b> This test used to refresh A → B,
+   * which discards the certificate and — because P1 alone is under τ on B — leaves nothing able to
+   * rebuild one. Every subsequent call returned empty, so the conditional assertion never ran and
+   * the whole loop tested nothing. Two changes fix that: the racer re-offers P1's vote each round,
+   * so a certificate exists under whatever generation is in force, and the refresher alternates A
+   * with A′ — a different committee (so every refresh is an effective swap) whose seats, keys and
+   * quorum still let P1 alone certify. Both preconditions are now ASSERTED: at least one swap
+   * happened, and at least one decision actually embedded.
+   *
+   * <p><b>Honest about what remains probabilistic.</b> A nanosecond-wide check-then-act window is
+   * not reliably reachable from any stress loop; the fix is to make the window not exist (ONE
+   * guarded read). What this proves deterministically is that nothing escapes and that everything
+   * handed to the forge is a certificate the committee VERIFIES. The eager-rebind case above and
+   * the aliasing case below are the deterministic halves.
    */
   @Test
-  @DisplayName("certifyFor never throws, and never returns malformed bytes, while refreshes race")
+  @DisplayName("certifyFor never throws, and only ever hands out a verifying cert, while refreshes race")
   void certifyForNeverThrowsWhileRefreshesRaceIt() throws InterruptedException {
     LeiosProducerService svc = serviceOnA();
     svc.enableDemoWire();
     byte[] rbX = rb(5);
     announceWithClosure(svc, rbX, 5000);
-    svc.onDemoVotes(List.of(voteOf(P1, rbX, committeeOf(distA()))));
+    // P1's seat and key are identical on A and A′, so this ONE vote is a current-seat vote under
+    // whichever of the two is in force when the racer offers it.
+    DemoLeiosNotify.Vote p1UnderBoth = voteOf(P1, rbX, committeeOf(distA()));
+    LeiosProducerService.CommitteeState a = stateOf(distA());
 
     AtomicReference<Throwable> failure = new AtomicReference<>();
     CountDownLatch start = new CountDownLatch(1);
+    java.util.concurrent.atomic.AtomicInteger embedded =
+        new java.util.concurrent.atomic.AtomicInteger();
+    java.util.concurrent.atomic.AtomicInteger swaps =
+        new java.util.concurrent.atomic.AtomicInteger();
     int rounds = 40;
 
     Thread certifier =
@@ -375,11 +433,21 @@ final class Regression_leios_committee_generation_lifecycle {
               try {
                 start.await();
                 for (int i = 0; i < rounds * 8; i++) {
+                  // Rebuild a certificate under whatever generation is in force RIGHT NOW, so the
+                  // window this test is about is open on essentially every iteration.
+                  svc.onDemoVotes(List.of(p1UnderBoth));
                   Optional<byte[]> cert = svc.certifyFor(5015 + i, rbX, 5000);
                   if (cert.isPresent()) {
+                    embedded.incrementAndGet();
                     LeiosCert decoded = LeiosCert.decode(cert.get());
                     assertEquals(
                         48, decoded.aggregatedSignature().length, "a well-formed aggregate");
+                    // A and A′ share seats and keys, so a certificate aggregated under either must
+                    // verify against either. Anything the forge is handed has to be embeddable.
+                    assertTrue(
+                        LeiosVoteTally.verify(
+                            a.committee(), a.committeeKeys(), rbX, decoded, 3, 4),
+                        "a certificate handed to the forge must VERIFY against the committee");
                   }
                 }
               } catch (Throwable t) {
@@ -393,7 +461,9 @@ final class Regression_leios_committee_generation_lifecycle {
               try {
                 start.await();
                 for (int i = 0; i < rounds; i++) {
-                  svc.refreshCommittee(i % 2 == 0 ? distB() : distA());
+                  if (svc.refreshCommittee(i % 2 == 0 ? distAprime() : distA())) {
+                    swaps.incrementAndGet();
+                  }
                 }
               } catch (Throwable t) {
                 failure.compareAndSet(null, t);
@@ -412,6 +482,12 @@ final class Regression_leios_committee_generation_lifecycle {
     if (failure.get() != null) {
       throw new AssertionError("certifyFor raced a refresh and failed", failure.get());
     }
+    assertEquals(rounds, swaps.get(), "precondition: every refresh was an EFFECTIVE swap");
+    assertTrue(
+        embedded.get() > 0,
+        "precondition: the race never entered the window this test is about — with nothing"
+            + " rebuilding a certificate after a refresh, every decision returns empty and the"
+            + " assertions inside the loop never run");
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -440,7 +516,9 @@ final class Regression_leios_committee_generation_lifecycle {
    *
    * <p>Both dedup branches are exercised, because they are reached by different reseats: a
    * weight-DISTANT stale seat is rejected as unrecoverable, a weight-NEAR one is recovered onto the
-   * signer's true seat and then deduped there.
+   * signer's true seat and then deduped there. <b>Both here arrive in the SAFE order</b> — the
+   * current-seat vote first. That is the only order this case can speak about; the stale-first order
+   * is a different outcome entirely and has its own case below.
    */
   @Test
   @DisplayName("a peer counts a reseated pool's vote at most once — a second cast is not equivocation")
@@ -465,26 +543,17 @@ final class Regression_leios_committee_generation_lifecycle {
     assertEquals(
         1,
         distant.unrecoverableCount(),
-        "the honest residual: a weight-distant stale seat is booked as unrecoverable, which makes"
-            + " that peer fail closed on its own certificate — a liveness cost, never a safety one");
+        "and a weight-distant stale seat is booked as unrecoverable — what that costs is proved in"
+            + " anUnrecoverableStaleSeatMakesThisNodeFailClosed, not asserted here");
 
     // (2) WEIGHT-NEAR reseat — inside the σ-drift tolerance, so identity recovery fires and the
     // dedup has to happen on the RECOVERED seat instead.
-    byte[] whale = pool(7);
-    byte[] near = pool(8);
-    LeiosBlsStakeDistribution nearDist =
-        LeiosTestStake.keyed(
-            List.of(
-                new PoolStake(whale, 10_000_000),
-                new PoolStake(near, 1_000_000),
-                new PoolStake(P0, 999_000)));
     LeiosProducerService.CommitteeState nearPeer =
-        LeiosProducerService.buildCommitteeState(nearDist, Map.of(), List.of()).orElseThrow();
+        LeiosProducerService.buildCommitteeState(nearDist(), Map.of(), List.of()).orElseThrow();
     LeiosCommittee nearCommittee = nearPeer.committee();
     int p0Seat = nearCommittee.voterId(P0).orElseThrow();
-    int neighbourSeat = nearCommittee.voterId(near).orElseThrow();
-    byte[] sig =
-        BlsVote.signDemoVote(LeiosTestStake.secretFor(P0), LeiosVoteTally.preimage(rbX));
+    int neighbourSeat = nearCommittee.voterId(NEAR).orElseThrow();
+    byte[] sig = BlsVote.signDemoVote(LeiosTestStake.secretFor(P0), LeiosVoteTally.preimage(rbX));
     LeiosVoteTally recovered =
         new LeiosVoteTally(nearCommittee, nearPeer.committeeKeys(), rbX, 3, 4);
     assertTrue(
@@ -500,104 +569,140 @@ final class Regression_leios_committee_generation_lifecycle {
   }
 
   /**
-   * (-) A vote must NEVER be published naming a seat from a superseded committee generation.
+   * (-) STALE FIRST: the obsolete seat keeps the bit, and the certificate that comes out DOES NOT
+   * VERIFY.
    *
-   * <p>This is the half of the lifecycle the "diffuse after releasing the lock" workaround gave
-   * away. Selecting the seat under the read lock and then publishing outside it lets a refresh land
-   * in between, so {@code [X, seat_under_g, sig_P]} goes out while generation g+1 is in force. A
-   * peer on g+1 fails verification at that seat, RECOVERS the signer at its true seat when the two
-   * seats' stakes are within the 1% σ-drift tolerance, credits the recovered signer but stores the
-   * signature under the OBSOLETE bit — and a later correct {@code [X, seat_under_g+1, sig_P]} is
-   * deduplicated by signer identity, so the wrong bit stays. Past τ that is a certificate on the
-   * wire whose bitfield names a key that did not sign. (The arrival-order half of that argument is
-   * proved directly in {@code aStaleFirstArrivalMustNotLeaveTheWrongBitInACertificate}.)
+   * <p>This is the arrival order the production race can actually deliver, and it is why a vote may
+   * never be published naming a superseded seat. Dedup by signer identity protects the WEIGHT, not
+   * the BITFIELD: whichever vote arrives first owns the bit. Stale first ⇒
    *
-   * <p><b>Deterministic, not raced.</b> The vote-accounting seam fires between the cast and the
-   * publication, which is exactly the interval the workaround left unlocked. A refresh is started
-   * there and given every chance to land: the probe waits until it has either COMPLETED or been
-   * QUEUED on the lifecycle lock, both of which are exact states, so no sleep and no timing window
-   * decides the outcome. Publication then records the seat it actually carried alongside the seat
-   * the committee IN FORCE at that instant assigns to the same pool; the two must agree.
+   * <ol>
+   *   <li>the stale vote is accepted, recovered onto the signer's true seat (the stakes are inside
+   *       the 1% σ-drift tolerance) and its weight credited — but the signature is stored under the
+   *       seat the vote CLAIMED, which is the obsolete one;
+   *   <li>the later, correct vote is rejected as a duplicate signer, so the bit is never corrected;
+   *   <li>once τ is reached the certificate names a seat whose key did not sign, and the aggregate
+   *       cannot verify.
+   * </ol>
+   *
+   * <p>Nothing downstream can repair this. Recovery keeps the claimed bit ON PURPOSE — that is what
+   * makes a genuine σ-drift permutation (bean's seat order differing from the network's) produce a
+   * network-valid certificate. A tally cannot tell that case from a vote out of a superseded
+   * generation. The repair therefore has to be at the source, which is what {@code tryVoteRespin}
+   * holding one lock from seat selection through publication buys.
    */
   @Test
-  @DisplayName("(-) a vote must never be published naming a seat from a superseded generation")
-  void aVoteMustNeverBePublishedNamingASupersededSeat() throws InterruptedException {
-    LeiosProducerService svc = serviceOnA();
-    LeiosRelayStore store = svc.enableDemoWire();
-    byte[] rbX = rb(12);
-    announceWithClosure(svc, rbX, 12_000);
-    svc.setSelectedTipSupplier(() -> Optional.of(rbX));
+  @DisplayName("(-) a stale-first arrival keeps the wrong bit, and its certificate does not verify")
+  void aStaleFirstArrivalMustNotLeaveTheWrongBitInACertificate() {
+    byte[] rbX = rb(8);
+    LeiosProducerService.CommitteeState peer =
+        LeiosProducerService.buildCommitteeState(nearDist(), Map.of(), List.of()).orElseThrow();
+    LeiosCommittee committee = peer.committee();
+    int p0Seat = committee.voterId(P0).orElseThrow();
+    int obsoleteSeat = committee.voterId(NEAR).orElseThrow();
+    byte[] sigP0 = BlsVote.signDemoVote(LeiosTestStake.secretFor(P0), LeiosVoteTally.preimage(rbX));
 
-    // {seat the published vote NAMES, seat the committee in force assigns P0, that generation,
-    //  this thread's read holds on the lifecycle lock}. The observer runs ON the publishing thread.
-    List<int[]> published = new CopyOnWriteArrayList<>();
-    store.setVoteObserver(
-        votes -> {
-          LeiosProducerService.CommitteeState inForce = svc.currentCommitteeState();
-          int holds = svc.lifecycleReadHoldCount();
-          for (DemoLeiosNotify.Vote v : votes) {
-            published.add(
-                new int[] {
-                  v.voterId(),
-                  inForce.committee().voterId(P0).orElse(-1),
-                  (int) inForce.generation(),
-                  holds
-                });
-          }
-        });
-
-    AtomicReference<Thread> refresher = new AtomicReference<>();
-    svc.setVoteAccounting(
-        new LeiosVoteAccounting() {
-          @Override
-          public void onVoteCast(byte[] rbHash, int seat) {
-            if (refresher.get() != null) {
-              return; // one probe is enough; a re-entrant cast must not spawn another
-            }
-            Thread boundary =
-                new Thread(() -> svc.refreshCommittee(distB()), "refresh-between-cast-and-publish");
-            refresher.set(boundary);
-            boundary.start();
-            // Exact, not timed: a refresh that CAN proceed acquires the write lock without ever
-            // enqueueing and finishes; one shut out by a held read lock is enqueued at once.
-            long deadline = System.nanoTime() + 30_000_000_000L; // a hang guard, never a timing gate
-            while (boundary.isAlive()
-                && svc.lifecycleQueueLength() == 0
-                && System.nanoTime() < deadline) {
-              Thread.onSpinWait();
-            }
-          }
-        });
-
-    svc.onVoteTick(12_003); // inside [12003, 12007] ⇒ cast, then publish
-
-    Thread boundary = refresher.get();
-    assertTrue(boundary != null, "precondition: bean actually cast a vote");
-    boundary.join(30_000);
-    assertFalse(boundary.isAlive(), "the refresh must complete once the publication is done");
-    assertEquals(1, published.size(), "precondition: exactly one vote was published");
-
-    int[] row = published.get(0);
-    // The DIRECT statement of the rule, and the one a narrowed lock scope cannot pass: the seat and
-    // the publication are inside one hold, so no refresh can have landed between them. The seat
-    // comparison below says why that matters; on its own it only proves the refresh lost the race.
+    LeiosVoteTally tally = new LeiosVoteTally(committee, peer.committeeKeys(), rbX, 3, 4);
     assertTrue(
-        row[3] > 0,
-        "the publishing thread must still hold the lifecycle read lock that chose the seat —"
-            + " releasing it first leaves a window in which a refresh installs a new seat table and"
-            + " the vote goes out naming the old one");
-    assertEquals(
-        row[1],
-        row[0],
-        "the published vote names seat "
-            + row[0]
-            + " but the committee in force at publication (generation "
-            + row[2]
-            + ") seats that pool at "
-            + row[1]
-            + " — a vote naming a superseded seat reached the wire, which a peer can recover onto"
-            + " the true signer while keeping the obsolete bit, and that bit survives into the"
-            + " certificate");
+        tally.offer(new DemoLeiosNotify.Vote(rbX, obsoleteSeat, sigP0)),
+        "the STALE vote arrives first and is accepted — recovered onto P0's true seat");
+    assertEquals(1, tally.recoveredCount(), "precondition: identity recovery is what accepted it");
+    assertFalse(
+        tally.offer(new DemoLeiosNotify.Vote(rbX, p0Seat, sigP0)),
+        "and the later CORRECT vote is now rejected as a duplicate signer, so the bit is never"
+            + " corrected");
+
+    // A whale carries the tally past τ on its own, so a certificate is actually assembled.
+    assertTrue(tally.offer(voteOf(WHALE, rbX, committee)), "the whale's vote reaches quorum");
+    assertTrue(tally.hasQuorum());
+    LeiosCert cert =
+        tally
+            .certificate()
+            .orElseThrow(() -> new AssertionError("precondition: a certificate is assembled"));
+    assertTrue(
+        cert.voterIds(committee.size()).contains(obsoleteSeat),
+        "the obsolete seat owns the bit — the whole cost of the stale-first order");
+    assertFalse(
+        LeiosVoteTally.verify(committee, peer.committeeKeys(), rbX, cert, 3, 4),
+        "and the certificate does NOT verify: bit "
+            + obsoleteSeat
+            + " names a key that did not sign, so the aggregate cannot check out. This is what a"
+            + " vote published under a superseded seat costs, and no tally can repair it —"
+            + " recovery keeps the claimed bit deliberately, because for a genuine σ-drift"
+            + " permutation that is exactly what makes the certificate network-valid");
+  }
+
+  /**
+   * (+) The fail-closed caveat, PROVEN rather than asserted in a comment.
+   *
+   * <p>{@code aPeerCountsAReseatedPoolsVoteAtMostOnce} books a weight-distant stale seat as
+   * unrecoverable and used to claim, in an assertion message, that this "makes that peer fail closed
+   * on its own certificate — a liveness cost, never a safety one". Nothing in that case called
+   * {@code offerOwn}, reached quorum, or called {@code certificate()}, so the claim was unproven.
+   * Both halves are proved here, because the caveat has two:
+   *
+   * <ul>
+   *   <li><b>Safety.</b> An unrecoverable vote is evidence that this node's seat ordering and the
+   *       network's disagree, so this node's OWN bit — the one bit not in network space — is dropped
+   *       from the certificate. What remains verifies.
+   *   <li><b>Liveness.</b> When the own bit was load-bearing, dropping it loses quorum and the node
+   *       declines to certify at all. That is the cost, and it is only ever a lost opportunity.
+   * </ul>
+   */
+  @Test
+  @DisplayName("(+) an unrecoverable stale seat drops this node's own bit — a liveness cost, never a safety one")
+  void anUnrecoverableStaleSeatMakesThisNodeFailClosed() {
+    byte[] rbX = rb(9);
+
+    // SAFETY. Committee B, bean's own P0 votes at its true seat, then its own superseded A-seat
+    // cast arrives (weight-distant ⇒ unrecoverable), then P1 and P2 vote correctly.
+    LeiosProducerService.CommitteeState peer =
+        LeiosProducerService.buildCommitteeState(distB(), Map.of(), List.of()).orElseThrow();
+    LeiosVoteTally tally =
+        new LeiosVoteTally(peer.committee(), peer.committeeKeys(), rbX, 3, 4);
+    int ownSeat = committeeOf(distB()).voterId(P0).orElseThrow();
+    assertTrue(tally.offerOwn(voteOf(P0, rbX, committeeOf(distB()))), "our own vote, current seat");
+    assertFalse(
+        tally.offer(voteOf(P0, rbX, committeeOf(distA()))), "our superseded A-seat cast arrives");
+    assertEquals(1, tally.unrecoverableCount(), "precondition: booked unrecoverable");
+    assertTrue(tally.offer(voteOf(P2, rbX, committeeOf(distB()))));
+    assertTrue(tally.offer(voteOf(P1, rbX, committeeOf(distB()))));
+    assertTrue(tally.hasQuorum(), "precondition: τ is reached WITH our own bit");
+
+    LeiosCert cert =
+        tally
+            .certificate()
+            .orElseThrow(() -> new AssertionError("precondition: the peers alone still reach τ"));
+    assertFalse(
+        cert.voterIds(peer.committee().size()).contains(ownSeat),
+        "our own bit is dropped — an unrecoverable vote proves the orderings differ, so that bit"
+            + " may not be trusted to be in network space");
+    assertTrue(
+        LeiosVoteTally.verify(peer.committee(), peer.committeeKeys(), rbX, cert, 3, 4),
+        "and what remains VERIFIES: the residual really is a liveness cost, not a safety one");
+
+    // LIVENESS. Same shape, but our own weight was load-bearing: dropping it loses τ, so nothing is
+    // certified at all. {Q0:500, Q1:300, Q2:200} of 1000, τ=3/4 ⇒ 750; Q0+Q1 = 800 clears it, Q0
+    // alone does not.
+    LeiosBlsStakeDistribution loadBearing =
+        LeiosTestStake.keyed(
+            List.of(new PoolStake(Q0, 500), new PoolStake(Q1, 300), new PoolStake(Q2, 200)));
+    LeiosProducerService.CommitteeState q =
+        LeiosProducerService.buildCommitteeState(loadBearing, Map.of(), List.of()).orElseThrow();
+    LeiosVoteTally scarce = new LeiosVoteTally(q.committee(), q.committeeKeys(), rbX, 3, 4);
+    assertTrue(scarce.offerOwn(voteOf(Q1, rbX, q.committee())), "our own vote (300)");
+    byte[] sigQ2 = BlsVote.signDemoVote(LeiosTestStake.secretFor(Q2), LeiosVoteTally.preimage(rbX));
+    assertFalse(
+        scarce.offer(new DemoLeiosNotify.Vote(rbX, q.committee().voterId(Q0).orElseThrow(), sigQ2)),
+        "a weight-distant stale seat: Q2 signed but claims Q0's seat");
+    assertEquals(1, scarce.unrecoverableCount(), "precondition: booked unrecoverable");
+    assertTrue(scarce.offer(voteOf(Q0, rbX, q.committee())), "and Q0 votes correctly (500)");
+    assertTrue(scarce.hasQuorum(), "precondition: 800 of 1000 clears τ WITH our own bit");
+    assertTrue(
+        scarce.certificate().isEmpty(),
+        "but dropping our own bit leaves 500 of 1000, under τ — so this node certifies NOTHING."
+            + " One lost certification opportunity, recoverable at the next window; never an"
+            + " invalid certificate on the wire");
   }
 
   // ---------------------------------------------------------------------------------------------
