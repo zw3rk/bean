@@ -1924,13 +1924,37 @@ public final class LeiosProducerService {
    * force</b>; else empty (⇒ a nil cert slot, a plain RB).
    *
    * <p><b>Linearizable at the DECISION point, and only there.</b> The read lock pins the committee
-   * generation across the whole decision, so the certificate returned is one that was aggregated
-   * under the committee still in force when the decision was taken. It CANNOT extend further:
-   * {@code ForgeLoop} stores these bytes and assembles the body later, so holding the lock until
-   * assembly is not available to this callback. A refresh landing between the decision and the
-   * assembly can therefore still produce a block whose certificate names the previous committee —
-   * that residue is inherent to the callback's shape, not to this lock, and closing it would need a
-   * certification lease on {@code LeiosCertifySource}.
+   * generation across the whole decision, so the certificate returned was aggregated under the
+   * committee still in force when the decision was taken. It cannot extend further: {@code
+   * ForgeLoop} keeps these bytes and assembles the body afterwards, so a refresh landing in between
+   * still yields a block carrying the previous committee's certificate, which every peer on the new
+   * one rejects. The cost is one lost leader slot.
+   *
+   * <p><b>Why that residue is left open, and what would actually close it.</b> The decision-to-
+   * assembly gap is straight-line code with no lock, no I/O and no mempool snapshot (a certifying RB
+   * carries an empty tx list, so the body supplier is not even consulted) — nanoseconds. It is not
+   * the widest window on this path, and it is not even close:
+   *
+   * <ul>
+   *   <li><b>Assembly to validation</b> — body hash, header, KES signature, store, diffusion,
+   *       transit, peer validation: milliseconds at least. A lease held to assembly does nothing
+   *       about it.
+   *   <li><b>Refresher lag</b> — {@code LeiosCommitteeRefresher} is driven by a 15-second poll of
+   *       the tracker's epoch, so for up to a poll interval after an epoch boundary the committee
+   *       "in force" is the PREVIOUS epoch's. Certifying then is wrong in exactly the same way, and
+   *       this lock reports it as perfectly linearizable. Roughly ten orders of magnitude wider than
+   *       the gap a lease would close.
+   * </ul>
+   *
+   * <p>So a closeable lease on {@code LeiosCertifySource} — which would also mean holding a FAIR
+   * read lock across block assembly, and giving {@code ForgeLoop} a new late-drop path whose
+   * fallback is an empty non-announcing block — buys the smallest of the three and complicates the
+   * forge protocol to do it. The correct fix is to bind the decision to the FORGED SLOT'S EPOCH
+   * rather than to whatever generation happens to be installed: refuse to certify unless the
+   * committee in force was derived for the epoch of {@code slot}. That subsumes all three windows
+   * and needs an epoch on the refresh input, which {@link #refreshCommittee} does not have today. It
+   * is deliberately NOT done here; this comment is the record of why, not a claim that the residue
+   * is harmless.
    */
   public Optional<byte[]> certifyFor(long slot, byte[] parentHash, long parentSlot) {
     long gap = slot - parentSlot;
