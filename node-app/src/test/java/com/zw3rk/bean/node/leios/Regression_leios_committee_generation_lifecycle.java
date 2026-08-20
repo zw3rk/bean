@@ -1,0 +1,622 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.leios;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
+import com.zw3rk.bean.consensus.leios.LeiosCommittee;
+import com.zw3rk.bean.consensus.leios.LeiosParams;
+import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
+import com.zw3rk.bean.consensus.leios.PoolStake;
+import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
+import com.zw3rk.bean.network.protocols.leios.LeiosAnnounce;
+import com.zw3rk.bean.network.protocols.leios.LeiosCert;
+import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+/**
+ * THE COMMITTEE-GENERATION LIFECYCLE of a {@code LeiosProducerService} respin context.
+ *
+ * <p>The invariant under test: <b>every mutable field of an announcing-RB context — its tally, its
+ * ready certificate, and its local-vote guard — belongs to exactly one monotonically increasing
+ * committee generation, and no operation may consume or publish it under another generation.</b>
+ *
+ * <p>Five defects fall out of the single design gap that the context had no notion of WHICH
+ * committee its state belonged to. Each has a cost, and each has a case below:
+ *
+ * <ol>
+ *   <li><b>Lazy rebinding.</b> A context was re-bound to the committee in force only from {@code
+ *       offer(..)}, so a refresh with no subsequent vote left the previously-assembled certificate
+ *       cached. {@code certifyFor} then embedded it, peers validated it against the CURRENT
+ *       committee, and rejected the whole block.
+ *   <li><b>Non-monotonic rebinding.</b> Callers passed a previously-captured {@code CommitteeState}
+ *       and rebinding compared it by object identity, which detects difference but cannot ORDER —
+ *       so a delayed thread dragged a context BACKWARDS onto an older committee, discarding a
+ *       newer tally and admitting stale-seat votes.
+ *   <li><b>An unassociated certificate.</b> The encoded cert carried no record of the state it was
+ *       aggregated under, so nothing downstream could check the association.
+ *   <li><b>A dead local-vote repair.</b> {@code localVoted} was consulted in {@code tryVoteRespin}
+ *       BEFORE {@code offer(..)} ran, so any clearing inside the rebind was unreachable: after a
+ *       reseat bean silently dropped its own vote and could miss a quorum its own signature would
+ *       have carried.
+ *   <li><b>A check-then-act certificate read.</b> {@code certifyFor} read {@code ctx.certificate}
+ *       twice outside the context monitor. Latent while nothing cleared the field — and an NPE on
+ *       the FORGE path (a lost leader slot) the moment clearing was introduced, which is exactly
+ *       what fixing defect 1 requires.
+ * </ol>
+ *
+ * <p><b>The fixtures.</b> Committee A = {P1:300, P0:100} of 400; committee B adds P2:400 for a
+ * total of 800. σ_c = 99/100 seats every pool in both, descending σ, so the seat table is A =
+ * [P1, P0] and B = [P2, P1, P0] — every one of bean's own seats renumbers across the refresh,
+ * which is the live epoch-boundary shape. τ = 3/4, so P1 alone certifies under A (300/400) and
+ * nothing short of P2+P1 certifies under B.
+ */
+final class Regression_leios_committee_generation_lifecycle {
+
+  private static final LeiosParams PARAMS =
+      new LeiosParams(1, 4, 40, 90_000, 65_536, 10_000_000, 1, 1, 3, 4);
+
+  private static byte[] pool(int n) {
+    byte[] b = new byte[28];
+    for (int i = 0; i < 28; i++) {
+      b[i] = (byte) (n * 11 + i + 1);
+    }
+    return b;
+  }
+
+  private static byte[] rb(int seed) {
+    byte[] b = new byte[32];
+    for (int i = 0; i < 32; i++) {
+      b[i] = (byte) (seed * 17 + i);
+    }
+    return b;
+  }
+
+  private static final byte[] P0 = pool(0); // bean's own pool
+  private static final byte[] P1 = pool(1);
+  private static final byte[] P2 = pool(2);
+
+  /** Committee A: bean (100) + P1 (300). P1 alone is exactly τ = 3/4. */
+  private static LeiosBlsStakeDistribution distA() {
+    return LeiosTestStake.keyed(List.of(new PoolStake(P0, 100), new PoolStake(P1, 300)));
+  }
+
+  /** Committee B: A plus P2 (400). Every seat renumbers and P1 alone is only 300/800. */
+  private static LeiosBlsStakeDistribution distB() {
+    return LeiosTestStake.keyed(
+        List.of(new PoolStake(P0, 100), new PoolStake(P1, 300), new PoolStake(P2, 400)));
+  }
+
+  private static Mempool emptyMempool() {
+    return new Mempool(new HashMap<>(), null, -1, 1 << 20);
+  }
+
+  /** A producer seated under committee A, running bean's own pool P0. */
+  private static LeiosProducerService serviceOnA() {
+    return LeiosProducerService.build(
+            distA(),
+            LeiosTestStake.operators(List.of(P0)),
+            List.of(P0),
+            PARAMS,
+            emptyMempool(),
+            new LeiosProducerStore())
+        .orElseThrow();
+  }
+
+  /** Register {@code rbHash} as an announcer at {@code slot} AND hold its EB closure. */
+  private static void announceWithClosure(LeiosProducerService svc, byte[] rbHash, long slot) {
+    EndorserBlock eb = new EndorserBlock(List.of(new EndorserBlock.TxRef(rb(90), 48)));
+    svc.onRbAnnouncement(rbHash, slot, eb.id());
+    svc.sink().announced(new LeiosAnnounce.BlockAnnouncement(slot, eb.id(), 0));
+    svc.sink().ebFetched(eb, List.of(new byte[48]));
+  }
+
+  /** The committee a distribution yields, from the same construction production uses. */
+  private static LeiosCommittee committeeOf(LeiosBlsStakeDistribution dist) {
+    return LeiosProducerService.buildCommitteeState(
+            dist, LeiosTestStake.operators(List.of(P0)), List.of(P0))
+        .orElseThrow()
+        .committee();
+  }
+
+  /** {@code pool}'s vote for {@code rbHash}, stamped with its seat on {@code committee}. */
+  private static DemoLeiosNotify.Vote voteOf(
+      byte[] poolId, byte[] rbHash, LeiosCommittee committee) {
+    byte[] sig =
+        BlsVote.signDemoVote(LeiosTestStake.secretFor(poolId), LeiosVoteTally.preimage(rbHash));
+    return new DemoLeiosNotify.Vote(rbHash, committee.voterId(poolId).orElseThrow(), sig);
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Defect 1 + 3 + 5 — a certificate must not outlive the committee it was aggregated under.
+  // ---------------------------------------------------------------------------------------------
+
+  /**
+   * (-) A refresh with NO subsequent vote must invalidate the cached certificate.
+   *
+   * <p>This is the whole cost of lazy rebinding. Nothing re-binds a context except {@code offer},
+   * so an epoch boundary that lands in a quiet moment — the common case, since a context's votes
+   * arrive in a 5-slot burst and the boundary does not wait for one — leaves the old certificate
+   * in place. The forge then embeds a certificate whose bitfield names seats of a committee that
+   * no longer exists, and every peer rejects the block that carries it.
+   */
+  @Test
+  @DisplayName("(-) a refresh with no subsequent vote must invalidate the cached certificate")
+  void aRefreshWithoutAVoteMustInvalidateTheCachedCertificate() {
+    LeiosProducerService svc = serviceOnA();
+    svc.enableDemoWire();
+    byte[] rbX = rb(1);
+    announceWithClosure(svc, rbX, 1000);
+
+    // P1 alone is 300/400 = τ ⇒ the certificate assembles under committee A.
+    svc.onDemoVotes(List.of(voteOf(P1, rbX, committeeOf(distA()))));
+    assertTrue(
+        svc.certifyFor(1015, rbX, 1000).isPresent(),
+        "precondition: the cert assembled under committee A and certifyFor would embed it");
+
+    // The epoch boundary. NOTHING votes afterwards — the whole point.
+    assertTrue(svc.refreshCommittee(distB()), "the changed distribution must swap the committee");
+    assertEquals(1L, svc.currentCommitteeState().generation(), "an effective swap advances by one");
+    assertEquals(
+        1L,
+        svc.contextFor(rbX).generation(),
+        "and the live context was advanced EAGERLY — not left waiting for a vote that never comes");
+
+    assertFalse(
+        svc.certifyFor(1016, rbX, 1000).isPresent(),
+        "the cached cert was aggregated over committee A's seat table, keys and τ denominator;"
+            + " embedding it now hands peers a certificate they validate against B and reject");
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Defect 2 — rebinding must be monotonic in the committee generation.
+  // ---------------------------------------------------------------------------------------------
+
+  /**
+   * (-) A delayed thread carrying an older {@code CommitteeState} must not move a context
+   * backwards.
+   *
+   * <p>Object identity detects that two snapshots DIFFER but cannot say which is newer, so the old
+   * rebind happily re-bound a context to whatever it was handed. A thread that snapshotted the
+   * committee before a refresh and reached {@code offer} after one therefore discarded the tally
+   * built under the current committee and started admitting votes against superseded seats.
+   *
+   * <p><b>Not practically reachable through the public surface once the lifecycle lock exists</b> —
+   * that is the point of the lock. The monotonic guard is asserted through the package-private
+   * context seam, where the stale snapshot can be handed over deterministically instead of raced.
+   */
+  @Test
+  @DisplayName("(-) a stale committee snapshot must not drag a context back to an older generation")
+  void aStaleCommitteeSnapshotMustNotDragAContextBackwards() {
+    LeiosProducerService svc = serviceOnA();
+    svc.enableDemoWire();
+    LeiosProducerService.CommitteeState stale = svc.currentCommitteeState(); // committee A
+    byte[] rbX = rb(2);
+    announceWithClosure(svc, rbX, 2000);
+
+    assertTrue(svc.refreshCommittee(distB()), "the boundary swaps A → B");
+
+    // A peer vote under the CURRENT committee: P1 is 300 of B's 800 total.
+    svc.onDemoVotes(List.of(voteOf(P1, rbX, committeeOf(distB()))));
+    LeiosProducerService.RbContext ctx = svc.contextFor(rbX);
+    assertEquals(300.0 / 800.0, ctx.tallyFraction(), 1e-12, "precondition: tallied under B");
+
+    // THE DELAYED THREAD. Its vote is bean's own P0 stamped with P0's seat under the OLD
+    // committee, and it carries the old snapshot — exactly what a pre-refresh capture looks like.
+    DemoLeiosNotify.Vote stalePoolVote = voteOf(P0, rbX, committeeOf(distA()));
+    ctx.offer(stalePoolVote, stale);
+
+    assertEquals(1L, ctx.generation(), "the context stays on the generation in force");
+    assertEquals(
+        300.0 / 800.0,
+        ctx.tallyFraction(),
+        1e-12,
+        "a superseded generation must neither replace the current tally nor be counted into it —"
+            + " the stale offer re-bound the context to committee A and threw away the vote that"
+            + " the committee in force had already accepted");
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Defect 4 — the local-vote guard is scoped to one generation.
+  // ---------------------------------------------------------------------------------------------
+
+  /**
+   * (-) A local pool that voted, then was reseated, must vote again under the new generation.
+   *
+   * <p>The guard lived outside the rebind and was consulted first, so the repair inside the rebind
+   * was dead code. After a boundary bean's earlier vote is not a vote in the new tally at all (it
+   * names a seat that now belongs to someone else), yet the guard still said "already voted" — bean
+   * withheld the one signature that could complete its own quorum.
+   *
+   * <p>A second cast is NOT equivocation: the BLS preimage is {@code 0x5820‖rbHash} alone, so both
+   * votes carry the SAME signature and differ only in the unsigned {@code voter_id}. A peer dedups
+   * by recovered signer identity ({@code LeiosVoteTally.countedSigners}), so it can count the pool
+   * once at most, and the respin path has no misbehaviour treatment for a dropped vote.
+   */
+  @Test
+  @DisplayName("(-) a reseated local pool must be able to vote again under the new generation")
+  void aReseatedLocalPoolMustVoteAgainUnderTheNewGeneration() {
+    LeiosProducerService svc = serviceOnA();
+    List<DemoLeiosNotify.Vote> diffused = new CopyOnWriteArrayList<>();
+    svc.enableDemoWire().setVoteObserver(diffused::addAll);
+
+    byte[] rbX = rb(3);
+    announceWithClosure(svc, rbX, 3000);
+    svc.setSelectedTipSupplier(() -> Optional.of(rbX));
+
+    svc.onVoteTick(3003); // inside [3003, 3007]
+    assertEquals(1, diffused.size(), "precondition: bean casts once under committee A");
+    assertEquals(
+        committeeOf(distA()).voterId(P0).orElseThrow(),
+        diffused.get(0).voterId(),
+        "precondition: stamped with P0's seat on A");
+
+    assertTrue(svc.refreshCommittee(distB()), "the boundary reseats P0");
+
+    svc.onVoteTick(3004); // still inside the window, now under committee B
+
+    assertEquals(2, diffused.size(), "bean must cast again — its earlier vote named a foreign seat");
+    assertEquals(
+        committeeOf(distB()).voterId(P0).orElseThrow(),
+        diffused.get(1).voterId(),
+        "and the new vote must carry P0's seat on the CURRENT committee");
+    assertEquals(1L, svc.contextFor(rbX).generation(), "the context is on the new generation");
+    assertEquals(
+        100.0 / 800.0,
+        svc.contextFor(rbX).tallyFraction(),
+        1e-12,
+        "and it must land in the tally the new generation owns");
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // The regression guard — a genuine no-op must still be a no-op.
+  // ---------------------------------------------------------------------------------------------
+
+  /**
+   * (+) Re-observing the same distribution must not churn.
+   *
+   * <p>The dangerous over-correction: a comparison strict enough to swap on every poll would reset
+   * an in-flight tally every few hundred milliseconds and no window would ever reach quorum. The
+   * no-op path must keep the committee object, its generation, the tally and the certificate.
+   */
+  @Test
+  @DisplayName("(+) an unchanged committee must not churn an in-flight tally or its certificate")
+  void anUnchangedCommitteeMustNotChurnTheInFlightState() {
+    LeiosProducerService svc = serviceOnA();
+    svc.enableDemoWire();
+    byte[] rbX = rb(4);
+    announceWithClosure(svc, rbX, 4000);
+    svc.onDemoVotes(List.of(voteOf(P1, rbX, committeeOf(distA()))));
+    assertTrue(svc.certifyFor(4015, rbX, 4000).isPresent(), "precondition: certified under A");
+
+    assertFalse(svc.refreshCommittee(distA()), "an equal distribution must not swap");
+    assertEquals(
+        0L,
+        svc.currentCommitteeState().generation(),
+        "a no-op KEEPS the committee object and its generation — a generation bump would advance"
+            + " every context and discard exactly the state this test protects");
+    assertEquals(0L, svc.contextFor(rbX).generation(), "so no context moved");
+
+    assertEquals(
+        300.0 / 400.0,
+        svc.contextFor(rbX).tallyFraction(),
+        1e-12,
+        "the in-flight tally survives a no-op refresh");
+    assertTrue(
+        svc.certifyFor(4016, rbX, 4000).isPresent(),
+        "and so does the certificate — nothing a vote depends on changed");
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Defect 5 — the certify decision point.
+  // ---------------------------------------------------------------------------------------------
+
+  /**
+   * {@code certifyFor} must never throw while committee refreshes race it.
+   *
+   * <p>The previous attempt at this area cleared {@code certificate} on rebind while {@code
+   * certifyFor} still read the field twice — a null-check then a {@code clone()} — and put an NPE
+   * on the FORGE path, losing a leader slot. That is the worst failure mode here, so it gets its
+   * own guard even though the value it protects is only observable at the decision point.
+   *
+   * <p><b>Honest about what this proves.</b> A nanosecond-wide check-then-act window is not
+   * reliably reachable from a stress loop; the fix is to make the window not exist (ONE guarded
+   * read). This asserts the coarse, always-true consequences — nothing escapes, and anything
+   * returned is a well-formed certificate — so a regression to the two-read shape has somewhere to
+   * fail. The aliasing case below is the deterministic half.
+   */
+  @Test
+  @DisplayName("certifyFor never throws, and never returns malformed bytes, while refreshes race")
+  void certifyForNeverThrowsWhileRefreshesRaceIt() throws InterruptedException {
+    LeiosProducerService svc = serviceOnA();
+    svc.enableDemoWire();
+    byte[] rbX = rb(5);
+    announceWithClosure(svc, rbX, 5000);
+    svc.onDemoVotes(List.of(voteOf(P1, rbX, committeeOf(distA()))));
+
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    CountDownLatch start = new CountDownLatch(1);
+    int rounds = 40;
+
+    Thread certifier =
+        new Thread(
+            () -> {
+              try {
+                start.await();
+                for (int i = 0; i < rounds * 8; i++) {
+                  Optional<byte[]> cert = svc.certifyFor(5015 + i, rbX, 5000);
+                  if (cert.isPresent()) {
+                    LeiosCert decoded = LeiosCert.decode(cert.get());
+                    assertEquals(
+                        48, decoded.aggregatedSignature().length, "a well-formed aggregate");
+                  }
+                }
+              } catch (Throwable t) {
+                failure.compareAndSet(null, t);
+              }
+            },
+            "certify-racer");
+    Thread refresher =
+        new Thread(
+            () -> {
+              try {
+                start.await();
+                for (int i = 0; i < rounds; i++) {
+                  svc.refreshCommittee(i % 2 == 0 ? distB() : distA());
+                }
+              } catch (Throwable t) {
+                failure.compareAndSet(null, t);
+              }
+            },
+            "committee-refresher");
+
+    certifier.start();
+    refresher.start();
+    start.countDown();
+    certifier.join(60_000);
+    refresher.join(60_000);
+
+    assertFalse(certifier.isAlive(), "the certify thread must not be wedged (lock-order deadlock)");
+    assertFalse(refresher.isAlive(), "the refresh thread must not be wedged");
+    if (failure.get() != null) {
+      throw new AssertionError("certifyFor raced a refresh and failed", failure.get());
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // The premise clearing `localVoted` rests on — verified, not assumed.
+  // ---------------------------------------------------------------------------------------------
+
+  /**
+   * A peer counts a reseated pool's vote AT MOST ONCE, so casting again after a reseat is not
+   * equivocation.
+   *
+   * <p>Clearing the local-vote guard on an advance permits one cast per (pool, RB, GENERATION)
+   * rather than per (pool, RB). That is only safe if the network cannot count both, so it is checked
+   * here against the real wire format and the real verification path rather than argued:
+   *
+   * <ol>
+   *   <li>The BLS preimage is {@code 0x5820‖rbHash} ({@code LeiosVoteTally.preimage}) — the seat and
+   *       the committee are NOT signed. Both casts are therefore the same 48 bytes, differing only
+   *       in the unsigned {@code voter_id}: the same statement re-addressed, not a second one.
+   *   <li>{@code LeiosVoteTally} dedups by RECOVERED SIGNER IDENTITY ({@code countedSigners}), not by
+   *       claimed seat, and BLS makes the verifying key unique — so whichever branch the stale-seat
+   *       cast takes, its weight is charged once.
+   *   <li>A dropped vote carries no misbehaviour treatment anywhere on the respin path: {@code
+   *       offer} returns false, the vote is discarded, and there is no scoring, ban or equivocation
+   *       proof for demo-wire votes.
+   * </ol>
+   *
+   * <p>Both dedup branches are exercised, because they are reached by different reseats: a
+   * weight-DISTANT stale seat is rejected as unrecoverable, a weight-NEAR one is recovered onto the
+   * signer's true seat and then deduped there.
+   */
+  @Test
+  @DisplayName("a peer counts a reseated pool's vote at most once — a second cast is not equivocation")
+  void aPeerCountsAReseatedPoolsVoteAtMostOnce() {
+    byte[] rbX = rb(7);
+
+    // (1) WEIGHT-DISTANT reseat — the fixtures' own A → B move (P0: seat 1 of 400 → seat 2 of 800).
+    LeiosProducerService.CommitteeState peer =
+        LeiosProducerService.buildCommitteeState(distB(), Map.of(), List.of()).orElseThrow();
+    LeiosVoteTally distant =
+        new LeiosVoteTally(peer.committee(), peer.committeeKeys(), rbX, 3, 4);
+    DemoLeiosNotify.Vote underA = voteOf(P0, rbX, committeeOf(distA()));
+    DemoLeiosNotify.Vote underB = voteOf(P0, rbX, committeeOf(distB()));
+    assertArrayEquals(
+        underA.signature(),
+        underB.signature(),
+        "the preimage binds the RB hash alone, so a reseat re-addresses the SAME signature");
+    assertTrue(distant.offer(underB), "the current-seat cast is counted");
+    assertFalse(distant.offer(underA), "and the stale-seat cast is not");
+    assertEquals(
+        100.0 / 800.0, distant.signedWeightFraction(), 1e-12, "P0's weight is counted exactly once");
+    assertEquals(
+        1,
+        distant.unrecoverableCount(),
+        "the honest residual: a weight-distant stale seat is booked as unrecoverable, which makes"
+            + " that peer fail closed on its own certificate — a liveness cost, never a safety one");
+
+    // (2) WEIGHT-NEAR reseat — inside the σ-drift tolerance, so identity recovery fires and the
+    // dedup has to happen on the RECOVERED seat instead.
+    byte[] whale = pool(7);
+    byte[] near = pool(8);
+    LeiosBlsStakeDistribution nearDist =
+        LeiosTestStake.keyed(
+            List.of(
+                new PoolStake(whale, 10_000_000),
+                new PoolStake(near, 1_000_000),
+                new PoolStake(P0, 999_000)));
+    LeiosProducerService.CommitteeState nearPeer =
+        LeiosProducerService.buildCommitteeState(nearDist, Map.of(), List.of()).orElseThrow();
+    LeiosCommittee nearCommittee = nearPeer.committee();
+    int p0Seat = nearCommittee.voterId(P0).orElseThrow();
+    int neighbourSeat = nearCommittee.voterId(near).orElseThrow();
+    byte[] sig =
+        BlsVote.signDemoVote(LeiosTestStake.secretFor(P0), LeiosVoteTally.preimage(rbX));
+    LeiosVoteTally recovered =
+        new LeiosVoteTally(nearCommittee, nearPeer.committeeKeys(), rbX, 3, 4);
+    assertTrue(
+        recovered.offer(new DemoLeiosNotify.Vote(rbX, p0Seat, sig)), "the true-seat cast counts");
+    assertFalse(
+        recovered.offer(new DemoLeiosNotify.Vote(rbX, neighbourSeat, sig)),
+        "the near-seat cast is recovered onto P0's seat and deduped there");
+    assertEquals(
+        999_000.0 / 11_999_000.0,
+        recovered.signedWeightFraction(),
+        1e-12,
+        "still exactly one charge of P0's weight");
+  }
+
+  /**
+   * (+) The generation is monotone: it advances by exactly one per EFFECTIVE swap and never on a
+   * no-op, so "older" is a decidable question at every consumer. Object identity — what the
+   * previous rebind compared — can only say "different", which is why a stale snapshot could win.
+   */
+  @Test
+  @DisplayName("(+) the committee generation advances by one per effective swap, never on a no-op")
+  void theGenerationIsMonotoneAcrossEffectiveSwapsOnly() {
+    LeiosProducerService svc = serviceOnA();
+    assertEquals(0L, svc.currentCommitteeState().generation(), "a booted committee is generation 0");
+    assertFalse(svc.refreshCommittee(distA()));
+    assertEquals(0L, svc.currentCommitteeState().generation(), "no-op ⇒ no bump");
+    assertTrue(svc.refreshCommittee(distB()));
+    assertEquals(1L, svc.currentCommitteeState().generation());
+    assertFalse(svc.refreshCommittee(distB()), "re-observing B is a no-op");
+    assertEquals(1L, svc.currentCommitteeState().generation());
+    assertTrue(svc.refreshCommittee(distA()), "back to A is still an EFFECTIVE change");
+    assertEquals(
+        2L,
+        svc.currentCommitteeState().generation(),
+        "returning to an earlier committee is a NEW generation — the ordering is over swaps, not"
+            + " over committee contents, so a flap can never make a context go backwards");
+  }
+
+  /**
+   * A committee refresh must be able to make progress while bean is publishing a vote.
+   *
+   * <p>This is the guard for the ONE place the implementation departs from the reviewed design, and
+   * it is why. The design asks the lifecycle read lock to be held "through publishing the vote to
+   * the demo store". {@code LeiosRelayStore.putVotes} is {@code synchronized} and re-enters {@link
+   * LeiosProducerService#onDemoVotes} through its vote observer — {@code FullNodeMain} wires
+   * precisely that — so publishing under the read lock produces a three-way cycle:
+   *
+   * <pre>
+   *   caster   holds {read lock}      wants  store monitor
+   *   follower holds {store monitor}  wants  read lock   (blocked: the lock is FAIR and a
+   *                                                       refresh is queued ahead of it)
+   *   refresh                         wants  write lock  (blocked by the caster's read lock)
+   * </pre>
+   *
+   * <p><b>Probed deterministically, not raced.</b> A three-thread loop was tried first and did not
+   * reproduce the wedge reliably enough to kill its own mutant, which makes it a test that cannot
+   * fail. Instead the demo store's vote observer — the exact point the caster is inside {@code
+   * putVotes} and holding the store monitor — asks a second thread to run a committee refresh and
+   * requires it to COMPLETE. Holding the read lock across the publish makes the write lock
+   * unreachable for as long as the publish runs, so the refresh cannot finish and this fails; not
+   * holding it, the refresh goes straight through. No timing window is involved.
+   */
+  @Test
+  @DisplayName("a committee refresh must make progress while bean is publishing a vote")
+  void aRefreshMustMakeProgressWhileAVoteIsBeingPublished() throws InterruptedException {
+    LeiosProducerService svc = serviceOnA();
+    LeiosRelayStore store = svc.enableDemoWire();
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    AtomicReference<Thread> probe = new AtomicReference<>();
+
+    store.setVoteObserver(
+        votes -> {
+          // Reached from inside putVotes, on the casting thread, holding the store monitor. The
+          // production observer is svc::onDemoVotes, which would take the read lock here; what
+          // matters for the deadlock is only whether the CASTER still holds it, so probe that.
+          if (!probe.compareAndSet(null, Thread.currentThread())) {
+            return;
+          }
+          Thread refresher =
+              new Thread(() -> svc.refreshCommittee(distB()), "refresh-during-publish");
+          refresher.start();
+          try {
+            refresher.join(10_000); // a refresh is milliseconds; this is a 1000x margin
+          } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+          }
+          if (refresher.isAlive()) {
+            failure.compareAndSet(
+                null,
+                new AssertionError(
+                    "a committee refresh cannot acquire the write lock while a vote is being"
+                        + " published — the publish is holding the lifecycle read lock, which is"
+                        + " the deadlock cycle against a follow thread inside putVotes"));
+          }
+          probe.set(refresher);
+        });
+
+    byte[] rbX = rb(11);
+    announceWithClosure(svc, rbX, 9000);
+    svc.setSelectedTipSupplier(() -> Optional.of(rbX));
+    svc.onVoteTick(9003); // in-window ⇒ cast, then publish ⇒ the observer above fires
+
+    assertTrue(probe.get() != null, "precondition: a vote was actually published");
+    if (failure.get() != null) {
+      throw (AssertionError) failure.get();
+    }
+  }
+
+  /**
+   * The deterministic half of defect 5:  /**
+   * The deterministic half of defect 5: the certify decision hands out a CLONE taken from ONE
+   * reference, so a caller cannot reach back into the context's state.
+   *
+   * <p>{@code ForgeLoop} stores these bytes and assembles the body later, so the array outlives the
+   * decision by a long way. Handing out the live array would let a later mutation — or a later
+   * generation's rebuild — reach a block already being built.
+   */
+  @Test
+  @DisplayName("the embedded certificate is a clone, never an alias of the context's own bytes")
+  void theEmbeddedCertificateIsACloneNotAnAlias() {
+    LeiosProducerService svc = serviceOnA();
+    svc.enableDemoWire();
+    byte[] rbX = rb(6);
+    announceWithClosure(svc, rbX, 6000);
+    svc.onDemoVotes(List.of(voteOf(P1, rbX, committeeOf(distA()))));
+
+    byte[] first = svc.certifyFor(6015, rbX, 6000).orElseThrow();
+    byte[] second = svc.certifyFor(6016, rbX, 6000).orElseThrow();
+    assertNotSame(first, second, "each decision returns its own array");
+    java.util.Arrays.fill(first, (byte) 0);
+    byte[] third = svc.certifyFor(6017, rbX, 6000).orElseThrow();
+    org.junit.jupiter.api.Assertions.assertArrayEquals(
+        second, third, "mutating a handed-out cert must not corrupt the context's own bytes");
+  }
+}
