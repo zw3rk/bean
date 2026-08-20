@@ -528,17 +528,20 @@ final class Regression_leios_committee_generation_lifecycle {
     announceWithClosure(svc, rbX, 12_000);
     svc.setSelectedTipSupplier(() -> Optional.of(rbX));
 
-    // {seat the published vote NAMES, seat the committee in force assigns P0, that generation}.
+    // {seat the published vote NAMES, seat the committee in force assigns P0, that generation,
+    //  this thread's read holds on the lifecycle lock}. The observer runs ON the publishing thread.
     List<int[]> published = new CopyOnWriteArrayList<>();
     store.setVoteObserver(
         votes -> {
           LeiosProducerService.CommitteeState inForce = svc.currentCommitteeState();
+          int holds = svc.lifecycleReadHoldCount();
           for (DemoLeiosNotify.Vote v : votes) {
             published.add(
                 new int[] {
                   v.voterId(),
                   inForce.committee().voterId(P0).orElse(-1),
-                  (int) inForce.generation()
+                  (int) inForce.generation(),
+                  holds
                 });
           }
         });
@@ -575,6 +578,14 @@ final class Regression_leios_committee_generation_lifecycle {
     assertEquals(1, published.size(), "precondition: exactly one vote was published");
 
     int[] row = published.get(0);
+    // The DIRECT statement of the rule, and the one a narrowed lock scope cannot pass: the seat and
+    // the publication are inside one hold, so no refresh can have landed between them. The seat
+    // comparison below says why that matters; on its own it only proves the refresh lost the race.
+    assertTrue(
+        row[3] > 0,
+        "the publishing thread must still hold the lifecycle read lock that chose the seat —"
+            + " releasing it first leaves a window in which a refresh installs a new seat table and"
+            + " the vote goes out naming the old one");
     assertEquals(
         row[1],
         row[0],

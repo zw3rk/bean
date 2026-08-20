@@ -1524,6 +1524,17 @@ public final class LeiosProducerService {
   }
 
   /**
+   * This thread's reentrant READ holds on {@link #committeeLifecycle}. Package-private purely as a
+   * test seam, and it is the only way to assert the publication rule DIRECTLY: a vote observer runs
+   * on the publishing thread, so a non-zero hold count there means the committee that chose the
+   * seat is provably still the one in force. Asserting it through a refresh race instead only
+   * proves that the refresh did not happen to win, which a narrowed lock scope passes.
+   */
+  int lifecycleReadHoldCount() {
+    return committeeLifecycle.getReadHoldCount();
+  }
+
+  /**
    * The per-slot vote pulse (WP5): run the respin vote gate against {@code now} AND sweep every
    * live announcing-RB context whose vote deadline has passed, classifying a missed window ONCE —
    * tip-not-announcer / announced-but-no-closure / closure-but-window-missed — into the 🌿 status
