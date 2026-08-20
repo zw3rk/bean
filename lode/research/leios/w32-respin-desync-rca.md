@@ -95,6 +95,41 @@ proximate cause. Fixing only the URL, or only the reset detection, would have le
    `genesis refresh failed (network?); using existing local genesis` — a real failure logged as a
    benign fallback.
 
+## Cause 3 (bean, found 2026-08-20) — `MsgLeiosBlockAnnouncement` now carries the RB header
+
+Independent of causes 1 and 2, and still live after both were fixed: **LeiosNotify key 1 changed
+shape in w32.** It is no longer `[1, [ebHash: bytes32, ebSize: uint]]`; it is
+`[1, [eraIdx: uint, #6.24(rbHeader)]]` — the **announcing ranking-block header**, era-tagged exactly
+as ChainSync's `MsgRollForward` carries one.
+
+Captured live from `leios-node.play.dev.cardano.org:3001` on 2026-08-20 (one raw notify item):
+
+```
+82 01 82 07 d818 590380   828c 19cae6 1a00113 01d …
+│  │  │  │  └ tag 24, bytes(896) = [header_body(12), kes_sig]
+│  │  │  └ era index 7 (Dijkstra)
+│  │  └ array(2)
+│  └ key 1 = MsgLeiosBlockAnnouncement
+└ array(2)
+```
+
+The header is `blockNo=51942 slot=1126429`. Its `leios_announcement` (field 11) is
+`[659c6a28…56ce0, 46335]` — **exactly** the `MsgLeiosBlockOffer` that followed it on the wire — and
+its Blake2b-256 `008908c1…733dd2` is **exactly** the `announcing_rb_hash` the committee votes that
+followed it bound. So the header *is* the announcement; the old pair is now a field inside it.
+
+`DemoLeiosNotify.decode` read element 0 of the inner array as the `ebHash` byte string and raised
+`IllegalStateException: expected byte string (major 2) but found major 0` on the era index. **Nothing
+on the notify path guards one message**: `LeiosEbFollower.followIntoImpl` has no per-message try, and
+`LeiosFollowMain`'s notify thread catches `Throwable` and *returns*. So the first announcement —
+roughly one per ranking block — permanently killed bean's LeiosNotify consumer: no more EB offers, no
+more committee votes, for the life of the connection. Keys 2/3/4/5 were unchanged.
+
+Fixed in `DemoLeiosNotify` (one token of lookahead separates the two shapes: element 0 is a byte
+string in the old form, a uint in the new one), with both shapes accepted. Pinned offline by
+`Regression_w32_leios_notify_announcement_is_an_rb_header` over the captured wire bytes
+(`network-protocols/src/test/resources/leios/notify-w32-announcement-rb51942.cbor`).
+
 ## Ruled out with evidence — do not re-investigate
 
 - **Block decoding.** bean decodes a real w32 block byte-perfectly. Probed `BlockView.decode` against
@@ -107,6 +142,19 @@ proximate cause. Fixing only the URL, or only the reset detection, would have le
 - **Header field count.** `array(12)` header_body in **both** pins; bean's positional read of the
   first 10 fields tolerates the extra two.
 - **Stale local state.** A full `db/leios` wipe alone did not help.
+- **The `HEADER_CRYPTO … slot 0 … issuer 747aca09…` line is cause 1, not a parse bug** (re-confirmed
+  2026-08-20). `747aca09f322d2dfc56243b839e2d573ab92287684e5e37d66ec0f87` is the *genuine* issuer of
+  the live chain's block 0 — `Blake2b224(c38b7183…ff7f8f)`, its real `issuer_vkey` — and slot 0 is
+  its real slot; the node simply never got past the first header, so every line looks identical.
+  Probed against the live block-0 header: with η₀ = `735d3f9f…` all three σ-independent checks pass
+  (`ocert.verify=true`, `Sum6Kes.verify(keyPeriod=0)=true`, `SodiumVrf.verify` output matches the
+  carried `9daa3de2…`). A constant issuer + slot 0 is a *stuck follower*, not a mis-parse.
+- **The chain's era index changes from 6 to 7 mid-chain and that is fine.** Blocks 0…4328
+  (slots 0…86406, i.e. through epoch 3) are served with header era index **6** and block arm **7**
+  (Conway) yet already carry the **12-field** Leios `header_body` and `protocol_version [12,0]`;
+  from block 4329 / slot 86407 (the epoch-4 boundary) they are era **7** / arm **8** (Dijkstra).
+  bean parses both correctly and the fetched bodies hash to their committed `block_body_hash` in
+  both ranges (checked on blocks 0 and 1). Do not "fix" the era registry for this.
 
 ## Method notes (these cost time — read before the next one)
 

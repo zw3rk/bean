@@ -54,6 +54,24 @@ public final class DemoCbor {
     return java.util.Arrays.copyOfRange(b, from, to);
   }
 
+  /**
+   * The CBOR major type of the next item, <b>without</b> consuming it — the one-token lookahead a
+   * message whose payload shape changed across testnet respins needs to tell the shapes apart (see
+   * {@code DemoLeiosNotify}'s announcement key).
+   */
+  public int peekMajor() {
+    return (b[pos] & 0xFF) >>> 5;
+  }
+
+  /** Read a CBOR tag head (major 6), returning the tag number; the tagged item follows. */
+  public long readTag() {
+    int major = (b[pos] & 0xFF) >>> 5;
+    if (major != 6) {
+      throw new IllegalStateException("expected tag (major 6) but found major " + major);
+    }
+    return readArg();
+  }
+
   /** Read an unsigned integer (major 0), accepting any (even non-canonical) width. */
   public long readUInt() {
     int major = (b[pos] & 0xFF) >>> 5;
