@@ -16,8 +16,7 @@
  */
 package com.zw3rk.bean.node.leios;
 
-import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
-import java.util.List;
+import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import java.util.Optional;
 import java.util.function.Supplier;
 
@@ -93,16 +92,16 @@ public final class LeiosCommitteeRefresher {
    * @param w32Input the join outcome for this epoch; {@link Optional#empty()} means the join FAILED
    *     and the committee cannot be keyed, so this refresh is skipped rather than applied
    */
-  public void onEpoch(long epoch, Supplier<Optional<List<LeiosBlsStake>>> w32Input) {
+  public void onEpoch(long epoch, Supplier<Optional<LeiosBlsStakeDistribution>> w32Input) {
     if (!pending(epoch)) {
       return;
     }
-    Optional<List<LeiosBlsStake>> w32 = w32Input.get();
-    // A present-but-EMPTY list is a failed join too, not a benign "no pools". The loader emits one
-    // entry per distribution pool and the poller only calls in with a non-empty distribution, so an
-    // empty list cannot be a real outcome — but treating it as one would fall through to the
-    // success path below, mark the epoch handled and RESUME voting on a committee that was never
-    // re-derived. Both shapes take the bounded-retry path.
+    Optional<LeiosBlsStakeDistribution> w32 = w32Input.get();
+    // A present-but-EMPTY distribution is a failed join too, not a benign "no pools". The loader
+    // emits one entry per distribution pool and the poller only calls in with a non-empty
+    // distribution, so an empty one cannot be a real outcome — but treating it as one would fall
+    // through to the success path below, mark the epoch handled and RESUME voting on a committee
+    // that was never re-derived. Both shapes take the bounded-retry path.
     if (w32.isEmpty() || w32.get().isEmpty()) {
       onSkip(epoch);
       return;
@@ -115,6 +114,11 @@ public final class LeiosCommitteeRefresher {
     // not re-poll every cycle. Deliberately NOT marked on a skip, so the next cycle retries.
     lastRefreshedEpoch = epoch;
     consecutiveSkips = 0;
+    // The lift itself now lives in refreshCommittee, which is the only place that knows a refresh
+    // succeeded — so a caller that is not this refresher recovers too, instead of staying silently
+    // non-voting forever. This call is the idempotent second half: resumeVoting returns true only
+    // for whichever call actually lifted the suspension, so on the ordinary path refreshCommittee
+    // has already logged the recovery and this stays quiet.
     if (producer.resumeVoting()) {
       System.err.printf(
           "🌿 Leios w32: the leios_key join RECOVERED at epoch %d — the committee is current again,"

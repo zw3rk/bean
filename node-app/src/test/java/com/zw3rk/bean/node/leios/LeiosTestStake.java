@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
+import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import com.zw3rk.bean.consensus.leios.LeiosSeatCommittee;
 import com.zw3rk.bean.consensus.leios.PoolStake;
 import com.zw3rk.bean.crypto.BlsVote;
@@ -58,7 +59,8 @@ public final class LeiosTestStake {
   }
 
   /**
-   * The w32 distribution for a set of (pool, stake) pairs: every pool keyed, σ = stake/Σstake.
+   * The w32 distribution for a set of (pool, stake) pairs: every pool keyed, σ = stake/Σstake, and
+   * the quorum denominator taken as Σstake too — the fixture shape with <b>nothing filtered out</b>.
    *
    * <p>Taking σ against the distribution total is the ledger's own definition, and it is what keeps
    * a fixture's committee the shape it was written for: {@link LeiosSeatCommittee#select} truncates
@@ -66,14 +68,19 @@ public final class LeiosTestStake {
    * two-argument {@link PoolStake#PoolStake(byte[], long)} used, when it only needed to <em>order</em>
    * pools) would let the first pool alone fill the committee — collapsing the fixture to one seat
    * while it still passed.
+   *
+   * <p>A test that turns on the <em>denominator</em> must use {@link #keyed(List, long)} instead: a
+   * fixture whose listed stakes sum to its total cannot tell the ledger's published denominator
+   * apart from a fabricated one.
    */
-  public static List<LeiosBlsStake> keyed(List<PoolStake> dist) {
-    return keyed(dist, totalStake(dist));
+  public static LeiosBlsStakeDistribution keyed(List<PoolStake> dist) {
+    return LeiosBlsStakeDistribution.withSummedTotalForTesting(entries(dist, totalStake(dist)));
   }
 
   /**
-   * As {@link #keyed(List)} but with the σ denominator supplied explicitly — use this whenever a
-   * test depends on <em>which pools get seated</em>.
+   * As {@link #keyed(List)} but with the ledger's total active stake supplied explicitly — it is
+   * both the σ denominator and the quorum denominator. Use this whenever a test depends on
+   * <em>which pools get seated</em>, or on the quorum arithmetic.
    *
    * <p>Σ(listed stake) is only an approximation of the ledger's denominator. {@code
    * StakeSnapshots.distributionOf} computes {@code totalActiveStake} BEFORE dropping pools that are
@@ -86,8 +93,27 @@ public final class LeiosTestStake {
    * fixture can silently lose exactly the keyless / zero-stake seat whose index the test was
    * written to pin.
    */
-  public static List<LeiosBlsStake> keyed(List<PoolStake> dist, long totalActiveStake) {
+  public static LeiosBlsStakeDistribution keyed(List<PoolStake> dist, long totalActiveStake) {
+    return new LeiosBlsStakeDistribution(entries(dist, totalActiveStake), totalActiveStake);
+  }
+
+  /** One keyed entry per pool, all sharing the σ denominator {@code totalActiveStake}. */
+  private static List<LeiosBlsStake> entries(List<PoolStake> dist, long totalActiveStake) {
     return dist.stream().map(p -> keyed(p.poolId(), p.stake(), totalActiveStake)).toList();
+  }
+
+  /**
+   * Wrap hand-built entries as a distribution whose total is Σ over them — for fixtures that
+   * construct their own {@link LeiosBlsStake} list and do not turn on the denominator.
+   */
+  public static LeiosBlsStakeDistribution distribution(List<LeiosBlsStake> entries) {
+    return LeiosBlsStakeDistribution.withSummedTotalForTesting(entries);
+  }
+
+  /** Hand-built entries against an explicit ledger total (which may exceed Σ their stake). */
+  public static LeiosBlsStakeDistribution distribution(
+      List<LeiosBlsStake> entries, long totalActiveStake) {
+    return new LeiosBlsStakeDistribution(entries, totalActiveStake);
   }
 
   /** One pool's w32 entry, carrying the public key and possession proof for {@link #secretFor}. */

@@ -19,7 +19,7 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.TPraosVrf;
-import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
+import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStakeLoader;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.PoolStake;
@@ -4499,7 +4499,7 @@ public final class FullNodeMain {
       }
       // A failed leios_key join means the committee cannot be keyed, so there is nothing safe to
       // vote under (BEAN-ADR-20260817-10). Fail closed.
-      Optional<List<LeiosBlsStake>> w32Input = leiosW32Distribution(tracker, pd.get());
+      Optional<LeiosBlsStakeDistribution> w32Input = leiosW32Distribution(tracker, pd.get());
       if (w32Input.isEmpty()) {
         System.err.println(
             "🌿 --leios-produce: Leios production disabled — the leios_key join failed, so the"
@@ -4538,12 +4538,17 @@ public final class FullNodeMain {
    * LeiosBlsStakeLoader} for the residual divergence from upstream's snapshot-frozen {@code
    * PoolDistr}.
    *
+   * <p>The result also carries {@code pd.totalActiveStake()} — the ledger's own quorum denominator,
+   * which is LARGER than Σ(entry stake) whenever a pool was filtered out of the distribution and so
+   * must travel with the entries rather than be recomputed from them ({@link
+   * LeiosBlsStakeDistribution}).
+   *
    * @return the joined distribution, or {@link Optional#empty()} when the join <b>failed</b>. A
    *     failure is deliberately <em>not</em> flattened to an empty list: it means the committee
    *     cannot be keyed, so the caller must treat it as "do not vote" rather than as an empty
    *     committee ({@code BEAN-ADR-20260817-10}).
    */
-  private static Optional<List<LeiosBlsStake>> leiosW32Distribution(
+  private static Optional<LeiosBlsStakeDistribution> leiosW32Distribution(
       LedgerStateTracker tracker, PoolDistribution pd) {
     try {
       LedgerState ledger = tracker.ledgerState();

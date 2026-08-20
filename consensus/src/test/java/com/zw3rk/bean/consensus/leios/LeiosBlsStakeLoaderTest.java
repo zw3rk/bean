@@ -239,7 +239,7 @@ final class LeiosBlsStakeLoaderTest {
             List.of(stake(1, 40, 100), stake(2, 0, 100), stake(3, 30, 100), stake(4, 30, 100)),
             100);
     List<LeiosBlsStake> joined =
-        LeiosBlsStakeLoader.join(pd, lookup(Map.of(1, registeredWithKey(1, sk(1)))));
+        LeiosBlsStakeLoader.join(pd, lookup(Map.of(1, registeredWithKey(1, sk(1))))).entries();
     assertEquals(4, joined.size());
     List<String> got = new ArrayList<>();
     for (LeiosBlsStake e : joined) {
@@ -262,7 +262,7 @@ final class LeiosBlsStakeLoaderTest {
   void sigmaTravelsExactly() {
     PoolDistribution pd =
         new PoolDistribution(List.of(stake(1, 123_456_789L, 1_000_000_007L)), 123_456_789L);
-    LeiosBlsStake e = LeiosBlsStakeLoader.join(pd, lookup(Map.of())).get(0);
+    LeiosBlsStake e = LeiosBlsStakeLoader.join(pd, lookup(Map.of())).entries().get(0);
     assertEquals(123_456_789L, e.sigmaNumerator());
     assertEquals(1_000_000_007L, e.sigmaDenominator());
   }
@@ -294,7 +294,10 @@ final class LeiosBlsStakeLoaderTest {
     PoolDistribution pd =
         new PoolDistribution(
             List.of(stake(1, 60, 100), new PoolDistribution.PoolStake(poolId(2), vrf(2), 5, 0, 5)),
-            60);
+            // 60 + 5: the fixture's total must at least cover the stake it lists, or the two halves
+            // describe different ledger states and the join rejects them. (It said 60, which
+            // predates the total being carried at all.)
+            65);
     LeiosSeatCommittee committee =
         LeiosBlsStakeLoader.committeeFor(pd, lookup(Map.of(1, registeredWithKey(1, sk(1)))));
     assertEquals(2, committee.size());
@@ -336,12 +339,55 @@ final class LeiosBlsStakeLoaderTest {
         new PoolDistribution(
             List.of(new PoolDistribution.PoolStake(poolId(1), vrf(1), 1, 4, 250_000_000L)),
             1_000_000_000L);
-    List<LeiosBlsStake> joined = LeiosBlsStakeLoader.join(pd, lookup(Map.of()));
+    List<LeiosBlsStake> joined = LeiosBlsStakeLoader.join(pd, lookup(Map.of())).entries();
     assertEquals(1, joined.size());
     LeiosBlsStake entry = joined.get(0);
     assertEquals(
         250_000_000L, entry.stake(), "the quorum weight must be totalStake, not σ's numerator (1)");
     assertEquals(1, entry.sigmaNumerator(), "σ is carried exactly, unnormalised");
     assertEquals(4, entry.sigmaDenominator());
+  }
+
+  /**
+   * (+/-) The ledger's {@code totalActiveStake} travels with the entries, unchanged — the quorum
+   * denominator, which is NOT recomputable from what the join emits.
+   *
+   * <p>{@code StakeSnapshots.distributionOf} sums the total over EVERY pool ({@code
+   * StakeSnapshots.java:135}) and only then drops the pools with no VRF key at the freeze ({@code
+   * :141}), so Σ(listed stake) is strictly smaller here: 250 + 300 = 550 out of a published
+   * 1_000_000_000. Summing the join's own output instead would hand the tally a denominator ~1.8
+   * million times too small and certify anything.
+   *
+   * <p>σ is no escape hatch either: it arrives GCD-reduced from {@code
+   * StakingQueryCodec.encodePoolDistr}, and the reduced 1/4 below carries no trace of the total.
+   */
+  @Test
+  void theLedgerTotalActiveStakeTravelsWithTheEntries() {
+    PoolDistribution pd =
+        new PoolDistribution(
+            List.of(
+                new PoolDistribution.PoolStake(poolId(1), vrf(1), 1, 4, 250L),
+                new PoolDistribution.PoolStake(poolId(2), vrf(2), 3, 10, 300L)),
+            1_000_000_000L);
+    LeiosBlsStakeDistribution joined = LeiosBlsStakeLoader.join(pd, lookup(Map.of()));
+    assertEquals(
+        1_000_000_000L,
+        joined.totalActiveStake(),
+        "the quorum denominator is the ledger's published total, never Σ over the listed pools");
+    assertEquals(550L, joined.entries().stream().mapToLong(LeiosBlsStake::stake).sum());
+  }
+
+  /**
+   * (-) Entries that outweigh their own total are a malformed distribution — the two halves came
+   * from different ledger states — and are rejected at the join rather than carried into the tally,
+   * where a denominator below its own numerators would certify every quorum.
+   */
+  @Test
+  void rejectsListedStakeExceedingTheDistributionTotal() {
+    PoolDistribution pd = new PoolDistribution(List.of(stake(1, 60, 100)), 59L);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> LeiosBlsStakeLoader.join(pd, lookup(Map.of())),
+        "Σ(listed) > total cannot be a real ledger state");
   }
 }

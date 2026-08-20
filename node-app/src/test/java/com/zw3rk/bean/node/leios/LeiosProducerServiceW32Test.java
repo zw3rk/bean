@@ -88,7 +88,10 @@ final class LeiosProducerServiceW32Test {
 
   private static Optional<LeiosProducerService.CommitteeState> state(
       List<LeiosBlsStake> w32Dist, Map<String, BigInteger> operators, List<byte[]> localPoolIds) {
-    return LeiosProducerService.buildCommitteeState(w32Dist, operators, localPoolIds);
+    // These cases turn on seat ORDER and the per-seat key, both functions of σ alone, so the quorum
+    // denominator is irrelevant here and Σ(listed) is a fine stand-in for the ledger's total.
+    return LeiosProducerService.buildCommitteeState(
+        LeiosTestStake.distribution(w32Dist), operators, localPoolIds);
   }
 
   private static List<Integer> seatOrder(LeiosProducerService.CommitteeState s) {
@@ -342,7 +345,7 @@ final class LeiosProducerServiceW32Test {
         "a failed join must never produce a committee");
     assertTrue(
         LeiosProducerService.build(
-                List.of(),
+                LeiosTestStake.distribution(List.of()),
                 Map.of(),
                 List.of(poolId(1)),
                 PARAMS,

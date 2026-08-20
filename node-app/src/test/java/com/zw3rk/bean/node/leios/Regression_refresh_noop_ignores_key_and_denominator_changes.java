@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
+import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.ledger.conway.Mempool;
@@ -71,13 +72,23 @@ final class Regression_refresh_noop_ignores_key_and_denominator_changes {
   /** A producer seated from {@code dist}, running pool {@code P0}. */
   private static LeiosProducerService serviceFrom(List<LeiosBlsStake> dist) {
     return LeiosProducerService.build(
-            dist,
+            distribution(dist),
             LeiosTestStake.operators(List.of(P0)),
             List.of(P0),
             PARAMS,
             emptyMempool(),
             new LeiosProducerStore())
         .orElseThrow();
+  }
+
+  /**
+   * The entries as one distribution. Every fixture here lists pools that sum to exactly the 400/401
+   * it is written against, so the ledger total and Σ(listed) coincide — these tests turn on the
+   * denominator CHANGING, not on the filtering gap (see {@code
+   * Regression_leios_quorum_denominator_is_the_ledger_total} for that).
+   */
+  private static LeiosBlsStakeDistribution distribution(List<LeiosBlsStake> entries) {
+    return LeiosTestStake.distribution(entries);
   }
 
   /** σ against a total that may exceed Σ(listed stake) — the ledger's real shape. */
@@ -105,7 +116,7 @@ final class Regression_refresh_noop_ignores_key_and_denominator_changes {
     // Same stake, same seat, key withdrawn on chain.
     List<LeiosBlsStake> after = List.of(keyless(P0, 100, 400), keyed(P1, 300, 400));
     assertTrue(
-        svc.refreshCommittee(after),
+        svc.refreshCommittee(distribution(after)),
         "the seat is now KEYLESS — a members-only comparison misses it and keeps a withdrawn key");
     assertEquals(
         0, svc.localCommitteeCount(), "and this bean must no longer hold a votable local seat");
@@ -133,7 +144,7 @@ final class Regression_refresh_noop_ignores_key_and_denominator_changes {
         "sanity: the rotated entry is a distinct value");
 
     assertTrue(
-        svc.refreshCommittee(List.of(keyed(P0, 100, 400), p1Rotated)),
+        svc.refreshCommittee(distribution(List.of(keyed(P0, 100, 400), p1Rotated))),
         "the seat's verification key changed — the committee must be swapped");
   }
 
@@ -158,7 +169,7 @@ final class Regression_refresh_noop_ignores_key_and_denominator_changes {
     List<LeiosBlsStake> after =
         List.of(keyed(P0, 99, 401), keyed(P1, 300, 401), keyed(pool(2), 2, 401));
     assertTrue(
-        svc.refreshCommittee(after),
+        svc.refreshCommittee(distribution(after)),
         "the τ denominator changed — a stale one can certify what the network rejects");
     assertEquals(2, svc.committeeSize(), "and the seat table itself is unchanged");
   }
@@ -171,7 +182,7 @@ final class Regression_refresh_noop_ignores_key_and_denominator_changes {
     LeiosProducerService svc = serviceFrom(dist);
     assertEquals(
         false,
-        svc.refreshCommittee(List.of(keyed(P0, 100, 400), keyed(P1, 300, 400))),
+        svc.refreshCommittee(distribution(List.of(keyed(P0, 100, 400), keyed(P1, 300, 400)))),
         "an equal distribution must not swap — a per-epoch re-poll must not churn the committee");
   }
 }

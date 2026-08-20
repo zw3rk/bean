@@ -25,6 +25,7 @@ import com.zw3rk.bean.consensus.NonSegregatedBlockBody;
 import com.zw3rk.bean.consensus.PraosHeader;
 import com.zw3rk.bean.consensus.leios.LeiosCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
+import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
 import com.zw3rk.bean.consensus.leios.PoolStake;
@@ -183,13 +184,16 @@ final class LeiosLiveProduceIT {
     // so each pool carries its public key + possession proof. Equal stakes ⇒ σ = 100/300 each;
     // descending-σ ties break on ascending pool id, so pid(1..3) take seats 0..2.
     long totalStake = 300L;
-    List<LeiosBlsStake> dist = new ArrayList<>();
+    List<LeiosBlsStake> entries = new ArrayList<>();
     for (int i = 1; i <= 3; i++) {
       BigInteger sk = operatorSecret(pid(i));
-      dist.add(
+      entries.add(
           new LeiosBlsStake(
               pid(i), 100, 100, totalStake, BlsVote.publicKey(sk), BlsVote.possessionProof(sk)));
     }
+    // The quorum denominator is the ledger's own total, carried alongside the entries — here every
+    // pool is listed, so it coincides with Σ(listed stake).
+    LeiosBlsStakeDistribution dist = new LeiosBlsStakeDistribution(entries, totalStake);
     LeiosParams params = devnetParams();
 
     List<LeiosProducerService> beans = new ArrayList<>();

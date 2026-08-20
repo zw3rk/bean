@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
+import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import com.zw3rk.bean.consensus.leios.LeiosCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.LeiosSeatCommittee;
@@ -657,8 +658,9 @@ public final class LeiosProducerService {
    * their operator BLS signing keys. Returns empty when the join carried nothing or no local pool
    * holds a keyed seat — Leios production then stays off (the node still forges plain Dijkstra RBs).
    *
-   * @param w32Distribution the joined distribution; empty means the join failed, and this refuses to
-   *     build rather than voting under a committee it cannot verify (BEAN-ADR-20260817-10)
+   * @param w32Distribution the joined distribution <b>and the ledger's total active stake</b>;
+   *     empty entries mean the join failed, and this refuses to build rather than voting under a
+   *     committee it cannot verify (BEAN-ADR-20260817-10)
    * @param operatorSecretsByPoolIdHex this bean's operator BLS signing scalars, keyed by pool-id
    *     hex — a pool absent from this map cannot vote
    * @param localPoolIds this bean's pool ids (cold-key Blake2b-224 hashes)
@@ -667,7 +669,7 @@ public final class LeiosProducerService {
    * @param store the shared producer store (announce/serve/diffuse)
    */
   public static Optional<LeiosProducerService> build(
-      List<LeiosBlsStake> w32Distribution,
+      LeiosBlsStakeDistribution w32Distribution,
       Map<String, BigInteger> operatorSecretsByPoolIdHex,
       List<byte[]> localPoolIds,
       LeiosParams params,
@@ -704,7 +706,7 @@ public final class LeiosProducerService {
    * entry per distribution pool, so an empty list here means the join itself failed.
    */
   static Optional<CommitteeState> buildCommitteeState(
-      List<LeiosBlsStake> w32Distribution,
+      LeiosBlsStakeDistribution w32Distribution,
       Map<String, BigInteger> operatorSecretsByPoolIdHex,
       List<byte[]> localPoolIds) {
     if (w32Distribution.isEmpty()) {
@@ -741,10 +743,10 @@ public final class LeiosProducerService {
    * skipped and the reason logged.
    */
   private static Optional<CommitteeState> buildW32CommitteeState(
-      List<LeiosBlsStake> w32Distribution,
+      LeiosBlsStakeDistribution w32Distribution,
       Map<String, BigInteger> operatorSecretsByPoolIdHex,
       List<byte[]> localPoolIds) {
-    LeiosSeatCommittee seatCommittee = LeiosSeatCommittee.select(w32Distribution);
+    LeiosSeatCommittee seatCommittee = LeiosSeatCommittee.select(w32Distribution.entries());
     if (seatCommittee.size() == 0) {
       return Optional.empty();
     }
@@ -752,11 +754,16 @@ public final class LeiosProducerService {
     // committee weights σ and bean's Σstake ≥ τ·total are the same predicate (σ = stake/total), so
     // the quorum arithmetic is deliberately left untouched.
     Map<String, Long> stakeByPoolHex = new java.util.HashMap<>();
-    long totalActiveStake = 0;
-    for (LeiosBlsStake p : w32Distribution) {
+    for (LeiosBlsStake p : w32Distribution.entries()) {
       stakeByPoolHex.put(HexFormat.of().formatHex(p.poolId()), p.stake());
-      totalActiveStake = Math.addExact(totalActiveStake, p.stake());
     }
+    // The quorum denominator is the LEDGER's total, carried in alongside the entries — never Σ over
+    // the entries. distributionOf sums the total over every pool (StakeSnapshots.java:135) and only
+    // then drops the pools with no VRF key at the freeze (:141), so Σ(listed) is strictly smaller
+    // whenever anything was filtered out, and a small denominator inflates bean's signed fraction:
+    // it certifies quorums the network does not see, and every peer rejects the block that carries
+    // the certificate. See LeiosBlsStakeDistribution for why σ cannot supply it either.
+    long totalActiveStake = w32Distribution.totalActiveStake();
 
     List<LeiosCommittee.Member> members = new ArrayList<>(seatCommittee.size());
     List<byte[]> committeeKeys = new ArrayList<>(seatCommittee.size());
@@ -832,8 +839,11 @@ public final class LeiosProducerService {
    * Synchronized so concurrent refreshes serialize; in-flight {@link EbContext}s keep the committee
    * they were created under (an EB is voted under its announcing epoch's committee), and only EBs
    * seen after the swap use the new one.
+   *
+   * <p><b>A successful refresh also lifts a suspension</b> imposed by an earlier failed one — on the
+   * swap path AND on the no-op path, see {@link #liftSuspensionAfterSuccessfulRefresh}.
    */
-  public synchronized boolean refreshCommittee(List<LeiosBlsStake> w32Distribution) {
+  public synchronized boolean refreshCommittee(LeiosBlsStakeDistribution w32Distribution) {
     Optional<CommitteeState> next =
         buildCommitteeState(w32Distribution, w32Operators, localPoolIds);
     if (next.isEmpty()) {
@@ -856,11 +866,42 @@ public final class LeiosProducerService {
     }
     CommitteeState current = this.committeeState;
     if (sameEffectiveState(current, next.get())) {
+      // A no-op is still a SUCCESSFUL re-derivation: the join worked and the committee it produced
+      // matches the one in force. If an earlier empty refresh suspended voting, this lifts it —
+      // recovery must not require the distribution to also happen to change.
+      liftSuspensionAfterSuccessfulRefresh();
       return false; // nothing a vote depends on changed — no swap, no churn
     }
     this.committeeState = next.get();
+    liftSuspensionAfterSuccessfulRefresh();
     logCommittee("Leios committee refreshed", next.get(), params);
     return true;
+  }
+
+  /**
+   * Lift a suspension imposed by an earlier EMPTY refresh, now that this one has succeeded.
+   *
+   * <p>{@link #refreshCommittee} suspends voting when the distribution yields no committee, and
+   * nothing here lifted it again: only {@link LeiosCommitteeRefresher} called {@link #resumeVoting},
+   * so any other caller that recovered stayed silently non-voting forever — the failure mode {@code
+   * BEAN-ADR-20260817-10} explicitly calls recoverable. Suspending in one place and resuming in
+   * another is the bug; both halves belong to whoever knows the refresh succeeded.
+   *
+   * <p><b>The no-op path counts as a success.</b> A re-derivation that happens to produce the
+   * identical committee proves exactly what the suspension was waiting for — that the seat table can
+   * be derived again — so requiring the distribution to <em>also</em> change before recovering would
+   * leave a node non-voting for as long as the stake happened to be stable.
+   *
+   * <p>Idempotent with the refresher's own {@code resumeVoting}: {@link #resumeVoting} returns true
+   * only for the call that actually lifted the suspension, so whichever runs first logs the recovery
+   * and the other one says nothing.
+   */
+  private void liftSuspensionAfterSuccessfulRefresh() {
+    if (resumeVoting()) {
+      System.err.println(
+          "🌿 Leios: a committee refresh SUCCEEDED — the seat table can be re-derived again, so"
+              + " voting RESUMES (BEAN-ADR-20260817-10).");
+    }
   }
 
   /**
@@ -914,6 +955,26 @@ public final class LeiosProducerService {
   /** Current committee size (members covering σ_c of stake). Reflects the latest refresh. */
   public int committeeSize() {
     return committeeState.committee().size();
+  }
+
+  /**
+   * The live committee's <b>quorum denominator</b> — the whole distribution's total active stake,
+   * which {@link LeiosVoteTally} divides by for the exact τ comparison.
+   *
+   * <p>Exposed because it is <em>not recoverable</em> from anything else this class publishes. It
+   * counts stake held by pools that hold no seat — pools truncated out at σ_c, and pools the ledger
+   * dropped from the distribution entirely — so summing {@code committee().members()} (or {@link
+   * #committeeStake()}) understates it by exactly the amount that decides borderline quorums.
+   * Without this accessor a test can only observe the denominator through a quorum verdict, which
+   * cannot distinguish "denominator wrong" from "tally wrong".
+   */
+  public long committeeTotalActiveStake() {
+    return committeeState.committee().totalActiveStake();
+  }
+
+  /** The seated pools' cumulative stake — the quorum NUMERATOR's ceiling, not its denominator. */
+  public long committeeStake() {
+    return committeeState.committee().committeeStake();
   }
 
   /** How many of this bean's own pools currently sit on the committee (and so can vote). */

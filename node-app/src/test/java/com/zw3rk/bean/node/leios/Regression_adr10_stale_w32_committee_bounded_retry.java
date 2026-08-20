@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
+import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.PoolStake;
 import com.zw3rk.bean.ledger.conway.Mempool;
@@ -78,7 +79,7 @@ final class Regression_adr10_stale_w32_committee_bounded_retry {
   }
 
   /** A join FAILURE, exactly as {@code FullNodeMain.leiosW32Distribution} reports one. */
-  private static final Supplier<Optional<List<LeiosBlsStake>>> JOIN_FAILED = Optional::empty;
+  private static final Supplier<Optional<LeiosBlsStakeDistribution>> JOIN_FAILED = Optional::empty;
 
   /**
    * A real producer plus the refresher that drives it, and the votes it diffuses. One local pool
@@ -130,7 +131,7 @@ final class Regression_adr10_stale_w32_committee_bounded_retry {
      * truncates at σ_c = 99/100: a σ of 100/1 lets the first pool alone fill the committee, so p2
      * could never join and a landed refresh would be indistinguishable from a skipped one.
      */
-    Supplier<Optional<List<LeiosBlsStake>>> joinOk(List<PoolStake> stakes) {
+    Supplier<Optional<LeiosBlsStakeDistribution>> joinOk(List<PoolStake> stakes) {
       return () -> Optional.of(LeiosTestStake.keyed(stakes));
     }
 
@@ -334,7 +335,8 @@ final class Regression_adr10_stale_w32_committee_bounded_retry {
     try {
       System.setErr(new PrintStream(buf, true, StandardCharsets.UTF_8));
       state =
-          LeiosProducerService.buildCommitteeState(w32, java.util.Map.of(), List.of())
+          LeiosProducerService.buildCommitteeState(
+                  LeiosTestStake.distribution(w32), java.util.Map.of(), List.of())
               .orElseThrow();
     } finally {
       System.setErr(saved);
