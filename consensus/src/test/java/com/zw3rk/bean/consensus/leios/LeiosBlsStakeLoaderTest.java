@@ -317,4 +317,31 @@ final class LeiosBlsStakeLoaderTest {
     PoolDistribution pd = new PoolDistribution(List.of(stake(1, 50, 100)), 50);
     assertThrows(NullPointerException.class, () -> LeiosBlsStakeLoader.join(pd, hex -> null));
   }
+
+  /**
+   * (+/-) The quorum weight is the ledger's ABSOLUTE stake — {@code
+   * PoolDistribution.PoolStake.totalStake} — and NOT σ's numerator.
+   *
+   * <p>This pins the equivalence the w32-only committee rests on. The retired legacy path built its
+   * weights via {@code FullNodeMain.toPoolStakes}, which read {@code p.totalStake()}; this loader
+   * now carries that same value so {@code LeiosCommittee.Member.stake}, {@code totalActiveStake}
+   * and the τ quorum denominator are unchanged. Every other fixture here happens to set {@code
+   * totalStake == stakeNumerator}, so swapping the two would go unnoticed — on a real chain σ's
+   * numerator is a reduced rational, not lovelace, and that swap would silently corrupt quorum on
+   * the live producer. This is the one fixture where the two differ.
+   */
+  @Test
+  void theQuorumWeightIsAbsoluteStakeNotTheSigmaNumerator() {
+    PoolDistribution pd =
+        new PoolDistribution(
+            List.of(new PoolDistribution.PoolStake(poolId(1), vrf(1), 1, 4, 250_000_000L)),
+            1_000_000_000L);
+    List<LeiosBlsStake> joined = LeiosBlsStakeLoader.join(pd, lookup(Map.of()));
+    assertEquals(1, joined.size());
+    LeiosBlsStake entry = joined.get(0);
+    assertEquals(
+        250_000_000L, entry.stake(), "the quorum weight must be totalStake, not σ's numerator (1)");
+    assertEquals(1, entry.sigmaNumerator(), "σ is carried exactly, unnormalised");
+    assertEquals(4, entry.sigmaDenominator());
+  }
 }

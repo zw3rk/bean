@@ -206,6 +206,7 @@ public record LeiosBlsStake(
   @Override
   public boolean equals(Object o) {
     return o instanceof LeiosBlsStake p
+        && p.stake == stake
         && p.sigmaNumerator == sigmaNumerator
         && p.sigmaDenominator == sigmaDenominator
         && Arrays.equals(p.poolId, poolId)
@@ -215,7 +216,8 @@ public record LeiosBlsStake(
 
   @Override
   public int hashCode() {
-    int h = Long.hashCode(sigmaNumerator);
+    int h = Long.hashCode(stake);
+    h = 31 * h + Long.hashCode(sigmaNumerator);
     h = 31 * h + Long.hashCode(sigmaDenominator);
     h = 31 * h + Arrays.hashCode(poolId);
     h = 31 * h + Arrays.hashCode(blsPublicKey);

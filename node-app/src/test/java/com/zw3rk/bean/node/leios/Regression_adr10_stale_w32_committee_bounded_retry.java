@@ -44,19 +44,12 @@ import org.junit.jupiter.api.Test;
  * {@code BEAN-ADR-20260817-10}, the <b>epoch-boundary</b> half: a persistent {@code leios_key} join
  * failure must not leave bean voting forever under the previous epoch's w32 committee.
  *
- * <p>The boot half was closed first — {@code FullNodeMain.leiosW32ProducerInput} makes an enforced
- * gate plus a failed join mean "do not vote", and {@code buildLeiosProducerService} then declines to
- * build the producer at all. The refresher did <em>not</em> follow that discipline: on a failed join
+ * <p>The boot half was closed first — a failed join means "do not vote", and {@code
+ * buildLeiosProducerService} declines to build the producer at all. The refresher did <em>not</em> follow that discipline: on a failed join
  * it logged a SKIP and kept the committee in force, unbounded. Seats are ordered by descending stake
  * and stake moves at <em>every</em> epoch boundary, so keeping last epoch's committee is voting under
  * a superseded seat table by the finding's own argument — "a vote names its seat by index alone …
  * every vote then resolves to the wrong key" — merely with real keys instead of derived ones.
- *
- * <p>The pre-merge review also faulted the testing: the four tests in {@code
- * LeiosW32JoinFailureTest} exercise only the pure {@code leiosW32ProducerInput} helper, one level
- * <em>above</em> where the fail-open lives, so neither {@code -10} decision point was driven. These
- * tests drive the refresher's own skip/give-up/resume decisions through a real {@link
- * LeiosProducerService}, with real announcements and real cast votes as the observable.
  */
 final class Regression_adr10_stale_w32_committee_bounded_retry {
 
@@ -84,7 +77,7 @@ final class Regression_adr10_stale_w32_committee_bounded_retry {
     return new Mempool(new HashMap<>(), null, -1, 1 << 20);
   }
 
-  /** A join FAILURE, exactly as {@code FullNodeMain.leiosW32ProducerInput} reports one. */
+  /** A join FAILURE, exactly as {@code FullNodeMain.leiosW32Distribution} reports one. */
   private static final Supplier<Optional<List<LeiosBlsStake>>> JOIN_FAILED = Optional::empty;
 
   /**

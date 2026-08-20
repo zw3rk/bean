@@ -20,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -507,12 +506,4 @@ final class LeiosSeatCommitteeTest {
         () -> LeiosBlsStake.fromRegistration(pid(13), 1, 1, 2, java.util.Optional.of(shortProof)),
         "leios_possessionproof must be 48 bytes");
   }
-
-  // ---- the gate ---------------------------------------------------------------------------------
-
-  /**
-   * (+/-) The w32 gate is default-OFF. Nothing in this file needs the gate — the committee type is
-   * inert until something reads it — but the gate's default is what keeps w32 semantics off a live
-   * node, so it is pinned here rather than left implicit.
-   */
 }

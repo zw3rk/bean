@@ -141,13 +141,16 @@ public final class LeiosFollowMain {
     // voter_id is supplied explicitly here. Print our voting public key for on-chain registration.
     LeiosVoteCaster voteCaster = null;
     if (poolId != null) {
-      // Testnet path: the vote key is DERIVED from the pool id (cold-key hash) — the prototype's
-      // getLeiosCommittee scheme. bean votes AS that pool with no extra credential.
-      voteCaster = LeiosVoteCaster.fromPoolId(poolId, voterId);
-      committeePoolIds.add(poolId); // verify our own diffused votes too
-      System.out.printf(
-          "🗳  Leios voter enabled (pool-id derived): voterId=%d, voting key = %s%n",
-          voterId, java.util.HexFormat.of().formatHex(voteCaster.publicKey()));
+      // REFUSED. This path derived the voting key from the pool id (the prototype's
+      // getLeiosCommittee scheme) and diffused the result onto the wire. Upstream deleted that
+      // derivation: under w32 a seat holds the pool's REGISTERED leios_key, so a pool-id-derived
+      // vote resolves to the wrong key and nothing on the network can verify it. Emitting such
+      // votes is precisely what cost sixteen days of unverifiable voting, so this diagnostic
+      // follower must not do it either — not voting is recoverable, voting wrongly is not.
+      System.err.printf(
+          "🗳  --pool-id voting REFUSED: it derives the voting key from the pool id, a scheme the"
+              + " network no longer implements. A vote needs the operator's registered leios_key;"
+              + " run a real producer (--leios-produce) to vote. Following read-only.%n");
     } else if (voteKeyDir != null) {
       LeiosVotingKey key = LeiosVotingKey.loadFrom(voteKeyDir);
       voteCaster = new LeiosVoteCaster(key.secretKey(), voterId);

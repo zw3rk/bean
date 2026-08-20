@@ -17,7 +17,6 @@
 package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
-import com.zw3rk.bean.consensus.leios.PoolStake;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
@@ -32,7 +31,7 @@ import java.util.function.Supplier;
  * class owns everything that follows: which epochs count as handled, what a failed {@code
  * leios_key} join means, and when bean must stop voting altogether.
  *
- * <p><b>{@code BEAN-ADR-20260817-10}, the epoch-boundary half.</b> Under the w32 gate a failed
+ * <p><b>{@code BEAN-ADR-20260817-10}, the epoch-boundary half.</b> Under w32 committee semantics a failed
  * {@code leios_key} join must never fall back to the legacy committee — that re-seats every pool and
  * re-keys every seat while the network is still on w32. The first fix said so and stopped there: the
  * refresher logged a SKIP and kept the committee in force, <em>unbounded</em>. That is not the
@@ -90,12 +89,9 @@ public final class LeiosCommitteeRefresher {
   /**
    * One refresh attempt for {@code epoch}.
    *
-   * @param distribution the epoch's legacy (poolId, stake, σ) set — evaluated only when the refresh
-   *     actually proceeds
-   * @param w32Input the {@code prototype-2026w32} producer input, as {@code
-   *     FullNodeMain.leiosW32ProducerInput} computes it: <b>empty means the producer must not
-   *     vote</b> (the gate is enforced and the {@code leios_key} join failed). With the gate off it
-   *     is always present, so nothing here can change a non-w32 node's behaviour.
+   * @param epoch the epoch being refreshed
+   * @param w32Input the join outcome for this epoch; {@link Optional#empty()} means the join FAILED
+   *     and the committee cannot be keyed, so this refresh is skipped rather than applied
    */
   public void onEpoch(long epoch, Supplier<Optional<List<LeiosBlsStake>>> w32Input) {
     if (!pending(epoch)) {

@@ -4521,19 +4521,16 @@ public final class FullNodeMain {
   }
 
   /**
-   * The (poolId, active-stake, σ) set the Leios committee selection consumes, from a distribution.
+   * The committee input: the epoch distribution joined with each pool's on-chain {@code leios_key}
+   * ({@link LeiosBlsStakeLoader#join}).
    *
-   * <p>The committee is ordered by the <b>relative</b> stake σ — the ledger's {@code
-   * individualPoolStake} out of {@code nesPd}, which upstream {@code getLeiosCommittee} sorts on
-   * ({@code Shelley/Ledger/Ledger.hs:1009} → {@code mkCommitteeEveryoneVotes}, {@code
-   * LeiosDemoTypes.hs:680}) — carried here as the exact {@code stakeNumerator/stakeDenominator}
-   * rational. The absolute lovelace total is passed through for the quorum weight but must NOT
-   * order the seats: σ and the total rank pools differently, so ordering by the total can give bean
-   * a seat table that disagrees with the network's.
-   */
-  /**
-   * The {@code prototype-2026w32} committee input: the epoch distribution joined with each pool's
-   * on-chain {@code leios_key} ({@link LeiosBlsStakeLoader#join}).
+   * <p>Seats are ordered by the <b>relative</b> stake σ — the ledger's {@code individualPoolStake}
+   * out of {@code nesPd}, which upstream {@code getLeiosCommittee} sorts on ({@code
+   * Shelley/Ledger/Ledger.hs:1009} → {@code mkCommitteeEveryoneVotes}, {@code
+   * LeiosDemoTypes.hs:680}) — carried as the exact {@code stakeNumerator/stakeDenominator}
+   * rational. Each entry also carries the absolute lovelace stake for the quorum weight, which must
+   * NOT order the seats: σ and the total rank pools differently, so ordering by the total can give
+   * bean a seat table that disagrees with the network's.
    *
    * <p>The parameters lookup is {@code currentPoolParametersOf} — the live registration map. That
    * is consistent with the distribution it is joined against, whose per-pool VRF key hash also
@@ -4541,13 +4538,10 @@ public final class FullNodeMain {
    * LeiosBlsStakeLoader} for the residual divergence from upstream's snapshot-frozen {@code
    * PoolDistr}.
    *
-   * <p>Computed unconditionally but <b>consumed only under the w32 gate</b> — {@link
-   * LeiosProducerService} ignores it otherwise.
-   *
    * @return the joined distribution, or {@link Optional#empty()} when the join <b>failed</b>. A
-   *     failure is deliberately <em>not</em> flattened to an empty list: {@link
-   *     failure means the committee cannot be keyed, so the caller must treat it as "do not vote"
-   *     rather than as an empty committee ({@code BEAN-ADR-20260817-10}).
+   *     failure is deliberately <em>not</em> flattened to an empty list: it means the committee
+   *     cannot be keyed, so the caller must treat it as "do not vote" rather than as an empty
+   *     committee ({@code BEAN-ADR-20260817-10}).
    */
   private static Optional<List<LeiosBlsStake>> leiosW32Distribution(
       LedgerStateTracker tracker, PoolDistribution pd) {
