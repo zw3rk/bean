@@ -42,6 +42,13 @@ import java.util.concurrent.atomic.AtomicReference;
  * in that order. No store lock is acquired while a lifecycle lock is held, and no lifecycle lock is
  * acquired while the store monitor is held.
  *
+ * <p><b>AND NO PUBLISHER'S LOCK PAYS FOR ANOTHER PUBLISHER'S WORK.</b> Fixing a notification's
+ * position is lock-free and O(1), so it can sit inside a caller's critical section; running the
+ * DELIVERIES is neither, so it cannot. {@link #publishOwnVotes} is the entry point for a publisher
+ * that holds a lock: it fixes the position (and delivers that one batch, which is the caller's own
+ * and bounded by it) inside the lock, and leaves the rest of the drain to {@link #drainRemainder()}
+ * outside it.
+ *
  * <p>The order is <b>structural, not lock-enforced</b>: notifications form one append-only linked
  * log ({@link NotificationNode}), publication is a lock-free swap of the shared tail, and every
  * consumer walks that same chain from its own cursor. There is no second sequence for anyone to
@@ -243,6 +250,13 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
    * <p>No store lock is taken here at all, so (1) cannot recur; the append is cheap enough to sit
    * inside the caster's read lock, so (2) cannot recur; and there is only one sequence, so (3)
    * cannot recur.
+   *
+   * <p>A fourth shape failed on the other side of the same trade. Publishing under the caster's
+   * read lock also made the caster the log's DRAINER, so it ran every other publisher's pending
+   * delivery inside that hold — unbounded work, because a publisher that finds a drainer running
+   * returns at once and keeps appending. A queued committee refresh starved: a fair writer cannot
+   * preempt an existing reader. {@link #publishOwnVotes} is the split that keeps the position under
+   * the hold and puts everyone else's work outside it.
    */
   public void putVotes(List<DemoLeiosNotify.Vote> votes) {
     putVotes(votes, null);
@@ -252,6 +266,10 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
    * As {@link #putVotes(List)}, with the publisher's own ordered handling of a batch it originated
    * ({@link OwnVoteDelivery}); {@code null} means "not mine" and the generic vote observer is the
    * whole delivery.
+   *
+   * <p>For a publisher that is holding a lock across the publication, use {@link
+   * #publishOwnVotes}: this method may drain the WHOLE log on the calling thread, which is
+   * unbounded work and must never sit inside anyone's critical section.
    */
   public void putVotes(List<DemoLeiosNotify.Vote> votes, OwnVoteDelivery own) {
     Runnable notifyObserver = () -> voteObserver.accept(votes);
@@ -262,15 +280,75 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
   }
 
   /**
+   * Publish a batch this node ORIGINATED from inside a lock the caller holds, delivering AT MOST
+   * that one batch on the calling thread.
+   *
+   * <p><b>Why this exists.</b> The vote caster publishes under its committee-lifecycle READ lock,
+   * because a vote names its seat by index and the committee that assigned the index must still be
+   * the one in force when the batch takes its log position. {@link #putVotes} would then also make
+   * the caster the log's drainer and run every OTHER publisher's pending delivery inside that hold
+   * — work with no event, size or time bound, since a publisher that finds a drainer running
+   * returns immediately and keeps appending. A queued committee refresh cannot preempt an existing
+   * reader (and the deliveries re-acquire the read lock reentrantly, bypassing the fair writer
+   * altogether), so an epoch boundary waited on a peer-chosen amount of work: one {@code
+   * MsgLeiosVotes} carries up to 65 536 votes, each of which can cost several BLS pairings.
+   *
+   * <p><b>The bound.</b> The caller's own batch is delivered here — inside its lock, at its
+   * published position, so the tally application and the hand-on to the generic observer stay
+   * inseparable from the committee generation that stamped the seats — and NOTHING else is. That
+   * batch is bounded by the publisher's own pools, which is exactly the bound the caster's lock
+   * contract already claims. Everything ahead of it in the log, and everything appended behind it,
+   * is drained by {@link #drainRemainder()} after the caller has released its lock.
+   *
+   * <p>Ordering is untouched: the batch is delivered here only when it is the immediate successor
+   * of the delivery cursor, so the drain can never step over an undelivered predecessor. When it is
+   * not, nothing runs here and the whole remainder — the predecessors first, then this batch — is
+   * delivered by {@link #drainRemainder()}, in the one published order.
+   *
+   * @return whether this thread now OWNS the drain, in which case the caller MUST call {@link
+   *     #drainRemainder()} once it has released its lock. {@code false} means another thread is
+   *     already draining and will deliver this batch in order.
+   */
+  public boolean publishOwnVotes(List<DemoLeiosNotify.Vote> votes, OwnVoteDelivery own) {
+    Runnable notifyObserver = () -> voteObserver.accept(votes);
+    NotificationNode node =
+        append(
+            new DemoLeiosNotify.Votes(votes),
+            own == null ? notifyObserver : () -> own.deliver(notifyObserver));
+    if (observerWip.getAndIncrement() != 0L) {
+      return false; // a drainer is already running and will deliver this batch, in order
+    }
+    // Elected drainer. Only OUR node may run under the caller's lock, and only when nothing
+    // precedes it: the cursor is written by the drainer alone, and we are it, so this read is
+    // stable.
+    if (deliveryCursor.next.getNow(null) == node) {
+      deliveryCursor = node;
+      deliver(node);
+    }
+    return true;
+  }
+
+  /**
+   * Deliver the rest of the log for a drain this thread owns — the second half of {@link
+   * #publishOwnVotes}, to be called once the caller's lock is released. Acquires nothing itself, so
+   * it always terminates; the deliveries it runs may take the publisher's own locks freely,
+   * because this thread now holds none of them.
+   */
+  public void drainRemainder() {
+    drainOwned();
+  }
+
+  /**
    * Append one notification to the log, fixing its position for every consumer. Lock-free: the tail
    * swap orders it against every concurrent append, and completing the predecessor's {@code next}
    * links it in. Callers that hold the store monitor (the EB offers) may append; NOTHING here
    * acquires a lock, so appending under a caller's own lock can never close a cycle.
    */
-  private void append(DemoLeiosNotify notification, Runnable delivery) {
+  private NotificationNode append(DemoLeiosNotify notification, Runnable delivery) {
     NotificationNode node = new NotificationNode(notification, delivery);
     NotificationNode previous = logTail.getAndSet(node);
     previous.next.complete(node);
+    return node;
   }
 
   /**
@@ -289,6 +367,19 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
     if (observerWip.getAndIncrement() != 0L) {
       return; // a drainer is already running and will pick this up, in order
     }
+    drainOwned();
+  }
+
+  /**
+   * Run the drain this thread has already been elected to (it took {@link #observerWip} 0→1) to
+   * completion, then hand the election back.
+   *
+   * <p>The decrement-and-recheck loop is what closes the race between a drain finishing and an
+   * append arriving: the appends counted since we started are subtracted in one step, and a
+   * non-zero remainder means work arrived while we were delivering, so we go round again rather
+   * than leaving it stranded for the next publisher.
+   */
+  private void drainOwned() {
     long missed = 1L;
     for (; ; ) {
       drainLinked();
@@ -312,18 +403,26 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
         node = cursor.next.getNow(null)) {
       cursor = node;
       deliveryCursor = cursor;
-      if (node.delivery == null) {
-        continue; // an EB offer: subscribers care, the local consumer does not
-      }
-      try {
-        node.delivery.run();
-      } catch (RuntimeException failed) {
-        // One consumer's failure must not strand the log for every other consumer: the drain owns
-        // the ORDER, and dropping it would stall the whole Leios layer on one bad callback.
-        System.err.printf(
-            "⚠️ LEIOS notification delivery failed (%s: %s) — continuing in order%n",
-            failed.getClass().getSimpleName(), failed.getMessage());
-      }
+      deliver(node);
+    }
+  }
+
+  /**
+   * Run ONE node's local delivery. Called only by the elected drainer, in log order, and never
+   * under a store lock. Never throws.
+   */
+  private static void deliver(NotificationNode node) {
+    if (node.delivery == null) {
+      return; // an EB offer: subscribers care, the local consumer does not
+    }
+    try {
+      node.delivery.run();
+    } catch (RuntimeException failed) {
+      // One consumer's failure must not strand the log for every other consumer: the drain owns
+      // the ORDER, and dropping it would stall the whole Leios layer on one bad callback.
+      System.err.printf(
+          "⚠️ LEIOS notification delivery failed (%s: %s) — continuing in order%n",
+          failed.getClass().getSimpleName(), failed.getMessage());
     }
   }
 

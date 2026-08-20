@@ -166,7 +166,9 @@ public final class LeiosProducerService {
    * <pre>
    *   casting:   this lock (read) → {@link RbContext} monitor  (reserving a local vote)
    *                              → lock-free notification-log append
+   *                              → OUR OWN batch's ordered delivery, and no other
    *                              → release this lock
+   *                              → the rest of the notification log's drain, unlocked
    *   ordered delivery, possibly on another publisher's thread:
    *              this lock (read) → {@link RbContext} monitor
    *   refresh:   this lock (write) → {@link RbContext} monitor
@@ -185,6 +187,22 @@ public final class LeiosProducerService {
    * acquisition succeeds even with a writer queued, so it cannot self-deadlock. On another
    * publisher's thread it is a fresh acquisition that may wait for a queued refresh — it holds
    * nothing while it waits, so nothing waits on it.
+   *
+   * <p><b>Only our OWN batch is delivered under the hold</b> ({@code
+   * LeiosRelayStore.publishOwnVotes}), and the rest of the drain runs after it is released. Being
+   * elected drainer otherwise hands the caster every peer delivery already due, and a peer decides
+   * how much that is — the hold would be bounded by remote traffic instead of by this bean's pools,
+   * and a queued refresh would wait for all of it. Fairness does not help: a fair writer cannot
+   * preempt an existing reader, and the reentrant read acquisitions the deliveries make step past
+   * it. So a refresh now waits for our own batch and nothing more.
+   *
+   * <p>One consequence, accepted: with the drain outside the hold, a refresh can land between our
+   * batch's publication and the delivery of a batch AHEAD of ours in the log, so our own votes are
+   * then dropped from our own tally by {@code applyOwnIfCurrent} and re-cast at the next tick under
+   * the new generation. The bytes already published stay valid — they named the seat the committee
+   * in force assigned. That is the same outcome the design already accepted whenever another
+   * publisher owns the drain; the ordinary case (our batch is the only pending work) still applies
+   * it synchronously, inside the hold.
    *
    * <p>One consequence for the record: a delivery runs on some publisher's thread, so if a vote
    * observer reached ANOTHER {@code LeiosProducerService} it would acquire that instance's
@@ -2326,14 +2344,18 @@ public final class LeiosProducerService {
     // it. (onDemoVotes still locks PER VOTE, because a remote MsgLeiosVotes batch is bounded by the
     // peer, not by us.)
     //
-    // Two costs, both bounded and both accepted. Electing this thread drainer can hand it peer
-    // deliveries that were already due — one drainer with no dedicated thread means whoever
-    // publishes does the pending work — so a vote-pulse or forge tick can pay for a peer batch's
-    // verification. And because that runs inside this hold, a queued refresh waits for it. Neither
-    // can wedge: the drain acquires nothing it does not already hold, so it always terminates and
-    // the refresh always follows.
+    // What this hold does NOT cover is anyone else's work. Electing the publishing thread drainer
+    // would otherwise hand it every peer delivery already due — one drainer with no dedicated
+    // thread means whoever publishes does the pending work — and a peer keeps the log non-empty for
+    // as long as it likes, so a queued refresh would wait on a peer-chosen number of BLS pairings
+    // (65 536 votes per MsgLeiosVotes) with no event, size or time bound. A fair writer cannot
+    // preempt an existing reader, and the deliveries re-enter this lock reentrantly, so it is not
+    // served by fairness either. LeiosRelayStore.publishOwnVotes therefore delivers OUR batch here
+    // — bounded by this bean's own pools, the bound this contract already claims — and hands back
+    // the remainder, which is drained below, after the hold is released.
     List<DemoLeiosNotify.Vote> reserved = new ArrayList<>(localPoolIds.size());
     long reservedGeneration = -1L;
+    LeiosRelayStore drainOwed = null;
     committeeLifecycle.readLock().lock();
     try {
       // THE INVARIANT, on the CASTING side (see CommitteeState). A vote names its seat by INDEX,
@@ -2402,10 +2424,19 @@ public final class LeiosProducerService {
       // Diffuse over the demo wire (one MsgLeiosVotes batch) and apply the batch to our own tally
       // AT ITS PUBLISHED POSITION — see applyOwnVotes.
       long generation = reservedGeneration;
-      ds.putVotes(
-          reserved, notifyObserver -> applyOwnVotes(ctx, reserved, generation, notifyObserver));
+      if (ds.publishOwnVotes(
+          reserved, notifyObserver -> applyOwnVotes(ctx, reserved, generation, notifyObserver))) {
+        drainOwed = ds; // we are the log's drainer; the rest of it is drained below, unlocked
+      }
     } finally {
       committeeLifecycle.readLock().unlock();
+      if (drainOwed != null) {
+        // In the SAME finally as the unlock, and unconditional after it: a drain this thread owns
+        // and never finishes is a permanently stalled Leios notification log, so the release and
+        // the hand-back are written as one act rather than two statements a later edit can
+        // separate.
+        drainOwed.drainRemainder();
+      }
     }
   }
 
