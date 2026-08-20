@@ -144,6 +144,30 @@ public final class LeiosProducerService {
       new java.util.concurrent.locks.ReentrantReadWriteLock(true);
 
   /**
+   * Entry tickets for {@link #refreshCommittee}, taken BEFORE the candidate is built.
+   *
+   * <p>The candidate is built outside the write lock, so two refreshes can overlap and the one that
+   * STARTED first can be the one that finishes last. Comparing its candidate against the committee
+   * in force then detects only that they DIFFER, never which input is fresher — so the slow earlier
+   * refresh installs its already-superseded committee as the newest generation and eagerly rebinds
+   * every live context onto obsolete seats. The ticket makes the source orderable: the entry order
+   * of the calls, which for the one production caller ({@code LeiosCommitteeRefresher}, one polling
+   * thread) is exactly epoch order.
+   *
+   * <p>Contract for any other caller: do not start a refresh for an older source after starting one
+   * for a newer source. That is what the ticket assumes and it is all it can assume — the
+   * distribution itself carries no epoch.
+   */
+  private final AtomicLong refreshEntry = new AtomicLong();
+
+  /**
+   * The newest entry ticket whose candidate has been CONSIDERED under the write lock — swap or
+   * no-op alike, because a no-op equally proves the state in force already matches that input.
+   * Guarded by {@link #committeeLifecycle}'s write lock.
+   */
+  private long newestRefreshConsidered;
+
+  /**
    * The verification key stored for a <b>keyless</b> w32 seat: 96 zero bytes, which is not a valid
    * compressed G2 point. {@link LeiosVoteTally} has no absent-key concept and its {@code
    * List.copyOf} rejects {@code null}, so the seat needs a placeholder; a non-point fails every
@@ -1076,14 +1100,27 @@ public final class LeiosProducerService {
    * embedded it into a block every peer then rejected.
    *
    * <p>The candidate is built OUTSIDE the lock (it is pure, and it runs a BLS possession proof per
-   * pool); the write lock covers only the comparison, the stamp, the install and the rebinding. Two
-   * concurrent refreshes therefore both build and then serialize, and the loser compares against the
-   * state the winner installed.
+   * pool); the write lock covers only the freshness check, the comparison, the stamp, the install
+   * and the rebinding. Two concurrent refreshes therefore both build and then serialize — and the
+   * one that STARTED first can be the one that finishes last, which is why serializing is not
+   * enough. Comparing a late candidate against the winner detects that they differ; it cannot say
+   * which input is fresher. An {@link #refreshEntry entry ticket} supplies that ordering, and a
+   * candidate from a refresh that started before one already considered is DROPPED (returning
+   * {@code false}) rather than installed as the newest generation.
    *
    * <p><b>A successful refresh also lifts a suspension</b> imposed by an earlier failed one — on the
    * swap path AND on the no-op path, see {@link #liftSuspensionAfterSuccessfulRefresh}.
    */
   public boolean refreshCommittee(LeiosBlsStakeDistribution w32Distribution) {
+    return refreshCommittee(w32Distribution, refreshEntry.incrementAndGet());
+  }
+
+  /**
+   * {@link #refreshCommittee(LeiosBlsStakeDistribution)} with its entry ticket supplied.
+   * Package-private purely as a test seam: the ticket is the freshness ordering, and handing it
+   * over is the only way to exercise a slow refresh deterministically instead of racing one.
+   */
+  boolean refreshCommittee(LeiosBlsStakeDistribution w32Distribution, long entryTicket) {
     Optional<CommitteeState> next =
         buildCommitteeState(w32Distribution, w32Operators, localPoolIds);
     if (next.isEmpty()) {
@@ -1105,30 +1142,31 @@ public final class LeiosProducerService {
       return false;
     }
     CommitteeState installed;
+    boolean superseded;
     committeeLifecycle.writeLock().lock();
     try {
       CommitteeState current = this.committeeState;
-      if (sameEffectiveState(current, next.get())) {
-        // A no-op is still a SUCCESSFUL re-derivation: the join worked and the committee it
-        // produced matches the one in force. Keep the EXISTING object — and therefore its
-        // generation — so no context is disturbed and no in-flight tally is thrown away.
+      if (entryTicket < newestRefreshConsidered) {
+        // FRESHNESS, not difference. This refresh started before one that has already been
+        // considered, so its candidate was built from an older source. Installing it would make an
+        // epoch-old seat table the NEWEST generation and eagerly rebind every live context onto
+        // seats the network has abandoned — the comparison below can only tell A from B, never say
+        // which came first.
+        superseded = true;
         installed = null;
       } else {
-        // Math.incrementExact, not ++: a wrapped generation would make an older committee compare
-        // as newer and re-open every ordering defect at once. Fail closed instead — at one refresh
-        // per epoch this is unreachable, and an unreachable throw is cheaper than a silent wrap.
-        installed = next.get().withGeneration(Math.incrementExact(current.generation()));
-        this.committeeState = installed;
-        // EAGER rebinding: every live context moves to the new generation NOW, discarding the
-        // tally, certificate and local-vote guard that belonged to the superseded one. Under the
-        // write lock, so no reader can be mid-decision against the state being replaced, and no
-        // context can be registered (onRbAnnouncement holds the read lock) and then missed.
-        for (RbContext ctx : byRbHash.values()) {
-          ctx.advanceTo(installed);
-        }
+        superseded = false;
+        newestRefreshConsidered = entryTicket;
+        installed = considerCandidate(current, next.get());
       }
     } finally {
       committeeLifecycle.writeLock().unlock();
+    }
+    if (superseded) {
+      System.err.println(
+          "🌿 Leios: dropping a committee refresh whose candidate was built before one already"
+              + " applied — installing it would make a superseded seat table the newest generation.");
+      return false;
     }
     // Logging is I/O and belongs outside a FAIR write lock that every voter is queued behind.
     // If an earlier empty refresh suspended voting, either path above lifts it — recovery must not
@@ -1139,6 +1177,35 @@ public final class LeiosProducerService {
     }
     logCommittee("Leios committee refreshed", installed, params);
     return true;
+  }
+
+  /**
+   * Compare {@code candidate} against the committee in force, and on an effective change stamp it,
+   * install it and advance EVERY live context onto it. Returns the installed state, or {@code null}
+   * for a no-op. <b>Called with {@link #committeeLifecycle}'s write lock held</b> — the swap and the
+   * rebinding are one indivisible act.
+   */
+  private CommitteeState considerCandidate(CommitteeState current, CommitteeState candidate) {
+    if (sameEffectiveState(current, candidate)) {
+      // A no-op is still a SUCCESSFUL re-derivation: the join worked and the committee it produced
+      // matches the one in force. Keep the EXISTING object — and therefore its generation — so no
+      // context is disturbed and no in-flight tally is thrown away.
+      return null;
+    }
+    // Math.incrementExact, not ++: a wrapped generation would make an older committee compare as
+    // newer and re-open every ordering defect at once. Fail closed instead — at one refresh per
+    // epoch this is unreachable, and an unreachable throw is cheaper than a silent wrap.
+    CommitteeState installed =
+        candidate.withGeneration(Math.incrementExact(current.generation()));
+    this.committeeState = installed;
+    // EAGER rebinding: every live context moves to the new generation NOW, discarding the tally,
+    // certificate and local-vote guard that belonged to the superseded one. Under the write lock,
+    // so no reader can be mid-decision against the state being replaced, and no context can be
+    // registered (onRbAnnouncement holds the read lock) and then missed.
+    for (RbContext ctx : byRbHash.values()) {
+      ctx.advanceTo(installed);
+    }
+    return installed;
   }
 
   /**

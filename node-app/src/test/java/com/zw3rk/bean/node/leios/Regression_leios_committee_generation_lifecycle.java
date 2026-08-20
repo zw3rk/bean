@@ -600,6 +600,83 @@ final class Regression_leios_committee_generation_lifecycle {
             + " certificate");
   }
 
+  // ---------------------------------------------------------------------------------------------
+  // A refresh must not install a candidate that a later-started refresh has already superseded.
+  // ---------------------------------------------------------------------------------------------
+
+  /**
+   * (-) A slow earlier refresh must not install its stale candidate as the NEWEST generation.
+   *
+   * <p>{@code refreshCommittee} builds its candidate outside the write lock, so two refreshes
+   * overlap: epoch E starts building A, epoch E+1 builds B faster and installs it as generation
+   * g+1, and then the E call wakes up. Comparing A against B says only that they DIFFER — never
+   * which input is fresher — so A goes in as generation g+2 and every live context is EAGERLY
+   * rebound onto seats the network abandoned an epoch ago. Detecting difference is not detecting
+   * freshness, and the method's own doc promised the latter.
+   *
+   * <p>Not reachable from today's single-threaded {@code LeiosCommitteeRefresher}, but {@code
+   * refreshCommittee} is public and documents a concurrent-refresh guarantee it did not provide.
+   *
+   * <p><b>Deterministic by construction.</b> The entry ticket — the freshness ordering, normally
+   * taken at call entry — is handed over through the package-private seam, so the "slow" refresh is
+   * expressed exactly rather than produced by racing two threads and hoping.
+   */
+  @Test
+  @DisplayName("(-) a slow earlier refresh must not install its candidate over a newer one")
+  void aStaleCandidateMustNotBeInstalledAsTheNewestGeneration() {
+    LeiosProducerService svc = serviceOnA();
+    byte[] rbX = rb(14);
+    announceWithClosure(svc, rbX, 14_000);
+    svc.onDemoVotes(List.of(voteOf(P1, rbX, committeeOf(distA()))));
+    assertTrue(svc.certifyFor(14_015, rbX, 14_000).isPresent(), "precondition: certified under A");
+
+    // Epoch E+1 (ticket 2) builds fast and installs committee B.
+    assertTrue(svc.refreshCommittee(distB(), 2), "the later-started refresh installs its committee");
+    assertEquals(1L, svc.currentCommitteeState().generation());
+    assertEquals(3, svc.currentCommitteeState().committee().size(), "precondition: B is in force");
+
+    // Epoch E (ticket 1) finally finishes building A, an epoch too late.
+    assertFalse(
+        svc.refreshCommittee(distA(), 1),
+        "a candidate from an EARLIER refresh must be dropped, not installed as the newest");
+    assertEquals(
+        1L,
+        svc.currentCommitteeState().generation(),
+        "no generation may be burned on a superseded candidate — a bump alone rebinds every"
+            + " context");
+    assertEquals(
+        3,
+        svc.currentCommitteeState().committee().size(),
+        "committee B must still be in force; installing A would seat every pool by an epoch-old"
+            + " stake table and make every vote resolve to the wrong key");
+    assertEquals(
+        committeeOf(distB()).voterId(P0).orElseThrow(),
+        svc.currentCommitteeState().committee().voterId(P0).orElseThrow(),
+        "and bean's own seat is still B's");
+    assertEquals(1L, svc.contextFor(rbX).generation(), "no live context was dragged onto it");
+  }
+
+  /**
+   * (+) The guard must not reject the ordinary sequence: tickets arriving in order still install.
+   * A freshness check strict enough to drop a legitimate later refresh would freeze the committee
+   * at the first epoch and is far worse than the defect it prevents.
+   */
+  @Test
+  @DisplayName("(+) refreshes that arrive in entry order still install, one generation each")
+  void refreshesInEntryOrderStillInstall() {
+    LeiosProducerService svc = serviceOnA();
+    assertTrue(svc.refreshCommittee(distB(), 1), "the first effective swap installs");
+    assertEquals(1L, svc.currentCommitteeState().generation());
+    assertFalse(svc.refreshCommittee(distB(), 2), "an unchanged committee is still a no-op");
+    assertEquals(1L, svc.currentCommitteeState().generation());
+    assertTrue(svc.refreshCommittee(distA(), 3), "and a later change still installs");
+    assertEquals(2L, svc.currentCommitteeState().generation());
+    // A no-op does not merely pass through: it moves the freshness watermark too, so an older
+    // candidate cannot slip in behind a refresh that confirmed the committee in force.
+    assertFalse(svc.refreshCommittee(distB(), 2), "ticket 2 is behind the no-op at ticket 3");
+    assertEquals(2L, svc.currentCommitteeState().generation());
+  }
+
   /**
    * (+) The generation is monotone: it advances by exactly one per EFFECTIVE swap and never on a
    * no-op, so "older" is a decidable question at every consumer. Object identity — what the
