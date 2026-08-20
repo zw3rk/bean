@@ -46,13 +46,31 @@ import org.junit.jupiter.api.Test;
  * govActionDeposit} = 100,000 ADA on early Preview). pool1397kpa7's σ fell ~100k short of canonical
  * at epoch 1337 and bean false-rejected the leader's block 4,411,744.
  *
+ * <p><b>When a deposit comes back</b> (BEAN-AR2-20260818-10, cardano-ledger {@code 9edd1c66}). The
+ * removal test is {@code gasExpiresAfter < reCurrentEpoch} ({@code Conway/Rules/Ratify.hs:357}),
+ * and {@code reCurrentEpoch} is the epoch that just <b>completed</b> — one behind the boundary being
+ * entered: the RATIFY inputs come from a pulser that {@code setFreshDRepPulsingState eNo} creates at
+ * the boundary <em>into</em> {@code eNo} with {@code dpCurrentEpoch = epochNo} ({@code
+ * Conway/Rules/Epoch.hs:372}, {@code Conway/Governance.hs}) and that is consumed one boundary later,
+ * supplying {@code reCurrentEpoch = dpCurrentEpoch} ({@code Governance/DRepPulser.hs:404}). With
+ * {@code gasExpiresAfter = submittedEpoch + govActionLifetime} ({@code Conway/Rules/Gov.hs:417}),
+ * <b>an action is removed — and its deposit returned — at the boundary entering {@code
+ * expiresAfter + 2}</b>, and is still tabled at {@code expiresAfter + 1}. Upstream pins both
+ * directions end to end in {@code Test/Cardano/Ledger/Conway/Imp/EpochSpec.hs}, "Proposals survive
+ * multiple epochs without any activity": with {@code ppGovActionLifetime = 4} the proposal survives
+ * {@code passNEpochs 5} and is gone only after one more, over the comment {@code -- + 2 epochs to
+ * pass to get the desired effect}. bean previously removed at {@code expiresAfter + 1} — one
+ * boundary early — which is what the tests below now pin.
+ *
  * <p><b>On-chain witness</b> (Preview, Koios): credential {@code 104b7df2…}'s {@code
  * TreasuryWithdrawals} action (deposit {@code 100,000,000,000}, proposed epoch 1303; {@code
- * gasExpiresAfter = 1303 + govActionLifetime(30) = 1333}) is removed — and its deposit returned —
- * when {@code gasExpiresAfter < currentEpoch} (cardano-ledger {@code Ratify.hs}), i.e. <b>entering
- * epoch 1334</b>. It is the single post-snapshot return bean missed, exactly accounting for the σ
- * gap {@code 100,000,271,293 ≈ 100,000,000,000}. (Koios {@code expired_epoch=1334} matches the
- * ledger removal; its {@code dropped_epoch=1335} is a db-sync reward-visibility lag.) The {@code
+ * gasExpiresAfter = 1303 + govActionLifetime(30) = 1333}) is therefore removed — and its deposit
+ * returned — <b>entering epoch 1335</b> ({@code 1333 < reCurrentEpoch 1334}). It is the single
+ * post-snapshot return bean missed, exactly accounting for the σ gap {@code 100,000,271,293 ≈
+ * 100,000,000,000}: the return is applied after SNAP, so it first reaches a <em>frozen</em> σ at
+ * epoch 1337 — the epoch of the false-reject. (Koios's {@code dropped_epoch=1335} is the ledger
+ * removal; its {@code expired_epoch=1334} is the epoch after {@code gasExpiresAfter}, one before the
+ * removal boundary. An earlier reading here had those two the other way round.) The {@code
  * …RealSnapshotIT} (integrationTest) reproduces this on the actual snapshot.
  *
  * <p><b>Synthetic ground truth</b> (no oracle): one delegator D1→pool A with a known
@@ -76,6 +94,14 @@ final class Regression_158_gov_deposit_refund_sigma {
 
   private static final byte[] POOL_A = filled(28, 0xAA);
   private static final String POOL_A_HEX = HexFormat.of().formatHex(POOL_A);
+
+  /**
+   * The epoch {@link #scenario} seeds as current, and the {@code expiresAfter} the seeded proposals
+   * below carry. Their deposits therefore come back at the boundary entering {@code EPOCH_0 + 2}
+   * (class javadoc: the removal test runs against the epoch that just <em>completed</em>, so the
+   * boundary entering {@code EPOCH_0 + 1} is one too early).
+   */
+  private static final long EPOCH_0 = 100L;
 
   /** A CIP-19 base address whose staking credential is {@code key(stakeByte)}. */
   private static byte[] baseAddress(int stakeByte) {
@@ -135,7 +161,10 @@ final class Regression_158_gov_deposit_refund_sigma {
         1_000L, 340L, Ratio.of(1, 50), key(rewardAcctByte), List.of(key(0x77)));
   }
 
-  /** D1=key(0x11) registered + delegated to pool A; UTxO 100, reward 5; currentEpoch seeded 100. */
+  /**
+   * D1=key(0x11) registered + delegated to pool A; UTxO 100, reward 5; currentEpoch seeded {@link
+   * #EPOCH_0}.
+   */
   private static LedgerState scenario() {
     LedgerState s = new LedgerState();
     s.applyStakeCerts(
@@ -155,7 +184,7 @@ final class Regression_158_gov_deposit_refund_sigma {
     s.applyTransaction(produce(0xA1, 0x11, 100L));
     s.seedRewards(Map.of(key(0x11), 5L));
     StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
-    s.seedSnapshots(empty, empty, empty, 100L);
+    s.seedSnapshots(empty, empty, empty, EPOCH_0);
     return s;
   }
 
@@ -170,20 +199,27 @@ final class Regression_158_gov_deposit_refund_sigma {
   @Test
   void expiredSeededProposalDepositIsRefundedToTheReturnAccountSigma() {
     LedgerState s = scenario();
-    // D1 tabled a gov action with a 1000 deposit; it expires after epoch 100 (removed entering
-    // 101).
+    // D1 tabled a gov action with a 1000 deposit; expiresAfter = EPOCH_0, so it is removed — and
+    // the deposit returned — at the boundary entering EPOCH_0 + 2.
     var id = new Governance.GovActionId(filled(32, 0x01), 0);
     s.seedProposalDeposits(
         Map.of(
             id,
             new Governance.ProposalProcedure(
                 1000L, rewardAccount(0x11), new Governance.GovAction.InfoAction())),
-        Map.of(id, 100L));
+        Map.of(id, EPOCH_0));
 
     // Before any boundary: σ has only D1's UTxO + reward = 105 (no refund yet).
     assertEquals(105L, s.liveDelegatedStake(POOL_A_HEX), "pre-boundary: utxo 100 + reward 5");
 
-    // Enter epoch 101: SNAP freezes the mark (still 105), THEN the deposit returns (101 > 100).
+    // Enter EPOCH_0 + 1: the completed epoch is EPOCH_0, which is not > expiresAfter — the action
+    // is still tabled and the deposit is still locked.
+    s.tickEpoch();
+    assertEquals(
+        105L, s.liveDelegatedStake(POOL_A_HEX), "not refunded one boundary early (expiresAfter+1)");
+
+    // Enter EPOCH_0 + 2: SNAP freezes the mark (still 105), THEN the deposit returns (the completed
+    // epoch EPOCH_0 + 1 is > expiresAfter).
     s.tickEpoch();
     assertEquals(
         1105L,
@@ -205,7 +241,7 @@ final class Regression_158_gov_deposit_refund_sigma {
             new Governance.ProposalProcedure(
                 1000L, rewardAccount(0x11), new Governance.GovAction.InfoAction())),
         Map.of(id, 200L)); // expires after epoch 200
-    s.tickEpoch(); // enter epoch 101 — 101 is not > 200, no refund
+    s.tickEpoch(); // enter EPOCH_0 + 1 — the completed epoch (100) is not > 200, no refund
     assertEquals(105L, s.liveDelegatedStake(POOL_A_HEX), "unexpired proposal: no refund");
   }
 
@@ -213,11 +249,14 @@ final class Regression_158_gov_deposit_refund_sigma {
   void aProposalTabledLiveIsRefundedWhenItExpires() {
     LedgerState s = scenario();
     s.seedGovActionLifetime(1); // a gov action expires after proposedEpoch + 1
-    // currentEpoch is 100 (seeded). Table a proposal returning to D1 with deposit 1000.
+    // currentEpoch is EPOCH_0 (seeded). Table a proposal returning to D1 with deposit 1000.
     s.applyTransaction(tableProposal(0x03, 0x11, 1000L)); // expiresAfter = 100 + 1 = 101
-    s.tickEpoch(); // enter epoch 101 — 101 is not > 101, no refund yet
+    s.tickEpoch(); // enter 101 — completed epoch 100, not > 101: no refund
     assertEquals(105L, s.liveDelegatedStake(POOL_A_HEX), "live-tabled proposal not yet expired");
-    s.tickEpoch(); // enter epoch 102 — 102 > 101, refund
+    s.tickEpoch(); // enter 102 (= expiresAfter + 1) — completed 101, not > 101: still no refund
+    assertEquals(
+        105L, s.liveDelegatedStake(POOL_A_HEX), "not refunded one boundary early (expiresAfter+1)");
+    s.tickEpoch(); // enter 103 (= expiresAfter + 2) — completed 102 > 101: refund
     assertEquals(
         1105L, s.liveDelegatedStake(POOL_A_HEX), "live-tabled proposal refunded after expiry");
   }
@@ -231,10 +270,11 @@ final class Regression_158_gov_deposit_refund_sigma {
             id,
             new Governance.ProposalProcedure(
                 1000L, rewardAccount(0x11), new Governance.GovAction.InfoAction())),
-        Map.of(id, 100L));
-    s.tickEpoch(); // enter 101 — refund once
-    s.tickEpoch(); // enter 102 — must NOT refund again (already removed)
-    s.tickEpoch(); // enter 103 — still no double refund
+        Map.of(id, EPOCH_0));
+    s.tickEpoch(); // enter EPOCH_0 + 1 — not yet expired
+    s.tickEpoch(); // enter EPOCH_0 + 2 — refund once
+    s.tickEpoch(); // enter EPOCH_0 + 3 — must NOT refund again (already removed)
+    s.tickEpoch(); // enter EPOCH_0 + 4 — still no double refund
     assertEquals(1105L, s.liveDelegatedStake(POOL_A_HEX), "deposit refunded exactly once");
   }
 
@@ -254,8 +294,9 @@ final class Regression_158_gov_deposit_refund_sigma {
             id,
             new Governance.ProposalProcedure(
                 1000L, notARewardAccount, new Governance.GovAction.InfoAction())),
-        Map.of(id, 100L));
-    s.tickEpoch(); // enter 101 — would expire, but the return account is unusable
+        Map.of(id, EPOCH_0));
+    s.tickEpoch(); // enter EPOCH_0 + 1 — not yet the removal boundary
+    s.tickEpoch(); // enter EPOCH_0 + 2 — expires here, but the return account is unusable
     assertEquals(105L, s.liveDelegatedStake(POOL_A_HEX), "malformed return account: no return");
   }
 
@@ -297,8 +338,9 @@ final class Regression_158_gov_deposit_refund_sigma {
     LedgerState s = scenario();
     s.seedGovActionLifetime(1);
     s.applyTransaction(tableTwoProposals(0x08, 1000L)); // two InfoActions, both returning to D1
-    s.tickEpoch(); // enter 101 — not yet expired (expiresAfter 101)
-    s.tickEpoch(); // enter 102 — both expire, both return
+    s.tickEpoch(); // enter 101 — completed 100, not > expiresAfter 101
+    s.tickEpoch(); // enter 102 (= expiresAfter + 1) — completed 101, still not > 101
+    s.tickEpoch(); // enter 103 (= expiresAfter + 2) — both expire, both return
     assertEquals(
         105L + 2000L,
         s.liveDelegatedStake(POOL_A_HEX),
@@ -321,9 +363,11 @@ final class Regression_158_gov_deposit_refund_sigma {
             id,
             new Governance.ProposalProcedure(
                 7000L, rewardAccountScript(0x22), new Governance.GovAction.InfoAction())),
-        Map.of(id, 100L));
+        Map.of(id, EPOCH_0));
     assertEquals(0L, s.rewardBalanceOf(scriptCred), "script cred starts with no reward");
-    s.tickEpoch(); // enter 101 — return to the script credential
+    s.tickEpoch(); // enter EPOCH_0 + 1 — not yet the removal boundary
+    assertEquals(0L, s.rewardBalanceOf(scriptCred), "not returned one boundary early");
+    s.tickEpoch(); // enter EPOCH_0 + 2 — return to the script credential
     assertEquals(
         7000L, s.rewardBalanceOf(scriptCred), "deposit returned to the script return credential");
   }
@@ -339,21 +383,28 @@ final class Regression_158_gov_deposit_refund_sigma {
             id,
             new Governance.ProposalProcedure(
                 1000L, rewardAccount(0x11), new Governance.GovAction.InfoAction())),
-        Map.of(id, 100L));
+        Map.of(id, EPOCH_0));
 
+    // Block A crosses into EPOCH_0 + 1 — the completed epoch is still EPOCH_0, so nothing returns.
     s.beginBlock(new LedgerPoint(101L, filled(32, 0x65)));
-    s.tickEpoch(); // enter 101 — the return fires inside this block
+    s.tickEpoch();
+    s.commitBlock();
+    assertEquals(105L, s.liveDelegatedStake(POOL_A_HEX), "nothing returned at expiresAfter + 1");
+
+    // Block B crosses into EPOCH_0 + 2 — the return fires inside this block.
+    s.beginBlock(new LedgerPoint(102L, filled(32, 0x66)));
+    s.tickEpoch();
     s.commitBlock();
     assertEquals(1105L, s.liveDelegatedStake(POOL_A_HEX), "returned within the block");
 
-    s.rollbackTo(new LedgerPoint(0L, filled(32, 0x00))); // undo the block
+    s.rollbackTo(new LedgerPoint(101L, filled(32, 0x65))); // undo block B, keep block A
     assertEquals(
         105L,
         s.liveDelegatedStake(POOL_A_HEX),
         "rollback undoes the deposit return (reward + tracking)");
 
     // …and re-applying the same boundary returns it again (the proposal was re-tabled by the undo).
-    s.beginBlock(new LedgerPoint(101L, filled(32, 0x65)));
+    s.beginBlock(new LedgerPoint(102L, filled(32, 0x66)));
     s.tickEpoch();
     s.commitBlock();
     assertEquals(
@@ -408,14 +459,15 @@ final class Regression_158_gov_deposit_refund_sigma {
             id,
             new Governance.ProposalProcedure(
                 1000L, rewardAccount(0x11), new Governance.GovAction.InfoAction())),
-        Map.of(id, 100L)); // would otherwise expire entering 101
+        Map.of(id, EPOCH_0)); // would otherwise expire entering EPOCH_0 + 2
     // Enacted now — cardano-ledger returns the deposit at enactment, not at the expiry epoch.
     s.returnEnactedProposalDeposits(List.of(id));
     assertEquals(
         1105L, s.liveDelegatedStake(POOL_A_HEX), "enacted deposit returned immediately (5 + 1000)");
     // Past its expiresAfter the expiry path must NOT return it again — it was removed at enactment.
-    s.tickEpoch(); // enter 101
-    s.tickEpoch(); // enter 102
+    s.tickEpoch(); // enter EPOCH_0 + 1
+    s.tickEpoch(); // enter EPOCH_0 + 2 — the boundary the expiry path would have returned at
+    s.tickEpoch(); // enter EPOCH_0 + 3
     assertEquals(
         1105L, s.liveDelegatedStake(POOL_A_HEX), "no double-return at the expiry boundary");
   }
@@ -445,7 +497,7 @@ final class Regression_158_gov_deposit_refund_sigma {
             id,
             new Governance.ProposalProcedure(
                 1000L, rewardAccount(0x11), new Governance.GovAction.InfoAction())),
-        Map.of(id, 100L));
+        Map.of(id, EPOCH_0));
 
     s.beginBlock(new LedgerPoint(101L, filled(32, 0x65)));
     s.returnEnactedProposalDeposits(List.of(id)); // enacted within this block

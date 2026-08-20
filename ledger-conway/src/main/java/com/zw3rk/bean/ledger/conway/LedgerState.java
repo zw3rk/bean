@@ -1378,12 +1378,13 @@ public final class LedgerState implements RewardAccountView {
    * #refundExpiredProposalDeposits}). Without this, a delegator that tabled a gov action and let it
    * expire stays under-counted by the deposit until a re-snapshot — the #158 σ false-reject (a
    * 100,000-ADA TreasuryWithdrawals deposit returned to credential {@code 104b7df2…} entering
-   * Preview epoch 1334 that bean dropped, sinking pool1397kpa7's σ below the leader threshold for
+   * Preview epoch 1335 that bean dropped, sinking pool1397kpa7's σ below the leader threshold for
    * block 4,411,744 at epoch 1337).
    *
    * @param tabled proposals tabled at bootstrap (deposit + return reward account), by action id
    * @param expiresAfter each action's expiry epoch (it is removed entering {@code expiresAfter +
-   *     1})
+   *     2} — the removal test {@code gasExpiresAfter < reCurrentEpoch} runs against the epoch that
+   *     just COMPLETED; see {@link #refundExpiredProposalDeposits})
    */
   public void seedProposalDeposits(
       Map<Governance.GovActionId, Governance.ProposalProcedure> tabled,
@@ -1414,8 +1415,9 @@ public final class LedgerState implements RewardAccountView {
   /**
    * #158 — track a gov action tabled by the followed chain (the fold-path counterpart to {@link
    * #seedProposalDeposits}): its deposit is returned to {@code returnCredential}'s reward balance
-   * when it expires entering {@code expiresAfter + 1}. Reversible — a reorg that drops the tabling
-   * tx drops the tracked deposit.
+   * when it is removed, at the boundary entering {@code expiresAfter + 2} (see {@link
+   * #refundExpiredProposalDeposits}). Reversible — a reorg that drops the tabling tx drops the
+   * tracked deposit.
    */
   private void registerProposalDeposit(
       Governance.GovActionId id, long deposit, Credential returnCredential, long expiresAfter) {
@@ -1815,27 +1817,42 @@ public final class LedgerState implements RewardAccountView {
     reapRetiredPools(snapshots.currentEpoch()); // POOLREAP: drop pools retiring at ≤ the new epoch
     // #158: return expired gov-action deposits to their return accounts (the EPOCH rule runs this
     // AFTER SNAP, so the credit lands in the NEXT mark — not the one just frozen above).
-    refundExpiredProposalDeposits(snapshots.currentEpoch());
+    //
+    // BEAN-AR2-20260818-10: the COMPLETED epoch, not the entering one. Upstream compares against
+    // `reCurrentEpoch`, which is one behind the epoch being entered: the RATIFY inputs come from a
+    // pulser created by `setFreshDRepPulsingState eNo` at the boundary INTO eNo (Conway/Rules/
+    // Epoch.hs:372, `dpCurrentEpoch = epochNo`) and consumed at the NEXT boundary, where it supplies
+    // `reCurrentEpoch = dpCurrentEpoch` (DRepPulser.hs:404). Passing the entering epoch expired
+    // every action, and returned every deposit, exactly one boundary early.
+    refundExpiredProposalDeposits(snapshots.currentEpoch() - 1);
     // A-MED-17a: the EPOCH rule moves the epoch's accrued treasury donations into the treasury at
     // the same point (casTreasury <>~ utxosDonation; utxosDonation := 0).
     transferPendingTreasuryDonation();
   }
 
   /**
-   * #158 — return the deposits of gov actions that expired entering {@code newEpoch} to their
-   * return accounts' reward balances, and drop them from tracking. An action expires when {@code
-   * newEpoch > expiresAfter} (cardano-ledger removes it when {@code currentEpoch >
-   * gasExpiresAfter}). Called from {@link #tickEpoch} after SNAP/POOLREAP — mirroring the
-   * EPOCH-rule order so the return is reflected in the next frozen mark, never the one frozen at
-   * this same boundary. Reversible.
+   * #158 — return the deposits of gov actions that have expired to their return accounts' reward
+   * balances, and drop them from tracking. Called from {@link #tickEpoch} after SNAP/POOLREAP —
+   * mirroring the EPOCH-rule order so the return is reflected in the next frozen mark, never the one
+   * frozen at this same boundary. Reversible.
+   *
+   * <p><b>{@code completedEpoch} is the epoch that just ENDED, not the one being entered</b>
+   * (BEAN-AR2-20260818-10). Upstream's rule is {@code gasExpiresAfter < reCurrentEpoch}
+   * ({@code Conway/Rules/Ratify.hs:357}), and {@code reCurrentEpoch} lags the entering epoch by one
+   * — see the citation at the call site. Upstream's own end-to-end test pins both directions: with
+   * {@code govActionLifetime = 4} a proposal submitted in epoch P is still present after
+   * {@code passNEpochs 5} and gone only after one more ({@code Imp/EpochSpec.hs}, "Proposals survive
+   * multiple epochs without any activity", whose comment reads {@code -- + 2 epochs to pass to get
+   * the desired effect}). Removal is therefore at P + lifetime + 2, and bean previously did it at
+   * P + lifetime + 1 — returning real deposits an epoch early, which moves σ.
    */
-  private void refundExpiredProposalDeposits(long newEpoch) {
+  private void refundExpiredProposalDeposits(long completedEpoch) {
     if (proposalDeposits.isEmpty()) {
       return;
     }
     List<Governance.GovActionId> expired = new ArrayList<>();
     for (Map.Entry<Governance.GovActionId, ProposalDeposit> e : proposalDeposits.entrySet()) {
-      if (newEpoch > e.getValue().expiresAfter()) {
+      if (completedEpoch > e.getValue().expiresAfter()) {
         expired.add(e.getKey());
       }
     }

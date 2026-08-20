@@ -361,7 +361,7 @@ public final class SnapshotGovStateLoader {
    *
    * <ul>
    *   <li>DRep stake distribution + expiry come straight from the pulser snapshot; a credentialed
-   *       DRep is expired iff {@code currentEpoch > drepExpiry} (upstream {@code
+   *       DRep is expired iff {@code ratifyEpoch > drepExpiry} (upstream {@code
    *       dRepAcceptedRatio}; an unknown credential is treated as expired/ignored, matching its
    *       {@code Nothing} case).
    *   <li>SPO stake is the per-pool active stake ({@code psPoolDistr}); the total active stake is
@@ -371,7 +371,7 @@ public final class SnapshotGovStateLoader {
    *       choice otherwise (it can only lower the SPO ratio, never wrongly accept an action). The
    *       per-pool default vote derived from each pool's reward-account DRep delegation is a
    *       follow-up for full {@code ParameterChange} fidelity.
-   *   <li>The committee is active iff its term has not expired ({@code currentEpoch <= term}) and
+   *   <li>The committee is active iff its term has not expired ({@code ratifyEpoch <= term}) and
    *       it holds a hot credential and has not resigned; the committee is "healthy" iff the count
    *       of such active members is at least {@code committeeMinSize} (upstream {@code
    *       votingCommitteeThresholdInternal}).
@@ -383,11 +383,18 @@ public final class SnapshotGovStateLoader {
   public static Inputs buildInputs(
       SnapshotGovState seed,
       Map<Credential, Optional<Credential>> committeeHotAuthorizations,
-      long currentEpoch,
+      long enteringEpoch,
       long committeeMinSize) {
+    // BEAN-AR2-20260818-10: every comparison below is one of upstream's `reCurrentEpoch` rules, and
+    // `reCurrentEpoch` is the epoch that just COMPLETED — one behind the boundary being entered. The
+    // RatifyEnv is supplied by a pulser created at the boundary INTO eNo with `dpCurrentEpoch =
+    // epochNo` (Conway/Rules/Epoch.hs:372) and consumed one boundary later (DRepPulser.hs:404).
+    // Both callers pass the entering epoch, so the correction belongs here — at the single point all
+    // three rules read — rather than at each call site, where one could be missed.
+    long ratifyEpoch = enteringEpoch - 1;
     Map<Credential, Long> dRepExpiry = seed.dRepExpiry();
     Predicate<Credential> dRepExpired =
-        cred -> currentEpoch > dRepExpiry.getOrDefault(cred, Long.MIN_VALUE);
+        cred -> ratifyEpoch > dRepExpiry.getOrDefault(cred, Long.MIN_VALUE);
 
     List<SpoStake> spoStakes = new ArrayList<>(seed.poolStakes().size());
     long totalActiveStake = 0;
@@ -402,7 +409,7 @@ public final class SnapshotGovStateLoader {
       long term = e.getValue();
       Optional<Credential> hot =
           committeeHotAuthorizations.getOrDefault(e.getKey(), Optional.empty());
-      boolean active = currentEpoch <= term && hot.isPresent();
+      boolean active = ratifyEpoch <= term && hot.isPresent();
       if (active) {
         activeCount++;
       }
@@ -416,7 +423,7 @@ public final class SnapshotGovStateLoader {
 
     Map<GovActionId, Long> expiresAfter = seed.expiresAfter();
     ToLongFunction<GovActionId> expiry =
-        id -> expiresAfter.getOrDefault(id, currentEpoch + 1_000_000L);
+        id -> expiresAfter.getOrDefault(id, ratifyEpoch + 1_000_000L);
 
     return new Inputs(
         seed.dRepDistribution(), dRepExpired, spoStakes, totalActiveStake, committee, expiry);

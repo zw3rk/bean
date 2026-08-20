@@ -273,10 +273,28 @@ final class LedgerStateCheckpointCodecTest {
   }
 
   /**
+   * The single boundary {@link #restoredStateTicksBoundaryRefundsIdenticallyToUncheckpointed}
+   * crosses: 42 → 43.
+   */
+  private static final long BOUNDARY_EPOCH = 43L;
+
+  /**
+   * The {@code expiresAfter} of the tabled proposal, chosen so its deposit comes back at exactly
+   * {@link #BOUNDARY_EPOCH} — the same boundary that reaps the retiring pool. A gov action is
+   * removed at the boundary entering {@code expiresAfter + 2}, not {@code + 1}: the removal test is
+   * {@code gasExpiresAfter < reCurrentEpoch} (cardano-ledger {@code 9edd1c66}, {@code
+   * Conway/Rules/Ratify.hs:357}) and {@code reCurrentEpoch} is the epoch that just <em>completed</em>
+   * ({@code Conway/Rules/Epoch.hs:372} creates the pulser at the boundary into {@code eNo}; {@code
+   * Governance/DRepPulser.hs:404} consumes it one boundary later).
+   */
+  private static final long GOV_EXPIRES_AFTER = BOUNDARY_EPOCH - 2L;
+
+  /**
    * A focused state that does nothing on its own but, when an epoch boundary is crossed, must
    * refund a retiring pool's deposit and return an expired gov-action's deposit — both to reward
-   * balances (the σ reward half). Operating epoch 42; a pool retiring at 43 with a 500 deposit and
-   * a proposal expiring after 42 with a 1000 deposit.
+   * balances (the σ reward half). Operating epoch 42; a pool retiring at {@link #BOUNDARY_EPOCH}
+   * with a 500 deposit and a proposal expiring after {@link #GOV_EXPIRES_AFTER} with a 1000
+   * deposit, so both land at the same boundary.
    */
   private static LedgerState buildBoundaryRefundState() {
     Credential poolReward = key(0x55); // the retiring pool's reward account (a registered staker)
@@ -290,7 +308,8 @@ final class LedgerStateCheckpointCodecTest {
     StakeSnapshot empty = new StakeSnapshot(new HashMap<>(), new HashMap<>());
     s.seedSnapshots(empty, empty, empty, 42);
 
-    // Register the pool (reward account = poolReward) and schedule it to retire entering epoch 43.
+    // Register the pool (reward account = poolReward) and schedule it to retire entering
+    // BOUNDARY_EPOCH.
     s.seedPoolVrfKeys(new HashMap<>(Map.of(hex(poolA), vrfA)));
     PoolParameters pp =
         new PoolParameters(0L, 340L, Ratio.of(1, 100), poolReward, List.of(), List.of());
@@ -302,10 +321,14 @@ final class LedgerStateCheckpointCodecTest {
     s.seedPoolDeposit(500L);
     s.applyStakeCerts(
         new TxStakeCerts(
-            List.of(), List.of(), List.of(), List.of(), List.of(new PoolRetirement(poolA, 43L))));
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(new PoolRetirement(poolA, BOUNDARY_EPOCH))));
 
-    // A tabled proposal returning 1000 to govReturn, expiring after epoch 42 (returned entering
-    // 43).
+    // A tabled proposal returning 1000 to govReturn, expiring after GOV_EXPIRES_AFTER (= 41) and so
+    // returned entering GOV_EXPIRES_AFTER + 2 = BOUNDARY_EPOCH.
     Governance.GovActionId ga = new Governance.GovActionId(filled(32, 0xDD), 0);
     s.seedGovActionLifetime(6L);
     s.seedProposalDeposits(
@@ -313,7 +336,7 @@ final class LedgerStateCheckpointCodecTest {
             ga,
             new Governance.ProposalProcedure(
                 1_000L, rewardAccount(govReturn), new Governance.GovAction.InfoAction())),
-        Map.of(ga, 42L));
+        Map.of(ga, GOV_EXPIRES_AFTER));
 
     s.seedPots(new Pots(10_000L, 45_000_000_000_000_000L, 0L));
     return s;
@@ -339,8 +362,8 @@ final class LedgerStateCheckpointCodecTest {
     restored.restore(
         LedgerStateCheckpointCodec.decode(LedgerStateCheckpointCodec.encode(orig.snapshot())));
 
-    // Cross the same boundary (epoch 42 -> 43) on both: reap the pool retiring at 43 and return the
-    // proposal expiring after 42.
+    // Cross the same boundary (epoch 42 -> BOUNDARY_EPOCH) on both: reap the pool retiring at
+    // BOUNDARY_EPOCH and return the proposal that expired after GOV_EXPIRES_AFTER.
     orig.tickEpoch();
     restored.tickEpoch();
 
@@ -352,7 +375,7 @@ final class LedgerStateCheckpointCodecTest {
         500L, restored.rewardBalanceOf(poolReward), "POOLREAP deposit refunded to the reward acct");
     assertEquals(
         1_000L, restored.rewardBalanceOf(govReturn), "expired gov-action deposit returned");
-    assertEquals(43L, restored.currentEpoch(), "boundary crossed");
+    assertEquals(BOUNDARY_EPOCH, restored.currentEpoch(), "boundary crossed");
 
     // ...and identical to the never-checkpointed state that crossed the same boundary.
     assertEquals(

@@ -33,7 +33,9 @@ import java.util.function.Predicate;
  *
  * <p>Pure: callers supply the DRep stake distribution, the DRep-role votes on the action, whether
  * the action is {@code NoConfidence}, and an {@code isExpired} predicate (the ledger drops a DRep
- * whose {@code currentEpoch > drepExpiry}). The DRep distribution already excludes unregistered
+ * whose {@code reCurrentEpoch > drepExpiry} — {@code reCurrentEpoch} being the epoch that just
+ * COMPLETED, one behind the boundary being entered). The DRep distribution already excludes
+ * unregistered
  * credentials (see {@link DRepStakeDistribution}); expiry — which the distribution does not track —
  * is therefore injected here, matching upstream where the registration+expiry check lives in the
  * tally rather than the distribution.

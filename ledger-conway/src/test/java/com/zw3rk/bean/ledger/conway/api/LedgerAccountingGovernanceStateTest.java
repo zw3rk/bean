@@ -75,6 +75,17 @@ final class LedgerAccountingGovernanceStateTest {
   private static final Credential HOT = Credential.keyHash(bytes(28, 0x74));
   private static final Credential COLD_2 = Credential.keyHash(bytes(28, 0x75));
 
+  /**
+   * The epoch {@link #proposalLivesOneBoundaryPastExpiryAndIsRemovedAtTheNext} tables its action in.
+   */
+  private static final long TABLED_IN = 5L;
+
+  /** The {@code govActionLifetime} it tables that action under. */
+  private static final long GOV_ACTION_LIFETIME = 7L;
+
+  /** {@code gasExpiresAfter = proposedIn + govActionLifetime} (upstream {@code Gov.hs:417}). */
+  private static final long EXPIRES_AFTER = TABLED_IN + GOV_ACTION_LIFETIME;
+
   @Test
   void genesisCommitteeStaysHiddenUntilActivationThenEnactsExactly() {
     LedgerAccountingGovernanceState pending =
@@ -551,8 +562,27 @@ final class LedgerAccountingGovernanceStateTest {
     assertTrue(afterExpiry.drepVotingPower(neutral(DREP), ledgerAt(6L)).isEmpty());
   }
 
+  /**
+   * The tightness pin for the RATIFY expiry boundary. An action tabled in epoch P with {@code
+   * govActionLifetime = L} has {@code gasExpiresAfter = P + L} ({@code Conway/Rules/Gov.hs:417}) and
+   * is removed only once {@code gasExpiresAfter < reCurrentEpoch} ({@code
+   * Conway/Rules/Ratify.hs:357}, cardano-ledger {@code 9edd1c66}). {@code reCurrentEpoch} is the
+   * epoch that just <em>completed</em>, one behind the boundary being entered: {@code
+   * setFreshDRepPulsingState eNo} builds the pulser at the boundary into {@code eNo} with {@code
+   * dpCurrentEpoch = epochNo} ({@code Conway/Rules/Epoch.hs:372}) and it is consumed one boundary
+   * later, supplying {@code reCurrentEpoch = dpCurrentEpoch} ({@code
+   * Governance/DRepPulser.hs:404}).
+   *
+   * <p>So the action is <b>still tabled</b> at the boundary entering {@code expiresAfter + 1} and
+   * <b>gone</b> entering {@code expiresAfter + 2} — both directions asserted below, because only the
+   * pair pins the boundary. Upstream pins the same pair end to end in {@code
+   * Test/Cardano/Ledger/Conway/Imp/EpochSpec.hs} ("Proposals survive multiple epochs without any
+   * activity": with lifetime 4 the proposal survives {@code passNEpochs 5} and is gone after one
+   * more, over the comment {@code -- + 2 epochs to pass to get the desired effect}). bean previously
+   * removed it entering {@code expiresAfter + 1} — one boundary early.
+   */
   @Test
-  void proposalLivesThroughExactLifetimeAndExpiresOnFollowingBoundary() {
+  void proposalLivesOneBoundaryPastExpiryAndIsRemovedAtTheNext() {
     byte[] txId = bytes(32, 0x52);
     GovActionId id = new GovActionId(txId, 0);
     LedgerAccountingGovernanceState initial =
@@ -568,7 +598,7 @@ final class LedgerAccountingGovernanceStateTest {
                 Map.of()),
             VoteDelegationState.EMPTY,
             Map.of(),
-            5L);
+            TABLED_IN);
     LedgerAccountingGovernanceState tabled =
         initial.apply(
             txId,
@@ -576,19 +606,43 @@ final class LedgerAccountingGovernanceStateTest {
                 List.of(proposal(new GovAction.InfoAction(), 3L)), Map.of()),
             DelegationCerts.TxDelegations.EMPTY,
             emptyEvents(),
-            5L,
+            TABLED_IN,
             3L,
-            7L);
+            GOV_ACTION_LIFETIME);
 
-    Boundary atExpiry = tabled.enact(ledgerAt(12L), protocol(), 12L, false);
+    // Entering expiresAfter itself: plainly still live.
+    Boundary atExpiry = tabled.enact(ledgerAt(EXPIRES_AFTER), protocol(), EXPIRES_AFTER, false);
 
     assertTrue(atExpiry.expired().isEmpty());
     assertTrue(atExpiry.state().govState().proposal(id).isPresent());
 
-    Boundary afterExpiry =
-        atExpiry.state().enact(ledgerAt(13L), atExpiry.candidateProtocol(), 13L, false);
+    // Entering expiresAfter + 1 — the boundary bean used to remove it at. The completed epoch is
+    // still expiresAfter, so the action must survive, deposit included.
+    Boundary pastExpiry =
+        atExpiry
+            .state()
+            .enact(
+                ledgerAt(EXPIRES_AFTER + 1),
+                atExpiry.candidateProtocol(),
+                EXPIRES_AFTER + 1,
+                false);
 
-    assertEquals(List.of(id), afterExpiry.expired());
+    assertTrue(pastExpiry.expired().isEmpty(), "not expired one boundary early");
+    assertTrue(
+        pastExpiry.state().govState().proposal(id).isPresent(),
+        "still tabled entering expiresAfter + 1");
+
+    // Entering expiresAfter + 2 — the completed epoch has passed expiresAfter, so it is removed.
+    Boundary afterExpiry =
+        pastExpiry
+            .state()
+            .enact(
+                ledgerAt(EXPIRES_AFTER + 2),
+                pastExpiry.candidateProtocol(),
+                EXPIRES_AFTER + 2,
+                false);
+
+    assertEquals(List.of(id), afterExpiry.expired(), "removed entering expiresAfter + 2");
     assertTrue(afterExpiry.state().govState().proposal(id).isEmpty());
   }
 

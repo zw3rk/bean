@@ -90,6 +90,20 @@ final class Regression_led6_unregistered_reward_to_treasury {
 
   private static final StakeSnapshot EMPTY = new StakeSnapshot(Map.of(), Map.of());
 
+  /** The epoch the two expiry-path tests below start in. */
+  private static final long EPOCH_0 = 100L;
+
+  /**
+   * The {@code expiresAfter} their tabled action carries — deliberately the epoch they start in, so
+   * the removal (and the deposit return) happens at the boundary entering {@code EPOCH_0 + 2}. The
+   * removal test is {@code gasExpiresAfter < reCurrentEpoch} (cardano-ledger {@code 9edd1c66},
+   * {@code Conway/Rules/Ratify.hs:357}) and {@code reCurrentEpoch} is the epoch that just
+   * <em>completed</em>, one behind the boundary being entered ({@code Conway/Rules/Epoch.hs:372}
+   * creates the pulser at the boundary into {@code eNo}; {@code Governance/DRepPulser.hs:404}
+   * consumes it one boundary later). So the boundary entering {@code EPOCH_0 + 1} must move nothing.
+   */
+  private static final long EXPIRES_AFTER = EPOCH_0;
+
   private static long totalMoney(LedgerState s) {
     Pots p = s.pots().orElseThrow();
     long rewards =
@@ -143,7 +157,7 @@ final class Regression_led6_unregistered_reward_to_treasury {
   void expiredProposalDepositToDeregisteredAccountGoesToTreasury() {
     LedgerState s = new LedgerState();
     s.seedPots(new Pots(1_000L, 0L, 0L));
-    s.seedSnapshots(EMPTY, EMPTY, EMPTY, 100L);
+    s.seedSnapshots(EMPTY, EMPTY, EMPTY, EPOCH_0);
     s.applyStakeCerts(register(key(0x44)));
     s.applyStakeCerts(deregister(key(0x44))); // return account deregistered before expiry
 
@@ -153,9 +167,13 @@ final class Regression_led6_unregistered_reward_to_treasury {
             id,
             new Governance.ProposalProcedure(
                 500L, rewardAccount(0x44), new Governance.GovAction.InfoAction())),
-        Map.of(id, 100L)); // expires entering epoch 101
+        Map.of(id, EXPIRES_AFTER)); // removed — and the deposit returned — entering 102
 
-    s.tickEpoch(); // enter epoch 101: 101 > 100 ⇒ expire + return
+    s.tickEpoch(); // enter 101: the completed epoch (100) is not > expiresAfter ⇒ nothing yet
+    assertEquals(
+        1_000L, s.pots().orElseThrow().treasury(), "treasury untouched one boundary early");
+
+    s.tickEpoch(); // enter 102: the completed epoch (101) > expiresAfter ⇒ expire + return
     assertEquals(
         0L,
         s.rewardBalanceOf(key(0x44)),
@@ -174,7 +192,7 @@ final class Regression_led6_unregistered_reward_to_treasury {
   void expiredProposalDepositToRegisteredAccountIsCreditedNotTreasury() {
     LedgerState s = new LedgerState();
     s.seedPots(new Pots(1_000L, 0L, 0L));
-    s.seedSnapshots(EMPTY, EMPTY, EMPTY, 100L);
+    s.seedSnapshots(EMPTY, EMPTY, EMPTY, EPOCH_0);
     s.applyStakeCerts(register(key(0x44))); // stays registered
 
     var id = new Governance.GovActionId(filled(32, 0x02), 0);
@@ -183,9 +201,12 @@ final class Regression_led6_unregistered_reward_to_treasury {
             id,
             new Governance.ProposalProcedure(
                 500L, rewardAccount(0x44), new Governance.GovAction.InfoAction())),
-        Map.of(id, 100L));
+        Map.of(id, EXPIRES_AFTER));
 
-    s.tickEpoch(); // enter epoch 101
+    s.tickEpoch(); // enter 101 — one boundary short of the removal
+    assertEquals(0L, s.rewardBalanceOf(key(0x44)), "not credited one boundary early");
+
+    s.tickEpoch(); // enter 102 — the completed epoch (101) > expiresAfter ⇒ expire + return
     assertEquals(
         500L, s.rewardBalanceOf(key(0x44)), "registered return account is credited the deposit");
     assertEquals(

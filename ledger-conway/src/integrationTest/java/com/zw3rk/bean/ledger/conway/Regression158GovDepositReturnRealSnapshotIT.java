@@ -40,14 +40,22 @@ import org.junit.jupiter.api.Timeout;
  * deposit return). At epoch 1330 the on-chain credential {@code 104b7df2…} still has its {@code
  * TreasuryWithdrawals} action tabled (deposit 100,000,000,000 = 100k ADA; proposed epoch 1303,
  * {@code gasExpiresAfter = 1303 + govActionLifetime(30) = 1333}). cardano-ledger removes a gov
- * action — and returns its deposit — when {@code gasExpiresAfter < currentEpoch} ({@code
- * Ratify.hs:340}), i.e. <b>entering epoch 1334</b>, with the return applied <em>after</em> SNAP
- * ({@code Epoch.hs}: SNAP precedes {@code returnProposalDeposits}). The fix must return that
- * deposit to 104b7df2's reward balance entering epoch 1334 — exactly the {@code ~100,000,000,000}
+ * action — and returns its deposit — when {@code gasExpiresAfter < reCurrentEpoch} ({@code
+ * Conway/Rules/Ratify.hs:357}, cardano-ledger {@code 9edd1c66}), and {@code reCurrentEpoch} is the
+ * epoch that just <b>completed</b>, one behind the boundary being entered: {@code
+ * setFreshDRepPulsingState eNo} builds the pulser at the boundary <em>into</em> {@code eNo} with
+ * {@code dpCurrentEpoch = epochNo} ({@code Conway/Rules/Epoch.hs:372}) and it is consumed one
+ * boundary later, supplying {@code reCurrentEpoch = dpCurrentEpoch} ({@code
+ * Governance/DRepPulser.hs:404}). So removal is at the boundary entering {@code expiresAfter + 2} =
+ * <b>epoch 1335</b> ({@code 1333 < reCurrentEpoch 1334}), with the return applied <em>after</em>
+ * SNAP ({@code Epoch.hs}: SNAP precedes {@code returnProposalDeposits}). The fix must return that
+ * deposit to 104b7df2's reward balance entering epoch 1335 — exactly the {@code ~100,000,000,000}
  * that pool1397kpa7's σ was short of canonical at epoch 1337 (the reject gap was {@code
- * 100,000,271,293}). (Koios labels this action {@code expired_epoch=1334} — matching the ledger
- * removal — and {@code dropped_epoch=1335}, a db-sync reward-visibility lag, <em>not</em> the
- * ledger removal epoch.)
+ * 100,000,271,293}); post-SNAP at 1335, it first reaches a frozen σ at 1337, the epoch of the
+ * reject. (Koios's {@code dropped_epoch=1335} is the ledger removal; its {@code
+ * expired_epoch=1334} is the epoch after {@code gasExpiresAfter}, one <em>before</em> the removal
+ * boundary. An earlier revision of this file had the two the other way round — asserting 1334 and
+ * dismissing 1335 as a db-sync lag — which is the same off-by-one the production fix corrected.)
  *
  * <p>This is the real-data counterpart to the synthetic {@code
  * Regression_158_gov_deposit_refund_sigma}: the synthetic test proves the mechanism with a
@@ -77,6 +85,16 @@ final class Regression158GovDepositReturnRealSnapshotIT {
 
   /** The deposit locked by 104b7df2's TreasuryWithdrawals action (old Preview govActionDeposit). */
   private static final long GOV_ACTION_DEPOSIT = 100_000_000_000L;
+
+  /** {@code gasExpiresAfter} of that action: proposed epoch 1303 + govActionLifetime 30. */
+  private static final long EXPIRES_AFTER = 1303L + 30L;
+
+  /**
+   * The boundary the deposit comes back at: {@code expiresAfter + 2} = 1335 — the removal test
+   * {@code gasExpiresAfter < reCurrentEpoch} runs against the epoch that just completed (class
+   * javadoc). This is Koios's {@code dropped_epoch} for the action.
+   */
+  private static final long RETURN_EPOCH = EXPIRES_AFTER + 2L;
 
   @Test
   @Timeout(180)
@@ -127,7 +145,7 @@ final class Regression158GovDepositReturnRealSnapshotIT {
     long poolSigma0 = ls.liveDelegatedStake(POOL_1397KPA7);
 
     // Tick (null reward update — so a reward change can ONLY be a deposit return) across the
-    // boundaries through entering epoch 1336 (well past the return, within the σ(1337) window).
+    // boundaries through entering epoch 1336 (one past RETURN_EPOCH, within the σ(1337) window).
     // Record the per-epoch reward delta for 104b7df2.
     Map<Long, Long> credDeltaByEpoch = new TreeMap<>();
     Map<Long, Long> poolDeltaByEpoch = new TreeMap<>();
@@ -155,17 +173,21 @@ final class Regression158GovDepositReturnRealSnapshotIT {
         poolSigma0, poolSigma1, poolSigma1 - poolSigma0, poolDeltaByEpoch);
 
     // The decisive assertion: the real TreasuryWithdrawals deposit (100k ADA) is returned to
-    // 104b7df2's reward balance entering epoch 1334 (gasExpiresAfter 1333 < currentEpoch 1334,
-    // Ratify.hs:340) — exactly the ~100k pool1397kpa7's σ was short of canonical at epoch 1337.
+    // 104b7df2's reward balance entering RETURN_EPOCH = expiresAfter + 2 = 1335 (gasExpiresAfter
+    // 1333 < reCurrentEpoch 1334, Conway/Rules/Ratify.hs:357) — exactly the ~100k pool1397kpa7's σ
+    // was short of canonical at epoch 1337.
     assertEquals(
         GOV_ACTION_DEPOSIT,
-        credDeltaByEpoch.getOrDefault(1334L, 0L),
-        "104b7df2's 100k-ADA gov-action deposit is returned to its reward entering epoch 1334");
+        credDeltaByEpoch.getOrDefault(RETURN_EPOCH, 0L),
+        "104b7df2's 100k-ADA gov-action deposit is returned to its reward entering epoch "
+            + RETURN_EPOCH);
     // It flows into pool1397kpa7's σ at the same boundary (closing the 4,411,744 reject gap).
     assertTrue(
-        poolDeltaByEpoch.getOrDefault(1334L, 0L) >= GOV_ACTION_DEPOSIT,
-        "pool1397kpa7's σ rises by at least the returned deposit entering epoch 1334; got "
-            + poolDeltaByEpoch.getOrDefault(1334L, 0L));
+        poolDeltaByEpoch.getOrDefault(RETURN_EPOCH, 0L) >= GOV_ACTION_DEPOSIT,
+        "pool1397kpa7's σ rises by at least the returned deposit entering epoch "
+            + RETURN_EPOCH
+            + "; got "
+            + poolDeltaByEpoch.getOrDefault(RETURN_EPOCH, 0L));
     // And the return happens exactly once across the whole window (no double-return, no drift).
     assertEquals(
         GOV_ACTION_DEPOSIT,

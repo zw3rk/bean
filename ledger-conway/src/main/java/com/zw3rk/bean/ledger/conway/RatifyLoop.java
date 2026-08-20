@@ -93,7 +93,11 @@ public final class RatifyLoop {
    * @param ordered the tabled proposals in ratification order
    * @param pparams the served PParams positional array at the epoch boundary
    * @param enacted the per-purpose enacted-action-id chain at the epoch boundary
-   * @param currentEpoch the epoch the boundary is entering
+   * @param currentEpoch upstream's {@code reCurrentEpoch} — the epoch that just <b>completed</b>,
+   *     one behind the boundary being entered (the RatifyEnv comes from a pulser built at the
+   *     boundary into {@code eNo} and consumed one boundary later; cardano-ledger {@code 9edd1c66},
+   *     {@code Conway/Rules/Epoch.hs:372} + {@code Governance/DRepPulser.hs:404}). Callers at an
+   *     epoch boundary must pass {@code enteringEpoch - 1}.
    * @param committee the committee status for the epoch
    * @param dvtOf decode the DRep voting thresholds from a (possibly mid-epoch-updated) pparams
    * @param pvtOf decode the pool voting thresholds from a (possibly mid-epoch-updated) pparams

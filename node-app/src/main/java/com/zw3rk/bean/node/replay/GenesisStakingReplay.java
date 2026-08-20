@@ -288,7 +288,16 @@ public final class GenesisStakingReplay {
    * the cert begins from.
    */
   private CommitteeState liveCommittee() {
-    long epoch = ledgerState.currentEpoch();
+    // BEAN-AR2-20260818-10: the COMPLETED epoch, not the entering one. This is upstream's committee
+    // term rule, evaluated against `reCurrentEpoch`, which lags the boundary being entered by one —
+    // the pulser that supplies it is created at the boundary INTO eNo (Conway/Rules/Epoch.hs:372)
+    // and consumed one boundary later (DRepPulser.hs:404). runEnactment is called with
+    // ledgerState.currentEpoch() immediately after tickEpoch, so that value IS the entering epoch.
+    //
+    // The sibling sites (SnapshotGovStateLoader.buildInputs, LedgerAccountingGovernanceState.inputs)
+    // were corrected with the rest of the family; this genesis-replay path was missed, and retired
+    // the genesis committee one boundary early — after which no committee-gated action can ratify.
+    long epoch = ledgerState.currentEpoch() - 1;
     List<CommitteeMember> members = new ArrayList<>(committeeMembers.size());
     for (Map.Entry<Credential, Long> e : committeeMembers.entrySet()) {
       boolean active = e.getValue() >= epoch; // term not yet expired

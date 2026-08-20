@@ -150,7 +150,18 @@ public final class GovernanceEnactment {
         proposals,
         pparams,
         enacted,
-        currentEpoch,
+        // BEAN-AR2-20260818-10: RATIFY runs against `reCurrentEpoch`, which is the epoch that just
+        // COMPLETED — one behind the boundary being entered. The RatifyEnv comes from a pulser that
+        // `setFreshDRepPulsingState eNo` creates at the boundary INTO eNo with `dpCurrentEpoch =
+        // epochNo` (Conway/Rules/Epoch.hs:372, Governance.hs), and which is consumed one boundary
+        // later, supplying `reCurrentEpoch = dpCurrentEpoch` (DRepPulser.hs:404).
+        //
+        // Feeding the entering epoch expired every tabled action one boundary early. Upstream's own
+        // end-to-end test pins both directions: with govActionLifetime = 4, a proposal is STILL
+        // present after `passNEpochs 5` and gone only after one more — its comment reads
+        // `-- + 2 epochs to pass to get the desired effect` (Imp/EpochSpec.hs, "Proposals survive
+        // multiple epochs without any activity"). Removal is at P + lifetime + 2.
+        currentEpoch - 1,
         status,
         pp -> RatifyThresholds.decode(pp).dRep(),
         pp -> RatifyThresholds.decode(pp).pool(),

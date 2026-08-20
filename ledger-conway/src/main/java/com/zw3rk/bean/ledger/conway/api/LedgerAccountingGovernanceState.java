@@ -558,6 +558,13 @@ final class LedgerAccountingGovernanceState {
   }
 
   private Optional<Inputs> inputs(LedgerState ledger, byte[] rawProtocol, long epoch) {
+    // BEAN-AR2-20260818-10: `epoch` is the epoch being ENTERED, and it serves two different jobs
+    // here. The stake snapshot is keyed by the entering epoch and stays as-is. The RATIFY rules
+    // below — committee term and DRep expiry — are upstream `reCurrentEpoch` comparisons, and
+    // `reCurrentEpoch` is the epoch that just COMPLETED (the pulser is created at the boundary into
+    // eNo and consumed one boundary later; Conway/Rules/Epoch.hs:372, DRepPulser.hs:404). Mixing the
+    // two is what made bean expire governance state one boundary early.
+    long ratifyEpoch = epoch - 1;
     var poolDistribution = ledger.poolDistributionForEpoch(epoch);
     if (poolDistribution.isEmpty()) {
       return Optional.empty();
@@ -567,7 +574,7 @@ final class LedgerAccountingGovernanceState {
         .orElseThrow()
         .pools()
         .forEach(pool -> poolStakes.put(Credential.keyHash(pool.poolId()), pool.totalStake()));
-    CommitteeState committee = committeeState(epoch, committeeMinSize(rawProtocol));
+    CommitteeState committee = committeeState(ratifyEpoch, committeeMinSize(rawProtocol));
     ensureProposalExpiries();
     if (seededDrepDistribution == null) {
       return Optional.of(
@@ -575,7 +582,7 @@ final class LedgerAccountingGovernanceState {
               voteDelegation,
               ledger::setSnapshotStakeOf,
               poolStakes,
-              credential -> drepExpired(credential, epoch),
+              credential -> drepExpired(credential, ratifyEpoch),
               committee,
               action -> proposalExpiry.get(action)));
     }
@@ -589,7 +596,7 @@ final class LedgerAccountingGovernanceState {
     return Optional.of(
         new Inputs(
             seededDrepDistribution,
-            credential -> drepExpired(credential, epoch),
+            credential -> drepExpired(credential, ratifyEpoch),
             pools,
             totalActiveStake,
             committee,
