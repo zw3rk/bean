@@ -124,19 +124,21 @@ public final class LeiosProducerService {
    * {@code committeeState} snapshot is stable for the whole operation, so the operation is
    * linearizable against refreshes.
    *
-   * <p><b>Acquired PER VOTE, never around a batch.</b> The lock is FAIR, so a waiting refresh blocks
-   * new readers; a batch-scoped read lock would therefore stall an epoch boundary behind a queue of
-   * BLS pairings.
+   * <p><b>PEER-vote intake locks per vote, never around a batch.</b> The lock is FAIR, so a waiting
+   * refresh blocks new readers, and a whole remote {@code MsgLeiosVotes} batch behind one hold would
+   * stall an epoch boundary for a peer-chosen number of BLS pairings. {@link #tryVoteRespin} is the
+   * deliberate exception: it holds ONE read lock from seat selection through publication, because a
+   * vote names its seat by index and the committee that assigned the index must still be the one in
+   * force when the bytes leave. Its span is bounded by THIS bean's own pools, not by a peer.
    *
-   * <p><b>LOCK ORDER: this lock → an {@link RbContext} monitor, NEVER the reverse.</b> Nothing
-   * inside {@code RbContext} takes this lock.
-   *
-   * <p>One further edge, from the live wiring: {@code LeiosRelayStore.putVotes} is {@code
-   * synchronized} and re-enters {@link #onDemoVotes} through its vote observer, so a thread that
-   * published a vote while holding the read lock would hold {read lock, store monitor} while a
-   * follow thread holds {store monitor} and waits for the read lock behind a queued refresh — a
-   * three-way deadlock. {@link #tryVoteRespin} therefore diffuses AFTER releasing the lock; see the
-   * comment there.
+   * <p><b>LOCK ORDER: this lock → an {@link RbContext} monitor, and this lock → the {@code
+   * LeiosRelayStore} monitor. NEVER the reverse.</b> Nothing inside {@code RbContext} takes this
+   * lock. The store edge is only safe because {@code LeiosRelayStore.putVotes} invokes its vote
+   * observer OFF the store monitor; while it did not, publishing under the read lock closed a
+   * three-way cycle (caster: {read lock} → store monitor; follow thread: {store monitor} → read
+   * lock, queued behind the refresh) that wedged voting permanently. The observer re-enters {@link
+   * #onDemoVotes} on the publishing thread; a reentrant READ acquisition succeeds even with a writer
+   * queued, so that re-entry cannot self-deadlock.
    */
   private final java.util.concurrent.locks.ReentrantReadWriteLock committeeLifecycle =
       new java.util.concurrent.locks.ReentrantReadWriteLock(true);
@@ -1511,6 +1513,17 @@ public final class LeiosProducerService {
   }
 
   /**
+   * How many threads are queued on {@link #committeeLifecycle}. Package-private purely as a test
+   * seam, and it exists to make a lifecycle test DETERMINISTIC rather than timed: a refresh that
+   * cannot proceed is queued (a fair writer enqueues the moment a reader holds the lock), and a
+   * refresh that can proceed acquires without ever enqueueing — so "has the refresh been shut out?"
+   * is answerable exactly, with no sleep and no timing window.
+   */
+  int lifecycleQueueLength() {
+    return committeeLifecycle.getQueueLength();
+  }
+
+  /**
    * The per-slot vote pulse (WP5): run the respin vote gate against {@code now} AND sweep every
    * live announcing-RB context whose vote deadline has passed, classifying a missed window ONCE —
    * tip-not-announcer / announced-but-no-closure / closure-but-window-missed — into the 🌿 status
@@ -1944,21 +1957,34 @@ public final class LeiosProducerService {
       ctx.noLocalSeatObserved = true; // truthful classification — every earlier gate passed
       return;
     }
-    // Diffusion is deferred out of the locked region: LeiosRelayStore.putVotes is synchronized and
-    // re-enters onDemoVotes through its vote observer (FullNodeMain wires exactly that), so calling
-    // it under the read lock would hold {read lock, store monitor} while a follow thread holds the
-    // store monitor and waits for the read lock behind a queued refresh. Diffusing after the lock
-    // is released costs nothing a peer can observe — a vote binds only the RB hash, and the wire is
-    // asynchronous anyway.
+    // ONE read-lock hold, from seat selection THROUGH publication. A vote names its seat by index,
+    // so the committee that assigned the index and the committee in force when the bytes leave must
+    // be the same one — otherwise a refresh landing in between puts `[rb, seat_under_g, sig]` on the
+    // wire while g+1 is in force. A peer on g+1 fails verification at that seat, recovers the signer
+    // at its true seat when the two stakes are within the 1% σ-drift tolerance, credits the
+    // recovered signer but keeps the OBSOLETE bit, and dedups the later correct vote by signer
+    // identity — so past τ the certificate's bitfield names a key that did not sign. Publishing
+    // outside the lock was the one deviation from this design; it is not a safe one.
+    //
+    // Publishing under the read lock is only possible because LeiosRelayStore.putVotes no longer
+    // invokes its vote observer under the store monitor. While it did, this hold closed a
+    // three-way cycle (caster: {read lock} → store monitor; follower: {store monitor} → read lock,
+    // queued behind a fair writer) and wedged voting permanently. The observer re-enters
+    // onDemoVotes on THIS thread, whose reentrant read acquisition succeeds even with a refresh
+    // queued, and the re-offered own votes are deduped by the tally.
+    //
+    // The cost is bounded and accepted: a refresh waits at most one tick's casting — this bean's
+    // own pools, one BLS signature and one tally offer each. That is a latency the epoch boundary
+    // absorbs. (onDemoVotes still locks PER VOTE, because a remote MsgLeiosVotes batch is bounded
+    // by the peer, not by us.)
     List<DemoLeiosNotify.Vote> toDiffuse = new ArrayList<>(localPoolIds.size());
-    // Iterate this bean's CONFIGURED pools, and resolve each against the committee in force inside
-    // the lock: an outer snapshot of localPools() would be exactly the stale capture the generation
-    // ordering exists to reject.
-    for (byte[] poolId : localPoolIds) {
-      String poolHex = hex(poolId);
-      RbContext.OwnVote outcome;
-      committeeLifecycle.readLock().lock();
-      try {
+    committeeLifecycle.readLock().lock();
+    try {
+      // Iterate this bean's CONFIGURED pools, and resolve each against the committee in force
+      // inside the lock: an outer snapshot of localPools() would be exactly the stale capture the
+      // generation ordering exists to reject.
+      for (byte[] poolId : localPoolIds) {
+        String poolHex = hex(poolId);
         // WP8: vote under the committee IN FORCE (the upstream rule — recomputed from the current
         // ledger state at vote time), so an epoch rotation mid-window signs the seats peers expect.
         CommitteeState current = committeeState;
@@ -1970,7 +1996,7 @@ public final class LeiosProducerService {
         // The at-most-once guard lives INSIDE the context monitor (offerOwnIfFirst) and is scoped
         // to the generation. Checking it out here is what made the reseat repair dead code.
         BigInteger secret = local.get().votingSecretKey();
-        outcome =
+        RbContext.OwnVote outcome =
             ctx.offerOwnIfFirst(
                 current,
                 poolHex,
@@ -1979,30 +2005,31 @@ public final class LeiosProducerService {
                         ctx.rbHash,
                         voterId.getAsInt(),
                         BlsVote.signDemoVote(secret, LeiosVoteTally.preimage(ctx.rbHash))));
-      } finally {
-        committeeLifecycle.readLock().unlock();
-      }
-      if (outcome.cast() == null) {
-        continue; // already cast under this generation, or the tally refused the vote
-      }
-      votesCast.incrementAndGet();
-      ctx.votedLocally = true;
-      // Vote-ledger: one cast event per (pool seat, RB) — the row's seats_signed counter.
-      voteAccounting.onVoteCast(ctx.rbHash, outcome.cast().voterId());
-      toDiffuse.add(outcome.cast());
-      System.out.printf(
-          "🗳 vote cast pool=%s seat=%d rb=%s (announce slot %d, now %d)%n",
-          shortHex(poolId), outcome.cast().voterId(), shortHex(ctx.rbHash), ctx.announceSlot, now);
-      if (outcome.newQuorum()) {
-        long n = certsFinalized.incrementAndGet();
+        if (outcome.cast() == null) {
+          continue; // already cast under this generation, or the tally refused the vote
+        }
+        votesCast.incrementAndGet();
+        ctx.votedLocally = true;
+        // Vote-ledger: one cast event per (pool seat, RB) — the row's seats_signed counter.
+        voteAccounting.onVoteCast(ctx.rbHash, outcome.cast().voterId());
+        toDiffuse.add(outcome.cast());
         System.out.printf(
-            "🌿 Leios quorum cert #%d ready for RB %s (our vote completed quorum)%n",
-            n, shortHex(ctx.rbHash));
+            "🗳 vote cast pool=%s seat=%d rb=%s (announce slot %d, now %d)%n",
+            shortHex(poolId), outcome.cast().voterId(), shortHex(ctx.rbHash), ctx.announceSlot,
+            now);
+        if (outcome.newQuorum()) {
+          long n = certsFinalized.incrementAndGet();
+          System.out.printf(
+              "🌿 Leios quorum cert #%d ready for RB %s (our vote completed quorum)%n",
+              n, shortHex(ctx.rbHash));
+        }
       }
-    }
-    LeiosRelayStore ds = this.demoStore;
-    if (ds != null && !toDiffuse.isEmpty()) {
-      ds.putVotes(toDiffuse); // diffuse over the demo wire (one MsgLeiosVotes batch)
+      LeiosRelayStore ds = this.demoStore;
+      if (ds != null && !toDiffuse.isEmpty()) {
+        ds.putVotes(toDiffuse); // diffuse over the demo wire (one MsgLeiosVotes batch)
+      }
+    } finally {
+      committeeLifecycle.readLock().unlock();
     }
   }
 
