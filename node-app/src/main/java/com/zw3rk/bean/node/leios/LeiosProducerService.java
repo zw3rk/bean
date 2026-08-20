@@ -1295,16 +1295,46 @@ public final class LeiosProducerService {
 
   /**
    * Compare {@code candidate} against the committee in force, and on an effective change stamp it,
-   * install it and advance EVERY live context onto it. Returns the installed state, or {@code null}
-   * for a no-op. <b>Called with {@link #committeeLifecycle}'s write lock held</b> — the swap and the
-   * rebinding are one indivisible act.
+   * install it and advance EVERY live context onto it. Returns the state installed by an EFFECTIVE
+   * change, or {@code null} for a no-op (which still installs a re-labelled state when only the
+   * epoch moved — see below). <b>Called with {@link #committeeLifecycle}'s write lock held</b> — the
+   * swap, the relabel and the rebinding are each one indivisible act.
+   *
+   * <p><b>Three outcomes, not two.</b>
+   *
+   * <ol>
+   *   <li><b>Nothing moved at all</b> — same committee, same epoch. Keep the existing object
+   *       untouched.
+   *   <li><b>Only the epoch moved</b> — the boundary re-derived a byte-identical committee, which is
+   *       the ordinary case on a stable network. Install a state carrying the NEW epoch and re-label
+   *       every live context onto it, but PRESERVE the generation and everything stamped with it:
+   *       the seats, keys, weights and denominator are identical, so the tallies, the assembled
+   *       certificates and the local-vote guards are all exactly as valid as they were a moment ago
+   *       and discarding them is needless churn — on a vote window that straddles the boundary it
+   *       would throw away votes already counted and make bean sign a duplicate. Leaving the OLD
+   *       epoch label inside a live context is not an option either: the context would be internally
+   *       contradictory, and every operation in the new epoch would be refused by a committee that
+   *       is in fact correct.
+   *   <li><b>The committee itself moved</b> — advance the generation and replace every context, the
+   *       existing behaviour, unchanged.
+   * </ol>
    */
   private CommitteeState considerCandidate(CommitteeState current, CommitteeState candidate) {
     if (sameEffectiveState(current, candidate)) {
-      // A no-op is still a SUCCESSFUL re-derivation: the join worked and the committee it produced
-      // matches the one in force. Keep the EXISTING object — and therefore its generation — so no
-      // context is disturbed and no in-flight tally is thrown away.
-      return null;
+      if (current.sourceEpoch() == candidate.sourceEpoch()) {
+        // A no-op is still a SUCCESSFUL re-derivation: the join worked and the committee it
+        // produced matches the one in force. Keep the EXISTING object — and therefore its
+        // generation — so no context is disturbed and no in-flight tally is thrown away.
+        return null;
+      }
+      // Same committee, NEW epoch: re-label rather than replace. The generation is deliberately
+      // carried over, so this is not an ordering event and no context is advanced.
+      CommitteeState relabelled = current.withSourceEpoch(candidate.sourceEpoch());
+      this.committeeState = relabelled;
+      for (RbContext ctx : byRbHash.values()) {
+        ctx.relabelEpoch(relabelled);
+      }
+      return null; // nothing a VOTE depends on changed — the caller must not report a swap
     }
     // Math.incrementExact, not ++: a wrapped generation would make an older committee compare as
     // newer and re-open every ordering defect at once. Fail closed instead — at one refresh per
@@ -1461,9 +1491,10 @@ public final class LeiosProducerService {
   /** One-line committee summary, shared by build + refresh logging. */
   private static void logCommittee(String label, CommitteeState state, LeiosParams params) {
     System.out.printf(
-        "🌿 %s: generation %d, committee size %d (σ_c=%d/%d, τ=%d/%d), %d local committee"
+        "🌿 %s: epoch %d, generation %d, committee size %d (σ_c=%d/%d, τ=%d/%d), %d local committee"
             + " pool(s), S_EB-tx=%d B%n",
         label,
+        state.sourceEpoch(),
         state.generation(),
         state.committee().size(),
         params.sigmaCNum(),
@@ -2034,41 +2065,40 @@ public final class LeiosProducerService {
    * Dijkstra forge extending {@code parentHash} at {@code slot}: the encoded {@code
    * [signers_bitfield, aggregate]} cert iff (a) the parent IS an announcing RB we observed, (b)
    * {@code slot − parentSlot > } {@link LeiosParams#MIN_CERTIFICATION_GAP}, (c) the announced EB's
-   * closure is held, and (d) the τ-weight cert is assembled <b>under the committee generation in
-   * force</b>; else empty (⇒ a nil cert slot, a plain RB).
+   * closure is held, (d) the τ-weight cert is assembled <b>under the committee generation in
+   * force</b>, and (e) that committee was derived <b>for the epoch {@code slot} falls in</b>; else
+   * empty (⇒ a nil cert slot, a plain RB).
+   *
+   * <p><b>(e) is THE INVARIANT</b> (see {@link CommitteeState}), and it is what the generation
+   * cannot express. {@code LeiosCommitteeRefresher} is driven by a 15-second poll of the tracker's
+   * epoch, so for up to a whole poll interval after an epoch boundary the committee "in force" is
+   * the PREVIOUS epoch's, and nothing about that state is inconsistent. Win a leader slot in the
+   * new epoch inside that window and the old epoch's certificate goes into the block with {@code
+   * leios_certified=true}; peers validate it against the NEW epoch's committee, reject the block,
+   * and the leader slot is lost. The lifecycle lock reports the whole sequence as perfectly
+   * linearizable — which is precisely why a generation check cannot catch it.
    *
    * <p><b>Linearizable at the DECISION point, and only there.</b> The read lock pins the committee
    * generation across the whole decision, so the certificate returned was aggregated under the
    * committee still in force when the decision was taken. It cannot extend further: {@code
    * ForgeLoop} keeps these bytes and assembles the body afterwards, so a refresh landing in between
-   * still yields a block carrying the previous committee's certificate, which every peer on the new
-   * one rejects. The cost is one lost leader slot.
+   * still yields a block carrying the previous committee's certificate.
    *
-   * <p><b>Why that residue is left open, and what would actually close it.</b> The decision-to-
-   * assembly gap is straight-line code with no lock, no I/O and no mempool snapshot (a certifying RB
-   * carries an empty tx list, so the body supplier is not even consulted) — nanoseconds. It is not
-   * the widest window on this path, and it is not even close:
+   * <p><b>Why that residue is left open.</b> The decision-to-assembly gap is straight-line code with
+   * no lock, no I/O and no mempool snapshot (a certifying RB carries an empty tx list, so the body
+   * supplier is not even consulted) — nanoseconds, and dwarfed by the assembly-to-validation path
+   * (body hash, header, KES signature, store, diffusion, transit, peer validation: milliseconds at
+   * least), which no lease could close either. A closeable lease would mean holding a FAIR read lock
+   * across block assembly and giving {@code ForgeLoop} a new late-drop path; it buys the narrowest
+   * of the windows and complicates the forge protocol to do it. The refresher-lag window, which was
+   * roughly ten orders of magnitude wider, is closed by (e) rather than by a lease — and (e) closes
+   * it for a refresh that has not happened at all, which no lock can.
    *
-   * <ul>
-   *   <li><b>Assembly to validation</b> — body hash, header, KES signature, store, diffusion,
-   *       transit, peer validation: milliseconds at least. A lease held to assembly does nothing
-   *       about it.
-   *   <li><b>Refresher lag</b> — {@code LeiosCommitteeRefresher} is driven by a 15-second poll of
-   *       the tracker's epoch, so for up to a poll interval after an epoch boundary the committee
-   *       "in force" is the PREVIOUS epoch's. Certifying then is wrong in exactly the same way, and
-   *       this lock reports it as perfectly linearizable. Roughly ten orders of magnitude wider than
-   *       the gap a lease would close.
-   * </ul>
-   *
-   * <p>So a closeable lease on {@code LeiosCertifySource} — which would also mean holding a FAIR
-   * read lock across block assembly, and giving {@code ForgeLoop} a new late-drop path whose
-   * fallback is an empty non-announcing block — buys the smallest of the three and complicates the
-   * forge protocol to do it. The correct fix is to bind the decision to the FORGED SLOT'S EPOCH
-   * rather than to whatever generation happens to be installed: refuse to certify unless the
-   * committee in force was derived for the epoch of {@code slot}. That subsumes all three windows
-   * and needs an epoch on the refresh input, which {@link #refreshCommittee} does not have today. It
-   * is deliberately NOT done here; this comment is the record of why, not a claim that the residue
-   * is harmless.
+   * <p>What (e) still cannot see is a committee whose epoch label is right and whose CONTENT is
+   * stale: if the refresher never runs, the boot committee keeps epoch E's label forever and (e)
+   * simply refuses every slot outside epoch E. That fails CLOSED (no certificate, a plain RB), which
+   * is the safe direction, and the bounded-retry suspension of {@code BEAN-ADR-20260817-10} is what
+   * makes the operator aware of it.
    */
   public Optional<byte[]> certifyFor(long slot, byte[] parentHash, long parentSlot) {
     long gap = slot - parentSlot;
@@ -2077,9 +2107,13 @@ public final class LeiosProducerService {
     boolean announcer;
     boolean closure;
     boolean certReady;
+    boolean epochOk;
     committeeLifecycle.readLock().lock();
     try {
-      long generation = committeeState.generation();
+      CommitteeState inForce = committeeState;
+      long generation = inForce.generation();
+      // THE INVARIANT: the committee may only speak for slots inside the epoch it was derived for.
+      epochOk = inForce.sourceEpoch() == slotToEpoch.applyAsLong(slot);
       RbContext ctx = byRbHash.get(hex(parentHash));
       announcer = ctx != null;
       boolean gapOk = gap > LeiosParams.MIN_CERTIFICATION_GAP;
@@ -2107,6 +2141,17 @@ public final class LeiosProducerService {
         // decision — a plain RB — and both are recoverable; embedding a superseded cert is not.
         reason = "no-cert-ready";
         result = Optional.empty();
+      } else if (!epochOk) {
+        // The committee in force was derived for another epoch, so its seat table is not the one a
+        // peer validating a block at THIS slot uses. The certificate itself is untouched and stays
+        // perfectly good for its own epoch — it is only refused here. Checked LAST so the earlier,
+        // more specific skip reasons are not masked by it on a slot that could not certify anyway.
+        reason =
+            "committee-epoch="
+                + inForce.sourceEpoch()
+                + "!=slot-epoch="
+                + slotToEpoch.applyAsLong(slot);
+        result = Optional.empty();
       } else {
         reason = "EMBED";
         result = cert;
@@ -2128,8 +2173,16 @@ public final class LeiosProducerService {
     }
     System.out.printf(
         "🏅 certify-decision: slot=%d parent=%s parentSlot=%d gap=%d announcer=%s closure=%s"
-            + " cert-ready=%s → %s%n",
-        slot, shortHex(parentHash), parentSlot, gap, announcer, closure, certReady, reason);
+            + " cert-ready=%s epoch-ok=%s → %s%n",
+        slot,
+        shortHex(parentHash),
+        parentSlot,
+        gap,
+        announcer,
+        closure,
+        certReady,
+        epochOk,
+        reason);
     return result;
   }
 
@@ -2196,6 +2249,20 @@ public final class LeiosProducerService {
     List<DemoLeiosNotify.Vote> toDiffuse = new ArrayList<>(localPoolIds.size());
     committeeLifecycle.readLock().lock();
     try {
+      // THE INVARIANT, on the CASTING side (see CommitteeState). A vote names its seat by INDEX,
+      // and the seat table is only the network's for the epoch it was computed for: seats are
+      // ordered by descending stake and stake moves at every boundary. So voting under a committee
+      // derived for another epoch is the same wrong-seat error as certifying under one, a message
+      // earlier — a peer on the current epoch resolves the index to a different pool's key.
+      //
+      // This is the SAME 15-second refresher-poll window certifyFor closes: for up to a poll
+      // interval after a boundary the committee in force is the previous epoch's, and every gate
+      // above this one passes. Checked inside the read lock, which is where the committee that
+      // chooses the seat is pinned — a check outside it could be overtaken by a refresh before the
+      // seat is resolved.
+      if (committeeState.sourceEpoch() != slotToEpoch.applyAsLong(now)) {
+        return;
+      }
       // Iterate this bean's CONFIGURED pools, and resolve each against the committee in force
       // inside the lock: an outer snapshot of localPools() would be exactly the stale capture the
       // generation ordering exists to reject.

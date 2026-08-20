@@ -147,6 +147,18 @@ final class Regression_adr10_stale_w32_committee_bounded_retry {
       tip.set(rbHash);
     }
 
+    /**
+     * The first slot of {@code epoch} under {@link LeiosTestStake#DEVNET_EPOCHS}.
+     *
+     * <p>A committee may only vote for slots inside the epoch it was derived for, so a vote cast
+     * after a refresh for epoch E has to happen at a slot in epoch E. Before the epoch binding
+     * existed the fixture's epoch numbers and its slot numbers were unrelated counters; they are
+     * the same axis now, and the test says so rather than happening to agree.
+     */
+    static long firstSlotOf(long epoch) {
+      return epoch * 86_400L;
+    }
+
     /** Announce + tick inside the vote window; returns how many votes have been cast in total. */
     int announceAndTick(int seed, long slot) {
       announceAtTip(rb(seed), slot);
@@ -273,7 +285,10 @@ final class Regression_adr10_stale_w32_committee_bounded_retry {
     assertTrue(
         h.svc.committeeSize() > committeeBefore,
         "the refresh actually landed (p2 joined the committee)");
-    assertEquals(2, h.announceAndTick(7, 7000), "and bean votes again");
+    // In a slot of epoch 500 — the epoch the healed refresh derived the committee for. A vote at
+    // an epoch-0 slot would be refused by the epoch binding, which is a different property.
+    assertEquals(
+        2, h.announceAndTick(7, Harness.firstSlotOf(500) + 100), "and bean votes again");
     assertFalse(h.svc.status().contains("voting=SUSPENDED"), h.svc.status());
   }
 
