@@ -97,10 +97,7 @@ public final class LeiosCommitteeRefresher {
    *     vote</b> (the gate is enforced and the {@code leios_key} join failed). With the gate off it
    *     is always present, so nothing here can change a non-w32 node's behaviour.
    */
-  public void onEpoch(
-      long epoch,
-      Supplier<List<PoolStake>> distribution,
-      Supplier<Optional<List<LeiosBlsStake>>> w32Input) {
+  public void onEpoch(long epoch, Supplier<Optional<List<LeiosBlsStake>>> w32Input) {
     if (!pending(epoch)) {
       return;
     }
@@ -109,7 +106,7 @@ public final class LeiosCommitteeRefresher {
       onSkip(epoch);
       return;
     }
-    if (producer.refreshCommittee(distribution.get(), w32.get())) {
+    if (producer.refreshCommittee(w32.get())) {
       System.out.printf(
           "🌿 Leios committee refreshed at epoch %d — %s%n", epoch, producer.status());
     }

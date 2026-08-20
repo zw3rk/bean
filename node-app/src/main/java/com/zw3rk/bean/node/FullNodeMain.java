@@ -22,7 +22,6 @@ import com.zw3rk.bean.consensus.TPraosVrf;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStakeLoader;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
-import com.zw3rk.bean.consensus.leios.LeiosW32;
 import com.zw3rk.bean.consensus.leios.PoolStake;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
@@ -4479,10 +4478,6 @@ public final class FullNodeMain {
             epoch);
         return null;
       }
-      // The whole devnet's active per-pool stake = the committee candidate set. PoolDistribution
-      // keys pools by their cold-key hash (the same id the genesis + our PoolKeys derive), so it is
-      // directly the (poolId, stake) set LeiosCommittee.select consumes.
-      List<PoolStake> distribution = toPoolStakes(pd.get());
       // This bean's own pool ids — the cold-key Blake2b-224 hashes of each --pool-keys dir.
       List<Path> keyDirs =
           poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
@@ -4502,19 +4497,16 @@ public final class FullNodeMain {
             "🌿 --leios-produce: Leios production disabled — " + badLeiosKey.getMessage());
         return null;
       }
-      // Under the w32 gate a failed leios_key join must NOT be handed on as "no w32 data", which
-      // would silently select the legacy committee (BEAN-ADR-20260817-10).
-      Optional<List<LeiosBlsStake>> w32Input =
-          leiosW32ProducerInput(
-              leiosW32Distribution(tracker, pd.get()), LeiosW32.enforcementConfigured());
+      // A failed leios_key join means the committee cannot be keyed, so there is nothing safe to
+      // vote under (BEAN-ADR-20260817-10). Fail closed.
+      Optional<List<LeiosBlsStake>> w32Input = leiosW32Distribution(tracker, pd.get());
       if (w32Input.isEmpty()) {
         System.err.println(
-            "🌿 --leios-produce: Leios production disabled — the w32 gate is enforced but the"
-                + " leios_key join failed; refusing to vote under the superseded legacy committee");
+            "🌿 --leios-produce: Leios production disabled — the leios_key join failed, so the"
+                + " committee cannot be keyed and this node must not vote");
         return null;
       }
       return LeiosProducerService.build(
-              distribution,
               w32Input.get(),
               credentials.operatorSecretsByPoolIdHex(),
               credentials.localPoolIds(),
@@ -4554,9 +4546,8 @@ public final class FullNodeMain {
    *
    * @return the joined distribution, or {@link Optional#empty()} when the join <b>failed</b>. A
    *     failure is deliberately <em>not</em> flattened to an empty list: {@link
-   *     LeiosProducerService} reads an empty list as "no w32 data available" and selects the legacy
-   *     committee, which under the gate is the fail-open in {@code BEAN-ADR-20260817-10}. {@link
-   *     #leiosW32ProducerInput} decides what a failure means.
+   *     failure means the committee cannot be keyed, so the caller must treat it as "do not vote"
+   *     rather than as an empty committee ({@code BEAN-ADR-20260817-10}).
    */
   private static Optional<List<LeiosBlsStake>> leiosW32Distribution(
       LedgerStateTracker tracker, PoolDistribution pd) {
@@ -4570,52 +4561,7 @@ public final class FullNodeMain {
     }
   }
 
-  /**
-   * What a {@code leios_key} join outcome means for the producer — {@code BEAN-ADR-20260817-10}.
-   *
-   * <p><b>Under the w32 gate a failed join must never fall back to the legacy committee.</b> The
-   * two committees disagree about both things a vote depends on: {@link
-   * com.zw3rk.bean.consensus.leios.LeiosSeatCommittee} orders seats by <em>descending</em> σ
-   * and keys them from each pool's registered {@code leios_key}, while the legacy {@link
-   * com.zw3rk.bean.consensus.leios.LeiosCommittee} orders by ascending weight and derives keys
-   * from the pool id — a derivation upstream <em>deleted</em>. A vote names its seat by index
-   * alone, so falling back re-seats every pool and re-keys every seat while the network is still on
-   * w32: every vote then resolves to the wrong key in both directions, and bean keeps
-   * <em>emitting</em> votes under semantics the network no longer implements. Not voting is
-   * recoverable; voting wrongly is not.
-   *
-   * <p>So under the gate a join failure makes the producer non-voting (empty here ⇒ the caller
-   * refuses to build it, and the refresher keeps the last known-good committee rather than swapping
-   * in a legacy one). With the gate off the value is ignored by {@link LeiosProducerService}
-   * entirely, so an empty list is passed through and behaviour is unchanged.
-   *
-   * <p>Note this is <em>not</em> the same condition as "the joined list is empty". {@link
-   * com.zw3rk.bean.consensus.leios.LeiosBlsStakeLoader#join} emits exactly one entry per
-   * distribution pool, so a genuinely empty join means a genuinely empty distribution — a different
-   * case, handled by {@link LeiosProducerService} itself. Conflating the two is what made the
-   * fail-open invisible.
-   *
-   * @param joined the join outcome — empty means it FAILED
-   * @param w32Enforced {@link com.zw3rk.bean.consensus.leios.LeiosW32#ENFORCE_PROPERTY}
-   * @return the list to hand the producer, or empty when the producer must not vote at all
-   */
-  static Optional<List<LeiosBlsStake>> leiosW32ProducerInput(
-      Optional<List<LeiosBlsStake>> joined, boolean w32Enforced) {
-    if (joined.isPresent()) {
-      return joined;
-    }
-    return w32Enforced ? Optional.empty() : Optional.of(List.of());
-  }
 
-  private static List<PoolStake> toPoolStakes(PoolDistribution pd) {
-    List<PoolStake> distribution = new java.util.ArrayList<>(pd.pools().size());
-    for (PoolDistribution.PoolStake p : pd.pools()) {
-      distribution.add(
-          new PoolStake(
-              p.poolId(), p.totalStake(), p.stakeNumerator(), Math.max(1L, p.stakeDenominator())));
-    }
-    return distribution;
-  }
 
   /**
    * #116 committee freeze fix: a virtual thread that keeps the {@link LeiosProducerService}'s
@@ -4648,13 +4594,7 @@ public final class FullNodeMain {
                     Optional<PoolDistribution> pd = tracker.poolDistributionForEpoch(epoch);
                     if (pd.isPresent() && !pd.get().pools().isEmpty()) {
                       PoolDistribution dist = pd.get();
-                      refresher.onEpoch(
-                          epoch,
-                          () -> toPoolStakes(dist),
-                          () ->
-                              leiosW32ProducerInput(
-                                  leiosW32Distribution(tracker, dist),
-                                  LeiosW32.enforcementConfigured()));
+                      refresher.onEpoch(epoch, () -> leiosW32Distribution(tracker, dist));
                     }
                   }
                 } catch (RuntimeException e) {

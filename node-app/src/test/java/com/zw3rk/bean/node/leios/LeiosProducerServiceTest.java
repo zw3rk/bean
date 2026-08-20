@@ -80,7 +80,12 @@ final class LeiosProducerServiceTest {
 
     Optional<LeiosProducerService> built =
         LeiosProducerService.build(
-            boot, localPoolIds, PARAMS, emptyMempool(), new LeiosProducerStore());
+                  LeiosTestStake.keyed(boot),
+                  LeiosTestStake.operators(localPoolIds),
+                  localPoolIds,
+                  PARAMS,
+                  emptyMempool(),
+                  new LeiosProducerStore());
     assertTrue(built.isPresent(), "a 1-pool bootstrap distribution still builds a producer");
     LeiosProducerService svc = built.get();
 
@@ -92,7 +97,7 @@ final class LeiosProducerServiceTest {
     // The tracker catches up to the tip: all three pools now carry stake.
     List<PoolStake> tip =
         List.of(new PoolStake(p0, 100), new PoolStake(p1, 200), new PoolStake(p2, 300));
-    assertTrue(svc.refreshCommittee(tip), "the committee changed, so the refresh swapped it in");
+    assertTrue(svc.refreshCommittee(LeiosTestStake.keyed(tip)), "the committee changed, so the refresh swapped it in");
 
     assertEquals(3, svc.committeeSize(), "committee now reflects the live tip stake");
     assertEquals(3, svc.localCommitteeCount(), "all three local pools are now committee members");
@@ -109,11 +114,16 @@ final class LeiosProducerServiceTest {
     List<PoolStake> dist = List.of(new PoolStake(p0, 100), new PoolStake(pool(40), 200));
     LeiosProducerService svc =
         LeiosProducerService.build(
-                dist, List.of(p0), PARAMS, emptyMempool(), new LeiosProducerStore())
+                  LeiosTestStake.keyed(dist),
+                  LeiosTestStake.operators(List.of(p0)),
+                  List.of(p0),
+                  PARAMS,
+                  emptyMempool(),
+                  new LeiosProducerStore())
             .orElseThrow();
     assertEquals(2, svc.committeeSize());
 
-    assertFalse(svc.refreshCommittee(dist), "re-observing the same stake must not churn");
+    assertFalse(svc.refreshCommittee(LeiosTestStake.keyed(dist)), "re-observing the same stake must not churn");
     assertEquals(2, svc.committeeSize(), "committee unchanged");
   }
 
@@ -125,14 +135,15 @@ final class LeiosProducerServiceTest {
     byte[] p0 = pool(0);
     LeiosProducerService svc =
         LeiosProducerService.build(
-                List.of(new PoolStake(p0, 100)),
-                List.of(p0),
-                PARAMS,
-                emptyMempool(),
-                new LeiosProducerStore())
+                  LeiosTestStake.keyed(List.of(new PoolStake(p0, 100))),
+                  LeiosTestStake.operators(List.of(p0)),
+                  List.of(p0),
+                  PARAMS,
+                  emptyMempool(),
+                  new LeiosProducerStore())
             .orElseThrow();
 
-    assertFalse(svc.refreshCommittee(List.of()), "an empty distribution is a no-op");
+    assertFalse(svc.refreshCommittee(LeiosTestStake.keyed(List.of())), "an empty distribution is a no-op");
     assertEquals(1, svc.committeeSize(), "the committee is preserved, not wiped");
     assertTrue(svc.committeeContains(p0));
   }

@@ -116,11 +116,12 @@ final class LeiosProducerServiceAnnounceTest {
     Mempool mempool = armedMempool(filled(32, 0x0A), filled(32, 0x0B));
     LeiosProducerService svc =
         LeiosProducerService.build(
-                List.of(new PoolStake(p0, 100)),
-                List.of(p0),
-                PARAMS,
-                mempool,
-                new LeiosProducerStore())
+                  LeiosTestStake.keyed(List.of(new PoolStake(p0, 100))),
+                  LeiosTestStake.operators(List.of(p0)),
+                  List.of(p0),
+                  PARAMS,
+                  mempool,
+                  new LeiosProducerStore())
             .orElseThrow();
     LeiosRelayStore demo = svc.enableDemoWire();
 
@@ -161,11 +162,12 @@ final class LeiosProducerServiceAnnounceTest {
     Mempool mempool = armedMempool(filled(32, 0x0C));
     LeiosProducerService svc =
         LeiosProducerService.build(
-                List.of(new PoolStake(p0, 100)),
-                List.of(p0),
-                PARAMS,
-                mempool,
-                new LeiosProducerStore())
+                  LeiosTestStake.keyed(List.of(new PoolStake(p0, 100))),
+                  LeiosTestStake.operators(List.of(p0)),
+                  List.of(p0),
+                  PARAMS,
+                  mempool,
+                  new LeiosProducerStore())
             .orElseThrow();
     svc.enableDemoWire();
 
@@ -182,11 +184,12 @@ final class LeiosProducerServiceAnnounceTest {
     Mempool mempool = armedMempool(filled(32, 0x0D));
     LeiosProducerService svc =
         LeiosProducerService.build(
-                List.of(new PoolStake(p0, 100)),
-                List.of(p0),
-                PARAMS,
-                mempool,
-                new LeiosProducerStore())
+                  LeiosTestStake.keyed(List.of(new PoolStake(p0, 100))),
+                  LeiosTestStake.operators(List.of(p0)),
+                  List.of(p0),
+                  PARAMS,
+                  mempool,
+                  new LeiosProducerStore())
             .orElseThrow();
     svc.enableDemoWire();
     AtomicBoolean failOnce = new AtomicBoolean(true);

@@ -82,7 +82,12 @@ final class LeiosProducerServiceRespinVoteTest {
       List<PoolStake> dist = List.of(new PoolStake(p0, 100), new PoolStake(p1, 300));
       svc =
           LeiosProducerService.build(
-                  dist, List.of(p0), PARAMS, emptyMempool(), new LeiosProducerStore())
+                  LeiosTestStake.keyed(dist),
+                  LeiosTestStake.operators(List.of(p0)),
+                  List.of(p0),
+                  PARAMS,
+                  emptyMempool(),
+                  new LeiosProducerStore())
               .orElseThrow();
       svc.setSelectedTipSupplier(() -> tip);
       svc.enableDemoWire().setVoteObserver(diffused::addAll);
@@ -101,7 +106,7 @@ final class LeiosProducerServiceRespinVoteTest {
     DemoLeiosNotify.Vote remoteVote(byte[] rbHash, int voterId) {
       byte[] sig =
           BlsVote.signDemoVote(
-              BlsVote.demoVoteSecretKeyFromPoolId(p1), LeiosVoteTally.preimage(rbHash));
+              LeiosTestStake.secretFor(p1), LeiosVoteTally.preimage(rbHash));
       return new DemoLeiosNotify.Vote(rbHash, voterId, sig);
     }
   }
@@ -298,8 +303,10 @@ final class LeiosProducerServiceRespinVoteTest {
         "no quorum yet (100/400 < 3/4) — no cert");
 
     // The remote 300-stake seat's vote completes the quorum (400/400). Its voter_id is its seat in
-    // the ascending-weight committee: p0 (100) → 0, p1 (300) → 1.
-    h.svc.onDemoVotes(List.of(h.remoteVote(rbHash, 1)));
+    // the committee, which w32 orders by DESCENDING σ: p1 (300) → 0, p0 (100) → 1. (Under the
+    // deleted pre-respin rule this was the other way round — that re-seating is exactly the change,
+    // and getting it wrong against a w32 network is what made every vote unverifiable.)
+    h.svc.onDemoVotes(List.of(h.remoteVote(rbHash, 0)));
 
     assertTrue(
         h.svc.certifyFor(1010, rbHash, 1000).isEmpty(),
@@ -313,14 +320,15 @@ final class LeiosProducerServiceRespinVoteTest {
     // The embedded bytes are the real [signers_bitfield, aggregate] cert and verify.
     com.zw3rk.bean.network.protocols.leios.LeiosCert onChain =
         com.zw3rk.bean.network.protocols.leios.LeiosCert.decode(cert.get());
-    com.zw3rk.bean.consensus.leios.LeiosCommittee committee =
-        com.zw3rk.bean.consensus.leios.LeiosCommittee.select(
-            List.of(new PoolStake(h.p0, 100), new PoolStake(h.p1, 300)), 1, 1);
-    List<byte[]> keys = new ArrayList<>();
-    for (com.zw3rk.bean.consensus.leios.LeiosCommittee.Member m : committee.members()) {
-      keys.add(BlsVote.publicKey(BlsVote.demoVoteSecretKeyFromPoolId(m.poolId())));
-    }
+    List<PoolStake> dist = List.of(new PoolStake(h.p0, 100), new PoolStake(h.p1, 300));
+    LeiosProducerService.CommitteeState cs =
+        LeiosProducerService.buildCommitteeState(
+                LeiosTestStake.keyed(dist),
+                LeiosTestStake.operators(List.of(h.p0)),
+                List.of(h.p0))
+            .orElseThrow();
     assertEquals(List.of(0, 1), onChain.voterIds(2), "both seats signed");
-    assertTrue(LeiosVoteTally.verify(committee, keys, rbHash, onChain, 3, 4));
+    assertTrue(
+        LeiosVoteTally.verify(cs.committee(), cs.committeeKeys(), rbHash, onChain, 3, 4));
   }
 }

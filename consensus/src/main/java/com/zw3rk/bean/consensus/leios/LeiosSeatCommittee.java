@@ -31,8 +31,9 @@ import java.util.OptionalInt;
  * weight plus an <b>optional</b> BLS verification key, selected from the stake distribution by
  * cumulative-stake coverage.
  *
- * <p>This is the w32 replacement for {@link LeiosCommittee} and is reachable only behind {@link
- * LeiosW32#ENFORCE_PROPERTY}. It is a faithful port of two upstream functions, cited inline:
+ * <p>This is the sole source of Leios seats. It replaced a pre-respin committee that ordered seats
+ * by ascending weight and re-derived each key from the pool id; that rule is deleted, so there is no
+ * longer a gate or a fallback. It is a faithful port of two upstream functions, cited inline:
  *
  * <ul>
  *   <li>{@code selectCommitteeByStake} — {@code ouroboros-consensus@6dc84b8fe}, {@code

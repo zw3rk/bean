@@ -115,7 +115,11 @@ public final class LeiosBlsStakeLoader {
             poolParametersByPoolIdHex.apply(HEX.formatHex(poolId)),
             "pool parameters lookup must not return null");
     Optional<byte[]> rawLeiosKey = params.flatMap(PoolParameters::rawLeiosKey);
-    return LeiosBlsStake.fromRegistration(poolId, num, den, rawLeiosKey);
+    // Absolute stake for the quorum weights, taken from the SAME field the retired legacy path read
+    // (FullNodeMain.toPoolStakes built its PoolStake.stake from pool.totalStake()), so committee
+    // member weights are copied across unchanged rather than recomputed — the proven tally and
+    // quorum arithmetic see byte-identical numbers.
+    return LeiosBlsStake.fromRegistration(poolId, pool.totalStake(), num, den, rawLeiosKey);
   }
 
   /**

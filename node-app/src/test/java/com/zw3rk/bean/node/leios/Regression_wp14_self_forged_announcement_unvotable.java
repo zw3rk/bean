@@ -95,7 +95,12 @@ final class Regression_wp14_self_forged_announcement_unvotable {
       List<PoolStake> dist = List.of(new PoolStake(p0, 100), new PoolStake(pool(40), 300));
       svc =
           LeiosProducerService.build(
-                  dist, List.of(p0), PARAMS, emptyMempool(), new LeiosProducerStore())
+                  LeiosTestStake.keyed(dist),
+                  LeiosTestStake.operators(List.of(p0)),
+                  List.of(p0),
+                  PARAMS,
+                  emptyMempool(),
+                  new LeiosProducerStore())
               .orElseThrow();
       svc.setSelectedTipSupplier(() -> tip);
       svc.enableDemoWire().setVoteObserver(diffused::addAll);
@@ -211,7 +216,13 @@ final class Regression_wp14_self_forged_announcement_unvotable {
 
     List<PoolStake> dist = List.of(new PoolStake(pool(0), 100), new PoolStake(pool(40), 300));
     LeiosProducerService svc =
-        LeiosProducerService.build(dist, List.of(pool(0)), PARAMS, mempool, new LeiosProducerStore())
+        LeiosProducerService.build(
+                  LeiosTestStake.keyed(dist),
+                  LeiosTestStake.operators(List.of(pool(0))),
+                  List.of(pool(0)),
+                  PARAMS,
+                  mempool,
+                  new LeiosProducerStore())
             .orElseThrow();
     List<DemoLeiosNotify.Vote> diffused = new CopyOnWriteArrayList<>();
     svc.enableDemoWire().setVoteObserver(diffused::addAll);

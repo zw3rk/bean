@@ -41,7 +41,7 @@ import java.util.Map;
  * key from its id: here the key still has to be registered in the distribution to be usable, which
  * is exactly the property under test. Nothing outside test sources may derive a key this way.
  */
-final class LeiosTestStake {
+public final class LeiosTestStake {
 
   private LeiosTestStake() {}
 
@@ -51,43 +51,41 @@ final class LeiosTestStake {
    * A deterministic BLS scalar for a pool id. IETF KeyGen already hashes and reduces its IKM, so
    * copying the 28-byte pool id into a 32-byte buffer is a sufficient (and stable) seed.
    */
-  static BigInteger secretFor(byte[] poolId) {
+  public static BigInteger secretFor(byte[] poolId) {
     byte[] ikm = new byte[32];
     System.arraycopy(poolId, 0, ikm, 0, Math.min(poolId.length, ikm.length));
     return BlsVote.secretKeyFromIetfKeygen(ikm);
   }
 
   /**
-   * The w32 distribution for {@code dist}: same pools, each key registered, and σ <b>renormalised
-   * against the distribution total</b>.
+   * The w32 distribution for a set of (pool, stake) pairs: every pool keyed, σ = stake/Σstake.
    *
-   * <p>The renormalisation is load-bearing, not tidying. Most fixtures use the two-argument {@link
-   * PoolStake#PoolStake(byte[], long)}, which documents σ as {@code stake/1} because it only ever
-   * needed to <em>order</em> pools. Carried into w32 unchanged, {@code new PoolStake(p, 100)} means
-   * σ = 100 — and {@link LeiosSeatCommittee#select} truncates at σ_c = 99/100, so the first pool
-   * alone would fill the committee and every migrated fixture would silently collapse to one seat
-   * while still passing. Dividing by Σstake restores the ledger's real σ (a fraction summing to 1)
-   * and preserves the committee shape each fixture was written for.
+   * <p>Taking σ against the distribution total is the ledger's own definition, and it is what keeps
+   * a fixture's committee the shape it was written for: {@link LeiosSeatCommittee#select} truncates
+   * at σ_c = 99/100, so a σ that is not a fraction of the total (say the {@code stake/1} that the
+   * two-argument {@link PoolStake#PoolStake(byte[], long)} used, when it only needed to <em>order</em>
+   * pools) would let the first pool alone fill the committee — collapsing the fixture to one seat
+   * while it still passed.
    */
-  static List<LeiosBlsStake> keyed(List<PoolStake> dist) {
+  public static List<LeiosBlsStake> keyed(List<PoolStake> dist) {
     long total = totalStake(dist);
-    return dist.stream().map(p -> keyed(p, total)).toList();
+    return dist.stream().map(p -> keyed(p.poolId(), p.stake(), total)).toList();
   }
 
   /** One pool's w32 entry, carrying the public key and possession proof for {@link #secretFor}. */
-  static LeiosBlsStake keyed(PoolStake p, long totalStake) {
-    BigInteger s = secretFor(p.poolId());
+  public static LeiosBlsStake keyed(byte[] poolId, long stake, long totalStake) {
+    BigInteger s = secretFor(poolId);
     return new LeiosBlsStake(
-        p.poolId(), p.stake(), totalStake, BlsVote.publicKey(s), BlsVote.possessionProof(s));
+        poolId, stake, stake, totalStake, BlsVote.publicKey(s), BlsVote.possessionProof(s));
   }
 
   /** A pool that registered no {@code leios_key} — present in the distribution, but unvotable. */
-  static LeiosBlsStake keyless(PoolStake p, long totalStake) {
-    return LeiosBlsStake.keyless(p.poolId(), p.stake(), totalStake);
+  public static LeiosBlsStake keyless(byte[] poolId, long stake, long totalStake) {
+    return LeiosBlsStake.keyless(poolId, stake, stake, totalStake);
   }
 
   /** Σstake over the distribution — the σ denominator. Never zero, so σ stays well-formed. */
-  static long totalStake(List<PoolStake> dist) {
+  public static long totalStake(List<PoolStake> dist) {
     long total = 0;
     for (PoolStake p : dist) {
       total = Math.addExact(total, p.stake());
@@ -96,7 +94,7 @@ final class LeiosTestStake {
   }
 
   /** The operator secrets for the pools this bean runs, keyed by pool-id hex as {@code build} wants. */
-  static Map<String, BigInteger> operators(List<byte[]> localPoolIds) {
+  public static Map<String, BigInteger> operators(List<byte[]> localPoolIds) {
     Map<String, BigInteger> out = new LinkedHashMap<>();
     for (byte[] id : localPoolIds) {
       out.put(HEX.formatHex(id), secretFor(id));

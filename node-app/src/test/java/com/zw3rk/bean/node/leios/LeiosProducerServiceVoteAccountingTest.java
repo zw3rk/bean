@@ -122,7 +122,8 @@ final class LeiosProducerServiceVoteAccountingTest {
       List<PoolStake> dist = List.of(new PoolStake(p0, 100), new PoolStake(p1, 300));
       svc =
           LeiosProducerService.build(
-                  dist,
+                  LeiosTestStake.keyed(dist),
+                  LeiosTestStake.operators(List.of(p0)),
                   List.of(p0),
                   PARAMS,
                   new Mempool(new HashMap<>(), null, -1, 1 << 20),

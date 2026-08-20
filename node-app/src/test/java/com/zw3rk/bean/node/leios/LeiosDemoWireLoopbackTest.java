@@ -174,11 +174,12 @@ final class LeiosDemoWireLoopbackTest {
     Mempool mempool = mempoolWith(filled(32, 0x0A), filled(32, 0x0B));
     LeiosProducerService svc =
         LeiosProducerService.build(
-                List.of(new PoolStake(p0, 100)),
-                List.of(p0),
-                PARAMS,
-                mempool,
-                new LeiosProducerStore())
+                  LeiosTestStake.keyed(List.of(new PoolStake(p0, 100))),
+                  LeiosTestStake.operators(List.of(p0)),
+                  List.of(p0),
+                  PARAMS,
+                  mempool,
+                  new LeiosProducerStore())
             .orElseThrow();
 
     // Turn on the demo wire, then forge: the forged EB is mirrored into the demo store.

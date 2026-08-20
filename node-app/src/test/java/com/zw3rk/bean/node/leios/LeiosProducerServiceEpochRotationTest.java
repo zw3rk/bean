@@ -89,11 +89,12 @@ final class LeiosProducerServiceEpochRotationTest {
     byte[] p4 = pool(4);
     LeiosProducerService svc =
         LeiosProducerService.build(
-                List.of(new PoolStake(p1, 100), new PoolStake(p2, 300)),
-                List.of(p1, p3),
-                PARAMS,
-                emptyMempool(),
-                new LeiosProducerStore())
+                  LeiosTestStake.keyed(List.of(new PoolStake(p1, 100), new PoolStake(p2, 300))),
+                  LeiosTestStake.operators(List.of(p1, p3)),
+                  List.of(p1, p3),
+                  PARAMS,
+                  emptyMempool(),
+                  new LeiosProducerStore())
             .orElseThrow();
     List<DemoLeiosNotify.Vote> diffused = new CopyOnWriteArrayList<>();
     svc.enableDemoWire().setVoteObserver(diffused::addAll);
@@ -110,12 +111,11 @@ final class LeiosProducerServiceEpochRotationTest {
     // THE ROTATION (the live epoch-14 shape): new members join, weights shift, seats renumber,
     // and one of bean's OWN pools (P3) activates.
     assertTrue(
-        svc.refreshCommittee(
-            List.of(
+        svc.refreshCommittee(LeiosTestStake.keyed(List.of(
                 new PoolStake(p1, 100),
                 new PoolStake(p2, 250),
                 new PoolStake(p3, 50),
-                new PoolStake(p4, 400))),
+                new PoolStake(p4, 400)))),
         "the changed distribution swaps the committee");
 
     // Post-rotation announcement: casting must CONTINUE — under the NEW committee's seats, for
@@ -125,22 +125,26 @@ final class LeiosProducerServiceEpochRotationTest {
     tip.set(rbB);
     svc.onVoteTick(2003);
     assertEquals(3, diffused.size(), "post-rotation: P1 + P3 both cast (casting did NOT freeze)");
-    // The seats are the NEW committee's ascending-weight order: P3(50)=0, P1(100)=1, P2(250)=2,
-    // P4(400)=3 — and both votes verify under the pool-id-derived keys at those NEW seats.
-    com.zw3rk.bean.consensus.leios.LeiosCommittee newCommittee =
-        com.zw3rk.bean.consensus.leios.LeiosCommittee.select(
-            List.of(
-                new PoolStake(p1, 100),
-                new PoolStake(p2, 250),
-                new PoolStake(p3, 50),
-                new PoolStake(p4, 400)),
-            1,
-            1);
+    // The seats are the NEW committee's DESCENDING-σ order, and each holds the pool's REGISTERED
+    // key. The committee is derived from the same function production uses, so the test cannot
+    // drift from the real seat numbering.
+    List<PoolStake> rotated =
+        List.of(
+            new PoolStake(p1, 100),
+            new PoolStake(p2, 250),
+            new PoolStake(p3, 50),
+            new PoolStake(p4, 400));
+    LeiosProducerService.CommitteeState after =
+        LeiosProducerService.buildCommitteeState(
+                LeiosTestStake.keyed(rotated),
+                LeiosTestStake.operators(List.of(p1, p3)),
+                List.of(p1, p3))
+            .orElseThrow();
+    com.zw3rk.bean.consensus.leios.LeiosCommittee newCommittee = after.committee();
     for (DemoLeiosNotify.Vote vote : diffused.subList(1, 3)) {
-      byte[] seatPool = newCommittee.member(vote.voterId()).orElseThrow().poolId();
       assertTrue(
           BlsVote.verifyDemoVote(
-              BlsVote.publicKey(BlsVote.demoVoteSecretKeyFromPoolId(seatPool)),
+              after.committeeKeys().get(vote.voterId()),
               LeiosVoteTally.preimage(rbB),
               vote.signature()),
           "the cast vote verifies under the NEW committee's seat key (no stale seat numbering)");
@@ -151,10 +155,10 @@ final class LeiosProducerServiceEpochRotationTest {
     // assembles, proving verification did not silently drop the remote votes.
     byte[] sigP4 =
         BlsVote.signDemoVote(
-            BlsVote.demoVoteSecretKeyFromPoolId(p4), LeiosVoteTally.preimage(rbB));
+            LeiosTestStake.secretFor(p4), LeiosVoteTally.preimage(rbB));
     byte[] sigP2 =
         BlsVote.signDemoVote(
-            BlsVote.demoVoteSecretKeyFromPoolId(p2), LeiosVoteTally.preimage(rbB));
+            LeiosTestStake.secretFor(p2), LeiosVoteTally.preimage(rbB));
     svc.onDemoVotes(
         List.of(
             new DemoLeiosNotify.Vote(rbB, newCommittee.voterId(p4).orElseThrow(), sigP4),
@@ -174,11 +178,12 @@ final class LeiosProducerServiceEpochRotationTest {
     byte[] p5 = pool(5);
     LeiosProducerService svc =
         LeiosProducerService.build(
-                List.of(new PoolStake(p1, 100), new PoolStake(p2, 300)),
-                List.of(p1),
-                PARAMS,
-                emptyMempool(),
-                new LeiosProducerStore())
+                  LeiosTestStake.keyed(List.of(new PoolStake(p1, 100), new PoolStake(p2, 300))),
+                  LeiosTestStake.operators(List.of(p1)),
+                  List.of(p1),
+                  PARAMS,
+                  emptyMempool(),
+                  new LeiosProducerStore())
             .orElseThrow();
     List<DemoLeiosNotify.Vote> diffused = new CopyOnWriteArrayList<>();
     svc.enableDemoWire().setVoteObserver(diffused::addAll);
@@ -189,8 +194,7 @@ final class LeiosProducerServiceEpochRotationTest {
 
     // The boundary hits INSIDE rbX's window: P5 joins with weight that renumbers every seat.
     assertTrue(
-        svc.refreshCommittee(
-            List.of(new PoolStake(p1, 100), new PoolStake(p2, 300), new PoolStake(p5, 10))));
+        svc.refreshCommittee(LeiosTestStake.keyed(List.of(new PoolStake(p1, 100), new PoolStake(p2, 300), new PoolStake(p5, 10)))));
 
     svc.onVoteTick(3004); // still inside [3003, 3007]
     assertEquals(1, diffused.size(), "the straddling context still casts after the rotation");
@@ -212,11 +216,13 @@ final class LeiosProducerServiceEpochRotationTest {
     byte[] p2 = pool(2);
     LeiosProducerService svc =
         LeiosProducerService.build(
-                List.of(new PoolStake(p1, 100), new PoolStake(p2, 300)),
-                List.of(pool(9)), // bean's pool is NOT in the distribution — no seat anywhere
+                  LeiosTestStake.keyed(List.of(new PoolStake(p1, 100), new PoolStake(p2, 300))),
+                  LeiosTestStake.operators(List.of(pool(9))),
+                  List.of(pool(9)),
+                  // bean's pool is NOT in the distribution — no seat anywhere
                 PARAMS,
-                emptyMempool(),
-                new LeiosProducerStore())
+                  emptyMempool(),
+                  new LeiosProducerStore())
             .orElseThrow();
     svc.enableDemoWire();
     byte[] rbY = rb(8);

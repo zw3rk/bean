@@ -142,8 +142,12 @@ final class Regression_ar17_leios_eb_retention_byte_bounded {
     byte[] poolId = fill(28, 0xA1);
     Mempool mempool = new Mempool(Map.of(), null, -1, 1 << 20); // empty tip; we never forge here
     return LeiosProducerService.build(
-            List.of(new PoolStake(poolId, 1000)), List.of(poolId), PARAMS, mempool,
-            new LeiosProducerStore())
+                  LeiosTestStake.keyed(List.of(new PoolStake(poolId, 1000))),
+                  LeiosTestStake.operators(List.of(poolId)),
+                  List.of(poolId),
+                  PARAMS,
+                  mempool,
+                  new LeiosProducerStore())
         .orElseThrow();
   }
 
