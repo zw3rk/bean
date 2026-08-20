@@ -818,6 +818,29 @@ public final class LeiosProducerService {
       String hex = HexFormat.of().formatHex(poolId);
       OptionalInt seat = seatCommittee.keyedSeatIdForPool(poolId);
       if (seat.isEmpty()) {
+        // "Not seated" and "seated but KEYLESS" are the same to the vote path — neither can vote —
+        // but they are very different to an operator, and collapsing them is what let the 2026-08
+        // Musashi outage run for sixteen days. A metadata-only re-registration dropped leios_key
+        // from all 19 bean pools (a registration REPLACES pool params; it is not a patch), so every
+        // seat went keyless. Not seated is ordinary: most pools are not on the committee. Seated
+        // while holding a local signing key for that very pool is an OPERATOR ERROR, and the only
+        // downstream symptom is a slowly-climbing orphan rate, because unverifiable votes look
+        // exactly like votes to this node.
+        if (operatorSecretsByPoolIdHex.containsKey(hex)) {
+          for (int i = 0; i < seatCommittee.size(); i++) {
+            LeiosSeatCommittee.Seat occupied = seatCommittee.seats().get(i);
+            if (Arrays.equals(occupied.poolId(), poolId) && !occupied.keyed()) {
+              System.err.printf(
+                  "🌿 Leios w32: ⚠ pool %s holds seat %d but that seat is KEYLESS — it registers no"
+                      + " usable leios_key on-chain, so it CANNOT cast a verifiable vote even"
+                      + " though this node holds its BLS signing key. Re-register the pool WITH its"
+                      + " leios_key (a registration replaces every pool parameter; omitting the"
+                      + " field removes it).%n",
+                  hex, i);
+              break;
+            }
+          }
+        }
         continue; // not seated, or seated keyless — either way it cannot vote
       }
       BigInteger secret = operatorSecretsByPoolIdHex.get(hex);
