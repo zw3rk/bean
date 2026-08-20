@@ -98,7 +98,12 @@ public final class LeiosCommitteeRefresher {
       return;
     }
     Optional<List<LeiosBlsStake>> w32 = w32Input.get();
-    if (w32.isEmpty()) {
+    // A present-but-EMPTY list is a failed join too, not a benign "no pools". The loader emits one
+    // entry per distribution pool and the poller only calls in with a non-empty distribution, so an
+    // empty list cannot be a real outcome — but treating it as one would fall through to the
+    // success path below, mark the epoch handled and RESUME voting on a committee that was never
+    // re-derived. Both shapes take the bounded-retry path.
+    if (w32.isEmpty() || w32.get().isEmpty()) {
       onSkip(epoch);
       return;
     }

@@ -68,8 +68,26 @@ public final class LeiosTestStake {
    * while it still passed.
    */
   public static List<LeiosBlsStake> keyed(List<PoolStake> dist) {
-    long total = totalStake(dist);
-    return dist.stream().map(p -> keyed(p.poolId(), p.stake(), total)).toList();
+    return keyed(dist, totalStake(dist));
+  }
+
+  /**
+   * As {@link #keyed(List)} but with the σ denominator supplied explicitly — use this whenever a
+   * test depends on <em>which pools get seated</em>.
+   *
+   * <p>Σ(listed stake) is only an approximation of the ledger's denominator. {@code
+   * StakeSnapshots.distributionOf} computes {@code totalActiveStake} BEFORE dropping pools that are
+   * absent from the frozen pool set, so the real denominator can exceed the sum of the pools that
+   * survive into the distribution — stake delegated outside the represented set still counts.
+   *
+   * <p>That gap changes seating, not just arithmetic. With A=980 and B=0 out of a real total of
+   * 1000, σ_A = 0.98 stays under σ_c = 99/100 and B keeps a (zero-weight, possibly keyless) seat.
+   * Renormalising to 980 makes σ_A = 1/1, coverage is reached immediately, and B vanishes — so a
+   * fixture can silently lose exactly the keyless / zero-stake seat whose index the test was
+   * written to pin.
+   */
+  public static List<LeiosBlsStake> keyed(List<PoolStake> dist, long totalActiveStake) {
+    return dist.stream().map(p -> keyed(p.poolId(), p.stake(), totalActiveStake)).toList();
   }
 
   /** One pool's w32 entry, carrying the public key and possession proof for {@link #secretFor}. */

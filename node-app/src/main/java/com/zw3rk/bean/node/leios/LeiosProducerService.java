@@ -456,6 +456,60 @@ public final class LeiosProducerService {
       LeiosCommittee committee, List<byte[]> committeeKeys, List<LocalPool> localPools) {}
 
   /**
+   * Whether two committee snapshots are the same in every way a vote depends on — the test {@link
+   * #refreshCommittee} uses to decide "nothing to swap".
+   *
+   * <p>Comparing {@code committee().members()} alone is NOT sufficient, and the shortfall is
+   * consensus-critical. A {@link LeiosCommittee.Member} is only {@code (poolId, stake, voterId)}, so
+   * three things move underneath an unchanged seat table:
+   *
+   * <ul>
+   *   <li><b>Seat keys.</b> A pool re-registering with a different — or absent — {@code leios_key}
+   *       keeps its stake and its seat. This is the live failure: BEAN1/2/4/5 lost their key to a
+   *       metadata-only re-registration, and a members-only comparison would have kept signing and
+   *       verifying with a key no longer on chain.
+   *   <li><b>This bean's own signing keys.</b> {@code localPools} is what decides which of our pools
+   *       may vote at all; a seat going keyless must remove it.
+   *   <li><b>The quorum denominator.</b> {@link LeiosVoteTally} divides by {@code
+   *       totalActiveStake} for the exact τ comparison, and stake OUTSIDE the seated set moves it
+   *       without touching any member. Signer stake 300 clears τ=3/4 against 400 and fails against
+   *       401, so a stale denominator can certify what the network rejects.
+   * </ul>
+   *
+   * <p>Byte arrays are compared by CONTENT: {@code byte[]} has reference equality, so the record's
+   * generated {@code equals} would report every rebuilt snapshot as different and defeat the no-op.
+   */
+  private static boolean sameEffectiveState(CommitteeState a, CommitteeState b) {
+    LeiosCommittee ca = a.committee();
+    LeiosCommittee cb = b.committee();
+    if (!ca.members().equals(cb.members())
+        || ca.totalActiveStake() != cb.totalActiveStake()
+        || ca.committeeStake() != cb.committeeStake()) {
+      return false;
+    }
+    if (a.committeeKeys().size() != b.committeeKeys().size()) {
+      return false;
+    }
+    for (int i = 0; i < a.committeeKeys().size(); i++) {
+      if (!Arrays.equals(a.committeeKeys().get(i), b.committeeKeys().get(i))) {
+        return false;
+      }
+    }
+    if (a.localPools().size() != b.localPools().size()) {
+      return false;
+    }
+    for (int i = 0; i < a.localPools().size(); i++) {
+      LocalPool pa = a.localPools().get(i);
+      LocalPool pb = b.localPools().get(i);
+      if (!Arrays.equals(pa.poolId(), pb.poolId())
+          || !java.util.Objects.equals(pa.votingSecretKey(), pb.votingSecretKey())) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
    * One announcing RB's respin voting context: the announcing RB header hash (the vote binding),
    * its slot, the announced EB, the committee snapshot it was observed under, and the {@link
    * LeiosVoteTally} collecting its votes (local + received). The tally + finalized certificate are
@@ -783,11 +837,26 @@ public final class LeiosProducerService {
     Optional<CommitteeState> next =
         buildCommitteeState(w32Distribution, w32Operators, localPoolIds);
     if (next.isEmpty()) {
-      return false; // no stake yet — keep the current committee
+      // FAIL CLOSED (BEAN-ADR-20260817-10). Under w32-only semantics an empty distribution is not
+      // "no stake yet": #build refuses to construct a producer from one, so a live service always
+      // came from a NON-empty distribution, and LeiosBlsStakeLoader.join emits one entry per pool.
+      // An empty list here therefore means the join failed and the committee cannot be re-derived.
+      //
+      // Keep the committee rather than wiping it — a torn-down committee helps nobody — but STOP
+      // VOTING and say so. Continuing to vote under a committee we can no longer re-derive is the
+      // stale-seat-table defect this finding exists to prevent, and returning a quiet `false` let a
+      // caller read it as a benign "nothing changed".
+      if (suspendVoting("committee refresh got an empty distribution (leios_key join failed)")) {
+        System.err.println(
+            "🌿 Leios: committee refresh received an EMPTY distribution — the leios_key join"
+                + " produced nothing, so the seat table cannot be re-derived. Keeping the current"
+                + " committee but NOT VOTING until a refresh succeeds (BEAN-ADR-20260817-10).");
+      }
+      return false;
     }
     CommitteeState current = this.committeeState;
-    if (current.committee().members().equals(next.get().committee().members())) {
-      return false; // identical committee — nothing to swap
+    if (sameEffectiveState(current, next.get())) {
+      return false; // nothing a vote depends on changed — no swap, no churn
     }
     this.committeeState = next.get();
     logCommittee("Leios committee refreshed", next.get(), params);

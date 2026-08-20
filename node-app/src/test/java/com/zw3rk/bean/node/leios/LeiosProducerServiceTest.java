@@ -128,10 +128,18 @@ final class LeiosProducerServiceTest {
   }
 
   /**
-   * A refresh with no stake yet (empty distribution) keeps the current committee — never wipes it.
+   * A refresh with an empty distribution keeps the current committee — never wipes it — but FAILS
+   * CLOSED: it stops voting rather than carrying on under a seat table it cannot re-derive.
+   *
+   * <p>The "keeps it" half is unchanged. The "stops voting" half is new, and is the point: under
+   * w32-only semantics an empty distribution is no longer "no stake yet", because {@code build}
+   * refuses to construct a producer from one and {@code LeiosBlsStakeLoader.join} emits one entry
+   * per pool. An empty list therefore means the join failed. Previously this returned a quiet {@code
+   * false} that a caller could read as a benign "nothing changed" — and the epoch refresher did
+   * exactly that, marking the epoch handled and resuming voting (BEAN-ADR-20260817-10).
    */
   @Test
-  void refreshWithEmptyDistributionKeepsTheCurrentCommittee() {
+  void refreshWithEmptyDistributionKeepsTheCommitteeButStopsVoting() {
     byte[] p0 = pool(0);
     LeiosProducerService svc =
         LeiosProducerService.build(
@@ -143,9 +151,14 @@ final class LeiosProducerServiceTest {
                   new LeiosProducerStore())
             .orElseThrow();
 
-    assertFalse(svc.refreshCommittee(LeiosTestStake.keyed(List.of())), "an empty distribution is a no-op");
+    assertFalse(
+        svc.refreshCommittee(LeiosTestStake.keyed(List.of())), "nothing was swapped in");
     assertEquals(1, svc.committeeSize(), "the committee is preserved, not wiped");
     assertTrue(svc.committeeContains(p0));
+    assertTrue(
+        svc.votingSuspended(),
+        "but the seat table could not be re-derived, so voting must STOP rather than continue"
+            + " silently under it");
   }
 
   /**
