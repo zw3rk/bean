@@ -233,9 +233,11 @@ public final class LeiosProducerService {
   private final AtomicLong refreshEntry = new AtomicLong();
 
   /**
-   * The newest entry ticket whose candidate has been CONSIDERED under the write lock — swap or
-   * no-op alike, because a no-op equally proves the state in force already matches that input.
-   * Guarded by {@link #committeeLifecycle}'s write lock.
+   * The newest entry ticket whose OUTCOME has been CONSIDERED under the write lock — swap, no-op
+   * and FAILURE alike. A no-op equally proves the state in force already matches that input, and a
+   * failed derivation is equally a statement about that input, so all three move the watermark and
+   * all three shut out a refresh that started earlier. Guarded by {@link #committeeLifecycle}'s
+   * write lock.
    */
   private long newestRefreshConsidered;
 
@@ -1308,7 +1310,17 @@ public final class LeiosProducerService {
    * {@code false}) rather than installed as the newest generation.
    *
    * <p><b>A successful refresh also lifts a suspension</b> imposed by an earlier failed one — on the
-   * swap path AND on the no-op path, see {@link #liftSuspensionAfterSuccessfulRefresh}.
+   * swap path AND on the no-op path, see {@link #liftSuspensionAfterSuccessfulRefresh}. It lifts one
+   * only when it is itself the FRESHEST refresh considered: an older success that lifted a newer
+   * refresh's suspension would report a recovery for an epoch the node has already moved past, and
+   * epoch binding then refuses every current-epoch slot anyway — voting is reported resumed while
+   * not a single vote can be cast.
+   *
+   * <p><b>Failure is ordered by the same ticket.</b> An empty distribution suspends voting, and
+   * that decision is taken under the same watermark as a candidate's: it claims the watermark, so a
+   * slower earlier refresh cannot install over it, and it is itself DROPPED when a newer refresh
+   * has already been considered, so a stale join failure cannot silence a node whose seat table is
+   * current.
    *
    * <p><b>{@code sourceEpoch} travels with the distribution.</b> It is the epoch the distribution
    * was read for, and it is what makes THE INVARIANT (see {@link CommitteeState}) checkable at the
@@ -1334,6 +1346,47 @@ public final class LeiosProducerService {
       long sourceEpoch, LeiosBlsStakeDistribution w32Distribution, long entryTicket) {
     Optional<CommitteeState> next =
         buildCommitteeState(sourceEpoch, w32Distribution, w32Operators, localPoolIds);
+    CommitteeState installed = null;
+    boolean superseded;
+    // The FRESHNESS decision covers the FAILURE as well as the success, and it is taken here for
+    // both. An empty candidate used to return before this lock, so its ticket left the watermark
+    // untouched and took no part in the ordering at all: a slower EARLIER refresh could then
+    // install its epoch-old committee over it and lift the suspension it had just imposed. Epoch
+    // binding makes that fail closed rather than vote wrongly, but the node has announced a
+    // recovery while it cannot cast a single current-epoch vote — a false operator signal on the
+    // one line BEAN-ADR-20260817-10 exists to make trustworthy.
+    committeeLifecycle.writeLock().lock();
+    try {
+      if (entryTicket < newestRefreshConsidered) {
+        // FRESHNESS, not difference. This refresh started before one that has already been
+        // considered, so whatever it produced — a candidate, or nothing — was read from an older
+        // source. Installing a candidate would make an epoch-old seat table the NEWEST generation
+        // and eagerly rebind every live context onto seats the network has abandoned, and the
+        // comparison below can only tell A from B, never say which came first.
+        superseded = true;
+      } else {
+        superseded = false;
+        newestRefreshConsidered = entryTicket;
+        if (next.isPresent()) {
+          installed = considerCandidate(this.committeeState, next.get());
+        }
+      }
+    } finally {
+      committeeLifecycle.writeLock().unlock();
+    }
+    // Logging is I/O and belongs outside a FAIR write lock that every voter is queued behind.
+    if (superseded) {
+      System.err.println(
+          next.isEmpty()
+              ? "🌿 Leios: dropping an EMPTY committee refresh that started before one already"
+                  + " considered — the join it failed was reading a source the node has already"
+                  + " moved past, so suspending on it would silence a node whose seat table is"
+                  + " current."
+              : "🌿 Leios: dropping a committee refresh whose candidate was built before one"
+                  + " already applied — installing it would make a superseded seat table the"
+                  + " newest generation.");
+      return false;
+    }
     if (next.isEmpty()) {
       // FAIL CLOSED (BEAN-ADR-20260817-10). Under w32-only semantics an empty distribution is not
       // "no stake yet": #build refuses to construct a producer from one, so a live service always
@@ -1352,36 +1405,10 @@ public final class LeiosProducerService {
       }
       return false;
     }
-    CommitteeState installed;
-    boolean superseded;
-    committeeLifecycle.writeLock().lock();
-    try {
-      CommitteeState current = this.committeeState;
-      if (entryTicket < newestRefreshConsidered) {
-        // FRESHNESS, not difference. This refresh started before one that has already been
-        // considered, so its candidate was built from an older source. Installing it would make an
-        // epoch-old seat table the NEWEST generation and eagerly rebind every live context onto
-        // seats the network has abandoned — the comparison below can only tell A from B, never say
-        // which came first.
-        superseded = true;
-        installed = null;
-      } else {
-        superseded = false;
-        newestRefreshConsidered = entryTicket;
-        installed = considerCandidate(current, next.get());
-      }
-    } finally {
-      committeeLifecycle.writeLock().unlock();
-    }
-    if (superseded) {
-      System.err.println(
-          "🌿 Leios: dropping a committee refresh whose candidate was built before one already"
-              + " applied — installing it would make a superseded seat table the newest generation.");
-      return false;
-    }
-    // Logging is I/O and belongs outside a FAIR write lock that every voter is queued behind.
     // If an earlier empty refresh suspended voting, either path above lifts it — recovery must not
-    // require the distribution to also happen to change.
+    // require the distribution to also happen to change. Only a refresh that is BOTH successful and
+    // the freshest yet considered reaches this line, so it can never speak for a source the node
+    // has already moved past.
     liftSuspensionAfterSuccessfulRefresh();
     if (installed == null) {
       return false; // nothing a vote depends on changed — no swap, no churn
