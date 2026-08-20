@@ -87,6 +87,22 @@ import java.util.concurrent.atomic.AtomicLong;
  * byRbHash}'s {@code ConcurrentHashMap}; {@code announceSlotByEbHash} and {@code ebTxsByHash} in
  * the bound-preserving {@link BoundedEbMap}).
  *
+ * <p><b>Every vote reaches the tally through ONE sequence.</b> Peer votes and this bean's own votes
+ * are both deposited into the {@link LeiosRelayStore}'s append-only notification log, and the log's
+ * single ordered delivery is what applies them here — peers through {@link #onDemoVotes}, our own
+ * through {@code applyOwnVotes}. That is not bookkeeping: {@link LeiosVoteTally} is
+ * order-dependent (the first accepted claimed seat owns the certificate bit and a later vote from
+ * the same signer is deduplicated away), so a local order that differs from the published order
+ * makes this bean assemble a certificate the nodes that saw the published order reject.
+ *
+ * <p>The one ordering guarantee the local tally NEEDS is that guarantee, and nothing stronger. A
+ * delivery may be run by another publisher's thread, so an own vote can enter the tally a moment
+ * after {@link #onForgeTick} returns; {@link #certifyFor} then sees no certificate yet and forges a
+ * plain RB. That is the fail-closed direction, it costs at most one certification opportunity, and
+ * in practice it cannot even arise: the vote window is {@code [announce+3, announce+7]} while
+ * certification needs {@code gap > }{@link LeiosParams#MIN_CERTIFICATION_GAP}{@code  = 10}, so
+ * three slots separate the last cast from the first slot that could carry its certificate.
+ *
  * <p>The <b>committee-generation lifecycle</b> is what the rest of it turns on, and it has exactly
  * one rule: every mutable field of an {@link RbContext} — its tally, its ready certificate and its
  * local-vote guard — belongs to exactly one monotonically increasing committee generation, and no
@@ -145,18 +161,34 @@ public final class LeiosProducerService {
    * vote names its seat by index and the committee that assigned the index must still be the one in
    * force when the bytes leave. Its span is bounded by THIS bean's own pools, not by a peer.
    *
-   * <p><b>LOCK ORDER: this lock → an {@link RbContext} monitor, and this lock → the {@code
-   * LeiosRelayStore} monitor. NEVER the reverse.</b> Nothing inside {@code RbContext} takes this
-   * lock. The store edge is only safe because {@code LeiosRelayStore.putVotes} invokes its vote
-   * observer OFF the store monitor; while it did not, publishing under the read lock closed a
-   * three-way cycle (caster: {read lock} → store monitor; follow thread: {store monitor} → read
-   * lock, queued behind the refresh) that wedged voting permanently. The observer re-enters {@link
-   * #onDemoVotes} on the publishing thread; a reentrant READ acquisition succeeds even with a writer
-   * queued, so that re-entry cannot self-deadlock.
+   * <p><b>LOCK ORDER — and the {@code LeiosRelayStore} monitor appears in NEITHER path:</b>
    *
-   * <p>One consequence of that store edge, for the record: the publishing thread runs the store's
-   * observer, so if an observer reached ANOTHER {@code LeiosProducerService} it would acquire that
-   * instance's lifecycle lock while holding this one — and two such producers publishing at each
+   * <pre>
+   *   casting:   this lock (read) → {@link RbContext} monitor  (reserving a local vote)
+   *                              → lock-free notification-log append
+   *                              → release this lock
+   *   ordered delivery, possibly on another publisher's thread:
+   *              this lock (read) → {@link RbContext} monitor
+   *   refresh:   this lock (write) → {@link RbContext} monitor
+   * </pre>
+   *
+   * <p>Nothing inside {@code RbContext} takes this lock, and nothing takes the store monitor while
+   * holding this one or the reverse: {@code LeiosRelayStore.putVotes} publishes by a lock-free
+   * append to an append-only log. While the store monitor WAS on this path, publishing under the
+   * read lock closed a three-way cycle (caster: {read lock} → store monitor; follow thread: {store
+   * monitor} → read lock, queued behind the refresh) that wedged voting permanently. Removing the
+   * edge — rather than moving the publication out of the read lock, which put superseded seats on
+   * the wire — is what makes both properties hold at once.
+   *
+   * <p>The delivery runs on whichever thread owns the log's single drainer, which UNCONTENDED is
+   * the publishing thread itself: it re-acquires this lock reentrantly, and a reentrant READ
+   * acquisition succeeds even with a writer queued, so it cannot self-deadlock. On another
+   * publisher's thread it is a fresh acquisition that may wait for a queued refresh — it holds
+   * nothing while it waits, so nothing waits on it.
+   *
+   * <p>One consequence for the record: a delivery runs on some publisher's thread, so if a vote
+   * observer reached ANOTHER {@code LeiosProducerService} it would acquire that instance's
+   * lifecycle lock while this thread may hold this one — and two such producers publishing at each
    * other, both with a refresh queued, would deadlock (a fair lock blocks a NEW reader behind a
    * queued writer). Production has exactly one producer per node and {@code FullNodeMain} wires the
    * observer to its own {@link #onDemoVotes}, so no such edge exists; a multi-producer harness must
@@ -733,7 +765,15 @@ public final class LeiosProducerService {
    * point that reaches a context already holds the lifecycle read lock (or, for the refresh, the
    * write lock), and nothing inside this class acquires the lifecycle lock. Inverting the order
    * would let a refresh waiting on the write lock sit behind a context monitor held by a thread
-   * waiting on the read lock.
+   * waiting on the read lock. The {@code LeiosRelayStore} monitor is in neither path — a vote is
+   * published by a lock-free append, so no thread ever holds a store lock and a lifecycle lock at
+   * the same time, in either order.
+   *
+   * <p><b>An own vote is TWO operations against this monitor, deliberately:</b> {@link
+   * #reserveOwnIfFirst} (under the read lock that chose the seat, and that the bytes are published
+   * under) and {@link #applyOwnIfCurrent} (as the published batch's ORDERED DELIVERY). The tally is
+   * order-dependent, so our own vote has to enter it at the position the batch was published at,
+   * not at the position it was signed at.
    *
    * <p>The window-observational fields below are deliberately OUTSIDE the generation: they describe
    * what the vote gate saw during this RB's window, which is a property of the RB, not of whichever
@@ -887,8 +927,15 @@ public final class LeiosProducerService {
     }
 
     /**
-     * Cast one of THIS bean's own votes for {@code poolIdHex}, at most once per (pool, RB,
-     * generation).
+     * RESERVE one of THIS bean's own votes for {@code poolIdHex} — at most once per (pool, RB,
+     * generation) — and sign it. <b>The tally is not touched.</b>
+     *
+     * <p>This is the first half of the own-vote split. The tally is ORDER-DEPENDENT (the first
+     * accepted claimed seat owns the certificate bit), so this bean's own vote must enter it at the
+     * position the batch carrying it was PUBLISHED at, not at the position it was signed at —
+     * otherwise a peer batch published in between is tallied here in the opposite order from every
+     * node that received both, and the certificate this bean assembles is one its peers reject. The
+     * application is {@link #applyOwnIfCurrent}, run as the published batch's ordered delivery.
      *
      * <p>The guard lives here, inside the monitor, and not at the call site: consulted before the
      * offer it made every repair inside the rebind dead code, so after a reseat bean dropped its own
@@ -898,10 +945,15 @@ public final class LeiosProducerService {
      * tick for a pool that has already voted is pure waste — and under the monitor, so the vote it
      * produces cannot be built for one generation and offered into another.
      *
-     * <p>The pool is marked ONLY on an accepted vote. A vote the tally rejects has changed nothing,
-     * so burning the one cast this pool gets would turn a transient rejection into a permanent one.
+     * <p>The pool is marked HERE, on the reservation, and not on the tally's acceptance: the
+     * reservation is what stops the next tick casting again before this one is applied, and by then
+     * the bytes are on the wire, so re-casting could only re-diffuse the identical vote (the BLS
+     * preimage is {@code 0x5820‖rbHash} alone — same signature, same seat, same bytes). Every way
+     * the tally can refuse one of OUR votes is permanent for the generation anyway (the seat is
+     * already claimed, or the signer is already counted), so nothing is lost by letting the mark
+     * stand; a reseat clears the whole guard with the generation.
      */
-    synchronized OwnVote offerOwnIfFirst(
+    synchronized OwnVote reserveOwnIfFirst(
         CommitteeState current,
         String poolIdHex,
         java.util.function.Supplier<DemoLeiosNotify.Vote> sign) {
@@ -909,16 +961,43 @@ public final class LeiosProducerService {
         return OwnVote.NOT_CAST;
       }
       DemoLeiosNotify.Vote vote = sign.get();
-      if (!gen.tally().offerOwn(vote)) {
-        return OwnVote.NOT_CAST;
-      }
       gen.localVoted().add(poolIdHex);
-      return new OwnVote(vote, finalizeIfQuorum(true));
+      return new OwnVote(vote, gen.state().generation());
     }
 
-    /** The outcome of an own-vote attempt: {@code cast == null} ⇒ nothing was offered. */
-    record OwnVote(DemoLeiosNotify.Vote cast, boolean newQuorum) {
-      static final OwnVote NOT_CAST = new OwnVote(null, false);
+    /**
+     * APPLY a reserved own vote to the tally, at the published batch's position — the second half
+     * of the split. Returns whether {@code reservedGeneration} is still the generation this context
+     * holds, and whether this application newly finalized a certificate.
+     *
+     * <p>A generation mismatch DROPS the vote. The bytes are already on the wire and are perfectly
+     * good there — they were published under the committee that assigned their seat — but this
+     * context's tally now belongs to a committee that seats the pool elsewhere, so admitting them
+     * would credit a signer at a seat the network no longer assigns. The reservation's mark went
+     * with the old generation's state, so the next tick casts again under the new one, which is
+     * what {@link #advanceTo} clears the guard for.
+     */
+    synchronized OwnApply applyOwnIfCurrent(DemoLeiosNotify.Vote vote, long reservedGeneration) {
+      if (gen.state().generation() != reservedGeneration) {
+        return OwnApply.SUPERSEDED;
+      }
+      return new OwnApply(true, finalizeIfQuorum(gen.tally().offerOwn(vote)));
+    }
+
+    /**
+     * A reserved own vote: {@code cast == null} ⇒ nothing was reserved; {@code generation} is the
+     * committee generation whose seat table stamped it.
+     */
+    record OwnVote(DemoLeiosNotify.Vote cast, long generation) {
+      static final OwnVote NOT_CAST = new OwnVote(null, -1L);
+    }
+
+    /**
+     * The outcome of applying a reserved own vote: whether its generation is still the one in
+     * force (a {@code false} disowns the batch), and whether it newly finalized a certificate.
+     */
+    record OwnApply(boolean current, boolean newQuorum) {
+      static final OwnApply SUPERSEDED = new OwnApply(false, false);
     }
 
     /**
@@ -2235,18 +2314,20 @@ public final class LeiosProducerService {
     // identity — so past τ the certificate's bitfield names a key that did not sign. Publishing
     // outside the lock was the one deviation from this design; it is not a safe one.
     //
-    // Publishing under the read lock is only possible because LeiosRelayStore.putVotes no longer
-    // invokes its vote observer under the store monitor. While it did, this hold closed a
-    // three-way cycle (caster: {read lock} → store monitor; follower: {store monitor} → read lock,
-    // queued behind a fair writer) and wedged voting permanently. The observer re-enters
-    // onDemoVotes on THIS thread, whose reentrant read acquisition succeeds even with a refresh
-    // queued, and the re-offered own votes are deduped by the tally.
+    // Publishing under the read lock is safe because LeiosRelayStore.putVotes takes NO store lock:
+    // the publication is a lock-free append to the relay store's notification log. While the store
+    // monitor was on this path, this hold closed a three-way cycle (caster: {read lock} → store
+    // monitor; follower: {store monitor} → read lock, queued behind a fair writer) and wedged
+    // voting permanently.
     //
-    // The cost is bounded and accepted: a refresh waits at most one tick's casting — this bean's
-    // own pools, one BLS signature and one tally offer each. That is a latency the epoch boundary
-    // absorbs. (onDemoVotes still locks PER VOTE, because a remote MsgLeiosVotes batch is bounded
-    // by the peer, not by us.)
-    List<DemoLeiosNotify.Vote> toDiffuse = new ArrayList<>(localPoolIds.size());
+    // What the store does with the batch afterwards is the ORDERED DELIVERY (applyOwnVotes below):
+    // it runs on whichever thread owns the log's single drainer, which uncontended is this one, and
+    // it re-enters this service's read lock — reentrantly here, so a queued refresh cannot deadlock
+    // it. The cost is bounded and accepted: a refresh waits at most this tick's casting plus the
+    // deliveries already due on the log. (onDemoVotes still locks PER VOTE, because a remote
+    // MsgLeiosVotes batch is bounded by the peer, not by us.)
+    List<DemoLeiosNotify.Vote> reserved = new ArrayList<>(localPoolIds.size());
+    long reservedGeneration = -1L;
     committeeLifecycle.readLock().lock();
     try {
       // THE INVARIANT, on the CASTING side (see CommitteeState). A vote names its seat by INDEX,
@@ -2276,11 +2357,11 @@ public final class LeiosProducerService {
         if (local.isEmpty() || voterId.isEmpty()) {
           continue; // this pool holds no votable seat on the CURRENT committee
         }
-        // The at-most-once guard lives INSIDE the context monitor (offerOwnIfFirst) and is scoped
+        // The at-most-once guard lives INSIDE the context monitor (reserveOwnIfFirst) and is scoped
         // to the generation. Checking it out here is what made the reseat repair dead code.
         BigInteger secret = local.get().votingSecretKey();
         RbContext.OwnVote outcome =
-            ctx.offerOwnIfFirst(
+            ctx.reserveOwnIfFirst(
                 current,
                 poolHex,
                 () ->
@@ -2289,17 +2370,74 @@ public final class LeiosProducerService {
                         voterId.getAsInt(),
                         BlsVote.signDemoVote(secret, LeiosVoteTally.preimage(ctx.rbHash))));
         if (outcome.cast() == null) {
-          continue; // already cast under this generation, or the tally refused the vote
+          continue; // already cast under this generation
         }
+        reservedGeneration = outcome.generation();
         votesCast.incrementAndGet();
         ctx.votedLocally = true;
         // Vote-ledger: one cast event per (pool seat, RB) — the row's seats_signed counter.
         voteAccounting.onVoteCast(ctx.rbHash, outcome.cast().voterId());
-        toDiffuse.add(outcome.cast());
+        reserved.add(outcome.cast());
         System.out.printf(
             "🗳 vote cast pool=%s seat=%d rb=%s (announce slot %d, now %d)%n",
             shortHex(poolId), outcome.cast().voterId(), shortHex(ctx.rbHash), ctx.announceSlot,
             now);
+      }
+      if (reserved.isEmpty()) {
+        return;
+      }
+      LeiosRelayStore ds = this.demoStore;
+      if (ds == null) {
+        // No demo wire: nothing is published, so there is no publication sequence for the tally to
+        // agree with. Apply here, still inside the hold that chose the seats.
+        applyOwnVotes(ctx, reserved, reservedGeneration, () -> {});
+        return;
+      }
+      // Diffuse over the demo wire (one MsgLeiosVotes batch) and apply the batch to our own tally
+      // AT ITS PUBLISHED POSITION — see applyOwnVotes.
+      long generation = reservedGeneration;
+      ds.putVotes(
+          reserved, notifyObserver -> applyOwnVotes(ctx, reserved, generation, notifyObserver));
+    } finally {
+      committeeLifecycle.readLock().unlock();
+    }
+  }
+
+  /**
+   * The ORDERED DELIVERY of a batch of this bean's own votes: apply them to the announcing RB's
+   * tally at the position the batch was published at, then — only if they are still ours to apply —
+   * hand the batch on to the generic vote observer.
+   *
+   * <p><b>Why the tally mutation is here and not at cast time.</b> The tally is order-dependent:
+   * the first accepted claimed seat owns the certificate bit and a later vote from the same signer
+   * is deduplicated away. Tallying at cast time gives our own vote a position in the local tally
+   * that it does not have in the published sequence, so a peer batch published in between is
+   * tallied here in the opposite order from every node that received both — and past τ this bean
+   * assembles a certificate from a bit its peers dropped. The relay store's notification log gives
+   * every consumer one order; this is how the local tally joins it.
+   *
+   * <p><b>Under the read lock, across BOTH steps.</b> The delivery may run on another publisher's
+   * thread (that is the point of the single-drainer design), so it re-establishes the lifecycle
+   * hold rather than assuming one — reentrantly and freely when this IS the casting thread. Holding
+   * it across the hand-on is what makes the two steps agree: a batch we applied cannot be
+   * re-admitted by the observer's PEER path under a generation that arrived in between, which has
+   * no own-seat concept and would credit the signer at a seat the committee no longer assigns.
+   *
+   * <p>A superseded batch is dropped locally and NOT handed on. Its bytes are already on the wire
+   * and are good there — they were published under the committee that assigned their seat — and the
+   * reservation went with the old generation, so the next tick casts again under the new one.
+   */
+  private void applyOwnVotes(
+      RbContext ctx,
+      List<DemoLeiosNotify.Vote> reserved,
+      long generation,
+      Runnable notifyObserver) {
+    committeeLifecycle.readLock().lock();
+    try {
+      boolean current = false;
+      for (DemoLeiosNotify.Vote vote : reserved) {
+        RbContext.OwnApply outcome = ctx.applyOwnIfCurrent(vote, generation);
+        current |= outcome.current();
         if (outcome.newQuorum()) {
           long n = certsFinalized.incrementAndGet();
           System.out.printf(
@@ -2307,9 +2445,8 @@ public final class LeiosProducerService {
               n, shortHex(ctx.rbHash));
         }
       }
-      LeiosRelayStore ds = this.demoStore;
-      if (ds != null && !toDiffuse.isEmpty()) {
-        ds.putVotes(toDiffuse); // diffuse over the demo wire (one MsgLeiosVotes batch)
+      if (current) {
+        notifyObserver.run();
       }
     } finally {
       committeeLifecycle.readLock().unlock();

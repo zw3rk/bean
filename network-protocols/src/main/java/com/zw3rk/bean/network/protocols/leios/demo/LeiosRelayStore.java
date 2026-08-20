@@ -17,14 +17,18 @@
 package com.zw3rk.bean.network.protocols.leios.demo;
 
 import com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.BlockingQueue;
+import java.util.Queue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * In-memory <b>store-and-forward</b> backing for bean as a Leios relay: it holds the EB bodies, EB
@@ -33,12 +37,24 @@ import java.util.concurrent.LinkedBlockingQueue;
  * {@link DemoLeiosNotifyServer}. This is the bridge that turns a <em>follower</em> into a
  * <em>relay</em>: follow → store → serve.
  *
+ * <p><b>THE PUBLICATION INVARIANT.</b> Every notification has ONE publication position, and every
+ * consumer — each downstream subscriber AND the local delivery — processes notifications strictly
+ * in that order. No store lock is acquired while a lifecycle lock is held, and no lifecycle lock is
+ * acquired while the store monitor is held.
+ *
+ * <p>The order is <b>structural, not lock-enforced</b>: notifications form one append-only linked
+ * log ({@link NotificationNode}), publication is a lock-free swap of the shared tail, and every
+ * consumer walks that same chain from its own cursor. There is no second sequence for anyone to
+ * disagree with, so the ordering cannot be lost by narrowing a lock — which is exactly how it was
+ * lost before. See {@link #putVotes(List, OwnVoteDelivery)} for the three attempts this replaces.
+ *
  * <p><b>Multi-peer pub/sub.</b> Each downstream peer calls {@link #notificationSource()} to get its
  * own subscription — seeded with a {@code BlockOffer} (and {@code BlockTxsOffer}) for every EB the
- * relay already holds, then fed every new offer/vote as it is stored. A single shared queue would
- * be wrong (peers would <em>split</em> the offers); per-subscriber queues give each peer the full
- * stream. Fetch ({@link #block}/{@link #txs}) is naturally multi-peer-safe (request/response over
- * the shared maps).
+ * relay already holds, then walking the log from the position it subscribed at. A single shared
+ * queue would be wrong (peers would <em>split</em> the offers); a per-subscriber cursor over one
+ * shared log gives each peer the full stream, in one agreed order, with no per-peer copy. Fetch
+ * ({@link #block}/{@link #txs}) is naturally multi-peer-safe (request/response over the shared
+ * maps).
  *
  * <p>Transactions are kept in EB-reference order (index-aligned with {@link
  * DemoLeiosFetch.Block#references}), so a {@code TxBitmaps} request selects exactly the right
@@ -55,8 +71,57 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
 
   private final java.util.Set<DemoPoint> haveTxs = ConcurrentHashMap.newKeySet();
 
-  /** One queue per connected downstream peer; notifications fan out to all of them. */
-  private final List<BlockingQueue<DemoLeiosNotify>> subscribers = new CopyOnWriteArrayList<>();
+  /**
+   * One link in the append-only notification log. {@code next} is completed exactly once, by the
+   * thread that appended the successor, so a consumer can either take the successor immediately
+   * ({@link CompletableFuture#getNow}) or BLOCK on it ({@link CompletableFuture#get}, interruptibly
+   * — a parked notify responder must still be interruptible on peer disconnect, task #26).
+   *
+   * <p>{@code delivery} is the notification's LOCAL handling, run by the single elected drainer in
+   * log order and never under any store lock. {@code null} for notifications with no local
+   * consumer (the EB offers): the drainer walks past them.
+   */
+  private static final class NotificationNode {
+    private final DemoLeiosNotify notification;
+    private final Runnable delivery;
+    private final CompletableFuture<NotificationNode> next = new CompletableFuture<>();
+
+    private NotificationNode(DemoLeiosNotify notification, Runnable delivery) {
+      this.notification = notification;
+      this.delivery = delivery;
+    }
+  }
+
+  /**
+   * The log's tail. A publication is {@code getAndSet} (which fixes the notification's position
+   * atomically, for everyone) followed by completing the predecessor's {@code next} (which links
+   * it). Lock-free and wait-free for the swap; the whole point is that a publisher never waits for
+   * anything, in particular never for a consumer.
+   *
+   * <p>Seeded with a sentinel so a subscriber's cursor and the drainer's cursor are always a real
+   * node whose {@code next} can be awaited. Nothing references a node from behind, so the log is
+   * garbage-collected up to the slowest live cursor.
+   */
+  private final AtomicReference<NotificationNode> logTail =
+      new AtomicReference<>(new NotificationNode(null, null));
+
+  /**
+   * The single local-delivery cursor: the last node whose {@code delivery} has been run. Written
+   * only by the elected drainer, and the {@link #observerWip} handover publishes it (the losing
+   * drainer's decrement-to-zero happens-before the next winner's increment-from-zero). Declared
+   * volatile anyway — the cost is nil and the reasoning above is not something a later reader
+   * should have to reconstruct.
+   */
+  private volatile NotificationNode deliveryCursor = logTail.get();
+
+  /**
+   * Work-in-progress counter electing AT MOST ONE local drainer. A publisher increments it after
+   * appending; the thread that takes it 0→1 owns the drain until it is back to 0, and every other
+   * publisher returns immediately rather than waiting. That is what keeps a delivery callback —
+   * which may block on the producer's committee-lifecycle lock — off the critical path of every
+   * other publisher, without a dedicated thread and without a delivery lock.
+   */
+  private final AtomicLong observerWip = new AtomicLong();
 
   /**
    * #193 (RCA #189): invoked with each stored EB's (announce slot, EB hash, tx bodies) so an owner can
@@ -76,38 +141,49 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
   }
 
   /** Store an EB body and offer it to downstream peers. */
-  public synchronized void putEb(DemoPoint point, DemoLeiosFetch.Block eb) {
-    if (ebs.put(point, eb) == null) {
-      ebOrder.add(point);
+  public void putEb(DemoPoint point, DemoLeiosFetch.Block eb) {
+    synchronized (this) {
+      if (ebs.put(point, eb) == null) {
+        ebOrder.add(point);
+      }
+      // Under the monitor, so the seed a new subscriber takes and the log position it starts from
+      // are one snapshot: an EB is either in the seed or after the cursor, never both and never
+      // neither. The APPEND itself needs no lock; it is here only for that snapshot.
+      append(new DemoLeiosNotify.BlockOffer(point, eb.totalTxBytes()), null);
     }
-    broadcast(new DemoLeiosNotify.BlockOffer(point, eb.totalTxBytes()));
+    driveDelivery();
   }
 
   /**
    * Store an EB's transaction bodies in reference order (index 0 = {@code references().get(0)}),
    * and offer them ({@code BlockTxsOffer}) to downstream peers.
    */
-  public synchronized void putTxs(DemoPoint point, List<byte[]> txsInReferenceOrder) {
+  public void putTxs(DemoPoint point, List<byte[]> txsInReferenceOrder) {
     List<byte[]> copy = new ArrayList<>(txsInReferenceOrder.size());
     for (byte[] t : txsInReferenceOrder) {
       copy.add(t.clone());
     }
     List<byte[]> stored = List.copyOf(copy);
-    ebTxs.put(point, stored);
-    haveTxs.add(point);
-    broadcast(new DemoLeiosNotify.BlockTxsOffer(point));
-    // #193: persist this EB's tx bodies durably at observe-time (keyed by the EB's announce slot),
-    // so a from-genesis restart's boot re-fold can replay its EB-carried certs — even though the EB
-    // arrived on the dedicated fetch connection, decoupled from RB-adoption fold timing.
-    ebTxObserver.onEbTxs(point.slot(), point.ebHash(), stored);
+    synchronized (this) {
+      ebTxs.put(point, stored);
+      haveTxs.add(point);
+      append(new DemoLeiosNotify.BlockTxsOffer(point), null);
+      // #193: persist this EB's tx bodies durably at observe-time (keyed by the EB's announce
+      // slot), so a from-genesis restart's boot re-fold can replay its EB-carried certs — even
+      // though the EB arrived on the dedicated fetch connection, decoupled from RB-adoption fold
+      // timing.
+      ebTxObserver.onEbTxs(point.slot(), point.ebHash(), stored);
+    }
+    driveDelivery();
   }
 
   /**
    * Respin vote tap: invoked with every batch of committee votes deposited via {@link #putVotes} —
-   * both votes received off the wire (the dedicated EB-layer follow forwards them here) and bean's
-   * own cast votes (diffused through this store) — so the producer's per-announcing-RB tally
-   * ({@code LeiosProducerService.onDemoVotes}) sees them at their single choke point. Volatile: set
-   * once at wiring time, read by follower/forge threads. Defaults to the no-op.
+   * votes received off the wire (the dedicated EB-layer follow forwards them here) and bean's own
+   * cast votes alike — so the producer's per-announcing-RB tally ({@code
+   * LeiosProducerService.onDemoVotes}) sees them at their single choke point, in the batches'
+   * publication order. Volatile: set once at wiring time, read by the drainer. Defaults to the
+   * no-op.
    */
   private volatile java.util.function.Consumer<List<DemoLeiosNotify.Vote>> voteObserver =
       votes -> {};
@@ -121,35 +197,133 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
   }
 
   /**
-   * Forward committee votes to all downstream peers (and the local vote observer).
+   * The ordered local handling of a vote batch by the node that PUBLISHED it — everything the
+   * originator must do at the batch's publication position rather than at cast time.
    *
-   * <p><b>The broadcast is under the monitor; the observer callback is NOT.</b> The monitor exists
-   * to give every subscriber one agreed order of offers and votes, and that is all it is for.
-   * Running the observer under it made the store monitor an edge in a lock graph it has no business
-   * being in: the live wiring points {@code voteObserver} at {@code
-   * LeiosProducerService.onDemoVotes}, which takes the producer's FAIR committee-lifecycle read
-   * lock, so a follow thread inside this method held {store monitor} and waited for {lifecycle
-   * read} behind a queued committee refresh, while the vote caster held {lifecycle read} and waited
-   * for the store monitor. A permanent wedge of the whole vote path, and the reason the producer
-   * used to publish its votes after releasing that read lock — which let a vote naming a SUPERSEDED
-   * committee seat go out after a refresh.
-   *
-   * <p>{@code voteObserver} is {@code volatile}, so reading it off the monitor is safe; it is
-   * installed once at wiring time, before any follow starts. Two concurrent batches may therefore
-   * reach the observer in an order other than the broadcast order — the observer tallies votes
-   * against a per-RB context and is order-independent by construction, while the ORDERED fan-out
-   * every subscriber depends on is unchanged.
+   * <p>It exists because the originator is the only party that knows which committee generation the
+   * batch's seats were stamped under. It applies the batch to its own state and then, if the batch
+   * is still the one it published, hands it on by running {@code notifyObserver} (the generic
+   * {@linkplain #setVoteObserver vote observer}) — from inside whatever lock the originator needs
+   * held across both. A batch the originator has DISOWNED (its generation is gone) must not be
+   * handed on: the observer's path has no own-seat concept, so it would re-admit the batch as if a
+   * peer had sent it, crediting the signer at a seat the committee no longer assigns and blocking
+   * the corrected vote by signer-identity dedup.
    */
-  public void putVotes(List<DemoLeiosNotify.Vote> votes) {
-    synchronized (this) {
-      broadcast(new DemoLeiosNotify.Votes(votes));
-    }
-    voteObserver.accept(votes);
+  @FunctionalInterface
+  public interface OwnVoteDelivery {
+    /** Handle the published batch locally; run {@code notifyObserver} to hand it on. */
+    void deliver(Runnable notifyObserver);
   }
 
-  private void broadcast(DemoLeiosNotify notification) {
-    for (BlockingQueue<DemoLeiosNotify> q : subscribers) {
-      q.add(notification);
+  /**
+   * Forward committee votes to all downstream peers, and to the local delivery — in ONE order.
+   *
+   * <p>The batch's position is fixed by a lock-free append to the notification log; the local
+   * delivery then runs from the log, so subscribers and the local consumer cannot disagree about
+   * the order. THREE earlier shapes could, and each failed differently:
+   *
+   * <ol>
+   *   <li><b>Observer under the store monitor.</b> The live wiring points {@code voteObserver} at
+   *       {@code LeiosProducerService.onDemoVotes}, which takes the producer's FAIR
+   *       committee-lifecycle read lock — so the store monitor became an edge in the lifecycle lock
+   *       graph: a follow thread held {store monitor} and waited for {lifecycle read} behind a
+   *       queued committee refresh, while the vote caster held {lifecycle read} and waited for the
+   *       store monitor. A permanent wedge of the whole vote path.
+   *   <li><b>Publish outside the caster's read lock.</b> It broke the wedge by giving away the
+   *       publication rule: a vote could go out naming a seat from a committee already superseded,
+   *       which a peer recovers onto the true signer while keeping the obsolete bit — a certificate
+   *       naming a key that did not sign.
+   *   <li><b>Broadcast under the monitor, observer outside it.</b> Subscribers kept one order and
+   *       the local observer got another, because two callers could broadcast A→B and then reach
+   *       the callback B→A. The respin tally is order-dependent (the first accepted claimed seat
+   *       owns the certificate bit), so the local inversion retains an obsolete bit and assembles a
+   *       certificate the nodes that saw the published order reject.
+   * </ol>
+   *
+   * <p>No store lock is taken here at all, so (1) cannot recur; the append is cheap enough to sit
+   * inside the caster's read lock, so (2) cannot recur; and there is only one sequence, so (3)
+   * cannot recur.
+   */
+  public void putVotes(List<DemoLeiosNotify.Vote> votes) {
+    putVotes(votes, null);
+  }
+
+  /**
+   * As {@link #putVotes(List)}, with the publisher's own ordered handling of a batch it originated
+   * ({@link OwnVoteDelivery}); {@code null} means "not mine" and the generic vote observer is the
+   * whole delivery.
+   */
+  public void putVotes(List<DemoLeiosNotify.Vote> votes, OwnVoteDelivery own) {
+    Runnable notifyObserver = () -> voteObserver.accept(votes);
+    append(
+        new DemoLeiosNotify.Votes(votes),
+        own == null ? notifyObserver : () -> own.deliver(notifyObserver));
+    driveDelivery();
+  }
+
+  /**
+   * Append one notification to the log, fixing its position for every consumer. Lock-free: the tail
+   * swap orders it against every concurrent append, and completing the predecessor's {@code next}
+   * links it in. Callers that hold the store monitor (the EB offers) may append; NOTHING here
+   * acquires a lock, so appending under a caller's own lock can never close a cycle.
+   */
+  private void append(DemoLeiosNotify notification, Runnable delivery) {
+    NotificationNode node = new NotificationNode(notification, delivery);
+    NotificationNode previous = logTail.getAndSet(node);
+    previous.next.complete(node);
+  }
+
+  /**
+   * Run the local deliveries that are due, in log order, on AT MOST ONE thread at a time.
+   *
+   * <p>The caller elects itself drainer only if no other thread holds the drain; otherwise it
+   * returns at once and its notification is delivered by the drainer that is already running. The
+   * standard decrement-and-recheck loop closes the race between a drain finishing and an append
+   * arriving, so no notification is ever stranded. Uncontended — the common case — the publishing
+   * thread delivers its own notification before returning.
+   *
+   * <p>Called with NO store lock held, and it must stay that way: a delivery re-enters the
+   * producer, which takes the committee-lifecycle lock.
+   */
+  private void driveDelivery() {
+    if (observerWip.getAndIncrement() != 0L) {
+      return; // a drainer is already running and will pick this up, in order
+    }
+    long missed = 1L;
+    for (; ; ) {
+      drainLinked();
+      missed = observerWip.addAndGet(-missed);
+      if (missed == 0L) {
+        return;
+      }
+      // Appends are counted only AFTER they are linked, so the work `missed` accounts for is
+      // reachable — except during the few instructions between another appender's tail swap and
+      // its link, where the chain is momentarily broken. That appender blocks on nothing, so this
+      // resolves immediately.
+      Thread.onSpinWait();
+    }
+  }
+
+  /** Deliver every node already linked after the cursor. Never throws: each delivery is guarded. */
+  private void drainLinked() {
+    NotificationNode cursor = deliveryCursor;
+    for (NotificationNode node = cursor.next.getNow(null);
+        node != null;
+        node = cursor.next.getNow(null)) {
+      cursor = node;
+      deliveryCursor = cursor;
+      if (node.delivery == null) {
+        continue; // an EB offer: subscribers care, the local consumer does not
+      }
+      try {
+        node.delivery.run();
+      } catch (RuntimeException failed) {
+        // One consumer's failure must not strand the log for every other consumer: the drain owns
+        // the ORDER, and dropping it would stall the whole Leios layer on one bad callback.
+        System.err.printf(
+            "⚠️ LEIOS notification delivery failed (%s: %s) — continuing in order%n",
+            failed.getClass().getSimpleName(), failed.getMessage());
+      }
     }
   }
 
@@ -239,44 +413,72 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
    * Register a new downstream subscriber and return its notification {@link
    * DemoLeiosNotifyServer.Source}. The subscription is <b>seeded</b> with a {@code BlockOffer} (and
    * a {@code BlockTxsOffer} where the txs are held) for every EB the relay already has, so a peer
-   * that connects late still learns the full set; thereafter it receives each new offer/vote in
-   * order.
+   * that connects late still learns the full set; thereafter it walks the shared notification log
+   * from the position it subscribed at, which is the same order every other consumer sees.
+   *
+   * <p>The seed and the starting cursor are taken under the monitor, together: that is the only
+   * reason the EB offers are appended under it, and it is what makes an EB either seeded or ahead
+   * of the cursor, never both and never neither. Votes are not seeded (a vote is only useful while
+   * its window is open), so a vote published concurrently with this call may or may not be seen —
+   * the same as any peer that connects a moment later.
    */
   public synchronized DemoLeiosNotifyServer.Source notificationSource() {
-    BlockingQueue<DemoLeiosNotify> queue = new LinkedBlockingQueue<>();
+    Queue<DemoLeiosNotify> seed = new ArrayDeque<>();
     for (DemoPoint p : ebOrder) {
       DemoLeiosFetch.Block eb = ebs.get(p);
       if (eb != null) {
-        queue.add(new DemoLeiosNotify.BlockOffer(p, eb.totalTxBytes()));
+        seed.add(new DemoLeiosNotify.BlockOffer(p, eb.totalTxBytes()));
         if (haveTxs.contains(p)) {
-          queue.add(new DemoLeiosNotify.BlockTxsOffer(p));
+          seed.add(new DemoLeiosNotify.BlockTxsOffer(p));
         }
       }
     }
-    subscribers.add(queue);
-    return new Subscription(queue);
+    return new Subscription(seed, logTail.get());
   }
 
   /**
-   * A downstream peer's notification subscription. {@link DemoLeiosNotifyServer} closes it when the
-   * connection ends, so a disconnected peer's queue is dropped from the broadcast set (no leak).
+   * A downstream peer's notification subscription: the held-EB seed, then a cursor over the shared
+   * log. Single-threaded by contract — {@link DemoLeiosNotifyServer} calls {@link #next} and {@link
+   * #close} from its one serving thread.
+   *
+   * <p>There is no subscriber registry to leave, so a peer that drops leaks nothing: the
+   * subscription is the only thing holding its cursor, and the log behind the slowest live cursor
+   * is collectable.
    */
-  private final class Subscription implements DemoLeiosNotifyServer.Source, AutoCloseable {
-    private final BlockingQueue<DemoLeiosNotify> queue;
+  private static final class Subscription implements DemoLeiosNotifyServer.Source, AutoCloseable {
+    private final Queue<DemoLeiosNotify> seed;
+    private NotificationNode cursor;
 
-    private Subscription(BlockingQueue<DemoLeiosNotify> queue) {
-      this.queue = queue;
+    private Subscription(Queue<DemoLeiosNotify> seed, NotificationNode cursor) {
+      this.seed = seed;
+      this.cursor = cursor;
     }
 
     @Override
     public DemoLeiosNotify next() throws InterruptedException {
-      return queue.take();
+      DemoLeiosNotify seeded = seed.poll();
+      if (seeded != null) {
+        return seeded;
+      }
+      if (cursor == null) {
+        throw new IllegalStateException("notification source used after close");
+      }
+      NotificationNode node;
+      try {
+        // Interruptible by contract: a notify responder parked here on an idle relay is woken by
+        // the interrupt its server sends on peer disconnect (task #26).
+        node = cursor.next.get();
+      } catch (ExecutionException impossible) {
+        throw new IllegalStateException("the notification log never completes exceptionally",
+            impossible);
+      }
+      cursor = node;
+      return node.notification;
     }
 
     @Override
     public void close() {
-      subscribers.remove(queue);
+      cursor = null; // release the retained log tail promptly; the subscription is done
     }
   }
-
 }

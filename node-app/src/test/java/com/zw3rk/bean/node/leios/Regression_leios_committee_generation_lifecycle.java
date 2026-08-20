@@ -813,6 +813,62 @@ final class Regression_leios_committee_generation_lifecycle {
             + " certificate");
   }
 
+  /**
+   * (-) This bean's OWN vote must not enter the local tally before it is published.
+   *
+   * <p>The tally is ORDER-DEPENDENT — the first accepted claimed seat owns the certificate bit
+   * ({@code LeiosVoteTally.offer} → {@code countedSigners}), and a later vote from the same signer
+   * under another claimed seat is deduplicated away. So the local tally must consume vote batches
+   * in the ONE sequence the batches were published in; a batch tallied at cast time takes a
+   * position in the local tally that it does not have in that sequence, and a peer batch appended
+   * in between is then tallied here in the opposite order from everywhere else. Past τ that is a
+   * certificate assembled from a bit its peers dropped.
+   *
+   * <p>The fix splits own voting into two context operations: a RESERVATION under the lifecycle
+   * read lock (advance, at-most-once guard, sign — no tally mutation), and an APPLICATION that runs
+   * as the published batch's ordered delivery. This test states the half that is local and exact:
+   * at the cast, which happens before publication, the tally must still be empty. The other half —
+   * that deliveries then run in publication order — is {@code
+   * Regression_leios_vote_delivery_order_matches_broadcast} in {@code network-protocols}.
+   *
+   * <p><b>Deterministic, not raced.</b> Single-threaded: the vote-accounting seam fires between the
+   * cast and the publication, and the tally is read there directly.
+   */
+  @Test
+  @DisplayName("(-) our own vote must not be tallied before the batch carrying it is published")
+  void ourOwnVoteMustNotBeTalliedBeforeItIsPublished() {
+    LeiosProducerService svc = serviceOnA();
+    LeiosRelayStore store = svc.enableDemoWire();
+    store.setVoteObserver(svc::onDemoVotes); // THE production wiring (FullNodeMain)
+    byte[] rbX = rb(21);
+    announceWithClosure(svc, rbX, 21_000);
+    svc.setSelectedTipSupplier(() -> Optional.of(rbX));
+
+    java.util.concurrent.atomic.AtomicInteger talliedAtCast =
+        new java.util.concurrent.atomic.AtomicInteger(-1);
+    svc.setVoteAccounting(
+        new LeiosVoteAccounting() {
+          @Override
+          public void onVoteCast(byte[] rbHash, int seat) {
+            talliedAtCast.compareAndSet(-1, svc.contextFor(rbX).tallySigners());
+          }
+        });
+
+    svc.onVoteTick(21_003); // inside [21003, 21007] ⇒ cast, then publish
+
+    assertEquals(
+        0,
+        talliedAtCast.get(),
+        "the own vote was already in the tally at cast time, before the batch carrying it was"
+            + " published — so its position in the local tally is not its position in the"
+            + " publication sequence, and a peer batch published in between is tallied here in the"
+            + " opposite order from every node that received both");
+    assertEquals(
+        1,
+        svc.contextFor(rbX).tallySigners(),
+        "(+) and it IS tallied — at its published position, by the batch's ordered delivery");
+  }
+
   // ---------------------------------------------------------------------------------------------
   // A refresh must not install a candidate that a later-started refresh has already superseded.
   // ---------------------------------------------------------------------------------------------
