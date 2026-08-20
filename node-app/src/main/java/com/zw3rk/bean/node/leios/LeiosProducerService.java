@@ -2323,9 +2323,15 @@ public final class LeiosProducerService {
     // What the store does with the batch afterwards is the ORDERED DELIVERY (applyOwnVotes below):
     // it runs on whichever thread owns the log's single drainer, which uncontended is this one, and
     // it re-enters this service's read lock — reentrantly here, so a queued refresh cannot deadlock
-    // it. The cost is bounded and accepted: a refresh waits at most this tick's casting plus the
-    // deliveries already due on the log. (onDemoVotes still locks PER VOTE, because a remote
-    // MsgLeiosVotes batch is bounded by the peer, not by us.)
+    // it. (onDemoVotes still locks PER VOTE, because a remote MsgLeiosVotes batch is bounded by the
+    // peer, not by us.)
+    //
+    // Two costs, both bounded and both accepted. Electing this thread drainer can hand it peer
+    // deliveries that were already due — one drainer with no dedicated thread means whoever
+    // publishes does the pending work — so a vote-pulse or forge tick can pay for a peer batch's
+    // verification. And because that runs inside this hold, a queued refresh waits for it. Neither
+    // can wedge: the drain acquires nothing it does not already hold, so it always terminates and
+    // the refresh always follows.
     List<DemoLeiosNotify.Vote> reserved = new ArrayList<>(localPoolIds.size());
     long reservedGeneration = -1L;
     committeeLifecycle.readLock().lock();
