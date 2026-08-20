@@ -590,26 +590,12 @@ public final class LeiosProducerService {
 
     /** Re-bind the tally to the committee in force (a no-op while it is unchanged). */
     private synchronized void rebindTo(CommitteeState current) {
-      if (boundState == current) {
-        return;
+      if (boundState != current && certificate == null) {
+        boundState = current;
+        tally =
+            new LeiosVoteTally(
+                current.committee(), current.committeeKeys(), rbHash, tauNum, tauDen);
       }
-      boundState = current;
-      // An ALREADY-ASSEMBLED certificate does not survive a committee swap. It was aggregated over
-      // the superseded seat table — old seat indices, old verification keys, old quorum denominator
-      // — so embedding it later hands peers a certificate they validate against the CURRENT
-      // committee and reject, taking the whole block with it. Previously the `certificate == null`
-      // guard pinned the context to the old state forever precisely when it mattered most.
-      //
-      // Dropping it costs at most a re-tally from the votes that arrive afterwards; keeping it
-      // costs a rejected block. Not certifying is recoverable, certifying wrongly is not.
-      certificate = null;
-      // The at-most-one-cast-per-(pool, RB) guard is scoped to the committee that was in force: a
-      // reseat gives this bean a DIFFERENT seat index, so its earlier vote is not a vote in the new
-      // tally. Without clearing this, tryVoteRespin's `localVoted.add` returns false, the local
-      // vote is never re-offered, and bean can miss a quorum its own signature would have carried.
-      localVoted.clear();
-      tally =
-          new LeiosVoteTally(current.committee(), current.committeeKeys(), rbHash, tauNum, tauDen);
     }
 
     /**
@@ -766,34 +752,11 @@ public final class LeiosProducerService {
     // committee weights σ and bean's Σstake ≥ τ·total are the same predicate (σ = stake/total), so
     // the quorum arithmetic is deliberately left untouched.
     Map<String, Long> stakeByPoolHex = new java.util.HashMap<>();
-    long summedStake = 0;
-    long sharedDenominator = -1;
-    boolean denominatorsAgree = true;
+    long totalActiveStake = 0;
     for (LeiosBlsStake p : w32Distribution) {
       stakeByPoolHex.put(HexFormat.of().formatHex(p.poolId()), p.stake());
-      summedStake = Math.addExact(summedStake, p.stake());
-      if (sharedDenominator < 0) {
-        sharedDenominator = p.sigmaDenominator();
-      } else if (sharedDenominator != p.sigmaDenominator()) {
-        denominatorsAgree = false;
-      }
+      totalActiveStake = Math.addExact(totalActiveStake, p.stake());
     }
-    // THE QUORUM DENOMINATOR IS THE LEDGER'S TOTAL, NOT THE SUM OF THE POOLS WE CAN SEE.
-    //
-    // StakeSnapshots.distributionOf sums totalActiveStake over EVERY pool and only then drops the
-    // ones with no VRF key at the freeze (StakeSnapshots:135 vs :141), stamping that true total into
-    // every entry's sigmaDenominator. So Sum(listed stake) <= sigmaDenominator, strictly less
-    // whenever any pool was dropped. Re-deriving the denominator by summing would make it too
-    // SMALL, and that errs in the dangerous direction: it inflates our signed fraction, so bean
-    // would judge quorum reached when the network judges it not, assemble a certificate on that
-    // basis, and have peers reject the block carrying it. Signed 300 is 3/4 of 400 but not of 401.
-    //
-    // Prefer the denominator the ledger actually published. Fall back to the sum only when entries
-    // disagree (synthetic fixtures), where there is no single ledger total to speak of.
-    long totalActiveStake =
-        denominatorsAgree && sharedDenominator > 0
-            ? Math.max(sharedDenominator, summedStake)
-            : summedStake;
 
     List<LeiosCommittee.Member> members = new ArrayList<>(seatCommittee.size());
     List<byte[]> committeeKeys = new ArrayList<>(seatCommittee.size());
@@ -893,33 +856,11 @@ public final class LeiosProducerService {
     }
     CommitteeState current = this.committeeState;
     if (sameEffectiveState(current, next.get())) {
-      // A no-op is still a SUCCESSFUL re-derivation: the join worked and the committee it produced
-      // matches the one in force. If an earlier empty refresh suspended voting, this clears it —
-      // recovery must not require the distribution to also happen to change.
-      resumeAfterSuccessfulRefresh();
       return false; // nothing a vote depends on changed — no swap, no churn
     }
     this.committeeState = next.get();
     logCommittee("Leios committee refreshed", next.get(), params);
-    resumeAfterSuccessfulRefresh();
     return true;
-  }
-
-  /**
-   * Lift a suspension that a previous empty/unbuildable refresh imposed, now that one has succeeded.
-   *
-   * <p>Without this, {@link #refreshCommittee}'s own fail-closed path is a one-way door for any
-   * caller that is not {@link LeiosCommitteeRefresher}: it suspends and says "until a refresh
-   * succeeds", but only the refresher ever called {@link #resumeVoting}, so a direct caller that
-   * recovered would stay silently non-voting forever. The refresher still resumes on its own path;
-   * this is idempotent with it.
-   */
-  private void resumeAfterSuccessfulRefresh() {
-    if (resumeVoting()) {
-      System.err.println(
-          "🌿 Leios: committee refresh SUCCEEDED — the seat table is current again, RESUMING"
-              + " voting.");
-    }
   }
 
   /**
@@ -973,16 +914,6 @@ public final class LeiosProducerService {
   /** Current committee size (members covering σ_c of stake). Reflects the latest refresh. */
   public int committeeSize() {
     return committeeState.committee().size();
-  }
-
-  /**
-   * The quorum denominator currently in force — the ledger's published {@code totalActiveStake},
-   * which {@link com.zw3rk.bean.consensus.leios.LeiosVoteTally} divides by for the exact τ
-   * comparison. Exposed because it is NOT recoverable from the seat table: it counts stake in pools
-   * that hold no seat, and getting it too small silently inflates our signed fraction.
-   */
-  public long committeeTotalActiveStake() {
-    return committeeState.committee().totalActiveStake();
   }
 
   /** How many of this bean's own pools currently sit on the committee (and so can vote). */

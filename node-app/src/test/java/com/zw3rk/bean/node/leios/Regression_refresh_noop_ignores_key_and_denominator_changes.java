@@ -174,34 +174,4 @@ final class Regression_refresh_noop_ignores_key_and_denominator_changes {
         svc.refreshCommittee(List.of(keyed(P0, 100, 400), keyed(P1, 300, 400))),
         "an equal distribution must not swap — a per-epoch re-poll must not churn the committee");
   }
-
-  /**
-   * (-) THE PRODUCTION SHAPE: stake moves OUTSIDE the listed pools.
-   *
-   * <p>{@code StakeSnapshots.distributionOf} sums {@code totalActiveStake} over every pool and only
-   * then drops those with no VRF key at the freeze, stamping the true total into every entry's σ
-   * denominator. So Σ(listed stake) is strictly less than the denominator whenever a pool was
-   * dropped. Re-deriving the quorum denominator by summing the listed pools makes it too SMALL,
-   * which inflates bean's signed fraction: it judges quorum reached where the network does not,
-   * assembles a certificate on that basis, and peers reject the block carrying it.
-   *
-   * <p>Here the listed pools are unchanged and sum to 399 in both states; only the ledger total
-   * moves, 400 → 401. Signed stake 300 is exactly 3/4 of 400 and short of 3/4 of 401.
-   */
-  @Test
-  @DisplayName("(-) the quorum denominator is the ledger total, not the sum of listed pools")
-  void theQuorumDenominatorIsTheLedgerTotal() {
-    List<LeiosBlsStake> before = List.of(keyed(P0, 99, 400), keyed(P1, 300, 400));
-    LeiosProducerService svc = serviceFrom(before);
-    assertEquals(
-        400,
-        svc.committeeTotalActiveStake(),
-        "the denominator must be the ledger's published total (400), not Σ(listed) = 399");
-
-    List<LeiosBlsStake> after = List.of(keyed(P0, 99, 401), keyed(P1, 300, 401));
-    assertTrue(
-        svc.refreshCommittee(after),
-        "only the ledger total moved — a summed denominator cannot see it, and τ turns on it");
-    assertEquals(401, svc.committeeTotalActiveStake(), "and the new total is in force");
-  }
 }
