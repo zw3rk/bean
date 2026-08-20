@@ -706,6 +706,111 @@ final class Regression_leios_committee_generation_lifecycle {
   }
 
   // ---------------------------------------------------------------------------------------------
+  // The publication rule — a vote's seat and its publication belong to one committee generation.
+  // ---------------------------------------------------------------------------------------------
+
+  /**
+   * (-) A vote must NEVER be published naming a seat from a superseded committee generation.
+   *
+   * <p>This is the half of the lifecycle the "diffuse after releasing the lock" workaround gave
+   * away. Selecting the seat under the read lock and then publishing outside it lets a refresh land
+   * in between, so {@code [X, seat_under_g, sig_P]} goes out while generation g+1 is in force. A
+   * peer on g+1 fails verification at that seat, RECOVERS the signer at its true seat when the two
+   * seats' stakes are within the 1% σ-drift tolerance, credits the recovered signer but stores the
+   * signature under the OBSOLETE bit — and a later correct {@code [X, seat_under_g+1, sig_P]} is
+   * deduplicated by signer identity, so the wrong bit stays. Past τ that is a certificate on the
+   * wire whose bitfield names a key that did not sign. (The arrival-order half of that argument is
+   * proved directly in {@code aStaleFirstArrivalMustNotLeaveTheWrongBitInACertificate}.)
+   *
+   * <p><b>Deterministic, not raced.</b> The vote-accounting seam fires between the cast and the
+   * publication, which is exactly the interval the workaround left unlocked. A refresh is started
+   * there and given every chance to land: the probe waits until it has either COMPLETED or been
+   * QUEUED on the lifecycle lock, both of which are exact states, so no sleep and no timing window
+   * decides the outcome. Publication then records the seat it actually carried alongside the seat
+   * the committee IN FORCE at that instant assigns to the same pool; the two must agree.
+   */
+  @Test
+  @DisplayName("(-) a vote must never be published naming a seat from a superseded generation")
+  void aVoteMustNeverBePublishedNamingASupersededSeat() throws InterruptedException {
+    LeiosProducerService svc = serviceOnA();
+    LeiosRelayStore store = svc.enableDemoWire();
+    byte[] rbX = rb(12);
+    announceWithClosure(svc, rbX, 12_000);
+    svc.setSelectedTipSupplier(() -> Optional.of(rbX));
+
+    // {seat the published vote NAMES, seat the committee in force assigns P0, that generation,
+    //  this thread's read holds on the lifecycle lock}. The observer runs ON the publishing thread.
+    List<int[]> published = new CopyOnWriteArrayList<>();
+    store.setVoteObserver(
+        votes -> {
+          LeiosProducerService.CommitteeState inForce = svc.currentCommitteeState();
+          int holds = svc.lifecycleReadHoldCount();
+          for (DemoLeiosNotify.Vote v : votes) {
+            published.add(
+                new int[] {
+                  v.voterId(),
+                  inForce.committee().voterId(P0).orElse(-1),
+                  (int) inForce.generation(),
+                  holds
+                });
+          }
+        });
+
+    AtomicReference<Thread> refresher = new AtomicReference<>();
+    svc.setVoteAccounting(
+        new LeiosVoteAccounting() {
+          @Override
+          public void onVoteCast(byte[] rbHash, int seat) {
+            if (refresher.get() != null) {
+              return; // one probe is enough; a re-entrant cast must not spawn another
+            }
+            Thread boundary =
+                new Thread(() -> svc.refreshCommittee(distB()), "refresh-between-cast-and-publish");
+            refresher.set(boundary);
+            boundary.start();
+            // Exact, not timed: a refresh that CAN proceed acquires the write lock without ever
+            // enqueueing and finishes; one shut out by a held read lock is enqueued at once.
+            long deadline = System.nanoTime() + 30_000_000_000L; // a hang guard, never a timing gate
+            while (boundary.isAlive()
+                && svc.lifecycleQueueLength() == 0
+                && System.nanoTime() < deadline) {
+              Thread.onSpinWait();
+            }
+          }
+        });
+
+    svc.onVoteTick(12_003); // inside [12003, 12007] ⇒ cast, then publish
+
+    Thread boundary = refresher.get();
+    assertTrue(boundary != null, "precondition: bean actually cast a vote");
+    boundary.join(30_000);
+    assertFalse(boundary.isAlive(), "the refresh must complete once the publication is done");
+    assertEquals(1, published.size(), "precondition: exactly one vote was published");
+
+    int[] row = published.get(0);
+    // The DIRECT statement of the rule, and the one a narrowed lock scope cannot pass: the seat and
+    // the publication are inside one hold, so no refresh can have landed between them. The seat
+    // comparison below says why that matters; on its own it only proves the refresh lost the race.
+    assertTrue(
+        row[3] > 0,
+        "the publishing thread must still hold the lifecycle read lock that chose the seat —"
+            + " releasing it first leaves a window in which a refresh installs a new seat table and"
+            + " the vote goes out naming the old one");
+    assertEquals(
+        row[1],
+        row[0],
+        "the published vote names seat "
+            + row[0]
+            + " but the committee in force at publication (generation "
+            + row[2]
+            + ") seats that pool at "
+            + row[1]
+            + " — a vote naming a superseded seat reached the wire, which a peer can recover onto"
+            + " the true signer while keeping the obsolete bit, and that bit survives into the"
+            + " certificate");
+  }
+
+  // ---------------------------------------------------------------------------------------------
   // A refresh must not install a candidate that a later-started refresh has already superseded.
   // ---------------------------------------------------------------------------------------------
 
