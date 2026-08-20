@@ -161,7 +161,6 @@ final class LeiosLiveProduceIT {
     return loop;
   }
 
-  @Test
   /**
    * The operator BLS scalar for a pool id — the private half of the key this test registers for it.
    * Deterministic so one process can hold both sides; the key is usable only because it is
@@ -173,6 +172,7 @@ final class LeiosLiveProduceIT {
     return BlsVote.secretKeyFromIetfKeygen(ikm);
   }
 
+  @Test
   @Timeout(60)
   void respinVotesTallyAndTheOneShotCertifyForgeEmbedsTheCert(@TempDir Path dir)
       throws IOException {

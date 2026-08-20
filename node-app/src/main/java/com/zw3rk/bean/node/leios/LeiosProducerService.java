@@ -139,6 +139,14 @@ public final class LeiosProducerService {
    * lock, queued behind the refresh) that wedged voting permanently. The observer re-enters {@link
    * #onDemoVotes} on the publishing thread; a reentrant READ acquisition succeeds even with a writer
    * queued, so that re-entry cannot self-deadlock.
+   *
+   * <p>One consequence of that store edge, for the record: the publishing thread runs the store's
+   * observer, so if an observer reached ANOTHER {@code LeiosProducerService} it would acquire that
+   * instance's lifecycle lock while holding this one — and two such producers publishing at each
+   * other, both with a refresh queued, would deadlock (a fair lock blocks a NEW reader behind a
+   * queued writer). Production has exactly one producer per node and {@code FullNodeMain} wires the
+   * observer to its own {@link #onDemoVotes}, so no such edge exists; a multi-producer harness must
+   * not introduce one.
    */
   private final java.util.concurrent.locks.ReentrantReadWriteLock committeeLifecycle =
       new java.util.concurrent.locks.ReentrantReadWriteLock(true);
