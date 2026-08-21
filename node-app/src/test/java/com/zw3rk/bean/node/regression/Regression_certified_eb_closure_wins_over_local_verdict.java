@@ -458,6 +458,68 @@ final class Regression_certified_eb_closure_wins_over_local_verdict {
     assertEquals(1, sigma.sigmaFoldCensus().total(), "enforce counts before it throws");
   }
 
+  /**
+   * (−) <b>Gate B's agreement does not transfer certificate authority to the σ fold.</b> The two
+   * are INDEPENDENT validators over the same bytes: Gate B's synthetic DEMO profile deliberately
+   * skips defined non-ledger entries and still returns FOLD, while {@link LedgerStateTracker}
+   * attempts to decode that same entry as a Conway transaction — and under ENFORCE rethrows. A
+   * FOLD verdict therefore says only "Gate B accepted it", never "σ can apply it".
+   *
+   * <p>The closure is CERTIFIED either way, so the authority follows the certificate, not Gate B's
+   * opinion. Routing agreement through the plain local apply left the whole crash/reconnect loop in
+   * place on the route the network takes MOST of the time.
+   */
+  @Test
+  @DisplayName("(-) σ-fold ENFORCE must not veto a certified closure Gate B ACCEPTS")
+  void sigmaFoldEnforceMustNotVetoAnAgreedCertifiedClosure() {
+    LedgerStateTracker sigma = new LedgerStateTracker();
+    sigma.setFoldFailureEnforce(true);
+    EbFoldingBlockSink sink = sigmaSinkAgreeing(sigma, List.of(unfoldableEntry()));
+
+    assertDoesNotThrow(
+        () -> applyEbK(sink),
+        "Gate B agreeing does not make the σ fold's own verdict authoritative over the quorum");
+
+    assertEquals(1, sigma.sigmaFoldCensus().total(), "the σ hole is COUNTED");
+    assertEquals(
+        EB_K_CERT,
+        sigma.appliedPoint().orElseThrow().slot(),
+        "…and the CertRB STAYS applied — no rollback, so no re-present loop");
+    assertEquals(
+        0,
+        sink.closureDivergence().count(LeiosClosureDivergence.Kind.DISAGREEMENT),
+        "Gate B agreed: there is no disagreement to report, only a σ-side census entry");
+  }
+
+  /**
+   * (−) …and the absence of a verdict does not make a certified closure local either. At or below
+   * the durable settled frontier (#131) Gate B is SKIPPED entirely and the closure folds
+   * unvalidated. The σ tracker's per-point idempotency makes that fold FIRST-TIME-CORRECT-ONCE, so
+   * this really can be σ's first application of these transactions — and an entry it cannot decode
+   * reached the plain local-authority apply, rethrew, and wedged the boot fold on a historical
+   * CertRB. The exact class of wedge #131 and WP9 were both written to remove.
+   *
+   * <p>The stub validator would PARK if it ever ran, so this pins that the SKIP is what folds here.
+   */
+  @Test
+  @DisplayName("(-) …nor one at/below the settled frontier, where Gate B never runs at all")
+  void sigmaFoldEnforceMustNotVetoABelowFrontierCertifiedClosure() {
+    LedgerStateTracker sigma = new LedgerStateTracker();
+    sigma.setFoldFailureEnforce(true);
+    EbFoldingBlockSink sink = sigmaSinkBelowFrontier(sigma, List.of(unfoldableEntry()));
+
+    assertDoesNotThrow(
+        () -> applyEbK(sink),
+        "below the frontier the closure is still CERTIFIED — skipping Gate B does not make it"
+            + " bean's own");
+
+    assertEquals(1, sigma.sigmaFoldCensus().total(), "the σ hole is COUNTED");
+    assertEquals(
+        EB_K_CERT,
+        sigma.appliedPoint().orElseThrow().slot(),
+        "…and the CertRB STAYS applied — this is the boot-fold wedge #131 exists to prevent");
+  }
+
   // ---- the counter must describe what LANDED, not what was attempted --------------------------
 
   /**
@@ -617,6 +679,34 @@ final class Regression_certified_eb_closure_wins_over_local_verdict {
         EbFoldingBlockSink.ClosureFetcher.NONE,
         (announceSlot, ebHash, closure) ->
             EbFoldingBlockSink.Verdict.bodyOnly("input not found in UTxO: cdcdcdcdcdcd#0"));
+  }
+
+  /** As {@link #sigmaSink} with Gate B AGREEING — the FOLD route the network takes most often. */
+  private static EbFoldingBlockSink sigmaSinkAgreeing(BlockSink delegate, List<byte[]> ebK) {
+    return new EbFoldingBlockSink(
+        delegate,
+        resolver(ebK, List.of()),
+        null,
+        0,
+        EbFoldingBlockSink.ClosureFetcher.NONE,
+        EbFoldingBlockSink.ClosureValidator.ACCEPT_ALL);
+  }
+
+  /**
+   * As above but with every slot at/below the durable settled frontier, where Gate B is SKIPPED
+   * (#131). The validator would PARK if it ever ran, so reaching the fold at all proves the skip —
+   * not a verdict — is what routed this block.
+   */
+  private static EbFoldingBlockSink sigmaSinkBelowFrontier(BlockSink delegate, List<byte[]> ebK) {
+    return new EbFoldingBlockSink(
+        delegate,
+        resolver(ebK, List.of()),
+        null,
+        0,
+        EbFoldingBlockSink.ClosureFetcher.NONE,
+        (announceSlot, ebHash, closure) ->
+            EbFoldingBlockSink.Verdict.park("Gate B must not run at/below the settled frontier"),
+        () -> Long.MAX_VALUE);
   }
 
   /**

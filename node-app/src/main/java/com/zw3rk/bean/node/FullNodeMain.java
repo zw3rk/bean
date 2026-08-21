@@ -2389,11 +2389,12 @@ public final class FullNodeMain {
         // multi-fork UTxO's selected handle — the state the EB builds on) validates each certified
         // EB
         // ONCE and drives BOTH the UTxO fold and the σ/CertState fold to the same verdict. Default
-        // MONITOR (banner + body-only on a divergent EB — never wedge, WP9); flip to ENFORCE (park
-        // the CertRB) only after the synthetic divergence soak, owner-gated via
-        // -Dcardano.bean.leios.eb.enforce=true (mirrors the header / phase-2 enforce flip,
-        // enforcement-flips.md). A ledger-bearing CIP closure never falls back to ACCEPT_ALL when
-        // its live handle is unavailable: MONITOR routes it BODY_ONLY and ENFORCE parks it. DEMO is
+        // MONITOR (record the disagreement and fold the certified closure anyway — never wedge,
+        // WP9); flip to ENFORCE (park the CertRB, inside the fallback window) only after the
+        // synthetic divergence soak, owner-gated via -Dcardano.bean.leios.eb.enforce=true (mirrors
+        // the header / phase-2 enforce flip, enforcement-flips.md). A ledger-bearing CIP closure
+        // never falls back to ACCEPT_ALL when its live handle is unavailable: MONITOR records it
+        // BODY_ONLY (and still folds it) and ENFORCE parks it. DEMO is
         // an explicit synthetic-payload profile whose undecodable load entries have no ledger
         // effects and may still be skipped.
         EbFoldingBlockSink.ClosureValidator ebGate;
@@ -2448,7 +2449,8 @@ public final class FullNodeMain {
             "🔐 Leios EB Gate B (phase-1 EB-tx validation, M9.2 P2): %s, profile=%s%n",
             ebMode == LeiosEbValidatingGate.Mode.ENFORCE
                 ? "ENFORCE — parks a CertRB carrying an invalid EB tx (owner-gated, post-soak)"
-                : "monitor — banners + body-only folds a divergent EB (default; never wedges)",
+                : "monitor — records a divergent EB; the certified closure folds anyway"
+                    + " (default; never wedges)",
             cfg.leiosWire() == NodeConfig.LeiosWire.DEMO ? "synthetic-demo" : "ledger-bearing");
         // P3: the #131 durable settled frontier decides whether Gate B runs at all for a given
         // CertRB. It was invisible during the park-cascade RCA; name it at wiring time (and on
@@ -2460,7 +2462,7 @@ public final class FullNodeMain {
         if (ebMode == LeiosEbValidatingGate.Mode.ENFORCE) {
           System.out.printf(
               "🛟 Leios EB park→monitor auto-fallback: a CertRB persistently parking past %d ms"
-                  + " degrades to a body-only fold (never a permanent wedge; survives"
+                  + " converges onto the certificate fold (never a permanent wedge; survives"
                   + " reconnects)%n",
               parkFallback.windowMillis());
         }

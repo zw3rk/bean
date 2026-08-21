@@ -40,8 +40,10 @@ import java.util.function.Supplier;
 /**
  * <b>Gate B — the authoritative Leios EB phase-1 validator</b> (M9.2 P2 §6.3, {@code
  * lode/plan/m9.2-authoritative-leios-eb-validation.md}). This is the focused composition helper
- * that turns bean's certified-EB fold from <em>best-effort</em> (fold the closure unvalidated) into
- * <em>authoritative on the magic-164 rules</em> (fold only if every transaction phase-1-validates).
+ * that phase-1-validates a certified EB's transaction closure against the magic-164 rules and
+ * reports the result. It does not decide the fold: a certified closure is applied whatever this
+ * says (see "the verdict is not the routing" below), so what it produces is a divergence
+ * measurement — the soak evidence an enforce flip needs.
  * It is the {@link EbFoldingBlockSink.ClosureValidator} the follow loop installs on the Leios
  * wire — the one place the built-but-unwired validating path (D1 {@link LedgerHandleTxApplier} over
  * O(1)-forkable {@link LedgerHandle}s → {@code DijkstraLedgerValidator}) meets the production loop.
@@ -166,8 +168,9 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    * <p><b>P2d — only FOLD is memoized</b> ({@code lode/plan/leios-fork-recovery.md}). The memo
    * exists for exactly one reason: the σ wrapper consults the gate <em>after</em> the UTxO fold has
    * spent the EB's inputs, so re-validating a FOLD would false-reject. That reason does not apply
-   * to BODY_ONLY/PARK — nothing was folded, and a CertRB's own body is empty, so the σ wrapper sees
-   * the base the UTxO wrapper saw and recomputes the same verdict. Memoizing them instead created
+   * to PARK — nothing was folded — nor to BODY_ONLY, where what the σ wrapper re-validates is the
+   * closure the UTxO wrapper folded on the CERTIFICATE's authority against its own separate state;
+   * either way it recomputes rather than being served a stale answer. Memoizing them instead created
    * the cascade's ratchet: a PARK computed against one base was served for up to {@link
    * #MEMO_RETENTION_SLOTS} slots, including after a reorg onto a fork where the EB WOULD validate.
    */

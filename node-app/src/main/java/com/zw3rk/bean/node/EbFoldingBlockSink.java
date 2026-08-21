@@ -119,11 +119,15 @@ public final class EbFoldingBlockSink implements BlockSink {
    * <b>Gate B (M9.2 P2 §6.3)</b> — the authoritative phase-1 validation of a certified EB's tx
    * closure, consulted <b>after</b> the closure has been obtained (a missing/unobtainable closure
    * never reaches here — that is the WP9 availability fallback above, always body-only, never a
-   * park). It turns the certified-EB fold from <em>best-effort</em> (fold the closure unvalidated)
-   * into <em>authoritative</em> (fold only if every EB tx phase-1-validates). The concrete
-   * validator is {@link com.zw3rk.bean.node.leios.LeiosEbValidatingGate} (dual-state apply
-   * over the live UTxO handle); {@link #ACCEPT_ALL} keeps the pre-M9.2 behaviour (fold every
-   * closure) for the off-Leios / no-multi-fork paths and every existing test.
+   * park).
+   *
+   * <p>It <b>measures</b>; it does not route. Every obtained closure is folded — a rejection is
+   * counted and made sticky, not acted on, because the closure is quorum-certified (see {@link
+   * #foldOnCertificate}). The verdict is the divergence signal a future enforce flip needs, and
+   * the PARK verdict is the one place it still halts, and only inside the fallback guard's window.
+   * The concrete validator is {@link com.zw3rk.bean.node.leios.LeiosEbValidatingGate}
+   * (dual-state apply over the live UTxO handle); {@link #ACCEPT_ALL} reports nothing at all, for
+   * the off-Leios / no-multi-fork paths and every existing test.
    */
   @FunctionalInterface
   public interface ClosureValidator {
@@ -140,7 +144,7 @@ public final class EbFoldingBlockSink implements BlockSink {
     default void rollbackTo(long slot) {}
 
     /**
-     * The verdict for an obtained closure: fold it, drop to body-only, or park (see {@link
+     * The verdict for an obtained closure: agreement, disagreement, or park (see {@link
      * Verdict}).
      */
     Verdict validate(long announceSlot, byte[] ebHash, List<byte[]> closure);
@@ -192,7 +196,7 @@ public final class EbFoldingBlockSink implements BlockSink {
     /** All txs valid — fold the closure. */
     public static final Verdict FOLD = new Verdict(Decision.FOLD, "");
 
-    /** MONITOR: an EB tx failed phase-1 — banner and fold body-only. */
+    /** MONITOR: an EB tx failed phase-1 — record the disagreement; the closure is folded. */
     public static Verdict bodyOnly(String reason) {
       return new Verdict(Decision.BODY_ONLY, reason);
     }
@@ -243,9 +247,10 @@ public final class EbFoldingBlockSink implements BlockSink {
   /**
    * The park → MONITOR auto-fallback guard (M9.2 enforce-safety): when a certified EB's closure
    * PARKs under ENFORCE, this decides whether to keep parking (within the first window — the
-   * enforce benefit) or degrade to a body-only fold once the SAME CertRB has persistently blocked
-   * the follow beyond the window, so a genuinely-invalid certified EB can never wedge the node
-   * forever. {@code null} ⇒ no guard wired: a PARK throws unconditionally, exactly the pre-guard
+   * enforce benefit) or converge once the SAME CertRB has persistently blocked the follow beyond
+   * the window, so a genuinely-invalid certified EB can never wedge the node forever. Past the
+   * window it folds on the certificate ({@link #foldOnCertificate}), not body-only: ending enforce
+   * in the same silent divergence monitor had, two minutes later, is not a fallback. {@code null} ⇒ no guard wired: a PARK throws unconditionally, exactly the pre-guard
    * behaviour (every ACCEPT_ALL / monitor / registry-only / test composition). A single instance is
    * shared across the two fold sinks (UTxO + σ) AND reused across every reconnect, so its
    * per-CertRB window state survives the park → reconnect → re-fetch loop (the correctness crux —
@@ -316,7 +321,7 @@ public final class EbFoldingBlockSink implements BlockSink {
 
   /**
    * As above, additionally <b>Gate B</b>-validating an obtained certified-EB closure before folding
-   * (M9.2 P2 §6.3): {@code closureValidator} decides FOLD / body-only / park. Pass {@link
+   * (M9.2 P2 §6.3): {@code closureValidator} returns FOLD / BODY_ONLY / PARK. Pass {@link
    * ClosureValidator#ACCEPT_ALL} for the pre-M9.2 (fold-every-closure) behaviour. Gate B runs for
    * every certified EB (no realign skip).
    */
@@ -370,8 +375,9 @@ public final class EbFoldingBlockSink implements BlockSink {
   /**
    * As above, additionally wiring the <b>park → MONITOR auto-fallback guard</b> (M9.2 enforce
    * safety): a certified EB that PARKs under ENFORCE stays parked only for the guard's first
-   * window, then — if the SAME CertRB keeps blocking the follow past it — degrades to a body-only
-   * fold + a loud banner, so an invalid certified EB can never wedge the node forever. {@code
+   * window, then — if the SAME CertRB keeps blocking the follow past it — folds on the
+   * certificate's authority + a loud banner, so an invalid certified EB can never wedge the node
+   * forever. {@code
    * parkFallback == null} is exactly the 7-arg behaviour (a PARK throws unconditionally). The
    * <b>same</b> tracker instance must be passed to both fold sinks (UTxO + σ) and reused across
    * reconnects for its per-CertRB window state to survive the park → reconnect → re-fetch loop.
@@ -505,7 +511,13 @@ public final class EbFoldingBlockSink implements BlockSink {
                   + " frontier %d (#131 realign: already folded on this chain); skip #%d%n",
               shortHex(point.hash()), point.slot(), frontier, n);
         }
-        delegate.applyBlock(point, rawBlock, toApply);
+        // On the CERTIFICATE's authority, like every other route that folds a certified closure.
+        // Skipping Gate B does not make the closure bean's own: it is still quorum-certified, and
+        // the σ tracker's per-point idempotency makes this fold FIRST-TIME-CORRECT-ONCE — so this
+        // really can be σ's first application of these transactions. Through the plain local apply
+        // an entry σ could not decode rethrew under fold-failure ENFORCE and wedged the boot fold
+        // on a historical CertRB: the very wedge #131 and WP9 both exist to remove.
+        delegate.applyCertifiedBlock(point, rawBlock, toApply);
         reuse.markFolded(point.slot(), unseen.referenceHashes());
         return;
       }
@@ -523,7 +535,13 @@ public final class EbFoldingBlockSink implements BlockSink {
               parent.announceSlot(), point.slot(), parent.ebHash(), toApply);
       switch (verdict.decision()) {
         case FOLD -> {
-          delegate.applyBlock(point, rawBlock, toApply);
+          // Also on the CERTIFICATE's authority. Gate B's agreement is not transferable: it says
+          // its validator accepted the closure, never that the σ fold can apply it. They are
+          // INDEPENDENT validators over the same bytes — Gate B's synthetic DEMO profile returns
+          // FOLD while deliberately skipping entries the tracker then tries to decode as Conway
+          // transactions — so a FOLD verdict left σ's own fail-closed switch free to refuse a block
+          // the network certified, on the route the network takes most of the time.
+          delegate.applyCertifiedBlock(point, rawBlock, toApply);
           // The fold committed, so these references are now applied on this chain. Every branch
           // that FOLDS must mark them — this one, and #foldOnCertificate for BODY_ONLY and for the
           // post-window PARK fallback, which fold the same transactions on the certificate's
