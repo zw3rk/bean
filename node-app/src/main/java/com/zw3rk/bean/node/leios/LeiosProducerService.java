@@ -118,8 +118,9 @@ public final class LeiosProducerService {
   private volatile Map<String, BigInteger> w32Operators = Map.of();
 
   /**
-   * Why vote <b>casting</b> is currently suspended, or {@code null} while bean votes normally —
-   * {@code BEAN-ADR-20260817-10}, the epoch-boundary half.
+   * Why bean is currently suspended from casting votes, or {@code null} while it votes normally.
+   *
+   * <h2>Cause 1 — a stale committee ({@code BEAN-ADR-20260817-10}, the epoch-boundary half)</h2>
    *
    * <p>The boot path expresses "do not vote" by never building this service at all. A running
    * producer cannot be un-built, so {@link LeiosCommitteeRefresher} expresses the same outcome here:
@@ -128,11 +129,28 @@ public final class LeiosProducerService {
    * — seats are ordered by descending stake and stake moves at every boundary, so a vote naming its
    * seat by index alone resolves to the wrong key. Not voting is recoverable; voting wrongly is not.
    *
-   * <p>Deliberately scoped to <b>casting</b> ({@link #tryVoteRespin}) and nothing else. EB forge,
-   * serve and fetch are not seat-dependent. Certificate assembly is self-protecting: a peer vote
-   * carries the network's seat index, so under a genuinely diverged seat table it fails verification
-   * against this committee's key at that index and quorum is never reached — while under an
-   * unchanged seat table the committee is still correct and the cert is legitimate.
+   * <p>This cause is scoped to <b>casting</b> ({@link #tryVoteRespin}) and nothing else. EB forge,
+   * serve and fetch are not seat-dependent. Certificate assembly is self-protecting <em>against
+   * this cause</em>: the ledger's stake numbers are still right, only bean's derivation of them is
+   * stale, so a peer vote carrying the network's seat index fails verification against this
+   * committee's key at that index and quorum is never reached — while under an unchanged seat table
+   * the committee is still correct and the cert is legitimate.
+   *
+   * <h2>Cause 2 — an UNOBTAINABLE certified closure ({@link #closureGapSuspension})</h2>
+   *
+   * <p>A certified EB whose closure bean could never obtain applies body-only, so bean's UTxO/σ is
+   * knowably incomplete for that EB's transactions. That reaches the same superseded seat table
+   * from the ledger side instead of the committee side — measured live, one such closure carried
+   * two stake deregistrations, so two pools kept a ~1.01e12 delegator the network had removed and
+   * bean's seat indices shifted by two. A producer that knowably lacks certified state is voting
+   * against a wrong ledger.
+   *
+   * <p>Cause 2 additionally suspends <b>certificate embedding</b> ({@link #certifyFor}), because
+   * the self-protection argument above does <em>not</em> carry over: this cause corrupts the stake
+   * numbers themselves, and the τ quorum test is weighed against them. Signature verification
+   * cannot catch a weight error, so bean could assemble and put on chain a certificate that is
+   * under-weight under the true distribution. Cause 2 is therefore checked directly rather than
+   * through this latch, so cause 1 keeps its narrower, deliberately-argued scope.
    */
   private final java.util.concurrent.atomic.AtomicReference<String> votingSuspendedReason =
       new java.util.concurrent.atomic.AtomicReference<>();
@@ -1021,9 +1039,23 @@ public final class LeiosProducerService {
    * Resume casting votes. The counterpart of {@link #suspendVoting}: a later successful committee
    * refresh means the seat table is current again, so bean must vote again with no restart.
    *
-   * @return {@code true} iff voting had been suspended (so the caller logs the recovery once)
+   * <p><b>A closure gap is not lifted here.</b> The latch is shared by two causes, and every caller
+   * of this method knows only about the committee one — a successful refresh proves the seat table
+   * can be re-derived and says nothing whatever about a closure bean never obtained. Lifting on it
+   * would resume voting from the same incomplete ledger at the next epoch boundary: the fail-open
+   * this change closes, moved one level up. So while a gap holds, the reason is re-stated as the
+   * gap (the committee cause, if that is what was latched, HAS cleared) and no recovery is
+   * reported.
+   *
+   * @return {@code true} iff voting had been suspended AND is now lifted (so the caller logs the
+   *     recovery exactly once)
    */
   public boolean resumeVoting() {
+    String gap = unobtainableClosureGap();
+    if (gap != null) {
+      votingSuspendedReason.set(gap);
+      return false;
+    }
     return votingSuspendedReason.getAndSet(null) != null;
   }
 
@@ -1034,10 +1066,77 @@ public final class LeiosProducerService {
 
   /**
    * Wire the shared certified-EB closure fault record onto the periodic status line ({@link
-   * #closureDivergence}). Set once at startup, before the pulse starts.
+   * #closureDivergence}) and onto the vote/certify gates ({@link #closureGapSuspension}). Set once
+   * at startup, before the pulse starts.
    */
   public void setClosureDivergence(LeiosClosureDivergence divergence) {
     this.closureDivergence = divergence;
+  }
+
+  /**
+   * The vote/certify gate for an <b>UNOBTAINABLE</b> certified closure: the reason bean must not
+   * act on its Leios state, or {@code null} when no gap is recorded. Latches the reason onto {@link
+   * #votingSuspendedReason} (so the operator sees it on the status line) and announces the
+   * transition once.
+   *
+   * <p><b>Derived, not remembered.</b> The count only ever rises — {@link LeiosClosureDivergence}
+   * has no un-record — so re-deriving this on every gate costs one atomic read and buys two things
+   * a one-shot latch cannot. It cannot be lost: whatever clears the shared latch, the next vote or
+   * certify decision re-establishes the refusal before it acts, so no vote can slip through a
+   * window opened by the other cause's recovery. And a producer that never reaches the vote path
+   * still reports the gap the first time it is asked to certify.
+   *
+   * <p><b>What lifts it: a rebuild of the ledger, and nothing less.</b> Unlike the committee cause,
+   * which heals the moment a join succeeds, an unobtainable closure leaves <em>no in-process
+   * evidence that could ever prove the state is correct again</em> — there is no refold path today,
+   * and the taint provably grows rather than decays (2,118 of the 2,120 measured events were {@code
+   * input not found in UTxO}, the cascade from earlier missing outputs). A lift condition that
+   * cannot be evidenced must not be invented, so no timer and no epoch boundary clears this; a
+   * restart, which re-derives the ledger from a snapshot or genesis, does. The liveness price is
+   * bounded and local: bean keeps following, serving, and forging plain RBs, and gives up only the
+   * Leios artefacts that are computed from the state it knows is wrong.
+   */
+  private String closureGapSuspension() {
+    String gap = unobtainableClosureGap();
+    if (gap != null && suspendVoting(gap)) {
+      System.err.printf(
+          "🌿 Leios: a certified EB closure was UNOBTAINABLE (%s) — the certifying RB applied"
+              + " BODY-ONLY, so the local UTxO/σ does not describe the chain for that EB and the"
+              + " seat order derived from σ may already be superseded. bean is NOT VOTING and NOT"
+              + " CERTIFYING until the ledger is rebuilt (there is no refold path in-process);"
+              + " following, serving and plain-RB forging continue.%n",
+          gap);
+    }
+    return gap;
+  }
+
+  /** The reason text for an UNOBTAINABLE closure gap, or {@code null} when none is recorded. */
+  private String unobtainableClosureGap() {
+    LeiosClosureDivergence closures = this.closureDivergence;
+    if (closures == null) {
+      return null; // no Leios fold path wired — nothing can have been missed
+    }
+    long gaps = closures.count(LeiosClosureDivergence.Kind.UNOBTAINABLE);
+    if (gaps == 0) {
+      return null;
+    }
+    // The COUNT is the authority, not the latched first occurrence: `record` increments the counter
+    // before it compare-and-sets the first, so reading `first` alone would miss the very event that
+    // opened the gap if a gate ran between the two.
+    return closures
+        .first(LeiosClosureDivergence.Kind.UNOBTAINABLE)
+        .map(
+            f ->
+                "certified EB closure UNOBTAINABLE x"
+                    + gaps
+                    + ", first at slot "
+                    + f.certifySlot()
+                    + " (rb "
+                    + f.certRbHash()
+                    + ", eb "
+                    + f.ebHash()
+                    + ")")
+        .orElse("certified EB closure UNOBTAINABLE x" + gaps);
   }
 
   /** One-line committee summary, shared by build + refresh logging. */
@@ -1567,10 +1666,22 @@ public final class LeiosProducerService {
     boolean gapOk = gap > LeiosParams.MIN_CERTIFICATION_GAP;
     boolean closure = announcer && closureHeld(ctx);
     boolean certReady = announcer && ctx.certificate != null;
+    // Checked directly, NOT through votingSuspendedReason: the committee-staleness cause of that
+    // latch is deliberately scoped to casting (see the field's doc), and only the ledger-gap cause
+    // reaches the τ weight this decision turns on. Reported FIRST — a global refusal outranks any
+    // per-RB gate, and a decision line naming the gate that "also" blocked would be misleading.
+    boolean closureGap = closureGapSuspension() != null;
 
     String reason;
     Optional<byte[]> result;
-    if (!announcer) {
+    if (closureGap) {
+      // A certificate is bean asserting a quorum TO THE CHAIN, permanently. τ is weighed against σ,
+      // which the gap corrupts, so an incomplete ledger can embed an under-weight cert no
+      // signature check catches. Empty is the ordinary outcome here (nil cert slot, mempool txs as
+      // usual — ForgeLoop.LeiosCertifySource), so the RB is still forged.
+      reason = "closure-gap";
+      result = Optional.empty();
+    } else if (!announcer) {
       reason = "parent-not-announcer"; // the tip carries no EB announcement — nothing to certify
       result = Optional.empty();
     } else if (!gapOk) {
@@ -1613,6 +1724,7 @@ public final class LeiosProducerService {
    * over the demo wire.
    */
   private void tryVoteRespin(long now) {
+    closureGapSuspension(); // an incomplete ledger suspends casting, re-asserted every tick
     if (votingSuspendedReason.get() != null) {
       // BEAN-ADR-20260817-10: the committee in force is knowably stale, so its seat indices are
       // superseded and every vote would resolve to the wrong key. Checked before the per-gate
