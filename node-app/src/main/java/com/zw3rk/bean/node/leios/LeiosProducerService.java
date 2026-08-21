@@ -517,9 +517,14 @@ public final class LeiosProducerService {
    * mutated only under {@link #offer}'s monitor; the encoded certificate is also stashed lock-free
    * for the forge thread. {@code localVoted} enforces at-most-one cast per (local pool, RB).
    */
-  /** WP16-instr: a per-RB tally snapshot for the status line + the why-not-quorum breakdown. */
+  /**
+   * WP16-instr: a per-RB tally snapshot for the status line + the why-not-quorum breakdown.
+   * {@code resolved} is the count of votes that reached a signature check on this tally — the
+   * denominator the recovered / unrecoverable / invalid counts are rates OF, without which those
+   * three are bare numbers on the 🌿 line and "3 invalid" reads the same at 4 votes and at 4000.
+   */
   private record TallyStat(
-      int signers, int recovered, int unrecoverable, int invalid, double fraction) {}
+      int signers, int resolved, int recovered, int unrecoverable, int invalid, double fraction) {}
 
   private static final class RbContext {
     final long announceSlot;
@@ -580,9 +585,10 @@ public final class LeiosProducerService {
     /** WP16-instr: a torn-free snapshot of this RB's tally counters (read under the monitor). */
     synchronized TallyStat tallyStat() {
       return tally == null
-          ? new TallyStat(0, 0, 0, 0, 0.0)
+          ? new TallyStat(0, 0, 0, 0, 0, 0.0)
           : new TallyStat(
               tally.collectedCount(),
+              tally.resolvedCount(),
               tally.recoveredCount(),
               tally.unrecoverableCount(),
               tally.invalidCount(),
@@ -1728,15 +1734,21 @@ public final class LeiosProducerService {
         lastPulseTickMillis == 0 ? -1 : System.currentTimeMillis() - lastPulseTickMillis;
     // WP15/WP16 introspection: the closest-to-quorum tally among live contexts + its recovery
     // breakdown — so a near-miss (e.g. 72% < τ=75%) AND whether identity-recovery is firing are
-    // both measurable from the log instead of an opaque "certs ready=0".
+    // both measurable from the log instead of an opaque "certs ready=0". The breakdown is summed
+    // over the LIVE contexts (the sweep evicts old ones), which is why its own denominator —
+    // resolved= — is summed the same way rather than reusing the cumulative votes received=.
     RbContext best = null;
     double bestFraction = 0.0;
+    long resolvedTotal = 0;
     long recoveredTotal = 0;
     long unrecoverableTotal = 0;
+    long invalidTotal = 0;
     for (RbContext ctx : byRbHash.values()) {
       TallyStat s = ctx.tallyStat();
+      resolvedTotal += s.resolved();
       recoveredTotal += s.recovered();
       unrecoverableTotal += s.unrecoverable();
+      invalidTotal += s.invalid();
       if (s.fraction() > bestFraction) {
         bestFraction = s.fraction();
         best = ctx;
@@ -1767,8 +1779,9 @@ public final class LeiosProducerService {
     String suspended = votingSuspendedReason.get();
     return String.format(
         "leios: EBs forged=%d received=%d | RBs announced=%d | votes cast=%d received=%d"
-            + " (unknown-rb=%d) | certs ready=%d | best-tally=%s | recovered=%d"
-            + " dropped-unrecoverable=%d | certify: decisions=%d embeds=%d last-skip=%s |"
+            + " (unknown-rb=%d) | certs ready=%d | best-tally=%s | live-tallies: resolved=%d"
+            + " recovered=%d dropped-unrecoverable=%d invalid=%d |"
+            + " certify: decisions=%d embeds=%d last-skip=%s |"
             + " vote-skips: tip-not-announcer=%d no-closure=%d window-missed=%d no-local-seat=%d"
             + " expired-backlog=%d | pulse-age=%dms"
             + (suspended == null ? "" : " | voting=SUSPENDED(" + suspended + ")"),
@@ -1780,8 +1793,10 @@ public final class LeiosProducerService {
         votesForUnknownRb.get(),
         byRbHash.values().stream().filter(c -> c.certificate != null).count(),
         bestTally,
+        resolvedTotal,
         recoveredTotal,
         unrecoverableTotal,
+        invalidTotal,
         certifyDecisions.get(),
         certifyEmbeds.get(),
         lastCertifySkipReason,
