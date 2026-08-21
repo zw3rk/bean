@@ -53,8 +53,10 @@ import org.junit.jupiter.api.io.TempDir;
  *
  * <ol>
  *   <li><b>an invalid EB tx</b> (decodes but breaks a phase-1 rule — value non-conservation, bad
- *       witness) — <b>Gate B</b> ({@link LeiosEbValidatingGate}) rejects it: MONITOR banners + folds
- *       body-only, ENFORCE parks the CertRB;
+ *       witness) — <b>Gate B</b> ({@link LeiosEbValidatingGate}) rejects it: MONITOR records the
+ *       disagreement and folds the CERTIFIED closure anyway (a network quorum outranks bean's local
+ *       verdict; see {@code Regression_certified_eb_closure_wins_over_local_verdict}), ENFORCE parks
+ *       the CertRB — a halt, never a silent rewrite;
  *   <li><b>a double-spending EB tx</b> (two txs spending the same input) — the second is {@code
  *       BadInputsUTxO} against the fork the first tombstoned, so the closure is rejected;
  *   <li><b>an equivocated / split EB</b> — bean <b>never applies a split or uncertified EB</b>: an
@@ -65,11 +67,12 @@ import org.junit.jupiter.api.io.TempDir;
  * </ol>
  *
  * <p><b>Red on pre-P2 (ACCEPT_ALL) semantics.</b> Each Gate-B case carries a {@code preWiring…}
- * witness that folds the identical bad closure through {@link
- * EbFoldingBlockSink.ClosureValidator#ACCEPT_ALL} (the pre-M9.2 fold, no validation) and shows it
- * FOLDS ({@code calls3 == 1}) — the exact divergence M9.2 closes; the gated assertions ({@code calls3
- * == 0} / a park) therefore fail against the pre-wiring sink. Wire builders mirror {@code
- * LedgerHandleTxApplierTest} / the P2 regression.
+ * witness that runs the identical bad closure through {@link
+ * EbFoldingBlockSink.ClosureValidator#ACCEPT_ALL} (the pre-M9.2 fold, no validation): it forms no
+ * verdict, so it records NO disagreement. The gated assertions (a recorded disagreement, or a park)
+ * therefore fail against the pre-wiring sink. The FOLD count no longer separates the two — both
+ * fold — which is the point: detection is the deliverable, the rewrite never was. Wire builders
+ * mirror {@code LedgerHandleTxApplierTest} / the P2 regression.
  */
 final class LeiosEbAdversarialSuiteTest {
 
@@ -91,8 +94,12 @@ final class LeiosEbAdversarialSuiteTest {
       Recording rec = new Recording();
       EbFoldingBlockSink sink = leiosSink(rec, List.of(nonConservingTx()), gate(store, monitor()));
       applyAnnouncerAndCert(sink);
-      assertEquals(0, rec.calls3, "a value-non-conserving certified EB tx must NOT fold (monitor)");
-      assertEquals(2, rec.calls2, "announcer + BODY-ONLY cert applied — adoption continues (WP9)");
+      assertEquals(
+          1,
+          sink.closureDivergence().count(LeiosClosureDivergence.Kind.DISAGREEMENT),
+          "Gate B detects the value-non-conserving certified EB tx and RECORDS it");
+      assertEquals(1, rec.calls3, "…and the certified closure still folds (the quorum outranks it)");
+      assertEquals(1, rec.calls2, "only the announcer applies body-only — adoption continues (WP9)");
     }
   }
 
@@ -117,7 +124,11 @@ final class LeiosEbAdversarialSuiteTest {
       EbFoldingBlockSink sink =
           leiosSink(rec, List.of(nonConservingTx()), EbFoldingBlockSink.ClosureValidator.ACCEPT_ALL);
       applyAnnouncerAndCert(sink);
-      assertEquals(1, rec.calls3, "pre-wiring folds the invalid EB unvalidated — the divergence M9.2 closes");
+      assertEquals(1, rec.calls3, "pre-wiring folds the invalid EB unvalidated");
+      assertEquals(
+          0,
+          sink.closureDivergence().count(LeiosClosureDivergence.Kind.DISAGREEMENT),
+          "…and forms no verdict, so nothing is recorded — the observability gap M9.2 closes");
     }
   }
 
@@ -131,8 +142,12 @@ final class LeiosEbAdversarialSuiteTest {
       Recording rec = new Recording();
       EbFoldingBlockSink sink = leiosSink(rec, doubleSpendClosure(), gate(store, monitor()));
       applyAnnouncerAndCert(sink);
-      assertEquals(0, rec.calls3, "a double-spending certified EB must NOT fold (monitor)");
-      assertEquals(2, rec.calls2, "announcer + BODY-ONLY cert applied");
+      assertEquals(
+          1,
+          sink.closureDivergence().count(LeiosClosureDivergence.Kind.DISAGREEMENT),
+          "Gate B detects the double-spending certified EB and RECORDS it");
+      assertEquals(1, rec.calls3, "…and the certified closure still folds (the quorum outranks it)");
+      assertEquals(1, rec.calls2, "only the announcer applies body-only");
     }
   }
 
@@ -158,6 +173,10 @@ final class LeiosEbAdversarialSuiteTest {
           leiosSink(rec, doubleSpendClosure(), EbFoldingBlockSink.ClosureValidator.ACCEPT_ALL);
       applyAnnouncerAndCert(sink);
       assertEquals(1, rec.calls3, "pre-wiring folds the double-spending EB unvalidated");
+      assertEquals(
+          0,
+          sink.closureDivergence().count(LeiosClosureDivergence.Kind.DISAGREEMENT),
+          "…and records nothing — the observability gap M9.2 closes");
     }
   }
 

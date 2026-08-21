@@ -138,6 +138,18 @@ public final class LeiosProducerService {
       new java.util.concurrent.atomic.AtomicReference<>();
 
   /**
+   * The certified-EB closure fault record written by the fold sinks ({@code EbFoldingBlockSink}) —
+   * the SAME instance both of them share, wired at startup; {@code null} when no Leios fold path is
+   * built.
+   *
+   * <p>It rides this status line for the same reason {@link #votingSuspendedReason} does: a fault
+   * reported only by a one-shot stderr banner is invisible on a live node. The measured case ran
+   * for 32 epochs and 2,120 dropped closures inside a 4.4 GB log before anyone saw it. A counter on
+   * a line printed every cycle cannot scroll past.
+   */
+  private volatile LeiosClosureDivergence closureDivergence;
+
+  /**
    * This bean's pool ids (cold-key hashes); retained so a refresh re-derives its committee pools.
    */
   private final List<byte[]> localPoolIds;
@@ -1020,6 +1032,14 @@ public final class LeiosProducerService {
     return votingSuspendedReason.get() != null;
   }
 
+  /**
+   * Wire the shared certified-EB closure fault record onto the periodic status line ({@link
+   * #closureDivergence}). Set once at startup, before the pulse starts.
+   */
+  public void setClosureDivergence(LeiosClosureDivergence divergence) {
+    this.closureDivergence = divergence;
+  }
+
   /** One-line committee summary, shared by build + refresh logging. */
   private static void logCommittee(String label, CommitteeState state, LeiosParams params) {
     System.out.printf(
@@ -1777,6 +1797,10 @@ public final class LeiosProducerService {
     // BEAN-ADR-20260817-10: a suspended producer looks exactly like a silent one from the vote
     // counters alone, so the reason rides the status line for as long as it holds.
     String suspended = votingSuspendedReason.get();
+    // The certified-EB closure faults, counted by class: a Gate-B disagreement bean folded on the
+    // certificate's authority, and a closure it could never obtain. Both must be legible without
+    // grepping the log — see #closureDivergence.
+    LeiosClosureDivergence closures = closureDivergence;
     return String.format(
         "leios: EBs forged=%d received=%d | RBs announced=%d | votes cast=%d received=%d"
             + " (unknown-rb=%d) | certs ready=%d | best-tally=%s | live-tallies: resolved=%d"
@@ -1784,6 +1808,7 @@ public final class LeiosProducerService {
             + " certify: decisions=%d embeds=%d last-skip=%s |"
             + " vote-skips: tip-not-announcer=%d no-closure=%d window-missed=%d no-local-seat=%d"
             + " expired-backlog=%d | pulse-age=%dms"
+            + (closures == null ? "" : " | " + closures.statusLine())
             + (suspended == null ? "" : " | voting=SUSPENDED(" + suspended + ")"),
         ebsForged.get(),
         ebsReceived.get(),

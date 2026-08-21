@@ -448,18 +448,22 @@ final class SyntheticLeiosEbEnforceSoakIT {
   }
 
   // ================================================================================================
-  // (3b) PARK → MONITOR AUTO-FALLBACK — the guard that makes the enforce flip unconditionally safe.
+  // (3b) PARK → CONVERGE AUTO-FALLBACK — the guard that makes the enforce flip unconditionally safe.
   //
   // A certified EB that persistently fails Gate B in ENFORCE must PARK for a bounded first window
-  // (the enforce benefit — refuse to fold divergent state) and then, once the SAME CertRB has
-  // blocked the follow beyond the window, degrade to a body-only fold + a loud banner so the node
-  // stays live rather than wedging forever on the park → reconnect → re-fetch loop. The window state
-  // MUST survive reconnects (the correctness crux — a per-session counter would reset each reconnect
-  // and never reach the window). A fake clock drives the window deterministically (no sleeps).
+  // (the enforce benefit — a HALT, loud and reversible, that never rewrites a block) and then, once
+  // the SAME CertRB has blocked the follow beyond the window, degrade TOWARD CONVERGENCE: fold the
+  // certified closure on the certificate's authority + a loud banner, so the node stays live rather
+  // than wedging forever on the park → reconnect → re-fetch loop. It used to degrade to a body-only
+  // fold, which ended enforce in exactly the silent divergence monitor had, two minutes later
+  // (fix/leios-certificate-wins). The window state MUST survive reconnects (the correctness crux —
+  // a per-session counter would reset each reconnect and never reach the window). A fake clock
+  // drives the window deterministically (no sleeps).
   // ================================================================================================
 
   @Test
-  void persistentlyParkingCertRbFallsBackToMonitorAfterWindow(@TempDir Path dir) throws Exception {
+  void persistentlyParkingCertRbFallsBackToConvergenceAfterWindow(@TempDir Path dir)
+      throws Exception {
     try (LsmUtxoStore store = adversarialBase(dir)) {
       // A value-conserving but WRONG-key-witnessed EB tx — UTXOW rejects it, so Gate B parks it in
       // enforce on every attempt (a genuinely-invalid certified EB, the M9.2 threat class).
@@ -483,19 +487,20 @@ final class SyntheticLeiosEbEnforceSoakIT {
       assertEquals(0, s.delegate().folds, "no divergent closure is folded while parked");
 
       // Attempt 3 @ t=+70s (> window): the SAME CertRB has persistently blocked the follow past the
-      // window ⇒ degrade to a body-only fold + the loud park→monitor banner, and CONTINUE (no wedge).
+      // window ⇒ degrade TOWARD CONVERGENCE — fold the CERTIFIED closure + the loud banner, and
+      // CONTINUE (no wedge, and no silent rewrite of a quorum-validated block either).
       clockNanos.set(ms(70_000));
       int bodyOnlyBefore = s.delegate().bodyOnlyApplies;
       String err = captureStderr(() -> s.sink().applyBlock(s.certPoint(), s.cert().block()));
       assertTrue(
-          err.contains("MONITOR FALLBACK"),
-          "the fallback must emit the loud park→monitor banner; got:\n" + err);
+          err.contains("PARK → CONVERGE"),
+          "the fallback must emit the loud park→converge banner; got:\n" + err);
       assertEquals(
-          0, s.delegate().folds, "the fallback folds BODY-ONLY — the invalid closure is NOT folded");
+          1, s.delegate().folds, "the fallback FOLDS the certified closure — it converges");
       assertEquals(
-          bodyOnlyBefore + 1,
+          bodyOnlyBefore,
           s.delegate().bodyOnlyApplies,
-          "the persistently-parked CertRB is body-only applied on fallback (the node stays live)");
+          "…and never body-only applies the CertRB (that was the silent divergence)");
     }
   }
 
@@ -528,14 +533,15 @@ final class SyntheticLeiosEbEnforceSoakIT {
       int bodyOnlyBefore = s2.delegate().bodyOnlyApplies;
       String err = captureStderr(() -> s2.sink().applyBlock(s2.certPoint(), s2.cert().block()));
       assertTrue(
-          err.contains("MONITOR FALLBACK"),
+          err.contains("PARK → CONVERGE"),
           "the fallback must fire ACROSS a reconnect — the shared tracker persisted the first-park"
               + " time so the window is reached; got:\n" + err);
-      assertEquals(0, s2.delegate().folds, "the invalid closure is not folded on the reconnect fallback");
       assertEquals(
-          bodyOnlyBefore + 1,
+          1, s2.delegate().folds, "the certified closure folds on the reconnect fallback");
+      assertEquals(
+          bodyOnlyBefore,
           s2.delegate().bodyOnlyApplies,
-          "the CertRB is body-only applied on the reconnect fallback (no wedge across reconnects)");
+          "…and the CertRB is never body-only applied (no wedge, and no divergence either)");
 
       // NEGATIVE CONTROL — the crux made explicit: a NON-shared (per-session) tracker resets the
       // first-park time on this fresh session, so at the very same late clock the window is NOT
@@ -574,7 +580,7 @@ final class SyntheticLeiosEbEnforceSoakIT {
                         "within the window a park must PARK (never a premature fallback), t=" + tMs
                             + "ms"));
         assertFalse(
-            err.contains("MONITOR FALLBACK"),
+            err.contains("PARK → CONVERGE"),
             "no fallback banner may appear before the window elapses, t=" + tMs + "ms; got:\n" + err);
       }
       assertEquals(0, s.delegate().folds, "no divergent closure is folded while transiently parked");
@@ -750,7 +756,7 @@ final class SyntheticLeiosEbEnforceSoakIT {
   private static final class LiveFoldSink implements BlockSink {
     private final AtomicReference<LedgerHandle> live;
     int folds; // 3-arg (closure fold) call count — the production "calls3"
-    int bodyOnlyApplies; // 2-arg (body-only) call count — announcer + a park→monitor fallback
+    int bodyOnlyApplies; // 2-arg (body-only) call count — announcers, and unobtainable closures
 
     LiveFoldSink(LedgerHandle base) {
       this.live = new AtomicReference<>(base);

@@ -73,6 +73,7 @@ import com.zw3rk.bean.node.genesis.GenesisStakeDistribution;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.leios.LeiosCommitteeRefresher;
 import com.zw3rk.bean.node.leios.LeiosEbValidatingGate;
+import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
 import com.zw3rk.bean.node.leios.LeiosParkFallbackTracker;
 import com.zw3rk.bean.node.leios.LeiosPoolCredentials;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
@@ -2376,6 +2377,11 @@ public final class FullNodeMain {
             }
           };
       BlockSink foldedLedgerStateSink = ledgerStateTracker;
+      // The ONE certified-EB closure fault record, shared by BOTH fold sinks (UTxO + σ) so a
+      // certified RB both of them see counts once, and read by the periodic Leios status line. A
+      // one-shot stderr banner let 2,120 dropped closures run for 32 epochs unnoticed; the counters
+      // and the latched first occurrence are what make that impossible to miss again.
+      final LeiosClosureDivergence closureDivergence = new LeiosClosureDivergence();
       if (cfg.leiosWire() != NodeConfig.LeiosWire.NONE) {
         // M9.2 P2 (§6.3): Gate B — phase-1-validate a certified EB's tx closure BEFORE it folds
         // into
@@ -2467,7 +2473,7 @@ public final class FullNodeMain {
         // .rebuild), and the chain-store tip is ≤ the UTxO runs' flushed watermark on a REALIGN
         // restart — so σ never leads the UTxO runs, and its per-point idempotency guard makes any
         // below-frontier re-fold a first-time-correct-once no-op.
-        foldedUtxoSink =
+        EbFoldingBlockSink utxoFoldSink =
             new EbFoldingBlockSink(
                 utxoSink,
                 ebClosure,
@@ -2477,8 +2483,10 @@ public final class FullNodeMain {
                 ebGate,
                 durableSettledFrontier,
                 parkFallback);
+        utxoFoldSink.setClosureDivergence(closureDivergence);
+        foldedUtxoSink = utxoFoldSink;
         if (ledgerStateTracker != null) {
-          foldedLedgerStateSink =
+          EbFoldingBlockSink sigmaFoldSink =
               new EbFoldingBlockSink(
                   ledgerStateTracker,
                   ebClosure,
@@ -2489,6 +2497,8 @@ public final class FullNodeMain {
                   durableSettledFrontier,
                   parkFallback); // SAME instance as the UTxO sink — shared, reconnect-surviving
           // state
+          sigmaFoldSink.setClosureDivergence(closureDivergence); // and the SAME fault record
+          foldedLedgerStateSink = sigmaFoldSink;
         }
       }
 
@@ -2719,6 +2729,9 @@ public final class FullNodeMain {
       // inert).
       leiosProducerRef.set(leiosProducer);
       if (leiosProducer != null) {
+        // The certified-EB closure fault counters ride the periodic 🌿 status line, so a divergence
+        // or a data-availability gap is visible every cycle instead of once, in a banner.
+        leiosProducer.setClosureDivergence(closureDivergence);
         // magic-164 respin vote gate: bean votes only when its currently SELECTED TIP is the
         // announcing RB — wire the ChainDb tip hash as the selected-tip source.
         leiosProducer.setSelectedTipSupplier(

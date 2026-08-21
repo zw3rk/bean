@@ -28,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.node.SyntheticLeiosBlocks;
 import com.zw3rk.bean.node.leios.LeiosCertRbParkedException;
+import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
 import com.zw3rk.bean.node.leios.LeiosEbValidatingGate;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.LedgerHandle;
@@ -62,8 +63,15 @@ import org.junit.jupiter.api.io.TempDir;
  * already durably folded on THIS (same) chain ({@code REALIGN_TO_TIP} is same-chain-only), so it
  * FOLDS <b>unvalidated</b> (Gate B skipped) — idempotent for the UTxO sink (a no-op diff over the
  * ahead base), first-time-correct-once for the σ sink (its per-point idempotency guard). Above the
- * frontier Gate B runs UNCHANGED (monitor banner / enforce park preserved — the M9.2 behaviour is
+ * frontier Gate B runs UNCHANGED (monitor verdict / enforce park preserved — the M9.2 behaviour is
  * not weakened where it matters).
+ *
+ * <p><b>What the false reject costs now</b> ({@code fix/leios-certificate-wins}). A rejected
+ * certified closure is no longer dropped — it folds on the certificate's authority — so the
+ * false reject no longer loses the EB's transactions. What it still costs is real and is what these
+ * tests now measure: a SPURIOUS {@link LeiosClosureDivergence.Kind#DISAGREEMENT}, which drowns the
+ * genuine divergence signal an enforce flip depends on, plus (under ENFORCE) a spurious PARK that
+ * wedges the re-follow for the whole fallback window. The frontier skip is what prevents both.
  *
  * <p>The realign scenario is modelled by an <b>ahead runs</b> handle whose SEED_INPUT#0 is already
  * TOMBSTONED (the EB's own spend already durably folded); the certified EB carries a <em>valid</em>
@@ -112,18 +120,17 @@ final class Regression_131_realign_revalidates_settled_eb {
   void redPreFixTheSettledEbFalseRejectsAgainstTheAheadRuns(@TempDir Path dir) throws Exception {
     try (LsmUtxoStore store = seededBase(dir)) {
       Recording rec = new Recording();
-      // The pre-fix (6-arg) sink — NO durable-settled-frontier — is exactly the current production
-      // path: Gate B re-validates the settled EB against the ahead runs (SEED_INPUT#0 already
-      // tombstoned) → BadInputsUTxO → BODY_ONLY. THIS IS THE BUG.
+      // The pre-fix (6-arg) sink — NO durable-settled-frontier: Gate B re-validates the settled EB
+      // against the ahead runs (SEED_INPUT#0 already tombstoned) → BadInputsUTxO → a rejection.
+      // THIS IS THE BUG: a perfectly good, already-folded EB judged divergent.
       EbFoldingBlockSink sink = leiosSink(rec, List.of(validEbSpend()), gate(aheadRuns(store)));
 
       applyAnnouncerAndCert(sink);
 
       assertEquals(
-          0,
-          rec.calls3,
-          "pre-fix: the already-settled EB false-rejects and is NOT folded (the bug)");
-      assertEquals(2, rec.calls2, "announcer + BODY-ONLY cert block — the spurious realign banner");
+          1,
+          sink.closureDivergence().count(LeiosClosureDivergence.Kind.DISAGREEMENT),
+          "pre-fix: the already-settled EB false-rejects — a SPURIOUS recorded divergence (the bug)");
     }
   }
 
@@ -146,6 +153,10 @@ final class Regression_131_realign_revalidates_settled_eb {
           closure, rec.ebSeen, "the exact closure is folded through — the pre-M9.2 fold path");
       assertEquals(
           1, rec.calls2, "only the announcer applies body-only; no body-only for the CertRB");
+      assertEquals(
+          0,
+          sink.closureDivergence().count(LeiosClosureDivergence.Kind.DISAGREEMENT),
+          "…and Gate B never ran, so no spurious divergence is recorded — THAT is the #131 fix");
     }
   }
 
@@ -165,8 +176,11 @@ final class Regression_131_realign_revalidates_settled_eb {
       applyAnnouncerAndCert(sink);
 
       assertEquals(
-          0, rec.calls3, "above the frontier Gate B still rejects a double-spend (monitor)");
-      assertEquals(2, rec.calls2, "announcer + BODY-ONLY cert block — Gate B is NOT weakened here");
+          1,
+          sink.closureDivergence().count(LeiosClosureDivergence.Kind.DISAGREEMENT),
+          "above the frontier Gate B still rejects a genuine double-spend — NOT weakened here");
+      assertEquals(
+          1, rec.calls3, "the certified closure still folds; the verdict is recorded, not enforced");
     }
   }
 
@@ -221,10 +235,10 @@ final class Regression_131_realign_revalidates_settled_eb {
   }
 
   @Test
-  void preFixBothSinksDropTheSettledEbToBodyOnly(@TempDir Path dir) throws Exception {
+  void preFixBothSinksFalseRejectTheSettledEb(@TempDir Path dir) throws Exception {
     // Pre-fix contrast (6-arg, no frontier): the shared Gate B re-validates the settled EB against
-    // the ahead runs and false-rejects → BOTH sinks body-only. That is the false banner (UTxO sink)
-    // AND the σ-drop (CertState sink) this fix removes.
+    // the ahead runs and false-rejects it in BOTH sinks. Each sink keeps its own divergence record
+    // here (they are not wired to a shared one), so each counts the spurious verdict once.
     try (LsmUtxoStore store = seededBase(dir)) {
       LeiosEbValidatingGate shared = gate(aheadRuns(store));
 
@@ -237,9 +251,13 @@ final class Regression_131_realign_revalidates_settled_eb {
       applyAnnouncerAndCert(sigmaSink);
 
       assertEquals(
-          0, utxo.calls3, "pre-fix: the settled EB false-rejects → body-only (the banner)");
+          1,
+          utxoSink.closureDivergence().count(LeiosClosureDivergence.Kind.DISAGREEMENT),
+          "pre-fix: the UTxO sink false-rejects the settled EB (a spurious divergence)");
       assertEquals(
-          0, sigma.calls3, "pre-fix: the σ sink DROPS the settled EB's certs (the σ-drop)");
+          1,
+          sigmaSink.closureDivergence().count(LeiosClosureDivergence.Kind.DISAGREEMENT),
+          "pre-fix: so does the σ sink — the same spurious verdict, twice over");
     }
   }
 
