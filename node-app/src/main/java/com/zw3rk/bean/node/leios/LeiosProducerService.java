@@ -1431,6 +1431,7 @@ public final class LeiosProducerService {
           // be re-derived. Keep the committee rather than wiping it — a torn-down committee helps
           // nobody — but STOP VOTING and say so.
           suspensionImposed =
+              underRefreshOrderingLock("suspendVoting") &&
               suspendVoting("committee refresh got an empty distribution (leios_key join failed)");
         } else {
           installed = considerCandidate(this.committeeState, next.get());
@@ -1440,7 +1441,7 @@ public final class LeiosProducerService {
           // the distribution to ALSO change before recovering would leave a node silent for as long
           // as the stake stayed stable. Idempotent with LeiosCommitteeRefresher's own resumeVoting:
           // whichever call actually lifts it is the one that reports it.
-          suspensionLifted = resumeVoting();
+          suspensionLifted = underRefreshOrderingLock("resumeVoting") && resumeVoting();
         }
       }
     } finally {
@@ -1460,6 +1461,50 @@ public final class LeiosProducerService {
    * @return the contract of {@link #refreshCommittee}: whether the committee was EFFECTIVELY
    *     replaced
    */
+  /**
+   * Assert that a refresh's voting-state transition is being applied while THIS thread still holds
+   * the ordering write lock — the invariant that makes the transition ordered, not merely decided
+   * under order.
+   *
+   * <p>Ordering the DECISION is not the same as ordering what the decision DOES, and that gap is the
+   * whole of the finding this guard closes: the freshness ticket was already claimed under this
+   * lock, yet the suspend/resume it implied still escaped past the unlock, so a correctly ordered
+   * pair of decisions could be applied backwards. Moving the calls inside the lock fixed it — but
+   * nothing in the code SAID so, and a later edit that decides here, unlocks, then transitions
+   * before returning would reopen it silently with every regression still green. A reviewer
+   * demonstrated exactly that mutation.
+   *
+   * <p>So the invariant is enforced where it is relied upon rather than only tested around. It
+   * THROWS rather than {@code assert}s: assertions are disabled by default in production, and an
+   * unordered transition is precisely the fault that only appears under real concurrency.
+   */
+  /**
+   * Run {@code body} holding the ordering write lock — the positive half of
+   * {@link #underRefreshOrderingLock}'s own regression, so that guard is pinned as gating on LOCK
+   * OWNERSHIP rather than on some accident that would refuse the correct path too. Test-only: no
+   * production caller, and it grants nothing a caller could not already do by refreshing.
+   */
+  boolean withOrderingWriteLockForTest(java.util.function.BooleanSupplier body) {
+    committeeLifecycle.writeLock().lock();
+    try {
+      return body.getAsBoolean();
+    } finally {
+      committeeLifecycle.writeLock().unlock();
+    }
+  }
+
+  boolean underRefreshOrderingLock(String transition) {
+    if (!committeeLifecycle.isWriteLockedByCurrentThread()) {
+      throw new IllegalStateException(
+          "Leios refresh applied "
+              + transition
+              + " without holding the ordering write lock — a voting transition must be applied"
+              + " where its freshness ticket is claimed, or an older refresh can overwrite a newer"
+              + " one's state (BEAN-ADR-20260817-10).");
+    }
+    return true;
+  }
+
   boolean reportRefresh(RefreshDecision decision) {
     if (decision.superseded()) {
       System.err.println(
