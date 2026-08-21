@@ -220,8 +220,18 @@ public final class LedgerStateTracker
    *
    * <p>The exemption is deliberately narrow. It covers the whole block, because a rethrow anywhere
    * inside this frame unwinds the certified closure with it, and it covers ONLY this entry point:
-   * an ordinary block presented through {@link #applyBlock} keeps the full enforce contract, and so
-   * does the agreement (Gate B FOLD) route, where bean's own verdict is not being overridden.
+   * an ordinary block presented through {@link #applyBlock} keeps the full enforce contract.
+   *
+   * <p><b>Every route that folds a certified closure comes through here</b> — including Gate B's
+   * agreement (FOLD) and the settled-frontier skip, which an earlier revision left on {@link
+   * #applyBlock}. That was wrong, and the reasoning is worth keeping because it is easy to
+   * re-derive: a Gate B FOLD verdict is a statement about GATE B's validator, not about whether
+   * this fold can apply the same bytes, and skipping Gate B is no statement at all. The two
+   * validators are independent — Gate B can accept a closure whose entries this fold cannot decode,
+   * and below the settled frontier Gate B never runs, so this may be σ's FIRST look at it. The
+   * authority follows the CERTIFICATE, never Gate B's opinion or its absence. Routing any certified
+   * fold back through {@link #applyBlock} reinstates the crash/reconnect loop above, and on the
+   * FOLD route that is the common path, not an edge case.
    */
   @Override
   public synchronized void applyCertifiedBlock(
