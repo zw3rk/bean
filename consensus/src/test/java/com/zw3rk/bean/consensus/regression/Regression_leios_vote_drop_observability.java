@@ -148,8 +148,18 @@ final class Regression_leios_vote_drop_observability {
     assertTrue(log.contains("rb=" + shortHex(RB_HASH)), "naming the RB (short hex): " + log);
     assertTrue(log.contains("voterId=1"), "naming the claimed seat: " + log);
     assertTrue(
-        log.contains("seat[1]=" + shortHex(pool(2))),
-        "and the pool bean seats there, so the two tables can be diffed: " + log);
+        log.contains("bean seats " + shortHex(pool(2)) + " at 1"),
+        "and the pool BEAN seats there, so the two tables can be diffed: " + log);
+    // The line must not over-claim. RESOLVE_INVALID establishes only that no key in bean's
+    // committee verified the signature — NOT who the network seats, and NOT that the vote is
+    // honest, since a malformed or forged signature reaches the same branch. An operator acting on
+    // "the network seats a pool we lack" could be reading attacker-supplied input.
+    assertTrue(
+        log.contains("the signer is NOT identified"),
+        "the line must say the signer is unidentified: " + log);
+    assertFalse(
+        log.contains("the network seats"),
+        "and must NOT assert what the network seats — verification did not establish it: " + log);
   }
 
   /**

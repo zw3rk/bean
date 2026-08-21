@@ -365,6 +365,33 @@ public final class LeiosVoteTally {
   private static final int INVALID_LOG_EVERY = 100;
 
   /**
+   * Process-wide ceiling on INVALID lines, on top of the per-RB clock above. The per-RB throttle
+   * bounds one tally; it does not bound the producer, because each new announcing RB starts a fresh
+   * allowance. This caps the total so a systemic mismatch — the very case this instrumentation is
+   * for — cannot flood the 4 GB log it is meant to make readable, nor slow the offer path it runs
+   * inside. The COUNT still rides the status line unthrottled, so exhausting the budget loses
+   * detail, never the magnitude.
+   */
+  private static final java.util.concurrent.atomic.AtomicLong INVALID_LOG_BUDGET =
+      new java.util.concurrent.atomic.AtomicLong(
+          Long.getLong("cardano.bean.leios.invalidLogBudget", 2_000L));
+
+  /**
+   * Test seam for {@link #INVALID_LOG_BUDGET}: set the remaining allowance. Package-private, no
+   * production caller — the budget must be pinned by a regression, because a ceiling nothing tests
+   * is a ceiling a later edit deletes silently, and its absence is invisible until a live producer
+   * floods its own diagnostic log.
+   */
+  /** Test seam: the remaining process-wide INVALID-line allowance. */
+  static long remainingInvalidLogBudgetForTest() {
+    return INVALID_LOG_BUDGET.get();
+  }
+
+  static void setInvalidLogBudgetForTest(long remaining) {
+    INVALID_LOG_BUDGET.set(remaining);
+  }
+
+  /**
    * WP16-instr: an unverifiable vote, named. {@code n} is this tally's running invalid count, used
    * as the throttle clock, so the throttle is per announcing RB — every RB names its first few
    * rather than one RB's flood starving the rest.
@@ -373,10 +400,25 @@ public final class LeiosVoteTally {
     if (!LOG_RECOVERY || (n > INVALID_LOG_FIRST && n % INVALID_LOG_EVERY != 0)) {
       return;
     }
+    // GLOBAL bound on top of the per-RB clock. Per-RB alone is not a rate limit: every new RB
+    // refreshes the first-N allowance, so ~1 announcing RB/s makes a floor of 14,400 lines/hour, and
+    // the 600-slot retention lets thousands of live contexts each spend their allowance at once.
+    // This printf runs INSIDE the offer path, so unbounded logging would delay vote processing —
+    // perturbing the very producer this instrumentation exists to measure.
+    if (INVALID_LOG_BUDGET.decrementAndGet() < 0) {
+      return;
+    }
+    // Say ONLY what verification established: no key in BEAN's committee verifies this signature.
+    // It does NOT establish who the network seats, and it does not establish that the vote is
+    // honest — a malformed or forged signature reaches this same branch. seat[N] is BEAN's own
+    // occupant of that index, printed as the local reference point, not as an identification of the
+    // signer. Over-claiming here would hand an operator a committee-set conclusion that hostile
+    // input can manufacture.
     System.out.printf(
-        "🔎 vote INVALID: rb=%s voterId=%d seat[%d]=%s — NO committee key verifies it; the network"
-            + " seats a pool bean's committee does not hold (invalid #%d on this rb)%n",
-        shortHex(rbHash), voterId, voterId, seatPool(voterId), n);
+        "🔎 vote INVALID: rb=%s voterId=%d — no key in bean's committee verifies it (bean seats %s"
+            + " at %d; the signer is NOT identified, and malformed/forged input lands here too)"
+            + " (invalid #%d on this rb)%n",
+        shortHex(rbHash), voterId, seatPool(voterId), voterId, n);
   }
 
   /** Short hex of the pool bean seats at {@code seat}, or {@code ?} when it seats none. */
