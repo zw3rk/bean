@@ -512,8 +512,10 @@ public final class EbFoldingBlockSink implements BlockSink {
       // Gate B (M9.2 P2 §6.3): phase-1-validate the obtained closure before folding it into live
       // UTxO/σ. On FOLD (all txs valid, or ACCEPT_ALL) the fold is byte-identical to the pre-M9.2
       // path — closure THEN the (empty-bodied) cert block, one undo frame via the 3-arg apply. On
-      // BODY_ONLY (monitor: a divergent EB) banner + body-only, never wedging. On PARK (enforce:
-      // owner-gated) refuse to fold the divergent state (halt on the CertRB).
+      // BODY_ONLY (a divergent EB) the closure is FOLDED ANYWAY, on the certificate's authority,
+      // and the disagreement is recorded — the verdict is reported, never acted on
+      // (#foldOnCertificate). On PARK (enforce: owner-gated) halt on the CertRB inside the guard's
+      // window, then converge onto the same fold once the park cannot be permanent.
       // BEAN-AR-20260818-18: the verdict is computed HERE, at the certifying RB's slot — that is the
       // slot a rollback must invalidate it by, not the (earlier) announce slot.
       Verdict verdict =
@@ -522,8 +524,12 @@ public final class EbFoldingBlockSink implements BlockSink {
       switch (verdict.decision()) {
         case FOLD -> {
           delegate.applyBlock(point, rawBlock, toApply);
-          // ONLY here: the fold committed, so these references are now applied on this chain. Every
-          // other branch below leaves the reuse set untouched — their transactions never landed.
+          // The fold committed, so these references are now applied on this chain. Every branch
+          // that FOLDS must mark them — this one, and #foldOnCertificate for BODY_ONLY and for the
+          // post-window PARK fallback, which fold the same transactions on the certificate's
+          // authority. Only the routes that fold NOTHING (an unobtainable closure, a park inside
+          // its window) leave the set untouched. Marking a fold that did not happen re-applies a
+          // spend; NOT marking one that did resurrects an already-spent output.
           reuse.markFolded(point.slot(), unseen.referenceHashes());
         }
         case BODY_ONLY ->
@@ -539,6 +545,18 @@ public final class EbFoldingBlockSink implements BlockSink {
   @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
     delegate.applyBlock(point, rawBlock, endorserBlockTxBodies); // pre-resolved — pass through
+  }
+
+  /**
+   * Pre-resolved certificate fold — pass it straight through, <b>keeping the authority</b>. The
+   * inherited default would forward to the 3-arg apply above and silently downgrade a quorum's
+   * certificate to a local fold at this wrapper, which is exactly the failure {@link
+   * BlockSink#applyCertifiedBlock} exists to prevent.
+   */
+  @Override
+  public void applyCertifiedBlock(
+      LedgerPoint point, byte[] rawBlock, List<byte[]> certifiedClosure) {
+    delegate.applyCertifiedBlock(point, rawBlock, certifiedClosure);
   }
 
   /**
@@ -747,6 +765,22 @@ public final class EbFoldingBlockSink implements BlockSink {
    * <p>{@code reuse.markFolded} is called exactly as the FOLD case does: the transactions DID land,
    * so the CIP-0164 work-reuse set must say so, or the next EB that re-references one of them
    * applies it a second time.
+   *
+   * <p><b>The apply is {@link BlockSink#applyCertifiedBlock}, not the plain 3-arg fold</b>, and the
+   * difference is the same principle one level down: no LOCAL verdict the delegate owns may refuse
+   * a quorum-certified closure either. The σ tracker's opt-in fold-failure ENFORCE posture rethrows
+   * a transaction it cannot apply, which rolls the frame back — so with that flag set, one
+   * undecodable entry in a certified closure had the UTxO sink skip it while the σ sink refused the
+   * block, the follower was re-presented the same CertRB, and it crash/reconnect looped for ever.
+   * That is a wedged producer in place of a drifting one: strictly worse than the divergence this
+   * method removes, and the exact inversion of its purpose.
+   *
+   * <p><b>The record is written AFTER the fold, never before.</b> The delegate can throw (the σ
+   * frame rolls back, the composite unwinds); recording first reported {@code folded-on-cert=1} for
+   * a closure that did not stay applied, and — because the record is deduplicated per {@code
+   * (certifying RB hash, kind)} — silently swallowed the re-presented retry that DID land. A
+   * counter that over-reports on the failure path is worse than no counter: it is wrong exactly
+   * when it is being read.
    */
   private void foldOnCertificate(
       LedgerPoint point,
@@ -756,19 +790,19 @@ public final class EbFoldingBlockSink implements BlockSink {
       LeiosEbReuseSet.Unseen unseen,
       String reason,
       String what) {
+    delegate.applyCertifiedBlock(point, rawBlock, toApply);
+    reuse.markFolded(point.slot(), unseen.referenceHashes());
     long n =
         divergence.record(
             LeiosClosureDivergence.Kind.DISAGREEMENT, point, parent.ebHash(), reason);
     if (n == 1 || (n > 0 && n % DIVERGENCE_LOG_EVERY == 0)) {
       System.err.printf(
           "⚠️ LEIOS GATE-B DISAGREEMENT (#%d): cert block %s (slot %d) / EB %s — %s [%s]. The"
-              + " closure is CERTIFIED by a network quorum, so it is FOLDED on the certificate's"
+              + " closure is CERTIFIED by a network quorum, so it WAS FOLDED on the certificate's"
               + " authority; bean's local verdict is recorded, not enforced. Investigate bean's"
               + " phase-1 — a real disagreement here is a bean bug or a hostile net.%n",
           n, shortHex(point.hash()), point.slot(), shortHex(parent.ebHash()), what, reason);
     }
-    delegate.applyBlock(point, rawBlock, toApply);
-    reuse.markFolded(point.slot(), unseen.referenceHashes());
   }
 
   /**

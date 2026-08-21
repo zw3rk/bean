@@ -278,6 +278,32 @@ final class Regression_sigma_fold_swallowed_tx_body_is_counted {
   }
 
   /**
+   * …but ENFORCE is a <b>local verdict</b>, and a local verdict must not refuse a closure a network
+   * quorum has certified. {@code applyCertifiedBlock} is the "the certificate wins" entry point
+   * ({@code EbFoldingBlockSink#foldOnCertificate}): the same fold, minus the rethrow.
+   *
+   * <p>Left in force here, ENFORCE did worse than the silent divergence that fix removed. The UTxO
+   * sink skips an entry it cannot decode while this sink refuses the whole block; the composite
+   * rolls back, the follower is re-presented the same CertRB, and it crash/reconnect loops for
+   * ever — a wedged producer instead of a drifting one. So the census counts the σ hole and the
+   * block STAYS applied.
+   */
+  @Test
+  void enforceMustNotRefuseAQuorumCertifiedClosure() {
+    LedgerStateTracker t = new LedgerStateTracker();
+    t.setFoldFailureEnforce(true);
+
+    t.applyCertifiedBlock(
+        point(100L), dijkstraBlock(100L, filled(32, 0xC0)), List.of(undecodableBody()));
+
+    assertEquals(1, t.sigmaFoldCensus().total(), "the σ hole is counted, exactly as in monitor");
+    assertEquals(
+        100L,
+        t.trackerPoint().orElseThrow().slot(),
+        "the certified block must COMMIT — a rollback here is the crash/reconnect loop");
+  }
+
+  /**
    * The census lives on the {@link LedgerState}, not the tracker, so the boot replay ({@code
    * MultiEraStakingReplay}, which folds into the very same state) and the live follow fold
    * contribute to <b>one</b> running total: a σ hole punched during boot is still on the node's

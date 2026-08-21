@@ -1807,9 +1807,7 @@ public final class LeiosProducerService {
             + " recovered=%d dropped-unrecoverable=%d invalid=%d |"
             + " certify: decisions=%d embeds=%d last-skip=%s |"
             + " vote-skips: tip-not-announcer=%d no-closure=%d window-missed=%d no-local-seat=%d"
-            + " expired-backlog=%d | pulse-age=%dms"
-            + (closures == null ? "" : " | " + closures.statusLine())
-            + (suspended == null ? "" : " | voting=SUSPENDED(" + suspended + ")"),
+            + " expired-backlog=%d | pulse-age=%dms%s%s",
         ebsForged.get(),
         ebsReceived.get(),
         rbAnnounced.get(),
@@ -1830,7 +1828,16 @@ public final class LeiosProducerService {
         skipWindowMissed.get(),
         skipNoLocalSeat.get(),
         skipExpiredBacklog.get(),
-        pulseAge);
+        pulseAge,
+        // %s ARGUMENTS, never format-string splices. Both tails carry text this class did not
+        // write — a Gate B reason is ValidationException.getMessage(), built at 74+ ledger sites
+        // and able to carry transaction-derived content. Spliced into the format string, a single
+        // '%' in one latched reason makes EVERY later status() throw
+        // UnknownFormatConversionException; the vote pulse catches Throwable, so nothing crashes —
+        // the periodic status line just goes silent for the rest of the process, killing the
+        // observability channel with the very text it was built to surface.
+        closures == null ? "" : " | " + closures.statusLine(),
+        suspended == null ? "" : " | voting=SUSPENDED(" + suspended + ")");
   }
 
   /**

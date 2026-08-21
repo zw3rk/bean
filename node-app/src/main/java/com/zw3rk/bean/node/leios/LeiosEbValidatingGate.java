@@ -76,9 +76,17 @@ import java.util.function.Supplier;
  *   <li>every ledger tx validates (or every non-ledger entry belongs to the explicit synthetic DEMO
  *       profile) → {@link EbFoldingBlockSink.Verdict#FOLD};
  *   <li>a tx <b>decoded but failed</b> phase-1 → {@link Mode#MONITOR} (default): {@link
- *       EbFoldingBlockSink.Verdict#bodyOnly} (banner + body-only, never wedge); {@link
- *       Mode#ENFORCE} (owner-gated): {@link EbFoldingBlockSink.Verdict#park} (park the CertRB).
+ *       EbFoldingBlockSink.Verdict#bodyOnly}; {@link Mode#ENFORCE} (owner-gated): {@link
+ *       EbFoldingBlockSink.Verdict#park} (park the CertRB).
  * </ul>
+ *
+ * <p><b>The verdict is not the routing.</b> This gate DECIDES; {@link EbFoldingBlockSink} routes.
+ * A rejection no longer drops the closure: a certified EB was validated by a network quorum and
+ * upstream applies it without re-validation, so {@code bodyOnly} is FOLDED on the certificate's
+ * authority and bean's disagreement is counted and made sticky ({@code LeiosClosureDivergence}).
+ * The verdict computation is untouched precisely because that signal is the soak evidence a future
+ * enforce flip needs — see {@code EbFoldingBlockSink#foldOnCertificate}. The verdict NAMES below
+ * are the gate's own vocabulary and are deliberately unchanged; they do not describe the fold.
  *
  * <p><b>Two explicit payload profiles.</b> The synthetic DEMO profile preserves best-effort skip
  * for prototype load entries that deliberately are not ledger transactions. The production CIP
@@ -110,7 +118,11 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
 
   /** Fail-closed posture, staged like the header / phase-2 enforce flip (enforcement-flips.md). */
   public enum Mode {
-    /** DEFAULT: banner a divergent EB and fold body-only — never wedge (WP9 no-wedge preserved). */
+    /**
+     * DEFAULT: report a divergent EB and let the fold continue — never wedge (WP9 no-wedge
+     * preserved). The closure is still applied, on the certificate's authority; this verdict is the
+     * measurement, not the action (see the class doc).
+     */
     MONITOR,
     /**
      * Owner-gated (post-soak): park a CertRB carrying an invalid EB tx — do not fold divergent

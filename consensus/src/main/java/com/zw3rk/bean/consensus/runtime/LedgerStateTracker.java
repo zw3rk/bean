@@ -106,6 +106,9 @@ public final class LedgerStateTracker
    * MONITOR by default — count + banner + keep folding, because wedging the follow on one payload
    * we cannot decode is worse than a σ that is missing it and says so. {@code
    * -Dcardano.bean.sigma.fold.enforce=true} flips it to ENFORCE for a soak.
+   *
+   * <p>It is a LOCAL verdict, so it never applies on the certificate-authority fold path ({@link
+   * #applyCertifiedBlock}) — there it would wedge the follow on a block a network quorum certified.
    */
   private boolean foldFailureEnforce = Boolean.getBoolean("cardano.bean.sigma.fold.enforce");
 
@@ -198,7 +201,43 @@ public final class LedgerStateTracker
       LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
     // Decode the block, then fold it through the shared core below — passing no precomputed body so
     // it derives ConwayShapedBody.of inside the undo frame, exactly as before.
-    applyDecodedBlock(point, BlockView.decode(rawBlock), null, endorserBlockTxBodies);
+    applyDecodedBlock(
+        point, BlockView.decode(rawBlock), null, endorserBlockTxBodies, FoldAuthority.LOCAL);
+  }
+
+  /**
+   * <b>The certificate wins, here too.</b> Fold a certifying RB and the closure of the EB a network
+   * quorum certified — the same fold as {@link #applyBlock(LedgerPoint, byte[], List)} with one
+   * difference: the σ-fold ENFORCE posture does not apply, so a transaction this fold cannot apply
+   * is counted in the census and skipped, never rethrown.
+   *
+   * <p>ENFORCE is a LOCAL VERDICT mechanism ("stop at the first divergence rather than measure
+   * it"), and letting a local verdict veto a quorum-certified closure is precisely what {@code
+   * EbFoldingBlockSink#foldOnCertificate} exists to stop. Left in force here it did worse than the
+   * silent divergence that fix removed: the UTxO sink skips the undecodable entry while σ rethrows,
+   * the composite rolls the frame back, the follower is re-presented the same CertRB, and it
+   * crash/reconnect loops for ever — a wedged producer instead of a drifting one.
+   *
+   * <p>The exemption is deliberately narrow. It covers the whole block, because a rethrow anywhere
+   * inside this frame unwinds the certified closure with it, and it covers ONLY this entry point:
+   * an ordinary block presented through {@link #applyBlock} keeps the full enforce contract, and so
+   * does the agreement (Gate B FOLD) route, where bean's own verdict is not being overridden.
+   */
+  @Override
+  public synchronized void applyCertifiedBlock(
+      LedgerPoint point, byte[] rawBlock, List<byte[]> certifiedClosure) {
+    applyDecodedBlock(
+        point, BlockView.decode(rawBlock), null, certifiedClosure, FoldAuthority.CERTIFICATE);
+  }
+
+  /**
+   * Who decides whether a transaction this fold cannot apply refuses the whole block: bean alone
+   * ({@link #LOCAL} — the σ-fold ENFORCE posture may rethrow) or a network quorum's certificate
+   * ({@link #CERTIFICATE} — it never may). See {@link #applyCertifiedBlock}.
+   */
+  private enum FoldAuthority {
+    LOCAL,
+    CERTIFICATE
   }
 
   /**
@@ -215,7 +254,8 @@ public final class LedgerStateTracker
       applyBlock(pre.point(), pre.rawBlock(), pre.endorserBlockTxBodies());
       return;
     }
-    applyDecodedBlock(pre.point(), pre.view(), pre.body(), pre.endorserBlockTxBodies());
+    applyDecodedBlock(
+        pre.point(), pre.view(), pre.body(), pre.endorserBlockTxBodies(), FoldAuthority.LOCAL);
   }
 
   /**
@@ -231,7 +271,8 @@ public final class LedgerStateTracker
       LedgerPoint point,
       BlockView block,
       ConwayBlockBody providedBody,
-      List<byte[]> endorserBlockTxBodies) {
+      List<byte[]> endorserBlockTxBodies,
+      FoldAuthority authority) {
     // Conway and Dijkstra share the Praos header + the first four Conway body segments (Dijkstra
     // appends two Leios StrictMaybe cert segments, which ConwayBlockBody.decode ignores by reading
     // by index). On a from-genesis Dijkstra net (magic-164) the staking-ledger tracker MUST fold
@@ -279,13 +320,13 @@ public final class LedgerStateTracker
       ConwayBlockBody body = providedBody != null ? providedBody : ConwayShapedBody.of(block);
       for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
         if (bt.valid()) {
-          applyTxBody(bt.bodyBytes(), "RB tx");
+          applyTxBody(bt.bodyBytes(), "RB tx", authority);
         } else {
           // #159: a phase-2-INVALID tx still mutates the UTxO via its collateral (the off-heap UTxO
           // sink consumes the collateral inputs + produces the collateral-return output). The
           // incremental stake (σ's UTxO half) must mirror that or it drifts from the UTxO — the
           // valid-only fold dropped the stake-bearing collateral returns, under-counting σ.
-          applyInvalidCollateral(bt.bodyBytes());
+          applyInvalidCollateral(bt.bodyBytes(), authority);
         }
       }
       // #167: fold the certs carried by this RB's anchored Endorser Block(s), AFTER the RB's own
@@ -296,7 +337,7 @@ public final class LedgerStateTracker
       // fold. Empty off the Leios path (leios-wire NONE), so this loop is inert and RB-only there.
       if (endorserBlockTxBodies != null) {
         for (byte[] ebBody : endorserBlockTxBodies) {
-          applyTxBody(ebBody, "EB tx");
+          applyTxBody(ebBody, "EB tx", authority);
         }
       }
       ledgerState.commitBlock();
@@ -350,18 +391,21 @@ public final class LedgerStateTracker
    * swallowed it).
    */
   synchronized void applyTxBody(byte[] bodyBytes) {
-    applyTxBody(bodyBytes, "tx");
+    applyTxBody(bodyBytes, "tx", FoldAuthority.LOCAL);
   }
 
   /**
    * As {@link #applyTxBody(byte[])}, naming the fold the body came from so a census entry is
-   * actionable. {@code "RB tx"} — a transaction of a ranking block the network accepted: a failure
-   * is unambiguously a bean-side σ hole. {@code "EB tx"} — an Endorser-Block-carried body (#167): a
-   * real one is equally load-bearing for σ, but the {@code --leios-wire demo} wire also diffuses
-   * synthetic payloads that were never Conway transactions, so the label is what lets an operator
-   * tell "the demo wire is noisy" from "we are dropping chain transactions".
+   * actionable, and who may refuse the whole block if it cannot be folded. {@code "RB tx"} — a
+   * transaction of a ranking block the network accepted: a failure is unambiguously a bean-side σ
+   * hole. {@code "EB tx"} — an Endorser-Block-carried body (#167): a real one is equally
+   * load-bearing for σ, but the {@code --leios-wire demo} wire also diffuses synthetic payloads
+   * that were never Conway transactions, so the label is what lets an operator tell "the demo wire
+   * is noisy" from "we are dropping chain transactions". {@code authority} is bean's own ENFORCE
+   * posture ({@link FoldAuthority#LOCAL}) or a network quorum's certificate, which never refuses —
+   * see {@link #applyCertifiedBlock}.
    */
-  synchronized void applyTxBody(byte[] bodyBytes, String source) {
+  private synchronized void applyTxBody(byte[] bodyBytes, String source, FoldAuthority authority) {
     // The savepoint for this transaction's mutations inside the block's undo frame, taken BEFORE
     // any decode so a mid-mutation throw can be unwound precisely (see recordFoldFailure).
     final int mark = ledgerState.undoMark();
@@ -405,7 +449,7 @@ public final class LedgerStateTracker
         ledgerState.accrueCollateralFees(tx);
       }
     } catch (RuntimeException e) {
-      recordFoldFailure(source, mark, mutated, e);
+      recordFoldFailure(source, mark, mutated, e, authority);
     }
   }
 
@@ -423,7 +467,9 @@ public final class LedgerStateTracker
    * transaction, keep the follow alive, and make the divergence loud and <em>countable</em>. The
    * enforce half of the Gate B pattern is available behind {@link #setFoldFailureEnforce} / {@code
    * -Dcardano.bean.sigma.fold.enforce} (default off, for a soak that wants to stop at the first
-   * divergence rather than measure it).
+   * divergence rather than measure it) — but only under {@link FoldAuthority#LOCAL}: a
+   * quorum-certified closure is folded in monitor whatever the posture ({@link
+   * #applyCertifiedBlock}).
    *
    * <p><b>All-or-nothing.</b> {@code mutated} is set only once decoding has fully succeeded, so a
    * decode-phase failure never touched the state. A mutation-phase failure (a bug in {@code
@@ -433,15 +479,19 @@ public final class LedgerStateTracker
    * unjournalled tracker), the failure is counted as {@code PARTIAL} — σ is then internally
    * inconsistent, and the census says so rather than pretending the transaction was merely skipped.
    */
-  private void recordFoldFailure(String what, int mark, boolean mutated, RuntimeException e) {
+  private void recordFoldFailure(
+      String what, int mark, boolean mutated, RuntimeException e, FoldAuthority authority) {
     boolean clean = !mutated || ledgerState.undoToMark(mark);
     String at = currentPoint == null ? "origin" : String.valueOf(currentPoint.slot());
     String reason = what + " @ " + at + ": " + e;
     SigmaFoldCensus census = ledgerState.sigmaFoldCensus();
     long total = clean ? census.recordDropped(reason) : census.recordPartial(reason);
-    if (foldFailureEnforce) {
+    if (foldFailureEnforce && authority == FoldAuthority.LOCAL) {
       throw e; // ENFORCE (opt-in): applyDecodedBlock rolls the frame back and rewinds the follow
     }
+    // On FoldAuthority.CERTIFICATE the rethrow is skipped whatever the posture: a network quorum
+    // certified this closure, and a local verdict that refuses it wedges the follow on a block the
+    // network accepted (see #applyCertifiedBlock). The census entry above is the whole report.
     // The failure-site line carries the CAUSE, which is worth printing once and then sampling —
     // repeating one decoder gap ten thousand times is the log-noise problem the census replaces
     // (cf. EbFoldingBlockSink's FRONTIER_SKIP_LOG_EVERY). The count itself is never suppressed: the
@@ -483,6 +533,9 @@ public final class LedgerStateTracker
    * back and the follow rewinds rather than carrying a known-divergent σ. Mirrors Gate B's
    * monitor/enforce split; enforce is owner-gated because it can stall the follow on a payload we
    * simply cannot decode.
+   *
+   * <p>It governs {@link #applyBlock} only. {@link #applyCertifiedBlock} always monitors, for the
+   * same reason Gate B's rejection no longer drops a certified closure.
    */
   public synchronized void setFoldFailureEnforce(boolean enforce) {
     this.foldFailureEnforce = enforce;
@@ -504,7 +557,7 @@ public final class LedgerStateTracker
    * follow — but it is counted, not swallowed. Dropping a collateral fold desynchronises σ's UTxO
    * half from the off-heap UTxO sink, which DOES apply it: the exact #159 drift class.
    */
-  synchronized void applyInvalidCollateral(byte[] bodyBytes) {
+  private synchronized void applyInvalidCollateral(byte[] bodyBytes, FoldAuthority authority) {
     final int mark = ledgerState.undoMark();
     boolean mutated = false;
     try {
@@ -515,7 +568,7 @@ public final class LedgerStateTracker
       // LedgerState#accrueCollateralFees), else the epoch reward pot under-pays every pool.
       ledgerState.accrueCollateralFees(tx);
     } catch (RuntimeException e) {
-      recordFoldFailure("invalid-tx collateral", mark, mutated, e);
+      recordFoldFailure("invalid-tx collateral", mark, mutated, e, authority);
     }
   }
 

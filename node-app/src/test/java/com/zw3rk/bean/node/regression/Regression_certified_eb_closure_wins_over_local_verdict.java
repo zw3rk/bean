@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.regression;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -25,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
@@ -394,6 +396,123 @@ final class Regression_certified_eb_closure_wins_over_local_verdict {
     }
   }
 
+  // ---- the fold itself must be TOTAL: no second local verdict may veto the certificate --------
+
+  /**
+   * (−) <b>A local verdict must not override the quorum through a second door.</b> σ-fold
+   * enforcement ({@code -Dcardano.bean.sigma.fold.enforce}) makes {@code
+   * LedgerStateTracker.recordFoldFailure} RETHROW, so {@code applyDecodedBlock} rolls the block's
+   * frame back and the follow rewinds rather than carrying a σ it knows is short.
+   *
+   * <p>That is a LOCAL verdict, and on the certificate-authority fold path it is the very thing
+   * this change exists to forbid. With enforcement on and Gate B in its default MONITOR, a
+   * certified closure carrying one entry σ cannot fold makes the UTxO sink skip that entry while
+   * the σ sink rethrows: the composite rolls back, the follower is re-presented the SAME CertRB,
+   * and it crash/reconnect loops for ever. That converts the silent divergence this change fixes
+   * into a wedged producer — strictly worse, and the exact inversion the change prevents.
+   *
+   * <p>So the certificate fold must be TOTAL: count the σ hole in the census, keep folding, keep
+   * the block committed. Latent, not live (the flag is opt-in and not set on the producer) — a trap
+   * for whoever enables it for a soak.
+   */
+  @Test
+  @DisplayName("(-) σ-fold ENFORCE must not veto a certified closure — the fold must never wedge")
+  void sigmaFoldEnforceMustNotVetoTheCertificate() {
+    LedgerStateTracker sigma = new LedgerStateTracker();
+    sigma.setFoldFailureEnforce(true); // the opt-in soak posture: rethrow on any σ-fold failure
+    EbFoldingBlockSink sink = sigmaSink(sigma, List.of(unfoldableEntry()));
+
+    assertDoesNotThrow(
+        () -> applyEbK(sink),
+        "a certified closure σ cannot fold must not propagate — that is the crash/reconnect loop");
+
+    assertEquals(1, sigma.sigmaFoldCensus().total(), "the σ hole is COUNTED, never silent");
+    assertEquals(
+        EB_K_CERT,
+        sigma.appliedPoint().orElseThrow().slot(),
+        "…and the CertRB STAYS applied: no frame rollback, so no re-present loop");
+    assertEquals(
+        1,
+        sink.closureDivergence().count(LeiosClosureDivergence.Kind.DISAGREEMENT),
+        "the Gate B disagreement is still recorded — reported, never acted on");
+  }
+
+  /**
+   * (+) The exemption is scoped to the certificate. An ORDINARY block presented straight to the
+   * tracker keeps the full enforce contract — rethrow, frame rolled back, nothing committed — so
+   * the soak posture still does what it exists for off this seam.
+   */
+  @Test
+  @DisplayName("(+) σ-fold ENFORCE still refuses an ordinary block — only the certificate is exempt")
+  void sigmaFoldEnforceStillRefusesAnOrdinaryBlock() {
+    LedgerStateTracker sigma = new LedgerStateTracker();
+    sigma.setFoldFailureEnforce(true);
+    var rb = announcer(EB_K_ANNOUNCE, EB_K_HASH, 1);
+    LedgerPoint at = new LedgerPoint(EB_K_ANNOUNCE, rb.headerHash());
+
+    assertThrows(
+        RuntimeException.class,
+        () -> sigma.applyBlock(at, rb.block(), List.of(unfoldableEntry())),
+        "off the certificate path ENFORCE still stops at the first divergence");
+    assertTrue(sigma.appliedPoint().isEmpty(), "an enforced block must not commit");
+    assertEquals(1, sigma.sigmaFoldCensus().total(), "enforce counts before it throws");
+  }
+
+  // ---- the counter must describe what LANDED, not what was attempted --------------------------
+
+  /**
+   * (−) The disagreement was recorded BEFORE the fold it describes. If the delegate then throws and
+   * the frame rolls back, the status line reports {@code folded-on-cert=1} for a closure that did
+   * NOT stay applied — and because the record is deduplicated per {@code (certifying RB hash,
+   * kind)}, the re-presented retry that DOES land is then suppressed. The counter lies exactly when
+   * it most needs to be honest, and it lies in the safe-looking direction.
+   */
+  @Test
+  @DisplayName("(-) a certificate fold that throws is not counted, so the retry is not suppressed")
+  void aCertificateFoldThatThrowsIsNotCounted() {
+    FailFirstFold fold = new FailFirstFold();
+    EbFoldingBlockSink sink = sigmaSink(fold, List.of(unfoldableEntry()));
+
+    assertThrows(IllegalStateException.class, () -> applyEbK(sink), "the delegate rolled back");
+    assertEquals(0, fold.folded, "nothing landed");
+    assertEquals(
+        0,
+        sink.closureDivergence().count(LeiosClosureDivergence.Kind.DISAGREEMENT),
+        "a fold that rolled back must not be reported as folded-on-cert");
+    assertTrue(
+        sink.closureDivergence().first(LeiosClosureDivergence.Kind.DISAGREEMENT).isEmpty(),
+        "…and it must not latch a first occurrence either");
+
+    applyEbK(sink); // the follow re-presents the same CertRB — this time it lands
+
+    assertEquals(1, fold.folded, "the retry folded the certified closure");
+    assertEquals(
+        1,
+        sink.closureDivergence().count(LeiosClosureDivergence.Kind.DISAGREEMENT),
+        "the retry that DID land is counted — the dedup of a failed attempt must not swallow it");
+  }
+
+  /** A delegate that throws on its first closure fold (the rolled-back frame) and then succeeds. */
+  private static final class FailFirstFold implements BlockSink {
+    int folded;
+    private boolean thrown;
+
+    @Override
+    public void applyBlock(LedgerPoint point, byte[] rawBlock) {}
+
+    @Override
+    public void applyBlock(LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
+      if (!thrown) {
+        thrown = true;
+        throw new IllegalStateException("the fold frame rolled back");
+      }
+      folded++;
+    }
+
+    @Override
+    public void rollbackTo(LedgerPoint point) {}
+  }
+
   // ---- the operator surface: it must ride the line that prints every cycle ---------------------
 
   @Test
@@ -401,20 +520,7 @@ final class Regression_certified_eb_closure_wins_over_local_verdict {
   void theCountersRideTheLeiosStatusLine() {
     // A one-shot stderr banner inside a 4.4 GB log let 2,120 dropped closures run for 32 epochs.
     // The numbers must be on the 🌿 line the vote pulse prints every cycle.
-    com.zw3rk.bean.node.leios.LeiosProducerService svc =
-        com.zw3rk.bean.node.leios.LeiosProducerService.build(
-                com.zw3rk.bean.node.leios.LeiosTestStake.keyed(
-                    List.of(
-                        new com.zw3rk.bean.consensus.leios.PoolStake(filled(28, 0xA1), 1000))),
-                com.zw3rk.bean.node.leios.LeiosTestStake.operators(
-                    List.of(filled(28, 0xA1))),
-                List.of(filled(28, 0xA1)),
-                new com.zw3rk.bean.consensus.leios.LeiosParams(
-                    1, 4, 40, 90_000, 65_536, 12_000_000, 1, 1, 3, 4),
-                new com.zw3rk.bean.ledger.conway.Mempool(
-                    java.util.Map.of(), null, -1, 1 << 20),
-                new com.zw3rk.bean.network.protocols.leios.LeiosProducerStore())
-            .orElseThrow();
+    com.zw3rk.bean.node.leios.LeiosProducerService svc = producerService();
 
     assertFalse(
         svc.status().contains("eb-closure:"), "nothing to report before the record is wired");
@@ -437,7 +543,52 @@ final class Regression_certified_eb_closure_wins_over_local_verdict {
     assertTrue(line.contains("input not found in UTxO"), line);
   }
 
+  /**
+   * (−) The latched reason is UNCONTROLLED text: a Gate B disagreement carries {@code
+   * ValidationException.getMessage()} from the ledger, which is built at 74+ sites and can carry
+   * transaction-derived content. Splicing it into the FORMAT STRING of the status {@code
+   * String.format} means one {@code %} in a phase-1 message latches permanently and every later
+   * {@code status()} throws {@link java.util.UnknownFormatConversionException}. The vote pulse
+   * catches {@link Throwable}, so nothing crashes — the periodic status line simply goes silent for
+   * the rest of the process, killing the very observability channel this change exists to provide,
+   * using the reason text it latched.
+   */
+  @Test
+  @DisplayName("(-) a % in the latched phase-1 reason must not silence the status line for ever")
+  void aPercentInTheLatchedReasonMustNotSilenceTheStatusLine() {
+    com.zw3rk.bean.node.leios.LeiosProducerService svc = producerService();
+    LeiosClosureDivergence div = new LeiosClosureDivergence();
+    svc.setClosureDivergence(div);
+
+    div.record(
+        LeiosClosureDivergence.Kind.DISAGREEMENT,
+        new LedgerPoint(EB_K_CERT, filled(32, 0x99)),
+        EB_K_HASH,
+        "EB tx 0 fails phase-1: FeeTooSmallUTxO needs 100% of %s");
+
+    String line =
+        assertDoesNotThrow(
+            svc::status, "a reason the ledger wrote must never be read as a format string");
+    assertTrue(line.contains("folded-on-cert=1"), line);
+    assertTrue(line.contains("needs 100% of %s"), "the reason renders verbatim: " + line);
+  }
+
   // ---- scaffolding ---------------------------------------------------------------------------
+
+  /** A minimal single-pool producer service — the owner of the periodic Leios status line. */
+  private static com.zw3rk.bean.node.leios.LeiosProducerService producerService() {
+    return com.zw3rk.bean.node.leios.LeiosProducerService.build(
+            com.zw3rk.bean.node.leios.LeiosTestStake.keyed(
+                List.of(
+                    new com.zw3rk.bean.consensus.leios.PoolStake(filled(28, 0xA1), 1000))),
+            com.zw3rk.bean.node.leios.LeiosTestStake.operators(List.of(filled(28, 0xA1))),
+            List.of(filled(28, 0xA1)),
+            new com.zw3rk.bean.consensus.leios.LeiosParams(
+                1, 4, 40, 90_000, 65_536, 12_000_000, 1, 1, 3, 4),
+            new com.zw3rk.bean.ledger.conway.Mempool(java.util.Map.of(), null, -1, 1 << 20),
+            new com.zw3rk.bean.network.protocols.leios.LeiosProducerStore())
+        .orElseThrow();
+  }
 
   /** The production decorator with Gate B in MONITOR over the live handle. */
   private static EbFoldingBlockSink monitorSink(
@@ -449,6 +600,33 @@ final class Regression_certified_eb_closure_wins_over_local_verdict {
         0,
         EbFoldingBlockSink.ClosureFetcher.NONE,
         new LeiosEbValidatingGate(fold::live, LeiosEbValidatingGate.Mode.MONITOR));
+  }
+
+  /**
+   * The production decorator over a NON-UTxO delegate (the σ tracker, or a fold that throws) with a
+   * Gate B that rejects every closure — the routing under test is the disagreement route, not the
+   * verdict computation, so the verdict is stubbed rather than derived from a UTxO base the σ sink
+   * does not own.
+   */
+  private static EbFoldingBlockSink sigmaSink(BlockSink delegate, List<byte[]> ebK) {
+    return new EbFoldingBlockSink(
+        delegate,
+        resolver(ebK, List.of()),
+        null,
+        0,
+        EbFoldingBlockSink.ClosureFetcher.NONE,
+        (announceSlot, ebHash, closure) ->
+            EbFoldingBlockSink.Verdict.bodyOnly("input not found in UTxO: cdcdcdcdcdcd#0"));
+  }
+
+  /**
+   * A closure entry the σ fold cannot apply: a bare CBOR uint, so it is neither the standalone-tx
+   * array form nor a transaction_body map — {@code ConwayTx.decodeBody} throws and {@code
+   * LedgerStateTracker.recordFoldFailure} runs. The live shape is a bean-side decoder gap at a hard
+   * fork, or the demo wire's synthetic EB payloads.
+   */
+  private static byte[] unfoldableEntry() {
+    return new CborWriter().writeUInt(7).toByteArray();
   }
 
   /** The production decorator with Gate B in ENFORCE and the park→fallback guard wired. */
