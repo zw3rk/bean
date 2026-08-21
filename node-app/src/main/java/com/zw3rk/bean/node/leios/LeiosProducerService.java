@@ -1310,17 +1310,28 @@ public final class LeiosProducerService {
    * {@code false}) rather than installed as the newest generation.
    *
    * <p><b>A successful refresh also lifts a suspension</b> imposed by an earlier failed one — on the
-   * swap path AND on the no-op path, see {@link #liftSuspensionAfterSuccessfulRefresh}. It lifts one
-   * only when it is itself the FRESHEST refresh considered: an older success that lifted a newer
-   * refresh's suspension would report a recovery for an epoch the node has already moved past, and
-   * epoch binding then refuses every current-epoch slot anyway — voting is reported resumed while
-   * not a single vote can be cast.
+   * swap path AND on the no-op path, see {@link #applyRefresh}. It lifts one only when it is itself
+   * the FRESHEST refresh considered: an older success that lifted a newer refresh's suspension would
+   * report a recovery for an epoch the node has already moved past, and epoch binding then refuses
+   * every current-epoch slot anyway — voting is reported resumed while not a single vote can be
+   * cast. Suspending in one place and resuming in another was the original bug; both halves belong
+   * to whoever knows how the refresh turned out, and {@link LeiosCommitteeRefresher}'s own {@link
+   * #resumeVoting} stays idempotent with this because only the call that actually lifts a suspension
+   * reports one.
    *
    * <p><b>Failure is ordered by the same ticket.</b> An empty distribution suspends voting, and
    * that decision is taken under the same watermark as a candidate's: it claims the watermark, so a
    * slower earlier refresh cannot install over it, and it is itself DROPPED when a newer refresh
    * has already been considered, so a stale join failure cannot silence a node whose seat table is
    * current.
+   *
+   * <p><b>And the transition is applied where the ticket is claimed</b>, not afterwards. Ordering
+   * the DECISIONS buys nothing while the side effects they imply run after the lock is released:
+   * two refreshes then claim their tickets in one order and change the voting state in the other,
+   * so an older success lifts a newer failure's suspension, or an older failure re-suspends a node
+   * a newer success has recovered. Epoch binding makes both fail closed, and both LIE on the one
+   * line BEAN-ADR-20260817-10 exists to make trustworthy. {@link #applyRefresh} holds the write
+   * lock across the transition; {@link #reportRefresh} then does the I/O with no lock held.
    *
    * <p><b>{@code sourceEpoch} travels with the distribution.</b> It is the epoch the distribution
    * was read for, and it is what makes THE INVARIANT (see {@link CommitteeState}) checkable at the
@@ -1344,17 +1355,62 @@ public final class LeiosProducerService {
    */
   boolean refreshCommittee(
       long sourceEpoch, LeiosBlsStakeDistribution w32Distribution, long entryTicket) {
+    return reportRefresh(applyRefresh(sourceEpoch, w32Distribution, entryTicket));
+  }
+
+  /**
+   * What one refresh decided, carried from {@link #applyRefresh} to {@link #reportRefresh}.
+   *
+   * @param superseded the refresh started before one already considered, so it changes nothing
+   * @param emptyDistribution the {@code leios_key} join produced nothing, so no committee could be
+   *     derived from it
+   * @param installed the state an EFFECTIVE swap installed, or {@code null} for a no-op
+   * @param suspensionImposed this refresh is the one that stopped voting
+   * @param suspensionLifted this refresh is the one that resumed voting
+   */
+  record RefreshDecision(
+      boolean superseded,
+      boolean emptyDistribution,
+      CommitteeState installed,
+      boolean suspensionImposed,
+      boolean suspensionLifted) {}
+
+  /**
+   * The DECIDING half of a refresh, and <b>every externally visible thing it does</b>: build the
+   * candidate, take the freshness decision, install what that decision allows, and apply the
+   * voting-state transition it implies — the last three under one hold of {@link
+   * #committeeLifecycle}'s write lock. Returns what it did, for {@link #reportRefresh} to turn into
+   * the operator-facing lines.
+   *
+   * <p><b>Why the transition is in here.</b> Claiming the ordering ticket under the lock orders the
+   * DECISIONS; it orders nothing else while the side effect runs after the release. Two refreshes
+   * then claim their tickets in one order and change the voting state in the opposite one — see the
+   * two directions on {@link #refreshCommittee(long, LeiosBlsStakeDistribution)}. {@link
+   * #suspendVoting} and {@link #resumeVoting} are single compare-and-set operations on one
+   * reference, so holding the write lock over them costs no I/O and no blocking; the LOGGING is
+   * what must stay outside it.
+   *
+   * <p>Package-private as a test seam. The split is exactly the instant the write lock is released,
+   * which is the only point at which an older refresh can be paused deterministically while a newer
+   * one runs to completion — the interleaving that the ordering exists to survive.
+   */
+  RefreshDecision applyRefresh(
+      long sourceEpoch, LeiosBlsStakeDistribution w32Distribution, long entryTicket) {
     Optional<CommitteeState> next =
         buildCommitteeState(sourceEpoch, w32Distribution, w32Operators, localPoolIds);
     CommitteeState installed = null;
+    boolean suspensionImposed = false;
+    boolean suspensionLifted = false;
     boolean superseded;
-    // The FRESHNESS decision covers the FAILURE as well as the success, and it is taken here for
-    // both. An empty candidate used to return before this lock, so its ticket left the watermark
-    // untouched and took no part in the ordering at all: a slower EARLIER refresh could then
-    // install its epoch-old committee over it and lift the suspension it had just imposed. Epoch
-    // binding makes that fail closed rather than vote wrongly, but the node has announced a
-    // recovery while it cannot cast a single current-epoch vote — a false operator signal on the
-    // one line BEAN-ADR-20260817-10 exists to make trustworthy.
+    // The FRESHNESS decision covers the FAILURE as well as the success, it is taken here for both,
+    // and the voting-state transition each one implies is applied here too. An empty candidate used
+    // to return before this lock, so its ticket left the watermark untouched and took no part in
+    // the ordering at all; the transitions then outlived the lock as well, so even a correctly
+    // ordered pair of decisions could be applied backwards. Either way a slower EARLIER refresh
+    // ends up lifting the suspension a newer one had just imposed. Epoch binding makes that fail
+    // closed rather than vote wrongly, but the node has announced a recovery while it cannot cast a
+    // single current-epoch vote — a false operator signal on the one line BEAN-ADR-20260817-10
+    // exists to make trustworthy.
     committeeLifecycle.writeLock().lock();
     try {
       if (entryTicket < newestRefreshConsidered) {
@@ -1367,17 +1423,47 @@ public final class LeiosProducerService {
       } else {
         superseded = false;
         newestRefreshConsidered = entryTicket;
-        if (next.isPresent()) {
+        if (next.isEmpty()) {
+          // FAIL CLOSED (BEAN-ADR-20260817-10). Under w32-only semantics an empty distribution is
+          // not "no stake yet": #build refuses to construct a producer from one, so a live service
+          // always came from a NON-empty distribution, and LeiosBlsStakeLoader.join emits one entry
+          // per pool. An empty list here therefore means the join failed and the committee cannot
+          // be re-derived. Keep the committee rather than wiping it — a torn-down committee helps
+          // nobody — but STOP VOTING and say so.
+          suspensionImposed =
+              suspendVoting("committee refresh got an empty distribution (leios_key join failed)");
+        } else {
           installed = considerCandidate(this.committeeState, next.get());
+          // A successful refresh LIFTS a suspension an earlier failed one imposed — on the swap
+          // path AND on the effective-no-op path. A re-derivation that happens to produce the
+          // identical committee proves exactly what the suspension was waiting for, so requiring
+          // the distribution to ALSO change before recovering would leave a node silent for as long
+          // as the stake stayed stable. Idempotent with LeiosCommitteeRefresher's own resumeVoting:
+          // whichever call actually lifts it is the one that reports it.
+          suspensionLifted = resumeVoting();
         }
       }
     } finally {
       committeeLifecycle.writeLock().unlock();
     }
-    // Logging is I/O and belongs outside a FAIR write lock that every voter is queued behind.
-    if (superseded) {
+    return new RefreshDecision(
+        superseded, next.isEmpty(), installed, suspensionImposed, suspensionLifted);
+  }
+
+  /**
+   * The REPORTING half of a refresh: turn {@link RefreshDecision} into the operator-facing lines
+   * and into {@link #refreshCommittee}'s {@code boolean}.
+   *
+   * <p>Logging is I/O and belongs outside a FAIR write lock that every voter is queued behind, so
+   * this half runs with no lock held at all.
+   *
+   * @return the contract of {@link #refreshCommittee}: whether the committee was EFFECTIVELY
+   *     replaced
+   */
+  boolean reportRefresh(RefreshDecision decision) {
+    if (decision.superseded()) {
       System.err.println(
-          next.isEmpty()
+          decision.emptyDistribution()
               ? "🌿 Leios: dropping an EMPTY committee refresh that started before one already"
                   + " considered — the join it failed was reading a source the node has already"
                   + " moved past, so suspending on it would silence a node whose seat table is"
@@ -1387,17 +1473,13 @@ public final class LeiosProducerService {
                   + " newest generation.");
       return false;
     }
-    if (next.isEmpty()) {
-      // FAIL CLOSED (BEAN-ADR-20260817-10). Under w32-only semantics an empty distribution is not
-      // "no stake yet": #build refuses to construct a producer from one, so a live service always
-      // came from a NON-empty distribution, and LeiosBlsStakeLoader.join emits one entry per pool.
-      // An empty list here therefore means the join failed and the committee cannot be re-derived.
-      //
-      // Keep the committee rather than wiping it — a torn-down committee helps nobody — but STOP
-      // VOTING and say so. Continuing to vote under a committee we can no longer re-derive is the
-      // stale-seat-table defect this finding exists to prevent, and returning a quiet `false` let a
-      // caller read it as a benign "nothing changed".
-      if (suspendVoting("committee refresh got an empty distribution (leios_key join failed)")) {
+    if (decision.emptyDistribution()) {
+      // Continuing to vote under a committee bean can no longer re-derive is the stale-seat-table
+      // defect BEAN-ADR-20260817-10 exists to prevent, and returning a quiet `false` let a caller
+      // read it as a benign "nothing changed". The stop itself has already happened, under the same
+      // lock that claimed this refresh's place in the ordering; only the line is emitted here, and
+      // only by whichever call actually made the transition.
+      if (decision.suspensionImposed()) {
         System.err.println(
             "🌿 Leios: committee refresh received an EMPTY distribution — the leios_key join"
                 + " produced nothing, so the seat table cannot be re-derived. Keeping the current"
@@ -1405,15 +1487,15 @@ public final class LeiosProducerService {
       }
       return false;
     }
-    // If an earlier empty refresh suspended voting, either path above lifts it — recovery must not
-    // require the distribution to also happen to change. Only a refresh that is BOTH successful and
-    // the freshest yet considered reaches this line, so it can never speak for a source the node
-    // has already moved past.
-    liftSuspensionAfterSuccessfulRefresh();
-    if (installed == null) {
+    if (decision.suspensionLifted()) {
+      System.err.println(
+          "🌿 Leios: a committee refresh SUCCEEDED — the seat table can be re-derived again, so"
+              + " voting RESUMES (BEAN-ADR-20260817-10).");
+    }
+    if (decision.installed() == null) {
       return false; // nothing a vote depends on changed — no swap, no churn
     }
-    logCommittee("Leios committee refreshed", installed, params);
+    logCommittee("Leios committee refreshed", decision.installed(), params);
     return true;
   }
 
@@ -1474,32 +1556,6 @@ public final class LeiosProducerService {
       ctx.advanceTo(installed);
     }
     return installed;
-  }
-
-  /**
-   * Lift a suspension imposed by an earlier EMPTY refresh, now that this one has succeeded.
-   *
-   * <p>{@link #refreshCommittee} suspends voting when the distribution yields no committee, and
-   * nothing here lifted it again: only {@link LeiosCommitteeRefresher} called {@link #resumeVoting},
-   * so any other caller that recovered stayed silently non-voting forever — the failure mode {@code
-   * BEAN-ADR-20260817-10} explicitly calls recoverable. Suspending in one place and resuming in
-   * another is the bug; both halves belong to whoever knows the refresh succeeded.
-   *
-   * <p><b>The no-op path counts as a success.</b> A re-derivation that happens to produce the
-   * identical committee proves exactly what the suspension was waiting for — that the seat table can
-   * be derived again — so requiring the distribution to <em>also</em> change before recovering would
-   * leave a node non-voting for as long as the stake happened to be stable.
-   *
-   * <p>Idempotent with the refresher's own {@code resumeVoting}: {@link #resumeVoting} returns true
-   * only for the call that actually lifted the suspension, so whichever runs first logs the recovery
-   * and the other one says nothing.
-   */
-  private void liftSuspensionAfterSuccessfulRefresh() {
-    if (resumeVoting()) {
-      System.err.println(
-          "🌿 Leios: a committee refresh SUCCEEDED — the seat table can be re-derived again, so"
-              + " voting RESUMES (BEAN-ADR-20260817-10).");
-    }
   }
 
   /**
