@@ -20,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -59,21 +58,16 @@ final class LeiosSeatCommitteeTest {
   private static LeiosBlsStake keyed(int id, long sigmaNum, long sigmaDen) {
     BigInteger secret = sk(id);
     byte[] vkey = BlsVote.publicKey(secret);
-    return new LeiosBlsStake(pid(id), sigmaNum, sigmaDen, vkey, BlsVote.possessionProof(secret));
+    return new LeiosBlsStake(pid(id), sigmaNum, sigmaNum, sigmaDen, vkey, BlsVote.possessionProof(secret));
   }
 
   /** A pool that registered a key but with a proof of possession belonging to a different key. */
   private static LeiosBlsStake badProof(int id, long sigmaNum, long sigmaDen) {
-    return new LeiosBlsStake(
-        pid(id),
-        sigmaNum,
-        sigmaDen,
-        BlsVote.publicKey(sk(id)),
-        BlsVote.possessionProof(sk(id + 1000)));
+    return new LeiosBlsStake(pid(id), sigmaNum, sigmaNum, sigmaDen, BlsVote.publicKey(sk(id)), BlsVote.possessionProof(sk(id + 1000)));
   }
 
   private static LeiosBlsStake keyless(int id, long sigmaNum, long sigmaDen) {
-    return LeiosBlsStake.keyless(pid(id), sigmaNum, sigmaDen);
+    return LeiosBlsStake.keyless(pid(id), sigmaNum, sigmaNum, sigmaDen);
   }
 
   private static List<Integer> seatedPoolIds(LeiosSeatCommittee committee) {
@@ -297,15 +291,15 @@ final class LeiosSeatCommitteeTest {
   void rejectsAHalfRegisteredLeiosKey() {
     byte[] vkey = BlsVote.publicKey(sk(1));
     byte[] pop = BlsVote.possessionProof(sk(1));
-    assertThrows(IllegalArgumentException.class, () -> new LeiosBlsStake(pid(1), 1, 2, vkey, null));
-    assertThrows(IllegalArgumentException.class, () -> new LeiosBlsStake(pid(1), 1, 2, null, pop));
+    assertThrows(IllegalArgumentException.class, () -> new LeiosBlsStake(pid(1), 1, 1, 2, vkey, null));
+    assertThrows(IllegalArgumentException.class, () -> new LeiosBlsStake(pid(1), 1, 1, 2, null, pop));
     assertThrows(
         IllegalArgumentException.class,
-        () -> new LeiosBlsStake(pid(1), 1, 2, new byte[95], pop),
+        () -> new LeiosBlsStake(pid(1), 1, 1, 2, new byte[95], pop),
         "leios_pubkey must be 96 bytes");
     assertThrows(
         IllegalArgumentException.class,
-        () -> new LeiosBlsStake(pid(1), 1, 2, vkey, new byte[47]),
+        () -> new LeiosBlsStake(pid(1), 1, 1, 2, vkey, new byte[47]),
         "leios_possessionproof must be 48 bytes");
   }
 
@@ -356,8 +350,8 @@ final class LeiosSeatCommitteeTest {
     LeiosSeatCommittee committee =
         LeiosSeatCommittee.select(
             List.of(
-                new LeiosBlsStake(pid(1), 60, 100, vkey, pop),
-                new LeiosBlsStake(pid(2), 40, 100, vkey, pop)),
+                new LeiosBlsStake(pid(1), 60, 60, 100, vkey, pop),
+                new LeiosBlsStake(pid(2), 40, 40, 100, vkey, pop)),
             1,
             1);
     assertEquals(2, committee.size(), "both pools keep their own seat");
@@ -439,8 +433,7 @@ final class LeiosSeatCommitteeTest {
     byte[] vkey = BlsVote.publicKey(secret);
     byte[] pop = BlsVote.possessionProof(secret);
     LeiosBlsStake entry =
-        LeiosBlsStake.fromRegistration(
-            pid(11), 1, 2, java.util.Optional.of(rawLeiosKey(vkey, pop)));
+        LeiosBlsStake.fromRegistration(pid(11), 1, 1, 2, java.util.Optional.of(rawLeiosKey(vkey, pop)));
     assertTrue(entry.hasRegisteredKey());
     assertArrayEquals(vkey, entry.blsPublicKey());
     assertArrayEquals(pop, entry.blsPossessionProof());
@@ -472,7 +465,7 @@ final class LeiosSeatCommitteeTest {
     indefinite[indefinite.length - 1] = (byte) 0xFF; // break
 
     LeiosBlsStake entry =
-        LeiosBlsStake.fromRegistration(pid(21), 1, 2, java.util.Optional.of(indefinite));
+        LeiosBlsStake.fromRegistration(pid(21), 1, 1, 2, java.util.Optional.of(indefinite));
     assertTrue(entry.hasRegisteredKey());
     assertArrayEquals(vkey, entry.blsPublicKey(), "same key as the definite encoding");
     assertArrayEquals(pop, entry.blsPossessionProof());
@@ -481,7 +474,7 @@ final class LeiosSeatCommitteeTest {
   /** (+) An absent slot is upstream's {@code SNothing} — a keyless pool, not an error. */
   @Test
   void anAbsentLeiosKeySlotIsAKeylessPool() {
-    LeiosBlsStake entry = LeiosBlsStake.fromRegistration(pid(12), 1, 2, java.util.Optional.empty());
+    LeiosBlsStake entry = LeiosBlsStake.fromRegistration(pid(12), 1, 1, 2, java.util.Optional.empty());
     assertFalse(entry.hasRegisteredKey());
     assertFalse(
         LeiosSeatCommittee.select(List.of(entry), 1, 1).resolveSeat(0).orElseThrow().keyed());
@@ -500,31 +493,17 @@ final class LeiosSeatCommitteeTest {
     threeItems[0] = (byte) 0x83; // array(3)
     assertThrows(
         RuntimeException.class,
-        () -> LeiosBlsStake.fromRegistration(pid(13), 1, 2, java.util.Optional.of(threeItems)),
+        () -> LeiosBlsStake.fromRegistration(pid(13), 1, 1, 2, java.util.Optional.of(threeItems)),
         "arity must be exactly 2");
     byte[] shortKey = rawLeiosKey(new byte[95], pop);
     assertThrows(
         IllegalArgumentException.class,
-        () -> LeiosBlsStake.fromRegistration(pid(13), 1, 2, java.util.Optional.of(shortKey)),
+        () -> LeiosBlsStake.fromRegistration(pid(13), 1, 1, 2, java.util.Optional.of(shortKey)),
         "leios_pubkey must be 96 bytes");
     byte[] shortProof = rawLeiosKey(vkey, new byte[47]);
     assertThrows(
         IllegalArgumentException.class,
-        () -> LeiosBlsStake.fromRegistration(pid(13), 1, 2, java.util.Optional.of(shortProof)),
+        () -> LeiosBlsStake.fromRegistration(pid(13), 1, 1, 2, java.util.Optional.of(shortProof)),
         "leios_possessionproof must be 48 bytes");
-  }
-
-  // ---- the gate ---------------------------------------------------------------------------------
-
-  /**
-   * (+/-) The w32 gate is default-OFF. Nothing in this file needs the gate — the committee type is
-   * inert until something reads it — but the gate's default is what keeps w32 semantics off a live
-   * node, so it is pinned here rather than left implicit.
-   */
-  @Test
-  void theW32GateIsDefaultOff() {
-    assertEquals("cardano.bean.leios.w32.enforce", LeiosW32.ENFORCE_PROPERTY);
-    assertNull(System.getProperty(LeiosW32.ENFORCE_PROPERTY), "no build sets this");
-    assertFalse(LeiosW32.enforcementConfigured(), "absent ⇒ off");
   }
 }

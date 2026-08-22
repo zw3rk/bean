@@ -19,10 +19,9 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.TPraosVrf;
-import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
+import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStakeLoader;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
-import com.zw3rk.bean.consensus.leios.LeiosW32;
 import com.zw3rk.bean.consensus.leios.PoolStake;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
@@ -74,9 +73,12 @@ import com.zw3rk.bean.node.genesis.GenesisStakeDistribution;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.leios.LeiosCommitteeRefresher;
 import com.zw3rk.bean.node.leios.LeiosEbValidatingGate;
+import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
 import com.zw3rk.bean.node.leios.LeiosParkFallbackTracker;
 import com.zw3rk.bean.node.leios.LeiosPoolCredentials;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
+import com.zw3rk.bean.node.leios.LeiosSharedClosureBudget;
+import com.zw3rk.bean.node.leios.LeiosSidecarClosures;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LedgerReadGate;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
@@ -2291,28 +2293,18 @@ public final class FullNodeMain {
             return java.util.Optional.ofNullable(demoLeiosStoreRef.get())
                 .flatMap(s -> s.txsFor(slot, ebHash));
           };
-      // #193 (RCA #189) persist-through: when the live fold resolves an adopted RB's anchored EB tx
-      // bodies (below, at RB adoption), write them to the durable sidecar keyed by the RB slot — so
-      // the from-genesis boot re-fold can replay them after a restart instead of dropping the
-      // EB-carried delegations. First-writer-wins per slot (an EB at a slot is immutable), so the
-      // two
-      // fold sinks that share this resolver (UTxO + CertState, wrapped just below) never double
-      // write. Inert when the sidecar is off (non-Leios ⇒ ebTxStore == null ⇒ the bare in-memory
-      // resolver). This is the write half; ebTxStore::get above is the boot read half.
+      // #193 (RCA #189) the live fold's closure resolver: the in-memory sources, the durable
+      // sidecar, and the write-through that keeps the two in step (LeiosSidecarClosures.live).
+      //
+      // The WRITE half is unchanged — resolving an adopted RB's anchored EB tx bodies persists them
+      // keyed by (announce slot, EB hash), so the from-genesis boot re-fold replays them after a
+      // restart instead of dropping the EB-carried delegations; first-writer-wins, so the two fold
+      // sinks sharing this resolver never double-write. The READ half is what was missing: only the
+      // BOOT resolver ever called ebTxStore.get, so every restart re-downloaded the EB history it
+      // already owned and a closure that WAS durable was invisible to the live fold. Inert when the
+      // sidecar is off (non-Leios ⇒ ebTxStore == null ⇒ the bare in-memory resolver).
       final EbFoldingBlockSink.ClosureResolver ebClosure =
-          ebTxStore == null
-              ? ebTxsInMemory
-              : (slot, ebHash) -> {
-                java.util.Optional<java.util.List<byte[]>> resolved =
-                    ebTxsInMemory.resolve(slot, ebHash);
-                resolved.ifPresent(
-                    txs -> {
-                      if (!txs.isEmpty() && !ebTxStore.contains(slot, ebHash)) {
-                        ebTxStore.put(slot, ebHash, txs);
-                      }
-                    });
-                return resolved;
-              };
+          LeiosSidecarClosures.live(ebTxsInMemory, ebTxStore);
       BlockSink foldedUtxoSink = utxoSink;
       // #167/WP7: the CertState/σ tracker needs the SAME EB fold as the UTxO sink — else an
       // EB-carried delegation / pool-reg / stake cert never counts for leadership σ. WP7: the fold
@@ -2358,7 +2350,7 @@ public final class FullNodeMain {
       // at the standard populate point (demo store → #193 persist → the closure resolver).
       // Never throws; a genuine miss falls back to the loud body-only continue (never a wedge).
       final NetworkTarget fetchTarget = target;
-      EbFoldingBlockSink.ClosureFetcher closureFetcher =
+      EbFoldingBlockSink.ClosureFetcher targetDial =
           (announceSlot, ebHash) -> {
             var store = demoLeiosStoreRef.get();
             if (store == null) {
@@ -2376,7 +2368,20 @@ public final class FullNodeMain {
               return false;
             }
           };
+      // ONE budget per certified EB, spent across BOTH fold sinks. The UTxO and σ folds are separate
+      // EbFoldingBlockSink instances that each ran their own 3-round obtain loop, so a certified EB
+      // was asked for twice and the two halves could reach DIFFERENT verdicts — measured live: the
+      // UTxO sink gave up and folded body-only while σ obtained the same closure moments later, so σ
+      // folded transactions the UTxO half never saw. The dial itself is unchanged (the same single
+      // --target connection above); only the redundant SECOND campaign is suppressed, and the first
+      // sink keeps all of its own retries.
+      EbFoldingBlockSink.ClosureFetcher closureFetcher = new LeiosSharedClosureBudget(targetDial);
       BlockSink foldedLedgerStateSink = ledgerStateTracker;
+      // The ONE certified-EB closure fault record, shared by BOTH fold sinks (UTxO + σ) so a
+      // certified RB both of them see counts once, and read by the periodic Leios status line. A
+      // one-shot stderr banner let 2,120 dropped closures run for 32 epochs unnoticed; the counters
+      // and the latched first occurrence are what make that impossible to miss again.
+      final LeiosClosureDivergence closureDivergence = new LeiosClosureDivergence();
       if (cfg.leiosWire() != NodeConfig.LeiosWire.NONE) {
         // M9.2 P2 (§6.3): Gate B — phase-1-validate a certified EB's tx closure BEFORE it folds
         // into
@@ -2384,11 +2389,12 @@ public final class FullNodeMain {
         // multi-fork UTxO's selected handle — the state the EB builds on) validates each certified
         // EB
         // ONCE and drives BOTH the UTxO fold and the σ/CertState fold to the same verdict. Default
-        // MONITOR (banner + body-only on a divergent EB — never wedge, WP9); flip to ENFORCE (park
-        // the CertRB) only after the synthetic divergence soak, owner-gated via
-        // -Dcardano.bean.leios.eb.enforce=true (mirrors the header / phase-2 enforce flip,
-        // enforcement-flips.md). A ledger-bearing CIP closure never falls back to ACCEPT_ALL when
-        // its live handle is unavailable: MONITOR routes it BODY_ONLY and ENFORCE parks it. DEMO is
+        // MONITOR (record the disagreement and fold the certified closure anyway — never wedge,
+        // WP9); flip to ENFORCE (park the CertRB, inside the fallback window) only after the
+        // synthetic divergence soak, owner-gated via -Dcardano.bean.leios.eb.enforce=true (mirrors
+        // the header / phase-2 enforce flip, enforcement-flips.md). A ledger-bearing CIP closure
+        // never falls back to ACCEPT_ALL when its live handle is unavailable: MONITOR records it
+        // BODY_ONLY (and still folds it) and ENFORCE parks it. DEMO is
         // an explicit synthetic-payload profile whose undecodable load entries have no ledger
         // effects and may still be skipped.
         EbFoldingBlockSink.ClosureValidator ebGate;
@@ -2443,7 +2449,8 @@ public final class FullNodeMain {
             "🔐 Leios EB Gate B (phase-1 EB-tx validation, M9.2 P2): %s, profile=%s%n",
             ebMode == LeiosEbValidatingGate.Mode.ENFORCE
                 ? "ENFORCE — parks a CertRB carrying an invalid EB tx (owner-gated, post-soak)"
-                : "monitor — banners + body-only folds a divergent EB (default; never wedges)",
+                : "monitor — records a divergent EB; the certified closure folds anyway"
+                    + " (default; never wedges)",
             cfg.leiosWire() == NodeConfig.LeiosWire.DEMO ? "synthetic-demo" : "ledger-bearing");
         // P3: the #131 durable settled frontier decides whether Gate B runs at all for a given
         // CertRB. It was invisible during the park-cascade RCA; name it at wiring time (and on
@@ -2455,7 +2462,7 @@ public final class FullNodeMain {
         if (ebMode == LeiosEbValidatingGate.Mode.ENFORCE) {
           System.out.printf(
               "🛟 Leios EB park→monitor auto-fallback: a CertRB persistently parking past %d ms"
-                  + " degrades to a body-only fold (never a permanent wedge; survives"
+                  + " converges onto the certificate fold (never a permanent wedge; survives"
                   + " reconnects)%n",
               parkFallback.windowMillis());
         }
@@ -2468,7 +2475,7 @@ public final class FullNodeMain {
         // .rebuild), and the chain-store tip is ≤ the UTxO runs' flushed watermark on a REALIGN
         // restart — so σ never leads the UTxO runs, and its per-point idempotency guard makes any
         // below-frontier re-fold a first-time-correct-once no-op.
-        foldedUtxoSink =
+        EbFoldingBlockSink utxoFoldSink =
             new EbFoldingBlockSink(
                 utxoSink,
                 ebClosure,
@@ -2478,8 +2485,10 @@ public final class FullNodeMain {
                 ebGate,
                 durableSettledFrontier,
                 parkFallback);
+        utxoFoldSink.setClosureDivergence(closureDivergence);
+        foldedUtxoSink = utxoFoldSink;
         if (ledgerStateTracker != null) {
-          foldedLedgerStateSink =
+          EbFoldingBlockSink sigmaFoldSink =
               new EbFoldingBlockSink(
                   ledgerStateTracker,
                   ebClosure,
@@ -2490,6 +2499,8 @@ public final class FullNodeMain {
                   durableSettledFrontier,
                   parkFallback); // SAME instance as the UTxO sink — shared, reconnect-surviving
           // state
+          sigmaFoldSink.setClosureDivergence(closureDivergence); // and the SAME fault record
+          foldedLedgerStateSink = sigmaFoldSink;
         }
       }
 
@@ -2714,12 +2725,26 @@ public final class FullNodeMain {
       // failure disables Leios production, never the node.
       final LeiosProducerService leiosProducer =
           (cfg.leiosProduce() && producerMode)
-              ? buildLeiosProducerService(ledgerStateTracker, poolKeysDirs, network, mempool)
+              ? buildLeiosProducerService(
+                  ledgerStateTracker,
+                  poolKeysDirs,
+                  network,
+                  mempool,
+                  // The SAME seam the follow path resolves its schedule through (and the same shape
+                  // ProducerWiring's forgeEpochs uses), so the Leios committee's epoch boundaries
+                  // cannot drift from the chain the node follows and forges.
+                  followEpochSchedule(
+                      snapshotStateBytes == null && shelleyGenesis.isPresent(),
+                      shelleyGenesis,
+                      network))
               : null;
       // B3.4b: publish the producer to the EB-fold decorator's lazy source (null ⇒ decorator
       // inert).
       leiosProducerRef.set(leiosProducer);
       if (leiosProducer != null) {
+        // The certified-EB closure fault counters ride the periodic 🌿 status line, so a divergence
+        // or a data-availability gap is visible every cycle instead of once, in a banner.
+        leiosProducer.setClosureDivergence(closureDivergence);
         // magic-164 respin vote gate: bean votes only when its currently SELECTED TIP is the
         // announcing RB — wire the ChainDb tip hash as the selected-tip source.
         leiosProducer.setSelectedTipSupplier(
@@ -4463,7 +4488,11 @@ public final class FullNodeMain {
   }
 
   private static LeiosProducerService buildLeiosProducerService(
-      LedgerStateTracker tracker, List<Path> poolKeysDirs, String network, Mempool mempool) {
+      LedgerStateTracker tracker,
+      List<Path> poolKeysDirs,
+      String network,
+      Mempool mempool,
+      EpochSchedule epochs) {
     if (tracker == null) {
       System.err.println(
           "🌿 --leios-produce: no ledger-state tracker (no stake distribution) — Leios production"
@@ -4479,10 +4508,6 @@ public final class FullNodeMain {
             epoch);
         return null;
       }
-      // The whole devnet's active per-pool stake = the committee candidate set. PoolDistribution
-      // keys pools by their cold-key hash (the same id the genesis + our PoolKeys derive), so it is
-      // directly the (poolId, stake) set LeiosCommittee.select consumes.
-      List<PoolStake> distribution = toPoolStakes(pd.get());
       // This bean's own pool ids — the cold-key Blake2b-224 hashes of each --pool-keys dir.
       List<Path> keyDirs =
           poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
@@ -4502,19 +4527,23 @@ public final class FullNodeMain {
             "🌿 --leios-produce: Leios production disabled — " + badLeiosKey.getMessage());
         return null;
       }
-      // Under the w32 gate a failed leios_key join must NOT be handed on as "no w32 data", which
-      // would silently select the legacy committee (BEAN-ADR-20260817-10).
-      Optional<List<LeiosBlsStake>> w32Input =
-          leiosW32ProducerInput(
-              leiosW32Distribution(tracker, pd.get()), LeiosW32.enforcementConfigured());
+      // A failed leios_key join means the committee cannot be keyed, so there is nothing safe to
+      // vote under (BEAN-ADR-20260817-10). Fail closed.
+      Optional<LeiosBlsStakeDistribution> w32Input = leiosW32Distribution(tracker, pd.get());
       if (w32Input.isEmpty()) {
         System.err.println(
-            "🌿 --leios-produce: Leios production disabled — the w32 gate is enforced but the"
-                + " leios_key join failed; refusing to vote under the superseded legacy committee");
+            "🌿 --leios-produce: Leios production disabled — the leios_key join failed, so the"
+                + " committee cannot be keyed and this node must not vote");
         return null;
       }
+      // The committee is bound to the epoch its distribution was read for (`epoch`, above) and to
+      // the SAME slot→epoch schedule the follow and forge paths use — so a vote or a certificate is
+      // only ever produced for a slot inside that epoch. Without the binding a leader slot won just
+      // past a boundary, before the 15-second refresher poll fires, gets the PREVIOUS epoch's
+      // certificate and forges a block every peer rejects.
       return LeiosProducerService.build(
-              distribution,
+              epoch,
+              epochs::epochOf,
               w32Input.get(),
               credentials.operatorSecretsByPoolIdHex(),
               credentials.localPoolIds(),
@@ -4529,19 +4558,16 @@ public final class FullNodeMain {
   }
 
   /**
-   * The (poolId, active-stake, σ) set the Leios committee selection consumes, from a distribution.
+   * The committee input: the epoch distribution joined with each pool's on-chain {@code leios_key}
+   * ({@link LeiosBlsStakeLoader#join}).
    *
-   * <p>The committee is ordered by the <b>relative</b> stake σ — the ledger's {@code
-   * individualPoolStake} out of {@code nesPd}, which upstream {@code getLeiosCommittee} sorts on
-   * ({@code Shelley/Ledger/Ledger.hs:1009} → {@code mkCommitteeEveryoneVotes}, {@code
-   * LeiosDemoTypes.hs:680}) — carried here as the exact {@code stakeNumerator/stakeDenominator}
-   * rational. The absolute lovelace total is passed through for the quorum weight but must NOT
-   * order the seats: σ and the total rank pools differently, so ordering by the total can give bean
-   * a seat table that disagrees with the network's.
-   */
-  /**
-   * The {@code prototype-2026w32} committee input: the epoch distribution joined with each pool's
-   * on-chain {@code leios_key} ({@link LeiosBlsStakeLoader#join}).
+   * <p>Seats are ordered by the <b>relative</b> stake σ — the ledger's {@code individualPoolStake}
+   * out of {@code nesPd}, which upstream {@code getLeiosCommittee} sorts on ({@code
+   * Shelley/Ledger/Ledger.hs:1009} → {@code mkCommitteeEveryoneVotes}, {@code
+   * LeiosDemoTypes.hs:680}) — carried as the exact {@code stakeNumerator/stakeDenominator}
+   * rational. Each entry also carries the absolute lovelace stake for the quorum weight, which must
+   * NOT order the seats: σ and the total rank pools differently, so ordering by the total can give
+   * bean a seat table that disagrees with the network's.
    *
    * <p>The parameters lookup is {@code currentPoolParametersOf} — the live registration map. That
    * is consistent with the distribution it is joined against, whose per-pool VRF key hash also
@@ -4549,16 +4575,17 @@ public final class FullNodeMain {
    * LeiosBlsStakeLoader} for the residual divergence from upstream's snapshot-frozen {@code
    * PoolDistr}.
    *
-   * <p>Computed unconditionally but <b>consumed only under the w32 gate</b> — {@link
-   * LeiosProducerService} ignores it otherwise.
+   * <p>The result also carries {@code pd.totalActiveStake()} — the ledger's own quorum denominator,
+   * which is LARGER than Σ(entry stake) whenever a pool was filtered out of the distribution and so
+   * must travel with the entries rather than be recomputed from them ({@link
+   * LeiosBlsStakeDistribution}).
    *
    * @return the joined distribution, or {@link Optional#empty()} when the join <b>failed</b>. A
-   *     failure is deliberately <em>not</em> flattened to an empty list: {@link
-   *     LeiosProducerService} reads an empty list as "no w32 data available" and selects the legacy
-   *     committee, which under the gate is the fail-open in {@code BEAN-ADR-20260817-10}. {@link
-   *     #leiosW32ProducerInput} decides what a failure means.
+   *     failure is deliberately <em>not</em> flattened to an empty list: it means the committee
+   *     cannot be keyed, so the caller must treat it as "do not vote" rather than as an empty
+   *     committee ({@code BEAN-ADR-20260817-10}).
    */
-  private static Optional<List<LeiosBlsStake>> leiosW32Distribution(
+  private static Optional<LeiosBlsStakeDistribution> leiosW32Distribution(
       LedgerStateTracker tracker, PoolDistribution pd) {
     try {
       LedgerState ledger = tracker.ledgerState();
@@ -4570,52 +4597,7 @@ public final class FullNodeMain {
     }
   }
 
-  /**
-   * What a {@code leios_key} join outcome means for the producer — {@code BEAN-ADR-20260817-10}.
-   *
-   * <p><b>Under the w32 gate a failed join must never fall back to the legacy committee.</b> The
-   * two committees disagree about both things a vote depends on: {@link
-   * com.zw3rk.bean.consensus.leios.LeiosSeatCommittee} orders seats by <em>descending</em> σ
-   * and keys them from each pool's registered {@code leios_key}, while the legacy {@link
-   * com.zw3rk.bean.consensus.leios.LeiosCommittee} orders by ascending weight and derives keys
-   * from the pool id — a derivation upstream <em>deleted</em>. A vote names its seat by index
-   * alone, so falling back re-seats every pool and re-keys every seat while the network is still on
-   * w32: every vote then resolves to the wrong key in both directions, and bean keeps
-   * <em>emitting</em> votes under semantics the network no longer implements. Not voting is
-   * recoverable; voting wrongly is not.
-   *
-   * <p>So under the gate a join failure makes the producer non-voting (empty here ⇒ the caller
-   * refuses to build it, and the refresher keeps the last known-good committee rather than swapping
-   * in a legacy one). With the gate off the value is ignored by {@link LeiosProducerService}
-   * entirely, so an empty list is passed through and behaviour is unchanged.
-   *
-   * <p>Note this is <em>not</em> the same condition as "the joined list is empty". {@link
-   * com.zw3rk.bean.consensus.leios.LeiosBlsStakeLoader#join} emits exactly one entry per
-   * distribution pool, so a genuinely empty join means a genuinely empty distribution — a different
-   * case, handled by {@link LeiosProducerService} itself. Conflating the two is what made the
-   * fail-open invisible.
-   *
-   * @param joined the join outcome — empty means it FAILED
-   * @param w32Enforced {@link com.zw3rk.bean.consensus.leios.LeiosW32#ENFORCE_PROPERTY}
-   * @return the list to hand the producer, or empty when the producer must not vote at all
-   */
-  static Optional<List<LeiosBlsStake>> leiosW32ProducerInput(
-      Optional<List<LeiosBlsStake>> joined, boolean w32Enforced) {
-    if (joined.isPresent()) {
-      return joined;
-    }
-    return w32Enforced ? Optional.empty() : Optional.of(List.of());
-  }
 
-  private static List<PoolStake> toPoolStakes(PoolDistribution pd) {
-    List<PoolStake> distribution = new java.util.ArrayList<>(pd.pools().size());
-    for (PoolDistribution.PoolStake p : pd.pools()) {
-      distribution.add(
-          new PoolStake(
-              p.poolId(), p.totalStake(), p.stakeNumerator(), Math.max(1L, p.stakeDenominator())));
-    }
-    return distribution;
-  }
 
   /**
    * #116 committee freeze fix: a virtual thread that keeps the {@link LeiosProducerService}'s
@@ -4648,13 +4630,7 @@ public final class FullNodeMain {
                     Optional<PoolDistribution> pd = tracker.poolDistributionForEpoch(epoch);
                     if (pd.isPresent() && !pd.get().pools().isEmpty()) {
                       PoolDistribution dist = pd.get();
-                      refresher.onEpoch(
-                          epoch,
-                          () -> toPoolStakes(dist),
-                          () ->
-                              leiosW32ProducerInput(
-                                  leiosW32Distribution(tracker, dist),
-                                  LeiosW32.enforcementConfigured()));
+                      refresher.onEpoch(epoch, () -> leiosW32Distribution(tracker, dist));
                     }
                   }
                 } catch (RuntimeException e) {

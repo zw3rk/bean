@@ -76,15 +76,25 @@ public final class LeiosBlsStakeLoader {
   /**
    * Join one epoch's distribution with the registered Leios keys.
    *
+   * <p><b>The ledger's {@code totalActiveStake} is carried through verbatim.</b> It is the quorum
+   * denominator and it is <em>strictly larger</em> than Σ(entry stake) whenever the ledger filtered
+   * a pool out of the distribution ({@code StakeSnapshots.distributionOf} sums the total at {@code
+   * :135} and drops keyless-VRF pools at {@code :141}), so it cannot be recomputed here — and it
+   * cannot be read back out of {@code sigmaDenominator} either, because those rationals are
+   * GCD-reduced on the wire. See {@link LeiosBlsStakeDistribution}.
+   *
    * @param distribution the epoch's per-pool stake ({@code poolDistributionForEpoch})
    * @param poolParametersByPoolIdHex the registration lookup, keyed by lowercase pool-id hex —
    *     normally {@code ledgerState::currentPoolParametersOf}. Returning empty for a pool is
    *     allowed and means "no registered key": that pool is still seated, keyless.
    * @return one entry per distribution pool, in the distribution's own order (irrelevant to the
-   *     result — {@link LeiosSeatCommittee#select} imposes its own deterministic order)
+   *     result — {@link LeiosSeatCommittee#select} imposes its own deterministic order), paired with
+   *     the distribution's own total active stake
    * @throws com.zw3rk.bean.cbor.CborException if a captured {@code leios_key} is malformed
+   * @throws IllegalArgumentException if the listed pools' stake exceeds the distribution's total,
+   *     which means the two halves came from different ledger states
    */
-  public static List<LeiosBlsStake> join(
+  public static LeiosBlsStakeDistribution join(
       PoolDistribution distribution,
       Function<String, Optional<PoolParameters>> poolParametersByPoolIdHex) {
     Objects.requireNonNull(distribution, "distribution");
@@ -93,7 +103,7 @@ public final class LeiosBlsStakeLoader {
     for (PoolDistribution.PoolStake pool : distribution.pools()) {
       out.add(entryFor(pool, poolParametersByPoolIdHex));
     }
-    return List.copyOf(out);
+    return new LeiosBlsStakeDistribution(List.copyOf(out), distribution.totalActiveStake());
   }
 
   private static LeiosBlsStake entryFor(
@@ -115,7 +125,11 @@ public final class LeiosBlsStakeLoader {
             poolParametersByPoolIdHex.apply(HEX.formatHex(poolId)),
             "pool parameters lookup must not return null");
     Optional<byte[]> rawLeiosKey = params.flatMap(PoolParameters::rawLeiosKey);
-    return LeiosBlsStake.fromRegistration(poolId, num, den, rawLeiosKey);
+    // Absolute stake for the quorum weights, taken from the SAME field the retired legacy path read
+    // (FullNodeMain.toPoolStakes built its PoolStake.stake from pool.totalStake()), so committee
+    // member weights are copied across unchanged rather than recomputed — the proven tally and
+    // quorum arithmetic see byte-identical numbers.
+    return LeiosBlsStake.fromRegistration(poolId, pool.totalStake(), num, den, rawLeiosKey);
   }
 
   /**
@@ -125,6 +139,8 @@ public final class LeiosBlsStakeLoader {
   public static LeiosSeatCommittee committeeFor(
       PoolDistribution distribution,
       Function<String, Optional<PoolParameters>> poolParametersByPoolIdHex) {
-    return LeiosSeatCommittee.select(join(distribution, poolParametersByPoolIdHex));
+    // Seat SELECTION is a function of σ alone, so it needs the entries and not the total; the total
+    // is the quorum denominator and is applied one layer up, at LeiosCommittee.ofSeats.
+    return LeiosSeatCommittee.select(join(distribution, poolParametersByPoolIdHex).entries());
   }
 }

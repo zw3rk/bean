@@ -29,6 +29,7 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.node.SyntheticLeiosBlocks;
 import com.zw3rk.bean.node.leios.LeiosCertRbParkedException;
+import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
 import com.zw3rk.bean.node.leios.LeiosEbValidatingGate;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.LedgerHandle;
@@ -42,20 +43,25 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * M9.2 P2 regression (§6.3, {@code lode/plan/m9.2-authoritative-leios-eb-validation.md}): a
- * certified Endorser Block carrying an <b>invalid / double-spending</b> transaction must NOT fold
- * its closure into live UTxO/σ. Before P2 the live {@link EbFoldingBlockSink} fold applied a
- * certified EB's closure <em>unvalidated</em> — an invalid tx folded silently, diverging bean from
- * a validating node (the Q4 best-effort gap). With Gate B ({@link LeiosEbValidatingGate}) installed
- * the closure is phase-1-validated first: in the shipped MONITOR default a divergent EB banners and
- * folds <b>body-only</b> (never wedging — WP9); under the owner-gated ENFORCE flip it <b>parks</b>
- * the CertRB.
+ * M9.2 P2 regression (§6.3, {@code lode/plan/m9.2-authoritative-leios-eb-validation.md}): Gate B
+ * ({@link LeiosEbValidatingGate}) must DETECT a certified Endorser Block carrying an <b>invalid /
+ * double-spending</b> transaction. Before P2 the live {@link EbFoldingBlockSink} fold applied a
+ * certified EB's closure with no verdict at all — nothing observed the divergence (the Q4
+ * best-effort gap).
+ *
+ * <p><b>What the verdict is allowed to DO changed</b> ({@code fix/leios-certificate-wins}). In the
+ * shipped MONITOR default a rejected closure is still <b>folded</b> — a certified EB carries a
+ * network quorum's signature, upstream applies it without re-validation, and bean overriding that
+ * with a silent content rewrite made it a different ledger protocol (2,120 dropped closures on a
+ * live producer). The rejection is now RECORDED ({@link LeiosClosureDivergence}) rather than acted
+ * on. Under the owner-gated ENFORCE flip the CertRB still <b>parks</b> — a halt, not a rewrite.
  *
  * <p><b>Fails on pre-wiring code.</b> {@link #preWiringAcceptAllFoldsTheInvalidEbTheBugThisGuards}
  * runs the identical certified EB through the pre-M9.2 fold ({@link
- * EbFoldingBlockSink.ClosureValidator#ACCEPT_ALL}) and shows it FOLDS the invalid closure ({@code
- * calls3 == 1}) — exactly the divergence this milestone closes; the gated tests assert the inverse
- * ({@code calls3 == 0} / a park), so they fail against the pre-wiring (ungated) sink.
+ * EbFoldingBlockSink.ClosureValidator#ACCEPT_ALL}), which forms no verdict and so records NO
+ * disagreement; the gated tests assert a recorded disagreement (and, in enforce, a park), so they
+ * fail against the pre-wiring (ungated) sink. The fold count no longer separates the two — the
+ * verdict does.
  *
  * <p>The closure is a two-tx intra-EB <b>double-spend</b>: both txs spend the same base input, so
  * the second fails {@code BadInputsUTxO} against the fork the first already tombstoned — the exact
@@ -96,19 +102,26 @@ final class Regression_leios_authoritative_eb_rejects_invalid_tx {
     }
   }
 
-  // ---- (-) MONITOR: the invalid certified EB is bannered + body-only, NOT folded ----------
+  // ---- (-) MONITOR: Gate B records the divergence; the CERTIFIED closure still folds ------
 
   @Test
-  void invalidCertifiedEbIsNotFoldedInMonitor(@TempDir Path dir) throws Exception {
+  void invalidCertifiedEbIsRecordedAndFoldedOnTheCertificateInMonitor(@TempDir Path dir)
+      throws Exception {
     try (LsmUtxoStore store = seededBase(dir)) {
       Recording rec = new Recording();
       EbFoldingBlockSink sink = leiosSink(rec, doubleSpendClosure(), gate(store, monitor()));
 
       applyAnnouncerAndCert(sink);
 
-      assertEquals(0, rec.calls3, "the invalid certified EB closure must NOT be folded (monitor)");
+      // Gate B rejected it — and that rejection is the deliverable. What it must NOT do is drop
+      // the closure: the network certified these transactions, so bean applies them and reports.
       assertEquals(
-          2, rec.calls2, "announcer + BODY-ONLY cert block applied — chain adoption continues");
+          1,
+          sink.closureDivergence().count(LeiosClosureDivergence.Kind.DISAGREEMENT),
+          "Gate B must still detect and RECORD the divergent certified EB");
+      assertEquals(
+          1, rec.calls3, "…and the certified closure still folds — the certificate outranks it");
+      assertEquals(1, rec.calls2, "only the announcer applies body-only");
     }
   }
 
@@ -137,6 +150,11 @@ final class Regression_leios_authoritative_eb_rejects_invalid_tx {
           leiosSink(rec, doubleSpendClosure(), EbFoldingBlockSink.ClosureValidator.ACCEPT_ALL);
 
       applyAnnouncerAndCert(sink);
+
+      assertEquals(
+          0,
+          sink.closureDivergence().count(LeiosClosureDivergence.Kind.DISAGREEMENT),
+          "ACCEPT_ALL forms no verdict, so there is nothing to disagree with — that is the gap");
 
       assertEquals(
           1,

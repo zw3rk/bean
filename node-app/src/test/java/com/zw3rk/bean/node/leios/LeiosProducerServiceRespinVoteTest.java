@@ -82,7 +82,14 @@ final class LeiosProducerServiceRespinVoteTest {
       List<PoolStake> dist = List.of(new PoolStake(p0, 100), new PoolStake(p1, 300));
       svc =
           LeiosProducerService.build(
-                  dist, List.of(p0), PARAMS, emptyMempool(), new LeiosProducerStore())
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
+                  LeiosTestStake.keyed(dist),
+                  LeiosTestStake.operators(List.of(p0)),
+                  List.of(p0),
+                  PARAMS,
+                  emptyMempool(),
+                  new LeiosProducerStore())
               .orElseThrow();
       svc.setSelectedTipSupplier(() -> tip);
       svc.enableDemoWire().setVoteObserver(diffused::addAll);
@@ -101,7 +108,19 @@ final class LeiosProducerServiceRespinVoteTest {
     DemoLeiosNotify.Vote remoteVote(byte[] rbHash, int voterId) {
       byte[] sig =
           BlsVote.signDemoVote(
-              BlsVote.demoVoteSecretKeyFromPoolId(p1), LeiosVoteTally.preimage(rbHash));
+              LeiosTestStake.secretFor(p1), LeiosVoteTally.preimage(rbHash));
+      return new DemoLeiosNotify.Vote(rbHash, voterId, sig);
+    }
+
+    /**
+     * A vote claiming {@code voterId} but signed by a pool that is NOT on this committee at all —
+     * the shape a live producer sees when the NETWORK seats a pool bean's own seat table does not
+     * hold. No committee key verifies it, so it resolves INVALID.
+     */
+    DemoLeiosNotify.Vote foreignVote(byte[] rbHash, int voterId) {
+      byte[] sig =
+          BlsVote.signDemoVote(
+              LeiosTestStake.secretFor(pool(99)), LeiosVoteTally.preimage(rbHash));
       return new DemoLeiosNotify.Vote(rbHash, voterId, sig);
     }
   }
@@ -298,8 +317,10 @@ final class LeiosProducerServiceRespinVoteTest {
         "no quorum yet (100/400 < 3/4) — no cert");
 
     // The remote 300-stake seat's vote completes the quorum (400/400). Its voter_id is its seat in
-    // the ascending-weight committee: p0 (100) → 0, p1 (300) → 1.
-    h.svc.onDemoVotes(List.of(h.remoteVote(rbHash, 1)));
+    // the committee, which w32 orders by DESCENDING σ: p1 (300) → 0, p0 (100) → 1. (Under the
+    // deleted pre-respin rule this was the other way round — that re-seating is exactly the change,
+    // and getting it wrong against a w32 network is what made every vote unverifiable.)
+    h.svc.onDemoVotes(List.of(h.remoteVote(rbHash, 0)));
 
     assertTrue(
         h.svc.certifyFor(1010, rbHash, 1000).isEmpty(),
@@ -313,14 +334,49 @@ final class LeiosProducerServiceRespinVoteTest {
     // The embedded bytes are the real [signers_bitfield, aggregate] cert and verify.
     com.zw3rk.bean.network.protocols.leios.LeiosCert onChain =
         com.zw3rk.bean.network.protocols.leios.LeiosCert.decode(cert.get());
-    com.zw3rk.bean.consensus.leios.LeiosCommittee committee =
-        com.zw3rk.bean.consensus.leios.LeiosCommittee.select(
-            List.of(new PoolStake(h.p0, 100), new PoolStake(h.p1, 300)), 1, 1);
-    List<byte[]> keys = new ArrayList<>();
-    for (com.zw3rk.bean.consensus.leios.LeiosCommittee.Member m : committee.members()) {
-      keys.add(BlsVote.publicKey(BlsVote.demoVoteSecretKeyFromPoolId(m.poolId())));
-    }
+    List<PoolStake> dist = List.of(new PoolStake(h.p0, 100), new PoolStake(h.p1, 300));
+    LeiosProducerService.CommitteeState cs =
+        LeiosProducerService.buildCommitteeState(
+                0,
+                LeiosTestStake.keyed(dist),
+                LeiosTestStake.operators(List.of(h.p0)),
+                List.of(h.p0))
+            .orElseThrow();
     assertEquals(List.of(0, 1), onChain.voterIds(2), "both seats signed");
-    assertTrue(LeiosVoteTally.verify(committee, keys, rbHash, onChain, 3, 4));
+    assertTrue(
+        LeiosVoteTally.verify(cs.committee(), cs.committeeKeys(), rbHash, onChain, 3, 4));
+  }
+
+  /**
+   * Votes bean cannot attribute must be visible on the periodic 🌿 status line, with a denominator.
+   *
+   * <p>A vote no committee key verifies is a pool the NETWORK holds and bean does not — the set
+   * difference behind "bean's seat table disagrees with the network's". It was counted inside the
+   * tally and never surfaced, so an operator had to grep for its absence. It now rides the same
+   * live-tallies group as {@code recovered=} / {@code dropped-unrecoverable=}, beside {@code
+   * resolved=}: three bare counts with no denominator read the same at 4 votes and at 4000.
+   */
+  @Test
+  void unattributableVotesRideTheStatusLineWithADenominator() {
+    Harness h = new Harness();
+    byte[] rbHash = rb(21);
+    h.announceWithClosure(rbHash, 1000);
+
+    assertTrue(h.svc.status().contains("invalid=0"), h.svc.status());
+
+    h.svc.onDemoVotes(List.of(h.foreignVote(rbHash, 1)));
+    String status = h.svc.status();
+    assertTrue(status.contains("invalid=1"), "the unattributable vote is counted: " + status);
+    assertTrue(status.contains("resolved=1"), "with its denominator beside it: " + status);
+    assertTrue(status.contains("recovered=0"), "and it is NOT a recovery: " + status);
+    assertTrue(
+        status.contains("dropped-unrecoverable=0"),
+        "nor a distant-weight drop — no committee key verified it at all: " + status);
+
+    // An honest vote raises the denominator only — the rate is 1-in-2, and readable as such.
+    h.svc.onDemoVotes(List.of(h.remoteVote(rbHash, 0)));
+    status = h.svc.status();
+    assertTrue(status.contains("resolved=2"), status);
+    assertTrue(status.contains("invalid=1"), status);
   }
 }

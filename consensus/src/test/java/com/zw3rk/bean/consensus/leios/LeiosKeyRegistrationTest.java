@@ -102,7 +102,7 @@ final class LeiosKeyRegistrationTest {
         StakeDelegationCerts.decodeCertificates(new CborReader(MemorySegment.ofArray(certificates)))
             .poolRegistrations()
             .get(0);
-    return LeiosBlsStake.fromRegistration(decoded.poolId(), 1, 1, decoded.params().rawLeiosKey());
+    return LeiosBlsStake.fromRegistration(decoded.poolId(), 1, 1, 1, decoded.params().rawLeiosKey());
   }
 
   @Test

@@ -54,7 +54,14 @@ import java.util.Optional;
  * deliberately not part of a seat: after selection, a seat is a weight and a key, and a vote names
  * a seat by index alone.
  *
+ * <p><b>{@code stake} is quorum metadata, not a second σ.</b> Selection and truncation use σ and
+ * only σ, exactly as above. {@code stake} is the pool's absolute active stake, carried alongside
+ * purely so committee construction can weight {@link LeiosCommittee.Member} the way the downstream
+ * tally already does (Σstake ≥ τ·total, which is the same predicate as Σσ ≥ τ since σ = stake/total).
+ * It never participates in selection and never renormalises σ.
+ *
  * @param poolId the pool's key hash — the {@code Map} key whose ascending order breaks weight ties
+ * @param stake the pool's absolute active stake, for quorum weights only (never for selection)
  * @param sigmaNumerator numerator of σ (exact; {@code individualPoolStake})
  * @param sigmaDenominator denominator of σ (exact, positive)
  * @param blsPublicKey the registered {@code leios_pubkey} (96-byte compressed G2), or {@code null}
@@ -64,6 +71,7 @@ import java.util.Optional;
  */
 public record LeiosBlsStake(
     byte[] poolId,
+    long stake,
     long sigmaNumerator,
     long sigmaDenominator,
     byte[] blsPublicKey,
@@ -71,6 +79,9 @@ public record LeiosBlsStake(
 
   public LeiosBlsStake {
     Objects.requireNonNull(poolId, "poolId");
+    if (stake < 0) {
+      throw new IllegalArgumentException("stake must be non-negative: " + stake);
+    }
     if (sigmaNumerator < 0) {
       throw new IllegalArgumentException("σ numerator must be non-negative: " + sigmaNumerator);
     }
@@ -103,8 +114,9 @@ public record LeiosBlsStake(
   }
 
   /** A pool that registered no {@code leios_key} — it is seated, but keyless, and cannot vote. */
-  public static LeiosBlsStake keyless(byte[] poolId, long sigmaNumerator, long sigmaDenominator) {
-    return new LeiosBlsStake(poolId, sigmaNumerator, sigmaDenominator, null, null);
+  public static LeiosBlsStake keyless(
+      byte[] poolId, long stake, long sigmaNumerator, long sigmaDenominator) {
+    return new LeiosBlsStake(poolId, stake, sigmaNumerator, sigmaDenominator, null, null);
   }
 
   /**
@@ -139,10 +151,14 @@ public record LeiosBlsStake(
    *     bstr48]}
    */
   public static LeiosBlsStake fromRegistration(
-      byte[] poolId, long sigmaNumerator, long sigmaDenominator, Optional<byte[]> rawLeiosKey) {
+      byte[] poolId,
+      long stake,
+      long sigmaNumerator,
+      long sigmaDenominator,
+      Optional<byte[]> rawLeiosKey) {
     Objects.requireNonNull(rawLeiosKey, "rawLeiosKey");
     if (rawLeiosKey.isEmpty()) {
-      return keyless(poolId, sigmaNumerator, sigmaDenominator);
+      return keyless(poolId, stake, sigmaNumerator, sigmaDenominator);
     }
     CborReader r = new CborReader(MemorySegment.ofArray(rawLeiosKey.get()));
     long fields = r.readArrayHeader();
@@ -154,7 +170,7 @@ public record LeiosBlsStake(
     if (fields == -1 && !r.tryReadBreak()) {
       throw new CborException("indefinite leios_key must end after exactly 2 items");
     }
-    return new LeiosBlsStake(poolId, sigmaNumerator, sigmaDenominator, pubKey, proof);
+    return new LeiosBlsStake(poolId, stake, sigmaNumerator, sigmaDenominator, pubKey, proof);
   }
 
   /** Whether this pool registered a {@code leios_key} at all (its proof may still be invalid). */
@@ -190,6 +206,7 @@ public record LeiosBlsStake(
   @Override
   public boolean equals(Object o) {
     return o instanceof LeiosBlsStake p
+        && p.stake == stake
         && p.sigmaNumerator == sigmaNumerator
         && p.sigmaDenominator == sigmaDenominator
         && Arrays.equals(p.poolId, poolId)
@@ -199,7 +216,8 @@ public record LeiosBlsStake(
 
   @Override
   public int hashCode() {
-    int h = Long.hashCode(sigmaNumerator);
+    int h = Long.hashCode(stake);
+    h = 31 * h + Long.hashCode(sigmaNumerator);
     h = 31 * h + Long.hashCode(sigmaDenominator);
     h = 31 * h + Arrays.hashCode(poolId);
     h = 31 * h + Arrays.hashCode(blsPublicKey);

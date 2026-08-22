@@ -78,11 +78,14 @@ final class Regression_wp17_certify_gate_embeds_when_aligned {
     List<PoolStake> dist = List.of(new PoolStake(p0, 100), new PoolStake(p1, 300));
     LeiosProducerService svc =
         LeiosProducerService.build(
-                dist,
-                List.of(p0),
-                PARAMS,
-                new Mempool(new HashMap<>(), null, -1, 1 << 20),
-                new LeiosProducerStore())
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
+                  LeiosTestStake.keyed(dist),
+                  LeiosTestStake.operators(List.of(p0)),
+                  List.of(p0),
+                  PARAMS,
+                  new Mempool(new HashMap<>(), null, -1, 1 << 20),
+                  new LeiosProducerStore())
             .orElseThrow();
     svc.enableDemoWire();
     return svc;
@@ -98,23 +101,26 @@ final class Regression_wp17_certify_gate_embeds_when_aligned {
 
   private DemoLeiosNotify.Vote p1Vote(byte[] rbHash) {
     byte[] sig =
-        BlsVote.signDemoVote(
-            BlsVote.demoVoteSecretKeyFromPoolId(p1), LeiosVoteTally.preimage(rbHash));
-    return new DemoLeiosNotify.Vote(rbHash, 1, sig); // p1 = seat 1 (stake 300 > 100)
+        BlsVote.signDemoVote(LeiosTestStake.secretFor(p1), LeiosVoteTally.preimage(rbHash));
+    // w32 seats by DESCENDING σ, so p1 (300) is seat 0 and p0 (100) is seat 1.
+    return new DemoLeiosNotify.Vote(rbHash, 0, sig);
   }
 
-  /** The committee + voter-indexed keys, rebuilt independently to verify the embedded cert. */
+  /** The committee + voter-indexed keys, from the same construction production uses. */
+  private LeiosProducerService.CommitteeState state() {
+    List<PoolStake> dist = List.of(new PoolStake(p0, 100), new PoolStake(p1, 300));
+    return LeiosProducerService.buildCommitteeState(
+                0,
+            LeiosTestStake.keyed(dist), LeiosTestStake.operators(List.of(p0)), List.of(p0))
+        .orElseThrow();
+  }
+
   private LeiosCommittee committee() {
-    return LeiosCommittee.select(
-        List.of(new PoolStake(p0, 100), new PoolStake(p1, 300)), 1, 1);
+    return state().committee();
   }
 
   private List<byte[]> keys(LeiosCommittee c) {
-    List<byte[]> keys = new ArrayList<>(c.size());
-    for (LeiosCommittee.Member m : c.members()) {
-      keys.add(BlsVote.publicKey(BlsVote.demoVoteSecretKeyFromPoolId(m.poolId())));
-    }
-    return keys;
+    return state().committeeKeys();
   }
 
   @Test

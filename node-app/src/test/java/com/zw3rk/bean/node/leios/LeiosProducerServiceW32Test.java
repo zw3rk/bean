@@ -26,9 +26,10 @@ import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
 import com.zw3rk.bean.consensus.leios.LeiosCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
-import com.zw3rk.bean.consensus.leios.LeiosW32;
 import com.zw3rk.bean.consensus.leios.PoolStake;
 import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -73,30 +74,25 @@ final class LeiosProducerServiceW32Test {
     return BlsVote.secretKeyFromIetfKeygen(ikm);
   }
 
-  /** Legacy input: absolute stake + σ. */
-  private static PoolStake legacy(int n, long stake, long num, long den) {
-    return new PoolStake(poolId(n), stake, num, den);
-  }
 
   /** w32 input with a correctly registered, PoP-verifying key. */
   private static LeiosBlsStake keyed(int n, long num, long den) {
     BigInteger s = sk(n);
-    return new LeiosBlsStake(poolId(n), num, den, BlsVote.publicKey(s), BlsVote.possessionProof(s));
+    return new LeiosBlsStake(poolId(n), num, num, den, BlsVote.publicKey(s), BlsVote.possessionProof(s));
   }
 
   /** w32 input for a pool that registered nothing. */
   private static LeiosBlsStake keyless(int n, long num, long den) {
-    return LeiosBlsStake.keyless(poolId(n), num, den);
+    return LeiosBlsStake.keyless(poolId(n), num, num, den);
   }
 
   private static Optional<LeiosProducerService.CommitteeState> state(
-      List<PoolStake> legacyDist,
-      List<LeiosBlsStake> w32Dist,
-      Map<String, BigInteger> operators,
-      List<byte[]> localPoolIds,
-      boolean w32) {
+      List<LeiosBlsStake> w32Dist, Map<String, BigInteger> operators, List<byte[]> localPoolIds) {
+    // These cases turn on seat ORDER and the per-seat key, both functions of σ alone, so the quorum
+    // denominator is irrelevant here and Σ(listed) is a fine stand-in for the ledger's total.
     return LeiosProducerService.buildCommitteeState(
-        legacyDist, w32Dist, operators, localPoolIds, PARAMS, w32);
+                0,
+        LeiosTestStake.distribution(w32Dist), operators, localPoolIds);
   }
 
   private static List<Integer> seatOrder(LeiosProducerService.CommitteeState s) {
@@ -116,12 +112,10 @@ final class LeiosProducerServiceW32Test {
    */
   @Test
   void gateOnUsesW32SeatOrderAndRegisteredKeys() {
-    List<PoolStake> legacyDist =
-        List.of(legacy(1, 20, 20, 100), legacy(2, 50, 50, 100), legacy(3, 30, 30, 100));
     List<LeiosBlsStake> w32 = List.of(keyed(1, 20, 100), keyed(2, 50, 100), keyed(3, 30, 100));
 
     LeiosProducerService.CommitteeState s =
-        state(legacyDist, w32, Map.of(), List.of(), true).orElseThrow();
+        state(w32, Map.of(), List.of()).orElseThrow();
 
     assertEquals(List.of(2, 3, 1), seatOrder(s), "descending σ: 0.5, 0.3, 0.2");
     for (int seat = 0; seat < 3; seat++) {
@@ -138,29 +132,6 @@ final class LeiosProducerServiceW32Test {
     }
   }
 
-  /**
-   * (-) With the gate OFF — the default — the same inputs produce the legacy committee: ascending σ
-   * and pool-id-derived keys. This is the assertion that keeps the change off a live node.
-   */
-  @Test
-  void gateOffIsUnchangedLegacyBehaviour() {
-    List<PoolStake> legacyDist =
-        List.of(legacy(1, 20, 20, 100), legacy(2, 50, 50, 100), legacy(3, 30, 30, 100));
-    List<LeiosBlsStake> w32 = List.of(keyed(1, 20, 100), keyed(2, 50, 100), keyed(3, 30, 100));
-
-    LeiosProducerService.CommitteeState off =
-        state(legacyDist, w32, Map.of(), List.of(), false).orElseThrow();
-
-    assertEquals(List.of(1, 3, 2), seatOrder(off), "ascending σ — the pre-w32 order");
-    assertArrayEquals(
-        BlsVote.publicKey(BlsVote.demoVoteSecretKeyFromPoolId(poolId(1))),
-        off.committeeKeys().get(0),
-        "gate off keeps the pool-id-derived key table");
-
-    LeiosProducerService.CommitteeState on =
-        state(legacyDist, w32, Map.of(), List.of(), true).orElseThrow();
-    assertNotEquals(seatOrder(off), seatOrder(on), "the gate must actually change something");
-  }
 
   /**
    * (-) With the gate on and no w32 data joined, NO committee is built — the caller must decline to
@@ -169,23 +140,21 @@ final class LeiosProducerServiceW32Test {
    * <p>This assertion is inverted from what it was, deliberately. It used to require the legacy
    * committee for this input, on the reasoning that "a w32 committee cannot be invented from a
    * distribution that carries no keys". The premise is true and the conclusion was wrong: that
-   * fallback IS BEAN-ADR-20260817-10. The legacy path orders seats by ASCENDING weight and keys them
+   * fallback WAS BEAN-ADR-20260817-10. That deleted path ordered seats by ASCENDING weight and keyed them
    * from the deleted pool-id derivation, so on a w32 network every seat moves and every vote resolves
    * to the wrong key — a vote names its seat by index alone. The safe response to "no keys" is not to
    * vote, which is what the boot path and the epoch refresher both now do.
    *
-   * <p>Nothing reachable is affected: {@code LeiosBlsStakeLoader.join} emits exactly one entry per
-   * distribution pool, so an empty w32 list against a NON-empty distribution is not a real join
-   * outcome, and both production callers pre-check with {@code
-   * FullNodeMain.leiosW32ProducerInput}. Failing closed here is what stops a future third caller
-   * reintroducing the fail-open verbatim.
+   * <p>{@code LeiosBlsStakeLoader.join} emits exactly one entry per distribution pool, so an empty
+   * w32 list against a NON-empty distribution is not a real join outcome — it means the join itself
+   * failed. With the legacy path deleted there is nothing left to fall back TO, so this is now
+   * structural rather than a branch anyone could take by accident.
    */
   @Test
-  void gateOnWithoutW32DataBuildsNoCommittee() {
-    List<PoolStake> legacyDist = List.of(legacy(1, 20, 20, 100), legacy(2, 50, 50, 100));
+  void anEmptyJoinBuildsNoCommittee() {
     assertTrue(
-        state(legacyDist, List.of(), Map.of(), List.of(), true).isEmpty(),
-        "an empty w32 join under the gate must yield NO committee, not the legacy one");
+        state(List.of(), Map.of(), List.of()).isEmpty(),
+        "a failed join must yield NO committee");
   }
 
   /**
@@ -195,12 +164,10 @@ final class LeiosProducerServiceW32Test {
    */
   @Test
   void aKeylessSeatKeepsItsIndexAndCanNeverVerify() {
-    List<PoolStake> legacyDist =
-        List.of(legacy(1, 50, 50, 100), legacy(2, 30, 30, 100), legacy(3, 20, 20, 100));
     List<LeiosBlsStake> w32 = List.of(keyed(1, 50, 100), keyless(2, 30, 100), keyed(3, 20, 100));
 
     LeiosProducerService.CommitteeState s =
-        state(legacyDist, w32, Map.of(), List.of(), true).orElseThrow();
+        state(w32, Map.of(), List.of()).orElseThrow();
 
     assertEquals(3, s.committee().size(), "the keyless pool keeps its seat");
     assertEquals(List.of(1, 2, 3), seatOrder(s));
@@ -223,10 +190,9 @@ final class LeiosProducerServiceW32Test {
    */
   @Test
   void aVoteSignedWithTheRegisteredOperatorKeyVerifiesAtItsSeat() {
-    List<PoolStake> legacyDist = List.of(legacy(1, 60, 60, 100), legacy(2, 40, 40, 100));
     List<LeiosBlsStake> w32 = List.of(keyed(1, 60, 100), keyed(2, 40, 100));
     LeiosProducerService.CommitteeState s =
-        state(legacyDist, w32, Map.of(), List.of(), true).orElseThrow();
+        state(w32, Map.of(), List.of()).orElseThrow();
 
     byte[] rbHash = new byte[32];
     java.util.Arrays.fill(rbHash, (byte) 7);
@@ -244,10 +210,9 @@ final class LeiosProducerServiceW32Test {
    */
   @Test
   void aVoteSignedWithTheDeletedDerivedKeyIsRejected() {
-    List<PoolStake> legacyDist = List.of(legacy(1, 60, 60, 100), legacy(2, 40, 40, 100));
     List<LeiosBlsStake> w32 = List.of(keyed(1, 60, 100), keyed(2, 40, 100));
     LeiosProducerService.CommitteeState s =
-        state(legacyDist, w32, Map.of(), List.of(), true).orElseThrow();
+        state(w32, Map.of(), List.of()).orElseThrow();
 
     byte[] rbHash = new byte[32];
     LeiosVoteTally tally = new LeiosVoteTally(s.committee(), s.committeeKeys(), rbHash, 3, 4);
@@ -264,12 +229,11 @@ final class LeiosProducerServiceW32Test {
   /** (+) A local pool votes when it holds a keyed seat AND its operator key matches the chain. */
   @Test
   void aLocalPoolWithAMatchingOperatorKeyCanVote() {
-    List<PoolStake> legacyDist = List.of(legacy(1, 60, 60, 100), legacy(2, 40, 40, 100));
     List<LeiosBlsStake> w32 = List.of(keyed(1, 60, 100), keyed(2, 40, 100));
     Map<String, BigInteger> operators = Map.of(hex(1), sk(1));
 
     LeiosProducerService.CommitteeState s =
-        state(legacyDist, w32, operators, List.of(poolId(1)), true).orElseThrow();
+        state(w32, operators, List.of(poolId(1))).orElseThrow();
     assertEquals(1, s.localPools().size());
     assertArrayEquals(poolId(1), s.localPools().get(0).poolId());
     assertEquals(
@@ -282,10 +246,9 @@ final class LeiosProducerServiceW32Test {
    */
   @Test
   void aLocalPoolWithoutAnOperatorKeyDoesNotVote() {
-    List<PoolStake> legacyDist = List.of(legacy(1, 60, 60, 100), legacy(2, 40, 40, 100));
     List<LeiosBlsStake> w32 = List.of(keyed(1, 60, 100), keyed(2, 40, 100));
     LeiosProducerService.CommitteeState s =
-        state(legacyDist, w32, Map.of(), List.of(poolId(1)), true).orElseThrow();
+        state(w32, Map.of(), List.of(poolId(1))).orElseThrow();
     assertTrue(s.localPools().isEmpty(), "no key ⇒ non-voting");
   }
 
@@ -304,13 +267,11 @@ final class LeiosProducerServiceW32Test {
   void aPoolThatRegisteredTheDerivedKeyStillNeedsAnOperatorKeyFile() {
     BigInteger derived = BlsVote.demoVoteSecretKeyFromPoolId(poolId(1));
     LeiosBlsStake registeredDerived =
-        new LeiosBlsStake(
-            poolId(1), 60, 100, BlsVote.publicKey(derived), BlsVote.possessionProof(derived));
-    List<PoolStake> legacyDist = List.of(legacy(1, 60, 60, 100), legacy(2, 40, 40, 100));
+        new LeiosBlsStake(poolId(1), 60, 60, 100, BlsVote.publicKey(derived), BlsVote.possessionProof(derived));
     List<LeiosBlsStake> w32 = List.of(registeredDerived, keyed(2, 40, 100));
 
     LeiosProducerService.CommitteeState s =
-        state(legacyDist, w32, Map.of(), List.of(poolId(1)), true).orElseThrow();
+        state(w32, Map.of(), List.of(poolId(1))).orElseThrow();
     assertTrue(
         s.localPools().isEmpty(),
         "no --shelley-bls-key equivalent ⇒ non-voting, even if the chain carries the derived key");
@@ -318,7 +279,7 @@ final class LeiosProducerServiceW32Test {
     // And with the operator key supplied, the same pool DOES vote — so the test above is about the
     // missing key, not about the pool being unseatable.
     LeiosProducerService.CommitteeState withKey =
-        state(legacyDist, w32, Map.of(hex(1), derived), List.of(poolId(1)), true).orElseThrow();
+        state(w32, Map.of(hex(1), derived), List.of(poolId(1))).orElseThrow();
     assertEquals(1, withKey.localPools().size());
   }
 
@@ -329,23 +290,21 @@ final class LeiosProducerServiceW32Test {
    */
   @Test
   void aLocalPoolWithAMismatchedOperatorKeyDoesNotVote() {
-    List<PoolStake> legacyDist = List.of(legacy(1, 60, 60, 100), legacy(2, 40, 40, 100));
     List<LeiosBlsStake> w32 = List.of(keyed(1, 60, 100), keyed(2, 40, 100));
     // Pool 1 registered sk(1) on-chain, but the operator file holds sk(99).
     Map<String, BigInteger> operators = Map.of(hex(1), sk(99));
     LeiosProducerService.CommitteeState s =
-        state(legacyDist, w32, operators, List.of(poolId(1)), true).orElseThrow();
+        state(w32, operators, List.of(poolId(1))).orElseThrow();
     assertTrue(s.localPools().isEmpty(), "key/chain mismatch ⇒ fail closed");
   }
 
   /** (-) A local pool seated KEYLESS does not vote even when an operator key is present. */
   @Test
   void aLocalPoolOnAKeylessSeatDoesNotVote() {
-    List<PoolStake> legacyDist = List.of(legacy(1, 60, 60, 100), legacy(2, 40, 40, 100));
     List<LeiosBlsStake> w32 = List.of(keyless(1, 60, 100), keyed(2, 40, 100));
     Map<String, BigInteger> operators = Map.of(hex(1), sk(1));
     LeiosProducerService.CommitteeState s =
-        state(legacyDist, w32, operators, List.of(poolId(1)), true).orElseThrow();
+        state(w32, operators, List.of(poolId(1))).orElseThrow();
     assertTrue(s.localPools().isEmpty(), "a keyless seat can never vote");
   }
 
@@ -355,15 +314,13 @@ final class LeiosProducerServiceW32Test {
    */
   @Test
   void perPoolOperatorKeysAreIndependent() {
-    List<PoolStake> legacyDist =
-        List.of(legacy(1, 50, 50, 100), legacy(2, 30, 30, 100), legacy(3, 20, 20, 100));
     List<LeiosBlsStake> w32 = List.of(keyed(1, 50, 100), keyed(2, 30, 100), keyed(3, 20, 100));
     Map<String, BigInteger> operators = new HashMap<>();
     operators.put(hex(1), sk(1));
     operators.put(hex(3), sk(3));
 
     LeiosProducerService.CommitteeState s =
-        state(legacyDist, w32, operators, List.of(poolId(1), poolId(2), poolId(3)), true)
+        state(w32, operators, List.of(poolId(1), poolId(2), poolId(3)))
             .orElseThrow();
     List<Integer> voting = new ArrayList<>();
     for (LeiosProducerService.LocalPool p : s.localPools()) {
@@ -373,10 +330,31 @@ final class LeiosProducerServiceW32Test {
     assertEquals(List.of(1, 3), voting, "only the pools with a matching operator key vote");
   }
 
-  /** (+/-) The gate property name and its default, pinned at the wiring layer too. */
+  /**
+   * (-) An empty w32 distribution yields NO committee — the fail-closed case of
+   * BEAN-ADR-20260817-10, now unconditional.
+   *
+   * <p>This is what the deleted gate used to decide. {@code LeiosBlsStakeLoader.join} emits one
+   * entry per distribution pool, so an empty list here means the join itself failed and the
+   * committee cannot be keyed. There is no longer a legacy committee to fall back to, and building
+   * one anyway is precisely what cost sixteen days of unverifiable votes.
+   */
   @Test
-  void theGateIsDefaultOff() {
-    assertEquals("cardano.bean.leios.w32.enforce", LeiosW32.ENFORCE_PROPERTY);
-    assertFalse(LeiosW32.enforcementConfigured(), "absent ⇒ off");
+  void anEmptyW32DistributionBuildsNoCommittee() {
+    assertTrue(
+        state(List.of(), Map.of(), List.of(poolId(1))).isEmpty(),
+        "a failed join must never produce a committee");
+    assertTrue(
+        LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
+                LeiosTestStake.distribution(List.of()),
+                Map.of(),
+                List.of(poolId(1)),
+                PARAMS,
+                new Mempool(new HashMap<>(), null, -1, 1 << 20),
+                new LeiosProducerStore())
+            .isEmpty(),
+        "and never a voting producer");
   }
 }

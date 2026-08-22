@@ -16,9 +16,7 @@
  */
 package com.zw3rk.bean.node.leios;
 
-import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
-import com.zw3rk.bean.consensus.leios.PoolStake;
-import java.util.List;
+import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import java.util.Optional;
 import java.util.function.Supplier;
 
@@ -32,7 +30,7 @@ import java.util.function.Supplier;
  * class owns everything that follows: which epochs count as handled, what a failed {@code
  * leios_key} join means, and when bean must stop voting altogether.
  *
- * <p><b>{@code BEAN-ADR-20260817-10}, the epoch-boundary half.</b> Under the w32 gate a failed
+ * <p><b>{@code BEAN-ADR-20260817-10}, the epoch-boundary half.</b> Under w32 committee semantics a failed
  * {@code leios_key} join must never fall back to the legacy committee — that re-seats every pool and
  * re-keys every seat while the network is still on w32. The first fix said so and stopped there: the
  * refresher logged a SKIP and kept the committee in force, <em>unbounded</em>. That is not the
@@ -90,26 +88,25 @@ public final class LeiosCommitteeRefresher {
   /**
    * One refresh attempt for {@code epoch}.
    *
-   * @param distribution the epoch's legacy (poolId, stake, σ) set — evaluated only when the refresh
-   *     actually proceeds
-   * @param w32Input the {@code prototype-2026w32} producer input, as {@code
-   *     FullNodeMain.leiosW32ProducerInput} computes it: <b>empty means the producer must not
-   *     vote</b> (the gate is enforced and the {@code leios_key} join failed). With the gate off it
-   *     is always present, so nothing here can change a non-w32 node's behaviour.
+   * @param epoch the epoch being refreshed
+   * @param w32Input the join outcome for this epoch; {@link Optional#empty()} means the join FAILED
+   *     and the committee cannot be keyed, so this refresh is skipped rather than applied
    */
-  public void onEpoch(
-      long epoch,
-      Supplier<List<PoolStake>> distribution,
-      Supplier<Optional<List<LeiosBlsStake>>> w32Input) {
+  public void onEpoch(long epoch, Supplier<Optional<LeiosBlsStakeDistribution>> w32Input) {
     if (!pending(epoch)) {
       return;
     }
-    Optional<List<LeiosBlsStake>> w32 = w32Input.get();
-    if (w32.isEmpty()) {
+    Optional<LeiosBlsStakeDistribution> w32 = w32Input.get();
+    // A present-but-EMPTY distribution is a failed join too, not a benign "no pools". The loader
+    // emits one entry per distribution pool and the poller only calls in with a non-empty
+    // distribution, so an empty one cannot be a real outcome — but treating it as one would fall
+    // through to the success path below, mark the epoch handled and RESUME voting on a committee
+    // that was never re-derived. Both shapes take the bounded-retry path.
+    if (w32.isEmpty() || w32.get().isEmpty()) {
       onSkip(epoch);
       return;
     }
-    if (producer.refreshCommittee(distribution.get(), w32.get())) {
+    if (producer.refreshCommittee(epoch, w32.get())) {
       System.out.printf(
           "🌿 Leios committee refreshed at epoch %d — %s%n", epoch, producer.status());
     }
@@ -117,6 +114,11 @@ public final class LeiosCommitteeRefresher {
     // not re-poll every cycle. Deliberately NOT marked on a skip, so the next cycle retries.
     lastRefreshedEpoch = epoch;
     consecutiveSkips = 0;
+    // The lift itself now lives in refreshCommittee, which is the only place that knows a refresh
+    // succeeded — so a caller that is not this refresher recovers too, instead of staying silently
+    // non-voting forever. This call is the idempotent second half: resumeVoting returns true only
+    // for whichever call actually lifted the suspension, so on the ordinary path refreshCommittee
+    // has already logged the recovery and this stays quiet.
     if (producer.resumeVoting()) {
       System.err.printf(
           "🌿 Leios w32: the leios_key join RECOVERED at epoch %d — the committee is current again,"

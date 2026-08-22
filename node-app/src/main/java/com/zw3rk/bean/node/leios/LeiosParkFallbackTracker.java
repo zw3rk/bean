@@ -27,7 +27,7 @@ import java.util.function.LongSupplier;
  * unconditionally safe (the single condition of {@code
  * lode/plan/m9.2-authoritative-leios-eb-validation.md} §park-fallback). It converts a
  * <em>persistently</em>-parking certified RB from a permanent wedge into a bounded park that
- * degrades to MONITOR (body-only fold + a loud banner) once the same CertRB has blocked forward
+ * converges (folds the certified closure + a loud banner) once the same CertRB has blocked forward
  * progress beyond a window.
  *
  * <h2>Why it exists</h2>
@@ -42,7 +42,9 @@ import java.util.function.LongSupplier;
  * net that is a non-zero tail with a severe, no-auto-recovery consequence on a live producer. The
  * park preserves the enforce benefit (refuse to fold divergent state, give the network/operator time
  * to resolve) only for a bounded first window; past it, staying live matters more than refusing the
- * one divergent EB, so we fold body-only (exactly the MONITOR behaviour) and continue.
+ * one divergent EB, so we fold the CERTIFIED closure (exactly what MONITOR does) and continue.
+ * Degrading to a body-only fold instead would have ended ENFORCE in the same silent content rewrite
+ * MONITOR used to perform, two minutes later — a fallback has to converge, not diverge quietly.
  *
  * <h2>Threshold — wall-clock elapsed since first park</h2>
  *
@@ -92,7 +94,8 @@ public final class LeiosParkFallbackTracker {
    */
   // CLAUDE: tune — balance "give the network/operator time to resolve a transient divergence"
   // against "bound how long a genuinely-invalid CertRB can hold the follow behind before we
-  // degrade to body-only". Longer = stricter enforce (more parking); shorter = faster liveness.
+  // converge on the certificate". Longer = stricter enforce (more parking); shorter = faster
+  // liveness.
   public static final long DEFAULT_FALLBACK_WINDOW_MILLIS = 120_000L;
 
   /** Overrides {@link #DEFAULT_FALLBACK_WINDOW_MILLIS} per-process. */
@@ -123,7 +126,7 @@ public final class LeiosParkFallbackTracker {
   /**
    * The verdict for one park consultation.
    *
-   * @param fallback {@code true} ⇒ degrade to MONITOR (body-only fold + continue); {@code false} ⇒
+   * @param fallback {@code true} ⇒ converge (fold the certified closure + continue); {@code false} ⇒
    *     stay parked (throw {@link LeiosCertRbParkedException} — the enforce benefit within the
    *     window)
    * @param firstTransition {@code true} only on the single consultation that crossed the window (so
@@ -183,7 +186,7 @@ public final class LeiosParkFallbackTracker {
             rec.attempts++;
           }
           if (rec.fellBack) {
-            // Already degraded: keep folding body-only (no second banner).
+            // Already converged: keep folding on the certificate (no second banner).
             out[0] = new Decision(true, false, elapsedMillis(rec, now), rec.attempts);
             return rec;
           }

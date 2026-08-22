@@ -27,6 +27,7 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
+import com.zw3rk.bean.node.leios.LeiosTestStake;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.util.HashMap;
@@ -61,8 +62,15 @@ final class Regression_leios_announcement_decode_failure_surfaced {
   /** A real, committee-bearing producer service — {@code onRbAnnouncement} is live, not stubbed. */
   private static LeiosProducerService producer() {
     byte[] p0 = pool(0x10);
+    List<PoolStake> dist = List.of(new PoolStake(p0, 100));
     return LeiosProducerService.build(
-            List.of(new PoolStake(p0, 100)), List.of(p0), PARAMS, emptyMempool(),
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
+            LeiosTestStake.keyed(dist),
+            LeiosTestStake.operators(List.of(p0)),
+            List.of(p0),
+            PARAMS,
+            emptyMempool(),
             new LeiosProducerStore())
         .orElseThrow();
   }

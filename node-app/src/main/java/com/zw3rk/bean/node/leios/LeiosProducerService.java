@@ -17,12 +17,11 @@
 package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
+import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import com.zw3rk.bean.consensus.leios.LeiosCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.LeiosSeatCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
-import com.zw3rk.bean.consensus.leios.LeiosW32;
-import com.zw3rk.bean.consensus.leios.PoolStake;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver;
@@ -82,12 +81,35 @@ import java.util.concurrent.atomic.AtomicLong;
  * closure held ∧ cert assembled).
  *
  * <p><b>Concurrency.</b> The follow/adoption virtual threads call {@link #sink()} callbacks, {@link
- * #onRbAnnouncement} and {@link #onDemoVotes} while the forge platform thread calls {@link
- * #onForgeTick}/{@link #certifyFor} — all concurrently. The mutable surface is confined to
- * thread-safe maps ({@code byRbHash}'s {@code ConcurrentHashMap}; {@code announceSlotByEbHash} and
- * {@code ebTxsByHash} in the bound-preserving {@link BoundedEbMap}); each
- * {@link RbContext} serializes its tally behind {@code synchronized offer(...)} and publishes the
- * ready certificate through a {@code volatile} field the forge thread reads lock-free.
+ * #onRbAnnouncement} and {@link #onDemoVotes}; the vote pulse calls {@link #onVoteTick}; the forge
+ * platform thread calls {@link #onForgeTick}/{@link #certifyFor}; and the committee refresher calls
+ * {@link #refreshCommittee} — all concurrently. Bulk state is confined to thread-safe maps ({@code
+ * byRbHash}'s {@code ConcurrentHashMap}; {@code announceSlotByEbHash} and {@code ebTxsByHash} in
+ * the bound-preserving {@link BoundedEbMap}).
+ *
+ * <p><b>Every vote reaches the tally through ONE sequence.</b> Peer votes and this bean's own votes
+ * are both deposited into the {@link LeiosRelayStore}'s append-only notification log, and the log's
+ * single ordered delivery is what applies them here — peers through {@link #onDemoVotes}, our own
+ * through {@code applyOwnVotes}. That is not bookkeeping: {@link LeiosVoteTally} is
+ * order-dependent (the first accepted claimed seat owns the certificate bit and a later vote from
+ * the same signer is deduplicated away), so a local order that differs from the published order
+ * makes this bean assemble a certificate the nodes that saw the published order reject.
+ *
+ * <p>The one ordering guarantee the local tally NEEDS is that guarantee, and nothing stronger. A
+ * delivery may be run by another publisher's thread, so an own vote can enter the tally a moment
+ * after {@link #onForgeTick} returns; {@link #certifyFor} then sees no certificate yet and forges a
+ * plain RB. That is the fail-closed direction, it costs at most one certification opportunity, and
+ * in practice it cannot even arise: the vote window is {@code [announce+3, announce+7]} while
+ * certification needs {@code gap > }{@link LeiosParams#MIN_CERTIFICATION_GAP}{@code  = 10}, so
+ * three slots separate the last cast from the first slot that could carry its certificate.
+ *
+ * <p>The <b>committee-generation lifecycle</b> is what the rest of it turns on, and it has exactly
+ * one rule: every mutable field of an {@link RbContext} — its tally, its ready certificate and its
+ * local-vote guard — belongs to exactly one monotonically increasing committee generation, and no
+ * operation may consume or publish it under another generation. {@link #committeeLifecycle}
+ * serializes replacing the committee against every such operation, and each {@link RbContext}
+ * replaces its whole generation-owned state under its own monitor. Lock order is {@code
+ * committeeLifecycle} → {@code RbContext} monitor, never the reverse.
  */
 public final class LeiosProducerService {
 
@@ -98,20 +120,126 @@ public final class LeiosProducerService {
    * the tracker's stake distribution advances across epochs. This is the boot-epoch-0 freeze fix
    * (#116): a from-genesis node boots at epoch 0 (committee = the bootstrap pool only); the live
    * follow then refreshes it per epoch so the committee reflects the real tip stake. Readers
-   * ({@link #context}/{@link #voteFor}) snapshot the reference once, so a concurrent swap is
-   * consistent.
+   * snapshot the reference once <b>under {@link #committeeLifecycle}</b>, so a concurrent swap can
+   * neither tear the snapshot nor land between a reader's decision and its effect.
    */
   private volatile CommitteeState committeeState;
 
   /**
-   * The {@code prototype-2026w32} owner gate, sampled ONCE at class load.
+   * Absolute slot → epoch, the other half of THE INVARIANT stated on {@link CommitteeState}: a vote
+   * may be cast, and a certificate returned, only for a slot whose epoch is the one the committee in
+   * force was derived for.
    *
-   * <p>Sampled rather than re-read so a running node cannot change committee semantics between a
-   * build and a refresh, or between two refreshes: seat order is consensus-shared, and a mid-epoch
-   * flip would silently re-seat every pool while in-flight {@code RbContext}s still hold tallies
-   * bound to the old ordering. Absent/false — the default — is the pre-w32 behaviour exactly.
+   * <p>Supplied by the caller rather than reconstructed from a network name, and deliberately so:
+   * the follow and forge paths already agree on ONE schedule ({@code
+   * FullNodeMain.followEpochSchedule} → {@code EpochSchedule.epochOf}), and a second, independently
+   * built one is exactly the follow/forge skew that put every epoch boundary in the wrong place on
+   * the 2026-08-07 magic-164 respin. A Leios committee bound to a different boundary from the chain
+   * it votes on would reproduce that class of failure with the seat table instead of η.
    */
-  private static final boolean W32_ENFORCED = LeiosW32.enforcementConfigured();
+  private final java.util.function.LongUnaryOperator slotToEpoch;
+
+  /**
+   * The committee <b>lifecycle</b> lock: it serializes replacing {@link #committeeState} against
+   * every operation that consumes or publishes per-RB state stamped with a generation.
+   *
+   * <p><b>WRITE</b> covers one indivisible act: compare the candidate against the committee in
+   * force, assign its generation, install it, and advance EVERY live {@link RbContext} onto it.
+   * Rebinding is eager and belongs here — doing it lazily (only when a vote happened to arrive) is
+   * the root of both the stale-certificate defect and the backwards-rebind defect.
+   *
+   * <p><b>READ</b> covers context registration ({@link #onRbAnnouncement}, so a refresh cannot miss
+   * a context inserted concurrently), peer-vote intake ({@link #onDemoVotes}), the own-vote cast
+   * ({@link #tryVoteRespin}) and the certify decision ({@link #certifyFor}). Held, each reader's
+   * {@code committeeState} snapshot is stable for the whole operation, so the operation is
+   * linearizable against refreshes.
+   *
+   * <p><b>PEER-vote intake locks per vote, never around a batch.</b> The lock is FAIR, so a waiting
+   * refresh blocks new readers, and a whole remote {@code MsgLeiosVotes} batch behind one hold would
+   * stall an epoch boundary for a peer-chosen number of BLS pairings. {@link #tryVoteRespin} is the
+   * deliberate exception: it holds ONE read lock from seat selection through publication, because a
+   * vote names its seat by index and the committee that assigned the index must still be the one in
+   * force when the bytes leave. Its span is bounded by THIS bean's own pools, not by a peer.
+   *
+   * <p><b>LOCK ORDER — and the {@code LeiosRelayStore} monitor appears in NEITHER path:</b>
+   *
+   * <pre>
+   *   casting:   this lock (read) → {@link RbContext} monitor  (reserving a local vote)
+   *                              → lock-free notification-log append
+   *                              → OUR OWN batch's ordered delivery, and no other
+   *                              → release this lock
+   *                              → the rest of the notification log's drain, unlocked
+   *   ordered delivery, possibly on another publisher's thread:
+   *              this lock (read) → {@link RbContext} monitor
+   *   refresh:   this lock (write) → {@link RbContext} monitor
+   * </pre>
+   *
+   * <p>Nothing inside {@code RbContext} takes this lock, and nothing takes the store monitor while
+   * holding this one or the reverse: {@code LeiosRelayStore.putVotes} publishes by a lock-free
+   * append to an append-only log. While the store monitor WAS on this path, publishing under the
+   * read lock closed a three-way cycle (caster: {read lock} → store monitor; follow thread: {store
+   * monitor} → read lock, queued behind the refresh) that wedged voting permanently. Removing the
+   * edge — rather than moving the publication out of the read lock, which put superseded seats on
+   * the wire — is what makes both properties hold at once.
+   *
+   * <p>The delivery runs on whichever thread owns the log's single drainer, which UNCONTENDED is
+   * the publishing thread itself: it re-acquires this lock reentrantly, and a reentrant READ
+   * acquisition succeeds even with a writer queued, so it cannot self-deadlock. On another
+   * publisher's thread it is a fresh acquisition that may wait for a queued refresh — it holds
+   * nothing while it waits, so nothing waits on it.
+   *
+   * <p><b>Only our OWN batch is delivered under the hold</b> ({@code
+   * LeiosRelayStore.publishOwnVotes}), and the rest of the drain runs after it is released. Being
+   * elected drainer otherwise hands the caster every peer delivery already due, and a peer decides
+   * how much that is — the hold would be bounded by remote traffic instead of by this bean's pools,
+   * and a queued refresh would wait for all of it. Fairness does not help: a fair writer cannot
+   * preempt an existing reader, and the reentrant read acquisitions the deliveries make step past
+   * it. So a refresh now waits for our own batch and nothing more.
+   *
+   * <p>One consequence, accepted: with the drain outside the hold, a refresh can land between our
+   * batch's publication and the delivery of a batch AHEAD of ours in the log, so our own votes are
+   * then dropped from our own tally by {@code applyOwnIfCurrent} and re-cast at the next tick under
+   * the new generation. The bytes already published stay valid — they named the seat the committee
+   * in force assigned. That is the same outcome the design already accepted whenever another
+   * publisher owns the drain; the ordinary case (our batch is the only pending work) still applies
+   * it synchronously, inside the hold.
+   *
+   * <p>One consequence for the record: a delivery runs on some publisher's thread, so if a vote
+   * observer reached ANOTHER {@code LeiosProducerService} it would acquire that instance's
+   * lifecycle lock while this thread may hold this one — and two such producers publishing at each
+   * other, both with a refresh queued, would deadlock (a fair lock blocks a NEW reader behind a
+   * queued writer). Production has exactly one producer per node and {@code FullNodeMain} wires the
+   * observer to its own {@link #onDemoVotes}, so no such edge exists; a multi-producer harness must
+   * not introduce one.
+   */
+  private final java.util.concurrent.locks.ReentrantReadWriteLock committeeLifecycle =
+      new java.util.concurrent.locks.ReentrantReadWriteLock(true);
+
+  /**
+   * Entry tickets for {@link #refreshCommittee}, taken BEFORE the candidate is built.
+   *
+   * <p>The candidate is built outside the write lock, so two refreshes can overlap and the one that
+   * STARTED first can be the one that finishes last. Comparing its candidate against the committee
+   * in force then detects only that they DIFFER, never which input is fresher — so the slow earlier
+   * refresh installs its already-superseded committee as the newest generation and eagerly rebinds
+   * every live context onto obsolete seats. The ticket makes the source orderable: the entry order
+   * of the calls, which for the one production caller ({@code LeiosCommitteeRefresher}, one polling
+   * thread) is exactly epoch order.
+   *
+   * <p>Contract for any other caller: do not start a refresh for an older source after starting one
+   * for a newer source. That is what the ticket assumes and it is all it can assume — the
+   * distribution itself carries no epoch.
+   */
+  private final AtomicLong refreshEntry = new AtomicLong();
+
+  /**
+   * The newest entry ticket whose OUTCOME has been CONSIDERED under the write lock — swap, no-op
+   * and FAILURE alike. A no-op equally proves the state in force already matches that input, and a
+   * failed derivation is equally a statement about that input, so all three move the watermark and
+   * all three shut out a refresh that started earlier. Guarded by {@link #committeeLifecycle}'s
+   * write lock.
+   */
+  private long newestRefreshConsidered;
 
   /**
    * The verification key stored for a <b>keyless</b> w32 seat: 96 zero bytes, which is not a valid
@@ -129,8 +257,9 @@ public final class LeiosProducerService {
   private volatile Map<String, BigInteger> w32Operators = Map.of();
 
   /**
-   * Why vote <b>casting</b> is currently suspended, or {@code null} while bean votes normally —
-   * {@code BEAN-ADR-20260817-10}, the epoch-boundary half.
+   * Why bean is currently suspended from casting votes, or {@code null} while it votes normally.
+   *
+   * <h2>Cause 1 — a stale committee ({@code BEAN-ADR-20260817-10}, the epoch-boundary half)</h2>
    *
    * <p>The boot path expresses "do not vote" by never building this service at all. A running
    * producer cannot be un-built, so {@link LeiosCommitteeRefresher} expresses the same outcome here:
@@ -139,14 +268,43 @@ public final class LeiosProducerService {
    * — seats are ordered by descending stake and stake moves at every boundary, so a vote naming its
    * seat by index alone resolves to the wrong key. Not voting is recoverable; voting wrongly is not.
    *
-   * <p>Deliberately scoped to <b>casting</b> ({@link #tryVoteRespin}) and nothing else. EB forge,
-   * serve and fetch are not seat-dependent. Certificate assembly is self-protecting: a peer vote
-   * carries the network's seat index, so under a genuinely diverged seat table it fails verification
-   * against this committee's key at that index and quorum is never reached — while under an
-   * unchanged seat table the committee is still correct and the cert is legitimate.
+   * <p>This cause is scoped to <b>casting</b> ({@link #tryVoteRespin}) and nothing else. EB forge,
+   * serve and fetch are not seat-dependent. Certificate assembly is self-protecting <em>against
+   * this cause</em>: the ledger's stake numbers are still right, only bean's derivation of them is
+   * stale, so a peer vote carrying the network's seat index fails verification against this
+   * committee's key at that index and quorum is never reached — while under an unchanged seat table
+   * the committee is still correct and the cert is legitimate.
+   *
+   * <h2>Cause 2 — an UNOBTAINABLE certified closure ({@link #closureGapSuspension})</h2>
+   *
+   * <p>A certified EB whose closure bean could never obtain applies body-only, so bean's UTxO/σ is
+   * knowably incomplete for that EB's transactions. That reaches the same superseded seat table
+   * from the ledger side instead of the committee side — measured live, one such closure carried
+   * two stake deregistrations, so two pools kept a ~1.01e12 delegator the network had removed and
+   * bean's seat indices shifted by two. A producer that knowably lacks certified state is voting
+   * against a wrong ledger.
+   *
+   * <p>Cause 2 additionally suspends <b>certificate embedding</b> ({@link #certifyFor}), because
+   * the self-protection argument above does <em>not</em> carry over: this cause corrupts the stake
+   * numbers themselves, and the τ quorum test is weighed against them. Signature verification
+   * cannot catch a weight error, so bean could assemble and put on chain a certificate that is
+   * under-weight under the true distribution. Cause 2 is therefore checked directly rather than
+   * through this latch, so cause 1 keeps its narrower, deliberately-argued scope.
    */
   private final java.util.concurrent.atomic.AtomicReference<String> votingSuspendedReason =
       new java.util.concurrent.atomic.AtomicReference<>();
+
+  /**
+   * The certified-EB closure fault record written by the fold sinks ({@code EbFoldingBlockSink}) —
+   * the SAME instance both of them share, wired at startup; {@code null} when no Leios fold path is
+   * built.
+   *
+   * <p>It rides this status line for the same reason {@link #votingSuspendedReason} does: a fault
+   * reported only by a one-shot stderr banner is invisible on a live node. The measured case ran
+   * for 32 epochs and 2,120 dropped closures inside a 4.4 GB log before anyone saw it. A counter on
+   * a line printed every cycle cannot scroll past.
+   */
+  private volatile LeiosClosureDivergence closureDivergence;
 
   /**
    * This bean's pool ids (cold-key hashes); retained so a refresh re-derives its committee pools.
@@ -463,44 +621,240 @@ public final class LeiosProducerService {
    * bitfield names), and this bean's own pools that are on the committee. Immutable — a {@link
    * #refreshCommittee} builds a whole new instance and swaps the {@code volatile} reference, so a
    * reader either sees the entire old or entire new committee, never a torn mix.
+   *
+   * <p><b>{@code generation} is the identity every piece of per-RB state is stamped with.</b> It
+   * starts at 0 and increments by exactly one per EFFECTIVE replacement, so two snapshots can be
+   * ORDERED and not merely told apart. Object identity cannot do that, and the difference is not
+   * academic: a delayed thread holding a pre-refresh snapshot handed it to a context, identity said
+   * "different", and the context was dragged BACKWARDS onto the superseded committee — discarding
+   * the tally the current committee had already built. A number that only ever grows makes "older"
+   * a decidable question at every consumer.
+   *
+   * <p>The generation is deliberately NOT part of {@link #sameEffectiveState}: no vote depends on
+   * it, and folding it into the comparison would make every rebuilt snapshot look different and
+   * churn the committee on every poll.
+   *
+   * <p><b>{@code sourceEpoch} is the epoch this committee was DERIVED FOR</b>, and it carries THE
+   * INVARIANT of this class: <b>a node may cast a vote or return a certificate only when {@code
+   * committeeState.sourceEpoch == slotToEpoch(operationSlot)}.</b> A generation orders two
+   * committees against each other but says nothing about which slots they are valid for, and that
+   * gap is a live defect: {@link LeiosCommitteeRefresher} is driven by a 15-second poll, so for up
+   * to a poll interval after an epoch boundary the committee "in force" is the PREVIOUS epoch's.
+   * Winning a slot in the new epoch during that window used to hand the forge the old epoch's
+   * certificate — which every peer validates against the NEW epoch's committee and rejects, losing
+   * the leader slot. The lifecycle lock reports that sequence as perfectly linearizable, which is
+   * exactly why the generation alone cannot catch it.
+   *
+   * <p>Like the generation, {@code sourceEpoch} is deliberately NOT part of {@link
+   * #sameEffectiveState}: no vote depends on it, and folding it in would make every boundary an
+   * "effective change" that discards in-flight tallies for a committee that did not move.
    */
   record CommitteeState(
-      LeiosCommittee committee, List<byte[]> committeeKeys, List<LocalPool> localPools) {}
+      LeiosCommittee committee,
+      List<byte[]> committeeKeys,
+      List<LocalPool> localPools,
+      long sourceEpoch,
+      long generation) {
+
+    /** The same committee, stamped with the generation {@link #refreshCommittee} installs it as. */
+    CommitteeState withGeneration(long generation) {
+      return new CommitteeState(committee, committeeKeys, localPools, sourceEpoch, generation);
+    }
+
+    /**
+     * The same committee and the SAME generation, re-labelled for the epoch it has now been
+     * re-derived for. The relabel path: an epoch boundary that produces a byte-identical committee
+     * is not an effective change (nothing a vote depends on moved), but leaving the old epoch label
+     * on it would keep {@link #certifyFor} and the vote cast refusing every slot in the new epoch.
+     */
+    CommitteeState withSourceEpoch(long sourceEpoch) {
+      return new CommitteeState(committee, committeeKeys, localPools, sourceEpoch, generation);
+    }
+
+    /** This bean's local (seated, keyed) pool with that id, or empty if it holds no votable seat. */
+    Optional<LocalPool> localPool(byte[] poolId) {
+      for (LocalPool pool : localPools) {
+        if (Arrays.equals(pool.poolId(), poolId)) {
+          return Optional.of(pool);
+        }
+      }
+      return Optional.empty();
+    }
+  }
+
+  /**
+   * Whether two committee snapshots are the same in every way a vote depends on — the test {@link
+   * #refreshCommittee} uses to decide "nothing to swap".
+   *
+   * <p>Comparing {@code committee().members()} alone is NOT sufficient, and the shortfall is
+   * consensus-critical. A {@link LeiosCommittee.Member} is only {@code (poolId, stake, voterId)}, so
+   * three things move underneath an unchanged seat table:
+   *
+   * <ul>
+   *   <li><b>Seat keys.</b> A pool re-registering with a different — or absent — {@code leios_key}
+   *       keeps its stake and its seat. This is the live failure: BEAN1/2/4/5 lost their key to a
+   *       metadata-only re-registration, and a members-only comparison would have kept signing and
+   *       verifying with a key no longer on chain.
+   *   <li><b>This bean's own signing keys.</b> {@code localPools} is what decides which of our pools
+   *       may vote at all; a seat going keyless must remove it.
+   *   <li><b>The quorum denominator.</b> {@link LeiosVoteTally} divides by {@code
+   *       totalActiveStake} for the exact τ comparison, and stake OUTSIDE the seated set moves it
+   *       without touching any member. Signer stake 300 clears τ=3/4 against 400 and fails against
+   *       401, so a stale denominator can certify what the network rejects.
+   * </ul>
+   *
+   * <p>Byte arrays are compared by CONTENT: {@code byte[]} has reference equality, so the record's
+   * generated {@code equals} would report every rebuilt snapshot as different and defeat the no-op.
+   */
+  private static boolean sameEffectiveState(CommitteeState a, CommitteeState b) {
+    LeiosCommittee ca = a.committee();
+    LeiosCommittee cb = b.committee();
+    if (!ca.members().equals(cb.members())
+        || ca.totalActiveStake() != cb.totalActiveStake()
+        || ca.committeeStake() != cb.committeeStake()) {
+      return false;
+    }
+    if (a.committeeKeys().size() != b.committeeKeys().size()) {
+      return false;
+    }
+    for (int i = 0; i < a.committeeKeys().size(); i++) {
+      if (!Arrays.equals(a.committeeKeys().get(i), b.committeeKeys().get(i))) {
+        return false;
+      }
+    }
+    if (a.localPools().size() != b.localPools().size()) {
+      return false;
+    }
+    for (int i = 0; i < a.localPools().size(); i++) {
+      LocalPool pa = a.localPools().get(i);
+      LocalPool pb = b.localPools().get(i);
+      if (!Arrays.equals(pa.poolId(), pb.poolId())
+          || !java.util.Objects.equals(pa.votingSecretKey(), pb.votingSecretKey())) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * WP16-instr: a per-RB tally snapshot for the status line + the why-not-quorum breakdown.
+   * {@code resolved} is the count of votes that reached a signature check on this tally — the
+   * denominator the recovered / unrecoverable / invalid counts are rates OF, without which those
+   * three are bare numbers on the 🌿 line and "3 invalid" reads the same at 4 votes and at 4000.
+   */
+  private record TallyStat(
+      int signers, int resolved, int recovered, int unrecoverable, int invalid, double fraction) {}
+
+  /**
+   * A certificate together with the committee generation it was aggregated under.
+   *
+   * <p>The generation is deliberate redundancy — the {@link GenerationTally} that holds it already
+   * knows its own generation. Carrying it ON the certificate makes the association auditable at the
+   * one place it is consumed ({@link #certifyFor}), where the cost of getting it wrong is a block
+   * every peer rejects and the cost of the extra field is eight bytes.
+   */
+  private record ReadyCertificate(long generation, byte[] encoded) {}
+
+  /**
+   * Everything an {@link RbContext} owns that belongs to ONE committee generation: the committee
+   * snapshot itself, the tally collecting that generation's votes, the set of this bean's pools
+   * that have already cast under it, and the certificate (if any) aggregated from it.
+   *
+   * <p>They are one object because they are one fact. Held as four separate fields they drifted
+   * apart — a certificate outlived the tally that produced it, a local-vote guard outlived the seat
+   * numbering it was about — and each drift is a defect this type exists to make unrepresentable.
+   * Advancing a generation REPLACES the whole record; no field is ever nulled in place, so no
+   * reader can observe a half-swapped generation.
+   *
+   * <p>Mutable in two places by design: {@code tally} is driven in place ({@link
+   * LeiosVoteTally#offer}) and {@code localVoted} is added to. Both are confined to the owning
+   * {@link RbContext}'s monitor.
+   */
+  private record GenerationTally(
+      CommitteeState state,
+      LeiosVoteTally tally,
+      Set<String> localVoted,
+      ReadyCertificate certificate) {
+
+    /** A fresh, empty generation bound to {@code state}. */
+    static GenerationTally freshFor(
+        CommitteeState state, byte[] rbHash, long tauNum, long tauDen) {
+      return new GenerationTally(
+          state,
+          new LeiosVoteTally(state.committee(), state.committeeKeys(), rbHash, tauNum, tauDen),
+          new java.util.HashSet<>(),
+          null);
+    }
+
+    /** The same generation, now carrying its assembled certificate. */
+    GenerationTally withCertificate(byte[] encoded) {
+      return new GenerationTally(
+          state, tally, localVoted, new ReadyCertificate(state.generation(), encoded));
+    }
+
+    /**
+     * The same generation re-labelled onto {@code state} — the SAME committee, the same generation,
+     * only a new {@code sourceEpoch}. The tally, the local-vote guard and the certificate are
+     * carried over UNTOUCHED: the committee bytes, keys, weights and denominator are identical, so
+     * every one of them is still exactly as valid as it was a moment ago and rebuilding them would
+     * be pure churn. What must not survive is the old epoch label INSIDE a live context, which
+     * would make the context internally contradictory — its committee re-derived for epoch E+1
+     * while the state it names still says E.
+     */
+    GenerationTally relabelled(CommitteeState state) {
+      return new GenerationTally(state, tally, localVoted, certificate);
+    }
+  }
 
   /**
    * One announcing RB's respin voting context: the announcing RB header hash (the vote binding),
-   * its slot, the announced EB, the committee snapshot it was observed under, and the {@link
-   * LeiosVoteTally} collecting its votes (local + received). The tally + finalized certificate are
-   * mutated only under {@link #offer}'s monitor; the encoded certificate is also stashed lock-free
-   * for the forge thread. {@code localVoted} enforces at-most-one cast per (local pool, RB).
+   * its slot, the announced EB, and the generation-owned voting state ({@link GenerationTally}).
+   *
+   * <p><b>THE INVARIANT.</b> Every mutable field of an {@code RbContext} — its tally, its ready
+   * certificate, and its local-vote guard — belongs to exactly ONE monotonically increasing
+   * committee generation, and no operation may consume or publish it under another generation. All
+   * three live inside {@link #gen}, which is replaced whole under this object's monitor; that is
+   * what makes the invariant hold by construction rather than by discipline.
+   *
+   * <p><b>LOCK ORDER: {@code committeeLifecycle} → this monitor, NEVER the reverse.</b> Every entry
+   * point that reaches a context already holds the lifecycle read lock (or, for the refresh, the
+   * write lock), and nothing inside this class acquires the lifecycle lock. Inverting the order
+   * would let a refresh waiting on the write lock sit behind a context monitor held by a thread
+   * waiting on the read lock. The {@code LeiosRelayStore} monitor is in neither path — a vote is
+   * published by a lock-free append, so no thread ever holds a store lock and a lifecycle lock at
+   * the same time, in either order.
+   *
+   * <p><b>An own vote is TWO operations against this monitor, deliberately:</b> {@link
+   * #reserveOwnIfFirst} (under the read lock that chose the seat, and that the bytes are published
+   * under) and {@link #applyOwnIfCurrent} (as the published batch's ORDERED DELIVERY). The tally is
+   * order-dependent, so our own vote has to enter it at the position the batch was published at,
+   * not at the position it was signed at.
+   *
+   * <p>The window-observational fields below are deliberately OUTSIDE the generation: they describe
+   * what the vote gate saw during this RB's window, which is a property of the RB, not of whichever
+   * committee happened to be in force. Resetting them on a reseat would silently re-open windows
+   * the sweep had already classified.
    */
-  /** WP16-instr: a per-RB tally snapshot for the status line + the why-not-quorum breakdown. */
-  private record TallyStat(
-      int signers, int recovered, int unrecoverable, int invalid, double fraction) {}
-
-  private static final class RbContext {
+  static final class RbContext {
     final long announceSlot;
     final byte[] rbHash;
     final byte[] ebHash;
     final long tauNum;
     final long tauDen;
-    // WP8: the tally is bound to the committee IN FORCE — the upstream rule recomputes the
-    // committee from the CURRENT ledger state at vote time AND at receipt, so an epoch rotation
-    // mid-window re-binds this context to the refreshed committee (previously the creation-time
-    // snapshot was pinned: a boundary-straddling context signed STALE seat numbers peers reject,
-    // and dropped every peer vote carrying the NEW numbering — the live epoch-14 freeze shape).
-    // Guarded by this context's monitor; votes collected under a superseded committee are dropped
-    // on re-bind (the upstream LeiosVoteState acknowledges the same epoch-boundary caveat).
-    CommitteeState boundState;
-    LeiosVoteTally tally;
-    final Set<String> localVoted = ConcurrentHashMap.newKeySet();
-    volatile byte[] certificate; // encoded [signers_bitfield, aggregate]; null until quorum
+
+    /**
+     * The generation-owned state. NEVER null, and never partially replaced: {@link #advanceTo}
+     * swaps in a complete new one. Guarded by this object's monitor — including the read in {@link
+     * #certificateFor}, which used to be two unguarded reads of a {@code volatile} field and became
+     * a forge-path NPE the moment certificates started being cleared.
+     */
+    private GenerationTally gen;
 
     // WP5/WP8 observability: what the vote gate saw during this RB's window, so a missed window
     // is classified ONCE at deadline passage (tip-not-announcer / no-closure / window-missed /
     // no-local-seat) and the live 🌿 status is never blind. Volatile flags written by the
     // pulse/forge threads; the classification itself is a compare-and-set so concurrent sweeps
-    // never double-count.
+    // never double-count. NOT generation-scoped — see the class comment.
     volatile boolean sawTipMatchInWindow;
     volatile boolean sawClosureInWindow;
     volatile boolean noLocalSeatObserved;
@@ -520,78 +874,238 @@ public final class LeiosProducerService {
       this.ebHash = ebHash;
       this.tauNum = tauNum;
       this.tauDen = tauDen;
-      this.boundState = state;
-      this.tally =
-          new LeiosVoteTally(state.committee(), state.committeeKeys(), rbHash, tauNum, tauDen);
+      this.gen = GenerationTally.freshFor(state, rbHash, tauNum, tauDen);
+    }
+
+    /** The committee generation this context's tally, certificate and vote guard belong to. */
+    synchronized long generation() {
+      return gen.state().generation();
+    }
+
+    /** The epoch the committee this context's state names was derived for. */
+    synchronized long sourceEpoch() {
+      return gen.state().sourceEpoch();
+    }
+
+    /**
+     * Re-label this context's generation-owned state onto {@code current} — the SAME committee and
+     * the SAME generation, re-derived for a new epoch. Nothing is rebuilt: see {@link
+     * GenerationTally#relabelled}.
+     *
+     * <p>A generation mismatch is a no-op rather than a relabel. The relabel is only ever issued
+     * for a committee that compared EQUAL to the one in force, so a context on a different
+     * generation is not describing that committee at all, and forcing it onto one would be the
+     * backwards rebind {@link #advanceTo} exists to refuse.
+     */
+    synchronized void relabelEpoch(CommitteeState current) {
+      if (current.generation() == gen.state().generation()) {
+        gen = gen.relabelled(current);
+      }
     }
 
     /**
      * WP15 introspection: this RB's tally weight fraction (0.0–1.0), read under the context monitor
-     * (the same one {@link #offer} mutates under) so the periodic status never tears a mid-mutation
+     * (the same one the offers mutate under) so the periodic status never tears a mid-mutation
      * tally read.
      */
     synchronized double tallyFraction() {
-      return tally == null ? 0.0 : tally.signedWeightFraction();
+      return gen.tally().signedWeightFraction();
+    }
+
+    /** Accepted-vote count, read under the monitor (the test seam's coarse tally probe). */
+    synchronized int tallySigners() {
+      return gen.tally().collectedCount();
+    }
+
+    /** Whether a certificate is assembled for the generation this context currently holds. */
+    synchronized boolean hasCertificate() {
+      return gen.certificate() != null;
     }
 
     /** WP16-instr: a torn-free snapshot of this RB's tally counters (read under the monitor). */
     synchronized TallyStat tallyStat() {
-      return tally == null
-          ? new TallyStat(0, 0, 0, 0, 0.0)
-          : new TallyStat(
-              tally.collectedCount(),
-              tally.recoveredCount(),
-              tally.unrecoverableCount(),
-              tally.invalidCount(),
-              tally.signedWeightFraction());
-    }
-
-    /** Re-bind the tally to the committee in force (a no-op while it is unchanged). */
-    private synchronized void rebindTo(CommitteeState current) {
-      if (boundState != current && certificate == null) {
-        boundState = current;
-        tally =
-            new LeiosVoteTally(
-                current.committee(), current.committeeKeys(), rbHash, tauNum, tauDen);
-      }
+      LeiosVoteTally tally = gen.tally();
+      return new TallyStat(
+          tally.collectedCount(),
+          tally.resolvedCount(),
+          tally.recoveredCount(),
+          tally.unrecoverableCount(),
+          tally.invalidCount(),
+          tally.signedWeightFraction());
     }
 
     /**
-     * Offer a vote to the tally (re-bound to the committee in force first) and, on quorum, finalize
-     * + encode the certificate. Serialized so the tally (not itself thread-safe) is driven by one
-     * thread at a time. Returns {@code true} iff this offer is the one that <em>newly</em>
-     * finalized the quorum certificate.
+     * Move this context onto {@code current}, MONOTONICALLY. Returns whether the caller may go on to
+     * use this context under {@code current}: {@code false} for a superseded snapshot (its vote must
+     * NOT be processed — neither against the old state it names nor against the newer tally it does
+     * not belong to), {@code true} for the generation already held and for a newer one.
+     *
+     * <p><b>On an advance the whole generation is discarded</b>, under this monitor:
+     *
+     * <ul>
+     *   <li>the tally, because it counted seats and weights of a committee that no longer exists;
+     *   <li>any assembled certificate, because a peer validates it against the CURRENT committee and
+     *       rejects the block that carries it — not certifying costs one opportunity, certifying
+     *       wrongly costs every node that fetches the block;
+     *   <li>the local-vote guard, because after a reseat this bean's earlier vote names a seat that
+     *       now belongs to another pool, so it is not a vote in the new tally at all. Casting again
+     *       is not equivocation: the BLS preimage is {@code 0x5820‖rbHash} alone, so the second vote
+     *       carries the SAME signature and differs only in the unsigned {@code voter_id}; a peer
+     *       dedups by recovered signer identity and can count the pool at most once.
+     * </ul>
+     *
+     * <p>The lifecycle write lock already makes a backwards call unreachable from production code.
+     * The guard stays because it states the invariant where it is enforced, and defends the next
+     * caller that has not read the lock comment.
+     */
+    synchronized boolean advanceTo(CommitteeState current) {
+      long held = gen.state().generation();
+      if (current.generation() < held) {
+        return false; // superseded snapshot — never consume or publish this context under it
+      }
+      if (current.generation() > held) {
+        gen = GenerationTally.freshFor(current, rbHash, tauNum, tauDen);
+      }
+      return true;
+    }
+
+    /**
+     * Offer a PEER vote to the generation {@code current} names and, on quorum, store the
+     * generation-tagged certificate. Returns {@code true} iff this offer is the one that
+     * <em>newly</em> finalized that certificate; a superseded {@code current} is rejected outright
+     * by {@link #advanceTo} and the vote is not counted anywhere.
      */
     synchronized boolean offer(DemoLeiosNotify.Vote vote, CommitteeState current) {
-      return offer(vote, current, false);
+      if (!advanceTo(current)) {
+        return false;
+      }
+      return finalizeIfQuorum(gen.tally().offer(vote));
     }
 
     /**
-     * {@code own} marks THIS node's own vote, whose seat came from our LOCAL committee ordering
-     * rather than off the wire — the tally must know which bit that is so it can drop it when the
-     * orderings are shown to differ (block 98458).
+     * RESERVE one of THIS bean's own votes for {@code poolIdHex} — at most once per (pool, RB,
+     * generation) — and sign it. <b>The tally is not touched.</b>
+     *
+     * <p>This is the first half of the own-vote split. The tally is ORDER-DEPENDENT (the first
+     * accepted claimed seat owns the certificate bit), so this bean's own vote must enter it at the
+     * position the batch carrying it was PUBLISHED at, not at the position it was signed at —
+     * otherwise a peer batch published in between is tallied here in the opposite order from every
+     * node that received both, and the certificate this bean assembles is one its peers reject. The
+     * application is {@link #applyOwnIfCurrent}, run as the published batch's ordered delivery.
+     *
+     * <p>The guard lives here, inside the monitor, and not at the call site: consulted before the
+     * offer it made every repair inside the rebind dead code, so after a reseat bean dropped its own
+     * vote silently and could miss a quorum its own signature would have carried.
+     *
+     * <p>{@code sign} is invoked only when a vote will actually be cast — a BLS signature per pulse
+     * tick for a pool that has already voted is pure waste — and under the monitor, so the vote it
+     * produces cannot be built for one generation and offered into another.
+     *
+     * <p>The pool is marked HERE, on the reservation, and not on the tally's acceptance: the
+     * reservation is what stops the next tick casting again before this one is applied, and by then
+     * the bytes are on the wire, so re-casting could only re-diffuse the identical vote (the BLS
+     * preimage is {@code 0x5820‖rbHash} alone — same signature, same seat, same bytes). Every way
+     * the tally can refuse one of OUR votes is permanent for the generation anyway (the seat is
+     * already claimed, or the signer is already counted), so nothing is lost by letting the mark
+     * stand; a reseat clears the whole guard with the generation.
      */
-    synchronized boolean offer(DemoLeiosNotify.Vote vote, CommitteeState current, boolean own) {
-      rebindTo(current);
-      boolean accepted = own ? tally.offerOwn(vote) : tally.offer(vote);
-      if (accepted && certificate == null && tally.hasQuorum()) {
-        Optional<LeiosCert> c = tally.certificate();
-        if (c.isPresent()) {
-          certificate = c.get().encode();
-          return true; // newly reached quorum
-        }
+    synchronized OwnVote reserveOwnIfFirst(
+        CommitteeState current,
+        String poolIdHex,
+        java.util.function.Supplier<DemoLeiosNotify.Vote> sign) {
+      if (!advanceTo(current) || gen.localVoted().contains(poolIdHex)) {
+        return OwnVote.NOT_CAST;
       }
-      return false;
+      DemoLeiosNotify.Vote vote = sign.get();
+      gen.localVoted().add(poolIdHex);
+      return new OwnVote(vote, gen.state().generation());
+    }
+
+    /**
+     * APPLY a reserved own vote to the tally, at the published batch's position — the second half
+     * of the split. Returns whether {@code reservedGeneration} is still the generation this context
+     * holds, and whether this application newly finalized a certificate.
+     *
+     * <p>A generation mismatch DROPS the vote. The bytes are already on the wire and are perfectly
+     * good there — they were published under the committee that assigned their seat — but this
+     * context's tally now belongs to a committee that seats the pool elsewhere, so admitting them
+     * would credit a signer at a seat the network no longer assigns. The reservation's mark went
+     * with the old generation's state, so the next tick casts again under the new one, which is
+     * what {@link #advanceTo} clears the guard for.
+     */
+    synchronized OwnApply applyOwnIfCurrent(DemoLeiosNotify.Vote vote, long reservedGeneration) {
+      if (gen.state().generation() != reservedGeneration) {
+        return OwnApply.SUPERSEDED;
+      }
+      return new OwnApply(true, finalizeIfQuorum(gen.tally().offerOwn(vote)));
+    }
+
+    /**
+     * A reserved own vote: {@code cast == null} ⇒ nothing was reserved; {@code generation} is the
+     * committee generation whose seat table stamped it.
+     */
+    record OwnVote(DemoLeiosNotify.Vote cast, long generation) {
+      static final OwnVote NOT_CAST = new OwnVote(null, -1L);
+    }
+
+    /**
+     * The outcome of applying a reserved own vote: whether its generation is still the one in
+     * force (a {@code false} disowns the batch), and whether it newly finalized a certificate.
+     */
+    record OwnApply(boolean current, boolean newQuorum) {
+      static final OwnApply SUPERSEDED = new OwnApply(false, false);
+    }
+
+    /**
+     * Assemble + stash this generation's certificate if {@code accepted} just took the tally to
+     * quorum. Called under the monitor; returns whether the certificate was NEWLY finalized.
+     */
+    private boolean finalizeIfQuorum(boolean accepted) {
+      if (!accepted || gen.certificate() != null || !gen.tally().hasQuorum()) {
+        return false;
+      }
+      Optional<LeiosCert> assembled = gen.tally().certificate();
+      if (assembled.isEmpty()) {
+        return false; // the tally declined to stand behind its own bitfield — fail closed
+      }
+      gen = gen.withCertificate(assembled.get().encode());
+      return true;
+    }
+
+    /**
+     * The certificate to embed at {@code currentGeneration}, or empty.
+     *
+     * <p>ONE read of {@link #gen} under the monitor, then a clone of THAT reference. The previous
+     * shape read the field twice outside any monitor — a null check and then a {@code clone()} — so
+     * the forge could pass the check and dereference null on the very next line. That is an NPE on
+     * the block-production path, which loses a leader slot, and it is exactly the failure a
+     * certificate-clearing rebind makes live.
+     *
+     * <p>All three generations must agree — the context's, the caller's and the certificate's own.
+     * The third is redundant given the first two; it is checked anyway because it is the only one
+     * that speaks about the bytes actually being handed to the forge.
+     */
+    synchronized Optional<byte[]> certificateFor(long currentGeneration) {
+      GenerationTally held = this.gen;
+      ReadyCertificate ready = held.certificate();
+      if (ready == null
+          || held.state().generation() != currentGeneration
+          || ready.generation() != currentGeneration) {
+        return Optional.empty();
+      }
+      return Optional.of(ready.encoded().clone());
     }
   }
 
   private LeiosProducerService(
       CommitteeState initialState,
+      java.util.function.LongUnaryOperator slotToEpoch,
       List<byte[]> localPoolIds,
       LeiosParams params,
       Mempool mempool,
       LeiosProducerStore store) {
     this.committeeState = initialState;
+    this.slotToEpoch = java.util.Objects.requireNonNull(slotToEpoch, "slotToEpoch");
     this.localPoolIds = deepCopyIds(localPoolIds);
     this.params = params;
     this.store = store;
@@ -610,148 +1124,82 @@ public final class LeiosProducerService {
   }
 
   /**
-   * Build the live producer service from the devnet's active pool stake distribution and this
-   * bean's own pools (by id + the BLS voting secret key derived from each id). Returns empty when
-   * there is no stake or no local pool on the committee — Leios production then stays off (the node
-   * still forges plain Dijkstra RBs).
+   * Build the live producer service from the active pool stake distribution joined with each pool's
+   * registered {@code leios_key} ({@link LeiosBlsStakeLoader#join}), plus this bean's own pools and
+   * their operator BLS signing keys. Returns empty when the join carried nothing or no local pool
+   * holds a keyed seat — Leios production then stays off (the node still forges plain Dijkstra RBs).
    *
-   * @param distribution the active per-pool stake (poolId → lovelace) — the whole devnet's pools
+   * <p><b>The epoch is REQUIRED, and there is no "unknown epoch" sentinel.</b> A committee only
+   * means anything relative to the epoch its stake distribution was read for, and the caller always
+   * knows it: {@code FullNodeMain} reads the tracker's current epoch and fetches THAT epoch's
+   * distribution on the next line. Admitting a sentinel would let a producer boot with a committee
+   * that matches no slot's epoch — either voting for every slot or for none, both silently.
+   *
+   * @param sourceEpoch the epoch {@code w32Distribution} was read for — THE INVARIANT's left-hand
+   *     side (see {@link CommitteeState})
+   * @param slotToEpoch absolute slot → epoch, which MUST be the same schedule the follow and forge
+   *     paths use ({@code FullNodeMain.followEpochSchedule} → {@code EpochSchedule::epochOf})
+   * @param w32Distribution the joined distribution <b>and the ledger's total active stake</b>;
+   *     empty entries mean the join failed, and this refuses to build rather than voting under a
+   *     committee it cannot verify (BEAN-ADR-20260817-10)
+   * @param operatorSecretsByPoolIdHex this bean's operator BLS signing scalars, keyed by pool-id
+   *     hex — a pool absent from this map cannot vote
    * @param localPoolIds this bean's pool ids (cold-key Blake2b-224 hashes)
    * @param params the Linear Leios parameters in force
    * @param mempool the shared mempool the EB is forged from
    * @param store the shared producer store (announce/serve/diffuse)
    */
   public static Optional<LeiosProducerService> build(
-      List<PoolStake> distribution,
-      List<byte[]> localPoolIds,
-      LeiosParams params,
-      Mempool mempool,
-      LeiosProducerStore store) {
-    return build(distribution, List.of(), Map.of(), localPoolIds, params, mempool, store);
-  }
-
-  /**
-   * As {@link #build(List, List, LeiosParams, Mempool, LeiosProducerStore)}, additionally carrying
-   * the {@code prototype-2026w32} inputs: the distribution joined with each pool's registered
-   * {@code leios_key} ({@link LeiosBlsStakeLoader#join}) and this bean's operator BLS signing keys.
-   *
-   * <p>Both are <b>ignored unless {@link LeiosW32#ENFORCE_PROPERTY} is explicitly enabled</b>. With
-   * the gate off — the default — this behaves exactly as the five-argument form: the pre-w32
-   * committee, seat order and pool-id-derived keys, unchanged.
-   *
-   * @param w32Distribution the joined distribution; empty means "no w32 data available", which
-   *     forces the legacy path even when the gate is on
-   * @param operatorSecretsByPoolIdHex this bean's operator BLS signing scalars, keyed by pool-id
-   *     hex — a pool absent from this map cannot vote under w32
-   */
-  public static Optional<LeiosProducerService> build(
-      List<PoolStake> distribution,
-      List<LeiosBlsStake> w32Distribution,
+      long sourceEpoch,
+      java.util.function.LongUnaryOperator slotToEpoch,
+      LeiosBlsStakeDistribution w32Distribution,
       Map<String, BigInteger> operatorSecretsByPoolIdHex,
       List<byte[]> localPoolIds,
       LeiosParams params,
       Mempool mempool,
       LeiosProducerStore store) {
-    if (distribution.isEmpty() || localPoolIds.isEmpty()) {
+    if (w32Distribution.isEmpty() || localPoolIds.isEmpty()) {
       return Optional.empty();
     }
     Optional<CommitteeState> initial =
         buildCommitteeState(
-            distribution, w32Distribution, operatorSecretsByPoolIdHex, localPoolIds, params);
+            sourceEpoch, w32Distribution, operatorSecretsByPoolIdHex, localPoolIds);
     if (initial.isEmpty()) {
       return Optional.empty();
     }
     LeiosProducerService svc =
-        new LeiosProducerService(initial.get(), localPoolIds, params, mempool, store);
+        new LeiosProducerService(
+            initial.get(), slotToEpoch, localPoolIds, params, mempool, store);
     svc.w32Operators = Map.copyOf(operatorSecretsByPoolIdHex);
     logCommittee("Leios producer", initial.get(), params);
     return Optional.of(svc);
   }
 
   /**
-   * Build one epoch's {@link CommitteeState} from a stake distribution and this bean's pool ids.
-   * Factored out of {@link #build} so the same construction backs {@link #refreshCommittee}.
-   * Returns empty for an empty distribution (no committee). The committee covers σ_c of stake
-   * (σ_c=1/1 on the respin net — everyone votes); each pool's voting key is derived
-   * deterministically from its pool id with the <b>prototype demo scheme</b> ({@link
-   * BlsVote#demoVoteSecretKeyFromPoolId} — the pool id zero-padded to 32 bytes, read big-endian,
-   * mod r; the scheme the live wire verifies against), so every bean computes every member's public
-   * key with no key exchange.
-   */
-  private static Optional<CommitteeState> buildCommitteeState(
-      List<PoolStake> distribution,
-      List<LeiosBlsStake> w32Distribution,
-      Map<String, BigInteger> operatorSecretsByPoolIdHex,
-      List<byte[]> localPoolIds,
-      LeiosParams params) {
-    return buildCommitteeState(
-        distribution,
-        w32Distribution,
-        operatorSecretsByPoolIdHex,
-        localPoolIds,
-        params,
-        W32_ENFORCED);
-  }
-
-  /**
-   * As above with the {@code prototype-2026w32} gate supplied explicitly — the test seam.
-   * Production always passes {@link #W32_ENFORCED}; only tests pass {@code true} directly, so no
-   * test can make a running node vote under w32 and no build can accidentally enable it.
+   * Build one epoch's {@link CommitteeState} from the joined w32 distribution and this bean's pool
+   * ids. Factored out of {@link #build} so the same construction backs {@link #refreshCommittee}.
+   *
+   * <p>There is exactly one committee semantics: {@code prototype-2026w32}. Seats come from {@link
+   * LeiosSeatCommittee} (descending σ, truncated at σ_c) and each seat holds the pool's registered,
+   * PoP-verified {@code leios_key}. The superseded pre-respin rule — ascending-weight order with
+   * keys re-derived from the pool id — is gone, along with the property that selected it: against a
+   * w32 network it moved every seat and resolved every vote to the wrong key, which cost sixteen
+   * days of votes that nothing could verify.
+   *
+   * <p>Returns empty for an empty distribution, which is the fail-closed case (BEAN-ADR-20260817-10)
+   * — no committee at all, and the caller must not vote. {@link LeiosBlsStakeLoader#join} emits one
+   * entry per distribution pool, so an empty list here means the join itself failed.
    */
   static Optional<CommitteeState> buildCommitteeState(
-      List<PoolStake> distribution,
-      List<LeiosBlsStake> w32Distribution,
+      long sourceEpoch,
+      LeiosBlsStakeDistribution w32Distribution,
       Map<String, BigInteger> operatorSecretsByPoolIdHex,
-      List<byte[]> localPoolIds,
-      LeiosParams params,
-      boolean w32Enforced) {
-    if (distribution.isEmpty()) {
+      List<byte[]> localPoolIds) {
+    if (w32Distribution.isEmpty()) {
       return Optional.empty();
     }
-    if (w32Enforced && !w32Distribution.isEmpty()) {
-      return buildW32CommitteeState(
-          distribution, w32Distribution, operatorSecretsByPoolIdHex, localPoolIds);
-    }
-    if (w32Enforced) {
-      // BEAN-ADR-20260817-10. Reaching here means the gate is ON, the legacy committee is about to
-      // be selected, and the w32 join carried nothing — which is the fail-open itself: the legacy
-      // path orders seats by ASCENDING weight and keys them from the deleted pool-id derivation,
-      // so every seat moves and every vote resolves to the wrong key while the network is on w32.
-      //
-      // It is unreachable from bean's two callers only because BOTH pre-check with
-      // FullNodeMain.leiosW32ProducerInput, which turns a failed join into "do not vote" instead of
-      // an empty list (#build refuses to build, LeiosCommitteeRefresher stops voting at its bound).
-      // Since LeiosBlsStakeLoader.join emits exactly one entry per distribution pool, an empty w32
-      // list against a NON-empty distribution cannot be a real join outcome at all.
-      //
-      // So it FAILS CLOSED: an empty w32 distribution under the gate yields no committee at all,
-      // and the caller declines to vote. Relying on both callers to pre-check left the defect one
-      // careless caller away from returning, which is what -10 asks to close.
-      System.err.println(
-          "🌿 Leios w32: BEAN-ADR-20260817-10 — buildCommitteeState refused to build a committee:"
-              + " the w32 gate is ENFORCED but the joined w32 distribution is empty. Selecting the"
-              + " legacy committee here would re-derive every seat and key under superseded"
-              + " semantics, so this returns no committee and the caller must not vote. Pre-check"
-              + " with FullNodeMain.leiosW32ProducerInput.");
-      return Optional.empty();
-    }
-    LeiosCommittee committee =
-        LeiosCommittee.select(distribution, params.sigmaCNum(), params.sigmaCDen());
-    // The committee's public keys, indexed by voter_id (the seat order the respin cert bitfield
-    // names).
-    List<byte[]> committeeKeys = new ArrayList<>(committee.size());
-    for (LeiosCommittee.Member m : committee.members()) {
-      committeeKeys.add(BlsVote.publicKey(BlsVote.demoVoteSecretKeyFromPoolId(m.poolId())));
-    }
-    // This bean's own pools that actually sit on the committee — only those can vote.
-    List<LocalPool> locals = new ArrayList<>();
-    for (byte[] poolId : localPoolIds) {
-      if (committee.voterId(poolId).isPresent()) {
-        locals.add(new LocalPool(poolId.clone(), BlsVote.demoVoteSecretKeyFromPoolId(poolId)));
-      }
-    }
-    return Optional.of(
-        new CommitteeState(committee, List.copyOf(committeeKeys), List.copyOf(locals)));
+    return buildW32CommitteeState(
+        sourceEpoch, w32Distribution, operatorSecretsByPoolIdHex, localPoolIds);
   }
 
   /**
@@ -782,11 +1230,11 @@ public final class LeiosProducerService {
    * skipped and the reason logged.
    */
   private static Optional<CommitteeState> buildW32CommitteeState(
-      List<PoolStake> distribution,
-      List<LeiosBlsStake> w32Distribution,
+      long sourceEpoch,
+      LeiosBlsStakeDistribution w32Distribution,
       Map<String, BigInteger> operatorSecretsByPoolIdHex,
       List<byte[]> localPoolIds) {
-    LeiosSeatCommittee seatCommittee = LeiosSeatCommittee.select(w32Distribution);
+    LeiosSeatCommittee seatCommittee = LeiosSeatCommittee.select(w32Distribution.entries());
     if (seatCommittee.size() == 0) {
       return Optional.empty();
     }
@@ -794,11 +1242,16 @@ public final class LeiosProducerService {
     // committee weights σ and bean's Σstake ≥ τ·total are the same predicate (σ = stake/total), so
     // the quorum arithmetic is deliberately left untouched.
     Map<String, Long> stakeByPoolHex = new java.util.HashMap<>();
-    long totalActiveStake = 0;
-    for (PoolStake p : distribution) {
+    for (LeiosBlsStake p : w32Distribution.entries()) {
       stakeByPoolHex.put(HexFormat.of().formatHex(p.poolId()), p.stake());
-      totalActiveStake = Math.addExact(totalActiveStake, p.stake());
     }
+    // The quorum denominator is the LEDGER's total, carried in alongside the entries — never Σ over
+    // the entries. distributionOf sums the total over every pool (StakeSnapshots.java:135) and only
+    // then drops the pools with no VRF key at the freeze (:141), so Σ(listed) is strictly smaller
+    // whenever anything was filtered out, and a small denominator inflates bean's signed fraction:
+    // it certifies quorums the network does not see, and every peer rejects the block that carries
+    // the certificate. See LeiosBlsStakeDistribution for why σ cannot supply it either.
+    long totalActiveStake = w32Distribution.totalActiveStake();
 
     List<LeiosCommittee.Member> members = new ArrayList<>(seatCommittee.size());
     List<byte[]> committeeKeys = new ArrayList<>(seatCommittee.size());
@@ -818,6 +1271,29 @@ public final class LeiosProducerService {
       String hex = HexFormat.of().formatHex(poolId);
       OptionalInt seat = seatCommittee.keyedSeatIdForPool(poolId);
       if (seat.isEmpty()) {
+        // "Not seated" and "seated but KEYLESS" are the same to the vote path — neither can vote —
+        // but they are very different to an operator, and collapsing them is what let the 2026-08
+        // Musashi outage run for sixteen days. A metadata-only re-registration dropped leios_key
+        // from all 19 bean pools (a registration REPLACES pool params; it is not a patch), so every
+        // seat went keyless. Not seated is ordinary: most pools are not on the committee. Seated
+        // while holding a local signing key for that very pool is an OPERATOR ERROR, and the only
+        // downstream symptom is a slowly-climbing orphan rate, because unverifiable votes look
+        // exactly like votes to this node.
+        if (operatorSecretsByPoolIdHex.containsKey(hex)) {
+          for (int i = 0; i < seatCommittee.size(); i++) {
+            LeiosSeatCommittee.Seat occupied = seatCommittee.seats().get(i);
+            if (Arrays.equals(occupied.poolId(), poolId) && !occupied.keyed()) {
+              System.err.printf(
+                  "🌿 Leios w32: ⚠ pool %s holds seat %d but that seat is KEYLESS — it registers no"
+                      + " usable leios_key on-chain, so it CANNOT cast a verifiable vote even"
+                      + " though this node holds its BLS signing key. Re-register the pool WITH its"
+                      + " leios_key (a registration replaces every pool parameter; omitting the"
+                      + " field removes it).%n",
+                  hex, i);
+              break;
+            }
+          }
+        }
         continue; // not seated, or seated keyless — either way it cannot vote
       }
       BigInteger secret = operatorSecretsByPoolIdHex.get(hex);
@@ -838,8 +1314,12 @@ public final class LeiosProducerService {
       }
       locals.add(new LocalPool(poolId.clone(), secret));
     }
+    // Generation 0: a freshly BUILT candidate has no place in the ordering yet. refreshCommittee
+    // stamps the real generation at the moment it installs one (under the write lock), which is the
+    // only place that knows what the predecessor was.
     return Optional.of(
-        new CommitteeState(committee, List.copyOf(committeeKeys), List.copyOf(locals)));
+        new CommitteeState(
+            committee, List.copyOf(committeeKeys), List.copyOf(locals), sourceEpoch, 0L));
   }
 
   /**
@@ -848,34 +1328,315 @@ public final class LeiosProducerService {
    * the {@code volatile} committee state when the membership actually changed. Returns {@code true}
    * iff the committee was replaced — a no-op (returning {@code false}) when the distribution yields
    * the identical committee (so a per-epoch poll that re-observes the same stake does not churn).
-   * Synchronized so concurrent refreshes serialize; in-flight {@link EbContext}s keep the committee
-   * they were created under (an EB is voted under its announcing epoch's committee), and only EBs
-   * seen after the swap use the new one.
+   *
+   * <p><b>The swap and the rebinding of every live context are ONE act</b>, under {@link
+   * #committeeLifecycle}'s write lock: assign the next generation, install the state, and advance
+   * every {@link RbContext} onto it. This is the eager half of the lifecycle. Rebinding used to
+   * happen lazily, from the vote path only, which meant a refresh in a quiet moment left an
+   * assembled certificate cached under a committee that no longer existed — and {@link #certifyFor}
+   * embedded it into a block every peer then rejected.
+   *
+   * <p>The candidate is built OUTSIDE the lock (it is pure, and it runs a BLS possession proof per
+   * pool); the write lock covers only the freshness check, the comparison, the stamp, the install
+   * and the rebinding. Two concurrent refreshes therefore both build and then serialize — and the
+   * one that STARTED first can be the one that finishes last, which is why serializing is not
+   * enough. Comparing a late candidate against the winner detects that they differ; it cannot say
+   * which input is fresher. An {@link #refreshEntry entry ticket} supplies that ordering, and a
+   * candidate from a refresh that started before one already considered is DROPPED (returning
+   * {@code false}) rather than installed as the newest generation.
+   *
+   * <p><b>A successful refresh also lifts a suspension</b> imposed by an earlier failed one — on the
+   * swap path AND on the no-op path, see {@link #applyRefresh}. It lifts one only when it is itself
+   * the FRESHEST refresh considered: an older success that lifted a newer refresh's suspension would
+   * report a recovery for an epoch the node has already moved past, and epoch binding then refuses
+   * every current-epoch slot anyway — voting is reported resumed while not a single vote can be
+   * cast. Suspending in one place and resuming in another was the original bug; both halves belong
+   * to whoever knows how the refresh turned out, and {@link LeiosCommitteeRefresher}'s own {@link
+   * #resumeVoting} stays idempotent with this because only the call that actually lifts a suspension
+   * reports one.
+   *
+   * <p><b>Failure is ordered by the same ticket.</b> An empty distribution suspends voting, and
+   * that decision is taken under the same watermark as a candidate's: it claims the watermark, so a
+   * slower earlier refresh cannot install over it, and it is itself DROPPED when a newer refresh
+   * has already been considered, so a stale join failure cannot silence a node whose seat table is
+   * current.
+   *
+   * <p><b>And the transition is applied where the ticket is claimed</b>, not afterwards. Ordering
+   * the DECISIONS buys nothing while the side effects they imply run after the lock is released:
+   * two refreshes then claim their tickets in one order and change the voting state in the other,
+   * so an older success lifts a newer failure's suspension, or an older failure re-suspends a node
+   * a newer success has recovered. Epoch binding makes both fail closed, and both LIE on the one
+   * line BEAN-ADR-20260817-10 exists to make trustworthy. {@link #applyRefresh} holds the write
+   * lock across the transition; {@link #reportRefresh} then does the I/O with no lock held.
+   *
+   * <p><b>{@code sourceEpoch} travels with the distribution.</b> It is the epoch the distribution
+   * was read for, and it is what makes THE INVARIANT (see {@link CommitteeState}) checkable at the
+   * vote and certify points. {@link LeiosCommitteeRefresher#onEpoch} already has it — its whole
+   * decision is keyed on it — so nothing has to be re-derived here.
+   *
+   * @param sourceEpoch the epoch {@code w32Distribution} was read for
+   * @return whether the committee was EFFECTIVELY replaced. A pure epoch relabel (same committee,
+   *     new epoch) installs a re-labelled state but returns {@code false}: nothing a vote depends on
+   *     changed, and reporting it as a change would print a "committee refreshed" line per boundary
+   *     on a stable network.
    */
-  public synchronized boolean refreshCommittee(List<PoolStake> distribution) {
-    return refreshCommittee(distribution, List.of());
+  public boolean refreshCommittee(long sourceEpoch, LeiosBlsStakeDistribution w32Distribution) {
+    return refreshCommittee(sourceEpoch, w32Distribution, refreshEntry.incrementAndGet());
   }
 
   /**
-   * As {@link #refreshCommittee(List)}, carrying the {@code prototype-2026w32} joined distribution.
-   * The operator signing keys are the ones this service was built with — they are per-pool
-   * credentials on disk, not epoch state, so a committee refresh must not silently change them.
-   * Ignored entirely unless {@link LeiosW32#ENFORCE_PROPERTY} is enabled.
+   * {@link #refreshCommittee(long, LeiosBlsStakeDistribution)} with its entry ticket supplied.
+   * Package-private purely as a test seam: the ticket is the freshness ordering, and handing it
+   * over is the only way to exercise a slow refresh deterministically instead of racing one.
    */
-  public synchronized boolean refreshCommittee(
-      List<PoolStake> distribution, List<LeiosBlsStake> w32Distribution) {
+  boolean refreshCommittee(
+      long sourceEpoch, LeiosBlsStakeDistribution w32Distribution, long entryTicket) {
+    return reportRefresh(applyRefresh(sourceEpoch, w32Distribution, entryTicket));
+  }
+
+  /**
+   * What one refresh decided, carried from {@link #applyRefresh} to {@link #reportRefresh}.
+   *
+   * @param superseded the refresh started before one already considered, so it changes nothing
+   * @param emptyDistribution the {@code leios_key} join produced nothing, so no committee could be
+   *     derived from it
+   * @param installed the state an EFFECTIVE swap installed, or {@code null} for a no-op
+   * @param suspensionImposed this refresh is the one that stopped voting
+   * @param suspensionLifted this refresh is the one that resumed voting
+   */
+  record RefreshDecision(
+      boolean superseded,
+      boolean emptyDistribution,
+      CommitteeState installed,
+      boolean suspensionImposed,
+      boolean suspensionLifted) {}
+
+  /**
+   * The DECIDING half of a refresh, and <b>every externally visible thing it does</b>: build the
+   * candidate, take the freshness decision, install what that decision allows, and apply the
+   * voting-state transition it implies — the last three under one hold of {@link
+   * #committeeLifecycle}'s write lock. Returns what it did, for {@link #reportRefresh} to turn into
+   * the operator-facing lines.
+   *
+   * <p><b>Why the transition is in here.</b> Claiming the ordering ticket under the lock orders the
+   * DECISIONS; it orders nothing else while the side effect runs after the release. Two refreshes
+   * then claim their tickets in one order and change the voting state in the opposite one — see the
+   * two directions on {@link #refreshCommittee(long, LeiosBlsStakeDistribution)}. {@link
+   * #suspendVoting} and {@link #resumeVoting} are single compare-and-set operations on one
+   * reference, so holding the write lock over them costs no I/O and no blocking; the LOGGING is
+   * what must stay outside it.
+   *
+   * <p>Package-private as a test seam. The split is exactly the instant the write lock is released,
+   * which is the only point at which an older refresh can be paused deterministically while a newer
+   * one runs to completion — the interleaving that the ordering exists to survive.
+   */
+  RefreshDecision applyRefresh(
+      long sourceEpoch, LeiosBlsStakeDistribution w32Distribution, long entryTicket) {
     Optional<CommitteeState> next =
-        buildCommitteeState(distribution, w32Distribution, w32Operators, localPoolIds, params);
-    if (next.isEmpty()) {
-      return false; // no stake yet — keep the current committee
+        buildCommitteeState(sourceEpoch, w32Distribution, w32Operators, localPoolIds);
+    CommitteeState installed = null;
+    boolean suspensionImposed = false;
+    boolean suspensionLifted = false;
+    boolean superseded;
+    // The FRESHNESS decision covers the FAILURE as well as the success, it is taken here for both,
+    // and the voting-state transition each one implies is applied here too. An empty candidate used
+    // to return before this lock, so its ticket left the watermark untouched and took no part in
+    // the ordering at all; the transitions then outlived the lock as well, so even a correctly
+    // ordered pair of decisions could be applied backwards. Either way a slower EARLIER refresh
+    // ends up lifting the suspension a newer one had just imposed. Epoch binding makes that fail
+    // closed rather than vote wrongly, but the node has announced a recovery while it cannot cast a
+    // single current-epoch vote — a false operator signal on the one line BEAN-ADR-20260817-10
+    // exists to make trustworthy.
+    committeeLifecycle.writeLock().lock();
+    try {
+      if (entryTicket < newestRefreshConsidered) {
+        // FRESHNESS, not difference. This refresh started before one that has already been
+        // considered, so whatever it produced — a candidate, or nothing — was read from an older
+        // source. Installing a candidate would make an epoch-old seat table the NEWEST generation
+        // and eagerly rebind every live context onto seats the network has abandoned, and the
+        // comparison below can only tell A from B, never say which came first.
+        superseded = true;
+      } else {
+        superseded = false;
+        newestRefreshConsidered = entryTicket;
+        if (next.isEmpty()) {
+          // FAIL CLOSED (BEAN-ADR-20260817-10). Under w32-only semantics an empty distribution is
+          // not "no stake yet": #build refuses to construct a producer from one, so a live service
+          // always came from a NON-empty distribution, and LeiosBlsStakeLoader.join emits one entry
+          // per pool. An empty list here therefore means the join failed and the committee cannot
+          // be re-derived. Keep the committee rather than wiping it — a torn-down committee helps
+          // nobody — but STOP VOTING and say so.
+          suspensionImposed =
+              underRefreshOrderingLock("suspendVoting") &&
+              suspendVoting("committee refresh got an empty distribution (leios_key join failed)");
+        } else {
+          installed = considerCandidate(this.committeeState, next.get());
+          // A successful refresh LIFTS a suspension an earlier failed one imposed — on the swap
+          // path AND on the effective-no-op path. A re-derivation that happens to produce the
+          // identical committee proves exactly what the suspension was waiting for, so requiring
+          // the distribution to ALSO change before recovering would leave a node silent for as long
+          // as the stake stayed stable. Idempotent with LeiosCommitteeRefresher's own resumeVoting:
+          // whichever call actually lifts it is the one that reports it.
+          suspensionLifted = underRefreshOrderingLock("resumeVoting") && resumeVoting();
+        }
+      }
+    } finally {
+      committeeLifecycle.writeLock().unlock();
     }
-    CommitteeState current = this.committeeState;
-    if (current.committee().members().equals(next.get().committee().members())) {
-      return false; // identical committee — nothing to swap
+    return new RefreshDecision(
+        superseded, next.isEmpty(), installed, suspensionImposed, suspensionLifted);
+  }
+
+  /**
+   * The REPORTING half of a refresh: turn {@link RefreshDecision} into the operator-facing lines
+   * and into {@link #refreshCommittee}'s {@code boolean}.
+   *
+   * <p>Logging is I/O and belongs outside a FAIR write lock that every voter is queued behind, so
+   * this half runs with no lock held at all.
+   *
+   * @return the contract of {@link #refreshCommittee}: whether the committee was EFFECTIVELY
+   *     replaced
+   */
+  /**
+   * Assert that a refresh's voting-state transition is being applied while THIS thread still holds
+   * the ordering write lock — the invariant that makes the transition ordered, not merely decided
+   * under order.
+   *
+   * <p>Ordering the DECISION is not the same as ordering what the decision DOES, and that gap is the
+   * whole of the finding this guard closes: the freshness ticket was already claimed under this
+   * lock, yet the suspend/resume it implied still escaped past the unlock, so a correctly ordered
+   * pair of decisions could be applied backwards. Moving the calls inside the lock fixed it — but
+   * nothing in the code SAID so, and a later edit that decides here, unlocks, then transitions
+   * before returning would reopen it silently with every regression still green. A reviewer
+   * demonstrated exactly that mutation.
+   *
+   * <p>So the invariant is enforced where it is relied upon rather than only tested around. It
+   * THROWS rather than {@code assert}s: assertions are disabled by default in production, and an
+   * unordered transition is precisely the fault that only appears under real concurrency.
+   */
+  /**
+   * Run {@code body} holding the ordering write lock — the positive half of
+   * {@link #underRefreshOrderingLock}'s own regression, so that guard is pinned as gating on LOCK
+   * OWNERSHIP rather than on some accident that would refuse the correct path too. Test-only: no
+   * production caller, and it grants nothing a caller could not already do by refreshing.
+   */
+  boolean withOrderingWriteLockForTest(java.util.function.BooleanSupplier body) {
+    committeeLifecycle.writeLock().lock();
+    try {
+      return body.getAsBoolean();
+    } finally {
+      committeeLifecycle.writeLock().unlock();
     }
-    this.committeeState = next.get();
-    logCommittee("Leios committee refreshed", next.get(), params);
+  }
+
+  boolean underRefreshOrderingLock(String transition) {
+    if (!committeeLifecycle.isWriteLockedByCurrentThread()) {
+      throw new IllegalStateException(
+          "Leios refresh applied "
+              + transition
+              + " without holding the ordering write lock — a voting transition must be applied"
+              + " where its freshness ticket is claimed, or an older refresh can overwrite a newer"
+              + " one's state (BEAN-ADR-20260817-10).");
+    }
     return true;
+  }
+
+  boolean reportRefresh(RefreshDecision decision) {
+    if (decision.superseded()) {
+      System.err.println(
+          decision.emptyDistribution()
+              ? "🌿 Leios: dropping an EMPTY committee refresh that started before one already"
+                  + " considered — the join it failed was reading a source the node has already"
+                  + " moved past, so suspending on it would silence a node whose seat table is"
+                  + " current."
+              : "🌿 Leios: dropping a committee refresh whose candidate was built before one"
+                  + " already applied — installing it would make a superseded seat table the"
+                  + " newest generation.");
+      return false;
+    }
+    if (decision.emptyDistribution()) {
+      // Continuing to vote under a committee bean can no longer re-derive is the stale-seat-table
+      // defect BEAN-ADR-20260817-10 exists to prevent, and returning a quiet `false` let a caller
+      // read it as a benign "nothing changed". The stop itself has already happened, under the same
+      // lock that claimed this refresh's place in the ordering; only the line is emitted here, and
+      // only by whichever call actually made the transition.
+      if (decision.suspensionImposed()) {
+        System.err.println(
+            "🌿 Leios: committee refresh received an EMPTY distribution — the leios_key join"
+                + " produced nothing, so the seat table cannot be re-derived. Keeping the current"
+                + " committee but NOT VOTING until a refresh succeeds (BEAN-ADR-20260817-10).");
+      }
+      return false;
+    }
+    if (decision.suspensionLifted()) {
+      System.err.println(
+          "🌿 Leios: a committee refresh SUCCEEDED — the seat table can be re-derived again, so"
+              + " voting RESUMES (BEAN-ADR-20260817-10).");
+    }
+    if (decision.installed() == null) {
+      return false; // nothing a vote depends on changed — no swap, no churn
+    }
+    logCommittee("Leios committee refreshed", decision.installed(), params);
+    return true;
+  }
+
+  /**
+   * Compare {@code candidate} against the committee in force, and on an effective change stamp it,
+   * install it and advance EVERY live context onto it. Returns the state installed by an EFFECTIVE
+   * change, or {@code null} for a no-op (which still installs a re-labelled state when only the
+   * epoch moved — see below). <b>Called with {@link #committeeLifecycle}'s write lock held</b> — the
+   * swap, the relabel and the rebinding are each one indivisible act.
+   *
+   * <p><b>Three outcomes, not two.</b>
+   *
+   * <ol>
+   *   <li><b>Nothing moved at all</b> — same committee, same epoch. Keep the existing object
+   *       untouched.
+   *   <li><b>Only the epoch moved</b> — the boundary re-derived a byte-identical committee, which is
+   *       the ordinary case on a stable network. Install a state carrying the NEW epoch and re-label
+   *       every live context onto it, but PRESERVE the generation and everything stamped with it:
+   *       the seats, keys, weights and denominator are identical, so the tallies, the assembled
+   *       certificates and the local-vote guards are all exactly as valid as they were a moment ago
+   *       and discarding them is needless churn — on a vote window that straddles the boundary it
+   *       would throw away votes already counted and make bean sign a duplicate. Leaving the OLD
+   *       epoch label inside a live context is not an option either: the context would be internally
+   *       contradictory, and every operation in the new epoch would be refused by a committee that
+   *       is in fact correct.
+   *   <li><b>The committee itself moved</b> — advance the generation and replace every context, the
+   *       existing behaviour, unchanged.
+   * </ol>
+   */
+  private CommitteeState considerCandidate(CommitteeState current, CommitteeState candidate) {
+    if (sameEffectiveState(current, candidate)) {
+      if (current.sourceEpoch() == candidate.sourceEpoch()) {
+        // A no-op is still a SUCCESSFUL re-derivation: the join worked and the committee it
+        // produced matches the one in force. Keep the EXISTING object — and therefore its
+        // generation — so no context is disturbed and no in-flight tally is thrown away.
+        return null;
+      }
+      // Same committee, NEW epoch: re-label rather than replace. The generation is deliberately
+      // carried over, so this is not an ordering event and no context is advanced.
+      CommitteeState relabelled = current.withSourceEpoch(candidate.sourceEpoch());
+      this.committeeState = relabelled;
+      for (RbContext ctx : byRbHash.values()) {
+        ctx.relabelEpoch(relabelled);
+      }
+      return null; // nothing a VOTE depends on changed — the caller must not report a swap
+    }
+    // Math.incrementExact, not ++: a wrapped generation would make an older committee compare as
+    // newer and re-open every ordering defect at once. Fail closed instead — at one refresh per
+    // epoch this is unreachable, and an unreachable throw is cheaper than a silent wrap.
+    CommitteeState installed =
+        candidate.withGeneration(Math.incrementExact(current.generation()));
+    this.committeeState = installed;
+    // EAGER rebinding: every live context moves to the new generation NOW, discarding the tally,
+    // certificate and local-vote guard that belonged to the superseded one. Under the write lock,
+    // so no reader can be mid-decision against the state being replaced, and no context can be
+    // registered (onRbAnnouncement holds the read lock) and then missed.
+    for (RbContext ctx : byRbHash.values()) {
+      ctx.advanceTo(installed);
+    }
+    return installed;
   }
 
   /**
@@ -931,6 +1692,26 @@ public final class LeiosProducerService {
     return committeeState.committee().size();
   }
 
+  /**
+   * The live committee's <b>quorum denominator</b> — the whole distribution's total active stake,
+   * which {@link LeiosVoteTally} divides by for the exact τ comparison.
+   *
+   * <p>Exposed because it is <em>not recoverable</em> from anything else this class publishes. It
+   * counts stake held by pools that hold no seat — pools truncated out at σ_c, and pools the ledger
+   * dropped from the distribution entirely — so summing {@code committee().members()} (or {@link
+   * #committeeStake()}) understates it by exactly the amount that decides borderline quorums.
+   * Without this accessor a test can only observe the denominator through a quorum verdict, which
+   * cannot distinguish "denominator wrong" from "tally wrong".
+   */
+  public long committeeTotalActiveStake() {
+    return committeeState.committee().totalActiveStake();
+  }
+
+  /** The seated pools' cumulative stake — the quorum NUMERATOR's ceiling, not its denominator. */
+  public long committeeStake() {
+    return committeeState.committee().committeeStake();
+  }
+
   /** How many of this bean's own pools currently sit on the committee (and so can vote). */
   public int localCommitteeCount() {
     return committeeState.localPools().size();
@@ -957,9 +1738,23 @@ public final class LeiosProducerService {
    * Resume casting votes. The counterpart of {@link #suspendVoting}: a later successful committee
    * refresh means the seat table is current again, so bean must vote again with no restart.
    *
-   * @return {@code true} iff voting had been suspended (so the caller logs the recovery once)
+   * <p><b>A closure gap is not lifted here.</b> The latch is shared by two causes, and every caller
+   * of this method knows only about the committee one — a successful refresh proves the seat table
+   * can be re-derived and says nothing whatever about a closure bean never obtained. Lifting on it
+   * would resume voting from the same incomplete ledger at the next epoch boundary: the fail-open
+   * this change closes, moved one level up. So while a gap holds, the reason is re-stated as the
+   * gap (the committee cause, if that is what was latched, HAS cleared) and no recovery is
+   * reported.
+   *
+   * @return {@code true} iff voting had been suspended AND is now lifted (so the caller logs the
+   *     recovery exactly once)
    */
   public boolean resumeVoting() {
+    String gap = unobtainableClosureGap();
+    if (gap != null) {
+      votingSuspendedReason.set(gap);
+      return false;
+    }
     return votingSuspendedReason.getAndSet(null) != null;
   }
 
@@ -968,11 +1763,89 @@ public final class LeiosProducerService {
     return votingSuspendedReason.get() != null;
   }
 
+  /**
+   * Wire the shared certified-EB closure fault record onto the periodic status line ({@link
+   * #closureDivergence}) and onto the vote/certify gates ({@link #closureGapSuspension}). Set once
+   * at startup, before the pulse starts.
+   */
+  public void setClosureDivergence(LeiosClosureDivergence divergence) {
+    this.closureDivergence = divergence;
+  }
+
+  /**
+   * The vote/certify gate for an <b>UNOBTAINABLE</b> certified closure: the reason bean must not
+   * act on its Leios state, or {@code null} when no gap is recorded. Latches the reason onto {@link
+   * #votingSuspendedReason} (so the operator sees it on the status line) and announces the
+   * transition once.
+   *
+   * <p><b>Derived, not remembered.</b> The count only ever rises — {@link LeiosClosureDivergence}
+   * has no un-record — so re-deriving this on every gate costs one atomic read and buys two things
+   * a one-shot latch cannot. It cannot be lost: whatever clears the shared latch, the next vote or
+   * certify decision re-establishes the refusal before it acts, so no vote can slip through a
+   * window opened by the other cause's recovery. And a producer that never reaches the vote path
+   * still reports the gap the first time it is asked to certify.
+   *
+   * <p><b>What lifts it: a rebuild of the ledger, and nothing less.</b> Unlike the committee cause,
+   * which heals the moment a join succeeds, an unobtainable closure leaves <em>no in-process
+   * evidence that could ever prove the state is correct again</em> — there is no refold path today,
+   * and the taint provably grows rather than decays (2,118 of the 2,120 measured events were {@code
+   * input not found in UTxO}, the cascade from earlier missing outputs). A lift condition that
+   * cannot be evidenced must not be invented, so no timer and no epoch boundary clears this; a
+   * restart, which re-derives the ledger from a snapshot or genesis, does. The liveness price is
+   * bounded and local: bean keeps following, serving, and forging plain RBs, and gives up only the
+   * Leios artefacts that are computed from the state it knows is wrong.
+   */
+  private String closureGapSuspension() {
+    String gap = unobtainableClosureGap();
+    if (gap != null && suspendVoting(gap)) {
+      System.err.printf(
+          "🌿 Leios: a certified EB closure was UNOBTAINABLE (%s) — the certifying RB applied"
+              + " BODY-ONLY, so the local UTxO/σ does not describe the chain for that EB and the"
+              + " seat order derived from σ may already be superseded. bean is NOT VOTING and NOT"
+              + " CERTIFYING until the ledger is rebuilt (there is no refold path in-process);"
+              + " following, serving and plain-RB forging continue.%n",
+          gap);
+    }
+    return gap;
+  }
+
+  /** The reason text for an UNOBTAINABLE closure gap, or {@code null} when none is recorded. */
+  private String unobtainableClosureGap() {
+    LeiosClosureDivergence closures = this.closureDivergence;
+    if (closures == null) {
+      return null; // no Leios fold path wired — nothing can have been missed
+    }
+    long gaps = closures.count(LeiosClosureDivergence.Kind.UNOBTAINABLE);
+    if (gaps == 0) {
+      return null;
+    }
+    // The COUNT is the authority, not the latched first occurrence: `record` increments the counter
+    // before it compare-and-sets the first, so reading `first` alone would miss the very event that
+    // opened the gap if a gate ran between the two.
+    return closures
+        .first(LeiosClosureDivergence.Kind.UNOBTAINABLE)
+        .map(
+            f ->
+                "certified EB closure UNOBTAINABLE x"
+                    + gaps
+                    + ", first at slot "
+                    + f.certifySlot()
+                    + " (rb "
+                    + f.certRbHash()
+                    + ", eb "
+                    + f.ebHash()
+                    + ")")
+        .orElse("certified EB closure UNOBTAINABLE x" + gaps);
+  }
+
   /** One-line committee summary, shared by build + refresh logging. */
   private static void logCommittee(String label, CommitteeState state, LeiosParams params) {
     System.out.printf(
-        "🌿 %s: committee size %d (σ_c=%d/%d, τ=%d/%d), %d local committee pool(s), S_EB-tx=%d B%n",
+        "🌿 %s: epoch %d, generation %d, committee size %d (σ_c=%d/%d, τ=%d/%d), %d local committee"
+            + " pool(s), S_EB-tx=%d B%n",
         label,
+        state.sourceEpoch(),
+        state.generation(),
         state.committee().size(),
         params.sigmaCNum(),
         params.sigmaCDen(),
@@ -1157,22 +2030,70 @@ public final class LeiosProducerService {
    */
   public void onRbAnnouncement(byte[] rbHash, long rbSlot, byte[] announcedEbHash) {
     announceSlotByEbHash.put(hex(announcedEbHash), rbSlot);
-    CommitteeState state = committeeState; // snapshot once — a concurrent refresh stays consistent
-    byRbHash.computeIfAbsent(
-        hex(rbHash),
-        k -> {
-          rbAnnounced.incrementAndGet();
-          // Vote-ledger intake: exactly once per announcing RB (this lambda runs only on the
-          // first observation), so every announced EB opens its accounting row.
-          voteAccounting.onAnnouncement(rbHash, announcedEbHash, rbSlot);
-          return new RbContext(
-              rbSlot,
-              rbHash.clone(),
-              announcedEbHash.clone(),
-              state,
-              params.tauNum(),
-              params.tauDen());
-        });
+    // Registration is a READ-side lifecycle operation: under the lock, the state this context is
+    // born under is the state a concurrent refresh would have to replace, so the refresh either
+    // runs first (and this context is born on the new generation) or second (and finds this context
+    // in the map to advance). Without the lock a context could be inserted after the refresh read
+    // the map and before it installed the new state — born stale, and never rebound.
+    committeeLifecycle.readLock().lock();
+    try {
+      CommitteeState state = committeeState;
+      byRbHash.computeIfAbsent(
+          hex(rbHash),
+          k -> {
+            rbAnnounced.incrementAndGet();
+            // Vote-ledger intake: exactly once per announcing RB (this lambda runs only on the
+            // first observation), so every announced EB opens its accounting row.
+            voteAccounting.onAnnouncement(rbHash, announcedEbHash, rbSlot);
+            return new RbContext(
+                rbSlot,
+                rbHash.clone(),
+                announcedEbHash.clone(),
+                state,
+                params.tauNum(),
+                params.tauDen());
+          });
+    } finally {
+      committeeLifecycle.readLock().unlock();
+    }
+  }
+
+  /**
+   * The committee state currently in force. Package-private purely as a test seam: its generation
+   * is the lifecycle's ordering key and nothing public exposes it.
+   */
+  CommitteeState currentCommitteeState() {
+    return committeeState;
+  }
+
+  /**
+   * The live respin context for an announcing RB, or {@code null}. Package-private purely as a test
+   * seam: the per-RB lifecycle is not observable through the public surface.
+   */
+  RbContext contextFor(byte[] rbHash) {
+    return byRbHash.get(hex(rbHash));
+  }
+
+  /**
+   * How many threads are queued on {@link #committeeLifecycle}. Package-private purely as a test
+   * seam, and it exists to make a lifecycle test DETERMINISTIC rather than timed: a refresh that
+   * cannot proceed is queued (a fair writer enqueues the moment a reader holds the lock), and a
+   * refresh that can proceed acquires without ever enqueueing — so "has the refresh been shut out?"
+   * is answerable exactly, with no sleep and no timing window.
+   */
+  int lifecycleQueueLength() {
+    return committeeLifecycle.getQueueLength();
+  }
+
+  /**
+   * This thread's reentrant READ holds on {@link #committeeLifecycle}. Package-private purely as a
+   * test seam, and it is the only way to assert the publication rule DIRECTLY: a vote observer runs
+   * on the publishing thread, so a non-zero hold count there means the committee that chose the
+   * seat is provably still the one in force. Asserting it through a refresh race instead only
+   * proves that the refresh did not happen to win, which a narrowed lock scope passes.
+   */
+  int lifecycleReadHoldCount() {
+    return committeeLifecycle.getReadHoldCount();
   }
 
   /**
@@ -1376,7 +2297,6 @@ public final class LeiosProducerService {
    * dropped (traced by count only) — never fatal, the upstream receipt rule.
    */
   public void onDemoVotes(List<DemoLeiosNotify.Vote> votes) {
-    CommitteeState current = committeeState; // WP8: verify against the committee in force
     for (DemoLeiosNotify.Vote vote : votes) {
       votesReceived.incrementAndGet();
       RbContext ctx = byRbHash.get(hex(vote.rbHash()));
@@ -1386,7 +2306,17 @@ public final class LeiosProducerService {
         voteAccounting.onUnknownRbVote(vote.rbHash());
         continue;
       }
-      if (ctx.offer(vote, current)) {
+      // PER VOTE, not per batch (see committeeLifecycle): each offer runs at least one BLS pairing
+      // and a whole MsgLeiosVotes batch behind one read lock would hold an epoch boundary off for
+      // the length of the batch. WP8: verify against the committee in force at THIS vote.
+      boolean quorum;
+      committeeLifecycle.readLock().lock();
+      try {
+        quorum = ctx.offer(vote, committeeState);
+      } finally {
+        committeeLifecycle.readLock().unlock();
+      }
+      if (quorum) {
         long n = certsFinalized.incrementAndGet();
         System.out.printf(
             "🌿 Leios quorum cert #%d ready for RB %s (peer vote completed quorum, announce slot"
@@ -1485,34 +2415,115 @@ public final class LeiosProducerService {
    * Dijkstra forge extending {@code parentHash} at {@code slot}: the encoded {@code
    * [signers_bitfield, aggregate]} cert iff (a) the parent IS an announcing RB we observed, (b)
    * {@code slot − parentSlot > } {@link LeiosParams#MIN_CERTIFICATION_GAP}, (c) the announced EB's
-   * closure is held, and (d) the τ-weight cert is assembled; else empty (⇒ a nil cert slot, a plain
-   * RB). Read lock-free from the forge thread.
+   * closure is held, (d) the τ-weight cert is assembled <b>under the committee generation in
+   * force</b>, and (e) that committee was derived <b>for the epoch {@code slot} falls in</b>; else
+   * empty (⇒ a nil cert slot, a plain RB).
+   *
+   * <p><b>(e) is THE INVARIANT</b> (see {@link CommitteeState}), and it is what the generation
+   * cannot express. {@code LeiosCommitteeRefresher} is driven by a 15-second poll of the tracker's
+   * epoch, so for up to a whole poll interval after an epoch boundary the committee "in force" is
+   * the PREVIOUS epoch's, and nothing about that state is inconsistent. Win a leader slot in the
+   * new epoch inside that window and the old epoch's certificate goes into the block with {@code
+   * leios_certified=true}; peers validate it against the NEW epoch's committee, reject the block,
+   * and the leader slot is lost. The lifecycle lock reports the whole sequence as perfectly
+   * linearizable — which is precisely why a generation check cannot catch it.
+   *
+   * <p><b>Linearizable at the DECISION point, and only there.</b> The read lock pins the committee
+   * generation across the whole decision, so the certificate returned was aggregated under the
+   * committee still in force when the decision was taken. It cannot extend further: {@code
+   * ForgeLoop} keeps these bytes and assembles the body afterwards, so a refresh landing in between
+   * still yields a block carrying the previous committee's certificate.
+   *
+   * <p><b>Why that residue is left open.</b> The decision-to-assembly gap is straight-line code with
+   * no lock, no I/O and no mempool snapshot (a certifying RB carries an empty tx list, so the body
+   * supplier is not even consulted) — nanoseconds, and dwarfed by the assembly-to-validation path
+   * (body hash, header, KES signature, store, diffusion, transit, peer validation: milliseconds at
+   * least), which no lease could close either. A closeable lease would mean holding a FAIR read lock
+   * across block assembly and giving {@code ForgeLoop} a new late-drop path; it buys the narrowest
+   * of the windows and complicates the forge protocol to do it. The refresher-lag window, which was
+   * roughly ten orders of magnitude wider, is closed by (e) rather than by a lease — and (e) closes
+   * it for a refresh that has not happened at all, which no lock can.
+   *
+   * <p>What (e) still cannot see is a committee whose epoch label is right and whose CONTENT is
+   * stale: if the refresher never runs, the boot committee keeps epoch E's label forever and (e)
+   * simply refuses every slot outside epoch E. That fails CLOSED (no certificate, a plain RB), which
+   * is the safe direction, and the bounded-retry suspension of {@code BEAN-ADR-20260817-10} is what
+   * makes the operator aware of it.
    */
   public Optional<byte[]> certifyFor(long slot, byte[] parentHash, long parentSlot) {
     long gap = slot - parentSlot;
-    RbContext ctx = byRbHash.get(hex(parentHash));
-    boolean announcer = ctx != null;
-    boolean gapOk = gap > LeiosParams.MIN_CERTIFICATION_GAP;
-    boolean closure = announcer && closureHeld(ctx);
-    boolean certReady = announcer && ctx.certificate != null;
+    // Checked directly, NOT through votingSuspendedReason: the committee-staleness cause of that
+    // latch is deliberately scoped to casting (see the field's doc), and only the ledger-gap cause
+    // reaches the τ weight this decision turns on. Computed BEFORE the lifecycle read lock: it is a
+    // global refusal that does not depend on the committee in force, and closureGapSuspension may
+    // print, which must not happen while holding the lock. suspendVoting is a bare CAS with no
+    // ordering-lock guard, so calling it from the forge thread neither throws nor deadlocks.
+    boolean closureGap = closureGapSuspension() != null;
 
     String reason;
     Optional<byte[]> result;
-    if (!announcer) {
-      reason = "parent-not-announcer"; // the tip carries no EB announcement — nothing to certify
-      result = Optional.empty();
-    } else if (!gapOk) {
-      reason = "gap<=" + LeiosParams.MIN_CERTIFICATION_GAP; // announcement too fresh
-      result = Optional.empty();
-    } else if (!closure) {
-      reason = "no-closure"; // EB not (fully) downloaded — upstream refuses to certify blind
-      result = Optional.empty();
-    } else if (!certReady) {
-      reason = "no-cert-ready"; // no assembled ≥τ quorum cert for this announcer's EB yet
-      result = Optional.empty();
-    } else {
-      reason = "EMBED";
-      result = Optional.of(ctx.certificate.clone());
+    boolean announcer;
+    boolean closure;
+    boolean certReady;
+    boolean epochOk;
+    committeeLifecycle.readLock().lock();
+    try {
+      CommitteeState inForce = committeeState;
+      long generation = inForce.generation();
+      // THE INVARIANT: the committee may only speak for slots inside the epoch it was derived for.
+      epochOk = inForce.sourceEpoch() == slotToEpoch.applyAsLong(slot);
+      RbContext ctx = byRbHash.get(hex(parentHash));
+      announcer = ctx != null;
+      boolean gapOk = gap > LeiosParams.MIN_CERTIFICATION_GAP;
+      closure = announcer && closureHeld(ctx);
+      // ONE guarded read of the context, inside the monitor, returning a clone of the one reference
+      // it took. The previous shape read the volatile field twice — `!= null`, then `.clone()` —
+      // which is a check-then-act that becomes an NPE on the FORGE path (a lost leader slot) as
+      // soon as anything clears the field, which is precisely what a lifecycle rebind does.
+      Optional<byte[]> cert =
+          announcer ? ctx.certificateFor(generation) : Optional.<byte[]>empty();
+      certReady = cert.isPresent();
+
+      if (closureGap) {
+        // A certificate is bean asserting a quorum TO THE CHAIN, permanently. τ is weighed against
+        // σ, which the gap corrupts, so an incomplete ledger can embed an under-weight cert no
+        // signature check catches. Empty is the ordinary outcome here (nil cert slot, mempool txs
+        // as usual — ForgeLoop.LeiosCertifySource), so the RB is still forged. Reported FIRST — a
+        // global refusal outranks any per-RB gate.
+        reason = "closure-gap";
+        result = Optional.empty();
+      } else if (!announcer) {
+        reason = "parent-not-announcer"; // the tip carries no EB announcement — nothing to certify
+        result = Optional.empty();
+      } else if (!gapOk) {
+        reason = "gap<=" + LeiosParams.MIN_CERTIFICATION_GAP; // announcement too fresh
+        result = Optional.empty();
+      } else if (!closure) {
+        reason = "no-closure"; // EB not (fully) downloaded — upstream refuses to certify blind
+        result = Optional.empty();
+      } else if (!certReady) {
+        // No cert for THIS generation: either none assembled yet, or one was assembled under a
+        // committee that has since been replaced and was discarded with it. Both are the same
+        // decision — a plain RB — and both are recoverable; embedding a superseded cert is not.
+        reason = "no-cert-ready";
+        result = Optional.empty();
+      } else if (!epochOk) {
+        // The committee in force was derived for another epoch, so its seat table is not the one a
+        // peer validating a block at THIS slot uses. The certificate itself is untouched and stays
+        // perfectly good for its own epoch — it is only refused here. Checked LAST so the earlier,
+        // more specific skip reasons are not masked by it on a slot that could not certify anyway.
+        reason =
+            "committee-epoch="
+                + inForce.sourceEpoch()
+                + "!=slot-epoch="
+                + slotToEpoch.applyAsLong(slot);
+        result = Optional.empty();
+      } else {
+        reason = "EMBED";
+        result = cert;
+      }
+    } finally {
+      committeeLifecycle.readLock().unlock();
     }
 
     // WP17-instr: one line on EVERY v2 forge's certify decision, so a live miss is self-explaining
@@ -1528,8 +2539,16 @@ public final class LeiosProducerService {
     }
     System.out.printf(
         "🏅 certify-decision: slot=%d parent=%s parentSlot=%d gap=%d announcer=%s closure=%s"
-            + " cert-ready=%s → %s%n",
-        slot, shortHex(parentHash), parentSlot, gap, announcer, closure, certReady, reason);
+            + " cert-ready=%s epoch-ok=%s → %s%n",
+        slot,
+        shortHex(parentHash),
+        parentSlot,
+        gap,
+        announcer,
+        closure,
+        certReady,
+        epochOk,
+        reason);
     return result;
   }
 
@@ -1541,6 +2560,7 @@ public final class LeiosProducerService {
    * over the demo wire.
    */
   private void tryVoteRespin(long now) {
+    closureGapSuspension(); // an incomplete ledger suspends casting, re-asserted every tick
     if (votingSuspendedReason.get() != null) {
       // BEAN-ADR-20260817-10: the committee in force is knowably stale, so its seat indices are
       // superseded and every vote would resolve to the wrong key. Checked before the per-gate
@@ -1564,42 +2584,179 @@ public final class LeiosProducerService {
       return; // the announced EB's txs are not all here yet (AcquiredEbTxs pending)
     }
     ctx.sawClosureInWindow = true; // WP5: the closure gate passed in-window too
-    // WP8: vote under the committee IN FORCE (the upstream rule — recomputed from the current
-    // ledger state at vote time), so an epoch rotation mid-window signs the seats peers expect.
-    CommitteeState current = committeeState;
-    if (current.localPools().isEmpty()
-        || current.localPools().stream()
-            .noneMatch(pool -> current.committee().voterId(pool.poolId()).isPresent())) {
+    // Classification only — an unlocked read is enough to say "bean holds no seat anywhere", and
+    // the authoritative seat lookup happens per pool under the lock below.
+    CommitteeState observed = committeeState;
+    if (observed.localPools().isEmpty()
+        || observed.localPools().stream()
+            .noneMatch(pool -> observed.committee().voterId(pool.poolId()).isPresent())) {
       ctx.noLocalSeatObserved = true; // truthful classification — every earlier gate passed
       return;
     }
-    for (LocalPool pool : current.localPools()) {
-      OptionalInt voterId = current.committee().voterId(pool.poolId());
-      if (voterId.isEmpty() || !ctx.localVoted.add(hex(pool.poolId()))) {
-        continue; // not on the current committee, or already voted for this RB
+    // ONE read-lock hold, from seat selection THROUGH publication. A vote names its seat by index,
+    // so the committee that assigned the index and the committee in force when the bytes leave must
+    // be the same one — otherwise a refresh landing in between puts `[rb, seat_under_g, sig]` on the
+    // wire while g+1 is in force. A peer on g+1 fails verification at that seat, recovers the signer
+    // at its true seat when the two stakes are within the 1% σ-drift tolerance, credits the
+    // recovered signer but keeps the OBSOLETE bit, and dedups the later correct vote by signer
+    // identity — so past τ the certificate's bitfield names a key that did not sign. Publishing
+    // outside the lock was the one deviation from this design; it is not a safe one.
+    //
+    // Publishing under the read lock is safe because LeiosRelayStore.putVotes takes NO store lock:
+    // the publication is a lock-free append to the relay store's notification log. While the store
+    // monitor was on this path, this hold closed a three-way cycle (caster: {read lock} → store
+    // monitor; follower: {store monitor} → read lock, queued behind a fair writer) and wedged
+    // voting permanently.
+    //
+    // What the store does with the batch afterwards is the ORDERED DELIVERY (applyOwnVotes below):
+    // it runs on whichever thread owns the log's single drainer, which uncontended is this one, and
+    // it re-enters this service's read lock — reentrantly here, so a queued refresh cannot deadlock
+    // it. (onDemoVotes still locks PER VOTE, because a remote MsgLeiosVotes batch is bounded by the
+    // peer, not by us.)
+    //
+    // What this hold does NOT cover is anyone else's work. Electing the publishing thread drainer
+    // would otherwise hand it every peer delivery already due — one drainer with no dedicated
+    // thread means whoever publishes does the pending work — and a peer keeps the log non-empty for
+    // as long as it likes, so a queued refresh would wait on a peer-chosen number of BLS pairings
+    // (65 536 votes per MsgLeiosVotes) with no event, size or time bound. A fair writer cannot
+    // preempt an existing reader, and the deliveries re-enter this lock reentrantly, so it is not
+    // served by fairness either. LeiosRelayStore.publishOwnVotes therefore delivers OUR batch here
+    // — bounded by this bean's own pools, the bound this contract already claims — and hands back
+    // the remainder, which is drained below, after the hold is released.
+    List<DemoLeiosNotify.Vote> reserved = new ArrayList<>(localPoolIds.size());
+    long reservedGeneration = -1L;
+    LeiosRelayStore drainOwed = null;
+    committeeLifecycle.readLock().lock();
+    try {
+      // THE INVARIANT, on the CASTING side (see CommitteeState). A vote names its seat by INDEX,
+      // and the seat table is only the network's for the epoch it was computed for: seats are
+      // ordered by descending stake and stake moves at every boundary. So voting under a committee
+      // derived for another epoch is the same wrong-seat error as certifying under one, a message
+      // earlier — a peer on the current epoch resolves the index to a different pool's key.
+      //
+      // This is the SAME 15-second refresher-poll window certifyFor closes: for up to a poll
+      // interval after a boundary the committee in force is the previous epoch's, and every gate
+      // above this one passes. Checked inside the read lock, which is where the committee that
+      // chooses the seat is pinned — a check outside it could be overtaken by a refresh before the
+      // seat is resolved.
+      if (committeeState.sourceEpoch() != slotToEpoch.applyAsLong(now)) {
+        return;
       }
-      byte[] signature =
-          BlsVote.signDemoVote(pool.votingSecretKey(), LeiosVoteTally.preimage(ctx.rbHash));
-      DemoLeiosNotify.Vote vote =
-          new DemoLeiosNotify.Vote(ctx.rbHash, voterId.getAsInt(), signature);
-      votesCast.incrementAndGet();
-      ctx.votedLocally = true;
-      // Vote-ledger: one cast event per (pool seat, RB) — the row's seats_signed counter.
-      voteAccounting.onVoteCast(ctx.rbHash, voterId.getAsInt());
-      boolean ready = ctx.offer(vote, current, true); // feed our OWN vote; finalizes on quorum
-      LeiosRelayStore ds = this.demoStore;
-      if (ds != null) {
-        ds.putVotes(List.of(vote)); // diffuse over the demo wire (MsgLeiosVotes singleton)
-      }
-      System.out.printf(
-          "🗳 vote cast pool=%s seat=%d rb=%s (announce slot %d, now %d)%n",
-          shortHex(pool.poolId()), voterId.getAsInt(), shortHex(ctx.rbHash), ctx.announceSlot, now);
-      if (ready) {
-        long n = certsFinalized.incrementAndGet();
+      // Iterate this bean's CONFIGURED pools, and resolve each against the committee in force
+      // inside the lock: an outer snapshot of localPools() would be exactly the stale capture the
+      // generation ordering exists to reject.
+      for (byte[] poolId : localPoolIds) {
+        String poolHex = hex(poolId);
+        // WP8: vote under the committee IN FORCE (the upstream rule — recomputed from the current
+        // ledger state at vote time), so an epoch rotation mid-window signs the seats peers expect.
+        CommitteeState current = committeeState;
+        Optional<LocalPool> local = current.localPool(poolId);
+        OptionalInt voterId = current.committee().voterId(poolId);
+        if (local.isEmpty() || voterId.isEmpty()) {
+          continue; // this pool holds no votable seat on the CURRENT committee
+        }
+        // The at-most-once guard lives INSIDE the context monitor (reserveOwnIfFirst) and is scoped
+        // to the generation. Checking it out here is what made the reseat repair dead code.
+        BigInteger secret = local.get().votingSecretKey();
+        RbContext.OwnVote outcome =
+            ctx.reserveOwnIfFirst(
+                current,
+                poolHex,
+                () ->
+                    new DemoLeiosNotify.Vote(
+                        ctx.rbHash,
+                        voterId.getAsInt(),
+                        BlsVote.signDemoVote(secret, LeiosVoteTally.preimage(ctx.rbHash))));
+        if (outcome.cast() == null) {
+          continue; // already cast under this generation
+        }
+        reservedGeneration = outcome.generation();
+        votesCast.incrementAndGet();
+        ctx.votedLocally = true;
+        // Vote-ledger: one cast event per (pool seat, RB) — the row's seats_signed counter.
+        voteAccounting.onVoteCast(ctx.rbHash, outcome.cast().voterId());
+        reserved.add(outcome.cast());
         System.out.printf(
-            "🌿 Leios quorum cert #%d ready for RB %s (our vote completed quorum)%n",
-            n, shortHex(ctx.rbHash));
+            "🗳 vote cast pool=%s seat=%d rb=%s (announce slot %d, now %d)%n",
+            shortHex(poolId), outcome.cast().voterId(), shortHex(ctx.rbHash), ctx.announceSlot,
+            now);
       }
+      if (reserved.isEmpty()) {
+        return;
+      }
+      LeiosRelayStore ds = this.demoStore;
+      if (ds == null) {
+        // No demo wire: nothing is published, so there is no publication sequence for the tally to
+        // agree with. Apply here, still inside the hold that chose the seats.
+        applyOwnVotes(ctx, reserved, reservedGeneration, () -> {});
+        return;
+      }
+      // Diffuse over the demo wire (one MsgLeiosVotes batch) and apply the batch to our own tally
+      // AT ITS PUBLISHED POSITION — see applyOwnVotes.
+      long generation = reservedGeneration;
+      if (ds.publishOwnVotes(
+          reserved, notifyObserver -> applyOwnVotes(ctx, reserved, generation, notifyObserver))) {
+        drainOwed = ds; // we are the log's drainer; the rest of it is drained below, unlocked
+      }
+    } finally {
+      committeeLifecycle.readLock().unlock();
+      if (drainOwed != null) {
+        // In the SAME finally as the unlock, and unconditional after it: a drain this thread owns
+        // and never finishes is a permanently stalled Leios notification log, so the release and
+        // the hand-back are written as one act rather than two statements a later edit can
+        // separate.
+        drainOwed.drainRemainder();
+      }
+    }
+  }
+
+  /**
+   * The ORDERED DELIVERY of a batch of this bean's own votes: apply them to the announcing RB's
+   * tally at the position the batch was published at, then — only if they are still ours to apply —
+   * hand the batch on to the generic vote observer.
+   *
+   * <p><b>Why the tally mutation is here and not at cast time.</b> The tally is order-dependent:
+   * the first accepted claimed seat owns the certificate bit and a later vote from the same signer
+   * is deduplicated away. Tallying at cast time gives our own vote a position in the local tally
+   * that it does not have in the published sequence, so a peer batch published in between is
+   * tallied here in the opposite order from every node that received both — and past τ this bean
+   * assembles a certificate from a bit its peers dropped. The relay store's notification log gives
+   * every consumer one order; this is how the local tally joins it.
+   *
+   * <p><b>Under the read lock, across BOTH steps.</b> The delivery may run on another publisher's
+   * thread (that is the point of the single-drainer design), so it re-establishes the lifecycle
+   * hold rather than assuming one — reentrantly and freely when this IS the casting thread. Holding
+   * it across the hand-on is what makes the two steps agree: a batch we applied cannot be
+   * re-admitted by the observer's PEER path under a generation that arrived in between, which has
+   * no own-seat concept and would credit the signer at a seat the committee no longer assigns.
+   *
+   * <p>A superseded batch is dropped locally and NOT handed on. Its bytes are already on the wire
+   * and are good there — they were published under the committee that assigned their seat — and the
+   * reservation went with the old generation, so the next tick casts again under the new one.
+   */
+  private void applyOwnVotes(
+      RbContext ctx,
+      List<DemoLeiosNotify.Vote> reserved,
+      long generation,
+      Runnable notifyObserver) {
+    committeeLifecycle.readLock().lock();
+    try {
+      boolean current = false;
+      for (DemoLeiosNotify.Vote vote : reserved) {
+        RbContext.OwnApply outcome = ctx.applyOwnIfCurrent(vote, generation);
+        current |= outcome.current();
+        if (outcome.newQuorum()) {
+          long n = certsFinalized.incrementAndGet();
+          System.out.printf(
+              "🌿 Leios quorum cert #%d ready for RB %s (our vote completed quorum)%n",
+              n, shortHex(ctx.rbHash));
+        }
+      }
+      if (current) {
+        notifyObserver.run();
+      }
+    } finally {
+      committeeLifecycle.readLock().unlock();
     }
   }
 
@@ -1682,15 +2839,21 @@ public final class LeiosProducerService {
         lastPulseTickMillis == 0 ? -1 : System.currentTimeMillis() - lastPulseTickMillis;
     // WP15/WP16 introspection: the closest-to-quorum tally among live contexts + its recovery
     // breakdown — so a near-miss (e.g. 72% < τ=75%) AND whether identity-recovery is firing are
-    // both measurable from the log instead of an opaque "certs ready=0".
+    // both measurable from the log instead of an opaque "certs ready=0". The breakdown is summed
+    // over the LIVE contexts (the sweep evicts old ones), which is why its own denominator —
+    // resolved= — is summed the same way rather than reusing the cumulative votes received=.
     RbContext best = null;
     double bestFraction = 0.0;
+    long resolvedTotal = 0;
     long recoveredTotal = 0;
     long unrecoverableTotal = 0;
+    long invalidTotal = 0;
     for (RbContext ctx : byRbHash.values()) {
       TallyStat s = ctx.tallyStat();
+      resolvedTotal += s.resolved();
       recoveredTotal += s.recovered();
       unrecoverableTotal += s.unrecoverable();
+      invalidTotal += s.invalid();
       if (s.fraction() > bestFraction) {
         bestFraction = s.fraction();
         best = ctx;
@@ -1719,23 +2882,29 @@ public final class LeiosProducerService {
     // BEAN-ADR-20260817-10: a suspended producer looks exactly like a silent one from the vote
     // counters alone, so the reason rides the status line for as long as it holds.
     String suspended = votingSuspendedReason.get();
+    // The certified-EB closure faults, counted by class: a Gate-B disagreement bean folded on the
+    // certificate's authority, and a closure it could never obtain. Both must be legible without
+    // grepping the log — see #closureDivergence.
+    LeiosClosureDivergence closures = closureDivergence;
     return String.format(
         "leios: EBs forged=%d received=%d | RBs announced=%d | votes cast=%d received=%d"
-            + " (unknown-rb=%d) | certs ready=%d | best-tally=%s | recovered=%d"
-            + " dropped-unrecoverable=%d | certify: decisions=%d embeds=%d last-skip=%s |"
+            + " (unknown-rb=%d) | certs ready=%d | best-tally=%s | live-tallies: resolved=%d"
+            + " recovered=%d dropped-unrecoverable=%d invalid=%d |"
+            + " certify: decisions=%d embeds=%d last-skip=%s |"
             + " vote-skips: tip-not-announcer=%d no-closure=%d window-missed=%d no-local-seat=%d"
-            + " expired-backlog=%d | pulse-age=%dms"
-            + (suspended == null ? "" : " | voting=SUSPENDED(" + suspended + ")"),
+            + " expired-backlog=%d | pulse-age=%dms%s%s",
         ebsForged.get(),
         ebsReceived.get(),
         rbAnnounced.get(),
         votesCast.get(),
         votesReceived.get(),
         votesForUnknownRb.get(),
-        byRbHash.values().stream().filter(c -> c.certificate != null).count(),
+        byRbHash.values().stream().filter(RbContext::hasCertificate).count(),
         bestTally,
+        resolvedTotal,
         recoveredTotal,
         unrecoverableTotal,
+        invalidTotal,
         certifyDecisions.get(),
         certifyEmbeds.get(),
         lastCertifySkipReason,
@@ -1744,7 +2913,16 @@ public final class LeiosProducerService {
         skipWindowMissed.get(),
         skipNoLocalSeat.get(),
         skipExpiredBacklog.get(),
-        pulseAge);
+        pulseAge,
+        // %s ARGUMENTS, never format-string splices. Both tails carry text this class did not
+        // write — a Gate B reason is ValidationException.getMessage(), built at 74+ ledger sites
+        // and able to carry transaction-derived content. Spliced into the format string, a single
+        // '%' in one latched reason makes EVERY later status() throw
+        // UnknownFormatConversionException; the vote pulse catches Throwable, so nothing crashes —
+        // the periodic status line just goes silent for the rest of the process, killing the
+        // observability channel with the very text it was built to surface.
+        closures == null ? "" : " | " + closures.statusLine(),
+        suspended == null ? "" : " | voting=SUSPENDED(" + suspended + ")");
   }
 
   /**

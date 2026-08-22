@@ -62,7 +62,15 @@ final class LeiosProducerServiceEbCaptureTest {
     Mempool mempool = new Mempool(Map.of(), null, -1, 1 << 20); // empty tip; we never forge here
     LeiosProducerStore store = new LeiosProducerStore();
     List<PoolStake> dist = List.of(new PoolStake(poolId, 1000));
-    return LeiosProducerService.build(dist, List.of(poolId), PARAMS, mempool, store).orElseThrow();
+    return LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
+                  LeiosTestStake.keyed(dist),
+                  LeiosTestStake.operators(List.of(poolId)),
+                  List.of(poolId),
+                  PARAMS,
+                  mempool,
+                  store).orElseThrow();
   }
 
   @Test

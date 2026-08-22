@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
+import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.PoolStake;
 import com.zw3rk.bean.ledger.conway.Mempool;
@@ -44,19 +45,12 @@ import org.junit.jupiter.api.Test;
  * {@code BEAN-ADR-20260817-10}, the <b>epoch-boundary</b> half: a persistent {@code leios_key} join
  * failure must not leave bean voting forever under the previous epoch's w32 committee.
  *
- * <p>The boot half was closed first — {@code FullNodeMain.leiosW32ProducerInput} makes an enforced
- * gate plus a failed join mean "do not vote", and {@code buildLeiosProducerService} then declines to
- * build the producer at all. The refresher did <em>not</em> follow that discipline: on a failed join
+ * <p>The boot half was closed first — a failed join means "do not vote", and {@code
+ * buildLeiosProducerService} declines to build the producer at all. The refresher did <em>not</em> follow that discipline: on a failed join
  * it logged a SKIP and kept the committee in force, unbounded. Seats are ordered by descending stake
  * and stake moves at <em>every</em> epoch boundary, so keeping last epoch's committee is voting under
  * a superseded seat table by the finding's own argument — "a vote names its seat by index alone …
  * every vote then resolves to the wrong key" — merely with real keys instead of derived ones.
- *
- * <p>The pre-merge review also faulted the testing: the four tests in {@code
- * LeiosW32JoinFailureTest} exercise only the pure {@code leiosW32ProducerInput} helper, one level
- * <em>above</em> where the fail-open lives, so neither {@code -10} decision point was driven. These
- * tests drive the refresher's own skip/give-up/resume decisions through a real {@link
- * LeiosProducerService}, with real announcements and real cast votes as the observable.
  */
 final class Regression_adr10_stale_w32_committee_bounded_retry {
 
@@ -84,8 +78,8 @@ final class Regression_adr10_stale_w32_committee_bounded_retry {
     return new Mempool(new HashMap<>(), null, -1, 1 << 20);
   }
 
-  /** A join FAILURE, exactly as {@code FullNodeMain.leiosW32ProducerInput} reports one. */
-  private static final Supplier<Optional<List<LeiosBlsStake>>> JOIN_FAILED = Optional::empty;
+  /** A join FAILURE, exactly as {@code FullNodeMain.leiosW32Distribution} reports one. */
+  private static final Supplier<Optional<LeiosBlsStakeDistribution>> JOIN_FAILED = Optional::empty;
 
   /**
    * A real producer plus the refresher that drives it, and the votes it diffuses. One local pool
@@ -105,7 +99,14 @@ final class Regression_adr10_stale_w32_committee_bounded_retry {
     Harness() {
       svc =
           LeiosProducerService.build(
-                  epochN(), List.of(p0), PARAMS, emptyMempool(), new LeiosProducerStore())
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
+                  LeiosTestStake.keyed(epochN()),
+                  LeiosTestStake.operators(List.of(p0)),
+                  List.of(p0),
+                  PARAMS,
+                  emptyMempool(),
+                  new LeiosProducerStore())
               .orElseThrow();
       svc.setSelectedTipSupplier(() -> Optional.ofNullable(tip.get()));
       svc.enableDemoWire().setVoteObserver(diffused::addAll);
@@ -121,15 +122,19 @@ final class Regression_adr10_stale_w32_committee_bounded_retry {
       return List.of(new PoolStake(p0, 100), new PoolStake(p1, 300), new PoolStake(p2, 600));
     }
 
-    /** The join outcome for {@code stakes} when the join SUCCEEDS (one entry per pool). */
-    Supplier<Optional<List<LeiosBlsStake>>> joinOk(List<PoolStake> stakes) {
-      return () -> {
-        List<LeiosBlsStake> joined = new java.util.ArrayList<>(stakes.size());
-        for (PoolStake p : stakes) {
-          joined.add(LeiosBlsStake.keyless(p.poolId(), p.stakeNumerator(), p.stakeDenominator()));
-        }
-        return Optional.of(List.copyOf(joined));
-      };
+    /**
+     * The join outcome for {@code stakes} when the join SUCCEEDS: one KEYED entry per pool, with σ
+     * taken against Σstake.
+     *
+     * <p>Both properties are load-bearing now that w32 is the only committee semantics. A keyless
+     * entry would seat the pool but leave it unable to vote, contradicting this test's own "bean
+     * votes again" — a successful join means the keys are there. And σ has to be a real fraction
+     * rather than {@code PoolStake}'s {@code stake/1} ordering form, because seat selection
+     * truncates at σ_c = 99/100: a σ of 100/1 lets the first pool alone fill the committee, so p2
+     * could never join and a landed refresh would be indistinguishable from a skipped one.
+     */
+    Supplier<Optional<LeiosBlsStakeDistribution>> joinOk(List<PoolStake> stakes) {
+      return () -> Optional.of(LeiosTestStake.keyed(stakes));
     }
 
     /** Announce {@code rbHash} at {@code slot}, hold its closure, and make it bean's tip. */
@@ -140,6 +145,18 @@ final class Regression_adr10_stale_w32_committee_bounded_retry {
       svc.sink().announced(new LeiosAnnounce.BlockAnnouncement(slot, eb.id(), 0));
       svc.sink().ebFetched(eb, List.of(new byte[48]));
       tip.set(rbHash);
+    }
+
+    /**
+     * The first slot of {@code epoch} under {@link LeiosTestStake#DEVNET_EPOCHS}.
+     *
+     * <p>A committee may only vote for slots inside the epoch it was derived for, so a vote cast
+     * after a refresh for epoch E has to happen at a slot in epoch E. Before the epoch binding
+     * existed the fixture's epoch numbers and its slot numbers were unrelated counters; they are
+     * the same axis now, and the test says so rather than happening to agree.
+     */
+    static long firstSlotOf(long epoch) {
+      return epoch * 86_400L;
     }
 
     /** Announce + tick inside the vote window; returns how many votes have been cast in total. */
@@ -167,7 +184,7 @@ final class Regression_adr10_stale_w32_committee_bounded_retry {
     assertEquals(1, h.announceAndTick(1, 1000), "baseline: bean's local pool votes");
 
     for (int i = 1; i <= LeiosCommitteeRefresher.MAX_CONSECUTIVE_SKIPPED_REFRESHES; i++) {
-      h.refresher.onEpoch(100 + i, h::epochNext, JOIN_FAILED);
+      h.refresher.onEpoch(100 + i, JOIN_FAILED);
     }
 
     assertTrue(
@@ -196,7 +213,7 @@ final class Regression_adr10_stale_w32_committee_bounded_retry {
     try {
       System.setErr(new PrintStream(buf, true, StandardCharsets.UTF_8));
       for (int i = 1; i <= LeiosCommitteeRefresher.MAX_CONSECUTIVE_SKIPPED_REFRESHES; i++) {
-        h.refresher.onEpoch(200 + i, h::epochNext, JOIN_FAILED);
+        h.refresher.onEpoch(200 + i, JOIN_FAILED);
       }
     } finally {
       System.setErr(saved);
@@ -222,7 +239,7 @@ final class Regression_adr10_stale_w32_committee_bounded_retry {
     int committeeBefore = h.svc.committeeSize();
 
     for (int i = 1; i < LeiosCommitteeRefresher.MAX_CONSECUTIVE_SKIPPED_REFRESHES; i++) {
-      h.refresher.onEpoch(300, h::epochNext, JOIN_FAILED);
+      h.refresher.onEpoch(300, JOIN_FAILED);
     }
 
     assertFalse(h.svc.votingSuspended(), "below the bound the producer keeps voting");
@@ -253,13 +270,13 @@ final class Regression_adr10_stale_w32_committee_bounded_retry {
     int committeeBefore = h.svc.committeeSize();
 
     for (int i = 1; i <= LeiosCommitteeRefresher.MAX_CONSECUTIVE_SKIPPED_REFRESHES; i++) {
-      h.refresher.onEpoch(400 + i, h::epochNext, JOIN_FAILED);
+      h.refresher.onEpoch(400 + i, JOIN_FAILED);
     }
     assertTrue(h.svc.votingSuspended(), "precondition: the bound was reached");
     assertEquals(1, h.announceAndTick(6, 6000), "precondition: casting stopped");
 
     // The join heals on the next poll.
-    h.refresher.onEpoch(500, h::epochNext, h.joinOk(h.epochNext()));
+    h.refresher.onEpoch(500, h.joinOk(h.epochNext()));
 
     assertFalse(h.svc.votingSuspended(), "a fresh committee means the seat table is current again");
     assertEquals(0, h.refresher.consecutiveSkips(), "the skip counter is reset");
@@ -268,7 +285,10 @@ final class Regression_adr10_stale_w32_committee_bounded_retry {
     assertTrue(
         h.svc.committeeSize() > committeeBefore,
         "the refresh actually landed (p2 joined the committee)");
-    assertEquals(2, h.announceAndTick(7, 7000), "and bean votes again");
+    // In a slot of epoch 500 — the epoch the healed refresh derived the committee for. A vote at
+    // an epoch-0 slot would be refused by the epoch binding, which is a different property.
+    assertEquals(
+        2, h.announceAndTick(7, Harness.firstSlotOf(500) + 100), "and bean votes again");
     assertFalse(h.svc.status().contains("voting=SUSPENDED"), h.svc.status());
   }
 
@@ -284,9 +304,9 @@ final class Regression_adr10_stale_w32_committee_bounded_retry {
     int bound = LeiosCommitteeRefresher.MAX_CONSECUTIVE_SKIPPED_REFRESHES;
     for (int round = 0; round < 3; round++) {
       for (int i = 0; i < bound - 1; i++) {
-        h.refresher.onEpoch(600 + round, h::epochNext, JOIN_FAILED);
+        h.refresher.onEpoch(600 + round, JOIN_FAILED);
       }
-      h.refresher.onEpoch(600 + round, h::epochNext, h.joinOk(h.epochNext()));
+      h.refresher.onEpoch(600 + round, h.joinOk(h.epochNext()));
       assertFalse(
           h.svc.votingSuspended(),
           "round " + round + ": below-bound skips followed by a success must not accumulate");
@@ -312,40 +332,8 @@ final class Regression_adr10_stale_w32_committee_bounded_retry {
             + " anything larger stops being a bounded retry");
   }
 
-  // ---- the second -10 decision point: buildCommitteeState's legacy branch ------------------------
+  // ---- the second -10 decision point: buildCommitteeState with no w32 data ----------------------
 
-  /**
-   * (-) The legacy fallback inside {@code buildCommitteeState} is unreachable today <em>only</em>
-   * because both callers pre-check with {@code FullNodeMain.leiosW32ProducerInput}. A future third
-   * caller that hands it an empty w32 list under the gate would reintroduce {@code -10} verbatim, so
-   * the branch must at least be impossible to take <b>silently</b>: it names the finding and the
-   * required pre-check on stderr.
-   *
-   * <p>This pins the guard, not a behaviour change. The returned committee is unchanged — {@code
-   * LeiosProducerServiceW32Test.gateOnWithoutW32DataFallsBackToLegacy} asserts that legacy result
-   * for this same input, and weakening an existing assertion is out of scope here. See the report.
-   */
-  @Test
-  @DisplayName("(-) buildCommitteeState cannot take the legacy branch under the gate silently")
-  void theLegacyBranchUnderTheGateIsLoud() {
-    List<PoolStake> distribution = List.of(new PoolStake(pool(0), 100), new PoolStake(pool(1), 300));
-    PrintStream saved = System.err;
-    ByteArrayOutputStream buf = new ByteArrayOutputStream();
-    try {
-      System.setErr(new PrintStream(buf, true, StandardCharsets.UTF_8));
-      LeiosProducerService.buildCommitteeState(
-          distribution, List.of(), java.util.Map.of(), List.of(), PARAMS, true);
-    } finally {
-      System.setErr(saved);
-    }
-    String log = buf.toString(StandardCharsets.UTF_8);
-    assertTrue(
-        log.contains("BEAN-ADR-20260817-10"),
-        "the legacy branch under the gate must name the finding it can reintroduce: " + log);
-    assertTrue(
-        log.contains("leiosW32ProducerInput"),
-        "and name the pre-check every caller owes it: " + log);
-  }
 
   /**
    * (+) The safe half of the same branch, pinned at the decision point: with w32 data present under
@@ -357,7 +345,7 @@ final class Regression_adr10_stale_w32_committee_bounded_retry {
   void withW32DataTheLegacyBranchIsNotTaken() {
     List<PoolStake> distribution = List.of(new PoolStake(pool(0), 100), new PoolStake(pool(1), 300));
     List<LeiosBlsStake> w32 =
-        List.of(LeiosBlsStake.keyless(pool(0), 100, 400), LeiosBlsStake.keyless(pool(1), 300, 400));
+        List.of(LeiosBlsStake.keyless(pool(0), 100, 100, 400), LeiosBlsStake.keyless(pool(1), 300, 300, 400));
     PrintStream saved = System.err;
     ByteArrayOutputStream buf = new ByteArrayOutputStream();
     LeiosProducerService.CommitteeState state;
@@ -365,7 +353,8 @@ final class Regression_adr10_stale_w32_committee_bounded_retry {
       System.setErr(new PrintStream(buf, true, StandardCharsets.UTF_8));
       state =
           LeiosProducerService.buildCommitteeState(
-                  distribution, w32, java.util.Map.of(), List.of(), PARAMS, true)
+                0,
+                  LeiosTestStake.distribution(w32), java.util.Map.of(), List.of())
               .orElseThrow();
     } finally {
       System.setErr(saved);
