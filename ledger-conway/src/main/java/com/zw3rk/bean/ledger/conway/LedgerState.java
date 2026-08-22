@@ -2072,20 +2072,31 @@ public final class LedgerState implements RewardAccountView {
     // to localise the reward drift to specific pools. Separate flag (off by default; verbose). Only
     // registered pools, matching StakeSnapshots.distributionOf's filter.
     if (PERPOOL_DIAG) {
+      // UNFILTERED (sigma-7 oracle diff): every delegation target, whether or not bean holds a
+      // VRF-keyed registration for it — the upstream ssTotalActiveStake sums them all, and a pool
+      // missing from bean's registered set is exactly the signal the diff exists to expose. The
+      // [reg]/[UNREG] marker says which side of the filter each pool sits on.
       Map<String, Long> perPool = new HashMap<>();
+      long totalAll = 0;
       for (Map.Entry<Credential, byte[]> d : frozenDelegations.entrySet()) {
         String poolId = HEX.formatHex(d.getValue());
-        if (registeredPools.containsKey(poolId)) {
-          perPool.merge(poolId, frozenStake.get(d.getKey()), Long::sum);
-        }
+        long st = frozenStake.get(d.getKey());
+        perPool.merge(poolId, st, Long::sum);
+        totalAll += st;
       }
       long epoch = snapshots == null ? -1 : snapshots.currentEpoch() + 1;
+      System.err.printf(
+          "[freeze-total] epoch %d totalActive=%d pools=%d%n", epoch, totalAll, perPool.size());
       perPool.entrySet().stream()
           .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
           .forEach(
               e ->
                   System.err.printf(
-                      "[freeze-perpool] epoch %d pool %s σ=%d%n", epoch, e.getKey(), e.getValue()));
+                      "[freeze-perpool] epoch %d pool %s σ=%d %s%n",
+                      epoch,
+                      e.getKey(),
+                      e.getValue(),
+                      registeredPools.containsKey(e.getKey()) ? "[reg]" : "[UNREG]"));
     }
     if (!POOL_WATCH.isEmpty()) {
       long epoch = snapshots == null ? -1 : snapshots.currentEpoch() + 1;
