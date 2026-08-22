@@ -1835,6 +1835,27 @@ public final class LedgerState implements RewardAccountView {
       throw new IllegalStateException("snapshots not seeded; cannot tick the epoch");
     }
     if (rewardUpdate != null) {
+      if (RU_DIAG) {
+        long entering = snapshots.currentEpoch() + 1;
+        System.err.printf(
+            "[ru-diag] entering=%d deltaT=%d deltaR=%d feesConsumed=%d paid=%d reserves=%d"
+                + " fees=%d blocksPrev=%d%n",
+            entering,
+            rewardUpdate.deltaTreasury(),
+            rewardUpdate.deltaReserves(),
+            rewardUpdate.feesConsumed(),
+            rewardUpdate.effectiveRewards(),
+            pots == null ? -1 : pots.reserves(),
+            pots == null ? -1 : pots.fees(),
+            blocksPrevEpoch.values().stream().mapToLong(Long::longValue).sum());
+        rewardUpdate.poolRewards().entrySet().stream()
+            .sorted(Map.Entry.comparingByKey())
+            .forEach(
+                e ->
+                    System.err.printf(
+                        "[ru-pool] entering=%d pool %s reward=%d%n",
+                        entering, e.getKey(), e.getValue()));
+      }
       applyRewardUpdate(rewardUpdate);
     }
     recordedRotate(freezeLiveSnapshot());
@@ -2036,6 +2057,14 @@ public final class LedgerState implements RewardAccountView {
    * by default + separate from {@link #FREEZE_DIAG} (verbose: one line per pool per boundary).
    */
   private static final boolean PERPOOL_DIAG = Boolean.getBoolean("cardano.bean.freeze.perpool");
+
+  /**
+   * sigma-7 residual chase: print each boundary's reward update — the pot deltas, the inputs the
+   * calculator consumed, and the full per-pool reward split — so an offline refold can be diffed
+   * per epoch per pool against an external oracle (KleioScan {@code stake_history.op_rewards} /
+   * a node's {@code possibleRewardUpdate}). Off by default; refold-time diagnostic only.
+   */
+  private static final boolean RU_DIAG = Boolean.getBoolean("cardano.bean.ru.diag");
 
   /**
    * #166: dump ONE watched pool's per-delegator frozen mark (UTxO + reward split) at every freeze,

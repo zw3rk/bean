@@ -341,6 +341,39 @@ public final class FullNodeMain {
     // consensus record), and GenesisStakeDistribution re-parses it from the JSON to derive σ.
     String shelleyGenesisJson =
         shelleyGenesisFile == null ? null : Files.readString(shelleyGenesisFile);
+    // sigma-8b: govActionLifetime lives in the CONWAY genesis, which bean's CLI never took. Without
+    // it the from-genesis path never tracks tabled proposal deposits (LedgerState gates tracking on
+    // a seeded lifetime), so NO deposit is ever returned -- neither at expiry (sigma-4) nor at
+    // enactment (sigma-8a) -- and every returned deposit the chain credits is missing from sigma.
+    // Measured on musashi: two enacted actions' 1e11 deposits (2e11 total) missing from the
+    // proposer's reward balance deflated bean's total active stake by 0.24%, which lowered EVERY
+    // pool's apparent performance and under-paid every reward by the same fraction, every epoch --
+    // eventually transposing weight-adjacent committee seats (the epoch-63 14/15 flip). Convention:
+    // the conway genesis sits NEXT TO the shelley one as conway-genesis.json (true for the musashi
+    // supervisor and the upstream testnet config); absent or unparsable leaves the lifetime
+    // unseeded, the prior behaviour.
+    java.util.OptionalLong genesisGovActionLifetime = java.util.OptionalLong.empty();
+    if (shelleyGenesisFile != null) {
+      Path conwayGenesisFile = shelleyGenesisFile.resolveSibling("conway-genesis.json");
+      if (Files.isReadable(conwayGenesisFile)) {
+        try {
+          Object root =
+              com.zw3rk.bean.diagnostics.json.DiagnosticsJson.parse(
+                  Files.readString(conwayGenesisFile));
+          if (root instanceof java.util.Map<?, ?> m
+              && m.get("govActionLifetime") instanceof Number n) {
+            genesisGovActionLifetime = java.util.OptionalLong.of(n.longValue());
+            System.err.printf(
+                "🏛️  conway-genesis: govActionLifetime=%d seeded from %s (proposal-deposit"
+                    + " tracking armed from genesis)%n",
+                n.longValue(), conwayGenesisFile);
+          }
+        } catch (RuntimeException e) {
+          System.err.println(
+              "🏛️  conway-genesis unparsable (" + e + ") — proposal-deposit tracking stays off");
+        }
+      }
+    }
     Optional<ShelleyGenesis> shelleyGenesis =
         shelleyGenesisJson == null
             ? Optional.empty()
@@ -1338,7 +1371,8 @@ public final class FullNodeMain {
               // derive incremental stake from the resumed overlay) instead of snapshot-seeding; the
               // boot replay then folds only (settledPoint, tip]. Empty ⇒ the unchanged snapshot
               // seed.
-              sigmaResume ? ledgerResume : Optional.empty());
+              sigmaResume ? ledgerResume : Optional.empty(),
+              genesisGovActionLifetime); // sigma-8b
       // Stateful rules must never be conditionally left unarmed on a producer that can admit and
       // forge transactions. Abort explicitly before any source/require pair is wired: arming a
       // null source would fail every affected transaction, while silently skipping require would
@@ -1414,7 +1448,8 @@ public final class FullNodeMain {
                   target.magic(),
                   shelleyGenesis,
                   shelleyGenesisJson,
-                  sigmaResume ? ledgerResume : Optional.empty());
+                  sigmaResume ? ledgerResume : Optional.empty(),
+                  genesisGovActionLifetime); // sigma-8b
           GovernanceTracker settledGov;
           if (sigmaResume) {
             var gc = LedgerCheckpointResume.restoreGovernance(ledgerResume.get());
@@ -2215,14 +2250,20 @@ public final class FullNodeMain {
                         epoch,
                         seed.committeeMinSize()),
                 ratifyEnactSink);
-        if (ratifyEnact) {
-          // #31: under the gated recurring enact, also return the deposits of the actions the
-          // monitor enacts each boundary — credited to each return account's reward balance inside
-          // the boundary's undo frame (LedgerStateTracker.advanceEpochTo, after the freeze). The
-          // expiry counterpart already runs in LedgerState.tickEpoch; this closes the enact path.
-          // Monitor-only leaves the tracker's empty default (a no-op) — the deposit is then
-          // returned
-          // later when the action expires.
+        {
+          // sigma-8a (#31): return the deposits of the actions enacted each boundary
+          // UNCONDITIONALLY — credited to each return account's reward balance inside the
+          // boundary's undo frame (LedgerStateTracker.advanceEpochTo, after the freeze), the enact
+          // counterpart of tickEpoch's expiry return. This is NOT the pparam-application flip
+          // (which stays behind -Dcardano.bean.ratify.enact): upstream returns a removed action's
+          // deposit at the removal boundary regardless of anything (Epoch.hs:314-335), and the old
+          // "returned later when the action expires" consolation was DOUBLY false — an enacted
+          // action is REMOVED, so the expiry pass never reaches it, and the from-genesis path
+          // never tracked the deposit at all (sigma-8b). Measured on musashi: the two enacted
+          // actions' 2e11 in never-returned deposits deflated bean's total active stake 0.24%,
+          // under-paying EVERY pool's rewards every epoch until weight-adjacent seats transposed.
+          // Double-return-safe: returnEnactedProposalDeposits removes the tracked entry, so the
+          // expiry pass finds nothing.
           final RatifyMonitor rm = ratifyMonitor;
           lst.setEnactedIdsForEpoch(rm::enactedIdsForEpoch);
         }
@@ -4680,6 +4721,32 @@ public final class FullNodeMain {
       Optional<ShelleyGenesis> shelleyGenesis,
       String shelleyGenesisJson,
       Optional<LedgerCheckpointResume.Validated> resume) {
+    return buildLedgerStateTracker(
+        snapshotStateBytes,
+        snapshotUtxo,
+        network,
+        magic,
+        shelleyGenesis,
+        shelleyGenesisJson,
+        resume,
+        java.util.OptionalLong.empty());
+  }
+
+  /**
+   * As above with the conway-genesis {@code govActionLifetime} (sigma-8b): seeded into the
+   * from-genesis ledger so tabled proposal deposits are tracked and returned (expiry AND
+   * enactment). Empty = the sibling conway-genesis.json was absent — tracking stays off, the prior
+   * behaviour.
+   */
+  static LedgerStateTracker buildLedgerStateTracker(
+      byte[] snapshotStateBytes,
+      LiveUtxo snapshotUtxo,
+      String network,
+      long magic,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      String shelleyGenesisJson,
+      Optional<LedgerCheckpointResume.Validated> resume,
+      java.util.OptionalLong genesisGovActionLifetime) {
     Optional<SnapshotLedgerStateFactory.GenesisBootstrap> genesisBootstrap =
         snapshotStateBytes == null && shelleyGenesis.isPresent() && shelleyGenesisJson != null
             ? Optional.of(
@@ -4695,6 +4762,9 @@ public final class FullNodeMain {
                           shelleyGenesisJson,
                           genesis.maxLovelaceSupply(),
                           genesis.rewardParams());
+                      // sigma-8b: arm proposal-deposit tracking from genesis (see the
+                      // conway-genesis sibling read in run()).
+                      genesisGovActionLifetime.ifPresent(ledgerState::seedGovActionLifetime);
                     }))
             : Optional.empty();
     return SnapshotLedgerStateFactory.build(
