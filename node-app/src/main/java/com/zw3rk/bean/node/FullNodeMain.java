@@ -77,6 +77,7 @@ import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
 import com.zw3rk.bean.node.leios.LeiosParkFallbackTracker;
 import com.zw3rk.bean.node.leios.LeiosPoolCredentials;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
+import com.zw3rk.bean.node.leios.LeiosSharedClosureBudget;
 import com.zw3rk.bean.node.leios.LeiosSidecarClosures;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LedgerReadGate;
@@ -2349,7 +2350,7 @@ public final class FullNodeMain {
       // at the standard populate point (demo store → #193 persist → the closure resolver).
       // Never throws; a genuine miss falls back to the loud body-only continue (never a wedge).
       final NetworkTarget fetchTarget = target;
-      EbFoldingBlockSink.ClosureFetcher closureFetcher =
+      EbFoldingBlockSink.ClosureFetcher targetDial =
           (announceSlot, ebHash) -> {
             var store = demoLeiosStoreRef.get();
             if (store == null) {
@@ -2367,6 +2368,14 @@ public final class FullNodeMain {
               return false;
             }
           };
+      // ONE budget per certified EB, spent across BOTH fold sinks. The UTxO and σ folds are separate
+      // EbFoldingBlockSink instances that each ran their own 3-round obtain loop, so a certified EB
+      // was asked for twice and the two halves could reach DIFFERENT verdicts — measured live: the
+      // UTxO sink gave up and folded body-only while σ obtained the same closure moments later, so σ
+      // folded transactions the UTxO half never saw. The dial itself is unchanged (the same single
+      // --target connection above); only the redundant SECOND campaign is suppressed, and the first
+      // sink keeps all of its own retries.
+      EbFoldingBlockSink.ClosureFetcher closureFetcher = new LeiosSharedClosureBudget(targetDial);
       BlockSink foldedLedgerStateSink = ledgerStateTracker;
       // The ONE certified-EB closure fault record, shared by BOTH fold sinks (UTxO + σ) so a
       // certified RB both of them see counts once, and read by the periodic Leios status line. A

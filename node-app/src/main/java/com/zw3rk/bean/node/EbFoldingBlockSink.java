@@ -90,6 +90,28 @@ public final class EbFoldingBlockSink implements BlockSink {
   public interface ClosureFetcher {
     boolean fetch(long announceSlot, byte[] ebHash);
 
+    /**
+     * As above, additionally naming the <b>certifying RB's point</b> — the block whose application
+     * is asking. A fetcher that spends ONE budget across the two fold sinks needs this: {@code
+     * CompositeBlockSink} hands the UTxO and σ sinks the SAME point, so the point IS the identity
+     * of "one composite application of one certified EB". Scoping a shared verdict by it is an
+     * explicit signal; an elapsed-time window is a guess, and the sinks are sequential but NOT
+     * adjacent (governance, the enactors and the mempool prune run between them, unbounded).
+     *
+     * <p>Defaults to the point-less form, which is correct for every fetcher that shares nothing.
+     */
+    default boolean fetch(long announceSlot, byte[] ebHash, LedgerPoint certifyingPoint) {
+      return fetch(announceSlot, ebHash);
+    }
+
+    /**
+     * The applied chain rolled back to {@code slot}: discard any shared verdict, because a CertRB
+     * re-presented after a rollback is a genuinely NEW opportunity to obtain its closure and must
+     * dial again. Mirrors {@link ClosureValidator#rollbackTo}; a stateless fetcher has nothing to
+     * discard.
+     */
+    default void rollbackTo(long slot) {}
+
     ClosureFetcher NONE = (announceSlot, ebHash) -> false;
   }
 
@@ -216,8 +238,14 @@ public final class EbFoldingBlockSink implements BlockSink {
   /** Poll interval while waiting for a cert block's closure to land. */
   private static final long CLOSURE_POLL_MILLIS = 200;
 
-  /** Bounded targeted-fetch attempts before the loud body-only fallback (never a wedge). */
-  private static final int CLOSURE_FETCH_ATTEMPTS = 3;
+  /**
+   * Bounded targeted-fetch attempts before the loud body-only fallback (never a wedge).
+   *
+   * <p>Public because it is the size of the budget a shared coordinator spends on behalf of BOTH
+   * fold sinks ({@link com.zw3rk.bean.node.leios.LeiosSharedClosureBudget}) — the number has to
+   * be the same one, not a second copy that can drift away from this loop.
+   */
+  public static final int CLOSURE_FETCH_ATTEMPTS = 3;
 
   /**
    * A durable-settled-frontier supplier that never triggers the #131 skip (the pre-#131 / off-Leios
@@ -447,7 +475,7 @@ public final class EbFoldingBlockSink implements BlockSink {
             "has no known announcing parent " + shortHex(facts.prevHash()));
         return;
       }
-      List<byte[]> closure = obtainClosure(parent);
+      List<byte[]> closure = obtainClosure(parent, point);
       if (closure == null) {
         // Also UNOBTAINABLE: a genuine data-availability failure. bean does not hold the
         // transactions, so it cannot apply them however authoritative the certificate is.
@@ -621,6 +649,11 @@ public final class EbFoldingBlockSink implements BlockSink {
     // BEAN-AR-20260818-32: Gate B's memo is a property of the applied chain too — a FOLD verdict was
     // computed against a UTxO base that this rollback has just discarded.
     closureValidator.rollbackTo(point.slot());
+    // The same argument for the closure fetch: a shared "unobtainable" verdict is a property of the
+    // applied chain too. A CertRB re-presented on the winning branch is a NEW opportunity — the
+    // branch changed, and so may the peers holding the closure — so it must dial again rather than
+    // inherit an answer computed on a chain that no longer exists.
+    closureFetcher.rollbackTo(point.slot());
     delegate.rollbackTo(point);
   }
 
@@ -666,14 +699,14 @@ public final class EbFoldingBlockSink implements BlockSink {
    * wait). Returns {@code null} only when every attempt failed — the caller banners and continues
    * body-only, NEVER wedging the fold (WP9).
    */
-  private List<byte[]> obtainClosure(Announced parent) {
+  private List<byte[]> obtainClosure(Announced parent, LedgerPoint certifyingPoint) {
     List<byte[]> held = heldClosure(parent);
     if (held != null) {
       return held;
     }
     for (int attempt = 0; attempt < CLOSURE_FETCH_ATTEMPTS; attempt++) {
       try {
-        if (closureFetcher.fetch(parent.announceSlot(), parent.ebHash())) {
+        if (closureFetcher.fetch(parent.announceSlot(), parent.ebHash(), certifyingPoint)) {
           held = heldClosure(parent);
           if (held != null) {
             return held;
