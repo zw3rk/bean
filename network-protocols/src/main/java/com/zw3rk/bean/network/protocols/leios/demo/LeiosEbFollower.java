@@ -67,6 +67,21 @@ public final class LeiosEbFollower {
   private static final long KEEP_ALIVE_PERIOD_MILLIS = 15_000;
   private static final long RECONNECT_BACKOFF_MILLIS = 5_000;
 
+  /**
+   * Application-level inactivity deadline for the standing notify stream. The keepalive detects a
+   * DEAD connection (probe fails → {@code mux.close()}), but the failure measured live on musashi
+   * (2026-08-22, thread {@code leios-eb-fetch} parked forever in {@code MuxChannel.receiveItem})
+   * was a HALF-QUIET one: the upstream kept answering keepalive probes while sending no
+   * notifications at all — the wedged-upstream state (a node stuck on missing EB bodies stops
+   * offering but stays connected). {@code receiveItem}'s wait is untimed and uninterruptible, so
+   * without this watchdog the whole Leios intake (w32 announcements, EB offers AND votes all ride
+   * this one stream) is dead for the life of the process while every other subsystem looks
+   * healthy. musashi carries an announcement roughly every 20 s, so two minutes of silence is
+   * unambiguous; a reconnect re-resolves the relay DNS (8 A-records) and may land on a healthy
+   * one. A false-positive reconnect costs one dial.
+   */
+  private static final long NOTIFY_INACTIVITY_MILLIS = 120_000;
+
   /** How many LeiosNotify notifications to drain per {@link #followInto} batch before re-arming. */
   private static final int NOTIFICATIONS_PER_BATCH = 256;
 
@@ -156,12 +171,44 @@ public final class LeiosEbFollower {
 
           MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
           MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
+          // The half-quiet-upstream watchdog (see NOTIFY_INACTIVITY_MILLIS): closing the mux is
+          // the ONLY way out of receiveItem's untimed wait; the close surfaces there as a
+          // MuxException, which the outer catch turns into backoff + reconnect.
+          java.util.concurrent.atomic.AtomicLong lastNotifyNanos =
+              new java.util.concurrent.atomic.AtomicLong(System.nanoTime());
+          Thread.ofVirtual()
+              .name("leios-eb-inactivity")
+              .start(
+                  () -> {
+                    long deadlineNanos = NOTIFY_INACTIVITY_MILLIS * 1_000_000L;
+                    try {
+                      while (running.getAsBoolean()) {
+                        Thread.sleep(KEEP_ALIVE_PERIOD_MILLIS);
+                        if (System.nanoTime() - lastNotifyNanos.get() > deadlineNanos) {
+                          System.err.printf(
+                              "🌿 LeiosNotify: no notification for %ds on the standing EB"
+                                  + " connection — the upstream is half-quiet (keepalive answered,"
+                                  + " stream silent). Reconnecting.%n",
+                              NOTIFY_INACTIVITY_MILLIS / 1000);
+                          mux.close();
+                          return;
+                        }
+                      }
+                    } catch (InterruptedException e) {
+                      Thread.currentThread().interrupt();
+                    }
+                  });
           // followInto returns after a Done or the batch cap; loop it so a long-lived follow
           // keeps draining the EB layer into the store.
           while (running.getAsBoolean()) {
             followInto(
-                notify, fetch, store, NOTIFICATIONS_PER_BATCH, TARGETED_REPLY_TIMEOUT_NANOS,
-                puller);
+                notify,
+                fetch,
+                store,
+                NOTIFICATIONS_PER_BATCH,
+                TARGETED_REPLY_TIMEOUT_NANOS,
+                puller,
+                lastNotifyNanos);
           }
         } catch (RuntimeException disconnected) {
           // connection ended (MuxException is a RuntimeException) — fall through to
@@ -282,7 +329,7 @@ public final class LeiosEbFollower {
       LeiosRelayStore store,
       int maxNotifications,
       long replyTimeoutNanos) {
-    return followIntoImpl(notify, fetch, store, maxNotifications, replyTimeoutNanos, null);
+    return followIntoImpl(notify, fetch, store, maxNotifications, replyTimeoutNanos, null, null);
   }
 
   /**
@@ -302,7 +349,21 @@ public final class LeiosEbFollower {
       long replyTimeoutNanos,
       LeiosClosurePuller puller) {
     java.util.Objects.requireNonNull(puller, "puller");
-    return followIntoImpl(notify, fetch, store, maxNotifications, replyTimeoutNanos, puller);
+    return followIntoImpl(notify, fetch, store, maxNotifications, replyTimeoutNanos, puller, null);
+  }
+
+  /** As above, also touching {@code lastNotifyNanos} per drained notification (the watchdog). */
+  static Stats followInto(
+      MuxChannel notify,
+      MuxChannel fetch,
+      LeiosRelayStore store,
+      int maxNotifications,
+      long replyTimeoutNanos,
+      LeiosClosurePuller puller,
+      java.util.concurrent.atomic.AtomicLong lastNotifyNanos) {
+    java.util.Objects.requireNonNull(puller, "puller");
+    return followIntoImpl(
+        notify, fetch, store, maxNotifications, replyTimeoutNanos, puller, lastNotifyNanos);
   }
 
   /** Shared drain loop; {@code puller} is nullable — null ⇒ the legacy inline WP4 pull. */
@@ -312,14 +373,19 @@ public final class LeiosEbFollower {
       LeiosRelayStore store,
       int maxNotifications,
       long replyTimeoutNanos,
-      LeiosClosurePuller puller) {
+      LeiosClosurePuller puller,
+      java.util.concurrent.atomic.AtomicLong lastNotifyNanos) {
     int ebs = 0;
     int txBatches = 0;
     int votes = 0;
     int verifiedTxs = 0;
     for (int i = 0; i < maxNotifications; i++) {
       notify.send(new DemoLeiosNotify.RequestNext().encode());
-      switch (DemoLeiosNotify.decode(notify.receiveItem())) {
+      byte[] item = notify.receiveItem();
+      if (lastNotifyNanos != null) {
+        lastNotifyNanos.set(System.nanoTime()); // the inactivity watchdog's heartbeat
+      }
+      switch (DemoLeiosNotify.decode(item)) {
         case DemoLeiosNotify.BlockOffer offer -> {
           DemoLeiosFetch.Block eb = fetchBlockOrNull(fetch, offer.point(), replyTimeoutNanos);
           if (eb == null) {
