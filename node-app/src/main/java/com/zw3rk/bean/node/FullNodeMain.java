@@ -73,9 +73,12 @@ import com.zw3rk.bean.node.genesis.GenesisStakeDistribution;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.leios.LeiosCommitteeRefresher;
 import com.zw3rk.bean.node.leios.LeiosEbValidatingGate;
+import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
 import com.zw3rk.bean.node.leios.LeiosParkFallbackTracker;
 import com.zw3rk.bean.node.leios.LeiosPoolCredentials;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
+import com.zw3rk.bean.node.leios.LeiosSharedClosureBudget;
+import com.zw3rk.bean.node.leios.LeiosSidecarClosures;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LedgerReadGate;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
@@ -2290,28 +2293,18 @@ public final class FullNodeMain {
             return java.util.Optional.ofNullable(demoLeiosStoreRef.get())
                 .flatMap(s -> s.txsFor(slot, ebHash));
           };
-      // #193 (RCA #189) persist-through: when the live fold resolves an adopted RB's anchored EB tx
-      // bodies (below, at RB adoption), write them to the durable sidecar keyed by the RB slot — so
-      // the from-genesis boot re-fold can replay them after a restart instead of dropping the
-      // EB-carried delegations. First-writer-wins per slot (an EB at a slot is immutable), so the
-      // two
-      // fold sinks that share this resolver (UTxO + CertState, wrapped just below) never double
-      // write. Inert when the sidecar is off (non-Leios ⇒ ebTxStore == null ⇒ the bare in-memory
-      // resolver). This is the write half; ebTxStore::get above is the boot read half.
+      // #193 (RCA #189) the live fold's closure resolver: the in-memory sources, the durable
+      // sidecar, and the write-through that keeps the two in step (LeiosSidecarClosures.live).
+      //
+      // The WRITE half is unchanged — resolving an adopted RB's anchored EB tx bodies persists them
+      // keyed by (announce slot, EB hash), so the from-genesis boot re-fold replays them after a
+      // restart instead of dropping the EB-carried delegations; first-writer-wins, so the two fold
+      // sinks sharing this resolver never double-write. The READ half is what was missing: only the
+      // BOOT resolver ever called ebTxStore.get, so every restart re-downloaded the EB history it
+      // already owned and a closure that WAS durable was invisible to the live fold. Inert when the
+      // sidecar is off (non-Leios ⇒ ebTxStore == null ⇒ the bare in-memory resolver).
       final EbFoldingBlockSink.ClosureResolver ebClosure =
-          ebTxStore == null
-              ? ebTxsInMemory
-              : (slot, ebHash) -> {
-                java.util.Optional<java.util.List<byte[]>> resolved =
-                    ebTxsInMemory.resolve(slot, ebHash);
-                resolved.ifPresent(
-                    txs -> {
-                      if (!txs.isEmpty() && !ebTxStore.contains(slot, ebHash)) {
-                        ebTxStore.put(slot, ebHash, txs);
-                      }
-                    });
-                return resolved;
-              };
+          LeiosSidecarClosures.live(ebTxsInMemory, ebTxStore);
       BlockSink foldedUtxoSink = utxoSink;
       // #167/WP7: the CertState/σ tracker needs the SAME EB fold as the UTxO sink — else an
       // EB-carried delegation / pool-reg / stake cert never counts for leadership σ. WP7: the fold
@@ -2357,7 +2350,7 @@ public final class FullNodeMain {
       // at the standard populate point (demo store → #193 persist → the closure resolver).
       // Never throws; a genuine miss falls back to the loud body-only continue (never a wedge).
       final NetworkTarget fetchTarget = target;
-      EbFoldingBlockSink.ClosureFetcher closureFetcher =
+      EbFoldingBlockSink.ClosureFetcher targetDial =
           (announceSlot, ebHash) -> {
             var store = demoLeiosStoreRef.get();
             if (store == null) {
@@ -2375,7 +2368,20 @@ public final class FullNodeMain {
               return false;
             }
           };
+      // ONE budget per certified EB, spent across BOTH fold sinks. The UTxO and σ folds are separate
+      // EbFoldingBlockSink instances that each ran their own 3-round obtain loop, so a certified EB
+      // was asked for twice and the two halves could reach DIFFERENT verdicts — measured live: the
+      // UTxO sink gave up and folded body-only while σ obtained the same closure moments later, so σ
+      // folded transactions the UTxO half never saw. The dial itself is unchanged (the same single
+      // --target connection above); only the redundant SECOND campaign is suppressed, and the first
+      // sink keeps all of its own retries.
+      EbFoldingBlockSink.ClosureFetcher closureFetcher = new LeiosSharedClosureBudget(targetDial);
       BlockSink foldedLedgerStateSink = ledgerStateTracker;
+      // The ONE certified-EB closure fault record, shared by BOTH fold sinks (UTxO + σ) so a
+      // certified RB both of them see counts once, and read by the periodic Leios status line. A
+      // one-shot stderr banner let 2,120 dropped closures run for 32 epochs unnoticed; the counters
+      // and the latched first occurrence are what make that impossible to miss again.
+      final LeiosClosureDivergence closureDivergence = new LeiosClosureDivergence();
       if (cfg.leiosWire() != NodeConfig.LeiosWire.NONE) {
         // M9.2 P2 (§6.3): Gate B — phase-1-validate a certified EB's tx closure BEFORE it folds
         // into
@@ -2383,11 +2389,12 @@ public final class FullNodeMain {
         // multi-fork UTxO's selected handle — the state the EB builds on) validates each certified
         // EB
         // ONCE and drives BOTH the UTxO fold and the σ/CertState fold to the same verdict. Default
-        // MONITOR (banner + body-only on a divergent EB — never wedge, WP9); flip to ENFORCE (park
-        // the CertRB) only after the synthetic divergence soak, owner-gated via
-        // -Dcardano.bean.leios.eb.enforce=true (mirrors the header / phase-2 enforce flip,
-        // enforcement-flips.md). A ledger-bearing CIP closure never falls back to ACCEPT_ALL when
-        // its live handle is unavailable: MONITOR routes it BODY_ONLY and ENFORCE parks it. DEMO is
+        // MONITOR (record the disagreement and fold the certified closure anyway — never wedge,
+        // WP9); flip to ENFORCE (park the CertRB, inside the fallback window) only after the
+        // synthetic divergence soak, owner-gated via -Dcardano.bean.leios.eb.enforce=true (mirrors
+        // the header / phase-2 enforce flip, enforcement-flips.md). A ledger-bearing CIP closure
+        // never falls back to ACCEPT_ALL when its live handle is unavailable: MONITOR records it
+        // BODY_ONLY (and still folds it) and ENFORCE parks it. DEMO is
         // an explicit synthetic-payload profile whose undecodable load entries have no ledger
         // effects and may still be skipped.
         EbFoldingBlockSink.ClosureValidator ebGate;
@@ -2442,7 +2449,8 @@ public final class FullNodeMain {
             "🔐 Leios EB Gate B (phase-1 EB-tx validation, M9.2 P2): %s, profile=%s%n",
             ebMode == LeiosEbValidatingGate.Mode.ENFORCE
                 ? "ENFORCE — parks a CertRB carrying an invalid EB tx (owner-gated, post-soak)"
-                : "monitor — banners + body-only folds a divergent EB (default; never wedges)",
+                : "monitor — records a divergent EB; the certified closure folds anyway"
+                    + " (default; never wedges)",
             cfg.leiosWire() == NodeConfig.LeiosWire.DEMO ? "synthetic-demo" : "ledger-bearing");
         // P3: the #131 durable settled frontier decides whether Gate B runs at all for a given
         // CertRB. It was invisible during the park-cascade RCA; name it at wiring time (and on
@@ -2454,7 +2462,7 @@ public final class FullNodeMain {
         if (ebMode == LeiosEbValidatingGate.Mode.ENFORCE) {
           System.out.printf(
               "🛟 Leios EB park→monitor auto-fallback: a CertRB persistently parking past %d ms"
-                  + " degrades to a body-only fold (never a permanent wedge; survives"
+                  + " converges onto the certificate fold (never a permanent wedge; survives"
                   + " reconnects)%n",
               parkFallback.windowMillis());
         }
@@ -2467,7 +2475,7 @@ public final class FullNodeMain {
         // .rebuild), and the chain-store tip is ≤ the UTxO runs' flushed watermark on a REALIGN
         // restart — so σ never leads the UTxO runs, and its per-point idempotency guard makes any
         // below-frontier re-fold a first-time-correct-once no-op.
-        foldedUtxoSink =
+        EbFoldingBlockSink utxoFoldSink =
             new EbFoldingBlockSink(
                 utxoSink,
                 ebClosure,
@@ -2477,8 +2485,10 @@ public final class FullNodeMain {
                 ebGate,
                 durableSettledFrontier,
                 parkFallback);
+        utxoFoldSink.setClosureDivergence(closureDivergence);
+        foldedUtxoSink = utxoFoldSink;
         if (ledgerStateTracker != null) {
-          foldedLedgerStateSink =
+          EbFoldingBlockSink sigmaFoldSink =
               new EbFoldingBlockSink(
                   ledgerStateTracker,
                   ebClosure,
@@ -2489,6 +2499,8 @@ public final class FullNodeMain {
                   durableSettledFrontier,
                   parkFallback); // SAME instance as the UTxO sink — shared, reconnect-surviving
           // state
+          sigmaFoldSink.setClosureDivergence(closureDivergence); // and the SAME fault record
+          foldedLedgerStateSink = sigmaFoldSink;
         }
       }
 
@@ -2730,6 +2742,9 @@ public final class FullNodeMain {
       // inert).
       leiosProducerRef.set(leiosProducer);
       if (leiosProducer != null) {
+        // The certified-EB closure fault counters ride the periodic 🌿 status line, so a divergence
+        // or a data-availability gap is visible every cycle instead of once, in a banner.
+        leiosProducer.setClosureDivergence(closureDivergence);
         // magic-164 respin vote gate: bean votes only when its currently SELECTED TIP is the
         // announcing RB — wire the ChainDb tip hash as the selected-tip source.
         leiosProducer.setSelectedTipSupplier(

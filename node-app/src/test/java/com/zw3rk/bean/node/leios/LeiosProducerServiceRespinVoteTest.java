@@ -111,6 +111,18 @@ final class LeiosProducerServiceRespinVoteTest {
               LeiosTestStake.secretFor(p1), LeiosVoteTally.preimage(rbHash));
       return new DemoLeiosNotify.Vote(rbHash, voterId, sig);
     }
+
+    /**
+     * A vote claiming {@code voterId} but signed by a pool that is NOT on this committee at all —
+     * the shape a live producer sees when the NETWORK seats a pool bean's own seat table does not
+     * hold. No committee key verifies it, so it resolves INVALID.
+     */
+    DemoLeiosNotify.Vote foreignVote(byte[] rbHash, int voterId) {
+      byte[] sig =
+          BlsVote.signDemoVote(
+              LeiosTestStake.secretFor(pool(99)), LeiosVoteTally.preimage(rbHash));
+      return new DemoLeiosNotify.Vote(rbHash, voterId, sig);
+    }
   }
 
   @Test
@@ -333,5 +345,38 @@ final class LeiosProducerServiceRespinVoteTest {
     assertEquals(List.of(0, 1), onChain.voterIds(2), "both seats signed");
     assertTrue(
         LeiosVoteTally.verify(cs.committee(), cs.committeeKeys(), rbHash, onChain, 3, 4));
+  }
+
+  /**
+   * Votes bean cannot attribute must be visible on the periodic 🌿 status line, with a denominator.
+   *
+   * <p>A vote no committee key verifies is a pool the NETWORK holds and bean does not — the set
+   * difference behind "bean's seat table disagrees with the network's". It was counted inside the
+   * tally and never surfaced, so an operator had to grep for its absence. It now rides the same
+   * live-tallies group as {@code recovered=} / {@code dropped-unrecoverable=}, beside {@code
+   * resolved=}: three bare counts with no denominator read the same at 4 votes and at 4000.
+   */
+  @Test
+  void unattributableVotesRideTheStatusLineWithADenominator() {
+    Harness h = new Harness();
+    byte[] rbHash = rb(21);
+    h.announceWithClosure(rbHash, 1000);
+
+    assertTrue(h.svc.status().contains("invalid=0"), h.svc.status());
+
+    h.svc.onDemoVotes(List.of(h.foreignVote(rbHash, 1)));
+    String status = h.svc.status();
+    assertTrue(status.contains("invalid=1"), "the unattributable vote is counted: " + status);
+    assertTrue(status.contains("resolved=1"), "with its denominator beside it: " + status);
+    assertTrue(status.contains("recovered=0"), "and it is NOT a recovery: " + status);
+    assertTrue(
+        status.contains("dropped-unrecoverable=0"),
+        "nor a distant-weight drop — no committee key verified it at all: " + status);
+
+    // An honest vote raises the denominator only — the rate is 1-in-2, and readable as such.
+    h.svc.onDemoVotes(List.of(h.remoteVote(rbHash, 0)));
+    status = h.svc.status();
+    assertTrue(status.contains("resolved=2"), status);
+    assertTrue(status.contains("invalid=1"), status);
   }
 }

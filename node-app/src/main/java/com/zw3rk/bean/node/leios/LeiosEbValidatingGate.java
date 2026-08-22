@@ -40,8 +40,10 @@ import java.util.function.Supplier;
 /**
  * <b>Gate B — the authoritative Leios EB phase-1 validator</b> (M9.2 P2 §6.3, {@code
  * lode/plan/m9.2-authoritative-leios-eb-validation.md}). This is the focused composition helper
- * that turns bean's certified-EB fold from <em>best-effort</em> (fold the closure unvalidated) into
- * <em>authoritative on the magic-164 rules</em> (fold only if every transaction phase-1-validates).
+ * that phase-1-validates a certified EB's transaction closure against the magic-164 rules and
+ * reports the result. It does not decide the fold: a certified closure is applied whatever this
+ * says (see "the verdict is not the routing" below), so what it produces is a divergence
+ * measurement — the soak evidence an enforce flip needs.
  * It is the {@link EbFoldingBlockSink.ClosureValidator} the follow loop installs on the Leios
  * wire — the one place the built-but-unwired validating path (D1 {@link LedgerHandleTxApplier} over
  * O(1)-forkable {@link LedgerHandle}s → {@code DijkstraLedgerValidator}) meets the production loop.
@@ -76,9 +78,17 @@ import java.util.function.Supplier;
  *   <li>every ledger tx validates (or every non-ledger entry belongs to the explicit synthetic DEMO
  *       profile) → {@link EbFoldingBlockSink.Verdict#FOLD};
  *   <li>a tx <b>decoded but failed</b> phase-1 → {@link Mode#MONITOR} (default): {@link
- *       EbFoldingBlockSink.Verdict#bodyOnly} (banner + body-only, never wedge); {@link
- *       Mode#ENFORCE} (owner-gated): {@link EbFoldingBlockSink.Verdict#park} (park the CertRB).
+ *       EbFoldingBlockSink.Verdict#bodyOnly}; {@link Mode#ENFORCE} (owner-gated): {@link
+ *       EbFoldingBlockSink.Verdict#park} (park the CertRB).
  * </ul>
+ *
+ * <p><b>The verdict is not the routing.</b> This gate DECIDES; {@link EbFoldingBlockSink} routes.
+ * A rejection no longer drops the closure: a certified EB was validated by a network quorum and
+ * upstream applies it without re-validation, so {@code bodyOnly} is FOLDED on the certificate's
+ * authority and bean's disagreement is counted and made sticky ({@code LeiosClosureDivergence}).
+ * The verdict computation is untouched precisely because that signal is the soak evidence a future
+ * enforce flip needs — see {@code EbFoldingBlockSink#foldOnCertificate}. The verdict NAMES below
+ * are the gate's own vocabulary and are deliberately unchanged; they do not describe the fold.
  *
  * <p><b>Two explicit payload profiles.</b> The synthetic DEMO profile preserves best-effort skip
  * for prototype load entries that deliberately are not ledger transactions. The production CIP
@@ -110,7 +120,11 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
 
   /** Fail-closed posture, staged like the header / phase-2 enforce flip (enforcement-flips.md). */
   public enum Mode {
-    /** DEFAULT: banner a divergent EB and fold body-only — never wedge (WP9 no-wedge preserved). */
+    /**
+     * DEFAULT: report a divergent EB and let the fold continue — never wedge (WP9 no-wedge
+     * preserved). The closure is still applied, on the certificate's authority; this verdict is the
+     * measurement, not the action (see the class doc).
+     */
     MONITOR,
     /**
      * Owner-gated (post-soak): park a CertRB carrying an invalid EB tx — do not fold divergent
@@ -154,8 +168,9 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    * <p><b>P2d — only FOLD is memoized</b> ({@code lode/plan/leios-fork-recovery.md}). The memo
    * exists for exactly one reason: the σ wrapper consults the gate <em>after</em> the UTxO fold has
    * spent the EB's inputs, so re-validating a FOLD would false-reject. That reason does not apply
-   * to BODY_ONLY/PARK — nothing was folded, and a CertRB's own body is empty, so the σ wrapper sees
-   * the base the UTxO wrapper saw and recomputes the same verdict. Memoizing them instead created
+   * to PARK — nothing was folded — nor to BODY_ONLY, where what the σ wrapper re-validates is the
+   * closure the UTxO wrapper folded on the CERTIFICATE's authority against its own separate state;
+   * either way it recomputes rather than being served a stale answer. Memoizing them instead created
    * the cascade's ratchet: a PARK computed against one base was served for up to {@link
    * #MEMO_RETENTION_SLOTS} slots, including after a reorg onto a fork where the EB WOULD validate.
    */

@@ -43,6 +43,33 @@ public interface BlockSink {
   }
 
   /**
+   * Apply a certifying ranking block together with the transaction closure of the Endorser Block a
+   * <b>network quorum has certified</b> — the "the certificate wins" fold ({@code
+   * EbFoldingBlockSink#foldOnCertificate}). Byte-for-byte the same fold as {@link
+   * #applyBlock(LedgerPoint, byte[], List)}; what differs is the AUTHORITY it carries.
+   *
+   * <p>A sink on this path must not let one of its own <b>local verdicts</b> refuse the block. The
+   * whole premise of the fix is that a private rule at this seam does not make bean a stricter
+   * validator, it makes it a different ledger protocol — the reasoning that stopped Gate B's
+   * rejection from dropping a certified closure applies identically to any other fail-closed switch
+   * the fold owns. Concretely: with {@code -Dcardano.bean.sigma.fold.enforce} on, {@link
+   * LedgerStateTracker} rethrows a per-transaction fold failure so the frame rolls back and the
+   * follow rewinds. On a certified closure that is a wedge, not a safeguard — the UTxO sink skips
+   * the entry, the σ sink refuses the block, the follower is re-presented the same CertRB and
+   * crash/reconnect loops for ever. So the tracker overrides this to fold in MONITOR whatever the
+   * posture: the σ hole is counted in the census and the block still commits.
+   *
+   * <p>The default is the plain 3-arg apply, which is exactly right for a sink with no local
+   * verdict to suppress (every UTxO sink, the governance/mempool sinks). A <b>decorator</b> that
+   * forwards {@link #applyBlock(LedgerPoint, byte[], List)} must forward this too, or the authority
+   * is silently downgraded to a local one at the wrapper.
+   */
+  default void applyCertifiedBlock(
+      LedgerPoint point, byte[] rawBlock, List<byte[]> certifiedClosure) {
+    applyBlock(point, rawBlock, certifiedClosure);
+  }
+
+  /**
    * Apply a block whose <b>pure per-block decode was precomputed off the fold thread</b> — the
    * fast-restart parallel-replay seam (fast-restart RCA part 3). The default re-decodes from {@link
    * PreDecodedBlock#rawBlock()} via {@link #applyBlock}, so a sink that does not override this is
