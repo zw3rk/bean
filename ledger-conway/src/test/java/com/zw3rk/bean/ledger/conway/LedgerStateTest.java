@@ -452,9 +452,13 @@ final class LedgerStateTest {
         new TxStakeCerts(List.of(), List.of(key(0x11)), List.of(), List.of(), List.of()));
     // nesRu convention: ΔTreasury is a positive INFLOW (+10), ΔReserves a positive OUTFLOW (+30).
     // poolRewards (last arg) is inert to applyRewardUpdate — only rewards/pots deltas are applied.
-    s.applyRewardUpdate(new RewardsCalculator.Result(Map.of(key(0x11), 7L), 10L, 30L, Map.of()));
+    // sigma-7b: the update consumed the FROZEN fee snapshot (here: the whole pot, 50), and
+    // application debits the pot by exactly that amount (upstream deltaF = -feesSS) -- it no
+    // longer zeroes it unconditionally.
+    s.applyRewardUpdate(
+        new RewardsCalculator.Result(Map.of(key(0x11), 7L), 10L, 30L, 50L, Map.of()));
     assertEquals(
-        new Pots(110L, 970L, 0L), s.pots().orElseThrow()); // treasury +10, reserves -30, fees → 0
+        new Pots(110L, 970L, 0L), s.pots().orElseThrow()); // treasury +10, reserves -30, fees -50
     assertEquals(7L, s.rewardBalanceOf(key(0x11)));
   }
 
@@ -659,7 +663,7 @@ final class LedgerStateTest {
     state.beginBlock(pt(100));
     state.commitBlock();
     state.beginBlock(pt(200));
-    state.applyRewardUpdate(new RewardsCalculator.Result(Map.of(credential, 7L), 0L, 7L, Map.of()));
+    state.applyRewardUpdate(new RewardsCalculator.Result(Map.of(credential, 7L), 0L, 7L, 0L, Map.of()));
     state.commitBlock();
 
     RewardAccountView.Accounts ancestor =

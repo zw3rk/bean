@@ -71,6 +71,11 @@ public record ShelleyGenesis(
   /** A genesis key's delegation: the delegate's cold-key hash and its VRF key hash (hex). */
   public record GenDelegate(String delegateKeyHash, String vrfKeyHash) {}
 
+  /** The genesis {@code poolDeposit} pparam (lovelace) — the POOLREAP refund amount (sigma-7f). */
+  public long poolDeposit() {
+    return pparamScalars.getOrDefault("stakePoolDeposit", 0L);
+  }
+
   public ShelleyGenesis {
     genDelegs = Map.copyOf(genDelegs);
     pparamScalars = Map.copyOf(pparamScalars);

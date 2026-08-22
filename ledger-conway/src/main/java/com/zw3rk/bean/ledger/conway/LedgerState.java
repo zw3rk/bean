@@ -1306,6 +1306,26 @@ public final class LedgerState implements RewardAccountView {
    */
   public void seedPots(Pots seed) {
     this.pots = seed;
+    // sigma-7b: seed the fee snapshot alongside. On the from-genesis path this is 0 (exact: the
+    // genesis ssFee is empty). On the mid-epoch snapshot path the node's utxosFees is the closest
+    // available stand-in for the un-decoded ssFee -- it overstates by the fees accrued since the
+    // last boundary, an approximation confined to the FIRST post-seed boundary and no worse than
+    // the pre-sigma-7b behaviour (which consumed the whole live pot at every boundary).
+    this.rewardFeeSnapshot = seed == null ? 0 : seed.fees();
+  }
+
+  /**
+   * sigma-7b: the fee pot FROZEN at the last epoch boundary -- upstream's {@code ssFee}, recorded
+   * by SNAP ({@code Snap.hs:96-102}) and the only fee value the reward update may consume
+   * ({@code rPot = ssFee <> deltaR1}, {@code PulsingReward.hs:139}). The live {@code pots.fees()}
+   * keeps accruing the CURRENT epoch's fees on top; consuming it instead pays each epoch's reward
+   * pot one epoch of fees too early, which is a permanent, per-epoch divergence from the chain.
+   */
+  private long rewardFeeSnapshot;
+
+  /** The frozen fee snapshot ({@code ssFee}) the next reward update will consume. Test seam. */
+  public long rewardFeeSnapshot() {
+    return rewardFeeSnapshot;
   }
 
   /**
@@ -1575,7 +1595,11 @@ public final class LedgerState implements RewardAccountView {
           new Pots(
               pots.treasury() + update.deltaTreasury(),
               pots.reserves() - update.deltaReserves(),
-              0));
+              // sigma-7b: debit exactly what the update consumed (upstream deltaF = -feesSS,
+              // applied as `fees += deltaF` -- IncrementalStake.hs:126). The residue is the fees
+              // accrued during the epoch that just ended; zeroing here handed them to THIS
+              // update's pot an epoch early and left nothing for the next one.
+              pots.fees() - update.feesConsumed()));
     }
     // A credential that DE-registered between the go-snapshot freeze and this boundary has no
     // reward account to credit — cardano-ledger's applyRUpd folds its reward into the treasury
@@ -1780,6 +1804,7 @@ public final class LedgerState implements RewardAccountView {
             poolParams,
             blocksPrevEpoch,
             pots,
+            rewardFeeSnapshot, // sigma-7b: the frozen ssFee, never the live pot
             rewardParams,
             slotCoeffInverse,
             epochLength,
@@ -1813,6 +1838,16 @@ public final class LedgerState implements RewardAccountView {
       applyRewardUpdate(rewardUpdate);
     }
     recordedRotate(freezeLiveSnapshot());
+    // sigma-7b: freeze ssFee WITH the mark (upstream SNAP records `ssFee = utxosFees` right after
+    // applyRUpd debited the pot, Snap.hs:96-102) -- the residue in the pot at this instant is
+    // exactly the fees accrued during the epoch that just ended, and it is what the reward update
+    // computed at the NEXT boundary may consume. Journaled: a reorg across this boundary restores
+    // the prior snapshot bit-for-bit, like the stake snapshots themselves.
+    {
+      long priorFeeSnapshot = rewardFeeSnapshot;
+      recordUndo(() -> rewardFeeSnapshot = priorFeeSnapshot);
+      rewardFeeSnapshot = pots == null ? 0 : pots.fees();
+    }
     rotateBlocks(); // this epoch's block counts become nesBprev for the next reward calculation
     reapRetiredPools(snapshots.currentEpoch()); // POOLREAP: drop pools retiring at ≤ the new epoch
     // #158: return expired gov-action deposits to their return accounts (the EPOCH rule runs this
@@ -2344,6 +2379,11 @@ public final class LedgerState implements RewardAccountView {
     rewardBalances.putAll(snap.rewardBalances());
     bumpAccountsVersion();
     pots = snap.pots().orElse(null);
+    // sigma-7b: the checkpoint format does not (yet) carry the frozen fee snapshot, so a restore
+    // re-derives it from the restored pot -- the same stand-in seedPots uses. It overstates by the
+    // fees accrued since the last boundary BEFORE the checkpoint was cut; the imprecision is
+    // confined to the first post-restore boundary and self-corrects at the next freeze.
+    rewardFeeSnapshot = pots == null ? 0 : pots.fees();
     rewardParams = snap.rewardParams().orElse(null);
     poolParams.clear();
     poolParams.putAll(snap.poolParams());

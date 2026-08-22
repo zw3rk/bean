@@ -55,6 +55,7 @@ public final class RewardsCalculator {
       Map<Credential, Long> rewards,
       long deltaTreasury,
       long deltaReserves,
+      long feesConsumed,
       Map<String, Long> poolRewards) {
     public long effectiveRewards() {
       return rewards.values().stream().mapToLong(Long::longValue).sum();
@@ -70,6 +71,7 @@ public final class RewardsCalculator {
       Map<String, PoolParameters> pools,
       Map<String, Long> blocksByPool,
       Pots pots,
+      long feePot,
       RewardParams rp,
       long slotCoeffInverse,
       long epochLength,
@@ -84,12 +86,24 @@ public final class RewardsCalculator {
     // forced to one block. The max(1, …) guard belongs to apparent performance's beta, below.
     Ratio efficiency = Rewards.efficiency(blocksCount, slotCoeffInverse, epochLength, rp.d());
     long incentives = Rewards.incentives(efficiency, rp.rho(), pots.reserves());
-    long totalRewards = incentives + pots.fees();
+    // sigma-7b: the reward pot consumes the FEE SNAPSHOT frozen at the previous boundary's SNAP
+    // (upstream `rPot = ssFee ss <> deltaR1`, PulsingReward.hs:139), i.e. the fees of epoch e-1
+    // when this update is applied at the boundary into e+1 -- NOT the live pot, which by then
+    // already holds epoch e's fees. The caller passes that frozen value as `feePot`; the live pot
+    // is debited by exactly this amount at application (upstream deltaF = -feesSS), never zeroed.
+    long totalRewards = incentives + feePot;
     long treasuryTax = Rewards.treasuryTax(rp.tau(), totalRewards);
     long availableRewards = totalRewards - treasuryTax;
     long totalStake = maxSupply - pots.reserves();
 
-    // Active stake per pool: only stake delegated to a registered pool counts.
+    // Active stake per pool. sigma-7e: the apparent-performance denominator sigmaA divides by the
+    // GO SNAPSHOT'S OWN total active stake -- every delegated credential frozen in it -- exactly as
+    // upstream (ssTotalActiveStake = sum over all registered-and-delegated credentials,
+    // SnapShots.hs:418 / State/Stake.hs:157-160). It is NOT filtered by the live pool set: a pool
+    // reaped after the go freeze still contributes its frozen stake to the denominator upstream.
+    // (Its own reward row is a separate, documented residual: bean's per-pool loop iterates the
+    // live params and so skips a since-reaped pool that upstream, iterating the frozen snapshot,
+    // would still pay.)
     Map<String, Long> poolStake = new HashMap<>();
     long activeStake = 0;
     for (Map.Entry<Credential, Long> e : stakeDist.stake().entrySet()) {
@@ -97,11 +111,7 @@ public final class RewardsCalculator {
       if (pool == null) {
         continue;
       }
-      String poolId = hex.formatHex(pool);
-      if (!pools.containsKey(poolId)) {
-        continue;
-      }
-      poolStake.merge(poolId, e.getValue(), Long::sum);
+      poolStake.merge(hex.formatHex(pool), e.getValue(), Long::sum);
       activeStake += e.getValue();
     }
 
@@ -199,7 +209,7 @@ public final class RewardsCalculator {
     // `incentives` term is NOT optional.
     long totalRewardsPaid = sum(rewards.values());
     long deltaReserves = incentives + totalRewardsPaid - availableRewards;
-    return new Result(rewards, treasuryTax, deltaReserves, poolRewards);
+    return new Result(rewards, treasuryTax, deltaReserves, feePot, poolRewards);
   }
 
   /** Owner stake: the stake of the pool's owners that delegate to this very pool. */

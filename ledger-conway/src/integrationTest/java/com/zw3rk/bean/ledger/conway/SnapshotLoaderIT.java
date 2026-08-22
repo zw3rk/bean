@@ -298,7 +298,10 @@ final class SnapshotLoaderIT {
     RewardParams rp = SnapshotLoader.loadRewardParams(state);
 
     RewardsCalculator.Result result =
-        RewardsCalculator.compute(go, pools, blocks, pots, rp, 20, 86_400, 45_000_000_000_000_000L);
+        RewardsCalculator.compute(
+            // sigma-7b: the snapshot-loaded pots.fees() IS the value this cross-check was proven
+            // byte-exact with; pass it explicitly now that the calculator takes the frozen ssFee.
+            go, pools, blocks, pots, pots.fees(), rp, 20, 86_400, 45_000_000_000_000_000L);
 
     Map<Credential, Long> expected = ru.rewardsByCredential();
     Map<Credential, Long> actual = result.rewards();

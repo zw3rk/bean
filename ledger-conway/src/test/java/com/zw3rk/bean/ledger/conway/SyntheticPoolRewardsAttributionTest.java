@@ -116,7 +116,7 @@ final class SyntheticPoolRewardsAttributionTest {
     Pots pots = new Pots(0L, RESERVES, 1_000_000L);
     RewardParams rp = new RewardParams(Ratio.of(3, 1000), Ratio.of(1, 5), Ratio.of(3, 10), 500L);
     return RewardsCalculator.compute(
-        go, pools, blocks, pots, rp, SLOT_COEFF_INVERSE, EPOCH_LENGTH, MAX_SUPPLY);
+        go, pools, blocks, pots, pots.fees(), rp, SLOT_COEFF_INVERSE, EPOCH_LENGTH, MAX_SUPPLY);
   }
 
   @Test

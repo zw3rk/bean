@@ -133,7 +133,7 @@ final class Regression_led6_unregistered_reward_to_treasury {
     // nesRu convention: deltaTreasury is a +inflow (10), deltaReserves a +outflow (30).
     s.applyRewardUpdate(
         new RewardsCalculator.Result(
-            Map.of(key(0x11), 7L, key(0x22), 13L), 10L, 30L, Map.of()));
+            Map.of(key(0x11), 7L, key(0x22), 13L), 10L, 30L, 0L, Map.of()));
 
     assertEquals(7L, s.rewardBalanceOf(key(0x11)), "registered delegator is credited its reward");
     assertEquals(

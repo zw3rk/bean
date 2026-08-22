@@ -149,6 +149,31 @@ public final class GenesisStakeDistribution {
     long circulating = ShelleyGenesisInjection.parse(shelleyGenesisJson).totalInitialFunds();
     ledgerState.seedRewardParams(rewardParams);
     ledgerState.seedPots(new Pots(0L, maxLovelaceSupply - circulating, 0L));
+    // sigma-7f: the from-genesis path never seeded the poolDeposit pparam (the snapshot path does,
+    // SnapshotLedgerStateFactory), so a pool retirement on a genesis-seeded node refunded NOTHING
+    // at POOLREAP -- the retiring pool's operator credential stayed under-counted by the deposit
+    // (the sigma-5 class, resurfacing on from-genesis networks). Extracted leniently: fixtures and
+    // pared-down geneses without protocolParams.poolDeposit simply leave the refund unseeded, the
+    // pre-sigma-7f behaviour.
+    long poolDeposit = poolDepositOf(shelleyGenesisJson);
+    if (poolDeposit > 0) {
+      ledgerState.seedPoolDeposit(poolDeposit);
+    }
+  }
+
+  /** {@code protocolParams.poolDeposit} from the genesis JSON, or 0 when absent (lenient). */
+  private static long poolDepositOf(String shelleyGenesisJson) {
+    try {
+      Object root = com.zw3rk.bean.diagnostics.json.DiagnosticsJson.parse(shelleyGenesisJson);
+      if (root instanceof java.util.Map<?, ?> m
+          && m.get("protocolParams") instanceof java.util.Map<?, ?> pp
+          && pp.get("poolDeposit") instanceof Number n) {
+        return n.longValue();
+      }
+    } catch (RuntimeException e) {
+      // lenient by design: an unparsable fixture genesis just leaves the refund unseeded
+    }
+    return 0;
   }
 
   /** The genesis staking inputs assembled from the JSON, ready to build the snapshot. */

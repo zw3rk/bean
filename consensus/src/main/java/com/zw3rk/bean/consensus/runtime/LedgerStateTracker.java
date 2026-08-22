@@ -153,6 +153,18 @@ public final class LedgerStateTracker
     this.slotCoeffInverse = slotCoeffInverse;
     this.epochLength = epochLength;
     this.maxSupply = maxSupply;
+    // sigma-7a: the live follow path this tracker drives parses ONLY Babbage+ blocks (in practice
+    // Conway/Dijkstra), and from Babbage cardano-ledger REMOVES the decentralisation parameter at
+    // the pparams level -- the getter is hardwired `ppDG = to (const minBound)`
+    // (Conway/PParams.hs:855, Dijkstra/PParams.hs:417) -- so the reward update's d is 0 REGARDLESS
+    // of what the shelley-genesis JSON carries. musashi's genesis says decentralisationParam = 1
+    // (a create-testnet-data default); un-retired it forced eta = 1 and apparent-performance = 1
+    // for EVERY pool (Rewards.efficiency / apparentPerformance d >= 0.8 caps), erasing the
+    // per-pool block-luck reward variance that orders near-equal pools -- bean's Leios seat table
+    // permuted against the network's and every own vote/cert bit named the wrong seat (sigma-7).
+    // The offline GenesisStakingReplay replays pre-Babbage epochs by driving LedgerState directly
+    // (never through this tracker) and manages d itself per epoch; it is unaffected.
+    ledgerState.setDecentralisation(com.zw3rk.bean.ledger.conway.Ratio.ZERO);
     if (epochs != null) {
       ledgerState.enableJournal(SECURITY_PARAM_K);
     }

@@ -172,6 +172,7 @@ final class Regression_54_MainnetRewardOverflow {
         Map.of(poolHex, pp),
         blocksByPool,
         new Pots(0L, reserves, 0L),
+        0L, // the frozen ssFee (sigma-7b): this fixture accrues no fees
         new RewardParams(RHO, TAU, A0, N_OPT),
         SLOT_COEFF_INVERSE,
         EPOCH_LENGTH,
