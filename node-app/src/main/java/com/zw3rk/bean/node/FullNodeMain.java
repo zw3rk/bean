@@ -77,6 +77,7 @@ import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
 import com.zw3rk.bean.node.leios.LeiosParkFallbackTracker;
 import com.zw3rk.bean.node.leios.LeiosPoolCredentials;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
+import com.zw3rk.bean.node.leios.LeiosSidecarClosures;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LedgerReadGate;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
@@ -2291,28 +2292,18 @@ public final class FullNodeMain {
             return java.util.Optional.ofNullable(demoLeiosStoreRef.get())
                 .flatMap(s -> s.txsFor(slot, ebHash));
           };
-      // #193 (RCA #189) persist-through: when the live fold resolves an adopted RB's anchored EB tx
-      // bodies (below, at RB adoption), write them to the durable sidecar keyed by the RB slot — so
-      // the from-genesis boot re-fold can replay them after a restart instead of dropping the
-      // EB-carried delegations. First-writer-wins per slot (an EB at a slot is immutable), so the
-      // two
-      // fold sinks that share this resolver (UTxO + CertState, wrapped just below) never double
-      // write. Inert when the sidecar is off (non-Leios ⇒ ebTxStore == null ⇒ the bare in-memory
-      // resolver). This is the write half; ebTxStore::get above is the boot read half.
+      // #193 (RCA #189) the live fold's closure resolver: the in-memory sources, the durable
+      // sidecar, and the write-through that keeps the two in step (LeiosSidecarClosures.live).
+      //
+      // The WRITE half is unchanged — resolving an adopted RB's anchored EB tx bodies persists them
+      // keyed by (announce slot, EB hash), so the from-genesis boot re-fold replays them after a
+      // restart instead of dropping the EB-carried delegations; first-writer-wins, so the two fold
+      // sinks sharing this resolver never double-write. The READ half is what was missing: only the
+      // BOOT resolver ever called ebTxStore.get, so every restart re-downloaded the EB history it
+      // already owned and a closure that WAS durable was invisible to the live fold. Inert when the
+      // sidecar is off (non-Leios ⇒ ebTxStore == null ⇒ the bare in-memory resolver).
       final EbFoldingBlockSink.ClosureResolver ebClosure =
-          ebTxStore == null
-              ? ebTxsInMemory
-              : (slot, ebHash) -> {
-                java.util.Optional<java.util.List<byte[]>> resolved =
-                    ebTxsInMemory.resolve(slot, ebHash);
-                resolved.ifPresent(
-                    txs -> {
-                      if (!txs.isEmpty() && !ebTxStore.contains(slot, ebHash)) {
-                        ebTxStore.put(slot, ebHash, txs);
-                      }
-                    });
-                return resolved;
-              };
+          LeiosSidecarClosures.live(ebTxsInMemory, ebTxStore);
       BlockSink foldedUtxoSink = utxoSink;
       // #167/WP7: the CertState/σ tracker needs the SAME EB fold as the UTxO sink — else an
       // EB-carried delegation / pool-reg / stake cert never counts for leadership σ. WP7: the fold
