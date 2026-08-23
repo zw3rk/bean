@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import com.zw3rk.bean.ledger.byron.ByronUtxoReplay;
 import com.zw3rk.bean.node.genesis.ByronGenesis;
+import com.zw3rk.bean.node.genesis.GenesisUtxo;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;

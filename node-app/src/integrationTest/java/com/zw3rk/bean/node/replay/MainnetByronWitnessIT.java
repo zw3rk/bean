@@ -24,6 +24,7 @@ import com.zw3rk.bean.ledger.byron.ByronAddress;
 import com.zw3rk.bean.ledger.byron.ByronTx;
 import com.zw3rk.bean.ledger.byron.ByronWitness;
 import com.zw3rk.bean.node.genesis.ByronGenesis;
+import com.zw3rk.bean.node.genesis.GenesisUtxo;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;

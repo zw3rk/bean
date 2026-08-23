@@ -22,7 +22,6 @@ import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
-import com.zw3rk.bean.node.replay.GenesisUtxo;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Map;

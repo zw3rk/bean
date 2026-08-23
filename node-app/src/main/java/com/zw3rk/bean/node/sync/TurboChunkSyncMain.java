@@ -18,8 +18,8 @@ package com.zw3rk.bean.node.sync;
 
 import com.zw3rk.bean.node.NativeCrypto;
 import com.zw3rk.bean.node.genesis.ByronGenesis;
+import com.zw3rk.bean.node.genesis.GenesisUtxo;
 import com.zw3rk.bean.node.replay.DalekBatchVerifier;
-import com.zw3rk.bean.node.replay.GenesisUtxo;
 import com.zw3rk.bean.node.replay.MultiEraReplay;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.charset.StandardCharsets;

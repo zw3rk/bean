@@ -18,7 +18,7 @@ package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.MemPackTxOut;
-import com.zw3rk.bean.node.replay.GenesisUtxo;
+import com.zw3rk.bean.node.genesis.GenesisUtxo;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.io.IOException;
 import java.lang.foreign.Arena;

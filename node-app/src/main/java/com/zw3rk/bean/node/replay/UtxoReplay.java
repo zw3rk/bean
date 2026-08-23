@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.replay;
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.node.genesis.GenesisUtxo;
 import java.util.List;
 import java.util.Map;
 

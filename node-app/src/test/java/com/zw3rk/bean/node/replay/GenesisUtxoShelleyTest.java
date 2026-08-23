@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.node.genesis.GenesisUtxo;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
