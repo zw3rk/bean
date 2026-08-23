@@ -17,9 +17,9 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -352,7 +352,7 @@ public record CertState(
     for (long i = 0; i < n; i++) {
       r.readArrayHeader();
       Credential c = readCred(r);
-      m.put(c, HexFormat.of().formatHex(bytes(r.readByteString())));
+      m.put(c, HexFormat.of().formatHex(CborSegments.bytes(r.readByteString())));
     }
     return m;
   }
@@ -362,7 +362,7 @@ public record CertState(
     Map<String, Long> m = new HashMap<>();
     for (long i = 0; i < n; i++) {
       r.readArrayHeader();
-      m.put(HexFormat.of().formatHex(bytes(r.readByteString())), r.readUInt());
+      m.put(HexFormat.of().formatHex(CborSegments.bytes(r.readByteString())), r.readUInt());
     }
     return m;
   }
@@ -412,13 +412,10 @@ public record CertState(
 
   private static Credential readCred(CborReader r) {
     int tag = (int) r.readUInt();
-    byte[] hash = bytes(r.readByteString());
+    byte[] hash = CborSegments.bytes(r.readByteString());
     return tag == 2 ? Credential.scriptHash(hash) : Credential.keyHash(hash);
   }
 
-  private static byte[] bytes(MemorySegment segment) {
-    return segment.toArray(ValueLayout.JAVA_BYTE);
-  }
 
   // ---- helpers ------------------------------------------------------------------------------
 

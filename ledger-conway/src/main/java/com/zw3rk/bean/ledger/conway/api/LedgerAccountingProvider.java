@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway.api;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
@@ -40,7 +41,6 @@ import com.zw3rk.bean.ledger.conway.UpdateProposals;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -426,7 +426,7 @@ public final class LedgerAccountingProvider {
     byte[] rawProtocol = readOptionalBytes(r);
     boolean protocolComplete = r.readBool();
     GovRelation relation = readRelation(r);
-    byte[] ledgerCheckpoint = bytes(r.readByteString());
+    byte[] ledgerCheckpoint = CborSegments.bytes(r.readByteString());
     Map<Credential, Long> liveStake = readCredentialLongMap(r);
     Map<Transaction.Input, IncrementalStake.StakeRef> liveIndex = readLiveIndex(r);
     Map<Transaction.Input, Long> liveOutputCoins = readInputLongMap(r, "live-output coins");
@@ -435,7 +435,7 @@ public final class LedgerAccountingProvider {
       throw new IllegalStateException("checkpoint pending treasury donation exceeds signed coin");
     }
     byte[] lastBlockFingerprint = readOptionalBytes(r);
-    byte[] boundaryCheckpoint = bytes(r.readByteString());
+    byte[] boundaryCheckpoint = CborSegments.bytes(r.readByteString());
     Frontier rollbackFloor = decodedCheckpoint.version() == 2 ? frontier : readFrontier(r);
     byte[] preConwayCheckpoint = decodedCheckpoint.version() == 2 ? null : readOptionalBytes(r);
     byte[] genesisSeedCheckpoint = decodedCheckpoint.version() == 2 ? null : readOptionalBytes(r);
@@ -1607,9 +1607,6 @@ public final class LedgerAccountingProvider {
     return new CborReader(MemorySegment.ofArray(value));
   }
 
-  private static byte[] bytes(MemorySegment segment) {
-    return segment.toArray(ValueLayout.JAVA_BYTE);
-  }
 
   private static byte[] copy(byte[] value) {
     return value == null ? null : value.clone();
@@ -1647,7 +1644,7 @@ public final class LedgerAccountingProvider {
   private static ChainIdentity readIdentity(CborReader r) {
     requireArray(r, 4, "chain identity");
     return new ChainIdentity(
-        r.readTextString(), Math.toIntExact(r.readUInt()), r.readUInt(), bytes(r.readByteString()));
+        r.readTextString(), Math.toIntExact(r.readUInt()), r.readUInt(), CborSegments.bytes(r.readByteString()));
   }
 
   private static void writeConfiguration(CborWriter w, Configuration configuration) {
@@ -1691,7 +1688,7 @@ public final class LedgerAccountingProvider {
 
   private static Point readPoint(CborReader r) {
     requireArray(r, 2, "point");
-    return new Point(r.readUInt(), bytes(r.readByteString()));
+    return new Point(r.readUInt(), CborSegments.bytes(r.readByteString()));
   }
 
   private static void writeOptionalBytes(CborWriter w, byte[] value) {
@@ -1710,7 +1707,7 @@ public final class LedgerAccountingProvider {
     if (size != 1) {
       throw new IllegalStateException("optional bytes expected 0 or 1 values, got " + size);
     }
-    return bytes(r.readByteString());
+    return CborSegments.bytes(r.readByteString());
   }
 
   private static void writeStringLongMap(CborWriter w, Map<String, Long> values) {
@@ -1783,7 +1780,7 @@ public final class LedgerAccountingProvider {
     Transaction.Input previous = null;
     for (long i = 0; i < count; i++) {
       requireArray(r, 2, "live-stake input");
-      Transaction.Input input = new Transaction.Input(bytes(r.readByteString()), r.readUInt());
+      Transaction.Input input = new Transaction.Input(CborSegments.bytes(r.readByteString()), r.readUInt());
       if (previous != null && INPUT_ORDER.compare(previous, input) >= 0) {
         throw new IllegalStateException("live-stake inputs are not in strict order");
       }
@@ -1813,7 +1810,7 @@ public final class LedgerAccountingProvider {
     Transaction.Input previous = null;
     for (long i = 0; i < count; i++) {
       requireArray(r, 2, label + " input");
-      Transaction.Input input = new Transaction.Input(bytes(r.readByteString()), r.readUInt());
+      Transaction.Input input = new Transaction.Input(CborSegments.bytes(r.readByteString()), r.readUInt());
       if (previous != null && INPUT_ORDER.compare(previous, input) >= 0) {
         throw new IllegalStateException(label + " inputs are not in strict order");
       }
@@ -1831,7 +1828,7 @@ public final class LedgerAccountingProvider {
 
   private static Credential readCredential(CborReader r) {
     requireArray(r, 2, "credential");
-    return new Credential(r.readBool(), bytes(r.readByteString()));
+    return new Credential(r.readBool(), CborSegments.bytes(r.readByteString()));
   }
 
   private static void writeRelation(CborWriter w, GovRelation relation) {
@@ -1877,7 +1874,7 @@ public final class LedgerAccountingProvider {
 
   private static GovActionId readActionId(CborReader r) {
     requireArray(r, 2, "action id");
-    return new GovActionId(bytes(r.readByteString()), Math.toIntExact(r.readUInt()));
+    return new GovActionId(CborSegments.bytes(r.readByteString()), Math.toIntExact(r.readUInt()));
   }
 
   private static int capacity(long count) {

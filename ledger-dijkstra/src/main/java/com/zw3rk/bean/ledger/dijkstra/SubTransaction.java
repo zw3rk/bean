@@ -17,10 +17,10 @@
 package com.zw3rk.bean.ledger.dijkstra;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -95,7 +95,7 @@ public record SubTransaction(
     long i = 0;
     while (indef ? !r.tryReadBreak() : i < n) {
       i++;
-      byte[] rawSubTransaction = bytes(r.readRawItem());
+      byte[] rawSubTransaction = CborSegments.bytes(r.readRawItem());
       if (!seen.add(HEX.formatHex(rawSubTransaction))) {
         throw new IllegalStateException(
             "duplicate element in sub_transactions (body key 23): it is a nonempty_oset, so every"
@@ -129,13 +129,13 @@ public record SubTransaction(
               + n
               + " elements");
     }
-    byte[] rawBody = bytes(r.readRawItem());
-    byte[] rawWitnessSet = bytes(r.readRawItem());
+    byte[] rawBody = CborSegments.bytes(r.readRawItem());
+    byte[] rawWitnessSet = CborSegments.bytes(r.readRawItem());
     byte[] rawAuxiliaryData = null;
     if (r.peekMajorType() == 7) {
       r.readNull(); // auxiliary_data = nil
     } else {
-      rawAuxiliaryData = bytes(r.readRawItem());
+      rawAuxiliaryData = CborSegments.bytes(r.readRawItem());
     }
     if (r.hasRemaining()) {
       throw new IllegalStateException("trailing bytes after sub_transaction");
@@ -168,9 +168,5 @@ public record SubTransaction(
       }
       return Optional.empty();
     }
-  }
-
-  private static byte[] bytes(MemorySegment segment) {
-    return segment.toArray(ValueLayout.JAVA_BYTE);
   }
 }

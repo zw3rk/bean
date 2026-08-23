@@ -17,9 +17,9 @@
 package com.zw3rk.bean.ledger.byron;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.crypto.Blake2b;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.Optional;
 
 /**
@@ -77,10 +77,10 @@ public record ByronBlock(
     if (tag != 0 && tag != 1) {
       throw new IllegalArgumentException("Byron block tag must be 0 (EBB) or 1 (main), was " + tag);
     }
-    byte[] inner = bytes(r.readRawItem()); // [header, body, extra]
+    byte[] inner = CborSegments.bytes(r.readRawItem()); // [header, body, extra]
     CborReader ir = new CborReader(MemorySegment.ofArray(inner));
     ir.readArrayHeader();
-    byte[] header = bytes(ir.readRawItem());
+    byte[] header = CborSegments.bytes(ir.readRawItem());
 
     // header = [protocolMagic, prevBlock, bodyProof, consensusData, extraData]
     CborReader hr = new CborReader(MemorySegment.ofArray(header));
@@ -88,7 +88,7 @@ public record ByronBlock(
       throw new IllegalArgumentException("Byron header is a 5-field array");
     }
     long protocolMagic = hr.readUInt();
-    byte[] prevHash = bytes(hr.readByteString());
+    byte[] prevHash = CborSegments.bytes(hr.readByteString());
     hr.skipValue(); // bodyProof (main: [txProof, sscProof, dlgProof, updProof]; EBB: a hash)
 
     long epoch;
@@ -106,7 +106,7 @@ public record ByronBlock(
       hr.readArrayHeader(); // slotid = [epoch, slot]
       epoch = hr.readUInt();
       slotInEpoch = hr.readUInt();
-      issuer = Optional.of(bytes(hr.readByteString()));
+      issuer = Optional.of(CborSegments.bytes(hr.readByteString()));
     }
 
     return new ByronBlock(
@@ -122,9 +122,5 @@ public record ByronBlock(
     preimage[1] = (byte) tag; // 0x00 (EBB) or 0x01 (main)
     System.arraycopy(header, 0, preimage, 2, header.length);
     return Blake2b.hash256(preimage);
-  }
-
-  private static byte[] bytes(MemorySegment s) {
-    return s.toArray(ValueLayout.JAVA_BYTE);
   }
 }

@@ -17,8 +17,8 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -282,8 +282,8 @@ public final class UpdateProposals {
     boolean indefinite = m < 0;
     Map<String, ParamsUpdate> byKey = new LinkedHashMap<>();
     for (long j = 0; indefinite ? !r.tryReadBreak() : j < m; j++) {
-      byte[] genesisKeyHash = bytes(r.readByteString());
-      byte[] whole = bytes(r.readRawItem()); // verbatim protocol_param_update
+      byte[] genesisKeyHash = CborSegments.bytes(r.readByteString());
+      byte[] whole = CborSegments.bytes(r.readRawItem()); // verbatim protocol_param_update
       byKey.put(HEX.formatHex(genesisKeyHash), decodeParamsUpdate(whole));
     }
     long targetEpoch = r.readUInt();
@@ -333,7 +333,7 @@ public final class UpdateProposals {
         r.readArrayHeader(); // [0] // [1, bstr]
         long tag = r.readUInt();
         Optional<byte[]> hash =
-            tag == 1 ? Optional.of(bytes(r.readByteString())) : Optional.empty();
+            tag == 1 ? Optional.of(CborSegments.bytes(r.readByteString())) : Optional.empty();
         yield new ParamValue.Nonce(hash, r.copyBytes(start, r.position()));
       }
       case STRUCTURED -> {
@@ -381,9 +381,5 @@ public final class UpdateProposals {
       case 18, 19, 20, 21 -> Kind.STRUCTURED; // cost_models, ex_unit_prices, ex_units
       default -> Kind.STRUCTURED;
     };
-  }
-
-  private static byte[] bytes(MemorySegment seg) {
-    return seg.toArray(ValueLayout.JAVA_BYTE);
   }
 }

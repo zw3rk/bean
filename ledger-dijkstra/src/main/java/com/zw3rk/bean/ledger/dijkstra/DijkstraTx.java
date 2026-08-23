@@ -17,13 +17,13 @@
 package com.zw3rk.bean.ledger.dijkstra;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
@@ -142,8 +142,8 @@ public final class DijkstraTx {
               + n
               + " elements");
     }
-    byte[] rawBody = bytes(r.readRawItem());
-    byte[] rawWitnessSet = bytes(r.readRawItem());
+    byte[] rawBody = CborSegments.bytes(r.readRawItem());
+    byte[] rawWitnessSet = CborSegments.bytes(r.readRawItem());
     if (n == 4) {
       // The 4-element mempool form carries the deprecated is_valid bool; transaction_mempool admits
       // only the `true` shape. Reject is_valid == false — that shape is not an admissible incoming
@@ -161,7 +161,7 @@ public final class DijkstraTx {
     if (r.peekMajorType() == 7) {
       r.readNull(); // auxiliary_data = nil
     } else {
-      rawAuxiliaryData = bytes(r.readRawItem());
+      rawAuxiliaryData = CborSegments.bytes(r.readRawItem());
     }
     if (r.hasRemaining()) {
       throw new IllegalStateException("trailing bytes after transaction");
@@ -284,14 +284,14 @@ public final class DijkstraTx {
                 + " (fee/collateral are the parent's)");
       }
       switch (key) {
-        case KEY_GUARDS -> guards = Optional.of(bytes(r.readRawItem()));
+        case KEY_GUARDS -> guards = Optional.of(CborSegments.bytes(r.readRawItem()));
         case KEY_SUB_TRANSACTIONS -> {
           // sub_transactions (key 23) is valid ONLY at the top level; a sub-tx must not nest.
           if (isSubTransactionBody) {
             throw new IllegalStateException(
                 "sub_transaction_body must not carry nested sub_transactions (key 23)");
           }
-          subTransactions = Optional.of(bytes(r.readRawItem()));
+          subTransactions = Optional.of(CborSegments.bytes(r.readRawItem()));
         }
         case KEY_REQUIRED_TOP_LEVEL_GUARDS -> {
           // required_top_level_guards (key 24) is valid ONLY in a sub_transaction_body.
@@ -300,13 +300,13 @@ public final class DijkstraTx {
                 "transaction_body must not carry required_top_level_guards (key 24) — it is a"
                     + " sub_transaction_body-only key");
           }
-          requiredTopLevelGuards = Optional.of(bytes(r.readRawItem()));
+          requiredTopLevelGuards = Optional.of(CborSegments.bytes(r.readRawItem()));
         }
-        case KEY_DIRECT_DEPOSITS -> directDeposits = Optional.of(bytes(r.readRawItem()));
+        case KEY_DIRECT_DEPOSITS -> directDeposits = Optional.of(CborSegments.bytes(r.readRawItem()));
         case KEY_ACCOUNT_BALANCE_INTERVALS ->
-            accountBalanceIntervals = Optional.of(bytes(r.readRawItem()));
+            accountBalanceIntervals = Optional.of(CborSegments.bytes(r.readRawItem()));
         case KEY_CERTIFICATES -> {
-          byte[] certs = bytes(r.readRawItem());
+          byte[] certs = CborSegments.bytes(r.readRawItem());
           requireNoRemovedCertificateTags(certs);
           sharedPairs.writeUInt(key).writeEncoded(certs);
           sharedCount++;
@@ -314,7 +314,7 @@ public final class DijkstraTx {
         default -> {
           // Any other key (0-22) is Conway-shared (or Conway's strict decoder will reject it as
           // unknown — the same behaviour we want for an out-of-range Dijkstra body key).
-          sharedPairs.writeUInt(key).writeEncoded(bytes(r.readRawItem()));
+          sharedPairs.writeUInt(key).writeEncoded(CborSegments.bytes(r.readRawItem()));
           sharedCount++;
         }
       }
@@ -376,9 +376,5 @@ public final class DijkstraTx {
         }
       }
     }
-  }
-
-  private static byte[] bytes(MemorySegment segment) {
-    return segment.toArray(ValueLayout.JAVA_BYTE);
   }
 }

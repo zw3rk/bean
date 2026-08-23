@@ -17,9 +17,9 @@
 package com.zw3rk.bean.ledger.byron.api;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.ledger.byron.ByronTx;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.List;
 import java.util.Objects;
 
@@ -53,7 +53,7 @@ public final class ByronTransactionProjection {
     CborReader outer = new CborReader(MemorySegment.ofArray(snapshot));
     byte[] raw;
     if (outer.peekMajorType() == 6) {
-      raw = bytes(outer.readCborInCbor());
+      raw = CborSegments.bytes(outer.readCborInCbor());
       if (outer.hasRemaining()) {
         throw new IllegalArgumentException("tag-24 Byron block has trailing bytes");
       }
@@ -99,9 +99,6 @@ public final class ByronTransactionProjection {
     }
   }
 
-  private static byte[] bytes(MemorySegment segment) {
-    return segment.toArray(ValueLayout.JAVA_BYTE);
-  }
 
   /** One projected transaction with input and output vectors in wire order. */
   public record TransactionView(byte[] txId, List<InputReference> inputs, List<Output> outputs) {

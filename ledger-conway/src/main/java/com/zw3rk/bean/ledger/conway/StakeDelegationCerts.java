@@ -19,8 +19,8 @@ package com.zw3rk.bean.ledger.conway;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -428,7 +428,7 @@ public final class StakeDelegationCerts {
             }
             case 2 -> { // (2, stake_credential, pool_keyhash) — delegate
               Credential staker = readCredential(r);
-              byte[] pool = bytes(r.readByteString());
+              byte[] pool = CborSegments.bytes(r.readByteString());
               PoolDelegation d = new PoolDelegation(staker, pool);
               poolDelegations.add(d);
               ordered.add(d);
@@ -436,7 +436,7 @@ public final class StakeDelegationCerts {
             }
             case 10 -> { // (10, stake_credential, pool_keyhash, drep) — delegate (+vote)
               Credential staker = readCredential(r);
-              byte[] pool = bytes(r.readByteString());
+              byte[] pool = CborSegments.bytes(r.readByteString());
               PoolDelegation d = new PoolDelegation(staker, pool);
               poolDelegations.add(d);
               ordered.add(d);
@@ -444,7 +444,7 @@ public final class StakeDelegationCerts {
             }
             case 11 -> { // (11, stake_credential, pool_keyhash, coin) — register + delegate
               Credential staker = readCredential(r);
-              byte[] pool = bytes(r.readByteString());
+              byte[] pool = CborSegments.bytes(r.readByteString());
               long deposit = r.readUInt(); // coin = field 3
               PoolDelegation d = new PoolDelegation(staker, pool);
               registrations.add(staker);
@@ -456,7 +456,7 @@ public final class StakeDelegationCerts {
             }
             case 13 -> { // (13, stake_credential, pool_keyhash, drep, coin) — register + delegate
               Credential staker = readCredential(r);
-              byte[] pool = bytes(r.readByteString());
+              byte[] pool = CborSegments.bytes(r.readByteString());
               PoolDelegation d = new PoolDelegation(staker, pool);
               registrations.add(staker);
               poolDelegations.add(d);
@@ -477,8 +477,8 @@ public final class StakeDelegationCerts {
               read += 3;
             }
             case 3 -> { // (3, operator, vrf, pledge, cost, margin, reward_account, owners, …)
-              byte[] poolId = bytes(r.readByteString()); // operator (= pool id)
-              byte[] vrf = bytes(r.readByteString()); // vrf_keyhash
+              byte[] poolId = CborSegments.bytes(r.readByteString()); // operator (= pool id)
+              byte[] vrf = CborSegments.bytes(r.readByteString()); // vrf_keyhash
               // OPTIONAL leios_key (Leios prototype-2026w30, protocol version ≥ 12 ⇒ Dijkstra).
               // Must be consumed BEFORE pledge or every later field shifts by one; reading pledge
               // positionally here is what wedged the live magic-164 producer for ~58h.
@@ -494,7 +494,7 @@ public final class StakeDelegationCerts {
               // pool
               // registered with — bean's normalised Relay model is lossy), then decode the captured
               // bytes into the model used for P2P ledger-peer discovery.
-              byte[] rawRelays = bytes(r.readRawItem()); // [* relay] (verbatim)
+              byte[] rawRelays = CborSegments.bytes(r.readRawItem()); // [* relay] (verbatim)
               List<Relay> relays =
                   Relay.decodeList(new CborReader(MemorySegment.ofArray(rawRelays)));
               // pool_metadata = [url, hash] / null — captured verbatim too (the StakePoolParams
@@ -503,7 +503,7 @@ public final class StakeDelegationCerts {
               // field index 9 (after the discriminant + 7 params + relays = 9 items consumed), so
               // it
               // is present iff the cert array has more than 9 elements.
-              byte[] rawMetadata = (read + 8 + leiosKeyFields) < n ? bytes(r.readRawItem()) : null;
+              byte[] rawMetadata = (read + 8 + leiosKeyFields) < n ? CborSegments.bytes(r.readRawItem()) : null;
               PoolRegistration p =
                   new PoolRegistration(
                       poolId,
@@ -517,7 +517,7 @@ public final class StakeDelegationCerts {
               read += (rawMetadata != null ? 9 : 8) + leiosKeyFields;
             }
             case 4 -> { // (4, pool_keyhash, epoch_no) — pool retirement
-              byte[] poolId = bytes(r.readByteString());
+              byte[] poolId = CborSegments.bytes(r.readByteString());
               long epoch = r.readUInt();
               PoolRetirement p = new PoolRetirement(poolId, epoch);
               poolRetirements.add(p);
@@ -594,7 +594,7 @@ public final class StakeDelegationCerts {
    * header {@code 0xF…}), else a key credential ({@code 0xE…}).
    */
   private static Credential readRewardAccount(CborReader r) {
-    byte[] addr = bytes(r.readByteString());
+    byte[] addr = CborSegments.bytes(r.readByteString());
     boolean isScript = (addr[0] & 0x10) != 0;
     byte[] hash = new byte[28];
     System.arraycopy(addr, 1, hash, 0, 28);
@@ -610,11 +610,11 @@ public final class StakeDelegationCerts {
     long n = r.readArrayHeader();
     if (n < 0) {
       while (!r.tryReadBreak()) {
-        owners.add(Credential.keyHash(bytes(r.readByteString())));
+        owners.add(Credential.keyHash(CborSegments.bytes(r.readByteString())));
       }
     } else {
       for (long i = 0; i < n; i++) {
-        owners.add(Credential.keyHash(bytes(r.readByteString())));
+        owners.add(Credential.keyHash(CborSegments.bytes(r.readByteString())));
       }
     }
     return owners;
@@ -651,9 +651,5 @@ public final class StakeDelegationCerts {
         entry.run();
       }
     }
-  }
-
-  private static byte[] bytes(MemorySegment seg) {
-    return seg.toArray(ValueLayout.JAVA_BYTE);
   }
 }

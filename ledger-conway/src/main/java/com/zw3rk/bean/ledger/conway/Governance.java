@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
@@ -409,7 +410,7 @@ public final class Governance {
   public static ProposalProcedure decodeProposalProcedure(CborReader r) {
     r.readArrayHeader(); // [deposit, reward_account, gov_action, anchor]
     long deposit = r.readUInt();
-    byte[] rewardAccount = bytes(r.readByteString());
+    byte[] rewardAccount = CborSegments.bytes(r.readByteString());
     GovAction action = decodeGovAction(r);
     Cert.Anchor anchor = readAnchorOrNil(r); // [url, data_hash] / nil — the proposal's rationale
     return new ProposalProcedure(deposit, rewardAccount, action, Optional.ofNullable(anchor));
@@ -470,7 +471,7 @@ public final class Governance {
     switch ((int) tag) {
       case 0 -> {
         Optional<GovActionId> prev = readOptGovActionId(r);
-        byte[] ppUpdate = bytes(r.readRawItem()); // protocol_param_update (raw map)
+        byte[] ppUpdate = CborSegments.bytes(r.readRawItem()); // protocol_param_update (raw map)
         Optional<byte[]> guardrail = readOptBytes(r);
         read += 3;
         action = new GovAction.ParameterChange(prev, ppUpdate, guardrail);
@@ -552,7 +553,7 @@ public final class Governance {
     forEachMapEntry(
         r,
         () -> {
-          accounts.add(bytes(r.readByteString())); // reward_account (key)
+          accounts.add(CborSegments.bytes(r.readByteString())); // reward_account (key)
           long coin = r.readUInt(); // coin (value) — uint64, negative here when ≥ 2^63
           coins.add(coin);
           total[0] = total[0].add(ValueConservation.u64(coin));
@@ -564,7 +565,7 @@ public final class Governance {
   private static Voter decodeVoter(CborReader r) {
     r.readArrayHeader(); // [tag, hash]
     Role role = Role.of(r.readUInt());
-    return new Voter(role, bytes(r.readByteString()));
+    return new Voter(role, CborSegments.bytes(r.readByteString()));
   }
 
   /**
@@ -613,7 +614,7 @@ public final class Governance {
 
   private static GovActionId decodeGovActionId(CborReader r) {
     r.readArrayHeader(); // [transaction_id, index]
-    byte[] txId = bytes(r.readByteString());
+    byte[] txId = CborSegments.bytes(r.readByteString());
     long index = r.readUInt();
     if (index < 0 || index > 0xffff) {
       throw new IllegalStateException("governance action index exceeds uint16: " + index);
@@ -636,7 +637,7 @@ public final class Governance {
       r.readNull();
       return Optional.empty();
     }
-    return Optional.of(bytes(r.readByteString()));
+    return Optional.of(CborSegments.bytes(r.readByteString()));
   }
 
   /**
@@ -649,8 +650,8 @@ public final class Governance {
     String url =
         r.peekMajorType() == 3
             ? r.readTextString()
-            : new String(bytes(r.readByteString()), StandardCharsets.UTF_8);
-    byte[] hash = bytes(r.readByteString());
+            : new String(CborSegments.bytes(r.readByteString()), StandardCharsets.UTF_8);
+    byte[] hash = CborSegments.bytes(r.readByteString());
     return new Cert.Anchor(url, hash);
   }
 
@@ -710,9 +711,5 @@ public final class Governance {
         entry.run();
       }
     }
-  }
-
-  private static byte[] bytes(MemorySegment seg) {
-    return seg.toArray(ValueLayout.JAVA_BYTE);
   }
 }

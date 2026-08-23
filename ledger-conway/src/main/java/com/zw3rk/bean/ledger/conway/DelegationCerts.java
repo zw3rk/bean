@@ -19,8 +19,8 @@ package com.zw3rk.bean.ledger.conway;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -179,12 +179,12 @@ public final class DelegationCerts {
     DRep drep =
         switch (tag) {
           case 0 -> {
-            DRep d = new DRep.Credentialed(Credential.keyHash(bytes(r.readByteString())));
+            DRep d = new DRep.Credentialed(Credential.keyHash(CborSegments.bytes(r.readByteString())));
             read = 2;
             yield d;
           }
           case 1 -> {
-            DRep d = new DRep.Credentialed(Credential.scriptHash(bytes(r.readByteString())));
+            DRep d = new DRep.Credentialed(Credential.scriptHash(CborSegments.bytes(r.readByteString())));
             read = 2;
             yield d;
           }
@@ -236,9 +236,5 @@ public final class DelegationCerts {
         entry.run();
       }
     }
-  }
-
-  private static byte[] bytes(MemorySegment seg) {
-    return seg.toArray(ValueLayout.JAVA_BYTE);
   }
 }

@@ -17,13 +17,13 @@
 package com.zw3rk.bean.ledger.byron;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.Sha3;
 import java.io.ByteArrayOutputStream;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.Optional;
 
 /**
@@ -326,28 +326,28 @@ public final class ByronObft {
     if (tag != 1) {
       return Optional.empty();
     }
-    byte[] inner = bytes(r.readRawItem()); // [header, body, extra]
+    byte[] inner = CborSegments.bytes(r.readRawItem()); // [header, body, extra]
     CborReader ir = new CborReader(MemorySegment.ofArray(inner));
     ir.readArrayHeader();
-    byte[] header = bytes(ir.readRawItem());
+    byte[] header = CborSegments.bytes(ir.readRawItem());
 
     // header = [protocolMagic, prevBlock, bodyProof, consensusData, extraData] — verbatim field
     // bytes
     CborReader hr = new CborReader(MemorySegment.ofArray(header));
     hr.readArrayHeader();
     long headerProtocolMagic = hr.readUInt(); // checked in checkSignatureChain (-27)
-    byte[] prev = bytes(hr.readRawItem());
-    byte[] proof = bytes(hr.readRawItem());
-    byte[] consensus = bytes(hr.readRawItem());
-    byte[] extra = bytes(hr.readRawItem());
+    byte[] prev = CborSegments.bytes(hr.readRawItem());
+    byte[] proof = CborSegments.bytes(hr.readRawItem());
+    byte[] consensus = CborSegments.bytes(hr.readRawItem());
+    byte[] extra = CborSegments.bytes(hr.readRawItem());
 
     // consensusData = [slotid, genesisKey, difficulty, blocksig]. The second field is the genesis
     // key this header claims to be led by — not the delegate, which comes from the certificate.
     CborReader cr = new CborReader(MemorySegment.ofArray(consensus));
     cr.readArrayHeader();
-    byte[] slot = bytes(cr.readRawItem()); // verbatim slotid (for the to-sign)
-    byte[] headerGenesisKey = bytes(cr.readByteString());
-    byte[] difficulty = bytes(cr.readRawItem());
+    byte[] slot = CborSegments.bytes(cr.readRawItem()); // verbatim slotid (for the to-sign)
+    byte[] headerGenesisKey = CborSegments.bytes(cr.readByteString());
+    byte[] difficulty = CborSegments.bytes(cr.readRawItem());
     Optional<BlockSignature> sig = readHeavyweightSignature(cr);
     if (sig.isEmpty()) {
       return Optional.empty(); // only heavyweight delegation ([2, …]) occurs on real Byron chains
@@ -404,10 +404,10 @@ public final class ByronObft {
     cr.readArrayHeader(); // dlgsig = [dlg, signature]
     cr.readArrayHeader(); // dlg = [epoch, issuer, delegate, certificate]
     long epoch = cr.readUInt();
-    byte[] issuer = bytes(cr.readByteString());
-    byte[] delegate = bytes(cr.readByteString());
-    byte[] cert = bytes(cr.readByteString());
-    byte[] signature = bytes(cr.readByteString());
+    byte[] issuer = CborSegments.bytes(cr.readByteString());
+    byte[] delegate = CborSegments.bytes(cr.readByteString());
+    byte[] cert = CborSegments.bytes(cr.readByteString());
+    byte[] signature = CborSegments.bytes(cr.readByteString());
     return Optional.of(new BlockSignature(epoch, issuer, delegate, cert, signature));
   }
 
@@ -434,9 +434,5 @@ public final class ByronObft {
       out.writeBytes(p);
     }
     return out.toByteArray();
-  }
-
-  private static byte[] bytes(MemorySegment s) {
-    return s.toArray(ValueLayout.JAVA_BYTE);
   }
 }

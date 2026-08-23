@@ -17,12 +17,12 @@
 package com.zw3rk.bean.ledger.conway.api;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.IncrementalStake;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HashMap;
@@ -62,8 +62,8 @@ final class LedgerAccountingCheckpointCodec {
       throw new IllegalStateException(
           "unsupported accounting provider checkpoint version: " + version);
     }
-    byte[] payload = bytes(reader.readByteString());
-    byte[] claimedHash = bytes(reader.readByteString());
+    byte[] payload = CborSegments.bytes(reader.readByteString());
+    byte[] claimedHash = CborSegments.bytes(reader.readByteString());
     requireConsumed(reader, "accounting provider checkpoint");
     if (!MessageDigest.isEqual(claimedHash, sha256(payload))) {
       throw new IllegalStateException("accounting provider checkpoint payload hash mismatch");
@@ -140,9 +140,6 @@ final class LedgerAccountingCheckpointCodec {
     }
   }
 
-  private static byte[] bytes(MemorySegment segment) {
-    return segment.toArray(ValueLayout.JAVA_BYTE);
-  }
 
   private static void requireArray(CborReader reader, long expected, String label) {
     long actual = reader.readArrayHeader();

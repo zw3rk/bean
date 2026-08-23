@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import com.zw3rk.bean.ledger.byron.ByronGenesisUtxo;
 import com.zw3rk.bean.ledger.byron.ByronTx;
@@ -26,7 +27,6 @@ import com.zw3rk.bean.ledger.conway.ValueConservation;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.Witnessing;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -228,7 +228,7 @@ public final class MultiEraReplay {
     if (arm < 2) {
       return byronRaw != null
           ? byronRaw
-          : bytes(seg); // Byron — carried as-is (ByronTx needs byte[])
+          : CborSegments.bytes(seg); // Byron — carried as-is (ByronTx needs byte[])
     }
     boolean preConway = arm < 7;
     long n = r.readArrayHeader(); // [header, bodies, witnessSets, aux, invalid?]
@@ -588,9 +588,5 @@ public final class MultiEraReplay {
    */
   public long danglingInputs() {
     return danglingInputs;
-  }
-
-  private static byte[] bytes(MemorySegment s) {
-    return s.toArray(ValueLayout.JAVA_BYTE);
   }
 }

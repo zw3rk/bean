@@ -18,10 +18,10 @@ package com.zw3rk.bean.ledger.byron;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.crypto.Blake2b;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -78,10 +78,10 @@ public record ByronTx(
     if (tag != 1) {
       throw new CborException("not a Byron block: era tag " + Long.toUnsignedString(tag));
     }
-    CborReader ir = new CborReader(MemorySegment.ofArray(bytes(r.readRawItem())));
+    CborReader ir = new CborReader(MemorySegment.ofArray(CborSegments.bytes(r.readRawItem())));
     ir.readArrayHeader(); // [header, body, extra]
     ir.readRawItem(); // header
-    CborReader br = new CborReader(MemorySegment.ofArray(bytes(ir.readRawItem())));
+    CborReader br = new CborReader(MemorySegment.ofArray(CborSegments.bytes(ir.readRawItem())));
     br.readArrayHeader(); // body = [txPayload, ssc, dlg, upd]
 
     List<ByronTx> txs = new ArrayList<>();
@@ -89,8 +89,8 @@ public record ByronTx(
         br,
         () -> {
           br.readArrayHeader(); // [tx, witnesses]
-          byte[] txBytes = bytes(br.readRawItem());
-          List<ByronWitness> witnesses = decodeWitnesses(bytes(br.readRawItem()));
+          byte[] txBytes = CborSegments.bytes(br.readRawItem());
+          List<ByronWitness> witnesses = decodeWitnesses(CborSegments.bytes(br.readRawItem()));
           txs.add(decodeTx(txBytes, witnesses));
         });
     return txs;
@@ -111,10 +111,10 @@ public record ByronTx(
           if (tag == 0 || tag == 2) {
             // readCborInCbor enforces the #6.24 tag; reading the tag and discarding its value would
             // accept any tag at all on the witness envelope.
-            CborReader ir = new CborReader(MemorySegment.ofArray(bytes(wr.readCborInCbor())));
+            CborReader ir = new CborReader(MemorySegment.ofArray(CborSegments.bytes(wr.readCborInCbor())));
             ir.readArrayHeader(); // [key, sig]
-            byte[] key = bytes(ir.readByteString());
-            byte[] sig = bytes(ir.readByteString());
+            byte[] key = CborSegments.bytes(ir.readByteString());
+            byte[] sig = CborSegments.bytes(ir.readByteString());
             witnesses.add(new ByronWitness(tag == 2, key, sig));
           } else {
             wr.readRawItem(); // script/unknown witness forms (not on the real chain) — skip
@@ -138,9 +138,9 @@ public record ByronTx(
           if (tag == 0) {
             // readCborInCbor enforces the #6.24 tag on the input envelope (it was previously read
             // and discarded, so any tag passed).
-            CborReader er = new CborReader(MemorySegment.ofArray(bytes(tr.readCborInCbor())));
+            CborReader er = new CborReader(MemorySegment.ofArray(CborSegments.bytes(tr.readCborInCbor())));
             er.readArrayHeader(); // [txid, index]
-            byte[] inputTxId = bytes(er.readByteString());
+            byte[] inputTxId = CborSegments.bytes(er.readByteString());
             // Byron's txin index is a u32 (see the CDDL above); an unbounded read would accept an
             // index no Byron transaction can carry and silently widen the UTxO key domain.
             long index = new StrictCborReader(er).readUInt32Exact();
@@ -155,7 +155,7 @@ public record ByronTx(
         tr,
         () -> {
           tr.readArrayHeader(); // txout = [address, coin]
-          byte[] address = bytes(tr.readRawItem()); // verbatim Byron address item
+          byte[] address = CborSegments.bytes(tr.readRawItem()); // verbatim Byron address item
           long coin = tr.readUInt();
           outputs.add(new Output(address, coin));
         });
@@ -175,9 +175,5 @@ public record ByronTx(
         each.run();
       }
     }
-  }
-
-  private static byte[] bytes(MemorySegment s) {
-    return s.toArray(ValueLayout.JAVA_BYTE);
   }
 }

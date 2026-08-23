@@ -17,8 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
+import com.zw3rk.bean.cbor.CborSegments;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -33,13 +32,6 @@ import java.util.Set;
 final class ConwayCbor {
 
   private ConwayCbor() {}
-
-  /**
-   * Materialise a {@link MemorySegment} as a {@code byte[]} (the decoders' verbatim-bytes helper).
-   */
-  static byte[] bytes(MemorySegment segment) {
-    return segment.toArray(ValueLayout.JAVA_BYTE);
-  }
 
   @FunctionalInterface
   interface ItemReader {
@@ -162,7 +154,7 @@ final class ConwayCbor {
       // Unsigned: readUInt reports a uint64 ≥ 2^63 as a negative long (upstream's decodeWord).
       throw new IllegalStateException("unknown credential type " + Long.toUnsignedString(type));
     }
-    Credential credential = new Credential(type == 1, bytes(r.readByteString()));
+    Credential credential = new Credential(type == 1, CborSegments.bytes(r.readByteString()));
     if (n < 0) {
       if (!r.tryReadBreak()) {
         throw new IllegalStateException("credential array carries excess terms");
@@ -233,11 +225,11 @@ final class ConwayCbor {
     long n = r.readMapHeader();
     if (n < 0) {
       while (!r.tryReadBreak()) {
-        entry.read(bytes(r.readByteString()));
+        entry.read(CborSegments.bytes(r.readByteString()));
       }
     } else {
       for (long i = 0; i < n; i++) {
-        entry.read(bytes(r.readByteString()));
+        entry.read(CborSegments.bytes(r.readByteString()));
       }
     }
   }

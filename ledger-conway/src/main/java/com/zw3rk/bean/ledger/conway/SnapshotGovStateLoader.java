@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
@@ -148,7 +149,7 @@ public final class SnapshotGovStateLoader {
     forEachMapEntry(r, () -> dRepExpiry.put(readCredential(r), decodeDRepStateExpiry(r)));
     Map<Credential, Long> poolStakes = new LinkedHashMap<>();
     forEachMapEntry(
-        r, () -> poolStakes.put(Credential.keyHash(bytes(r.readByteString())), r.readUInt()));
+        r, () -> poolStakes.put(Credential.keyHash(CborSegments.bytes(r.readByteString())), r.readUInt()));
     // (RatifyState — dRepPulsingState's 2nd element — is not read; its inputs we recompute.)
 
     return new SnapshotGovState(
@@ -210,8 +211,8 @@ public final class SnapshotGovStateLoader {
     int tag = (int) r.readUInt();
     DRep drep =
         switch (tag) {
-          case 0 -> new DRep.Credentialed(Credential.keyHash(bytes(r.readByteString())));
-          case 1 -> new DRep.Credentialed(Credential.scriptHash(bytes(r.readByteString())));
+          case 0 -> new DRep.Credentialed(Credential.keyHash(CborSegments.bytes(r.readByteString())));
+          case 1 -> new DRep.Credentialed(Credential.scriptHash(CborSegments.bytes(r.readByteString())));
           case 2 -> new DRep.Abstain();
           case 3 -> new DRep.NoConfidence();
           default -> throw new IllegalStateException("unknown drep tag " + tag);
@@ -296,7 +297,7 @@ public final class SnapshotGovStateLoader {
     forEachMapEntry(
         r,
         () -> {
-          byte[] poolKeyHash = bytes(r.readByteString());
+          byte[] poolKeyHash = CborSegments.bytes(r.readByteString());
           Vote vote = Vote.of(r.readUInt());
           out.put(new Voter(Role.POOL_KEY, poolKeyHash), vote);
         });
@@ -305,7 +306,7 @@ public final class SnapshotGovStateLoader {
   /** {@code gov_action_id = [transaction_id, index]}. */
   private static GovActionId decodeGovActionId(CborReader r) {
     r.readArrayHeader();
-    byte[] txId = bytes(r.readByteString());
+    byte[] txId = CborSegments.bytes(r.readByteString());
     int index = (int) r.readUInt();
     return new GovActionId(txId, index);
   }
@@ -458,9 +459,5 @@ public final class SnapshotGovStateLoader {
         entry.run();
       }
     }
-  }
-
-  private static byte[] bytes(MemorySegment seg) {
-    return seg.toArray(ValueLayout.JAVA_BYTE);
   }
 }

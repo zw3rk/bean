@@ -17,9 +17,9 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -155,16 +155,16 @@ public final class LedgerSnapshot {
     if (version != 1 && version != 2 && version != 3) {
       throw new IllegalStateException("unknown ledger-snapshot version " + version);
     }
-    LedgerPoint tip = new LedgerPoint(r.readUInt(), bytes(r.readByteString()));
+    LedgerPoint tip = new LedgerPoint(r.readUInt(), CborSegments.bytes(r.readByteString()));
     long count = r.readArrayHeader();
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>((int) (count / 0.75f) + 1);
     for (long i = 0; i < count; i++) {
       r.readArrayHeader(); // [txId, index, coin, credTag, credHash, assets]
-      byte[] txId = bytes(r.readByteString());
+      byte[] txId = CborSegments.bytes(r.readByteString());
       long index = r.readUInt();
       long coin = r.readUInt();
       int credTag = (int) r.readUInt();
-      byte[] credHash = bytes(r.readByteString());
+      byte[] credHash = CborSegments.bytes(r.readByteString());
       Credential cred =
           switch (credTag) {
             case 0 -> null;
@@ -176,7 +176,7 @@ public final class LedgerSnapshot {
       Map<AssetId, BigInteger> assets = new HashMap<>();
       for (long j = 0; j < assetCount; j++) {
         r.readArrayHeader(); // [policy, name, quantity]
-        AssetId asset = new AssetId(bytes(r.readByteString()), bytes(r.readByteString()));
+        AssetId asset = new AssetId(CborSegments.bytes(r.readByteString()), CborSegments.bytes(r.readByteString()));
         assets.put(
             asset, r.readBigInteger()); // unsigned: snapshot quantities span the uint64 range
       }
@@ -196,8 +196,8 @@ public final class LedgerSnapshot {
   private static UtxoEntry readEntryV2(CborReader r, long coin, Credential cred, MultiAsset ma) {
     r.readArrayHeader(); // [tag, cbor, hash, size]
     int tag = (int) r.readUInt();
-    byte[] scriptCbor = bytes(r.readByteString());
-    byte[] scriptHash = bytes(r.readByteString());
+    byte[] scriptCbor = CborSegments.bytes(r.readByteString());
+    byte[] scriptHash = CborSegments.bytes(r.readByteString());
     int size = (int) r.readUInt();
     return switch (tag) {
       case 0 -> new UtxoEntry(coin, cred, ma);
@@ -229,8 +229,8 @@ public final class LedgerSnapshot {
       throw new IllegalStateException("invalid payment-address snapshot tuple");
     }
     int tag = (int) r.readUInt();
-    byte[] rootOrRaw = bytes(r.readByteString());
-    byte[] attributes = bytes(r.readByteString());
+    byte[] rootOrRaw = CborSegments.bytes(r.readByteString());
+    byte[] attributes = CborSegments.bytes(r.readByteString());
     int addressType = (int) r.readUInt();
     int networkId = (int) r.readUInt();
     return switch (tag) {
@@ -271,9 +271,5 @@ public final class LedgerSnapshot {
       Map.Entry<AssetId, BigInteger> a, Map.Entry<AssetId, BigInteger> b) {
     int c = Arrays.compareUnsigned(a.getKey().policyId(), b.getKey().policyId());
     return c != 0 ? c : Arrays.compareUnsigned(a.getKey().assetName(), b.getKey().assetName());
-  }
-
-  private static byte[] bytes(MemorySegment segment) {
-    return segment.toArray(ValueLayout.JAVA_BYTE);
   }
 }
