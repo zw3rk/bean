@@ -112,25 +112,26 @@ final class RelayClientWiring {
             .start(
                 () ->
                     RelayUpstreamClient.serve(
-                        dialHost,
-                        port,
-                        magic,
-                        authSecret,
-                        cert,
-                        backfillReader,
-                        new N2nDuplex.TxSide(
-                            new MempoolTxProvider(mempool), new MempoolTxConsumer(mempool)),
-                        () -> true,
-                        5_000,
-                        // A2: instrument the relay egress so a relay pulling our forged block
-                        // records
-                        // RELAY_EGRESS announce/pull timings (forge-diffusion relay_* columns).
-                        diffusion,
-                        // P3.2 (6.3): the egress-health status this serve loop keeps current.
-                        egressStatus,
-                        // SW-2 (#172): push each forged block over this authenticated duplex
-                        // (flag-gated).
-                        pushSource));
+                        new RelayUpstreamClient.ServeSpec(
+                            dialHost,
+                            port,
+                            magic,
+                            authSecret,
+                            cert,
+                            backfillReader,
+                            new N2nDuplex.TxSide(
+                                new MempoolTxProvider(mempool), new MempoolTxConsumer(mempool)),
+                            () -> true,
+                            5_000,
+                            // A2: instrument the relay egress so a relay pulling our forged block
+                            // records
+                            // RELAY_EGRESS announce/pull timings (forge-diffusion relay_* columns).
+                            diffusion,
+                            // P3.2 (6.3): the egress-health status this serve loop keeps current.
+                            egressStatus,
+                            // SW-2 (#172): push each forged block over this authenticated duplex
+                            // (flag-gated).
+                            pushSource)));
         System.out.printf("📤 topology (i): dialing relay %s — serving our chain%n", relay);
       } catch (RuntimeException badRelay) {
         System.err.printf(

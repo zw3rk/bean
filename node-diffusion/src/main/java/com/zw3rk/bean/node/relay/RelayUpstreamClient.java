@@ -172,30 +172,30 @@ public final class RelayUpstreamClient {
       RelayEgressStatus status) {
     // Back-compat: no block-push source wired ⇒ no SW-2 push (legacy callers / tests).
     serve(
-        relayHost,
-        relayPort,
-        networkMagic,
-        authSecret,
-        cert,
-        chainToServe,
-        transactions,
-        running,
-        reconnectBackoffMillis,
-        diffusion,
-        status,
-        null);
+        new ServeSpec(
+            relayHost,
+            relayPort,
+            networkMagic,
+            authSecret,
+            cert,
+            chainToServe,
+            transactions,
+            running,
+            reconnectBackoffMillis,
+            diffusion,
+            status,
+            null));
   }
 
   /**
-   * As the egress-status overload above, plus the SW-2 (#172) trusted forge-time block PUSH: when
-   * {@code pushSource} is non-null AND the {@code bean.relay.blockPush} flag is on, a {@link
-   * RelayBlockPushClient} runs on this <em>authenticated</em> duplex and pushes each forged block
-   * to the relay the instant it is forged — cutting the producer→relay first hop from a
-   * RollForward-announce + BlockFetch pull to ~one-way. The push rides the same one opaque anycast
-   * connection (no fleet knowledge), and the relay's pull follow stays the correctness backstop. A
-   * {@code null} source (or the flag off) keeps the pure pull behaviour byte-for-byte.
+   * Parameter object for {@link #serve(ServeSpec)}. It replaces a 12-parameter positional
+   * signature (TEL-1 in the 2026-08-23 code-quality review), where the shorter overloads above
+   * each telescoped into the next by appending one more default. The overloads now build this
+   * record with their defaults and delegate here; {@code serve} destructures the components back
+   * into identically-named locals at the top of the method, so its body is byte-for-byte
+   * unchanged.
    */
-  public static void serve(
+  public record ServeSpec(
       String relayHost,
       int relayPort,
       long networkMagic,
@@ -207,7 +207,31 @@ public final class RelayUpstreamClient {
       long reconnectBackoffMillis,
       DiffusionObserver diffusion,
       RelayEgressStatus status,
-      RelayBlockPushClient.BlockSource pushSource) {
+      RelayBlockPushClient.BlockSource pushSource) {}
+
+  /**
+   * As the egress-status overload above, plus the SW-2 (#172) trusted forge-time block PUSH: when
+   * {@code pushSource} is non-null AND the {@code bean.relay.blockPush} flag is on, a {@link
+   * RelayBlockPushClient} runs on this <em>authenticated</em> duplex and pushes each forged block
+   * to the relay the instant it is forged — cutting the producer→relay first hop from a
+   * RollForward-announce + BlockFetch pull to ~one-way. The push rides the same one opaque anycast
+   * connection (no fleet knowledge), and the relay's pull follow stays the correctness backstop. A
+   * {@code null} source (or the flag off) keeps the pure pull behaviour byte-for-byte.
+   */
+  public static void serve(ServeSpec spec) {
+    var relayHost = spec.relayHost();
+    var relayPort = spec.relayPort();
+    var networkMagic = spec.networkMagic();
+    var authSecret = spec.authSecret();
+    var cert = spec.cert();
+    var chainToServe = spec.chainToServe();
+    var transactions = spec.transactions();
+    var running = spec.running();
+    var reconnectBackoffMillis = spec.reconnectBackoffMillis();
+    var diffusion = spec.diffusion();
+    var status = spec.status();
+    var pushSource = spec.pushSource();
+
     // A2: wrap the served reader so the relay egress feeds RELAY_EGRESS announce/pull timings. NOOP
     // diffusion ⇒ the wrap is inert (no recording) but still transparent, so the legacy overload is
     // byte-for-byte unchanged behaviour.
