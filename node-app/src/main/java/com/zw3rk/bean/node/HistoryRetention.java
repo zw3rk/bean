@@ -34,6 +34,9 @@ import java.util.function.LongSupplier;
  */
 public final class HistoryRetention {
 
+  private static final System.Logger LOG =
+      System.getLogger(HistoryRetention.class.getName());
+
   private HistoryRetention() {}
 
   /**
@@ -110,7 +113,9 @@ public final class HistoryRetention {
       LongSupplier safeCheckpointSlot,
       BooleanSupplier running) {
     if (policy.archival()) {
-      System.out.println("📦 history retention: archival (keeping the full settled chain)");
+      LOG.log(
+          System.Logger.Level.INFO,
+          "📦 history retention: archival (keeping the full settled chain)");
       return null;
     }
     System.out.printf(

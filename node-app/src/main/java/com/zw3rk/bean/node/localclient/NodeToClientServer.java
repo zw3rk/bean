@@ -54,6 +54,9 @@ import java.util.concurrent.Semaphore;
  */
 public final class NodeToClientServer implements AutoCloseable {
 
+  private static final System.Logger LOG =
+      System.getLogger(NodeToClientServer.class.getName());
+
   /** N2C mini-protocol ids. */
   private static final int HANDSHAKE = 0;
 
@@ -142,7 +145,8 @@ public final class NodeToClientServer implements AutoCloseable {
     } catch (UnsupportedOperationException noPosix) {
       // A filesystem without POSIX permissions (e.g. Windows): there is no owner-only bit to set,
       // and this is not the Unix multi-user exposure the 0600 guards against. Log and continue.
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "n2c: filesystem has no POSIX permissions on " + socketPath + " — 0600 not applied");
     } catch (IOException e) {
       // AR4-12: FAIL CLOSED. N2C is unauthenticated (STOR-5/MUX-8); a POSIX filesystem that
@@ -180,12 +184,14 @@ public final class NodeToClientServer implements AutoCloseable {
         if (!running || !serverChannel.isOpen()) {
           return; // intentional shutdown
         }
-        System.err.println("n2c: accept failed, continuing to listen: " + e);
+        LOG.log(System.Logger.Level.WARNING, "n2c: accept failed, continuing to listen: " + e);
         continue;
       }
       // STOR-5: bound concurrent connections; refuse (close) beyond the cap.
       if (!connectionSlots.tryAcquire()) {
-        System.err.println("n2c: at connection cap (" + MAX_CONNECTIONS + "), refusing client");
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "n2c: at connection cap (" + MAX_CONNECTIONS + "), refusing client");
         try {
           channel.close();
         } catch (IOException ignored) {
@@ -284,7 +290,8 @@ public final class NodeToClientServer implements AutoCloseable {
       // no
       // stack trace — a client repeatedly connecting and sending garbage must not flood the log
       // (STOR-13/MUX-9).
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "n2c: client connection dropped: "
               + (dropped.getMessage() != null ? dropped.getMessage() : dropped));
     } catch (InterruptedException interrupted) {
@@ -312,7 +319,9 @@ public final class NodeToClientServer implements AutoCloseable {
     try {
       standaloneTx = GenTx.extractStandaloneTx(genTx);
     } catch (RuntimeException malformed) {
-      System.err.println("📥 [n2c-submit] REJECTED (malformed GenTx): " + malformed.getMessage());
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "📥 [n2c-submit] REJECTED (malformed GenTx): " + malformed.getMessage());
       return LocalTxSubmitHandler.Verdict.reject(
           new CborWriter().writeText("malformed GenTx: " + malformed.getMessage()).toByteArray());
     }
@@ -338,7 +347,7 @@ public final class NodeToClientServer implements AutoCloseable {
     // Log the verdict — until this was added, a client-submitted tx that bean rejected left NO
     // trace
     // in the node log, so an operator could not see why `cardano-cli transaction submit` failed.
-    System.err.println("📥 [n2c-submit] REJECTED: " + rejected.reason());
+    LOG.log(System.Logger.Level.WARNING, "📥 [n2c-submit] REJECTED: " + rejected.reason());
     // #42(B): the reject reason is the era's ApplyTxErr, which cardano-cli decodes as a
     // HardForkApplyTxErr. When the mempool surfaced a structured Conway error (e.g. BadInputsUTxO),
     // emit the real wire form so the client can decode it; otherwise fall back to the legacy text

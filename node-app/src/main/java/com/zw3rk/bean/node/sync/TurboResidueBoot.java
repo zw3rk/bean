@@ -65,6 +65,8 @@ import java.util.Map;
  */
 public final class TurboResidueBoot {
 
+  private static final System.Logger LOG = System.getLogger(TurboResidueBoot.class.getName());
+
   private TurboResidueBoot() {}
 
   /** Whether the opt-in flag is set ({@code BEAN_TURBO_RESIDUE=1}/{@code true}). */
@@ -111,7 +113,8 @@ public final class TurboResidueBoot {
       return; // the multi-peer follow is handled by maybeRunMultiPeer (writes the nonce checkpoint)
     }
     if (!(snapshotUtxo instanceof SnapshotUtxoLsm lsm) || headerMonitor == null) {
-      System.out.println(
+      LOG.log(
+          System.Logger.Level.INFO,
           "[turbo-residue] no LSM UTxO / header monitor to advance — skipping (the follower catches"
               + " up serially)");
       return;
@@ -125,7 +128,8 @@ public final class TurboResidueBoot {
           .ifPresentOrElse(
               replay::useBatchVerifier,
               () ->
-                  System.out.println(
+                  LOG.log(
+                      System.Logger.Level.INFO,
                       "[turbo-residue] dalek batch lib absent — witnesses verify per-signature"
                           + " (slower; run make ed25519-batch-lib)"));
       ResidueLedgerStore store =
@@ -148,7 +152,8 @@ public final class TurboResidueBoot {
           snapshotPoint.slotNo(), targetHost, targetPort, securityParam);
       new TurboResidueCatchUp(cfg).run(store, snapshotPoint);
     } catch (RuntimeException e) {
-      System.out.println(
+      LOG.log(
+          System.Logger.Level.INFO,
           "[turbo-residue] catch-up aborted (" + e.getMessage() + ") — the follower takes over");
     }
   }
@@ -200,13 +205,15 @@ public final class TurboResidueBoot {
       return; // no peers to bulk-fetch from
     }
     if (!(snapshotUtxo instanceof SnapshotUtxoLsm lsm)) {
-      System.out.println(
+      LOG.log(
+          System.Logger.Level.INFO,
           "[turbo-residue] no LSM UTxO to advance — skipping (the follower catches up serially)");
       return;
     }
     List<FromGenesisSync.Peer> fetchPeers = parsePeers(peers);
     if (fetchPeers.isEmpty()) {
-      System.out.println("[turbo-residue] no parseable peers for the bulk fetch — skipping");
+      LOG.log(
+          System.Logger.Level.INFO, "[turbo-residue] no parseable peers for the bulk fetch — skipping");
       return;
     }
     try {
@@ -215,7 +222,8 @@ public final class TurboResidueBoot {
           .ifPresentOrElse(
               replay::useBatchVerifier,
               () ->
-                  System.out.println(
+                  LOG.log(
+                      System.Logger.Level.INFO,
                       "[turbo-residue] dalek batch lib absent — witnesses verify per-signature"
                           + " (slower; run make ed25519-batch-lib)"));
       // The multi-peer nonce is NOT folded during the store (unlike single-peer's HeaderMonitor):
@@ -239,7 +247,8 @@ public final class TurboResidueBoot {
       writeMultiPeerNonceCheckpoint(
           chainDb, dbDir, network, securityParam, snapshotStateBytes, snapshotPoint.hash());
     } catch (RuntimeException e) {
-      System.out.println(
+      LOG.log(
+          System.Logger.Level.INFO,
           "[turbo-residue] multi-peer catch-up aborted ("
               + e.getMessage()
               + ") — the follower takes over");

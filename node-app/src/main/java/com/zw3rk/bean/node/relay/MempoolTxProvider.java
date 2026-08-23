@@ -57,6 +57,8 @@ import java.util.function.BooleanSupplier;
  */
 public final class MempoolTxProvider implements TxProvider {
 
+  private static final System.Logger LOG = System.getLogger(MempoolTxProvider.class.getName());
+
   private static final HexFormat HEX = HexFormat.of();
 
   // LF-7 (#186): one-shot diffusion trace, sharing the mempool trace toggle
@@ -174,7 +176,8 @@ public final class MempoolTxProvider implements TxProvider {
     announced.retainAll(live);
     if (TRACE && out.isEmpty() && withheld > 0 && !warnedWithheld) {
       warnedWithheld = true;
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "[mempool-diffuse] withholding "
               + withheld
               + " relayed tx(s): relaxed mempool (no full validation) — only local-origin (N2C) txs"

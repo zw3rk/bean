@@ -69,6 +69,8 @@ import java.util.Optional;
  */
 public final class ReplayBenchmarkMain {
 
+  private static final System.Logger LOG = System.getLogger(ReplayBenchmarkMain.class.getName());
+
   private ReplayBenchmarkMain() {}
 
   /** Which validation layers run during the replay. */
@@ -239,7 +241,8 @@ public final class ReplayBenchmarkMain {
       }
     }
     if (snapshot == null || corpusDir == null) {
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "usage: replayBench --snapshot <dir> --corpus <dir> [--validate none|monitor|enforce]"
               + " [--mempool on|off] [--runs N] [--network <net>] [--out <metrics.json>]"
               + " [--utxo-cache <dir>]");
@@ -249,9 +252,9 @@ public final class ReplayBenchmarkMain {
     String json = run(snapshot, corpusDir, network, validate, mempoolOn, runs, utxoCache);
     if (out != null) {
       Files.writeString(out, json + "\n", StandardCharsets.UTF_8);
-      System.out.println("📊 wrote metrics to " + out);
+      LOG.log(System.Logger.Level.INFO, "📊 wrote metrics to " + out);
     } else {
-      System.out.println(json);
+      LOG.log(System.Logger.Level.INFO, json);
     }
   }
 
@@ -296,7 +299,9 @@ public final class ReplayBenchmarkMain {
         seedGovState =
             SnapshotGovStateLoader.decode(SnapshotLoader.rawConwayGovState(stateBytes)).govState();
       } catch (RuntimeException e) {
-        System.err.println("replay: no seed gov-state (vote checks will defer): " + e);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "replay: no seed gov-state (vote checks will defer): " + e);
         seedGovState = GovState.EMPTY;
       }
 

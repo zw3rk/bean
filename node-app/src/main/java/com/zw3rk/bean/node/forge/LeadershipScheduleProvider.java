@@ -65,6 +65,9 @@ import java.util.function.LongFunction;
  */
 public final class LeadershipScheduleProvider {
 
+  private static final System.Logger LOG =
+      System.getLogger(LeadershipScheduleProvider.class.getName());
+
   private final EpochSchedule epochs;
   private final Ratio activeSlotCoeff;
   private final long stabilityWindow;
@@ -337,7 +340,8 @@ public final class LeadershipScheduleProvider {
                 }
               } catch (RuntimeException e) {
                 result = BuildResult.FAILED;
-                System.err.println(
+                LOG.log(
+                    System.Logger.Level.WARNING,
                     "leadership-schedule: build for epoch " + epoch + " failed: " + e);
               } finally {
                 // Clear the in-flight flag so a still-unready epoch (η/σ pending) is retried next
@@ -383,7 +387,7 @@ public final class LeadershipScheduleProvider {
     try {
       buildTelemetry.accept(rec);
     } catch (RuntimeException e) {
-      System.err.println("leadership-schedule: build telemetry sink failed: " + e);
+      LOG.log(System.Logger.Level.WARNING, "leadership-schedule: build telemetry sink failed: " + e);
     }
   }
 

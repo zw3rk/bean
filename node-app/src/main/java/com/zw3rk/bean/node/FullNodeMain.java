@@ -133,6 +133,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class FullNodeMain {
 
+  private static final System.Logger LOG = System.getLogger(FullNodeMain.class.getName());
+
   private FullNodeMain() {}
 
   /** The security parameter k — the maximum rollback depth (Praos). */
@@ -247,7 +249,7 @@ public final class FullNodeMain {
         step.action().run();
       } catch (RuntimeException | Error e) {
         failed++;
-        System.err.println("shutdown step failed (" + step.what() + "): " + e);
+        LOG.log(System.Logger.Level.WARNING, "shutdown step failed (" + step.what() + "): " + e);
       }
     }
     return failed;
@@ -369,7 +371,7 @@ public final class FullNodeMain {
                 n.longValue(), conwayGenesisFile);
           }
         } catch (RuntimeException e) {
-          System.err.println(
+          LOG.log(System.Logger.Level.WARNING, 
               "🏛️  conway-genesis unparsable (" + e + ") — proposal-deposit tracking stays off");
         }
       }
@@ -516,7 +518,7 @@ public final class FullNodeMain {
     mempool.setAdmissionMode(admissionMode);
     if (admissionMode == AdmissionMode.LENIENT) {
       mempool.observe(rejectedTxLogObserver());
-      System.err.println(
+      LOG.log(System.Logger.Level.WARNING, 
           "ℹ️  mempool admission mode = LENIENT (observing): invalid txs are logged, not dropped; "
               + "still never admitted to the forge/diffuse set");
     }
@@ -604,7 +606,7 @@ public final class FullNodeMain {
       blockValidator.setPhase2Enforce(
           EnforcementPosture.resolvePhase2Enforce(
               enforceValidation, System.getProperty("cardano.bean.phase2.enforce")));
-      System.err.println(
+      LOG.log(System.Logger.Level.WARNING, 
           enforceValidation
               ? "⚠ phase-1 block validation: ENFORCE mode — bean will REJECT blocks failing"
                   + " phase-1 (only safe after a divergence-clean soak)"
@@ -664,7 +666,7 @@ public final class FullNodeMain {
           // degrade, but the banner then says so.
           EnforcementPosture.requireWiredUnderEnforce(
               enforceValidation, "Praos header validation (HeaderMonitor)", false, e);
-          System.err.println(
+          LOG.log(System.Logger.Level.WARNING, 
               "Praos header monitor disabled (MONITOR mode — the follow path will NOT validate"
                   + " headers): "
                   + e);
@@ -897,9 +899,9 @@ public final class FullNodeMain {
                   .map(b -> java.util.OptionalLong.of(b.slotNo()))
                   .orElse(java.util.OptionalLong.empty()));
       if (health.verdict() != UtxoDiagnostics.Verdict.OK) {
-        System.err.println(health.message());
+        LOG.log(System.Logger.Level.WARNING, health.message());
       } else {
-        System.out.println(health.message());
+        LOG.log(System.Logger.Level.INFO, health.message());
       }
     }
     // N2C query surface a cardano-cli talks to over the socket. See N2cWiring; the
@@ -938,12 +940,12 @@ public final class FullNodeMain {
         .start(
             () -> {
               while (running.get()) {
-                System.out.println("📊 mem: " + ProcessMemory.snapshot());
+                LOG.log(System.Logger.Level.INFO, "📊 mem: " + ProcessMemory.snapshot());
                 LedgerStateTracker sigmaTracker = sigmaFoldReport.get();
                 if (sigmaTracker != null) {
                   String alarm = sigmaTracker.sigmaFoldCensus().alarmLine();
                   if (alarm != null) {
-                    System.out.println(alarm);
+                    LOG.log(System.Logger.Level.INFO, alarm);
                   }
                 }
                 try {
@@ -1017,7 +1019,7 @@ public final class FullNodeMain {
                   } catch (RuntimeException e) {
                     // Defensive: a transient flush failure must never kill the follow — log + retry
                     // on the next tick. The shutdown hook persists again on exit as a backstop.
-                    System.err.println("periodic UTxO-overlay checkpoint failed: " + e);
+                    LOG.log(System.Logger.Level.WARNING, "periodic UTxO-overlay checkpoint failed: " + e);
                   }
                 }
               });
@@ -1258,7 +1260,7 @@ public final class FullNodeMain {
               VoteDelegationState.ofDelegations(
                   SnapshotLoader.loadVoteDelegations(snapshotStateBytes));
         } catch (RuntimeException e) {
-          System.err.println(
+          LOG.log(System.Logger.Level.WARNING, 
               "snapshot vote-delegations unavailable (GetFilteredVoteDelegatees seeds empty): "
                   + e);
         }
@@ -1415,7 +1417,7 @@ public final class FullNodeMain {
           blockValidator.requireValidationCertState();
         }
       } else {
-        System.err.println(
+        LOG.log(System.Logger.Level.WARNING, 
             "⚠ no live ledger-state tracker: the withdrawal drain rule (#204) cannot be checked, so"
                 + " withdrawal-bearing transactions will be REFUSED at mempool admission and"
                 + " reported as divergences on followed blocks");
@@ -1477,7 +1479,7 @@ public final class FullNodeMain {
                 ledgerCheckpointMode, settledSeedPoint.slot());
           }
         } catch (RuntimeException e) {
-          System.err.println("↻ #157 settled checkpointer disabled (writes off this run): " + e);
+          LOG.log(System.Logger.Level.WARNING, "↻ #157 settled checkpointer disabled (writes off this run): " + e);
         }
       }
 
@@ -1515,7 +1517,7 @@ public final class FullNodeMain {
                     ebTxStore.put(slot, ebHash, txs);
                   }
                 } catch (RuntimeException persistFailed) {
-                  System.err.println(
+                  LOG.log(System.Logger.Level.WARNING, 
                       "⚠️ boot closure-fetch persist failed at slot "
                           + slot
                           + ": "
@@ -1719,7 +1721,7 @@ public final class FullNodeMain {
                 gtForQueries
                     ::govState); // also serve post-snapshot proposals byte-exact (residual 2)
           } catch (RuntimeException e) {
-            System.err.println("snapshot proposals unavailable (GetProposals serves empty): " + e);
+            LOG.log(System.Logger.Level.WARNING, "snapshot proposals unavailable (GetProposals serves empty): " + e);
           }
         }
       }
@@ -1832,11 +1834,11 @@ public final class FullNodeMain {
                     } catch (InterruptedException e) {
                       Thread.currentThread().interrupt();
                     } catch (RuntimeException e) {
-                      System.err.println("[stake-check] error: " + e);
+                      LOG.log(System.Logger.Level.WARNING, "[stake-check] error: " + e);
                     }
                   }
                 });
-        System.out.println(
+        LOG.log(System.Logger.Level.INFO, 
             "🔬 σ-exactness check armed (-Dcardano.bean.stake.check): incremental stake vs UTxO"
                 + " re-scan every 60s");
       }
@@ -2087,7 +2089,7 @@ public final class FullNodeMain {
                   } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                   } catch (RuntimeException e) {
-                    System.err.println("[peer-sharing] discovery loop ended: " + e.getMessage());
+                    LOG.log(System.Logger.Level.WARNING, "[peer-sharing] discovery loop ended: " + e.getMessage());
                   }
                 });
         // Blend: reserve up to a quarter of the target as audition slots for discovered newcomers,
@@ -2152,7 +2154,7 @@ public final class FullNodeMain {
         blockValidator.setGovStateSource(governanceTracker::govState);
         mempool.requireGovState();
         blockValidator.requireGovState();
-        System.err.println("✓ GOV vote validation wired (DisallowedVoters, monitor mode)");
+        LOG.log(System.Logger.Level.WARNING, "✓ GOV vote validation wired (DisallowedVoters, monitor mode)");
       }
 
       // HE-B1: the recurring-RATIFY MONITOR — run RATIFY each epoch boundary on the LIVE
@@ -2267,7 +2269,7 @@ public final class FullNodeMain {
           final RatifyMonitor rm = ratifyMonitor;
           lst.setEnactedIdsForEpoch(rm::enactedIdsForEpoch);
         }
-        System.err.println(
+        LOG.log(System.Logger.Level.WARNING, 
             ratifyEnact
                 ? "⚖️  recurring-RATIFY ENACT armed (HE-B1, -Dcardano.bean.ratify.enact) — APPLYING"
                     + " candidate pparams each boundary"
@@ -2687,12 +2689,12 @@ public final class FullNodeMain {
       // default (no flag means no discovery and no traffic).
       if (cfg.tipSinkApiKey() != null && !cfg.tipSinkApiKey().isBlank()) {
         if (!producerMode) {
-          System.err.println(
+          LOG.log(System.Logger.Level.WARNING, 
               "--tip-sink-api-key ignored: requires --producer (no pool id to report)");
         } else {
           java.util.Set<String> poolIds = NodeBootstrap.ownPoolIds(poolKeysDirs, network);
           if (poolIds.isEmpty()) {
-            System.err.println(
+            LOG.log(System.Logger.Level.WARNING, 
                 "--tip-sink-api-key: no loadable pool id found — reporting disabled");
           } else {
             TipEventSinkContextV1 context =
@@ -2709,7 +2711,7 @@ public final class FullNodeMain {
             List<TipEventSinkV1> sinks = loadTipEventSinks("tip-sink", context);
             TipEventSinkWiring.start(tipEvents, sinks, running::get);
             if (sinks.isEmpty()) {
-              System.err.println(
+              LOG.log(System.Logger.Level.WARNING, 
                   "--tip-sink-api-key: no tip-event sink provider found — reporting disabled");
             } else {
               System.out.printf(
@@ -2790,7 +2792,7 @@ public final class FullNodeMain {
         // announcing RB — wire the ChainDb tip hash as the selected-tip source.
         leiosProducer.setSelectedTipSupplier(
             () -> chainDb.tip().map(com.zw3rk.bean.storage.ImmutableDb.StoredBlock::hash));
-        System.out.println(
+        LOG.log(System.Logger.Level.INFO, 
             "🌿 --leios-produce: live Leios EB/vote/cert production ENABLED — "
                 + leiosProducer.status());
       }
@@ -2806,7 +2808,7 @@ public final class FullNodeMain {
               : null;
       if (voteLedger != null) {
         leiosProducer.setVoteAccounting(voteLedger);
-        System.out.println("🗳 vote-ledger: per-announced-EB vote accounting ENABLED");
+        LOG.log(System.Logger.Level.INFO, "🗳 vote-ledger: per-announced-EB vote accounting ENABLED");
       }
       // #116 committee freeze fix: refresh the Leios committee from the LIVE tracker as the follow
       // catches up across epochs. A from-genesis node boots at epoch 0 (committee = the bootstrap
@@ -2857,7 +2859,7 @@ public final class FullNodeMain {
                     ebTxStore.put(slot, ebHash, txs);
                   }
                 } catch (RuntimeException persistFailed) {
-                  System.err.println(
+                  LOG.log(System.Logger.Level.WARNING, 
                       "⚠️ #193 EB tx-body persist failed at slot " + slot + ": " + persistFailed);
                 }
               };
@@ -2873,7 +2875,7 @@ public final class FullNodeMain {
                 try {
                   voteLedger.onClosureLanded(slot);
                 } catch (RuntimeException accountingFailed) {
-                  System.err.println(
+                  LOG.log(System.Logger.Level.WARNING, 
                       "🗳 vote-ledger closure tap failed at slot "
                           + slot
                           + ": "
@@ -2900,7 +2902,7 @@ public final class FullNodeMain {
         }
       }
       if (demoLeiosStore != null) {
-        System.out.println(
+        LOG.log(System.Logger.Level.INFO, 
             "🌿 --leios-wire demo: diffusing forged EBs over the demo wire (mux 18/19)");
         // EB1 (#131): fetch the live EB layer on a DEDICATED connection to the target relay — the
         // relay withholds LeiosNotify on the chain-syncing link (testnet-wire.md), so the EB layer
@@ -2923,7 +2925,7 @@ public final class FullNodeMain {
                             ? voteLedger
                             : com.zw3rk.bean.network.protocols.leios.demo.LeiosClosurePuller
                                 .AcquisitionListener.NONE));
-        System.out.println(
+        LOG.log(System.Logger.Level.INFO, 
             "🌿 --leios-wire demo: fetching the EB layer on a dedicated connection to "
                 + target.host()
                 + ":"
@@ -2935,7 +2937,7 @@ public final class FullNodeMain {
         // is volatile (read live per connection), so attaching it after relay.start() is safe.
         if (relay != null) {
           relay.leiosRelay(demoLeiosStore);
-          System.out.println(
+          LOG.log(System.Logger.Level.INFO, 
               "🌿 --leios-wire demo: serving the EB layer to inbound peers on :" + listenPort);
         }
       }
@@ -3099,7 +3101,7 @@ public final class FullNodeMain {
       if (leadershipIcal != null && producerMode && nonceView != null) {
         Optional<Instant> sysStart = networkSystemStart(target.magic(), shelleyGenesis);
         if (sysStart.isEmpty()) {
-          System.err.println(
+          LOG.log(System.Logger.Level.WARNING, 
               "--leadership-ical disabled: no system start configured for " + network);
         } else {
           final Path icalOut = leadershipIcal;
@@ -3177,7 +3179,7 @@ public final class FullNodeMain {
                               stabilityWindow);
                           emittedCur = cur;
                         } catch (Exception e) {
-                          System.err.println("⚠ leadership-ical emit failed: " + e.getMessage());
+                          LOG.log(System.Logger.Level.WARNING, "⚠ leadership-ical emit failed: " + e.getMessage());
                         }
                       }
                       if (cur != Long.MIN_VALUE
@@ -3212,7 +3214,7 @@ public final class FullNodeMain {
                                     scheduleEpochs.firstSlotOf(cur + 1), stabilityWindow));
                           }
                         } catch (Exception e) {
-                          System.err.println("⚠ leadership-ical emit failed: " + e.getMessage());
+                          LOG.log(System.Logger.Level.WARNING, "⚠ leadership-ical emit failed: " + e.getMessage());
                         }
                       }
                       try {
@@ -3279,7 +3281,7 @@ public final class FullNodeMain {
                           continue;
                         }
                         for (Relay poolRelay : relays) {
-                          System.out.println(
+                          LOG.log(System.Logger.Level.INFO, 
                               RelayHealthCheck.probe(
                                       pool,
                                       poolId,
@@ -3314,25 +3316,25 @@ public final class FullNodeMain {
               enforceValidation, System.getProperty("cardano.bean.phase2.enforce")),
           headerMonitor != null,
           blockValidator != null);
-      System.out.println(
+      LOG.log(System.Logger.Level.INFO, 
           " raw-wire: "
               + (StrictWireValidation.enforcementConfigured()
                   ? "ENFORCE (owner-gated Conway admission/follow checks)"
                   : "OFF (set -D"
                       + StrictWireValidation.ENFORCE_PROPERTY
                       + "=true only after reject-differential clearance)"));
-      System.out.println(
+      LOG.log(System.Logger.Level.INFO, 
           " bootstrap-witness: "
               + (enforceBootstrapWitnesses
                   ? "ENFORCE (global + owner-gated Byron input authorization)"
                   : "OFF (requires global enforce and"
                       + " -Dcardano.bean.bootstrap-witness.enforce=true)"));
-      System.out.println(
+      LOG.log(System.Logger.Level.INFO, 
           " chain-extension: "
               + (enforceExactChainExtensions
                   ? "ENFORCE (owner-gated exact parent/slot/block-number succession)"
                   : "OFF (set -Dcardano.bean.chain-extension.enforce=true under enforce mode)"));
-      System.out.println(
+      LOG.log(System.Logger.Level.INFO, 
           " script-plan: "
               + (ScriptPurposePlan.enforcementConfigured()
                   ? "ENFORCE (owner-gated script/reference/redeemer/datum checks)"
@@ -4462,7 +4464,7 @@ public final class FullNodeMain {
         startupReadinessSeed(tipPoint, tracker != null, trackerPoint, utxoPresent, utxoPoint);
     if (seed != null) {
       mempool.publishRevalidatedAt(seed);
-      System.out.println(
+      LOG.log(System.Logger.Level.INFO, 
           "🌿 mempool readiness seeded at "
               + (Mempool.ORIGIN.equals(seed) ? "ORIGIN (empty chain)" : seed)
               + " — verified startup reconciliation (ledger="
@@ -4471,7 +4473,7 @@ public final class FullNodeMain {
               + (utxoPresent ? String.valueOf(utxoPoint) : "absent")
               + ")");
     } else {
-      System.err.println(
+      LOG.log(System.Logger.Level.WARNING, 
           "⚠ mempool readiness NOT seeded: chain tip "
               + (tipPoint == null ? "EMPTY" : tipPoint)
               + " but derived state at ledger="
@@ -4565,7 +4567,7 @@ public final class FullNodeMain {
       Mempool mempool,
       EpochSchedule epochs) {
     if (tracker == null) {
-      System.err.println(
+      LOG.log(System.Logger.Level.WARNING, 
           "🌿 --leios-produce: no ledger-state tracker (no stake distribution) — Leios production"
               + " disabled");
       return null;
@@ -4594,7 +4596,7 @@ public final class FullNodeMain {
                 dir -> Blake2b.hash224(PoolKeys.loadFrom(dir).coldVerificationKey()),
                 System.err::println);
       } catch (java.io.IOException badLeiosKey) {
-        System.err.println(
+        LOG.log(System.Logger.Level.WARNING, 
             "🌿 --leios-produce: Leios production disabled — " + badLeiosKey.getMessage());
         return null;
       }
@@ -4602,7 +4604,7 @@ public final class FullNodeMain {
       // vote under (BEAN-ADR-20260817-10). Fail closed.
       Optional<LeiosBlsStakeDistribution> w32Input = leiosW32Distribution(tracker, pd.get());
       if (w32Input.isEmpty()) {
-        System.err.println(
+        LOG.log(System.Logger.Level.WARNING, 
             "🌿 --leios-produce: Leios production disabled — the leios_key join failed, so the"
                 + " committee cannot be keyed and this node must not vote");
         return null;
@@ -4623,7 +4625,7 @@ public final class FullNodeMain {
               new LeiosProducerStore())
           .orElse(null);
     } catch (RuntimeException e) {
-      System.err.println("🌿 --leios-produce: Leios production disabled (build failed): " + e);
+      LOG.log(System.Logger.Level.WARNING, "🌿 --leios-produce: Leios production disabled (build failed): " + e);
       return null;
     }
   }
@@ -4662,7 +4664,7 @@ public final class FullNodeMain {
       LedgerState ledger = tracker.ledgerState();
       return Optional.of(LeiosBlsStakeLoader.join(pd, ledger::currentPoolParametersOf));
     } catch (RuntimeException e) {
-      System.err.println(
+      LOG.log(System.Logger.Level.WARNING, 
           "🌿 Leios w32: could not join leios_key with the stake distribution: " + e);
       return Optional.empty();
     }
@@ -4705,7 +4707,7 @@ public final class FullNodeMain {
                     }
                   }
                 } catch (RuntimeException e) {
-                  System.err.println("🌿 Leios committee refresh skipped: " + e);
+                  LOG.log(System.Logger.Level.WARNING, "🌿 Leios committee refresh skipped: " + e);
                 }
                 try {
                   Thread.sleep(15_000); // re-check ~ every 15s; epoch boundaries are far rarer
@@ -4845,7 +4847,7 @@ public final class FullNodeMain {
         }
       }
     } catch (ServiceConfigurationError | RuntimeException e) {
-      System.err.println("tip-event provider failed softly: " + e);
+      LOG.log(System.Logger.Level.WARNING, "tip-event provider failed softly: " + e);
       return List.of();
     }
     return List.copyOf(sinks);

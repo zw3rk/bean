@@ -40,6 +40,8 @@ import java.util.List;
  * Extracted to keep the composition root small (tech-debt #64).
  */
 final class NodeBootstrap {
+  private static final System.Logger LOG = System.getLogger(NodeBootstrap.class.getName());
+
   private NodeBootstrap() {}
 
   /**
@@ -99,7 +101,8 @@ final class NodeBootstrap {
                 + " only; production must boot from verified Mithril snapshot artifacts.");
       }
       if (protectedPublicSnapshot) {
-        System.err.println(
+        LOG.log(
+            System.Logger.Level.WARNING,
             "⚠ DEV/TEST OVERRIDE: protected public-network node will trust its snapshot"
                 + " unverified"
                 + " because --insecure-snapshot and"
@@ -152,7 +155,7 @@ final class NodeBootstrap {
                 }
                 LiveMetrics.Snapshot s = metrics.snapshot();
                 if (s.adoptedCount() > 0) {
-                  System.out.println(MetricsServer.summaryLine(s));
+                  LOG.log(System.Logger.Level.INFO, MetricsServer.summaryLine(s));
                 }
               }
             });
@@ -204,7 +207,8 @@ final class NodeBootstrap {
         ids.add(
             HexFormat.of().formatHex(Blake2b.hash224(PoolKeys.loadFrom(d).coldVerificationKey())));
       } catch (Exception e) {
-        System.err.println(
+        LOG.log(
+            System.Logger.Level.WARNING,
             "⚠ could not load pool id from " + d + " for self-exclusion: " + e.getMessage());
       }
     }

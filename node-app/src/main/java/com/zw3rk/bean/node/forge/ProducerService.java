@@ -68,6 +68,8 @@ import java.util.function.Supplier;
  */
 public final class ProducerService {
 
+  private static final System.Logger LOG = System.getLogger(ProducerService.class.getName());
+
   private ProducerService() {}
 
   // --- forge-metrics CSV (perf D9; R-loadable, one row per forged block) ---
@@ -166,7 +168,7 @@ public final class ProducerService {
         }
         Files.writeString(forgeCsv, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
       } catch (IOException e) {
-        System.err.println("forge-metrics csv: append failed: " + e);
+        LOG.log(System.Logger.Level.WARNING, "forge-metrics csv: append failed: " + e);
       }
     }
   }
@@ -222,7 +224,7 @@ public final class ProducerService {
         }
         Files.writeString(ledSlotCsv, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
       } catch (IOException e) {
-        System.err.println("led-slot-outcomes csv: append failed: " + e);
+        LOG.log(System.Logger.Level.WARNING, "led-slot-outcomes csv: append failed: " + e);
       }
     }
   }
@@ -306,7 +308,7 @@ public final class ProducerService {
         }
         Files.writeString(restartsCsv, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
       } catch (IOException e) {
-        System.err.println("forge-restarts csv: append failed: " + e);
+        LOG.log(System.Logger.Level.WARNING, "forge-restarts csv: append failed: " + e);
       }
     }
   }
@@ -474,7 +476,9 @@ public final class ProducerService {
         }
         Files.writeString(csv, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
       } catch (IOException e) {
-        System.err.println("forge telemetry csv: append failed (" + csv.getFileName() + "): " + e);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "forge telemetry csv: append failed (" + csv.getFileName() + "): " + e);
       }
     }
   }
@@ -933,7 +937,7 @@ public final class ProducerService {
                       evolved, poolId.substring(0, Math.min(16, poolId.length())));
                 }
               } catch (RuntimeException e) {
-                System.err.println("KES warm-up skipped: " + e);
+                LOG.log(System.Logger.Level.WARNING, "KES warm-up skipped: " + e);
               }
             });
     return new PoolProducer(producer, loop, poolId, sigmaLookupNanos, onForged);
@@ -1011,7 +1015,7 @@ public final class ProducerService {
         }
         Files.writeString(loopHealthCsv, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
       } catch (IOException e) {
-        System.err.println("forge-loop-health csv: append failed: " + e);
+        LOG.log(System.Logger.Level.WARNING, "forge-loop-health csv: append failed: " + e);
       }
     }
   }
@@ -1269,7 +1273,8 @@ public final class ProducerService {
                     return;
                   } catch (RuntimeException e) {
                     // Never let one slot's failure kill the producer loop.
-                    System.err.println("block producer: slot skipped on error: " + e);
+                    LOG.log(
+                        System.Logger.Level.WARNING, "block producer: slot skipped on error: " + e);
                   }
                 }
               } finally {

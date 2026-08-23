@@ -68,6 +68,9 @@ import java.util.HexFormat;
  */
 public final class LeiosSharedClosureBudget implements EbFoldingBlockSink.ClosureFetcher {
 
+  private static final System.Logger LOG =
+      System.getLogger(LeiosSharedClosureBudget.class.getName());
+
   /** Real fetch rounds one certified EB is entitled to, across BOTH fold sinks. */
   public static final int ROUNDS_PER_CLOSURE = EbFoldingBlockSink.CLOSURE_FETCH_ATTEMPTS;
 
@@ -146,7 +149,9 @@ public final class LeiosSharedClosureBudget implements EbFoldingBlockSink.Closur
     } catch (RuntimeException fetcherBug) {
       // The fetcher contract is never-throw; a violation is a miss, and must not escape into the
       // fold (EbFoldingBlockSink handles a miss by continuing body-only, never by wedging).
-      System.err.println("⚠️ Leios closure fetch threw (treating as a miss): " + fetcherBug);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "⚠️ Leios closure fetch threw (treating as a miss): " + fetcherBug);
     } finally {
       synchronized (lock) {
         // Only while this is still the campaign we claimed a round from — a rollback in between

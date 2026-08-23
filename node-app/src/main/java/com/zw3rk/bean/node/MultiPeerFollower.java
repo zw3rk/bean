@@ -99,6 +99,9 @@ import java.util.stream.Collectors;
  */
 public final class MultiPeerFollower {
 
+  private static final System.Logger LOG =
+      System.getLogger(MultiPeerFollower.class.getName());
+
   /** One peer's ChainSync + BlockFetch, abstracted from the mux for testability. */
   public interface PeerSession extends N2nFollowSession {
     // No combined/default operations here: inherit N2nFollowSession's mandatory split send/receive
@@ -311,7 +314,8 @@ public final class MultiPeerFollower {
                       cookie[0] = (cookie[0] + 1) & 0xFFFF;
                       // Probe + measure the RTT into the shared tracker; log it per peer (#49).
                       KeepAliveRtt.probeAndRecord(keepAlive, rttTracker, address, cookie[0]);
-                      System.out.println(
+                      LOG.log(
+                          System.Logger.Level.INFO,
                           KeepAliveRtt.logLine(
                               KeepAliveRtt.Direction.OUTBOUND, address, rttTracker));
                     },
@@ -2380,7 +2384,8 @@ public final class MultiPeerFollower {
       if (adoptStuckReconnect) {
         // Opt-in one-shot (default OFF): in case it is a single bad-serving peer rather than a
         // deterministic reject. Bounded to once per window by the watchdog's re-arm — never a loop.
-        System.err.println(
+        LOG.log(
+            System.Logger.Level.WARNING,
             "[multipeer] ADOPT-STUCK: taking the opt-in one-shot reconnect"
                 + " (adopt-stuck-reconnect enabled) — investigate regardless");
         forceReconnectAll();

@@ -26,6 +26,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Entry point for {@code make run NETWORK=preview}: connect and follow the tip. */
 public final class Main {
 
+  private static final System.Logger LOG = System.getLogger(Main.class.getName());
+
   private Main() {}
 
   /** The security parameter k — the maximum rollback depth (Praos). */
@@ -113,7 +115,7 @@ public final class Main {
     // so no ledger-checkpoint floor (a restart resumes from chainDb.tip()).
     HistoryRetention.startPruner(
         HistoryRetention.policy(historyRetention, target), chainDb, running::get);
-    System.out.println("  following the tip continuously (Ctrl-C to stop)…");
+    LOG.log(System.Logger.Level.INFO, "  following the tip continuously (Ctrl-C to stop)…");
     NodeFollower.follow(
         FollowParams.builder(
                 target.host(), target.port(), target.magic(), chainDb, running::get, 5_000)

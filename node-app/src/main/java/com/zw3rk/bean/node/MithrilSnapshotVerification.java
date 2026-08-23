@@ -60,6 +60,9 @@ import java.util.Optional;
  */
 final class MithrilSnapshotVerification {
 
+  private static final System.Logger LOG =
+      System.getLogger(MithrilSnapshotVerification.class.getName());
+
   private static final String MANIFEST = "ancillary_manifest.json";
   private static final String DEFAULT_VKEY = "ancillary.vkey";
 
@@ -105,7 +108,7 @@ final class MithrilSnapshotVerification {
       throws IOException {
     Path snapshotDir = Files.isDirectory(snapshotState) ? snapshotState : snapshotState.getParent();
     if (policy.insecureOverride()) {
-      System.out.println(
+      LOG.log(System.Logger.Level.INFO, 
           "⚠ Mithril snapshot verification SKIPPED by explicit dev/test override"
               + " (--insecure-snapshot) — the snapshot is trusted unverified");
       return SnapshotBundleLoader.unverifiedSelection(snapshotState);
@@ -192,7 +195,7 @@ final class MithrilSnapshotVerification {
     }
     bindBeaconToSnapshot(chain.get(0), manifest, chainFile, policy);
     bindDigestsToCertificate(chain.get(0), chainFile, policy);
-    System.out.println("✓ Mithril certificate chain verified to the pinned genesis vkey");
+    LOG.log(System.Logger.Level.INFO, "✓ Mithril certificate chain verified to the pinned genesis vkey");
   }
 
   static void requirePinnedRoot(byte[] actual, String network, String rootName) throws IOException {
@@ -257,7 +260,7 @@ final class MithrilSnapshotVerification {
               + ") — the digests list is not the certified one; re-run `make snapshot` — "
               + digestsFile);
     }
-    System.out.println(
+    LOG.log(System.Logger.Level.INFO, 
         "✓ Mithril cardano-database Merkle root recomputed from digests matches the certificate"
             + " (content binding)");
   }
@@ -339,7 +342,7 @@ final class MithrilSnapshotVerification {
   }
 
   private static void warnUnverified(String why) {
-    System.out.println(
+    LOG.log(System.Logger.Level.INFO, 
         "⚠ snapshot NOT cryptographically verified ("
             + why
             + "). Run `make snapshot` to persist the Mithril ancillary manifest, key,"

@@ -54,6 +54,8 @@ import java.util.List;
  */
 public final class DecodeBench {
 
+  private static final System.Logger LOG = System.getLogger(DecodeBench.class.getName());
+
   private DecodeBench() {}
 
   // A running sink so the JIT cannot elide the decode work.
@@ -61,7 +63,9 @@ public final class DecodeBench {
 
   public static void main(String[] args) throws Exception {
     if (args.length < 2) {
-      System.err.println("usage: DecodeBench <immutable-dir> <startChunk> [nChunks=10] [passes=8]");
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "usage: DecodeBench <immutable-dir> <startChunk> [nChunks=10] [passes=8]");
       System.exit(2);
       return;
     }

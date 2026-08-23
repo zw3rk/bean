@@ -61,6 +61,9 @@ import java.util.HexFormat;
  */
 public final class GenesisStakingReplayMain {
 
+  private static final System.Logger LOG =
+      System.getLogger(GenesisStakingReplayMain.class.getName());
+
   private static final HexFormat HEX = HexFormat.of();
 
   private GenesisStakingReplayMain() {}
@@ -95,7 +98,8 @@ public final class GenesisStakingReplayMain {
       }
     }
     if (immutable == null || shelleyGenesisFile == null || byronGenesisFile == null) {
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "usage: GenesisStakingReplayMain --immutable <dir> --shelley-genesis <file>"
               + " --byron-genesis <file> [--conway-genesis <file>] [--network <name>]"
               + " [--pparams <hex> --ratify-from <epoch>] [--chunks N]");
@@ -188,7 +192,7 @@ public final class GenesisStakingReplayMain {
         }
       }
     }
-    System.out.println("[genesis-ratify] done");
+    LOG.log(System.Logger.Level.INFO, "[genesis-ratify] done");
   }
 
   /** The block's {@link LedgerPoint}: slot from the era's header decode, hash = Blake2b-256(header). */

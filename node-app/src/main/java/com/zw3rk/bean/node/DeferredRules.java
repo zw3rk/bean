@@ -30,6 +30,8 @@ import java.util.List;
  */
 public final class DeferredRules {
 
+  private static final System.Logger LOG = System.getLogger(DeferredRules.class.getName());
+
   private DeferredRules() {}
 
   /** One deferred rule: a stable id, why it is deferred, and the plan step that closes it. */
@@ -92,6 +94,6 @@ public final class DeferredRules {
 
   /** Print the deferred-rules banner to stdout (the startup self-report). */
   public static void print() {
-    System.out.println(banner());
+    LOG.log(System.Logger.Level.INFO, banner());
   }
 }

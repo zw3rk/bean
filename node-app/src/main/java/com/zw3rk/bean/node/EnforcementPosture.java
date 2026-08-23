@@ -41,6 +41,9 @@ package com.zw3rk.bean.node;
  */
 public final class EnforcementPosture {
 
+  private static final System.Logger LOG =
+      System.getLogger(EnforcementPosture.class.getName());
+
   private EnforcementPosture() {}
 
   /**
@@ -229,7 +232,7 @@ public final class EnforcementPosture {
   /** Print {@link #banner} to stdout (the startup self-report). */
   public static void print(
       boolean enforce, boolean multiPeer, int peerCount, boolean phase2Enforce) {
-    System.out.println(banner(enforce, multiPeer, peerCount, phase2Enforce));
+    LOG.log(System.Logger.Level.INFO, banner(enforce, multiPeer, peerCount, phase2Enforce));
   }
 
   /** Print the wiring-derived {@link #banner} to stdout — the real startup self-report. */
@@ -240,7 +243,8 @@ public final class EnforcementPosture {
       boolean phase2Enforce,
       boolean headerMonitorWired,
       boolean blockValidatorWired) {
-    System.out.println(
+    LOG.log(
+        System.Logger.Level.INFO,
         banner(
             enforce,
             multiPeer,

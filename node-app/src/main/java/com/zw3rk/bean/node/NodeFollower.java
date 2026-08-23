@@ -92,6 +92,8 @@ public final class NodeFollower {
       long lastFollowedBlockNo,
       int keepAliveCookie) {}
 
+  private static final System.Logger LOG = System.getLogger(NodeFollower.class.getName());
+
   private static final int KEEP_ALIVE_COOKIE = 0x1234;
 
   /**
@@ -612,7 +614,8 @@ public final class NodeFollower {
           // authority and a reconnect resumes FORWARD from it (resumeFor above).
           if (ledger != null && shouldRealignOverlay(firstConnection, chainDbTip, overlayPoint)) {
             // #75 — the same loud, operator-facing warning the startup banner emits (one wording).
-            System.err.println(
+            LOG.log(
+                System.Logger.Level.WARNING,
                 UtxoDiagnostics.check(
                         java.util.OptionalLong.of(overlayPoint.slotNo()),
                         java.util.OptionalLong.of(chainDbTip.slotNo()))
@@ -1081,7 +1084,8 @@ public final class NodeFollower {
     }
     if (decoded == null) {
       if (badRaw != null) { // a decode gap (not a transient short reply) — dump it for diagnosis
-        System.err.println(
+        LOG.log(
+            System.Logger.Level.WARNING,
             "batch block decode failed at "
                 + badPoint
                 + " after "
@@ -1535,7 +1539,8 @@ public final class NodeFollower {
     try {
       java.nio.file.Path out = java.nio.file.Path.of("db", "bad-block-" + point.slotNo() + ".hex");
       java.nio.file.Files.writeString(out, java.util.HexFormat.of().formatHex(raw));
-      System.err.println("  wrote " + raw.length + " bytes to " + out + " for diagnosis");
+      LOG.log(
+          System.Logger.Level.WARNING, "  wrote " + raw.length + " bytes to " + out + " for diagnosis");
     } catch (Exception ignored) {
       // diagnostics only — never let a dump failure mask the original error
     }
@@ -1826,7 +1831,8 @@ public final class NodeFollower {
           // Probe + measure the RTT into the shared tracker, then log it. This upstream is OUTBOUND
           // (we dialed it), though the dial may traverse the operator's reverse SSH forward (#49).
           KeepAliveRtt.probeAndRecord(keepAlive, rttTracker, peerId, cookie[0]);
-          System.out.println(
+          LOG.log(
+              System.Logger.Level.INFO,
               KeepAliveRtt.logLine(KeepAliveRtt.Direction.OUTBOUND, peerId, rttTracker));
         },
         closeOnFailure);

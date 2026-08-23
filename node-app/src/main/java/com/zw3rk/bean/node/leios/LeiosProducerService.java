@@ -113,6 +113,8 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class LeiosProducerService {
 
+  private static final System.Logger LOG = System.getLogger(LeiosProducerService.class.getName());
+
   /**
    * The live committee state — the epoch committee, each member's public key (indexed by voter_id),
    * this bean's own committee pools, and their per-pool voting loops — held behind one {@code
@@ -1543,7 +1545,8 @@ public final class LeiosProducerService {
 
   boolean reportRefresh(RefreshDecision decision) {
     if (decision.superseded()) {
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           decision.emptyDistribution()
               ? "🌿 Leios: dropping an EMPTY committee refresh that started before one already"
                   + " considered — the join it failed was reading a source the node has already"
@@ -1561,7 +1564,8 @@ public final class LeiosProducerService {
       // lock that claimed this refresh's place in the ordering; only the line is emitted here, and
       // only by whichever call actually made the transition.
       if (decision.suspensionImposed()) {
-        System.err.println(
+        LOG.log(
+            System.Logger.Level.WARNING,
             "🌿 Leios: committee refresh received an EMPTY distribution — the leios_key join"
                 + " produced nothing, so the seat table cannot be re-derived. Keeping the current"
                 + " committee but NOT VOTING until a refresh succeeds (BEAN-ADR-20260817-10).");
@@ -1569,7 +1573,8 @@ public final class LeiosProducerService {
       return false;
     }
     if (decision.suspensionLifted()) {
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "🌿 Leios: a committee refresh SUCCEEDED — the seat table can be re-derived again, so"
               + " voting RESUMES (BEAN-ADR-20260817-10).");
     }
@@ -1866,7 +1871,7 @@ public final class LeiosProducerService {
           .append('/')
           .append(m.stake());
     }
-    System.out.println(seats);
+    LOG.log(System.Logger.Level.INFO, seats);
   }
 
   /** The shared producer store — pass to the responder bundle so peers can pull our Leios layer. */
@@ -2145,21 +2150,22 @@ public final class LeiosProducerService {
                     // epoch), so the per-gate skip counters were invisible between refreshes —
                     // repeatedly costing live debugging time. Print it periodically off the pulse.
                     if (statusLogDue(lastPulseTickMillis)) {
-                      System.out.println("🌿 leios status (periodic) — " + status());
+                      LOG.log(System.Logger.Level.INFO, "🌿 leios status (periodic) — " + status());
                       // WP16-instr: the per-RB tally dump — so an operator can grep an on-chain
                       // cert's announcer hash and see whether bean tallies it, and at what %.
-                      System.out.println(tallyDump());
+                      LOG.log(System.Logger.Level.INFO, tallyDump());
                       // The vote-ledger's headline metric + miss breakdown ride the same cadence.
                       String voteSummary = voteAccounting.summaryLine();
                       if (!voteSummary.isEmpty()) {
-                        System.out.println(voteSummary);
+                        LOG.log(System.Logger.Level.INFO, voteSummary);
                       }
                     }
                   } catch (Throwable t) {
                     // WP8: NOTHING may kill the pulse silently — a dead pulse froze all voting on
                     // the live node while every other counter kept moving. Log and keep pulsing
                     // (a VM-level Error will take down more than this thread anyway).
-                    System.err.println("🗳 vote pulse tick failed (continuing): " + t);
+                    LOG.log(
+                        System.Logger.Level.WARNING, "🗳 vote pulse tick failed (continuing): " + t);
                   }
                   try {
                     Thread.sleep(VOTE_PULSE_MILLIS);
@@ -2168,7 +2174,8 @@ public final class LeiosProducerService {
                     return;
                   }
                 }
-                System.err.println("🗳 vote pulse STOPPED (producer no longer running)");
+                LOG.log(
+                    System.Logger.Level.WARNING, "🗳 vote pulse STOPPED (producer no longer running)");
               } finally {
                 // The pulse is the last voting driver — once it exits (stop OR interrupt), no
                 // further vote is possible, so flush the vote ledger's open windows as SHUTDOWN.

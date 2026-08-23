@@ -46,6 +46,8 @@ import java.nio.file.Path;
  */
 public final class TurboChunkSyncMain {
 
+  private static final System.Logger LOG = System.getLogger(TurboChunkSyncMain.class.getName());
+
   private TurboChunkSyncMain() {}
 
   public static void main(String[] args) throws Exception {
@@ -84,10 +86,13 @@ public final class TurboChunkSyncMain {
           .ifPresentOrElse(
               bv -> {
                 replay.useBatchVerifier(bv);
-                System.out.println("[turbo] UTXOW witness: ed25519-dalek batch (settled-history)");
+                LOG.log(
+                    System.Logger.Level.INFO,
+                    "[turbo] UTXOW witness: ed25519-dalek batch (settled-history)");
               },
               () ->
-                  System.out.println(
+                  LOG.log(
+                      System.Logger.Level.INFO,
                       "[turbo] UTXOW witness: per-verify (run make ed25519-batch-lib)"));
 
       // Seed the genesis UTxO so the chunks' transactions resolve (settled-history validation).
@@ -122,10 +127,10 @@ public final class TurboChunkSyncMain {
           r.chainLinkViolations(),
           r.witnessViolations());
       if (r.chainLinkViolations() != 0 || r.witnessViolations() != 0) {
-        System.err.println("[turbo] FAILED — validation violations");
+        LOG.log(System.Logger.Level.WARNING, "[turbo] FAILED — validation violations");
         System.exit(1);
       }
-      System.out.println("[turbo] OK");
+      LOG.log(System.Logger.Level.INFO, "[turbo] OK");
     }
   }
 }

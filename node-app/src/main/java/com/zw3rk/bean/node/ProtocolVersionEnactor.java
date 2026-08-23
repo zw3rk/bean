@@ -49,6 +49,9 @@ import java.util.function.Supplier;
  */
 public final class ProtocolVersionEnactor implements BlockSink {
 
+  private static final System.Logger LOG =
+      System.getLogger(ProtocolVersionEnactor.class.getName());
+
   private final Supplier<byte[]> currentPParams;
   private boolean loggedSignal;
 
@@ -72,7 +75,7 @@ public final class ProtocolVersionEnactor implements BlockSink {
     } catch (RuntimeException e) {
       // Never stall the follow loop on a serving-update failure; a stale served PV is degraded but
       // recoverable, a wedged follower is not.
-      System.err.println("protocol-version enactment skipped for a block: " + e);
+      LOG.log(System.Logger.Level.WARNING, "protocol-version enactment skipped for a block: " + e);
     }
   }
 

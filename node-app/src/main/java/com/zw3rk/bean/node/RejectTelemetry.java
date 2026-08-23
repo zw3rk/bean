@@ -32,6 +32,8 @@ import java.util.function.Consumer;
  */
 public final class RejectTelemetry {
 
+  private static final System.Logger LOG = System.getLogger(RejectTelemetry.class.getName());
+
   /** Which validation layer produced the divergence. */
   public enum Layer {
     HEADER,
@@ -62,7 +64,9 @@ public final class RejectTelemetry {
   /** A production default: structured lines to stderr, the alarm a loud stderr banner. */
   public static RejectTelemetry stderr(int alarmThreshold) {
     return new RejectTelemetry(
-        alarmThreshold, System.err::println, msg -> System.err.println("🚨 ALARM: " + msg));
+        alarmThreshold,
+        System.err::println,
+        msg -> LOG.log(System.Logger.Level.WARNING, "🚨 ALARM: " + msg));
   }
 
   /**

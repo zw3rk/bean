@@ -162,6 +162,8 @@ import java.util.concurrent.atomic.LongAdder;
  */
 public final class Phase2GenesisSoak {
 
+  private static final System.Logger LOG = System.getLogger(Phase2GenesisSoak.class.getName());
+
   private static final HexFormat HEX = HexFormat.of();
 
   /** Conway's arm in the {@code cardanoBlock} union (= 7). */
@@ -1002,7 +1004,9 @@ public final class Phase2GenesisSoak {
           "[phase2] OK (safety) — 0 dangerous; %d non-dangerous divergence(s) to investigate%n",
           divergences);
     } else {
-      System.out.println("[phase2] OK — 0 phase-2 divergences (byte-exact vs chain is_valid)");
+      LOG.log(
+          System.Logger.Level.INFO,
+          "[phase2] OK — 0 phase-2 divergences (byte-exact vs chain is_valid)");
     }
   }
 

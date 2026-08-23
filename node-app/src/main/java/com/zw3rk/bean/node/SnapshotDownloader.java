@@ -47,6 +47,9 @@ import java.util.Map;
  */
 public final class SnapshotDownloader {
 
+  private static final System.Logger LOG =
+      System.getLogger(SnapshotDownloader.class.getName());
+
   private SnapshotDownloader() {}
 
   /** Per-network aggregator base URLs (Mithril's networks; bean's network names map to these). */
@@ -70,7 +73,8 @@ public final class SnapshotDownloader {
     }
     MithrilAggregatorClient client = new MithrilAggregatorClient(aggregator);
 
-    System.out.println(
+    LOG.log(
+        System.Logger.Level.INFO,
         "⤓ resolving the latest certified " + network + " cardano-database snapshot…");
     Map<String, Object> artifact = client.latestCardanoDatabaseArtifact();
     String certHash = str(artifact, "certificate_hash");
@@ -83,21 +87,21 @@ public final class SnapshotDownloader {
 
     // ① the ledger-state ancillary → state + tables + ancillary_manifest.json (+ the tail
     // immutables)
-    System.out.println("  ① downloading + extracting the ledger-state ancillary…");
+    LOG.log(System.Logger.Level.INFO, "  ① downloading + extracting the ledger-state ancillary…");
     try (InputStream in = client.openArchive(locations(artifact, "ancillary"))) {
       MithrilArchive.extractTarZst(in, dbRoot);
     }
 
     // ② the per-immutable digests list → cardano-database-digests.json (the Merkle-root content
     // bind)
-    System.out.println("  ② downloading the cardano-database digests…");
+    LOG.log(System.Logger.Level.INFO, "  ② downloading the cardano-database digests…");
     try (InputStream in = client.openArchive(locations(artifact, "digests"))) {
       Files.write(
           dbRoot.resolve("cardano-database-digests.json"), MithrilArchive.extractSingleTarZst(in));
     }
 
     // ③ the certificate chain (tip → genesis), persisted verbatim for the boot path to re-verify
-    System.out.println("  ③ walking the certificate chain to genesis…");
+    LOG.log(System.Logger.Level.INFO, "  ③ walking the certificate chain to genesis…");
     List<byte[]> chain = client.certificateChainRaw(certHash);
     writeJsonArray(chain, dbRoot.resolve("certificate-chain.json"));
     System.out.printf("     %d certificates → certificate-chain.json%n", chain.size());
@@ -127,8 +131,9 @@ public final class SnapshotDownloader {
     }
 
     Path ledgerDir = signedLedgerDir(dbRoot);
-    System.out.println("✓ downloaded + content-checked: " + ledgerDir);
-    System.out.println(
+    LOG.log(System.Logger.Level.INFO, "✓ downloaded + content-checked: " + ledgerDir);
+    LOG.log(
+        System.Logger.Level.INFO,
         "  the node re-verifies the full Mithril chain-of-trust (STM BLS + Ed25519) fail-closed at"
             + " boot — `make node`.");
     return ledgerDir;

@@ -59,6 +59,8 @@ import java.util.Optional;
 final class SettledNonceCheckpointer {
 
   private static final HexFormat HEX = HexFormat.of();
+  private static final System.Logger LOG =
+      System.getLogger(SettledNonceCheckpointer.class.getName());
 
   /** No-op crypto: {@code fastForwardThrough} never validates, so the fold needs no real crypto. */
   private static final PeerHeaderValidator.HeaderCrypto NO_CRYPTO =
@@ -236,7 +238,7 @@ final class SettledNonceCheckpointer {
       }
     } catch (RuntimeException best) {
       // Best-effort: a checkpoint is an optimisation, never a correctness dependency.
-      System.err.println("[nonce-checkpoint] advance skipped: " + best);
+      LOG.log(System.Logger.Level.WARNING, "[nonce-checkpoint] advance skipped: " + best);
     }
   }
 

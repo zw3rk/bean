@@ -65,6 +65,8 @@ import java.util.function.ToLongFunction;
  */
 public final class RatifyMonitor implements BlockSink {
 
+  private static final System.Logger LOG = System.getLogger(RatifyMonitor.class.getName());
+
   private final EpochSchedule epochs;
   private final long firstEpoch; // bootstrapEpoch + 1: the first boundary we monitor
   private final Supplier<GovState> liveGovState;
@@ -248,7 +250,7 @@ public final class RatifyMonitor implements BlockSink {
       enact.accept(epoch, outcome.pparams());
     } catch (RuntimeException e) {
       // Monitor-only: never stall the follow loop. Log and move on.
-      System.err.println("RATIFY-monitor skipped epoch " + epoch + ": " + e);
+      LOG.log(System.Logger.Level.WARNING, "RATIFY-monitor skipped epoch " + epoch + ": " + e);
     }
     lastMonitoredEpoch = epoch;
   }

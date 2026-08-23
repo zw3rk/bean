@@ -43,6 +43,9 @@ import java.util.List;
  */
 public final class FromGenesisSyncMain {
 
+  private static final System.Logger LOG =
+      System.getLogger(FromGenesisSyncMain.class.getName());
+
   private FromGenesisSyncMain() {}
 
   public static void main(String[] args) throws Exception {
@@ -158,11 +161,13 @@ public final class FromGenesisSyncMain {
           .ifPresentOrElse(
               bv -> {
                 replay.useBatchVerifier(bv);
-                System.out.println(
+                LOG.log(
+                    System.Logger.Level.INFO,
                     "[from-genesis] UTXOW witness: ed25519-dalek batch (settled-history)");
               },
               () ->
-                  System.out.println(
+                  LOG.log(
+                      System.Logger.Level.INFO,
                       "[from-genesis] UTXOW witness: per-verify (dalek batch lib unavailable; run"
                           + " make ed25519-batch-lib)"));
       ChainStore store = new ChainStore(replay, db, byronSlotsPerEpoch);
@@ -190,10 +195,10 @@ public final class FromGenesisSyncMain {
           r.witnessViolations(),
           db.size());
       if (r.chainLinkViolations() != 0 || r.witnessViolations() != 0) {
-        System.err.println("[from-genesis] FAILED — validation violations");
+        LOG.log(System.Logger.Level.WARNING, "[from-genesis] FAILED — validation violations");
         System.exit(1);
       }
-      System.out.println("[from-genesis] OK");
+      LOG.log(System.Logger.Level.INFO, "[from-genesis] OK");
     }
   }
 }

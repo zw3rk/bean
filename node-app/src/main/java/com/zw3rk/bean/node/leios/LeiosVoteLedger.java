@@ -98,6 +98,8 @@ import java.util.function.Consumer;
 public final class LeiosVoteLedger
     implements LeiosVoteAccounting, LeiosClosurePuller.AcquisitionListener {
 
+  private static final System.Logger LOG = System.getLogger(LeiosVoteLedger.class.getName());
+
   static final String VOTE_LEDGER_CSV_PROPERTY = "bean.leios.vote.ledger.csv";
   static final String VOTE_LEDGER_CSV_BASE = "vote-ledger.csv";
 
@@ -720,7 +722,7 @@ public final class LeiosVoteLedger
       }
       Files.writeString(csvPath, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
     } catch (IOException e) {
-      System.err.println("vote-ledger csv: append failed: " + e);
+      LOG.log(System.Logger.Level.WARNING, "vote-ledger csv: append failed: " + e);
     }
   }
 }

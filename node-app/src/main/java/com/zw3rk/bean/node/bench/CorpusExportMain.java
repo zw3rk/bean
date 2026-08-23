@@ -48,6 +48,8 @@ import java.util.Optional;
  */
 public final class CorpusExportMain {
 
+  private static final System.Logger LOG = System.getLogger(CorpusExportMain.class.getName());
+
   private CorpusExportMain() {}
 
   public static void main(String[] args) throws IOException {
@@ -81,7 +83,8 @@ public final class CorpusExportMain {
       fromBlock = resolveFromBlock(immutable, fromSnapshot);
     }
     if (immutable == null || out == null || fromBlock < 0 || count <= 0) {
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "usage: corpusExport --immutable <file> --out <dir>"
               + " (--from-block <n> | --from-snapshot <dir>) --count <m>"
               + " [--network <net>] [--commit <hex>]");

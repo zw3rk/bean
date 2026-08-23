@@ -63,6 +63,8 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 final class ProducerWiring {
 
+  private static final System.Logger LOG = System.getLogger(ProducerWiring.class.getName());
+
   @FunctionalInterface
   interface ReservedTxPredicate {
     boolean test(byte[] txId, long slot);
@@ -305,7 +307,8 @@ final class ProducerWiring {
         return verdict;
       }
       if (warned.compareAndSet(false, true)) {
-        System.err.println(
+        LOG.log(
+            System.Logger.Level.WARNING,
             "⚒️  skipping led slot "
                 + slot
                 + ": the mempool was last reconciled at "
@@ -403,7 +406,8 @@ final class ProducerWiring {
                 : "slot " + slot + " < invalid_before " + interval.start().getAsLong();
         sink.submit(
             () ->
-                System.err.println(
+                LOG.log(
+                    System.Logger.Level.WARNING,
                     "⚒️  dropping tx "
                         + id.substring(0, Math.min(12, id.length()))
                         + " before packing: outside its validity interval at the forging slot ("
@@ -428,7 +432,8 @@ final class ProducerWiring {
     // snapshot; see Mempool#forgeSnapshot.
     if (!mempool.isFullValidationEnabled()) {
       if (warnedRelaxed == null || warnedRelaxed.compareAndSet(false, true)) {
-        System.err.println(
+        LOG.log(
+            System.Logger.Level.WARNING,
             "⚒️  WARNING: mempool is not full-validation backed; forging empty block/EB bodies"
                 + " until live UTxO + pparams validation is armed");
       }
@@ -461,7 +466,8 @@ final class ProducerWiring {
             && (warnedRelaxed == null || warnedRelaxed.compareAndSet(false, true))) {
           sink.submit(
               () ->
-                  System.err.println(
+                  LOG.log(
+                      System.Logger.Level.WARNING,
                       "⚒️  WARNING: mempool is not full-validation backed; forging empty block/EB"
                           + " bodies until live UTxO + pparams validation is armed"));
         }
@@ -651,7 +657,8 @@ final class ProducerWiring {
     return () -> {
       if (tracker != null && !tracker.sigmaDependentStateReady()) {
         if (warned.compareAndSet(false, true)) {
-          System.err.println(
+          LOG.log(
+              System.Logger.Level.WARNING,
               "⚒️  not forging: σ-dependent ledger state is quarantined after a fold failure;"
                   + " follow remains live, deterministic refold/restart required");
         }
@@ -1083,7 +1090,9 @@ final class ProducerWiring {
     // genesis loaded a snapshot-less devnet gets its slot-0 wall-clock from it.
     Optional<Instant> systemStart = FullNodeMain.networkSystemStart(target.magic(), shelleyGenesis);
     if (systemStart.isEmpty()) {
-      System.err.println("--producer disabled: no system start configured for " + network);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "--producer disabled: no system start configured for " + network);
       return;
     }
     // Caught-up gate: map wall-clock → current slot (Shelley/Praos 1s slots) to clamp the announced
@@ -1326,7 +1335,8 @@ final class ProducerWiring {
           }
           if (relayHealthReady != null && !relayHealthReady.getAsBoolean()) {
             if (warnedRelayHealth.compareAndSet(false, true)) {
-              System.err.println(
+              LOG.log(
+                  System.Logger.Level.WARNING,
                   "⚒️  not forging: relay-health gate has not proved the public relay carries this"
                       + " producer tip yet");
             }
@@ -1481,7 +1491,8 @@ final class ProducerWiring {
     double vetoDensity =
         HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF.numerator().doubleValue()
             / HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF.denominator().doubleValue();
-    System.out.println(
+    LOG.log(
+        System.Logger.Level.INFO,
         partitionVetoConfigEcho(partitionVetoMode, resolvedConfirmFires, vetoDensity));
     ForgeLoop.ForgeableGate forgeableGate =
         composeMempoolReadiness(
@@ -1774,11 +1785,11 @@ final class ProducerWiring {
             keysDir, beanPoolId.substring(0, Math.min(16, beanPoolId.length())), protocolMajor);
         started++;
       } catch (Exception e) {
-        System.err.println("--producer: pool in " + keysDir + " disabled: " + e);
+        LOG.log(System.Logger.Level.WARNING, "--producer: pool in " + keysDir + " disabled: " + e);
       }
     }
     if (poolProducers.isEmpty()) {
-      System.err.println("--producer disabled: no pools could be started");
+      LOG.log(System.Logger.Level.WARNING, "--producer disabled: no pools could be started");
     } else {
       if (started > 1) {
         System.out.printf("⚒️  --producer: %d pools forging on the shared chain%n", started);
@@ -1945,7 +1956,7 @@ final class ProducerWiring {
                 var census = tracker.sigmaFoldCensus();
                 long foldDrops = census.total();
                 if (fullDump || foldDrops != lastFoldDrops) {
-                  System.out.println(census.statusLine());
+                  LOG.log(System.Logger.Level.INFO, census.statusLine());
                 }
                 lastFoldDrops = foldDrops;
                 for (String pid : watchedPools) {

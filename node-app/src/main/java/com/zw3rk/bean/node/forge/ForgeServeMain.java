@@ -62,6 +62,8 @@ import java.util.regex.Pattern;
  */
 public final class ForgeServeMain {
 
+  private static final System.Logger LOG = System.getLogger(ForgeServeMain.class.getName());
+
   private ForgeServeMain() {}
 
   /** The security parameter k — the maximum rollback depth (Praos). */
@@ -97,7 +99,8 @@ public final class ForgeServeMain {
     com.zw3rk.bean.node.NativeCrypto
         .requireLibsodiumEd25519(); // match cardano-node Ed25519 (CRY-1/POOLCRY-1)
     if (args.length < 2) {
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "usage: ForgeServeMain <pool-keys-dir> <epoch-nonce-hex> [port=4001] [magic=42]"
               + " [f-den=10] [tx-file] [n2c-socket=db/node.socket]");
       System.exit(2);

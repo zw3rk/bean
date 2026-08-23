@@ -38,11 +38,14 @@ import java.util.Optional;
  */
 public final class WitnessBench {
 
+  private static final System.Logger LOG = System.getLogger(WitnessBench.class.getName());
+
   private WitnessBench() {}
 
   public static void main(String[] args) throws Exception {
     if (args.length < 2) {
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "usage: WitnessBench <immutable-dir> <startChunk> [nChunks=10] [passes=5]");
       System.exit(2);
       return;
@@ -69,13 +72,15 @@ public final class WitnessBench {
         "[witness-bench] %d txs, %d vkey verifications from chunks %05d..%n",
         batch.size(), all.size(), startChunk);
     if (all.isEmpty()) {
-      System.out.println("  (no witnesses in this window — pick a segwit-era chunk range)");
+      LOG.log(
+          System.Logger.Level.INFO, "  (no witnesses in this window — pick a segwit-era chunk range)");
       return;
     }
 
     Optional<MultiEraReplay.BatchVerifier> dalek = DalekBatchVerifier.create();
     if (dalek.isEmpty()) {
-      System.out.println("  ed25519-dalek batch lib unavailable (run: make ed25519-batch-lib)");
+      LOG.log(
+          System.Logger.Level.INFO, "  ed25519-dalek batch lib unavailable (run: make ed25519-batch-lib)");
     }
 
     // Correctness: both must accept the (valid, settled) batch identically.

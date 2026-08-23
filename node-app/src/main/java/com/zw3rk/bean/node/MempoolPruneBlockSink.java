@@ -55,6 +55,9 @@ import java.util.function.Function;
  */
 public final class MempoolPruneBlockSink implements BlockSink {
 
+  private static final System.Logger LOG =
+      System.getLogger(MempoolPruneBlockSink.class.getName());
+
   private final Mempool mempool;
   private final EbFoldingBlockSink.ClosureResolver ebClosure;
 
@@ -245,7 +248,7 @@ public final class MempoolPruneBlockSink implements BlockSink {
         mempool.publishRevalidatedAt(point);
       }
     } catch (RuntimeException e) {
-      System.err.println("mempool-prune: skipping block whose body failed to decode: " + e);
+      LOG.log(System.Logger.Level.WARNING, "mempool-prune: skipping block whose body failed to decode: " + e);
       // Reconciliation did not complete, so the held set describes no known tip. Fail closed: the
       // forge must not build on a block whose effects never reached the mempool.
       mempool.publishRevalidatedAt(null);
@@ -364,7 +367,7 @@ public final class MempoolPruneBlockSink implements BlockSink {
       // The chunk is now fully folded into the held set: re-arm the forge against its last block.
       mempool.publishRevalidatedAt(tip);
     } catch (RuntimeException e) {
-      System.err.println("mempool-prune: batched flush skipped: " + e);
+      LOG.log(System.Logger.Level.WARNING, "mempool-prune: batched flush skipped: " + e);
       mempool.publishRevalidatedAt(null); // reconciliation failed — stay fail-closed
     }
   }
@@ -404,7 +407,7 @@ public final class MempoolPruneBlockSink implements BlockSink {
         mempool.publishRevalidatedAt(point);
       }
     } catch (RuntimeException e) {
-      System.err.println("mempool-prune: rollback revalidate skipped: " + e);
+      LOG.log(System.Logger.Level.WARNING, "mempool-prune: rollback revalidate skipped: " + e);
     }
   }
 }

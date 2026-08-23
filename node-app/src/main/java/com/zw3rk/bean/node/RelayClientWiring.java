@@ -42,6 +42,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * boot order, threads, fail-open behaviour, and objects are exactly as they were inline.
  */
 final class RelayClientWiring {
+  private static final System.Logger LOG =
+      System.getLogger(RelayClientWiring.class.getName());
+
   private RelayClientWiring() {}
 
   static void startRelayClients(
@@ -163,14 +166,16 @@ final class RelayClientWiring {
                       startupTimeout,
                       probeTimeout,
                       Duration.ofSeconds(2),
-                      detail -> System.err.println("🩺 [relay-gate] pending: " + detail));
+                      detail ->
+                          LOG.log(
+                              System.Logger.Level.WARNING, "🩺 [relay-gate] pending: " + detail));
               if (verdict.healthy()) {
                 ready.set(true);
-                System.out.println("🩺 [relay-gate] PASS: " + verdict.detail());
+                LOG.log(System.Logger.Level.INFO, "🩺 [relay-gate] PASS: " + verdict.detail());
                 return;
               }
               running.set(false);
-              System.err.println("🩺 [relay-gate] FAIL: " + verdict.detail());
+              LOG.log(System.Logger.Level.WARNING, "🩺 [relay-gate] FAIL: " + verdict.detail());
               System.exit(1);
             });
     return ready;

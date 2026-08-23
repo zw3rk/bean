@@ -83,6 +83,8 @@ import java.util.function.ToIntFunction;
  */
 public final class FromGenesisSync {
 
+  private static final System.Logger LOG = System.getLogger(FromGenesisSync.class.getName());
+
   /** A peer to connect to. */
   public record Peer(String host, int port) {}
 
@@ -453,7 +455,8 @@ public final class FromGenesisSync {
                             muxes,
                             deadlinePool)));
       }
-      System.out.println(
+      LOG.log(
+          System.Logger.Level.INFO,
           "[from-genesis] fetch worker slots: "
               + fetchConnections
               + " (peer pool "
@@ -1165,7 +1168,7 @@ public final class FromGenesisSync {
     try {
       return connect(peer, timeoutMs);
     } catch (RuntimeException e) {
-      System.err.println("[peer] " + peer + " skipped: " + e.getMessage());
+      LOG.log(System.Logger.Level.WARNING, "[peer] " + peer + " skipped: " + e.getMessage());
       return null;
     }
   }

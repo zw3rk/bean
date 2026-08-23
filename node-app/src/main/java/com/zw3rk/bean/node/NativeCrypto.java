@@ -28,6 +28,8 @@ import com.zw3rk.bean.crypto.sodium.SodiumEd25519;
  */
 public final class NativeCrypto {
 
+  private static final System.Logger LOG = System.getLogger(NativeCrypto.class.getName());
+
   private NativeCrypto() {}
 
   /**
@@ -42,10 +44,13 @@ public final class NativeCrypto {
   public static boolean installLibsodiumEd25519() {
     try {
       Ed25519.setBackend(new SodiumEd25519());
-      System.out.println("Ed25519 verification: libsodium (matches cardano-node accept set)");
+      LOG.log(
+          System.Logger.Level.INFO,
+          "Ed25519 verification: libsodium (matches cardano-node accept set)");
       return true;
     } catch (Throwable t) {
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "Ed25519 verification: libsodium unavailable, using BouncyCastle (" + t + ")");
       return false;
     }
@@ -83,7 +88,9 @@ public final class NativeCrypto {
       Blake2b.setBackend(new SodiumBlake2b());
       return true;
     } catch (Throwable t) {
-      System.err.println("Blake2b: libsodium unavailable, using BouncyCastle (" + t + ")");
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "Blake2b: libsodium unavailable, using BouncyCastle (" + t + ")");
       return false;
     }
   }

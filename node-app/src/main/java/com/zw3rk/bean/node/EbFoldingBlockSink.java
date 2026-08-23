@@ -232,6 +232,9 @@ public final class EbFoldingBlockSink implements BlockSink {
   /** A registered announcement: the announcing RB's slot and the announced EB's hash. */
   public record Announced(long announceSlot, byte[] ebHash) {}
 
+  private static final System.Logger LOG =
+      System.getLogger(EbFoldingBlockSink.class.getName());
+
   /** How long a registered announcer is retained (slots) before pruning. */
   private static final long ANNOUNCER_RETENTION_SLOTS = 4_320;
 
@@ -714,7 +717,9 @@ public final class EbFoldingBlockSink implements BlockSink {
         }
       } catch (RuntimeException fetcherBug) {
         // The fetcher contract is never-throw; treat a violation as a failed attempt.
-        System.err.println("⚠️ Leios closure fetcher threw (treating as a miss): " + fetcherBug);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "⚠️ Leios closure fetcher threw (treating as a miss): " + fetcherBug);
       }
       held = awaitClosure(parent);
       if (held != null) {

@@ -57,6 +57,8 @@ public final class ForgeAdoptionLedger {
 
   private static final int MAX_PENDING = 512;
   private static final HexFormat HEX = HexFormat.of();
+  private static final System.Logger LOG =
+      System.getLogger(ForgeAdoptionLedger.class.getName());
 
   private final Path csvPath;
   private final Consumer<String> rowSink;
@@ -269,7 +271,7 @@ public final class ForgeAdoptionLedger {
         }
         Files.writeString(csvPath, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
       } catch (IOException e) {
-        System.err.println("forge-adoption-ledger csv: append failed: " + e);
+        LOG.log(System.Logger.Level.WARNING, "forge-adoption-ledger csv: append failed: " + e);
       }
     }
   }

@@ -119,6 +119,8 @@ public final class HeaderMonitor {
     }
   }
 
+  private static final System.Logger LOG = System.getLogger(HeaderMonitor.class.getName());
+
   private final long snapshotEpoch;
   private final EpochSchedule epochs;
   private final Map<String, PoolDistribution.PoolStake> stakeByPoolId;
@@ -350,7 +352,9 @@ public final class HeaderMonitor {
     try {
       decoded = BlockHeader.decodeConway(conwayHeader);
     } catch (RuntimeException malformed) {
-      System.err.println("[hdrmon] could not decode header for monitoring: " + malformed);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "[hdrmon] could not decode header for monitoring: " + malformed);
       return false;
     }
     return check(decoded);
@@ -490,7 +494,8 @@ public final class HeaderMonitor {
       ocertCounters.put(issuerHex, opcertCounter);
       if (!loggedUnknownOcertIssuer) {
         loggedUnknownOcertIssuer = true;
-        System.out.println(
+        LOG.log(
+            System.Logger.Level.INFO,
             "[hdrmon] some issuers are absent from the snapshot opcert-counter map (registered"
                 + " after the snapshot); recording their counters and validating subsequent"
                 + " headers");
@@ -780,7 +785,7 @@ public final class HeaderMonitor {
       cmpNonce("lab", expected.lab(), got.lab());
       cmpNonce("lastEpochBlock", expected.lastEpochBlock(), got.lastEpochBlock());
     } catch (Exception e) {
-      System.err.println("[hdrmon] nonce-verify failed: " + e);
+      LOG.log(System.Logger.Level.WARNING, "[hdrmon] nonce-verify failed: " + e);
     }
   }
 

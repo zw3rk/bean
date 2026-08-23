@@ -73,6 +73,9 @@ import java.util.function.Supplier;
  */
 public final class GovernanceEnactor implements BlockSink {
 
+  private static final System.Logger LOG =
+      System.getLogger(GovernanceEnactor.class.getName());
+
   private final EpochSchedule epochs;
   private final long targetEpoch; // the boundary we enact: bootstrapEpoch + 1
   private final SnapshotGovState seed;
@@ -173,7 +176,7 @@ public final class GovernanceEnactor implements BlockSink {
       // degraded but recoverable, a wedged follower is not. Mark enacted so we do not retry every
       // block on a persistent failure.
       enacted = true;
-      System.err.println("governance enactment skipped at the epoch boundary: " + e);
+      LOG.log(System.Logger.Level.WARNING, "governance enactment skipped at the epoch boundary: " + e);
     }
   }
 

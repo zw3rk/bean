@@ -64,6 +64,8 @@ import java.util.concurrent.Future;
  */
 public final class GenesisReplayMain {
 
+  private static final System.Logger LOG = System.getLogger(GenesisReplayMain.class.getName());
+
   private GenesisReplayMain() {}
 
   public static void main(String[] args) throws Exception {
@@ -99,7 +101,8 @@ public final class GenesisReplayMain {
       }
     }
     if (immutable == null || byronGenesis == null) {
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "usage: GenesisReplayMain --immutable <dir> --byron-genesis <file>"
               + " [--chunks N] [--key-deposit n] [--progress N]"
               + " [--phase2 --network <net>"
@@ -115,7 +118,8 @@ public final class GenesisReplayMain {
     boolean perEpoch = shelleyGenesis != null && alonzoGenesis != null && conwayGenesis != null;
     boolean hasExactTable = network != null && EpochCostModelTable.forNetwork(network) != null;
     if (phase2 && !hasExactTable && !perEpoch && conwaySnapshot == null) {
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "--phase2 requires a cost-model source: a vendored exact per-epoch table (--network with"
               + " a vendored table, e.g. preprod), OR the genesis files (--shelley-genesis"
               + " --alonzo-genesis --conway-genesis), OR --conway-snapshot (static)");
@@ -135,7 +139,8 @@ public final class GenesisReplayMain {
     // narrow windows is not mistaken for a bug; the vendored koios table (preprod) closes it to the
     // byte-exact TARGET.
     if (phase2 && network != null && !EpochCostModelTable.isVendored(network)) {
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "ℹ phase-2 on network '"
               + network
               + "' has no vendored exact per-epoch cost-model table — using the CHAIN-DERIVED fold"
@@ -170,10 +175,13 @@ public final class GenesisReplayMain {
         .ifPresentOrElse(
             bv -> {
               replay.useBatchVerifier(bv);
-              System.out.println("UTXOW witness: ed25519-dalek batch (settled-history replay)");
+              LOG.log(
+                  System.Logger.Level.INFO,
+                  "UTXOW witness: ed25519-dalek batch (settled-history replay)");
             },
             () ->
-                System.out.println(
+                LOG.log(
+                    System.Logger.Level.INFO,
                     "UTXOW witness: per-verify (dalek batch lib unavailable; run"
                         + " make ed25519-batch-lib)"));
     int seeded = 0;
@@ -312,7 +320,8 @@ public final class GenesisReplayMain {
       int max = maxChunkSize(dir, maxChunks);
       bufs = new ByteBuffer[] {ByteBuffer.allocateDirect(max), ByteBuffer.allocateDirect(max)};
     }
-    System.out.println(
+    LOG.log(
+        System.Logger.Level.INFO,
         "[genesis-replay] chunk source: " + (offHeap ? "off-heap direct" : "heap byte[]"));
     // Prefetch the next chunk on a background thread while the current is validated — I/O is ~11%
     // of
@@ -425,10 +434,11 @@ public final class GenesisReplayMain {
       dangerous = phase2Soak.dangerous();
     }
     if (violations != 0 || dangerous != 0) {
-      System.err.println("[genesis-replay] FAILED — chain did not validate from genesis");
+      LOG.log(
+          System.Logger.Level.WARNING, "[genesis-replay] FAILED — chain did not validate from genesis");
       System.exit(1);
     }
-    System.out.println("[genesis-replay] OK — validated from genesis with no violations");
+    LOG.log(System.Logger.Level.INFO, "[genesis-replay] OK — validated from genesis with no violations");
   }
 
   /**

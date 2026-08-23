@@ -29,6 +29,9 @@ import java.util.function.BooleanSupplier;
  */
 final class TipEventSinkWiring {
 
+  private static final System.Logger LOG =
+      System.getLogger(TipEventSinkWiring.class.getName());
+
   /**
    * How long {@link TipEvents#awaitNext} blocks before re-checking {@code running} — a liveness
    * bound, not a poll interval (a real adoption wakes the wait immediately via signalAll).
@@ -71,7 +74,7 @@ final class TipEventSinkWiring {
                     try {
                       sink.accept(event);
                     } catch (RuntimeException e) {
-                      System.err.println("tip-event sink failed softly: " + e);
+                      LOG.log(System.Logger.Level.WARNING, "tip-event sink failed softly: " + e);
                     }
                   }
                   dispatchedGeneration = observed.generation();

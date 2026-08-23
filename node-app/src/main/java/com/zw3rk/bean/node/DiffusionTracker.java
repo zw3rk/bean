@@ -61,6 +61,8 @@ import java.util.function.ToDoubleFunction;
  */
 public final class DiffusionTracker implements DiffusionObserver {
 
+  private static final System.Logger LOG = System.getLogger(DiffusionTracker.class.getName());
+
   static final int MAX_PULLS = 10;
   private static final int MAX_TRACKED = 256; // backstop; entries normally leave on flush
   // #102: bound on early (pre-register) announces stashed by hash — mostly non-forged catch-up
@@ -652,7 +654,7 @@ public final class DiffusionTracker implements DiffusionObserver {
       }
       Files.writeString(csvPath, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
     } catch (IOException e) {
-      System.err.println("forge-diffusion csv: append failed: " + e);
+      LOG.log(System.Logger.Level.WARNING, "forge-diffusion csv: append failed: " + e);
     }
   }
 
@@ -670,7 +672,7 @@ public final class DiffusionTracker implements DiffusionObserver {
       }
       Files.writeString(pullDetailPath, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
     } catch (IOException e) {
-      System.err.println("forge-pull-detail csv: append failed: " + e);
+      LOG.log(System.Logger.Level.WARNING, "forge-pull-detail csv: append failed: " + e);
     }
   }
 

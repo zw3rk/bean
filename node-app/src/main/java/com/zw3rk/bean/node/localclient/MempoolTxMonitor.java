@@ -37,6 +37,8 @@ import java.util.List;
  */
 public final class MempoolTxMonitor implements LocalTxMonitorHandler {
 
+  private static final System.Logger LOG = System.getLogger(MempoolTxMonitor.class.getName());
+
   // LF-7 (#186): shares the mempool trace toggle (-Dcardano.bean.mempool.trace=false to silence).
   // A LocalTxMonitor read is per `cardano-cli query tx-mempool` invocation — low volume.
   private static final boolean TRACE =
@@ -72,7 +74,8 @@ public final class MempoolTxMonitor implements LocalTxMonitorHandler {
       // LF-7 (#186): pin whether LocalTxMonitor (query tx-mempool) sees the mempool. `held` is the
       // mempool's own count; `visible` is what we report (a validation-only tx with no standalone
       // bytes is skipped) — a mismatch would explain "numberOfTxs=0" despite a held tx.
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "[mempool-monitor] query tx-mempool read: held="
               + txs.size()
               + " visible="

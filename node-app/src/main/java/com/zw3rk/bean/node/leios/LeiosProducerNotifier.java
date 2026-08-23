@@ -51,6 +51,9 @@ import java.util.Set;
  */
 public final class LeiosProducerNotifier {
 
+  private static final System.Logger LOG =
+      System.getLogger(LeiosProducerNotifier.class.getName());
+
   private final Mempool mempool;
   private final LeiosProducerStore store;
   private final long maxEbTxBytes;
@@ -135,7 +138,8 @@ public final class LeiosProducerNotifier {
       long slot, List<Mempool.Tx> candidates, long deadlineSlot) {
     if (!mempool.isFullValidationEnabled()) {
       if (warnedRelaxedMempool.compareAndSet(false, true)) {
-        System.err.println(
+        LOG.log(
+            System.Logger.Level.WARNING,
             "🌿 WARNING: Leios EB producer is ignoring a relaxed mempool; EB bodies remain empty"
                 + " until live UTxO + pparams validation is armed");
       }

@@ -88,6 +88,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class LeiosFollowMain {
 
+  private static final System.Logger LOG = System.getLogger(LeiosFollowMain.class.getName());
+
   private LeiosFollowMain() {}
 
   private static final int SECURITY_PARAM_K = 2160;
@@ -200,10 +202,10 @@ public final class LeiosFollowMain {
         HandshakeResult hs =
             HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), magic);
         if (!(hs instanceof HandshakeResult.Accepted accepted)) {
-          System.err.println("handshake refused: " + hs);
+          LOG.log(System.Logger.Level.WARNING, "handshake refused: " + hs);
           break;
         }
-        System.out.println("✓ handshake accepted — N2N version " + accepted.version());
+        LOG.log(System.Logger.Level.INFO, "✓ handshake accepted — N2N version " + accepted.version());
 
         KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
         keepAlive.probe(KEEP_ALIVE_COOKIE);
@@ -219,11 +221,11 @@ public final class LeiosFollowMain {
         // offer LeiosNotify only once ChainSync is established — the order the focused IT used).
         followRbChain(mux, chainDb, relayStore, voteCaster, voteVerifier, running);
       } catch (RuntimeException disconnected) {
-        System.err.println("⚠ connection ended: " + disconnected.getMessage());
+        LOG.log(System.Logger.Level.WARNING, "⚠ connection ended: " + disconnected.getMessage());
       }
       if (running.get()) {
         sleep(5_000);
-        System.out.println("↻ reconnecting…");
+        LOG.log(System.Logger.Level.INFO, "↻ reconnecting…");
       }
     }
   }
@@ -274,7 +276,7 @@ public final class LeiosFollowMain {
       if (msg instanceof ChainSyncMessage.RollForward rf) {
         BlockHeader h = BlockHeader.decode(rf.header());
         if (h.eraIndex() != BlockHeader.DIJKSTRA_ERA && !h.isConway()) {
-          System.out.println("  · skipping unparsed era " + h.eraIndex());
+          LOG.log(System.Logger.Level.INFO, "  · skipping unparsed era " + h.eraIndex());
           continue;
         }
         rbHashBySlot.put(h.slot(), h.headerHash());
@@ -307,11 +309,12 @@ public final class LeiosFollowMain {
                 rb.carriesPerasCert(),
                 rb.bodyHashValid() ? "ok" : "MISMATCH");
           } catch (RuntimeException badBody) {
-            System.out.println("      ⚠ RB body decode failed: " + badBody.getMessage());
+            LOG.log(
+                System.Logger.Level.INFO, "      ⚠ RB body decode failed: " + badBody.getMessage());
           }
         }
       } else if (msg instanceof ChainSyncMessage.RollBackward rb) {
-        System.out.println("  ⟲ rollback to " + rb.point());
+        LOG.log(System.Logger.Level.INFO, "  ⟲ rollback to " + rb.point());
       }
     }
   }
@@ -345,7 +348,7 @@ public final class LeiosFollowMain {
         .start(
             () -> {
               MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
-              System.out.println("  · EB-layer: LeiosNotify(18) consumer started");
+              LOG.log(System.Logger.Level.INFO, "  · EB-layer: LeiosNotify(18) consumer started");
               try {
                 while (running.get()) {
                   notify.send(new DemoLeiosNotify.RequestNext().encode());
@@ -387,7 +390,8 @@ public final class LeiosFollowMain {
                           "  ✎ %d vote(s) over %d RB(s)%n", v.votes().size(), votesByRb.size());
                     }
                     case DemoLeiosNotify.Done ignored -> {
-                      System.out.println("  · EB-layer: LeiosNotify producer sent Done");
+                      LOG.log(
+                          System.Logger.Level.INFO, "  · EB-layer: LeiosNotify producer sent Done");
                       return;
                     }
                     default -> {
@@ -398,7 +402,7 @@ public final class LeiosFollowMain {
               } catch (MuxException closed) {
                 // connection ended — the outer loop reconnects
               } catch (Throwable t) {
-                System.err.println("[leios-notify] stopped: " + t);
+                LOG.log(System.Logger.Level.WARNING, "[leios-notify] stopped: " + t);
               }
             });
 

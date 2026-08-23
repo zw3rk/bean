@@ -41,6 +41,8 @@ import java.util.function.Supplier;
  */
 public final class MetricsServer implements AutoCloseable {
 
+  private static final System.Logger LOG = System.getLogger(MetricsServer.class.getName());
+
   private final HttpServer server;
 
   /**
@@ -87,7 +89,7 @@ public final class MetricsServer implements AutoCloseable {
           } catch (RuntimeException renderFailed) {
             // L-15: do NOT return the exception text to a scraper (it can leak internal detail).
             // Log it server-side; the response body is a fixed, information-free marker.
-            System.err.println("[metrics] render failed: " + renderFailed);
+            LOG.log(System.Logger.Level.WARNING, "[metrics] render failed: " + renderFailed);
             try {
               byte[] err = "# bean metrics render error\n".getBytes(StandardCharsets.UTF_8);
               exchange.sendResponseHeaders(500, err.length);

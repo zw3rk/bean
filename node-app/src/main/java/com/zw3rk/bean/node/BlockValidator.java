@@ -67,6 +67,7 @@ import java.util.function.Supplier;
 public final class BlockValidator {
 
   private static final HexFormat HEX = HexFormat.of();
+  private static final System.Logger LOG = System.getLogger(BlockValidator.class.getName());
 
   private final Map<Transaction.Input, UtxoEntry> liveView;
 
@@ -511,7 +512,7 @@ public final class BlockValidator {
   public boolean check(long slot, ConwayBlockBody body) {
     List<String> phase2 = phase2Divergences(body);
     if (!phase2.isEmpty()) {
-      System.err.println(
+      LOG.log(System.Logger.Level.WARNING, 
           "⚠ block phase-2 divergence at slot "
               + slot
               + " ("
@@ -544,7 +545,7 @@ public final class BlockValidator {
       votes += gov.votes().size();
     }
     if (proposals > 0 || votes > 0) {
-      System.err.println(
+      LOG.log(System.Logger.Level.WARNING, 
           (divergences.isEmpty() ? "✓ GOV agree" : "⚠ GOV diverge")
               + " at slot "
               + slot
@@ -558,7 +559,7 @@ public final class BlockValidator {
     // governanceDivergences), so they log but never halt the follower.
     List<String> govState = governanceDivergences(body);
     if (!govState.isEmpty()) {
-      System.err.println(
+      LOG.log(System.Logger.Level.WARNING, 
           "⚠ block GOV-state divergence at slot "
               + slot
               + " ("
@@ -586,7 +587,7 @@ public final class BlockValidator {
             ? divergences
             : divergences.stream().filter(d -> !d.contains("ProposalDepositIncorrect")).toList();
     boolean rejecting = enforce && !enforceable.isEmpty();
-    System.err.println(
+    LOG.log(System.Logger.Level.WARNING, 
         "⚠ block phase-1 divergence at slot "
             + slot
             + " ("

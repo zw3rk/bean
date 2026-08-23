@@ -55,6 +55,9 @@ import java.util.stream.Collectors;
  */
 public final class TurboResidueCatchUp {
 
+  private static final System.Logger LOG =
+      System.getLogger(TurboResidueCatchUp.class.getName());
+
   /** Configuration for one snapshot-residue catch-up. */
   public record Config(
       List<FromGenesisSync.Peer> peers,
@@ -108,7 +111,8 @@ public final class TurboResidueCatchUp {
     }
     OptionalLong sHeight = discoverSnapshotHeight(snapshotPoint);
     if (sHeight.isEmpty()) {
-      System.out.println(
+      LOG.log(
+          System.Logger.Level.INFO,
           "[turbo-residue] could not discover the snapshot height from any peer — the follower will"
               + " catch up the whole residue serially");
       return new Result(false, 0, 0, 0);
@@ -240,7 +244,8 @@ public final class TurboResidueCatchUp {
       // A pass that halts (peers stopped serving, or a batch failed witness verify and the store
       // halted before advancing live state) hands off what it validated — the follower does the
       // rest serially. Never propagate: turbo is an optimisation, not a boot dependency.
-      System.out.println(
+      LOG.log(
+          System.Logger.Level.INFO,
           "[turbo-residue] bulk pass ended early: "
               + ended.getMessage()
               + " — handing off the "

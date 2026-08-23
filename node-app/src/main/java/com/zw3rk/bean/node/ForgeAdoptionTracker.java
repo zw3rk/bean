@@ -108,6 +108,9 @@ public final class ForgeAdoptionTracker implements BlockSink {
 
   private static final HexFormat HEX = HexFormat.of();
 
+  private static final System.Logger LOG =
+      System.getLogger(ForgeAdoptionTracker.class.getName());
+
   /** The pure per-forge verdict. */
   public enum Verdict {
     /** Bean's own settled chain carries our block at its block-number — the network kept it. */
@@ -408,7 +411,7 @@ public final class ForgeAdoptionTracker implements BlockSink {
     try {
       verdictSink.accept(verdict);
     } catch (RuntimeException e) {
-      System.err.println("forge-adoption ledger: verdict sink failed: " + e);
+      LOG.log(System.Logger.Level.WARNING, "forge-adoption ledger: verdict sink failed: " + e);
     }
   }
 
