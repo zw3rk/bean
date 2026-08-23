@@ -974,41 +974,7 @@ final class RollbackUtxoStoreSupport {
         throw new RollbackUtxoStore.CorruptStoreException(
             "provider metadata exceeds its fixed size bound");
       }
-      byte[] encoded = Files.readAllBytes(file);
-      if (encoded.length < 8 + 32 + 1 + 1 + 32 + CHECKSUM_BYTES) {
-        throw new RollbackUtxoStore.CorruptStoreException("provider metadata is truncated");
-      }
-      int bodyLength = encoded.length - CHECKSUM_BYTES;
-      CRC32C checksum = new CRC32C();
-      checksum.update(encoded, 0, bodyLength);
-      int stored = java.nio.ByteBuffer.wrap(encoded, bodyLength, CHECKSUM_BYTES).getInt();
-      if ((int) checksum.getValue() != stored) {
-        throw new RollbackUtxoStore.CorruptStoreException("provider metadata checksum mismatch");
-      }
-      try (DataInputStream input =
-          new DataInputStream(new ByteArrayInputStream(encoded, 0, bodyLength))) {
-        int magic = input.readInt();
-        int version = input.readInt();
-        if (magic != METADATA_MAGIC || version != METADATA_VERSION) {
-          throw new RollbackUtxoStore.CorruptStoreException(
-              "provider metadata magic/version mismatch");
-        }
-        byte[] chain = input.readNBytes(32);
-        RollbackUtxoStore.ChainPoint base = readPoint(input);
-        RollbackUtxoStore.ChainPoint settled = readPoint(input);
-        byte[] fingerprint = input.readNBytes(32);
-        if (chain.length != 32 || fingerprint.length != 32 || input.read() != -1) {
-          throw new RollbackUtxoStore.CorruptStoreException(
-              "provider metadata has a truncated or trailing body");
-        }
-        return new ChainMetadata(
-            new RollbackUtxoStore.ChainIdentity(chain), base, settled, fingerprint);
-      }
-    } catch (EOFException failure) {
-      throw new RollbackUtxoStore.CorruptStoreException("provider metadata is truncated", failure);
-    } catch (IllegalArgumentException malformed) {
-      throw new RollbackUtxoStore.CorruptStoreException(
-          "provider metadata contains a malformed identity", malformed);
+      return decodeMetadata(Files.readAllBytes(file));
     } catch (IOException failure) {
       throw new RollbackUtxoStore.CorruptStoreException(
           "reading provider metadata failed", failure);
@@ -1063,42 +1029,7 @@ final class RollbackUtxoStoreSupport {
           "provider transition is missing, symbolic, or not regular");
     }
     try {
-      byte[] encoded = readBounded(file, MAXIMUM_TRANSITION_BYTES, "provider transition");
-      int bodyLength = verifyChecksum(encoded, "provider transition");
-      try (DataInputStream input =
-          new DataInputStream(new ByteArrayInputStream(encoded, 0, bodyLength))) {
-        if (input.readInt() != TRANSITION_MAGIC || input.readInt() != TRANSITION_VERSION) {
-          throw new RollbackUtxoStore.CorruptStoreException(
-              "provider transition magic/version mismatch");
-        }
-        byte[] chain = input.readNBytes(32);
-        RollbackUtxoStore.ChainPoint base = readPoint(input);
-        RollbackUtxoStore.ChainPoint old = readPoint(input);
-        byte[] oldFingerprint = input.readNBytes(32);
-        RollbackUtxoStore.ChainPoint next = readPoint(input);
-        byte[] newFingerprint = input.readNBytes(32);
-        if (chain.length != 32
-            || oldFingerprint.length != 32
-            || !(next instanceof RollbackUtxoStore.Point block)
-            || newFingerprint.length != 32
-            || input.read() != -1) {
-          throw new RollbackUtxoStore.CorruptStoreException(
-              "provider transition has a truncated or trailing body");
-        }
-        return new Transition(
-            new RollbackUtxoStore.ChainIdentity(chain),
-            base,
-            old,
-            oldFingerprint,
-            block,
-            newFingerprint);
-      }
-    } catch (EOFException failure) {
-      throw new RollbackUtxoStore.CorruptStoreException(
-          "provider transition is truncated", failure);
-    } catch (IllegalArgumentException malformed) {
-      throw new RollbackUtxoStore.CorruptStoreException(
-          "provider transition contains malformed identity", malformed);
+      return decodeTransition(readBounded(file, MAXIMUM_TRANSITION_BYTES, "provider transition"));
     } catch (IOException failure) {
       throw new RollbackUtxoStore.CorruptStoreException(
           "reading provider transition failed", failure);
