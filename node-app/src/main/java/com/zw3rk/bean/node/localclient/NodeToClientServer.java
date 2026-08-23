@@ -136,12 +136,28 @@ public final class NodeToClientServer implements AutoCloseable {
    * cannot connect to submit transactions or run state queries (N2C is unauthenticated —
    * STOR-5/MUX-8). Best-effort: a no-op on filesystems without POSIX permissions.
    */
-  private static void restrictSocketPermissions(Path socketPath) {
+  private static void restrictSocketPermissions(Path socketPath) throws IOException {
     try {
       Files.setPosixFilePermissions(socketPath, PosixFilePermissions.fromString("rw-------"));
-    } catch (UnsupportedOperationException | IOException e) {
+    } catch (UnsupportedOperationException noPosix) {
+      // A filesystem without POSIX permissions (e.g. Windows): there is no owner-only bit to set,
+      // and this is not the Unix multi-user exposure the 0600 guards against. Log and continue.
       System.err.println(
-          "n2c: could not restrict socket permissions on " + socketPath + " (" + e + ")");
+          "n2c: filesystem has no POSIX permissions on " + socketPath + " — 0600 not applied");
+    } catch (IOException e) {
+      // AR4-12: FAIL CLOSED. N2C is unauthenticated (STOR-5/MUX-8); a POSIX filesystem that
+      // refused the owner-only restriction would otherwise leave tx-submission + state-query
+      // world-accessible on a multi-user host. Remove the just-bound socket and refuse to serve,
+      // rather than logging and continuing (mirrors MithrilSignerKeyStore's create-at-0600).
+      try {
+        Files.deleteIfExists(socketPath);
+      } catch (IOException cleanup) {
+        e.addSuppressed(cleanup);
+      }
+      throw new IOException(
+          "n2c: could not restrict the N2C socket to 0600 on " + socketPath + " — refusing to"
+              + " serve an unauthenticated socket world-accessible",
+          e);
     }
   }
 

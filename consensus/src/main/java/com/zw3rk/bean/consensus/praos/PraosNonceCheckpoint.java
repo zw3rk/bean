@@ -26,11 +26,13 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -161,12 +163,28 @@ public record PraosNonceCheckpoint(
       }
       byte[] payload = encodePayload();
       byte[] digest = Blake2b.hash256(payload);
-      try (DataOutputStream out =
-          new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(tmp)))) {
-        out.write(payload);
-        out.write(digest);
+      // AR4-08: the temp file must be DURABLE before the atomic rename, and the directory entry
+      // durable after — otherwise a power loss between the (buffered, un-fsynced) write and the
+      // rename leaves an absent-or-torn sidecar, which readForResume treats as "no checkpoint" and
+      // silently falls back to the snapshot seed: the exact stale-η resume hazard the strict reader
+      // exists to catch (#78 family). Mirrors EbTxStore/ImmutableDb: force the file, then fsync the
+      // parent dir after the rename.
+      try (FileChannel ch =
+          FileChannel.open(tmp, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
+        ch.write(java.nio.ByteBuffer.wrap(payload));
+        ch.write(java.nio.ByteBuffer.wrap(digest));
+        ch.force(true); // data + metadata durable before the publish
       }
       Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+      Path parent = file.toAbsolutePath().getParent();
+      if (parent != null) {
+        try (FileChannel dir = FileChannel.open(parent, StandardOpenOption.READ)) {
+          dir.force(true); // the rename's directory entry must survive a crash too
+        } catch (IOException ignored) {
+          // Some filesystems refuse to open a directory for fsync; the file force above is the
+          // load-bearing durability. Best-effort, like ImmutableDb's directory sync.
+        }
+      }
     } catch (IOException e) {
       throw new UncheckedIOException("writing Praos nonce checkpoint to " + file + " failed", e);
     }

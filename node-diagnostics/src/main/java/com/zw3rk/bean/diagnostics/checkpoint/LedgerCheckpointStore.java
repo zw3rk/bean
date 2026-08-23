@@ -121,7 +121,11 @@ public final class LedgerCheckpointStore {
     Objects.requireNonNull(checkpoint, "checkpoint");
     Files.createDirectories(dir);
     Path file = dir.resolve(FILE_NAME);
-    Path tmp = dir.resolve(FILE_NAME + ".tmp");
+    // L-19: a fixed, predictable temp name written with a plain Files.write follows a pre-planted
+    // symlink at that path (a local attacker could redirect the write). A unique temp created in the
+    // same directory is unpredictable and created fresh (Files.createTempFile refuses to follow an
+    // existing symlink), so the write always lands on our own new file before the atomic rename.
+    Path tmp = Files.createTempFile(dir, FILE_NAME + ".", ".tmp");
     byte[] body = encodeBody(checkpoint);
     byte[] digest = sha256(body);
     byte[] out = new byte[body.length + digest.length];
@@ -134,6 +138,27 @@ public final class LedgerCheckpointStore {
       // Some filesystems reject ATOMIC_MOVE across the temp→target rename; fall back to a plain
       // replace. Still crash-safer than an in-place rewrite (the temp is fully written first).
       Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+    }
+    // L-19: a completed write leaves no stray temp — sweep any residue (this write's move already
+    // consumed its own unique temp; this clears a crash-window temp a prior aborted write left).
+    // Single-writer store, so this cannot race a live temp.
+    try (java.util.stream.Stream<Path> siblings = Files.list(dir)) {
+      siblings
+          .filter(
+              q -> {
+                String n = q.getFileName().toString();
+                return n.startsWith(FILE_NAME + ".") && n.endsWith(".tmp");
+              })
+          .forEach(
+              q -> {
+                try {
+                  Files.deleteIfExists(q);
+                } catch (IOException ignored) {
+                  // best-effort residue cleanup — never fail a completed write on it
+                }
+              });
+    } catch (IOException ignored) {
+      // listing failed — the write itself already committed; residue cleanup is best-effort
     }
   }
 
