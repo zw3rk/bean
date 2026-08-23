@@ -131,7 +131,15 @@ public final class LedgerCheckpointStore {
     byte[] out = new byte[body.length + digest.length];
     System.arraycopy(body, 0, out, 0, body.length);
     System.arraycopy(digest, 0, out, body.length, digest.length);
-    Files.write(tmp, out);
+    // The temp payload must be durable before the atomic rename, and the directory entry durable
+    // after — a plain Files.write leaves the bytes buffered, so a power loss between the write and
+    // the rename discards the checkpoint the class javadoc above promises is crash-safe. Mirrors
+    // PraosNonceCheckpoint (AR4-08).
+    try (java.nio.channels.FileChannel ch =
+        java.nio.channels.FileChannel.open(tmp, java.nio.file.StandardOpenOption.WRITE)) {
+      ch.write(java.nio.ByteBuffer.wrap(out));
+      ch.force(true); // data + metadata durable before the publish
+    }
     try {
       Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     } catch (IOException atomicUnsupported) {
@@ -139,6 +147,7 @@ public final class LedgerCheckpointStore {
       // replace. Still crash-safer than an in-place rewrite (the temp is fully written first).
       Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
     }
+    fsyncDirectory(dir); // the rename's directory entry must survive a crash too
     // L-19: a completed write leaves no stray temp — sweep any residue (this write's move already
     // consumed its own unique temp; this clears a crash-window temp a prior aborted write left).
     // Single-writer store, so this cannot race a live temp.
@@ -159,6 +168,16 @@ public final class LedgerCheckpointStore {
               });
     } catch (IOException ignored) {
       // listing failed — the write itself already committed; residue cleanup is best-effort
+    }
+  }
+
+  /** Best-effort directory fsync so a rename survives a crash; mirrors PraosNonceCheckpoint. */
+  private static void fsyncDirectory(Path dir) {
+    try (java.nio.channels.FileChannel ch =
+        java.nio.channels.FileChannel.open(dir, java.nio.file.StandardOpenOption.READ)) {
+      ch.force(true);
+    } catch (IOException ignored) {
+      // Some filesystems refuse to open a directory for fsync; the payload force is load-bearing.
     }
   }
 

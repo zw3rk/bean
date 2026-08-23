@@ -134,6 +134,12 @@ final class MithrilSignerKeyStore {
         // narrow window a torn move exposes; the length check on load rejects a partial file).
         Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
       }
+      // The rename's directory entry must be durable too — otherwise a power loss after the
+      // (buffered) move loses the key the javadoc above promises is fsync'd, and load() then
+      // silently sees "no key". Mirrors PraosNonceCheckpoint (AR4-08). Best-effort: some
+      // filesystems refuse to open a directory for fsync; the payload force in writeOwnerOnly
+      // is the load-bearing durability.
+      fsyncDirectory(target.toAbsolutePath().getParent());
     } catch (IOException e) {
       throw new UncheckedIOException("cannot persist mithril signer key " + target, e);
     } finally {
@@ -210,11 +216,33 @@ final class MithrilSignerKeyStore {
           Files.newByteChannel(
               file, create, PosixFilePermissions.asFileAttribute(ownerOnly))) {
         ch.write(java.nio.ByteBuffer.wrap(bytes));
+        force(ch);
       }
       return;
     }
     try (var ch = Files.newByteChannel(file, create)) {
       ch.write(java.nio.ByteBuffer.wrap(bytes));
+      force(ch);
+    }
+  }
+
+  /** Fsync the just-written payload before it is published, so the javadoc's fsync claim holds. */
+  private static void force(java.nio.channels.SeekableByteChannel ch) throws IOException {
+    if (ch instanceof java.nio.channels.FileChannel fc) {
+      fc.force(true); // data + metadata durable before the ATOMIC_MOVE
+    }
+  }
+
+  /** Best-effort directory fsync so a rename survives a crash; mirrors PraosNonceCheckpoint. */
+  private static void fsyncDirectory(Path dir) {
+    if (dir == null) {
+      return;
+    }
+    try (java.nio.channels.FileChannel ch =
+        java.nio.channels.FileChannel.open(dir, StandardOpenOption.READ)) {
+      ch.force(true);
+    } catch (IOException ignored) {
+      // Some filesystems refuse to open a directory for fsync; the payload force is load-bearing.
     }
   }
 }
