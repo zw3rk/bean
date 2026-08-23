@@ -79,12 +79,13 @@ public final class LedgerAccountingProvider {
   private static final int CHECKPOINT_PAYLOAD_ARITY = 20;
   private static final HexFormat HEX = HexFormat.of();
   private static final Comparator<byte[]> UNSIGNED_BYTES = Arrays::compareUnsigned;
-  private static final Comparator<Credential> CREDENTIAL_ORDER =
+  // Package-private: also referenced from LedgerAccountingProviderCheckpointCodec's map codecs.
+  static final Comparator<Credential> CREDENTIAL_ORDER =
       Comparator.comparing(Credential::isScript).thenComparing(Credential::hash, UNSIGNED_BYTES);
-  private static final Comparator<Transaction.Input> INPUT_ORDER =
+  static final Comparator<Transaction.Input> INPUT_ORDER =
       Comparator.comparing(Transaction.Input::txId, UNSIGNED_BYTES)
           .thenComparingLong(Transaction.Input::index);
-  private static final Comparator<String> STRING_ORDER = Comparator.naturalOrder();
+  static final Comparator<String> STRING_ORDER = Comparator.naturalOrder();
 
   private final ChainIdentity identity;
   private final Configuration configuration;
@@ -409,7 +410,7 @@ public final class LedgerAccountingProvider {
             ? LEGACY_CHECKPOINT_PAYLOAD_ARITY
             : CHECKPOINT_PAYLOAD_ARITY,
         "accounting provider checkpoint payload");
-    ChainIdentity identity = readIdentity(r);
+    ChainIdentity identity = LedgerAccountingProviderCheckpointCodec.readIdentity(r);
     if (!expectedIdentity.equals(identity)) {
       throw new IllegalArgumentException(
           "accounting provider checkpoint chain identity "
@@ -418,27 +419,40 @@ public final class LedgerAccountingProvider {
               + expectedIdentity);
     }
     String era = r.readTextString();
-    Configuration configuration = readConfiguration(r);
-    Frontier frontier = readFrontier(r);
+    Configuration configuration = LedgerAccountingProviderCheckpointCodec.readConfiguration(r);
+    Frontier frontier = LedgerAccountingProviderCheckpointCodec.readFrontier(r);
     long txThisEpoch = r.readUInt();
-    Map<String, Long> lifetimeBlocks = readStringLongMap(r, "lifetime blocks");
-    Map<String, Long> lifetimeRewards = readStringLongMap(r, "lifetime rewards");
-    byte[] rawProtocol = readOptionalBytes(r);
+    Map<String, Long> lifetimeBlocks =
+        LedgerAccountingProviderCheckpointCodec.readStringLongMap(r, "lifetime blocks");
+    Map<String, Long> lifetimeRewards =
+        LedgerAccountingProviderCheckpointCodec.readStringLongMap(r, "lifetime rewards");
+    byte[] rawProtocol = LedgerAccountingProviderCheckpointCodec.readOptionalBytes(r);
     boolean protocolComplete = r.readBool();
-    GovRelation relation = readRelation(r);
+    GovRelation relation = LedgerAccountingProviderCheckpointCodec.readRelation(r);
     byte[] ledgerCheckpoint = CborSegments.bytes(r.readByteString());
-    Map<Credential, Long> liveStake = readCredentialLongMap(r);
-    Map<Transaction.Input, IncrementalStake.StakeRef> liveIndex = readLiveIndex(r);
-    Map<Transaction.Input, Long> liveOutputCoins = readInputLongMap(r, "live-output coins");
+    Map<Credential, Long> liveStake = LedgerAccountingProviderCheckpointCodec.readCredentialLongMap(r);
+    Map<Transaction.Input, IncrementalStake.StakeRef> liveIndex =
+        LedgerAccountingProviderCheckpointCodec.readLiveIndex(r);
+    Map<Transaction.Input, Long> liveOutputCoins =
+        LedgerAccountingProviderCheckpointCodec.readInputLongMap(r, "live-output coins");
     long pendingTreasuryDonation = r.readUInt();
     if (pendingTreasuryDonation < 0) {
       throw new IllegalStateException("checkpoint pending treasury donation exceeds signed coin");
     }
-    byte[] lastBlockFingerprint = readOptionalBytes(r);
+    byte[] lastBlockFingerprint = LedgerAccountingProviderCheckpointCodec.readOptionalBytes(r);
     byte[] boundaryCheckpoint = CborSegments.bytes(r.readByteString());
-    Frontier rollbackFloor = decodedCheckpoint.version() == 2 ? frontier : readFrontier(r);
-    byte[] preConwayCheckpoint = decodedCheckpoint.version() == 2 ? null : readOptionalBytes(r);
-    byte[] genesisSeedCheckpoint = decodedCheckpoint.version() == 2 ? null : readOptionalBytes(r);
+    Frontier rollbackFloor =
+        decodedCheckpoint.version() == 2
+            ? frontier
+            : LedgerAccountingProviderCheckpointCodec.readFrontier(r);
+    byte[] preConwayCheckpoint =
+        decodedCheckpoint.version() == 2
+            ? null
+            : LedgerAccountingProviderCheckpointCodec.readOptionalBytes(r);
+    byte[] genesisSeedCheckpoint =
+        decodedCheckpoint.version() == 2
+            ? null
+            : LedgerAccountingProviderCheckpointCodec.readOptionalBytes(r);
     requireConsumed(r, "accounting provider checkpoint payload");
     if (!rollbackFloor.equals(frontier)) {
       throw new IllegalStateException(
@@ -843,33 +857,35 @@ public final class LedgerAccountingProvider {
   public byte[] checkpoint() {
     CborWriter payload = new CborWriter();
     payload.writeArrayHeader(CHECKPOINT_PAYLOAD_ARITY);
-    writeIdentity(payload, identity);
+    LedgerAccountingProviderCheckpointCodec.writeIdentity(payload, identity);
     payload.writeText(era);
-    writeConfiguration(payload, configuration);
-    writeFrontier(payload, frontier);
+    LedgerAccountingProviderCheckpointCodec.writeConfiguration(payload, configuration);
+    LedgerAccountingProviderCheckpointCodec.writeFrontier(payload, frontier);
     payload.writeUInt(txThisEpoch);
-    writeStringLongMap(payload, lifetimeBlocks);
-    writeStringLongMap(payload, lifetimePoolRewards);
-    writeOptionalBytes(payload, rawProtocol);
+    LedgerAccountingProviderCheckpointCodec.writeStringLongMap(payload, lifetimeBlocks);
+    LedgerAccountingProviderCheckpointCodec.writeStringLongMap(payload, lifetimePoolRewards);
+    LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(payload, rawProtocol);
     payload.writeBool(protocolComplete);
-    writeRelation(payload, relation);
+    LedgerAccountingProviderCheckpointCodec.writeRelation(payload, relation);
     payload.writeBytes(LedgerStateCheckpointCodec.encode(ledger.snapshot()));
-    writeCredentialLongMap(payload, ledger.incrementalStakeByCredential());
-    writeLiveIndex(payload, ledger.incrementalStakeIndex());
-    writeInputLongMap(payload, liveOutputCoins);
+    LedgerAccountingProviderCheckpointCodec.writeCredentialLongMap(
+        payload, ledger.incrementalStakeByCredential());
+    LedgerAccountingProviderCheckpointCodec.writeLiveIndex(payload, ledger.incrementalStakeIndex());
+    LedgerAccountingProviderCheckpointCodec.writeInputLongMap(payload, liveOutputCoins);
     payload.writeUInt(pendingTreasuryDonation);
-    writeOptionalBytes(payload, lastBlockFingerprint);
+    LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(payload, lastBlockFingerprint);
     payload.writeBytes(governanceState.encode());
     // The in-memory rollback journal is intentionally not serialized. A restored provider can
     // therefore roll back no farther than the checkpoint frontier, regardless of the live
     // instance's retained rollback window.
-    writeFrontier(payload, frontier);
+    LedgerAccountingProviderCheckpointCodec.writeFrontier(payload, frontier);
     if (eraOrder(era) < eraOrder("CONWAY") && preConwayState == null) {
       throw new IllegalStateException(
           "cannot checkpoint pre-Conway accounting without exact pre-Conway update state");
     }
-    writeOptionalBytes(payload, preConwayState == null ? null : preConwayState.encode());
-    writeOptionalBytes(payload, genesisSeedCheckpoint);
+    LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(
+        payload, preConwayState == null ? null : preConwayState.encode());
+    LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(payload, genesisSeedCheckpoint);
     byte[] payloadBytes = payload.toByteArray();
     LedgerAccountingCheckpointCodec.validateFrontier(frontier, lastBlockFingerprint);
     if (compareFrontierPosition(rollbackFloor, frontier) > 0) {
@@ -1294,19 +1310,19 @@ public final class LedgerAccountingProvider {
 
   private static byte[] blockFingerprint(Block block) {
     CborWriter writer = new CborWriter().writeArrayHeader(9);
-    writeIdentity(writer, block.chain());
+    LedgerAccountingProviderCheckpointCodec.writeIdentity(writer, block.chain());
     writer.writeUInt(block.blockNo());
     if (block.parent().isPresent()) {
       writer.writeArrayHeader(1);
-      writePoint(writer, block.parent().orElseThrow());
+      LedgerAccountingProviderCheckpointCodec.writePoint(writer, block.parent().orElseThrow());
     } else {
       writer.writeArrayHeader(0);
     }
-    writePoint(writer, block.point());
+    LedgerAccountingProviderCheckpointCodec.writePoint(writer, block.point());
     writer.writeUInt(block.epoch());
     writer.writeUInt(block.protocolMajor() + 1L);
     writer.writeUInt(block.protocolMinor() + 1L);
-    writeOptionalBytes(writer, block.issuerPoolId());
+    LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(writer, block.issuerPoolId());
     List<BlockTransaction> transactions = block.transactions();
     writer.writeArrayHeader(transactions.size());
     for (BlockTransaction transaction : transactions) {
@@ -1620,7 +1636,8 @@ public final class LedgerAccountingProvider {
     }
   }
 
-  private static void requireArray(CborReader reader, long expected, String label) {
+  // Package-private: also called from LedgerAccountingProviderCheckpointCodec's field readers.
+  static void requireArray(CborReader reader, long expected, String label) {
     long actual = reader.readArrayHeader();
     if (actual != expected) {
       throw new IllegalStateException(label + " expected " + expected + " fields, got " + actual);
@@ -1631,257 +1648,6 @@ public final class LedgerAccountingProvider {
     if (reader.hasRemaining()) {
       throw new IllegalStateException(label + " has trailing data");
     }
-  }
-
-  private static void writeIdentity(CborWriter w, ChainIdentity identity) {
-    w.writeArrayHeader(4)
-        .writeText(identity.network())
-        .writeUInt(identity.networkId())
-        .writeUInt(identity.networkMagic())
-        .writeBytes(identity.genesisHash());
-  }
-
-  private static ChainIdentity readIdentity(CborReader r) {
-    requireArray(r, 4, "chain identity");
-    return new ChainIdentity(
-        r.readTextString(), Math.toIntExact(r.readUInt()), r.readUInt(), CborSegments.bytes(r.readByteString()));
-  }
-
-  private static void writeConfiguration(CborWriter w, Configuration configuration) {
-    w.writeArrayHeader(4)
-        .writeUInt(configuration.maxLovelaceSupply())
-        .writeUInt(configuration.slotCoefficientInverse())
-        .writeUInt(configuration.epochLength())
-        .writeUInt(configuration.maxRollbackDepth());
-  }
-
-  private static Configuration readConfiguration(CborReader r) {
-    requireArray(r, 4, "accounting configuration");
-    return new Configuration(
-        r.readUInt(), r.readUInt(), r.readUInt(), Math.toIntExact(r.readUInt()));
-  }
-
-  private static void writeFrontier(CborWriter w, Frontier frontier) {
-    if (frontier.atOrigin()) {
-      w.writeArrayHeader(0);
-    } else {
-      w.writeArrayHeader(2);
-      writePoint(w, frontier.point().orElseThrow());
-      w.writeUInt(frontier.blockNo().orElseThrow());
-    }
-  }
-
-  private static Frontier readFrontier(CborReader r) {
-    long size = r.readArrayHeader();
-    if (size == 0) {
-      return Frontier.origin();
-    }
-    if (size != 2) {
-      throw new IllegalStateException("frontier expected 0 or 2 values, got " + size);
-    }
-    return Frontier.at(readPoint(r), r.readUInt());
-  }
-
-  private static void writePoint(CborWriter w, Point point) {
-    w.writeArrayHeader(2).writeUInt(point.slot()).writeBytes(point.hash());
-  }
-
-  private static Point readPoint(CborReader r) {
-    requireArray(r, 2, "point");
-    return new Point(r.readUInt(), CborSegments.bytes(r.readByteString()));
-  }
-
-  private static void writeOptionalBytes(CborWriter w, byte[] value) {
-    if (value == null) {
-      w.writeArrayHeader(0);
-    } else {
-      w.writeArrayHeader(1).writeBytes(value);
-    }
-  }
-
-  private static byte[] readOptionalBytes(CborReader r) {
-    long size = r.readArrayHeader();
-    if (size == 0) {
-      return null;
-    }
-    if (size != 1) {
-      throw new IllegalStateException("optional bytes expected 0 or 1 values, got " + size);
-    }
-    return CborSegments.bytes(r.readByteString());
-  }
-
-  private static void writeStringLongMap(CborWriter w, Map<String, Long> values) {
-    List<String> keys = values.keySet().stream().sorted(STRING_ORDER).toList();
-    w.writeMapHeader(keys.size());
-    for (String key : keys) {
-      w.writeText(key).writeUInt(values.get(key));
-    }
-  }
-
-  private static Map<String, Long> readStringLongMap(CborReader r, String label) {
-    long count = r.readMapHeader();
-    Map<String, Long> out = new LinkedHashMap<>(capacity(count));
-    String previous = null;
-    for (long i = 0; i < count; i++) {
-      String key = r.readTextString();
-      if (previous != null && previous.compareTo(key) >= 0) {
-        throw new IllegalStateException(label + " keys are not in strict byte order");
-      }
-      if (out.put(key, r.readUInt()) != null) {
-        throw new IllegalStateException(label + " contains duplicate key " + key);
-      }
-      previous = key;
-    }
-    return out;
-  }
-
-  private static void writeCredentialLongMap(CborWriter w, Map<Credential, Long> values) {
-    List<Credential> keys = values.keySet().stream().sorted(CREDENTIAL_ORDER).toList();
-    w.writeMapHeader(keys.size());
-    for (Credential credential : keys) {
-      writeCredential(w, credential);
-      w.writeUInt(values.get(credential));
-    }
-  }
-
-  private static Map<Credential, Long> readCredentialLongMap(CborReader r) {
-    long count = r.readMapHeader();
-    Map<Credential, Long> out = new LinkedHashMap<>(capacity(count));
-    Credential previous = null;
-    for (long i = 0; i < count; i++) {
-      Credential credential = readCredential(r);
-      if (previous != null && CREDENTIAL_ORDER.compare(previous, credential) >= 0) {
-        throw new IllegalStateException("live-stake credentials are not in strict order");
-      }
-      if (out.put(credential, r.readUInt()) != null) {
-        throw new IllegalStateException("duplicate live-stake credential");
-      }
-      previous = credential;
-    }
-    return out;
-  }
-
-  private static void writeLiveIndex(
-      CborWriter w, Map<Transaction.Input, IncrementalStake.StakeRef> values) {
-    List<Transaction.Input> keys = values.keySet().stream().sorted(INPUT_ORDER).toList();
-    w.writeMapHeader(keys.size());
-    for (Transaction.Input input : keys) {
-      w.writeArrayHeader(2).writeBytes(input.txId()).writeUInt(input.index());
-      IncrementalStake.StakeRef value = values.get(input);
-      w.writeArrayHeader(2);
-      writeCredential(w, value.credential());
-      w.writeUInt(value.coin());
-    }
-  }
-
-  private static Map<Transaction.Input, IncrementalStake.StakeRef> readLiveIndex(CborReader r) {
-    long count = r.readMapHeader();
-    Map<Transaction.Input, IncrementalStake.StakeRef> out = new LinkedHashMap<>(capacity(count));
-    Transaction.Input previous = null;
-    for (long i = 0; i < count; i++) {
-      requireArray(r, 2, "live-stake input");
-      Transaction.Input input = new Transaction.Input(CborSegments.bytes(r.readByteString()), r.readUInt());
-      if (previous != null && INPUT_ORDER.compare(previous, input) >= 0) {
-        throw new IllegalStateException("live-stake inputs are not in strict order");
-      }
-      requireArray(r, 2, "live-stake value");
-      IncrementalStake.StakeRef value =
-          new IncrementalStake.StakeRef(readCredential(r), r.readUInt());
-      if (out.put(input, value) != null) {
-        throw new IllegalStateException("duplicate live-stake input");
-      }
-      previous = input;
-    }
-    return out;
-  }
-
-  private static void writeInputLongMap(CborWriter w, Map<Transaction.Input, Long> values) {
-    List<Transaction.Input> keys = values.keySet().stream().sorted(INPUT_ORDER).toList();
-    w.writeMapHeader(keys.size());
-    for (Transaction.Input input : keys) {
-      w.writeArrayHeader(2).writeBytes(input.txId()).writeUInt(input.index());
-      w.writeUInt(values.get(input));
-    }
-  }
-
-  private static Map<Transaction.Input, Long> readInputLongMap(CborReader r, String label) {
-    long count = r.readMapHeader();
-    Map<Transaction.Input, Long> out = new LinkedHashMap<>(capacity(count));
-    Transaction.Input previous = null;
-    for (long i = 0; i < count; i++) {
-      requireArray(r, 2, label + " input");
-      Transaction.Input input = new Transaction.Input(CborSegments.bytes(r.readByteString()), r.readUInt());
-      if (previous != null && INPUT_ORDER.compare(previous, input) >= 0) {
-        throw new IllegalStateException(label + " inputs are not in strict order");
-      }
-      if (out.put(input, r.readUInt()) != null) {
-        throw new IllegalStateException(label + " contains a duplicate input");
-      }
-      previous = input;
-    }
-    return out;
-  }
-
-  private static void writeCredential(CborWriter w, Credential credential) {
-    w.writeArrayHeader(2).writeBool(credential.isScript()).writeBytes(credential.hash());
-  }
-
-  private static Credential readCredential(CborReader r) {
-    requireArray(r, 2, "credential");
-    return new Credential(r.readBool(), CborSegments.bytes(r.readByteString()));
-  }
-
-  private static void writeRelation(CborWriter w, GovRelation relation) {
-    w.writeArrayHeader(4);
-    writeOptionalActionId(w, relation.committee());
-    writeOptionalActionId(w, relation.constitution());
-    writeOptionalActionId(w, relation.hardFork());
-    writeOptionalActionId(w, relation.pparams());
-  }
-
-  private static GovRelation readRelation(CborReader r) {
-    requireArray(r, 4, "enacted-action relation");
-    return new GovRelation(
-        readOptionalActionId(r),
-        readOptionalActionId(r),
-        readOptionalActionId(r),
-        readOptionalActionId(r));
-  }
-
-  private static void writeOptionalActionId(CborWriter w, Optional<GovActionId> value) {
-    if (value.isEmpty()) {
-      w.writeArrayHeader(0);
-    } else {
-      w.writeArrayHeader(1);
-      writeActionId(w, value.orElseThrow());
-    }
-  }
-
-  private static Optional<GovActionId> readOptionalActionId(CborReader r) {
-    long size = r.readArrayHeader();
-    if (size == 0) {
-      return Optional.empty();
-    }
-    if (size != 1) {
-      throw new IllegalStateException("optional action id expected 0 or 1 values, got " + size);
-    }
-    return Optional.of(readActionId(r));
-  }
-
-  private static void writeActionId(CborWriter w, GovActionId value) {
-    w.writeArrayHeader(2).writeBytes(value.txId()).writeUInt(value.index());
-  }
-
-  private static GovActionId readActionId(CborReader r) {
-    requireArray(r, 2, "action id");
-    return new GovActionId(CborSegments.bytes(r.readByteString()), Math.toIntExact(r.readUInt()));
-  }
-
-  private static int capacity(long count) {
-    if (count > Integer.MAX_VALUE) {
-      throw new IllegalStateException("checkpoint collection is too large: " + count);
-    }
-    return Math.max(16, Math.toIntExact(count * 2));
   }
 
   private record DecodedEffects(

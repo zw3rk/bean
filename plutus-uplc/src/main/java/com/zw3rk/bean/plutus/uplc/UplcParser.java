@@ -570,13 +570,6 @@ public final class UplcParser {
       return bytes;
     }
 
-    private static boolean isAllZero(byte[] bytes, int fromIndex) {
-      for (int i = fromIndex; i < bytes.length; i++) {
-        if (bytes[i] != 0) return false;
-      }
-      return true;
-    }
-
     // ---- Error reporting --------------------------------------------------
 
     private IllegalArgumentException error(String msg) {
@@ -753,14 +746,14 @@ public final class UplcParser {
               expect(TokenType.BYTESTRING_LITERAL);
               if (input.charAt(lit.position) == '#')
                 throw error("BLS12-381 G1 element: must use 0x prefix, not #");
-              yield blsG1Literal(hexToBytes(lit.text));
+              yield UplcBlsLiterals.g1Literal(hexToBytes(lit.text), this::error);
             }
             case "bls12_381_G2_element" -> {
               Token lit = current;
               expect(TokenType.BYTESTRING_LITERAL);
               if (input.charAt(lit.position) == '#')
                 throw error("BLS12-381 G2 element: must use 0x prefix, not #");
-              yield blsG2Literal(hexToBytes(lit.text));
+              yield UplcBlsLiterals.g2Literal(hexToBytes(lit.text), this::error);
             }
             default -> throw error("unsupported constant type: " + typeName);
           };
@@ -848,63 +841,6 @@ public final class UplcParser {
     }
 
     /**
-     * Validate a G1 element literal and return it as the <b>tagged</b> constant.
-     *
-     * <p>Shared by the scalar literal {@code (con bls12_381_G1_element 0x…)} and the list literal
-     * {@code (con (list bls12_381_G1_element) [0x…])}: before AR2-07 only the scalar form produced
-     * a tagged element, list elements stayed {@code ByteStringValue}, and the BLS builtins carried
-     * a bytestring fallback to compensate. That fallback was a verdict-semantics leak (upstream
-     * unlifts BLS arguments through the tagged uni type and fails on a mismatch — see {@code
-     * BuiltinBls.g1Elem}), so the literal decoding is fixed here instead.
-     */
-    private UplcAst.Const blsG1Literal(byte[] bytes) {
-      if (bytes.length != 48)
-        throw error("BLS12-381 G1 element must be 48 bytes, got " + bytes.length);
-      int topBits = bytes[0] & 0xC0;
-      if (topBits != 0xC0 && topBits != 0x80)
-        throw error("BLS12-381 G1 element: invalid compression/zero bits");
-      if (topBits == 0xC0) {
-        if ((bytes[0] & 0x20) != 0)
-          throw error("BLS12-381 G1 element: sign bit set on infinity encoding");
-        if (!isAllZero(bytes, 1))
-          throw error("BLS12-381 G1 element: non-zero data in infinity encoding");
-      }
-      // Full validation via blst (CIP-0381): the bytes must encode a point on the curve AND in the
-      // prime-order subgroup G1. An off-curve or out-of-subgroup literal is a parse error.
-      byte[] g1Canonical;
-      try {
-        g1Canonical = com.zw3rk.bean.crypto.sodium.Bls12381.g1Uncompress(bytes);
-      } catch (RuntimeException e) {
-        throw error("BLS12-381 G1 element: " + e.getMessage());
-      }
-      return new UplcAst.Const.Bls12_381_G1_Element(g1Canonical);
-    }
-
-    /** Validate a G2 element literal and return it as the tagged constant — see {@link
-     * #blsG1Literal}. */
-    private UplcAst.Const blsG2Literal(byte[] bytes) {
-      if (bytes.length != 96)
-        throw error("BLS12-381 G2 element must be 96 bytes, got " + bytes.length);
-      int topBits = bytes[0] & 0xC0;
-      if (topBits != 0xC0 && topBits != 0x80)
-        throw error("BLS12-381 G2 element: invalid compression/zero bits");
-      if (topBits == 0xC0) {
-        if ((bytes[0] & 0x20) != 0)
-          throw error("BLS12-381 G2 element: sign bit set on infinity encoding");
-        if (!isAllZero(bytes, 1))
-          throw error("BLS12-381 G2 element: non-zero data in infinity encoding");
-      }
-      // Full validation via blst (CIP-0381): on-curve AND in subgroup G2.
-      byte[] g2Canonical;
-      try {
-        g2Canonical = com.zw3rk.bean.crypto.sodium.Bls12381.g2Uncompress(bytes);
-      } catch (RuntimeException e) {
-        throw error("BLS12-381 G2 element: " + e.getMessage());
-      }
-      return new UplcAst.Const.Bls12_381_G2_Element(g2Canonical);
-    }
-
-    /**
      * Type-check a list literal's elements against the annotated element type, returning the list
      * with any element that the annotation types as a BLS group element converted from its
      * bytestring form to the tagged constant.
@@ -922,7 +858,10 @@ public final class UplcParser {
       for (var elem : list.elements()) {
         if (converted != null) {
           if (elem instanceof UplcAst.Const.ByteStringValue bs) {
-            converted.add(g1 ? blsG1Literal(bs.bytes()) : blsG2Literal(bs.bytes()));
+            converted.add(
+                g1
+                    ? UplcBlsLiterals.g1Literal(bs.bytes(), this::error)
+                    : UplcBlsLiterals.g2Literal(bs.bytes(), this::error));
             continue;
           }
           boolean alreadyTagged =
