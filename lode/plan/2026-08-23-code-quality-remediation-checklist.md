@@ -311,3 +311,17 @@ GOD-3 (checkpoint codec) · GOD-5 (UplcParser BLS) · decision-doc 0012→0037.
 Verified/behaviour-safe commits this session: ~19 (off master 00cd12bcb). All logging println + seam,
 B0/DEF-3 correctness, DRY-12/21/10/23/11/4, ProducerSpec/GOD-3/GOD-5/TEL-1 decomposition+extraction,
 validation + checklist.
+
+## UPDATE 6 — printf(consensus) landed; ARCH-5 held (compile machine-gated)
+- `43f605f78` printf->log for ForgeLoop (6) + HeaderValidator (5) operational sites (String.format,
+  trailing-%n trimmed, byte-identical) — VERIFIED (consensus compile + ForgeLoop/HeaderValidator tests).
+- CLEAN-6 orphaned-javadoc x7 deleted (`e2854b563`) — comment-only, zero build risk.
+- ARCH-5 (break genesis<->replay cycle by moving GenesisUtxo replay->genesis; 14 import fixes across
+  main/test/integrationTest): DONE + grep-verified (cycle gone, all refs resolvable, false positives
+  ruled out) but HELD — real compile-risk (14 imports) needs a build the machine kept killing/hanging
+  (load spiked 174-216; harness reclaims verify loops). Patch: scratchpad/held-arch5-genesis-cycle.patch.
+  Reverted to keep the tree clean-verifiable (an unverified 14-file import move would poison future verifies).
+
+Session verified commits: 22 (off master 00cd12bcb). Held (compile-pending, patches saved): ARCH-5.
+The retry-verify pattern DID confirm TEL-1/DRY-4/CLEAN-6 when a load window opened (BUILD SUCCESSFUL);
+ARCH-5 + the rest will verify the same way once host load stays down.
