@@ -130,6 +130,29 @@ Legend: **[DONE]** landed on this branch · **[DO]** safe/high-value, in scope n
 - [ ] **DRY-1** one `DurableFile.publish(path, bytes)` in `:storage`; migrate the ~7 remaining
       inline atomic-publication sites (needs a small visibility/fault-hook generalization).
 
+## OWNER DECISIONS (received 2026-08-23) + progress
+
+The owner chose the full scope: **Full decomposition now**, **Full 626-site logging migration now**,
+**Excise the dead UTxO code**. Execution is in the review's value-per-risk order, each piece
+verified + committed. Landed so far on `refactor/code-quality-review-20260823`:
+- `708c0236c` docs (review), `492e9182c` renumber 0012→0037, `c1196fdc8` this checklist.
+- `4beacda46` **B0** fsync mithril key + ledger checkpoint (durability bug the review missed).
+- `5cae89518` **DEF-3** fail-loud same-slot different block + regression.
+- `d6dbb98fa` **DRY-12** shared `CborSegments.bytes` (23 files, 98 sites).
+- **Logging seam** foundation: `BeanLoggerFinder`/`BeanConsoleLogger` + service registration
+  (behaviour-preserving: INFO→stdout, WARN/ERROR→stderr, plain format) — in progress.
+
+### DEF-4 CORRECTION (validation of the owner's "excise" premise)
+The review/validator said `RollbackUtxoStore.java` is 978 dead lines. **That is wrong.** Its nested
+types (`CorruptStoreException` ×64, `InvalidBootstrapException` ×22, `ChainPoint`, `Point`,
+`CreatedOutput`, `ChainIdentity`, `Origin`, `BootstrapLimits`, `OutputRef`, `BlockChanges`,
+`InvalidStoreRootException`) are the **live domain model the load-bearing `RollbackUtxoStoreSupport`
+operates on** (~140 refs). Only the top-level *facade* (`createOrOpen`/apply/rollback, exercised
+only by the test) is dead. A clean delete breaks the production build. A true excise = a risky
+facade-vs-types separation on the storage durability path. **Held**: report the correction; do the
+excise as a careful standalone step (separate the dead facade methods from the live types), not a
+blind delete. DEF-2 fixed independently.
+
 ## C. Deferred → owner decision (high-risk / design-level / previously deferred)
 
 These were **previously recorded as deferred** (AR4 dispositions `0037`: L-20 god-classes,
