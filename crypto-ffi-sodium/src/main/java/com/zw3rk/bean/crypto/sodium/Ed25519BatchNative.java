@@ -125,6 +125,11 @@ public final class Ed25519BatchNative {
       return r == 1;
     } catch (RuntimeException e) {
       throw e;
+    } catch (Error e) {
+      // AR4-10: never wrap a fatal Error (OutOfMemoryError from the (long)PK_LEN*n arena,
+      // StackOverflowError, …) into an IllegalStateException — a generic catch(RuntimeException)
+      // upstream would then log-and-continue where fail-fast is required. Let Errors propagate.
+      throw e;
     } catch (Throwable t) {
       throw new IllegalStateException("ed25519_batch_verify downcall failed", t);
     }

@@ -82,7 +82,11 @@ public final class Ed25519 {
    * backend implementation is an idempotent no-op; swapping to a different implementation after the
    * verifier has already been used throws {@link IllegalStateException} (the backend is latched).
    */
-  public static void setBackend(Backend newBackend) {
+  // L-02: synchronized so two concurrent installs cannot interleave the read-verifierUsed /
+  // read-backend / write-backend steps. The install-before-first-use contract still governs the
+  // setBackend-vs-verify ordering (the verifier latches verifierUsed on first use), but this closes
+  // the setBackend-vs-setBackend check-then-act race.
+  public static synchronized void setBackend(Backend newBackend) {
     java.util.Objects.requireNonNull(newBackend, "backend must not be null");
     Backend current = backend;
     if (verifierUsed && newBackend.getClass() != current.getClass()) {

@@ -43,6 +43,13 @@ public record OperationalCert(
           "operational certificate hot KES vkey must be 32 bytes, got "
               + (hotKesVKey == null ? "null" : hotKesVKey.length));
     }
+    if (coldSignature == null) {
+      // L-01 (audit CRYPTO-5): a null cold signature is a malformed operational certificate at the
+      // CBOR-decode boundary, not a programming bug — surface a diagnosable error, not a bare NPE
+      // from .clone(). An empty [] (the unsigned-cert signable-bytes construction) and a 64-byte
+      // Ed25519 signature are both legal and left to the crypto verify.
+      throw new IllegalArgumentException("operational certificate cold signature must not be null");
+    }
     hotKesVKey = hotKesVKey.clone();
     coldSignature = coldSignature.clone();
   }

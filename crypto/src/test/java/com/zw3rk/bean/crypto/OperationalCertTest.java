@@ -131,4 +131,16 @@ final class OperationalCertTest {
         new OperationalCert(bytes(0, 32), 0, Long.MAX_VALUE - 64, new byte[0]);
     assertTrue(cert2.withinWindow(Long.MAX_VALUE - 64, Sum6Kes.PERIODS));
   }
+
+  @Test
+  void nullColdSignatureIsADiagnosableErrorNotAnNpe() {
+    byte[] hot = bytes(0, 32);
+    IllegalArgumentException e =
+        org.junit.jupiter.api.Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> new OperationalCert(hot, 1L, 2L, null),
+            "L-01: a null cold signature must surface a diagnosable error, not a bare NPE");
+    org.junit.jupiter.api.Assertions.assertTrue(
+        e.getMessage().toLowerCase().contains("cold signature"), e.getMessage());
+  }
 }
