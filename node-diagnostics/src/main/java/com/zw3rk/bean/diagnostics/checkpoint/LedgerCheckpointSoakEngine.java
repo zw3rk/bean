@@ -591,10 +591,9 @@ public final class LedgerCheckpointSoakEngine {
   }
 
   private static String hex(byte[] a, int from, int to) {
-    StringBuilder sb = new StringBuilder();
-    for (int i = from; i < to && i < a.length; i++) {
-      sb.append(String.format("%02x", a[i]));
-    }
-    return sb.toString();
+    int end = Math.min(to, a.length);
+    // The old hand-rolled loop returned "" for an empty/inverted range instead of throwing;
+    // preserve that (HexFormat.formatHex throws when fromIndex > toIndex). Neither caller hits it.
+    return from >= end ? "" : java.util.HexFormat.of().formatHex(a, from, end);
   }
 }

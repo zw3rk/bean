@@ -671,14 +671,8 @@ public final class CekMachine {
 
   private static String hexPrefix(byte[] b) {
     int n = Math.min(b.length, 24);
-    StringBuilder s = new StringBuilder();
-    for (int i = 0; i < n; i++) {
-      s.append(String.format("%02x", b[i]));
-    }
-    if (b.length > n) {
-      s.append("..");
-    }
-    return s.toString();
+    String s = java.util.HexFormat.of().formatHex(b, 0, n);
+    return b.length > n ? s + ".." : s;
   }
 
   /**

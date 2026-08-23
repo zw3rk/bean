@@ -533,11 +533,7 @@ public final class LeiosFollowMain {
   }
 
   private static String hex(byte[] b) {
-    StringBuilder sb = new StringBuilder(b.length * 2);
-    for (byte x : b) {
-      sb.append(String.format("%02x", x));
-    }
-    return sb.toString();
+    return java.util.HexFormat.of().formatHex(b);
   }
 
   private static void sleep(long millis) {

@@ -174,7 +174,8 @@ public record CertState(
           registerStakeKey(r.stake(), r.deposit()).delegateTo(r.stake(), r.delegatee());
       case Cert.RegDRep r -> registerDRep(r.drep(), r.deposit());
       case Cert.UnRegDRep u -> unregisterDRep(u.drep());
-      case Cert.PoolRegister p -> registerPool(hex(p.poolId()), poolDeposit);
+      case Cert.PoolRegister p ->
+          registerPool(java.util.HexFormat.of().formatHex(p.poolId()), poolDeposit);
       // Scheduled / governance VState — no immediate effect on these core maps (applied in B2.7):
       case Cert.UpdateDRep ignored -> this;
       case Cert.PoolRetire ignored -> this; // retirement is applied at the scheduled epoch boundary
@@ -185,17 +186,15 @@ public record CertState(
 
   private CertState delegateTo(Credential stake, Cert.Delegatee delegatee) {
     return switch (delegatee) {
-      case Cert.Delegatee.Stake s -> delegate(stake, hex(s.poolId()));
+      case Cert.Delegatee.Stake s ->
+          delegate(stake, java.util.HexFormat.of().formatHex(s.poolId()));
       // Stake-and-vote sets BOTH the pool and the DRep target (HE-B1 DRep-stake foundation).
       case Cert.Delegatee.StakeVote sv ->
-          delegate(stake, hex(sv.poolId())).delegateVote(stake, sv.drep());
+          delegate(stake, java.util.HexFormat.of().formatHex(sv.poolId()))
+              .delegateVote(stake, sv.drep());
       // Vote-only delegation sets the DRep target, no pool.
       case Cert.Delegatee.Vote v -> delegateVote(stake, v.drep());
     };
-  }
-
-  private static String hex(byte[] bytes) {
-    return HexFormat.of().formatHex(bytes);
   }
 
   // ---- queries (the consumers: HE-B3 gov-state checks, HE-B4 conservation) --------------------

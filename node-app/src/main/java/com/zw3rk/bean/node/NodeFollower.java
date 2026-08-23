@@ -67,7 +67,6 @@ import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.VolatileDb;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -1353,14 +1352,10 @@ public final class NodeFollower {
   // shouldCommit() so it is a cheap volatile read (no field writes, no String alloc) when no
   // recording is active — the §9 no-recording invariant. Announced (downstream serving) is wired
   // separately with the cluster work (D10), where the serving path's module placement is settled.
-  private static String hex(byte[] b) {
-    return HexFormat.of().formatHex(b);
-  }
-
   private static void emitNoticed(BlockHeader header, int headerBytes) {
     BlockEvents.Noticed ev = new BlockEvents.Noticed();
     if (ev.shouldCommit()) {
-      ev.blockHash = hex(header.headerHash());
+      ev.blockHash = java.util.HexFormat.of().formatHex(header.headerHash());
       ev.slot = header.slot();
       ev.blockNo = header.blockNo();
       ev.headerBytes = headerBytes;
@@ -1371,7 +1366,7 @@ public final class NodeFollower {
   private static void emitRequested(BlockHeader header) {
     BlockEvents.Requested ev = new BlockEvents.Requested();
     if (ev.shouldCommit()) {
-      ev.blockHash = hex(header.headerHash());
+      ev.blockHash = java.util.HexFormat.of().formatHex(header.headerHash());
       ev.slot = header.slot();
       ev.commit();
     }
@@ -1380,7 +1375,7 @@ public final class NodeFollower {
   private static void emitFetched(BlockView view, int blockBytes) {
     BlockEvents.Fetched ev = new BlockEvents.Fetched();
     if (ev.shouldCommit()) {
-      ev.blockHash = hex(view.headerHash());
+      ev.blockHash = java.util.HexFormat.of().formatHex(view.headerHash());
       ev.slot = view.header().slot();
       ev.blockBytes = blockBytes;
       ev.commit();
@@ -1390,7 +1385,7 @@ public final class NodeFollower {
   private static void emitValidated(BlockHeader header) {
     BlockEvents.Validated ev = new BlockEvents.Validated();
     if (ev.shouldCommit()) {
-      ev.blockHash = hex(header.headerHash());
+      ev.blockHash = java.util.HexFormat.of().formatHex(header.headerHash());
       ev.validateMode = "check";
       ev.commit();
     }
@@ -1399,7 +1394,7 @@ public final class NodeFollower {
   private static void emitAdopted(BlockHeader header) {
     BlockEvents.Adopted ev = new BlockEvents.Adopted();
     if (ev.shouldCommit()) {
-      ev.blockHash = hex(header.headerHash());
+      ev.blockHash = java.util.HexFormat.of().formatHex(header.headerHash());
       ev.slot = header.slot();
       ev.blockNo = header.blockNo();
       ev.commit();
