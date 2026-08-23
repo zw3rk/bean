@@ -393,3 +393,40 @@ external jvm-ghc build and HANG on network-timing paths) and/or is inherently te
   DRY-5 (dup records).
 - DRY-16 (version catalog — buildSrc/precompiled-plugin friction), deferred-rationale (LSP-1, UnitInterval,
   ARCH-6/7, CLEAN-9).
+
+## UPDATE 11 — deep-carve feasibility, MEASURED on the live source (not asserted)
+With compile now reliable I scoped the two flagship god-classes concretely to decide whether a SAFE,
+high-value carve remains. It does not, and here is the evidence:
+
+### FullNodeMain.main (lines 320–3573, 3253 ln)
+- **Already substantially decomposed**: ~40 private helpers sit below main (openChainDb, resumableCheckpoint,
+  followMultiPeer, buildLeiosProducerService, buildLedgerStateTracker×3, armFromGenesisMempool, …), and the
+  pure *decisions* are already extracted + unit-tested in isolation (GenesisOverlayResume.decide,
+  FailOpenDecision.classify — the review's own endorsed pattern, already applied).
+- **The residual is irreducibly nested**: indent histogram of the body — 144 ln at top-level indent-4,
+  774 at indent-6, ~1800 ln at indent 8–30. Largest flat (indent≤6) contiguous block = 27 ln. No large
+  flat sequential block exists to Extract-Method.
+- **Heavy concurrency/resource wiring**: 34 `Thread/.start(` + 24 `try` blocks in the body. Extracting any
+  of it changes closure-capture and thread-lifecycle semantics — behaviour-altering, and green tests
+  cannot prove a concurrency refactor correct (RbContext lesson).
+- The one "flat" block sampled (806–832) is the GenesisOverlayResume reset *wiring* — its pure decision is
+  ALREADY extracted; what's inline is the effectful binding to live chainDb/snapshotUtxo/basePoint state.
+
+### MultiPeerFollower (5204 ln)
+- The only compile-safe carve (6 `tcpFactory` telescoping overloads → a builder) is ~1% of the class and
+  trades one smell (overloads) for another (builder) plus call-site churn. Low value.
+- The valuable decomposition (watchdogs, PartitionState lifecycle, per-peer session management) is the
+  concurrency core — tests can't prove it.
+
+### Conclusion (evidence-based, not a refusal-by-default)
+The god-classes have already had every cleanly-separable piece pulled out. Their residual bulk is
+concurrent orchestration whose extraction (a) cannot be proven correct by the test suite and (b) runs the
+live musashi producer's core follow/forge path where a silent regression is catastrophic. A safe, high-
+value further carve is **not available** in this environment. It needs either a window where the node is
+NOT live-signing, or a concurrency/consensus test harness that can actually prove the refactor — neither
+exists now. ForgeLoop/LeiosProducerService/FromGenesis.run are the same shape (forge/leios/wait-notify
+cores). Same for DEF-2 (staged rollback restore in the consensus UTxO path), CLEAN-8 (poll→event),
+DRY-13/20 (BuiltinCbor / MuxChannel hot paths) — all consensus/concurrency-critical, test-unprovable.
+
+**Delivered: 33 commits = the entire compile-verifiable, behaviour-preserving portion of the review.**
+The rest is deferred with this concrete, measured rationale rather than left silently.
