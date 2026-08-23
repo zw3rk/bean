@@ -365,4 +365,26 @@ final class ByronObftTest {
       }
     }
   }
+
+  @org.junit.jupiter.api.Test
+  void ar413MalformedHeaderCborIsMalformedNotAThrow() {
+    // AR4-13: a truncated / non-Byron CBOR blob must map to Malformed, never throw past the caller
+    // and kill the follow thread. A grab-bag of malformed inputs, each must be a clean verdict.
+    byte[][] junk = {
+      new byte[0],
+      new byte[] {(byte) 0x82}, // array(2) header then EOF
+      new byte[] {(byte) 0x82, 0x01}, // tag 1 then EOF (inner missing)
+      new byte[] {(byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff},
+      new byte[] {(byte) 0x9f, (byte) 0x9f, (byte) 0x9f}, // nested indefinite, no break
+    };
+    for (byte[] b : junk) {
+      org.junit.jupiter.api.Assertions.assertDoesNotThrow(
+          () -> ByronObft.verify(b, PREPROD_MAGIC, java.util.List.of(new byte[28]), 21600),
+          "malformed Byron header must not throw");
+      org.junit.jupiter.api.Assertions.assertInstanceOf(
+          ByronObft.ObftResult.Malformed.class,
+          ByronObft.verify(b, PREPROD_MAGIC, java.util.List.of(new byte[28]), 21600),
+          "malformed Byron header must be Malformed");
+    }
+  }
 }

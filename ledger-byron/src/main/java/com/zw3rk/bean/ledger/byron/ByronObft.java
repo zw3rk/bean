@@ -304,6 +304,17 @@ public final class ByronObft {
 
   /** Parse a Byron block's header into its to-sign, signature, and decoded epoch/slot. */
   private static Optional<Parsed> parse(byte[] rawBlock) {
+    // AR4-13: a malformed CBOR blob must map to the Malformed verdict (Optional.empty), not throw
+    // past every caller and kill the follow thread — the defect class already fixed for Conway in
+    // HeaderValidator.decodeHeader. Any decode fault here means "not a parseable Byron header".
+    try {
+      return parseUnchecked(rawBlock);
+    } catch (RuntimeException malformed) {
+      return Optional.empty();
+    }
+  }
+
+  private static Optional<Parsed> parseUnchecked(byte[] rawBlock) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawBlock));
     if (r.readArrayHeader() != 2) {
       return Optional.empty();
