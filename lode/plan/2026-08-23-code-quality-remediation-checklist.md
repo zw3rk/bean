@@ -1,0 +1,162 @@
+---
+type: Plan
+title: "Code-quality & architecture review — remediation checklist"
+date: 2026-08-23
+base: master 00cd12bcb (= review HEAD 86e62dcbc + the 20-commit AR4/sigma pass)
+branch: refactor/code-quality-review-20260823
+sources:
+  - lode/reports/2026-08-23-code-quality-architecture-review.md
+  - lode/handoff/2026-08-23-code-quality-review-handoff.md
+---
+
+<!--
+Copyright 2026 zw3rk pte. ltd.
+Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# Remediation checklist
+
+Every finding of the 2026-08-23 code-quality review was **re-validated against current
+master source** (the review was pinned at the older `86e62dcbc`; 20 AR4/sigma commits landed
+since, and the report's line anchors had drifted). Validation was done by six parallel
+sub-reviews, each skeptical and required to re-anchor by content. The material corrections are
+recorded per item below — several findings were already fixed, mis-filed, or overstated, and one
+**new** durability bug was surfaced that the review missed.
+
+TRANCHE-0 safety net: `make check` on this base = **EXIT 0 (green)** before any source change
+(test + propertyTest; integrationTest is a separate CI job).
+
+Legend: **[DONE]** landed on this branch · **[DO]** safe/high-value, in scope now ·
+**[DEFER→OWNER]** high-risk or design-level, needs the owner's authorization/order ·
+**[DROP]** already-fixed / refuted / not-real.
+
+---
+
+## A. Dropped after validation (no work)
+
+- **DEF-1** PraosNonceCheckpoint fsync — **[DROP]** already fixed (AR4-08, `fbdf8fbde`): payload
+  `force(true)` + directory fsync present.
+- **DEF-4 (as written)** — **[DROP/redirect]** `RollbackUtxoStoreSupport.java` is *load-bearing*
+  (hosts `SecureDirectory`/`FaultPoint`; used by `LsmUtxoStore`/`UtxoRun`/`ImmutableDb`/`Manifest`/
+  `Segment`). The genuinely-dead file is `storage/.../RollbackUtxoStore.java` (978 ln, zero non-test
+  consumers) → see C (excise decision).
+- **DRY-19 (NodeFollower timedFlush)** — **[DROP]** already single-sourced (`timedFlush` helper,
+  A-MED-07).
+- **CLEAN-2 (MuxException subclass)** — **[DROP]** refuted: `MuxException` is `final`; identity
+  compare ≡ `instanceof`. (The `printStackTrace`/broad-catch sub-parts are separate, see below.)
+- **DRY-3 (NodeFollower 3rd keepalive variant)** — **[DROP]** refuted: it already delegates to
+  `KeepAliveRunner`. (FromGenesisSync duplicate is real — see B.)
+- **DRY-18 (N2C protocol ids)** / **DRY-11 (scale)** — partially refuted; only the real residue is
+  actioned in B.
+- **ARCH-8** stale root dirs — **[DONE]** verified 21 dirs = gitignored `build/`-only (0 tracked);
+  local `rm -rf` hygiene, no git change. `wallet/` = live keys, untouched.
+- Review miscounts (documented, not defects): `tcpFactory` ×6 not 8; `TxSubmission2Server` ×5 not 6;
+  `Mux.connectTcp` ×4 not 5; `ChainDb` ×12 (understated as 10).
+
+## B. Safe / high-value — in scope now
+
+### B0. Durability correctness (surfaced by DRY-1, review missed)
+- [ ] **B0-1** `MithrilSignerKeyStore.writeTo` performs **no** fsync although its javadoc claims it
+      does — add payload `force(true)` + dir fsync. **[DO]** (correctness bug)
+- [ ] **B0-2** `LedgerCheckpointStore` temp write has no fsync before/after `ATOMIC_MOVE` — add it.
+      **[DO]** (correctness bug)
+
+### B1. DEF durability/correctness (validated)
+- [ ] **DEF-3** `SnapshotUtxoLsm.applyDiff:458-461` slot-only guard → compare `(slot,hash)`; fail
+      loud on same-slot/different-hash with no intervening rollback. **[DO]** (cheap, safe)
+- [ ] **DEF-2** `restoreSettledBelowFrontier:567-579` → stage-and-commit (or journal) the per-key
+      replay so `rollbackTo` cannot leave partial state. **[DO]** (careful)
+- [ ] **DEF-5** narrow the 3 broad catches to decode/IO-specific: `SnapshotUtxoLsm.loadCheckpoint:1035`,
+      `FullNodeMain:1563`+`:2408`, `ProducerWiring:1776`. **[DO]** (careful — keep fail-closed intent)
+- [ ] **DEF-6b** move `ForgeLoop.forgeSlot` gate consult outside the `synchronized` emit; **DEF-6a**
+      add a guard-test for the 4s `REORG_FETCH_BUDGET_MILLIS` invariant. **[DEFER→OWNER]** (forge path)
+
+### B2. Mechanical de-duplication (behavior-preserving; SAFE-MECHANICAL)
+- [ ] **DRY-12** shared `bytes(MemorySegment)` util in `:cbor` — collapse **17** identical sites.
+- [ ] **DRY-11** route the 6 local hex reimpls to `HexFormat`/one shared helper.
+- [ ] **DRY-18** consolidate constants: `SECURITY_PARAM_K`(×6), flush-500, `CONNECT_TIMEOUT`(×3),
+      `READ_TIMEOUT` vs `Mux.DEFAULT_READ_TIMEOUT_MILLIS`, BLS group-order hex(×3), the
+      `NodeToClientSession` named-ids vs `Mux.N2C_PROTOCOLS`. (Leave the test-guarded `PinnedCddl`
+      mirror.)
+- [ ] **DRY-10** `CoolOffPolicy` value type (formula+constants; keep per-caller backing maps).
+- [ ] **DRY-9** route `ProducerService` 4 inline CSV appends through `appendCsv`.
+- [ ] **DRY-23** shared `accumulate()`/task-join/`closeQuietly(Mux)` helpers; empty-chain/stub
+      readers → testkit.
+- [ ] **DRY-21** make `RollbackUtxoStoreSupport` `read*(Path)` delegate to `decode*` (like the
+      `SecureDirectory` variants already do).
+- [ ] **DRY-5** delete the in-file duplicate `RollForward`/`Rollback` records in
+      `OutboundN2nCaptureTransport`.
+- [ ] **DRY-4** extract `OwnerCallbackFailure` + `owner()` guard to a shared responder util (leave
+      `LocalStateQueryServer`'s deliberate policy).
+- [ ] **DRY-2** `PeerConnection.open(...)` helper (connect+negotiate+Accepted-check); callers keep
+      their own failure policy.
+- [ ] **DRY-3** fold `FromGenesisSync.keepAliveLoop` onto `KeepAliveRunner.runPeriodic`.
+- [ ] **DRY-15** single TSV parser in `buildSrc`.
+- [ ] **DRY-16** `gradle/libs.versions.toml` version catalog (JUnit/jqwik/bcprov).
+- [ ] **DRY-17** native-exec / property-forwarding convention helper.
+
+### B3. Cleanliness (MECHANICAL)
+- [ ] **CLEAN-3** name the magic numbers; **fix `NodeFollower:1536` bad-block path to honor
+      `--db-dir`** (real minor bug).
+- [ ] **CLEAN-6** remove the refused-but-fully-wired `--pool-id` path (`LeiosFollowMain`); delete the
+      7 orphaned javadoc blocks.
+- [ ] **CLEAN-8** `RelayUpstreamClient:265` → event-on-mux-close (leave `ChainDb.awaitSettled`, the
+      #197 poll is deliberate).
+- [ ] **CLEAN-10** reuse `CborReader.skipValue` scratch (thread-local); optionally add float/simple
+      accessors + indefinite-string writers (additive).
+- [ ] **CLEAN-11** gate `propertyTest`/`integrationTest` suite registration on `src/*` existing.
+- [ ] **CLEAN-2 (residue)** swap the identity-compare for `instanceof` (harmless cleanup).
+
+### B4. SOLID / ARCH (MECHANICAL scoped)
+- [ ] **DRY-12/LSP-1** clone the 3 Byron `byte[]` accessors (`ByronAddress`, `ByronTx`).
+- [ ] **DOMAIN-NIT** give `Governance.UnitInterval` a validating compact constructor (mirror `Ratio`).
+- [ ] **TEL-1** config records for `RelayUpstreamClient.serve` / `ProducerService.start` /
+      `InboundN2nListener.Settings`.
+- [ ] **GOD-3 (sub)** extract `LedgerAccountingProvider`'s hand-rolled checkpoint codec into its own
+      class.
+- [ ] **GOD-5 (sub)** extract `UplcParser`'s native BLS-literal validation into a helper.
+- [ ] **ARCH-6 (demo key)** move `BlsVote.demoVoteSecretKeyFromPoolId` out of the CIP-0164 scheme
+      file (marked `FIXME: REMOVE`).
+- [ ] **ARCH-7 (safe slice)** make `LedgerAccountingProvider.eraForProtocol` explicit/fail-loud for
+      unknown protocol majors instead of silently absorbing them as `"CONWAY"` (aligns ADR-0012's
+      fail-loud-for-unregistered stance).
+- [ ] **ARCH-5** break the `node.genesis ↔ node.replay` package cycle (relocate the shared
+      `GenesisUtxo` piece).
+- [ ] **DIP-2** inject `TxIngestActivity`/`ProtocolViolationLog` instances instead of reaching the
+      process-global `.shared()`.
+
+### B5. DRY-1 structural (after B0)
+- [ ] **DRY-1** one `DurableFile.publish(path, bytes)` in `:storage`; migrate the ~7 remaining
+      inline atomic-publication sites (needs a small visibility/fault-hook generalization).
+
+## C. Deferred → owner decision (high-risk / design-level / previously deferred)
+
+These were **previously recorded as deferred** (AR4 dispositions `0037`: L-20 god-classes,
+AR4-14e logging facade) and/or touch the **live musashi producer**. "Make no mistakes" applies
+hardest here: green tests cannot prove a consensus/composition refactor correct (cf. the RbContext
+saga). Recommend authorizing these as their own supervised tranches, in this order:
+
+- **CLEAN-1 — logging seam.** 626 `System.out/err` sites. Introduce a zero-dep JDK `System.Logger`
+  wrapper; migrate the locked/rare hot paths first (`ForgeLoop`, `ChainDb`, `RelayServer`,
+  `LedgerValidator`), then module-by-module. *Recommend: do the seam + hot paths now; sweep the rest
+  incrementally.*
+- **ARCH-1 / GOD-1,2,4 — composition-root & god-class decomposition.** `FullNodeMain.main` (3247 ln),
+  `MultiPeerFollower` (5195), `ForgeLoop.forgeSlot` (472), `LeiosProducerService` (2977),
+  `FromGenesisSync.run` (490). Highest structural value, highest regression risk on a live producer.
+  *Recommend: authorize as a dedicated tranche with per-seam verification; not a blind sweep.*
+- **CLEAN-9 — demo isolation.** `leios/demo/` (10 classes) is **wired into the path bean uses for
+  Leios on musashi**; isolating it risks the live producer. *Recommend: keep, re-label as
+  non-demo, or gate — owner call.*
+- **DEF-4 — excise `RollbackUtxoStore.java`** (978 dead lines) vs wire it as the canonical durable
+  UTxO story (would also fix DEF-2 with journalling). *Recommend: excise (evidence: zero production
+  consumers), fix DEF-2 in place.*
+- **ARCH-7 (full) — sealed `LedgerEra`.** ADR-0012 stages this as M7.1+, gated on the Dijkstra CDDL
+  freeze. *Recommend: keep deferred per ADR; do only the safe slice in B4.*
+- **Design-level ARCH-2/3/4, ISP-1, GOD split remainder, DIP-1 config surface, DRY-13/20/22/7/8**
+  (consensus-critical or on-disk-format-bound) — needs ADRs / harness-gated changes; not
+  mechanical.
+
+## Verification per tranche
+`make check` green after each landable group; `make policy-check` always green; format only edited
+files; move RCA comments verbatim when relocating code; keep boundary tests green.
