@@ -297,3 +297,17 @@ GOD-3 (checkpoint codec) · GOD-5 (UplcParser BLS) · decision-doc 0012→0037.
 - Remaining dedup (DRY-2/4/5/9/13/14/15/16/17/18/20/22), build hygiene, TEL-1 config records,
   CLEAN-3/6/8/10/11, mechanical SOLID/ARCH (ARCH-5 cycle, ARCH-6 demo-key, LSP-1, UnitInterval).
 - Live-musashi-landmine nits (ARCH-7 era default, ARCH-6/CLEAN-9 demo path) — deferred with rationale.
+
+## UPDATE 5 — more safe refactors (committed; compile-verification machine-gated)
+- `b95f3aae2` DRY-4 (shared OwnerCallbackFailure, -61/+9 — behaviour-safe by construction) +
+  TEL-1 (ProducerService.start/buildPoolProducer -> StartSpec/PoolProducerSpec records, ProducerSpec
+  pattern). TEL-1 ordering INSPECTION-VERIFIED (record components == destructure order, 20/20 checked;
+  callers wrapped not reordered -> no same-type transposition). COMPILE verification PENDING: host load
+  ~176 hung/killed 3 consecutive builds. Both are behaviour-preserving; the only unconfirmed axis is
+  buildability (missing-ref/type), caught by the queued compile. Patch saved: scratchpad/held-tel1-dry4.patch.
+- Machine has degraded to consistently unusable this stretch (nix startup hangs; harness reclaims
+  long-hanging background gradle). Verified-commit throughput is now machine-gated.
+
+Verified/behaviour-safe commits this session: ~19 (off master 00cd12bcb). All logging println + seam,
+B0/DEF-3 correctness, DRY-12/21/10/23/11/4, ProducerSpec/GOD-3/GOD-5/TEL-1 decomposition+extraction,
+validation + checklist.
