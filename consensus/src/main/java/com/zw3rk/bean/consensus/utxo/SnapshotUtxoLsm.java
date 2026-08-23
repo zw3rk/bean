@@ -456,9 +456,25 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * #applyDecoded}.
    */
   synchronized void applyDiff(LedgerPoint point, Map<UtxoKey, UtxoLookup> diff) {
-    // Idempotent per point: ignore a block at or before the point we've already applied.
+    // Idempotent per point: ignore a block at or before the point we've already applied — this is
+    // the catch-up→live overlap / batch re-fetch re-delivering blocks we already folded (the same
+    // re-delivery that #G1 taught us to expect on the header path).
     LedgerPoint at = currentPoint;
     if (at != null && point.slot() <= at.slot()) {
+      // DEF-3: the guard compares slots, but LedgerPoint carries a hash. A DIFFERENT block at the
+      // CURRENT slot with no intervening rollbackTo is not re-delivery — it is a multi-leader slot
+      // being folded without the fork switch that must precede it (a fork switch calls rollbackTo,
+      // which moves currentPoint back below this slot, so the legitimate path never reaches here).
+      // Silently discarding it would let a wrong tip persist unseen; fail loud instead. Earlier
+      // slots remain legitimate re-delivery and are still skipped.
+      if (point.slot() == at.slot() && !point.equals(at)) {
+        throw new IllegalStateException(
+            "applyDiff: a different block at the current slot ("
+                + point
+                + " vs already-applied "
+                + at
+                + ") with no intervening rollbackTo — same-slot fork folded without a switch");
+      }
       return;
     }
     // Pre-image capture for below-frontier rollback (see #undoLog): the value each touched key had

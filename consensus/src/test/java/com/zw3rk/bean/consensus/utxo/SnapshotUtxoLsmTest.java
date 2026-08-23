@@ -199,6 +199,55 @@ class SnapshotUtxoLsmTest {
     }
   }
 
+  /**
+   * (DEF-3) The applyDiff idempotency guard compares slots, but a {@link LedgerPoint} carries a
+   * hash. Re-delivering an already-applied block (catch-up→live overlap) must stay a silent no-op,
+   * but a DIFFERENT block at the current slot with no intervening rollbackTo — a multi-leader slot
+   * folded without the fork switch that must precede it — must fail loud, not be silently discarded
+   * (which would let a wrong tip persist unseen).
+   */
+  @Test
+  void applyingADifferentBlockAtTheCurrentSlotWithoutRollbackFailsLoud(@TempDir Path dir)
+      throws Exception {
+    byte[] txidA = txId(0xAA);
+    try (RawUtxoStore base =
+            RawUtxoStore.build(
+                dir.resolve("base"),
+                List.of(new RawUtxoStore.Entry(txidA, 0, conwayTxOut(enterpriseAddr(0xAA), 5)))
+                    .iterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
+      LedgerPoint basePoint = new LedgerPoint(50, new byte[32]);
+      SnapshotUtxoLsm utxo = new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 2160, null);
+
+      ConwayBlockBody block = spendAndCreate(txidA, conwayTxOut(enterpriseAddr(0xCD), 3));
+      LedgerPoint at100a = new LedgerPoint(100, new byte[] {1});
+      LedgerPoint at100b = new LedgerPoint(100, new byte[] {2}); // same slot, DIFFERENT block hash
+
+      utxo.apply(at100a, block);
+
+      // (-) a different block at the current slot with no rollbackTo first: fail loud.
+      IllegalStateException thrown =
+          assertThrows(
+              IllegalStateException.class,
+              () -> utxo.apply(at100b, block),
+              "a same-slot different block folded without a fork switch must fail loud");
+      assertTrue(
+          thrown.getMessage().contains("different block at the current slot"),
+          "the message names the DEF-3 hazard: " + thrown.getMessage());
+
+      // (+) re-delivering the exact same point is still an idempotent no-op.
+      utxo.apply(at100a, block);
+
+      // (+) an EARLIER already-applied block (catch-up re-delivery) is still silently skipped.
+      utxo.apply(new LedgerPoint(75, new byte[] {9}), block);
+
+      // (+) the legitimate fork switch — rollback first, then the competing block applies cleanly.
+      utxo.rollbackTo(basePoint);
+      utxo.apply(at100b, block);
+      assertEquals(0, mapSize(utxo.byTxIn(txInQuery(txidA, 0))), "A spent by the switched-in block");
+    }
+  }
+
   @Test
   void applyingTheSameBlockTwiceIsIdempotent(@TempDir Path dir) throws Exception {
     byte[] txidA = txId(0xAB);
