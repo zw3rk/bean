@@ -360,3 +360,13 @@ GOD-3, GOD-5, TEL-1 x2, ARCH-5), CLEAN-6, plus validation + checklist.
 - LOWER: DRY-7/8/14, DIP-2, CLEAN-3(bad-block path)/8/10.
 - DEFERRED w/ rationale (live-musashi landmines / documented exceptions): LSP-1, UnitInterval, ARCH-6/7,
   CLEAN-9.
+
+## UPDATE 9 — BUILD UNBLOCKED via direct-gradle bypass (root cause found)
+Root cause of the ~12h "machine hostile": a SEPARATE cursor-agent on /Users/angerman/Projects/zw3rk/jvm-ghc
+was running `nix build ... --max-jobs 1` for ~1 day, monopolizing the nix daemon's single build slot;
+every `nix develop` blocked at 0% CPU waiting for it (not load, not our work). FIX: bypass `nix develop`
+and run the nix-store gradle+JDK directly — the flake devShell env is just JAVA_HOME/PATH/
+GRADLE_OPTS=-Dorg.gradle.daemon=false. Helper: scratchpad/bg.sh (JDK=temurin-bin-25.0.3, gradle-9.4.1,
+--offline, no daemon). This needs NO nix daemon, so it is immune to the other build's lock and to load.
+Confirmed: cbor compile 42s, node-app+node-diffusion+testJava 1m1s — TEL-1(RelayUpstreamClient) + DRY-18
+now COMPILE-VERIFIED. Reliable build loop restored; resuming the remaining tail with real verification.
