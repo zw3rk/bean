@@ -33,8 +33,8 @@ import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.handshake.PeerConnectionException;
+import com.zw3rk.bean.network.protocols.handshake.PeerConnector;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.keepalive.RttTracker;
@@ -244,31 +244,35 @@ public final class MultiPeerFollower {
       int colon = address.lastIndexOf(':');
       String host = address.substring(0, colon);
       int port = Integer.parseInt(address.substring(colon + 1));
-      Mux mux = Mux.connectTcp(host, port, 10_000, OUTBOUND_READ_TIMEOUT_MILLIS);
-      HandshakeResult handshake =
-          HandshakeClient.negotiate(
-              mux.channel(MiniProtocolId.HANDSHAKE),
-              networkMagic,
-              // DIFF-1: we ALSO serve our chain on this outbound connection (N2nDuplex below), so
-              // declare InitiatorAndResponder — otherwise the relay is told we don't serve and
-              // never
-              // ChainSyncs our forged blocks back (the cause of 0 outbound pulls).
-              false,
-              // #131: advertise PeerSharingEnabled so the peer is willing to SHARE our address with
-              // others — more nodes discover and follow us, so our forged blocks reach more peers
-              // (the diffusion-reach lever). The inbound RelayServer advertises + serves the
-              // responder to match.
-              1);
-      if (!(handshake instanceof HandshakeResult.Accepted)) {
-        mux.close();
+      Mux mux;
+      try {
+        mux =
+            PeerConnector.connect(
+                    host,
+                    port,
+                    10_000,
+                    OUTBOUND_READ_TIMEOUT_MILLIS,
+                    networkMagic,
+                    // DIFF-1: we ALSO serve our chain on this outbound connection (N2nDuplex
+                    // below), so declare InitiatorAndResponder — otherwise the relay is told we
+                    // don't serve and never ChainSyncs our forged blocks back (the cause of 0
+                    // outbound pulls).
+                    false,
+                    // #131: advertise PeerSharingEnabled so the peer is willing to SHARE our
+                    // address with others — more nodes discover and follow us, so our forged
+                    // blocks reach more peers (the diffusion-reach lever). The inbound RelayServer
+                    // advertises + serves the responder to match.
+                    1)
+                .mux();
+      } catch (PeerConnectionException e) {
         // #130: a wrong-network / version-data mismatch (e.g. a Preview-registered DNS relay that
         // actually serves preprod) will refuse every retry — ban it so ledger-peer churn stops
         // re-dialing it. A transient refusal stays a routine reconnectable disconnect.
-        String refusal = String.valueOf(handshake);
+        String refusal = String.valueOf(e.result());
         if (PeerBanPolicy.banOnHandshakeRefusal(refusal)) {
           throw new WrongNetworkPeerException(address, refusal);
         }
-        throw new ProtocolException("handshake refused by " + address + ": " + handshake);
+        throw new ProtocolException("handshake refused by " + address + ": " + e.result());
       }
       // Diffusion: serve our chain + push/pull the mempool over this same connection (Stage 1).
       // Wrap the reader per-connection so this peer pulling our blocks is logged (diffusion

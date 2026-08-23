@@ -25,8 +25,8 @@ import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.handshake.PeerConnectionException;
+import com.zw3rk.bean.network.protocols.handshake.PeerConnector;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.node.n2n.PeerDiscovery;
 import com.zw3rk.bean.node.n2n.PeerEndpoint;
@@ -1149,16 +1149,19 @@ public final class FromGenesisSync {
   }
 
   private Mux connect(Peer peer, int timeoutMs) {
-    long t0 = System.nanoTime();
-    Mux mux = Mux.connectTcp(peer.host(), peer.port(), timeoutMs);
-    connectLatencySink.accept(peer, System.nanoTime() - t0); // latency scorecard: TCP connect RTT
-    HandshakeResult hs =
-        HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
-    if (!(hs instanceof HandshakeResult.Accepted)) {
-      mux.close();
-      throw new ProtocolException("handshake refused by " + peer + ": " + hs);
+    // DRY-2: PeerConnector's onConnected hook fires right after the TCP connect returns (before
+    // the handshake negotiates) — the same point the latency scorecard measured inline before.
+    try {
+      return PeerConnector.connect(
+              peer.host(),
+              peer.port(),
+              timeoutMs,
+              networkMagic,
+              ns -> connectLatencySink.accept(peer, ns))
+          .mux();
+    } catch (PeerConnectionException e) {
+      throw new ProtocolException("handshake refused by " + peer + ": " + e.result());
     }
-    return mux;
   }
 
   /**

@@ -33,8 +33,9 @@ import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.handshake.PeerConnectionException;
+import com.zw3rk.bean.network.protocols.handshake.PeerConnector;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
@@ -199,28 +200,32 @@ public final class LeiosFollowMain {
     }
 
     while (running.get()) {
-      try (Mux mux = Mux.connectTcp(host, port, 10_000)) {
-        HandshakeResult hs =
-            HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), magic);
-        if (!(hs instanceof HandshakeResult.Accepted accepted)) {
-          LOG.log(System.Logger.Level.WARNING, "handshake refused: " + hs);
-          break;
+      try {
+        PeerConnector.Connected connected = PeerConnector.connect(host, port, 10_000, magic);
+        try (Mux mux = connected.mux()) {
+          HandshakeResult.Accepted accepted = connected.accepted();
+          LOG.log(
+              System.Logger.Level.INFO, "✓ handshake accepted — N2N version " + accepted.version());
+
+          KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
+          keepAlive.probe(KEEP_ALIVE_COOKIE);
+          Thread.ofVirtual()
+              .name("leios-keepalive")
+              .start(
+                  () ->
+                      KeepAliveRunner.runPeriodic(
+                          keepAlive, KEEP_ALIVE_COOKIE, 15_000, running::get, mux::close));
+
+          // followRbChain establishes chain-sync first, then starts the EB layer (the relay
+          // appears to
+          // offer LeiosNotify only once ChainSync is established — the order the focused IT used).
+          followRbChain(mux, chainDb, relayStore, voteCaster, voteVerifier, running);
         }
-        LOG.log(System.Logger.Level.INFO, "✓ handshake accepted — N2N version " + accepted.version());
-
-        KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
-        keepAlive.probe(KEEP_ALIVE_COOKIE);
-        Thread.ofVirtual()
-            .name("leios-keepalive")
-            .start(
-                () ->
-                    KeepAliveRunner.runPeriodic(
-                        keepAlive, KEEP_ALIVE_COOKIE, 15_000, running::get, mux::close));
-
-        // followRbChain establishes chain-sync first, then starts the EB layer (the relay appears
-        // to
-        // offer LeiosNotify only once ChainSync is established — the order the focused IT used).
-        followRbChain(mux, chainDb, relayStore, voteCaster, voteVerifier, running);
+      } catch (PeerConnectionException refused) {
+        // A refused handshake is fatal for this tool (unlike a routine disconnect below) — stop
+        // rather than reconnect-loop against a peer that will keep refusing us.
+        LOG.log(System.Logger.Level.WARNING, "handshake refused: " + refused.result());
+        break;
       } catch (RuntimeException disconnected) {
         LOG.log(System.Logger.Level.WARNING, "⚠ connection ended: " + disconnected.getMessage());
       }

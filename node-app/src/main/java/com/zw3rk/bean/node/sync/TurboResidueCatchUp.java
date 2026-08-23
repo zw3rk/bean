@@ -23,8 +23,8 @@ import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.handshake.PeerConnectionException;
+import com.zw3rk.bean.network.protocols.handshake.PeerConnector;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -351,14 +351,11 @@ public final class TurboResidueCatchUp {
   }
 
   private static Mux connect(FromGenesisSync.Peer peer, long networkMagic, int timeoutMs) {
-    Mux mux = Mux.connectTcp(peer.host(), peer.port(), timeoutMs);
-    HandshakeResult hs =
-        HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
-    if (!(hs instanceof HandshakeResult.Accepted)) {
-      mux.close();
-      throw new IllegalStateException("handshake refused by " + peer + ": " + hs);
+    try {
+      return PeerConnector.connect(peer.host(), peer.port(), timeoutMs, networkMagic).mux();
+    } catch (PeerConnectionException e) {
+      throw new IllegalStateException("handshake refused by " + peer + ": " + e.result());
     }
-    return mux;
   }
 
   private static void closeQuietly(Mux mux) {

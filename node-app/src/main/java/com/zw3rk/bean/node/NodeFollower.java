@@ -38,8 +38,9 @@ import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.era.Era;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.handshake.PeerConnectionException;
+import com.zw3rk.bean.network.protocols.handshake.PeerConnector;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.keepalive.RttTracker;
@@ -190,12 +191,9 @@ public final class NodeFollower {
    */
   public static Summary followOnce(
       String host, int port, long networkMagic, VolatileDb db, int headersToFollow) {
-    try (Mux mux = Mux.connectTcp(host, port, 10_000)) {
-      HandshakeResult handshake =
-          HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
-      if (!(handshake instanceof HandshakeResult.Accepted accepted)) {
-        throw new ProtocolException("handshake refused: " + handshake);
-      }
+    PeerConnector.Connected connected = connectAndHandshake(host, port, networkMagic, true);
+    try (Mux mux = connected.mux()) {
+      HandshakeResult.Accepted accepted = connected.accepted();
 
       int cookie =
           new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE)).probe(KEEP_ALIVE_COOKIE);
@@ -235,6 +233,21 @@ public final class NodeFollower {
       }
 
       return new Summary(accepted.version(), tip, persisted, followed, lastBlockNo, cookie);
+    }
+  }
+
+  /**
+   * DRY-2: {@link PeerConnector#connect} + this class's own failure policy — a refused handshake
+   * surfaces as this class's {@link ProtocolException} (unchanged message/type for every existing
+   * catcher of a {@code NodeFollower} connection failure; a connect/negotiate failure that is NOT a
+   * refusal, e.g. the TCP connect itself failing, propagates unwrapped exactly as before).
+   */
+  private static PeerConnector.Connected connectAndHandshake(
+      String host, int port, long networkMagic, boolean initiatorOnly) {
+    try {
+      return PeerConnector.connect(host, port, 10_000, networkMagic, initiatorOnly);
+    } catch (PeerConnectionException e) {
+      throw new ProtocolException("handshake refused: " + e.result());
     }
   }
 
@@ -362,17 +375,12 @@ public final class NodeFollower {
         // and still breaks a genuinely hung fetch once that budget is exceeded.
         AtomicLong fetchActiveSince = new AtomicLong(0L);
         Thread followWatchdog = null;
-        try (Mux mux = Mux.connectTcp(host, port, 10_000)) {
-          HandshakeResult handshake =
-              HandshakeClient.negotiate(
-                  mux.channel(MiniProtocolId.HANDSHAKE),
-                  networkMagic,
-                  // DIFF-1: this connection ALSO serves our chain (N2nDuplex below), so declare
-                  // InitiatorAndResponder so the upstream may ChainSync our forged blocks back.
-                  false);
-          if (!(handshake instanceof HandshakeResult.Accepted)) {
-            throw new ProtocolException("handshake refused: " + handshake);
-          }
+        // DIFF-1: this connection ALSO serves our chain (N2nDuplex below), so declare
+        // InitiatorAndResponder (initiatorOnly=false) so the upstream may ChainSync our forged
+        // blocks back. A refused handshake — or the TCP connect itself failing — is caught by the
+        // `catch (RuntimeException disconnect)` below exactly as it was when the connect+negotiate
+        // ran inline here (a resource initializer's exception is visible to this try's catches).
+        try (Mux mux = connectAndHandshake(host, port, networkMagic, false).mux()) {
           KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
           keepAlive.probe(KEEP_ALIVE_COOKIE); // initial liveness handshake
           // Keep this connection alive across a long catch-up: probe periodically on its own

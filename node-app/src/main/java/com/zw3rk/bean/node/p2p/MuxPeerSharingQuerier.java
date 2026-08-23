@@ -18,8 +18,7 @@ package com.zw3rk.bean.node.p2p;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.handshake.PeerConnector;
 import com.zw3rk.bean.network.protocols.peerselection.PeerSharingDiscovery;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingClient;
@@ -57,22 +56,23 @@ public final class MuxPeerSharingQuerier implements PeerSharingDiscovery.PeerSha
   @Override
   public List<PeerAddress> requestPeers(PeerAddress from, int amount) {
     InetSocketAddress sa = from.socketAddress();
-    try (Mux mux = Mux.connectTcp(sa.getHostString(), sa.getPort(), connectTimeoutMillis)) {
-      mux.start();
-      // negotiateWithPeerSharing proposes peerSharing=1 as a pure initiator — this is a discovery
-      // probe, not a follow connection, so initiator-only is correct (we don't serve our chain
-      // here).
-      HandshakeResult hs =
-          HandshakeClient.negotiateWithPeerSharing(
-              mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
-      if (!(hs instanceof HandshakeResult.Accepted accepted)
-          || accepted.data().peerSharing() == 0) {
-        return List.of(); // wrong network / refused / the peer declined to share
+    try {
+      // PeerConnector negotiates as a pure initiator (initiatorOnly=true) requesting peerSharing=1
+      // — this is a discovery probe, not a follow connection, so we don't serve our chain here.
+      // A refused handshake throws PeerConnectionException, caught below with the other
+      // best-effort failure modes (wrong network / unreachable).
+      PeerConnector.Connected connected =
+          PeerConnector.connect(
+              sa.getHostString(), sa.getPort(), connectTimeoutMillis, networkMagic, true, 1);
+      try (Mux mux = connected.mux()) {
+        if (connected.accepted().data().peerSharing() == 0) {
+          return List.of(); // the peer declined to share
+        }
+        PeerSharingClient ps = new PeerSharingClient(mux.channel(MiniProtocolId.PEER_SHARING));
+        List<PeerAddress> shared = ps.requestPeers(Math.min(amount, 0xFF));
+        ps.done();
+        return shared;
       }
-      PeerSharingClient ps = new PeerSharingClient(mux.channel(MiniProtocolId.PEER_SHARING));
-      List<PeerAddress> shared = ps.requestPeers(Math.min(amount, 0xFF));
-      ps.done();
-      return shared;
     } catch (RuntimeException e) {
       return List.of(); // unreachable / handshake / protocol error — best-effort discovery
     }
@@ -87,12 +87,13 @@ public final class MuxPeerSharingQuerier implements PeerSharingDiscovery.PeerSha
   @Override
   public boolean isWilling(PeerAddress peer) {
     InetSocketAddress sa = peer.socketAddress();
-    try (Mux mux = Mux.connectTcp(sa.getHostString(), sa.getPort(), connectTimeoutMillis)) {
-      mux.start();
-      HandshakeResult hs =
-          HandshakeClient.negotiateWithPeerSharing(
-              mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
-      return hs instanceof HandshakeResult.Accepted accepted && accepted.data().peerSharing() != 0;
+    try {
+      PeerConnector.Connected connected =
+          PeerConnector.connect(
+              sa.getHostString(), sa.getPort(), connectTimeoutMillis, networkMagic, true, 1);
+      try (Mux mux = connected.mux()) {
+        return connected.accepted().data().peerSharing() != 0;
+      }
     } catch (RuntimeException e) {
       return false;
     }
