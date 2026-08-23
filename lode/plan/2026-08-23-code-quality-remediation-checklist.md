@@ -153,6 +153,50 @@ facade-vs-types separation on the storage durability path. **Held**: report the 
 excise as a careful standalone step (separate the dead facade methods from the live types), not a
 blind delete. DEF-2 fixed independently.
 
+## FINAL STATUS (2026-08-23) — two hard blockers hit
+
+**Landed + verified (branch `refactor/code-quality-review-20260823`, off master `00cd12bcb`):**
+`708c0236c` docs · `492e9182c` renumber 0012→0037 · `c1196fdc8` this checklist ·
+`4beacda46` B0 fsync (mithril key + ledger checkpoint) · `5cae89518` DEF-3 (+regression) ·
+`d6dbb98fa` DRY-12 (23 files) · `85b7eb5c6` logging seam foundation (BeanLoggerFinder/BeanConsoleLogger
++ test). Each verified green with targeted builds while the machine was still usable.
+Nothing pushed. Nothing deployed (live producer still runs the old bundle).
+
+**BLOCKER 1 — machine load.** Partway through, host load climbed to ~150–190 (external, not our
+processes) and `nix develop`/gradle stopped starting reliably (multiple 5-min timeouts; a probe was
+still initialising at 90s). Verified execution — which "make no mistakes" requires — became
+impossible. Everything below needs a working build/test loop.
+
+**BLOCKER 2 — logging seam home is an unresolved owner decision.** The seam works
+(BeanConsoleLogger reads System.out/err lazily per call, so it honours a test's setOut/setErr), but
+the LoggerFinder currently ships only in `node-app`. Library **test** JVMs don't have it on their
+classpath, so a migrated `LOG.log` there falls back to the JDK default (j.u.l ConsoleHandler binds
+the *original* stderr at init) — which **breaks any library test that captures stderr/stdout to
+assert on a migrated line**. Confirmed one real failure: `Regression_ar2_txsub2_conviction_attribution`
+(asserts `TxSubmission2Server:330`'s now-`LOG.log` diagnostic). No module is a universal dependency,
+so there is no clean single-registration home — exactly the handoff's open question ("logging seam in
+bean-platform or node-observability-api"). Needs an owner decision (new base module, or testkit-hosted
+finder wired as node-app runtime dep with dedup) before the 626-site migration can land safely.
+
+**Held (not committed) — the library `println`→`LOG.log` migration** (32 files across storage,
+node-diffusion, node-diagnostics, network-protocols, consensus, ledger-conway, plutus-uplc): it
+**compiles clean** (central compile green) and is behaviour-preserving under the node-app finder, but
+was reverted from the tree because of BLOCKER 2 (confirmed test break) + BLOCKER 1 (can't verify the
+full set). Saved verbatim as `scratchpad/held-logging-library-migration.patch` to reapply once the
+finder-home is decided and the machine recovers. Scope note: only `println` migrated; `printf`
+(needs `%s`→`{0}` conversion), bare `print(`, and `printStackTrace` are a separate pass; `benchmark`
+excluded (result output must stay raw stdout).
+
+**Not started (need the build loop + some need decisions):** node-app `println` (189 sites) ·
+full decomposition (FullNodeMain.main 3247, MultiPeerFollower 5195, ForgeLoop.forgeSlot,
+LeiosProducerService, FromGenesisSync) — too risky to attempt unverified on a live-producer codebase ·
+DEF-2 (staged rollback restore) · DEF-4 excise (now known to be a facade-vs-types separation, not a
+delete) · DEF-5/DEF-6 · the safe mechanical dedup remainder (DRY-2/4/5/9/10/11/18/21/23) ·
+build hygiene (DRY-15/16/17, CLEAN-11) · the mechanical SOLID/ARCH slices (TEL-1, DOMAIN-NIT UnitInterval,
+ARCH-5 package cycle, ARCH-6 demo-key). The correctness-nits that are live-musashi landmines
+(ARCH-7 era default, ARCH-6/CLEAN-9 demo path, LSP-1 Byron perf, UnitInterval wire leniency) stay
+deferred with rationale regardless.
+
 ## C. Deferred → owner decision (high-risk / design-level / previously deferred)
 
 These were **previously recorded as deferred** (AR4 dispositions `0037`: L-20 god-classes,
