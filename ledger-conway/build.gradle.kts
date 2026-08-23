@@ -1,3 +1,5 @@
+import com.zw3rk.bean.build.forwardSystemProperties
+
 plugins {
     id("cardano-bean.java-conventions")
     id("cardano-bean.local-publication")
@@ -24,13 +26,11 @@ dependencies {
 // BEAN_SNAPSHOT_DIR environment variable would reach the suites — so the first-listed mechanism
 // would be a documented lie. Same forwarding pattern plutus-uplc uses for its corpus overrides.
 tasks.named<Test>("integrationTest") {
-    for (key in
-        listOf(
-            "bean.snapshot.dir",
-            "snapshot.state",
-            "snapshot.utxo",
-            "snapshot.rawutxo",
-            "snapshot.dir")) {
-        System.getProperty(key)?.let { systemProperty(key, it) }
-    }
+    forwardSystemProperties(
+        "bean.snapshot.dir",
+        "snapshot.state",
+        "snapshot.utxo",
+        "snapshot.rawutxo",
+        "snapshot.dir",
+    )
 }

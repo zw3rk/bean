@@ -1,3 +1,5 @@
+import com.zw3rk.bean.build.forwardSystemProperties
+
 plugins {
     id("cardano-bean.java-conventions")
     id("cardano-bean.local-publication")
@@ -35,7 +37,5 @@ tasks.test {
         systemProperty("cardano.bean.libblst.path", it)
     }
     // Differential-test overrides (PluC binary + on-chain corpus / sample size).
-    for (key in listOf("pluc.bin", "onchain.corpus", "onchain.sample")) {
-        System.getProperty(key)?.let { systemProperty(key, it) }
-    }
+    forwardSystemProperties("pluc.bin", "onchain.corpus", "onchain.sample")
 }

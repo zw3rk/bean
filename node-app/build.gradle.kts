@@ -1,3 +1,5 @@
+import com.zw3rk.bean.build.resolveLibsodiumPath
+
 plugins {
     id("cardano-bean.java-conventions")
     application
@@ -336,12 +338,7 @@ tasks.register<JavaExec>("genesisReplay") {
     // from a forked JVM, so resolve libsodium's absolute path from the dev-shell library path here
     // and pass it via -D (the same CRY-1 trick run-node.sh uses for the node). Falls back to
     // BouncyCastle if not found.
-    val libDirs = listOf("DYLD_FALLBACK_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH")
-        .mapNotNull { System.getenv(it) }.flatMap { it.split(":") }
-    val libsodium = libDirs.asSequence()
-        .flatMap { d -> sequenceOf("$d/libsodium.dylib", "$d/libsodium.so") }
-        .firstOrNull { File(it).isFile }
-    (System.getProperty("cardano.bean.libsodium.path") ?: libsodium)?.let {
+    (System.getProperty("cardano.bean.libsodium.path") ?: resolveLibsodiumPath())?.let {
         systemProperty("cardano.bean.libsodium.path", it)
     }
     // The in-repo ed25519-dalek batch cdylib (make ed25519-batch-lib) — used for the settled-history
@@ -381,12 +378,7 @@ tasks.register<JavaExec>("genesisRatify") {
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     // libsodium for the faster (byte-identical) Blake2b block-header hashing; resolve its absolute
     // path from the dev-shell library path (macOS strips DYLD_* from a forked JVM — the CRY-1 trick).
-    val libDirs = listOf("DYLD_FALLBACK_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH")
-        .mapNotNull { System.getenv(it) }.flatMap { it.split(":") }
-    val libsodium = libDirs.asSequence()
-        .flatMap { d -> sequenceOf("$d/libsodium.dylib", "$d/libsodium.so") }
-        .firstOrNull { File(it).isFile }
-    (System.getProperty("cardano.bean.libsodium.path") ?: libsodium)?.let {
+    (System.getProperty("cardano.bean.libsodium.path") ?: resolveLibsodiumPath())?.let {
         systemProperty("cardano.bean.libsodium.path", it)
     }
     // Forward the RATIFY diagnostic flag (-Dcardano.bean.ratify.explain=true) to the forked JVM.
@@ -425,12 +417,7 @@ tasks.register<JavaExec>("fromGenesisSync") {
     classpath = sourceSets["main"].runtimeClasspath
     maxHeapSize = project.findProperty("syncHeap")?.toString() ?: "12g"
     jvmArgs("--enable-native-access=ALL-UNNAMED")
-    val libDirs = listOf("DYLD_FALLBACK_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH")
-        .mapNotNull { System.getenv(it) }.flatMap { it.split(":") }
-    libDirs.asSequence()
-        .flatMap { d -> sequenceOf("$d/libsodium.dylib", "$d/libsodium.so") }
-        .firstOrNull { File(it).isFile }
-        ?.let { systemProperty("cardano.bean.libsodium.path", it) }
+    resolveLibsodiumPath()?.let { systemProperty("cardano.bean.libsodium.path", it) }
     // The in-repo ed25519-dalek batch cdylib (make ed25519-batch-lib) — the settled-history witness
     // fast path (~2-3x). Optional: the sync keeps the libsodium per-verify if it is not built.
     val batchLib = project(":crypto-ffi-sodium")
@@ -454,12 +441,7 @@ tasks.register<JavaExec>("turboSync") {
     classpath = sourceSets["main"].runtimeClasspath
     maxHeapSize = project.findProperty("turboHeap")?.toString() ?: "20g"
     jvmArgs("--enable-native-access=ALL-UNNAMED")
-    val libDirs = listOf("DYLD_FALLBACK_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH")
-        .mapNotNull { System.getenv(it) }.flatMap { it.split(":") }
-    libDirs.asSequence()
-        .flatMap { d -> sequenceOf("$d/libsodium.dylib", "$d/libsodium.so") }
-        .firstOrNull { File(it).isFile }
-        ?.let { systemProperty("cardano.bean.libsodium.path", it) }
+    resolveLibsodiumPath()?.let { systemProperty("cardano.bean.libsodium.path", it) }
     val batchLib = project(":crypto-ffi-sodium")
         .file("native/ed25519-batch/target/release/${System.mapLibraryName("ed25519batch")}")
     if (batchLib.exists()) {
@@ -480,12 +462,7 @@ tasks.register<JavaExec>("witnessBench") {
     classpath = sourceSets["main"].runtimeClasspath
     maxHeapSize = project.findProperty("witnessHeap")?.toString() ?: "4g"
     jvmArgs("--enable-native-access=ALL-UNNAMED")
-    val libDirs = listOf("DYLD_FALLBACK_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH")
-        .mapNotNull { System.getenv(it) }.flatMap { it.split(":") }
-    libDirs.asSequence()
-        .flatMap { d -> sequenceOf("$d/libsodium.dylib", "$d/libsodium.so") }
-        .firstOrNull { File(it).isFile }
-        ?.let { systemProperty("cardano.bean.libsodium.path", it) }
+    resolveLibsodiumPath()?.let { systemProperty("cardano.bean.libsodium.path", it) }
     val batchLib = project(":crypto-ffi-sodium")
         .file("native/ed25519-batch/target/release/${System.mapLibraryName("ed25519batch")}")
     if (batchLib.exists()) {

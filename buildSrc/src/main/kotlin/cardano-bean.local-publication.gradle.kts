@@ -1,35 +1,14 @@
 // CUT-04: publish only accepted, table-allowlisted zw3rk libraries into disposable local staging.
 // The atomic wrapper is the sole path from this directory to a caller-selected repository target.
+import com.zw3rk.bean.build.parseArtifactFamilies
+
 plugins {
     `maven-publish`
 }
 
-data class ArtifactFamilyRow(
-    val project: String,
-    val artifactId: String,
-    val kind: String,
-    val status: String,
-    val acceptanceBasis: String,
-)
-
 val familyFile = rootProject.file("config/architecture/zw3rk-artifact-family.tsv")
 check(familyFile.isFile) { "missing checked artifact family: $familyFile" }
-val familyRows =
-    familyFile
-        .readLines()
-        .drop(1)
-        .filter(String::isNotBlank)
-        .associate { line ->
-            val fields = line.split('\t')
-            check(fields.size == 5) { "malformed artifact-family row: $line" }
-            check(fields[3] == "accepted") {
-                "artifact-family row is not accepted: ${fields[0]} (${fields[3]})"
-            }
-            check(fields[4].isNotBlank()) {
-                "artifact-family row lacks an acceptance basis: ${fields[0]}"
-            }
-            fields[0] to ArtifactFamilyRow(fields[0], fields[1], fields[2], fields[3], fields[4])
-        }
+val familyRows = parseArtifactFamilies(familyFile).associateBy { it.project }
 val familyRow =
     familyRows[project.name]
         ?: error("project ${project.path} is not allowlisted for local artifact publication")
