@@ -430,3 +430,22 @@ DRY-13/20 (BuiltinCbor / MuxChannel hot paths) — all consensus/concurrency-cri
 
 **Delivered: 33 commits = the entire compile-verifiable, behaviour-preserving portion of the review.**
 The rest is deferred with this concrete, measured rationale rather than left silently.
+
+## UPDATE 12 — OWNER DECISION on the deep carves: "Build verification first"
+Surfaced the safe/risky split within the carves (extractable pure logic already out; residual is
+concurrent orchestration on the LIVE producer, compile-only-verifiable). Owner chose **Build verification
+first**:
+- **Phase 1**: build a deterministic FullNodeMain boot harness — local fixtures, NO real outbound sockets,
+  green under CPU load — that exercises main()'s wiring up to (not including) the blocking network follow.
+- **Phase 2**: carve main()/MultiPeerFollower (then ForgeLoop/Leios/FromGenesis) per-seam, each verified by
+  that harness. No live-producer gamble; the harness is a reusable regression asset.
+
+Approach: the codebase already delegates wiring to `*Wiring` classes (StorageWiring/DiffusionWiring/
+N2cWiring/ProducerWiring, several already tested deterministically) and unit-tests the extracted helpers +
+pure decisions. Phase 1 builds on that: a CHARACTERIZATION test that boots the node to the "wired, about to
+follow" point and asserts the assembled state (golden), so each subsequent carve is proven behaviour-
+preserving by re-running it. First carve = separate "assemble" from "run the follow loop" (the biggest,
+cleanest seam), verified by the harness.
+
+Step 1 (in progress): map the existing boot-wiring test infrastructure (Wiring classes, determinism
+techniques, the follow-loop seam location + wired-component inventory, fixtures, nondeterminism hazards).
