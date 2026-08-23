@@ -29,20 +29,53 @@ public final class StreamBearer implements MuxBearer {
 
   private static final int MAX_ZERO_READS = 16;
 
+  /**
+   * AR4-04: absolute wall-clock ceiling on a single {@link #readFully} call. SO_TIMEOUT is a
+   * PER-READ window and resets on any byte, so a peer dribbling one byte per window stretches a
+   * single SDU indefinitely — never completing it, holding a global + per-IP slot at ~zero
+   * bandwidth (the post-handshake dribble DoS; the RelayServer:750 comment documents the trap).
+   * One SDU payload is ≤ 65 535 bytes, so no honest peer — even on a dial-up-slow link — needs
+   * anywhere near a minute to deliver one; this ceiling closes the never-completed-SDU hold while
+   * being unreachable by any conforming peer. Always on (inbound and outbound alike): an outbound
+   * dial to a legitimately slow relay still completes each SDU in well under the budget.
+   */
+  static final long READ_DEADLINE_NANOS = 60_000_000_000L; // 60 s per readFully
+
   private final InputStream in;
   private final OutputStream out;
+  private final long readDeadlineNanos;
 
   public StreamBearer(InputStream in, OutputStream out) {
+    this(in, out, READ_DEADLINE_NANOS);
+  }
+
+  /** As above with an explicit per-readFully deadline (nanos; ≤ 0 disables it) — for tests. */
+  StreamBearer(InputStream in, OutputStream out, long readDeadlineNanos) {
     this.in = in;
     this.out = out;
+    this.readDeadlineNanos = readDeadlineNanos;
   }
 
   @Override
   public void readFully(byte[] dst, int off, int len) {
     int read = 0;
     int zeroReads = 0;
+    long startNanos = System.nanoTime();
     try {
       while (read < len) {
+        // AR4-04: bound the TOTAL time this SDU read may take, independent of per-read SO_TIMEOUT
+        // resets — a dribbler that keeps a read returning 1 byte/window would otherwise never
+        // complete this frame yet never time out.
+        if (readDeadlineNanos > 0 && System.nanoTime() - startNanos > readDeadlineNanos) {
+          throw new MuxException(
+              "bearer read exceeded the "
+                  + (readDeadlineNanos / 1_000_000_000L)
+                  + "s per-SDU deadline after "
+                  + read
+                  + "/"
+                  + len
+                  + " bytes (post-handshake dribble)");
+        }
         int n = in.read(dst, off + read, len - read);
         if (n < 0) {
           // Clean peer close (FIN): EOF mid-read. `read`/`len` show whether it landed on a frame
