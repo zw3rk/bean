@@ -1783,27 +1783,28 @@ final class ProducerWiring {
         // embeds a ready quorum cert (null ⇒ CBOR-null leios_cert; pre-Leios behaviour, flag off).
         ProducerService.PoolProducer poolProducer =
             ProducerService.buildPoolProducer(
-                chainDb,
-                keys,
-                forgeEpochs,
-                forgeSlotClock,
-                HeaderMonitor.SLOTS_PER_KES_PERIOD,
-                HeaderMonitor.MAX_KES_EVOLUTIONS,
-                protocolMajor,
-                seedNonces,
-                seedEpoch,
-                forgeStabilityWindow,
-                forgeActiveSlotCoeff,
-                pendingTxs,
-                onForged,
-                sigmaForEpoch,
-                followEpochNonce,
-                forgeableGate,
-                leiosCertSource,
-                protocolMajorForForge,
-                () -> liveMaxBlockBodySize(servedPParams, genesisPParams),
-                leiosHeaderMode,
-                leiosHeaderDetector);
+                new ProducerService.PoolProducerSpec(
+                    chainDb,
+                    keys,
+                    forgeEpochs,
+                    forgeSlotClock,
+                    HeaderMonitor.SLOTS_PER_KES_PERIOD,
+                    HeaderMonitor.MAX_KES_EVOLUTIONS,
+                    protocolMajor,
+                    seedNonces,
+                    seedEpoch,
+                    forgeStabilityWindow,
+                    forgeActiveSlotCoeff,
+                    pendingTxs,
+                    onForged,
+                    sigmaForEpoch,
+                    followEpochNonce,
+                    forgeableGate,
+                    leiosCertSource,
+                    protocolMajorForForge,
+                    () -> liveMaxBlockBodySize(servedPParams, genesisPParams),
+                    leiosHeaderMode,
+                    leiosHeaderDetector));
         // magic-164 respin (one-shot certify): a v2 (12-field-header) Dijkstra forge extending an
         // announcing RB embeds the assembled [bitfield, aggregate] cert per the one-shot rule —
         // parent announced ∧ gap > 10 ∧ closure held ∧ 3/4 cert ready (certifyFor). Absent (no

@@ -16,16 +16,18 @@
  */
 package com.zw3rk.bean.network.protocols.blockfetch;
 
+import static com.zw3rk.bean.network.protocols.OwnerCallbackFailure.owner;
+
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ChainReader;
+import com.zw3rk.bean.network.protocols.OwnerCallbackFailure;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Responders;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import java.util.function.Supplier;
 
 /**
  * Responder side of BlockFetch (we serve blocks to a peer, acting as a relay). For each
@@ -232,20 +234,6 @@ public final class BlockFetchServer {
 
     /** We hold the range but it exceeds a responder cap — MsgNoBlocks plus a distinct log. */
     record CapExceeded(String detail) implements RangePreflight {}
-  }
-
-  private static <T> T owner(Supplier<T> callback) {
-    try {
-      return callback.get();
-    } catch (RuntimeException failure) {
-      throw new OwnerCallbackFailure(failure);
-    }
-  }
-
-  private static final class OwnerCallbackFailure extends RuntimeException {
-    private OwnerCallbackFailure(RuntimeException cause) {
-      super(cause);
-    }
   }
 
   /** Typed local-chain race: a rollback removed a body after a successful range preflight. */

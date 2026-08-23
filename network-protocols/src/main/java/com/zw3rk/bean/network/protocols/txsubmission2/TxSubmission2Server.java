@@ -16,10 +16,13 @@
  */
 package com.zw3rk.bean.network.protocols.txsubmission2;
 
+import static com.zw3rk.bean.network.protocols.OwnerCallbackFailure.owner;
+
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.protocols.OwnerCallbackFailure;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Responders;
@@ -28,7 +31,6 @@ import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.function.Supplier;
 
 /**
  * Responder side of TxSubmission2 — the tx <em>consumer</em>: we pull a peer's mempool into ours.
@@ -599,28 +601,6 @@ public final class TxSubmission2Server {
         throw malformed;
       }
       throw new ProtocolException("provider returned an undecodable tx body", malformed);
-    }
-  }
-
-  private static <T> T owner(Supplier<T> callback) {
-    try {
-      return callback.get();
-    } catch (RuntimeException failure) {
-      throw new OwnerCallbackFailure(failure);
-    }
-  }
-
-  private static void owner(Runnable callback) {
-    try {
-      callback.run();
-    } catch (RuntimeException failure) {
-      throw new OwnerCallbackFailure(failure);
-    }
-  }
-
-  private static final class OwnerCallbackFailure extends RuntimeException {
-    private OwnerCallbackFailure(RuntimeException cause) {
-      super(cause);
     }
   }
 

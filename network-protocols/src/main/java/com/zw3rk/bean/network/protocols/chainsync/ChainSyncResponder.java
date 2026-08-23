@@ -16,15 +16,17 @@
  */
 package com.zw3rk.bean.network.protocols.chainsync;
 
+import static com.zw3rk.bean.network.protocols.OwnerCallbackFailure.owner;
+
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ChainReader;
+import com.zw3rk.bean.network.protocols.OwnerCallbackFailure;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Responders;
 import java.time.Duration;
 import java.util.Optional;
-import java.util.function.Supplier;
 
 /**
  * The shared ChainSync responder state machine, used by both the N2N {@link ChainSyncServer} and
@@ -285,28 +287,6 @@ public final class ChainSyncResponder {
       return null;
     } finally {
       owner(reader::onTipAvailable);
-    }
-  }
-
-  private static <T> T owner(Supplier<T> callback) {
-    try {
-      return callback.get();
-    } catch (RuntimeException failure) {
-      throw new OwnerCallbackFailure(failure);
-    }
-  }
-
-  private static void owner(Runnable callback) {
-    try {
-      callback.run();
-    } catch (RuntimeException failure) {
-      throw new OwnerCallbackFailure(failure);
-    }
-  }
-
-  private static final class OwnerCallbackFailure extends RuntimeException {
-    private OwnerCallbackFailure(RuntimeException cause) {
-      super(cause);
     }
   }
 }

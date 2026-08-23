@@ -707,7 +707,12 @@ public final class ProducerService {
    *
    * @return the producer thread (already started)
    */
-  public static Thread start(
+  /**
+   * Parameter object for {@link #start}. Its components are {@code start}'s former positional
+   * parameters, in the same order; {@code start} destructures them straight back into identically
+   * named locals at the top of the method, so its body is byte-for-byte unchanged.
+   */
+  public record StartSpec(
       String network,
       ChainDb chainDb,
       PoolKeys keys,
@@ -730,36 +735,63 @@ public final class ProducerService {
       boolean spinToBoundary,
       long spinPreBoundaryMillis,
       com.zw3rk.bean.node.LatencyStats latency,
-      BooleanSupplier running) {
+      BooleanSupplier running) {}
+
+  public static Thread start(StartSpec spec) {
+    var network = spec.network();
+    var chainDb = spec.chainDb();
+    var keys = spec.keys();
+    var epochs = spec.epochs();
+    var slotClock = spec.slotClock();
+    var slotsPerKesPeriod = spec.slotsPerKesPeriod();
+    var maxKesEvolutions = spec.maxKesEvolutions();
+    var protocolMajor = spec.protocolMajor();
+    var seedNonces = spec.seedNonces();
+    var seedEpoch = spec.seedEpoch();
+    var stabilityWindow = spec.stabilityWindow();
+    var activeSlotCoeff = spec.activeSlotCoeff();
+    var pendingTxs = spec.pendingTxs();
+    var onForged = spec.onForged();
+    var sigmaForEpoch = spec.sigmaForEpoch();
+    var followEpochNonce = spec.followEpochNonce();
+    var mayForge = spec.mayForge();
+    var forgeableGate = spec.forgeableGate();
+    var leiosCertSource = spec.leiosCertSource();
+    var spinToBoundary = spec.spinToBoundary();
+    var spinPreBoundaryMillis = spec.spinPreBoundaryMillis();
+    var latency = spec.latency();
+    var running = spec.running();
+
     // Single-pool convenience: build the one pool and drive it on the shared consolidated runner,
     // so
     // there is exactly one producer code path (the multi-pool node and this wrapper share it).
     PoolProducer pool =
         buildPoolProducer(
-            chainDb,
-            keys,
-            epochs,
-            slotClock,
-            slotsPerKesPeriod,
-            maxKesEvolutions,
-            protocolMajor,
-            seedNonces,
-            seedEpoch,
-            stabilityWindow,
-            activeSlotCoeff,
-            slot -> pendingTxs.get(),
-            onForged,
-            sigmaForEpoch,
-            followEpochNonce,
-            forgeableGate,
-            leiosCertSource,
-            () -> protocolMajor,
-            () -> com.zw3rk.bean.ledger.conway.ConwayProtocolParams.MAX_BLOCK_BODY_SIZE,
-            // #168 (LX2): this single-pool convenience wrapper always forges the 10-field header
-            // (V1, no detector) — the multi-pool live node threads the auto-detect mode + detector
-            // via ProducerWiring instead.
-            com.zw3rk.bean.consensus.LeiosHeaderMode.V1,
-            null);
+            new PoolProducerSpec(
+                chainDb,
+                keys,
+                epochs,
+                slotClock,
+                slotsPerKesPeriod,
+                maxKesEvolutions,
+                protocolMajor,
+                seedNonces,
+                seedEpoch,
+                stabilityWindow,
+                activeSlotCoeff,
+                slot -> pendingTxs.get(),
+                onForged,
+                sigmaForEpoch,
+                followEpochNonce,
+                forgeableGate,
+                leiosCertSource,
+                () -> protocolMajor,
+                () -> com.zw3rk.bean.ledger.conway.ConwayProtocolParams.MAX_BLOCK_BODY_SIZE,
+                // #168 (LX2): this single-pool convenience wrapper always forges the 10-field header
+                // (V1, no detector) — the multi-pool live node threads the auto-detect mode + detector
+                // via ProducerWiring instead.
+                com.zw3rk.bean.consensus.LeiosHeaderMode.V1,
+                null));
     // A single pool never pays the multi-pool serial-VRF batch, so it needs no precomputed schedule
     // (null ⇒ the live per-slot path). The schedule optimization is wired only for the multi-pool
     // node (ProducerWiring), where the ~7-20 ms batch of 20 pools' VRF checks was the announce lag.
@@ -820,7 +852,13 @@ public final class ProducerService {
    * The result is handed to {@link #runConsolidated}, which drives any number of pools from ONE
    * shared platform thread (#104).
    */
-  public static PoolProducer buildPoolProducer(
+  /**
+   * Parameter object for {@link #buildPoolProducer}. Its components are {@code
+   * buildPoolProducer}'s former positional parameters, in the same order (their per-component
+   * comments carried verbatim); {@code buildPoolProducer} destructures them straight back into
+   * identically named locals at the top of the method, so its body is byte-for-byte unchanged.
+   */
+  public record PoolProducerSpec(
       ChainDb chainDb,
       PoolKeys keys,
       EpochSchedule epochs,
@@ -845,7 +883,31 @@ public final class ProducerService {
       com.zw3rk.bean.consensus.LeiosHeaderMode leiosHeaderMode,
       // #168 (LX2): the shared network-format detector; its shouldForgeV2 is the AUTO-mode verdict
       // for this pool's ForgeLoop, so the forge auto-switches 10→12-field with no operator action.
-      com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector) {
+      com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector) {}
+
+  public static PoolProducer buildPoolProducer(PoolProducerSpec spec) {
+    var chainDb = spec.chainDb();
+    var keys = spec.keys();
+    var epochs = spec.epochs();
+    var slotClock = spec.slotClock();
+    var slotsPerKesPeriod = spec.slotsPerKesPeriod();
+    var maxKesEvolutions = spec.maxKesEvolutions();
+    var protocolMajor = spec.protocolMajor();
+    var seedNonces = spec.seedNonces();
+    var seedEpoch = spec.seedEpoch();
+    var stabilityWindow = spec.stabilityWindow();
+    var activeSlotCoeff = spec.activeSlotCoeff();
+    var pendingTxs = spec.pendingTxs();
+    var onForged = spec.onForged();
+    var sigmaForEpoch = spec.sigmaForEpoch();
+    var followEpochNonce = spec.followEpochNonce();
+    var forgeableGate = spec.forgeableGate();
+    var leiosCertSource = spec.leiosCertSource();
+    var protocolMajorForForge = spec.protocolMajorForForge();
+    var maxBlockBodySize = spec.maxBlockBodySize();
+    var leiosHeaderMode = spec.leiosHeaderMode();
+    var leiosHeaderDetector = spec.leiosHeaderDetector();
+
     SodiumVrf.KeyPair vrf = new SodiumVrf.KeyPair(keys.vrfVerificationKey(), keys.vrfSecretKey());
     ForgeLoop loop =
         new ForgeLoop(
