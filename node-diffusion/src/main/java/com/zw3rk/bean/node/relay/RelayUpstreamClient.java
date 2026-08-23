@@ -23,6 +23,7 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
+import com.zw3rk.bean.network.protocols.relay.DiffusionTimeouts;
 import com.zw3rk.bean.node.DiffusionObserver;
 import com.zw3rk.bean.node.DiffusionPath;
 import java.time.Duration;
@@ -47,11 +48,11 @@ public final class RelayUpstreamClient {
 
   private RelayUpstreamClient() {}
 
-  private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
+  private static final int CONNECT_TIMEOUT_MILLIS = DiffusionTimeouts.CONNECT_TIMEOUT_MILLIS;
   // Steady-state read backstop: the producer parks serving at the tip, so a silently-dead relay
   // (no FIN/RST) must still trip a reconnect. Generously above the relay's KeepAlive cadence (20
   // s). The sub-second prober below is the primary detector; this is the belt-and-suspenders floor.
-  private static final int READ_TIMEOUT_MILLIS = 135_000;
+  private static final int READ_TIMEOUT_MILLIS = Mux.DEFAULT_READ_TIMEOUT_MILLIS;
   private static final long DROP_POLL_MILLIS = 1_000;
   // #92: aggressive OS TCP keepalive on the (single, opaque) relay dial — idle 1 s, probe every 1
   // s,

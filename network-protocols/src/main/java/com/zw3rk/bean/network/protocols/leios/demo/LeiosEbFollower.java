@@ -24,6 +24,7 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
+import com.zw3rk.bean.network.protocols.relay.DiffusionTimeouts;
 import java.util.Arrays;
 import java.util.function.BooleanSupplier;
 
@@ -65,7 +66,7 @@ public final class LeiosEbFollower {
 
   private LeiosEbFollower() {}
 
-  private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
+  private static final int CONNECT_TIMEOUT_MILLIS = DiffusionTimeouts.CONNECT_TIMEOUT_MILLIS;
   private static final int KEEP_ALIVE_COOKIE = 0x1234;
   private static final long KEEP_ALIVE_PERIOD_MILLIS = 15_000;
   private static final long RECONNECT_BACKOFF_MILLIS = 5_000;

@@ -18,6 +18,7 @@ package com.zw3rk.bean.consensus.utxo;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.ConsensusConstants;
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
@@ -81,7 +82,7 @@ import java.util.Set;
 public final class SnapshotUtxoLsm implements LiveUtxo {
 
   /** The security parameter k — the maximum rollback depth (Praos). */
-  private static final int SECURITY_PARAM_K = 2160;
+  private static final int SECURITY_PARAM_K = ConsensusConstants.SECURITY_PARAM_K;
 
   /** Flush the overlay's settled prefix to disk every this many applied blocks. */
   private static final int FLUSH_EVERY = 500;

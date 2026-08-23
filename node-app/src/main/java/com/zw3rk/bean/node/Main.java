@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.ConsensusConstants;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.VolatileDb;
@@ -31,7 +32,7 @@ public final class Main {
   private Main() {}
 
   /** The security parameter k — the maximum rollback depth (Praos). */
-  private static final int SECURITY_PARAM_K = 2160;
+  private static final int SECURITY_PARAM_K = ConsensusConstants.SECURITY_PARAM_K;
 
   /** The args with every occurrence of {@code flag} removed (for sub-mode delegation). */
   private static String[] withoutFlag(String[] args, String flag) {

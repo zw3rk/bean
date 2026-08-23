@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.forge;
 
 import com.zw3rk.bean.consensus.BlockForge;
+import com.zw3rk.bean.consensus.ConsensusConstants;
 import com.zw3rk.bean.consensus.ForgeLoop;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.crypto.sodium.SodiumVrf;
@@ -67,7 +68,7 @@ public final class ForgeServeMain {
   private ForgeServeMain() {}
 
   /** The security parameter k — the maximum rollback depth (Praos). */
-  private static final int SECURITY_PARAM_K = 2160;
+  private static final int SECURITY_PARAM_K = ConsensusConstants.SECURITY_PARAM_K;
 
   /** Default mempool byte budget (4 MiB). */
   private static final long DEFAULT_MEMPOOL_BYTES = 4L << 20;

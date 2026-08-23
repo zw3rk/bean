@@ -27,6 +27,7 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
+import com.zw3rk.bean.network.protocols.relay.DiffusionTimeouts;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
 import java.util.List;
@@ -47,7 +48,7 @@ public final class N2nFollowSessions {
           MiniProtocolId.BLOCK_FETCH.number(),
           MiniProtocolId.KEEP_ALIVE.number());
 
-  private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
+  private static final int CONNECT_TIMEOUT_MILLIS = DiffusionTimeouts.CONNECT_TIMEOUT_MILLIS;
   private static final int READ_TIMEOUT_MILLIS = 60_000;
   private static final int KEEP_ALIVE_COOKIE = 0x1234;
 

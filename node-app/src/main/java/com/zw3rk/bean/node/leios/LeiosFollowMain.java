@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.leios;
 
+import com.zw3rk.bean.consensus.ConsensusConstants;
 import com.zw3rk.bean.consensus.leios.DijkstraBlock;
 import com.zw3rk.bean.consensus.leios.LeiosEbTx;
 import com.zw3rk.bean.consensus.leios.LeiosVotingKey;
@@ -92,7 +93,7 @@ public final class LeiosFollowMain {
 
   private LeiosFollowMain() {}
 
-  private static final int SECURITY_PARAM_K = 2160;
+  private static final int SECURITY_PARAM_K = ConsensusConstants.SECURITY_PARAM_K;
   private static final int KEEP_ALIVE_COOKIE = 0x1234;
 
   /**

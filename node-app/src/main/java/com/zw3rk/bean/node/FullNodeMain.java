@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.ConsensusConstants;
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.TPraosVrf;
@@ -138,7 +139,7 @@ public final class FullNodeMain {
   private FullNodeMain() {}
 
   /** The security parameter k — the maximum rollback depth (Praos). */
-  private static final int SECURITY_PARAM_K = 2160;
+  private static final int SECURITY_PARAM_K = ConsensusConstants.SECURITY_PARAM_K;
 
   /** Total ada supply in lovelace (45e9 ADA) — the reward calculation's {@code maxSupply}. */
   private static final long MAX_LOVELACE_SUPPLY = 45_000_000_000_000_000L;

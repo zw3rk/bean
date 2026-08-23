@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.ConsensusConstants;
 import com.zw3rk.bean.consensus.LeiosHeaderFormatDetector;
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.node.MultiPeerFollower.RttView;
@@ -141,7 +142,7 @@ public record MultiPeerConfig(
    * guard and each candidate fragment's window default to this; the node wiring keeps it in
    * lock-step with the ChainDb's k.
    */
-  public static final int DEFAULT_SECURITY_PARAM_K = 2160;
+  public static final int DEFAULT_SECURITY_PARAM_K = ConsensusConstants.SECURITY_PARAM_K;
 
   /** The default hot ceiling: unbounded ⇒ every connected peer is hot (the warm/hot split off). */
   public static final int DEFAULT_HOT_TARGET = Integer.MAX_VALUE;

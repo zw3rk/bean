@@ -17,6 +17,7 @@
 package com.zw3rk.bean.consensus.runtime;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.consensus.ConsensusConstants;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Governance;
@@ -68,7 +69,7 @@ public final class LedgerStateTracker
         com.zw3rk.bean.ledger.conway.RewardAccountView {
 
   /** The Praos security parameter k — the maximum rollback depth the undo log must cover. */
-  private static final int SECURITY_PARAM_K = 2160;
+  private static final int SECURITY_PARAM_K = ConsensusConstants.SECURITY_PARAM_K;
 
   private final LedgerState ledgerState;
   private final EpochSchedule epochs;
