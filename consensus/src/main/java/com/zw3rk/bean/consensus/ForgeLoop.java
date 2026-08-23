@@ -58,6 +58,8 @@ import java.util.function.Supplier;
  */
 public final class ForgeLoop {
 
+  private static final System.Logger LOG = System.getLogger(ForgeLoop.class.getName());
+
   /**
    * A forged block: its chain position, hash, raw {@code [header_body, kes_signature]}, and block.
    */
@@ -912,9 +914,11 @@ public final class ForgeLoop {
       final boolean ledForLog = led;
       telemetrySink.submit(
           () ->
-              System.out.printf(
-                  "🎲 [forge] pool=%s slot=%d σ=%s leaderFrac=%.4f led=%b%n",
-                  poolLabel, slot, sigmaStr(sigma), leaderFraction(cert.output()), ledForLog));
+              LOG.log(
+                  System.Logger.Level.INFO,
+                  String.format(
+                      "🎲 [forge] pool=%s slot=%d σ=%s leaderFrac=%.4f led=%b",
+                      poolLabel, slot, sigmaStr(sigma), leaderFraction(cert.output()), ledForLog)));
     }
     if (!led) {
       lastDecision = new ForgeDecision(slot, OutcomeReason.NOT_LED);
@@ -929,9 +933,11 @@ public final class ForgeLoop {
     long blockKesPeriod = Math.floorDiv(slot, slotsPerKesPeriod);
     long keyPeriod = blockKesPeriod - opcert.kesPeriod();
     if (keyPeriod < kesKeyPeriod || keyPeriod >= maxKesEvolutions) {
-      System.out.printf(
-          "⏭️  [forge] pool=%s slot=%d LED but skipped: KES keyPeriod=%d outside [%d,%d)%n",
-          poolLabel, slot, keyPeriod, kesKeyPeriod, maxKesEvolutions);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "⏭️  [forge] pool=%s slot=%d LED but skipped: KES keyPeriod=%d outside [%d,%d)",
+              poolLabel, slot, keyPeriod, kesKeyPeriod, maxKesEvolutions));
       lastDecision = new ForgeDecision(slot, OutcomeReason.KES_EXPIRED);
       return Optional.empty();
     }
@@ -951,9 +957,11 @@ public final class ForgeLoop {
     Optional<StoredBlock> tip = chainDb.tip();
     Verdict verdict = forgeableGate.decide(slot, tip);
     if (!verdict.forge()) {
-      System.out.printf(
-          "⏭️  [forge] pool=%s slot=%d LED but skipped: forgeable gate (stale tip / veto)%n",
-          poolLabel, slot);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "⏭️  [forge] pool=%s slot=%d LED but skipped: forgeable gate (stale tip / veto)",
+              poolLabel, slot));
       lastDecision = new ForgeDecision(slot, OutcomeReason.FORGE_VETO);
       return Optional.empty();
     }
@@ -1091,9 +1099,11 @@ public final class ForgeLoop {
       }
       long maxBodySize = maxBlockBodySize.getAsLong();
       if (maxBodySize > 0 && bodySize > maxBodySize) {
-        System.err.printf(
-            "⚒️  not forging slot %d: packed body is %d bytes but maxBlockBodySize is %d%n",
-            slot, bodySize, maxBodySize);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "⚒️  not forging slot %d: packed body is %d bytes but maxBlockBodySize is %d",
+                slot, bodySize, maxBodySize));
         lastDecision = new ForgeDecision(slot, OutcomeReason.BLOCK_TOO_LARGE);
         return Optional.empty();
       }
@@ -1214,8 +1224,10 @@ public final class ForgeLoop {
       byte[] chainDbPrev = parentHash != null ? parentHash : new byte[32];
       if (!chainDb.addBlock(
           new ChainDb.Block(blockNo, slot, hash, chainDbPrev, ns8Header, cardanoBlock))) {
-        System.out.printf(
-            "⏭️  [forge] pool=%s slot=%d LED+built but tip moved under us%n", poolLabel, slot);
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "⏭️  [forge] pool=%s slot=%d LED+built but tip moved under us", poolLabel, slot));
         lastDecision = new ForgeDecision(slot, OutcomeReason.TIP_MOVED);
         return Optional.empty(); // the tip moved under us
       }
@@ -1288,18 +1300,20 @@ public final class ForgeLoop {
       // inline when un-wired). Byte-identical output; only WHEN it prints changes.
       telemetrySink.submit(
           () ->
-              System.out.printf(
-                  "⚒️  forge pool=%s slot=%d (tip slot %d, gap %d slots) stages: vrf=%.1f kes=%.1f"
-                      + " enc=%.1f append=%.1f ms%s%n",
-                  poolLabel,
-                  slot,
-                  tipSlot,
-                  tipGap,
-                  (tVrf - t0) / 1e6,
-                  (tSign - tVrf) / 1e6,
-                  (tEnc - tSign) / 1e6,
-                  (tAppend - tEnc) / 1e6,
-                  kesWarn));
+              LOG.log(
+                  System.Logger.Level.INFO,
+                  String.format(
+                      "⚒️  forge pool=%s slot=%d (tip slot %d, gap %d slots) stages: vrf=%.1f"
+                          + " kes=%.1f enc=%.1f append=%.1f ms%s",
+                      poolLabel,
+                      slot,
+                      tipSlot,
+                      tipGap,
+                      (tVrf - t0) / 1e6,
+                      (tSign - tVrf) / 1e6,
+                      (tEnc - tSign) / 1e6,
+                      (tAppend - tEnc) / 1e6,
+                      kesWarn)));
       lastDecision = new ForgeDecision(slot, OutcomeReason.FORGED);
       return Optional.of(
           new Forged(

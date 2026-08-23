@@ -127,9 +127,11 @@ public final class HeaderValidator {
         new OperationalCert(d.hotKesVkey(), d.counter(), d.ocertKesPeriod(), d.ocertSigma());
     if (!ocert.verify(d.issuerVkey())) {
       if (DIAG) {
-        System.err.printf(
-            "[hdr-diag] REJECT slot %d OCERT (cold key did not authorize the hot KES key)%n",
-            d.slot());
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[hdr-diag] REJECT slot %d OCERT (cold key did not authorize the hot KES key)",
+                d.slot()));
       }
       return false;
     }
@@ -139,21 +141,24 @@ public final class HeaderValidator {
     long blockKesPeriod = Math.floorDiv(d.slot(), slotsPerKesPeriod);
     if (!ocert.withinWindow(blockKesPeriod, Math.min(maxKesEvolutions, Sum6Kes.PERIODS))) {
       if (DIAG) {
-        System.err.printf(
-            "[hdr-diag] REJECT slot %d KES-WINDOW (blockKesPeriod %d outside the opcert window,"
-                + " ocertKesPeriod %d, maxEvol %d)%n",
-            d.slot(),
-            blockKesPeriod,
-            d.ocertKesPeriod(),
-            Math.min(maxKesEvolutions, Sum6Kes.PERIODS));
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[hdr-diag] REJECT slot %d KES-WINDOW (blockKesPeriod %d outside the opcert"
+                    + " window, ocertKesPeriod %d, maxEvol %d)",
+                d.slot(),
+                blockKesPeriod,
+                d.ocertKesPeriod(),
+                Math.min(maxKesEvolutions, Sum6Kes.PERIODS)));
       }
       return false;
     }
     int keyPeriod = Math.toIntExact(blockKesPeriod - d.ocertKesPeriod());
     if (!Sum6Kes.verify(d.hotKesVkey(), keyPeriod, d.headerBody(), d.kesSignature())) {
       if (DIAG) {
-        System.err.printf(
-            "[hdr-diag] REJECT slot %d KES-SIG (keyPeriod %d)%n", d.slot(), keyPeriod);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format("[hdr-diag] REJECT slot %d KES-SIG (keyPeriod %d)", d.slot(), keyPeriod));
       }
       return false;
     }
@@ -162,12 +167,15 @@ public final class HeaderValidator {
         SodiumVrf.verify(d.vrfVkey(), LeaderElection.vrfInput(d.slot(), epochNonce), d.vrfProof());
     if (output.isEmpty() || !Arrays.equals(output.get(), d.vrfOutput())) {
       if (DIAG) {
-        System.err.printf(
-            "[hdr-diag] REJECT slot %d VRF (proof-valid=%b output-matches=%b) — epochNonce %s…%n",
-            d.slot(),
-            output.isPresent(),
-            output.isPresent() && Arrays.equals(output.get(), d.vrfOutput()),
-            HexFormat.of().formatHex(epochNonce, 0, Math.min(8, epochNonce.length)));
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[hdr-diag] REJECT slot %d VRF (proof-valid=%b output-matches=%b) — epochNonce"
+                    + " %s…",
+                d.slot(),
+                output.isPresent(),
+                output.isPresent() && Arrays.equals(output.get(), d.vrfOutput()),
+                HexFormat.of().formatHex(epochNonce, 0, Math.min(8, epochNonce.length))));
       }
       return false;
     }
@@ -185,14 +193,16 @@ public final class HeaderValidator {
       // the vrfOutput fully determines leaderValue (bytesToNatural(Blake2b256("L"‖vrfOutput))), and
       // (σ, f) the threshold 1−(1−f)^σ. Recomputing both at high precision separates a leader-value
       // bug from a NonIntegral/taylorExpCmp boundary-band precision flip.
-      System.err.printf(
-          "[hdr-diag] REJECT slot %d LEADERSHIP (leader value not below the σ threshold; σ=%s f=%s"
-              + " leaderValue=%s vrfOutput=%s)%n",
-          d.slot(),
-          sigma,
-          activeSlotCoeff,
-          leaderValue.toString(16),
-          HexFormat.of().formatHex(d.vrfOutput()));
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[hdr-diag] REJECT slot %d LEADERSHIP (leader value not below the σ threshold;"
+                  + " σ=%s f=%s leaderValue=%s vrfOutput=%s)",
+              d.slot(),
+              sigma,
+              activeSlotCoeff,
+              leaderValue.toString(16),
+              HexFormat.of().formatHex(d.vrfOutput())));
     }
     return led;
   }
