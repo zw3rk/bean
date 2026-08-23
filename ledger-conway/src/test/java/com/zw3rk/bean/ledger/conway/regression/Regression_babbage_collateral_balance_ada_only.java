@@ -91,13 +91,16 @@ final class Regression_babbage_collateral_balance_ada_only {
     // Σ collateral 5_000_000 == return 3_000_000 + total 2_000_000; balance multi-asset = {} (ada-only).
     Transaction.Collateral collateral =
         new Transaction.Collateral(List.of(collateralIn), colReturn, 2_000_000);
+    // AR4-03: a real regular input (bad-inputs/empty-input are unconditional upstream).
+    Transaction.Input regular = new Transaction.Input(filled(32, 0x01), 0);
     Transaction tx =
-        new Transaction(txId, List.of(), List.of(), 0, 0, 0, Certificates.NONE, collateral);
+        new Transaction(txId, List.of(regular), List.of(), 0, 0, 0, Certificates.NONE, collateral);
     ConwayBlockBody.BlockTransaction blockTx =
         new ConwayBlockBody.BlockTransaction(
             tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, false);
 
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(regular, UtxoEntry.ofCoin(2_000_000));
     utxo.put(collateralIn, collateralEntry);
     assertDoesNotThrow(
         () -> new LedgerValidator(utxo).applyBlockTransaction(blockTx),

@@ -57,7 +57,42 @@ public record ProtocolParams(
     Ratio priceSteps,
     long maxBlockBodySize,
     long maxBlockExUnitsMem,
-    long maxBlockExUnitsSteps) {
+    long maxBlockExUnitsSteps,
+    long drepDeposit) {
+
+  /**
+   * Compat overload: the pre-AR4-01 19-arg canonical signature (no {@code drepDeposit}). Every
+   * caller that does not source the DRep deposit — including the internal convenience-constructor
+   * delegations — resolves here and gets {@code drepDeposit = 0}, which the DRep-deposit validation
+   * treats as "unset, do not enforce" (the same posture keyDeposit/govActionDeposit take on a
+   * tool/test path).
+   */
+  public ProtocolParams(
+      long minFeeA,
+      long minFeeB,
+      long keyDeposit,
+      long poolDeposit,
+      long maxTxSize,
+      long coinsPerUtxoByte,
+      Ratio minFeeRefScriptCostPerByte,
+      long collateralPercentage,
+      long maxValSize,
+      long maxCollateralInputs,
+      long maxTxExUnitsMem,
+      long maxTxExUnitsSteps,
+      long govActionDeposit,
+      CostModels costModels,
+      Ratio priceMem,
+      Ratio priceSteps,
+      long maxBlockBodySize,
+      long maxBlockExUnitsMem,
+      long maxBlockExUnitsSteps) {
+    this(
+        minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize, coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte, collateralPercentage, maxValSize, maxCollateralInputs,
+        maxTxExUnitsMem, maxTxExUnitsSteps, govActionDeposit, costModels, priceMem, priceSteps,
+        maxBlockBodySize, maxBlockExUnitsMem, maxBlockExUnitsSteps, 0L);
+  }
 
   /** The min-UTxO constant overhead (20 words × 8 bytes), per babbageMinUTxOValue. */
   public static final long MIN_UTXO_OVERHEAD = 160;

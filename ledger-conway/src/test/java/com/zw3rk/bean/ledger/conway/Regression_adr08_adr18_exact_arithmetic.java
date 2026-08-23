@@ -322,13 +322,20 @@ final class Regression_adr08_adr18_exact_arithmetic {
   @Test
   void exactCollateralEqualityAtSignedBoundaryStillApplies() {
     Transaction.Input collateralInput = input(5);
+    Transaction.Input regular = input(6); // AR4-03: a real spend input (bad-inputs is unconditional)
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
     utxo.put(collateralInput, UtxoEntry.ofCoin(Long.MAX_VALUE));
+    utxo.put(regular, UtxoEntry.ofCoin(2_000_000));
     Transaction.Collateral collateral =
         new Transaction.Collateral(List.of(collateralInput), output(Long.MAX_VALUE - 1), 1);
-    Transaction tx = invalidTx(collateral, 0, null).tx();
+    byte[] txId = Blake2b.hash256(new byte[] {42});
+    Transaction tx =
+        new Transaction(txId, List.of(regular), List.of(), 0, 0, 0, Certificates.NONE, collateral);
+    ConwayBlockBody.BlockTransaction blockTx =
+        new ConwayBlockBody.BlockTransaction(
+            tx, new byte[1], new WitnessSet(List.of()), new byte[1], null, false);
 
-    new LedgerValidator(utxo).applyBlockTransaction(invalidTx(tx.collateral(), 0, null));
+    new LedgerValidator(utxo).applyBlockTransaction(blockTx);
 
     assertTrue(!utxo.containsKey(collateralInput));
     assertTrue(utxo.containsKey(new Transaction.Input(tx.txId(), 0)));

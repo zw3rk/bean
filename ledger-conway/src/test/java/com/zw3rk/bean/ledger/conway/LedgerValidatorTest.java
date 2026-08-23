@@ -1675,14 +1675,21 @@ final class LedgerValidatorTest {
         new ConwayBlockBody.BlockTransaction(
             tx, filled(10, 0), witnessFor(txId), filled(10, 0), null, false);
 
+    // AR4-03: the regular input must exist in the UTxO (bad-inputs is unconditional upstream),
+    // else the tx is rejected for a missing input before the collateral-sufficiency check.
+    java.util.function.LongFunction<Map<Transaction.Input, UtxoEntry>> utxo =
+        col -> {
+          Map<Transaction.Input, UtxoEntry> u = new HashMap<>();
+          u.put(regular, UtxoEntry.ofCoin(10_000_000));
+          u.put(collateralIn, UtxoEntry.ofCoin(col));
+          return u;
+        };
     // 1_000_000 collateral covers only minFee, not 1.5 × minFee → rejected.
     assertThrows(
         ValidationException.class,
-        () ->
-            new LedgerValidator(utxoWith(collateralIn, 1_000_000), pp)
-                .applyBlockTransaction(blockTx));
+        () -> new LedgerValidator(utxo.apply(1_000_000), pp).applyBlockTransaction(blockTx));
     // 2_000_000 collateral (≥ 1.5 × minFee) is sufficient → applies.
-    new LedgerValidator(utxoWith(collateralIn, 2_000_000), pp).applyBlockTransaction(blockTx);
+    new LedgerValidator(utxo.apply(2_000_000), pp).applyBlockTransaction(blockTx);
   }
 
   @Test

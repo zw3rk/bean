@@ -253,6 +253,7 @@ public final class SnapshotLoader {
     long maxBlockExUnitsMem = 0;
     long maxBlockExUnitsSteps = 0;
     long govActionDeposit = 0;
+    long drepDeposit = 0; // AR4-01: served pparams index 28
     Ratio refScriptCostPerByte = Ratio.ZERO;
     Ratio priceMem = Ratio.ZERO;
     Ratio priceSteps = Ratio.ZERO;
@@ -277,7 +278,7 @@ public final class SnapshotLoader {
         r.skipValue(); // 22 poolVotingThresholds .. 26 govActionLifetime
       }
       govActionDeposit = r.readUInt(); // 27 govActionDeposit (GOV proposal deposit)
-      r.skipValue(); // 28 dRepDeposit
+      drepDeposit = r.readUInt(); // 28 dRepDeposit (AR4-01: needed to validate reg/unreg_drep certs)
       r.skipValue(); // 29 dRepActivity
       refScriptCostPerByte = readRational(r); // 30
     }
@@ -300,7 +301,8 @@ public final class SnapshotLoader {
         priceSteps,
         maxBlockBodySize,
         maxBlockExUnitsMem,
-        maxBlockExUnitsSteps);
+        maxBlockExUnitsSteps,
+        drepDeposit); // AR4-01
   }
 
   /**

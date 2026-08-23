@@ -508,6 +508,20 @@ public final class LedgerValidator {
     // the chain-invalid branch too (BEAN-AR-20260818-04).
     requireCertificateDeposits(tx);
     requireExUnits(tx, blockTx.witnessSet()); // ExUnitsTooBigUTxO
+    // AR4-03: these UTXO rules are UNCONDITIONAL upstream (Babbage Rules/Utxo.hs runs them before
+    // the is_valid split in UTXOS), but bean ran them only on the chain-VALID branch below — so a
+    // chain-invalid tx skipped bad-inputs (spend∪ref existence), input-set-empty, wrong-network and
+    // output-too-small. A chain-invalid tx whose regular/reference inputs do not exist then consumed
+    // only its collateral in bean while invalidating the whole block upstream: a mempool
+    // accept-divergence and a producer self-orphan. Hoisted here so both branches bind. No
+    // false-reject risk on a canonical followed block — the network already validated these, so they
+    // pass by construction; only adversarial/non-canonical txs are newly rejected. (Collateral-input
+    // existence is covered by requireCollateralRules on both branches; value size/too-big is already
+    // pre-split above.)
+    requireInputs(tx); // BadInputsUTxO (spend∪ref) + InputSetEmptyUTxO
+    requireNetwork(tx); // WrongNetwork (outputs + withdrawal reward accounts)
+    requireBodyNetworkId(tx); // tx-body network id
+    requireMinUtxo(tx); // BabbageOutputTooSmallUTxO
     // BEAN-AR2-02 — feesOK Part 2 (Babbage Rules/Utxo.hs:194-196 at 9edd1c66):
     //   unless (null $ tx ^. witsTxL . rdmrsTxWitsL . unRedeemersL) $
     //     validateTotalCollateral pp txBody utxoCollateral
@@ -560,7 +574,9 @@ public final class LedgerValidator {
       applyInvalid(blockTx); // chain-invalid: collateral is consumed, not the inputs
       return;
     }
-    requireInputs(tx);
+    // requireInputs / requireNetwork / requireBodyNetworkId / requireMinUtxo now run
+    // unconditionally before the is_valid split (AR4-03); the valid branch continues with the
+    // spend-set-dependent rules only.
     requireWitnesses(tx, blockTx.witnessSet(), tx.inputs());
     requireScriptWitnessesPresent(tx, blockTx.witnessSet(), tx.inputs()); // TX-10 (missing)
     requireNoExtraneousScriptWitnesses(tx, blockTx.witnessSet(), tx.inputs()); // TX-10 (extraneous)
@@ -569,9 +585,6 @@ public final class LedgerValidator {
     // tx-DECLARED withdrawal to both sides and so can never detect a short withdrawal itself.
     requireWithdrawalsDrainAccounts(tx);
     requireValueConservation(tx);
-    requireMinUtxo(tx);
-    requireNetwork(tx);
-    requireBodyNetworkId(tx);
     requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
     requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
     spendAndProduce(tx);
@@ -2106,10 +2119,16 @@ public final class LedgerValidator {
    * evidence that the declared coin is wrong.
    */
   private void requireCertificateDeposits(Transaction tx) {
-    if (pparams == null || pparams.keyDeposit() <= 0 || tx.certificates().certs().isEmpty()) {
+    if (pparams == null
+        || (pparams.keyDeposit() <= 0 && pparams.drepDeposit() <= 0)
+        || tx.certificates().certs().isEmpty()) {
       return;
     }
     long keyDeposit = pparams.keyDeposit();
+    long drepDeposit = pparams.drepDeposit(); // AR4-01 (0 ⇒ unset ⇒ not enforced)
+    // DRep credentials this tx registered so far, with the deposit each recorded — mirrors
+    // registeredInTx for stake keys (a same-tx unreg refunds the same-tx reg's deposit).
+    Map<Credential, Long> drepRegisteredInTx = new HashMap<>();
     // The credentials this transaction has itself registered so far, in certificate order — upstream
     // CERTS applies certificates sequentially, so a later unreg in the same transaction refunds the
     // deposit the earlier reg recorded. Mirrors shelleyTotalRefundsTxCerts' regCreds set (insert on
@@ -2118,18 +2137,23 @@ public final class LedgerValidator {
     for (Cert c : tx.certificates().certs()) {
       switch (c) {
         case Cert.RegStaking r -> {
-          if (r.deposit().isPresent()) {
+          if (keyDeposit > 0 && r.deposit().isPresent()) {
             requireDeclaredDeposit(tx, r.deposit().getAsLong(), keyDeposit);
           }
           registeredInTx.add(r.stake());
         }
         case Cert.RegDeleg r -> {
-          requireDeclaredDeposit(tx, r.deposit(), keyDeposit);
+          if (keyDeposit > 0) {
+            requireDeclaredDeposit(tx, r.deposit(), keyDeposit);
+          }
           registeredInTx.add(r.stake());
         }
         case Cert.UnRegStaking u -> {
           boolean registeredHere = registeredInTx.remove(u.stake());
-          if (registeredHere && u.refund().isPresent() && u.refund().getAsLong() != keyDeposit) {
+          if (keyDeposit > 0
+              && registeredHere
+              && u.refund().isPresent()
+              && u.refund().getAsLong() != keyDeposit) {
             // RefundIncorrectDELEG (DELEG Sum 8). bean models no structured form for that tag, so
             // this surfaces as a text reason — the same posture ProposalReturnAccountDoesNotExist
             // takes.
@@ -2139,6 +2163,43 @@ public final class LedgerValidator {
                     + " != the "
                     + keyDeposit
                     + " this transaction's own registration recorded (RefundIncorrectDELEG) in tx "
+                    + id(tx));
+          }
+        }
+        case Cert.RegDRep r -> {
+          // AR4-01: reg_drep_cert (tag 16) carries a deposit that upstream requires to equal
+          // ppDRepDeposit exactly (Conway GovCert.hs: `deposit == ppDRepDeposit ?!
+          // ConwayDRepIncorrectDeposit`). Without this, a tx declaring an over-large DRep deposit
+          // (e.g. 2^63+X) while paying X from inputs balances bean's conservation arrays and is
+          // admitted/packed — a chain-invalid block every stock node rejects (producer self-orphan)
+          // and a mempool accept-divergence. Gated on a positive drepDeposit exactly like the
+          // keyDeposit checks above: an unset param (snapshot/tool path with idx-28 absent) is not
+          // evidence the coin is wrong. No cross-tx state needed — this is a pparam equality.
+          if (drepDeposit > 0 && r.deposit() != drepDeposit) {
+            throw new ValidationException(
+                "reg_drep deposit "
+                    + r.deposit()
+                    + " != ppDRepDeposit "
+                    + drepDeposit
+                    + " (ConwayDRepIncorrectDeposit) in tx "
+                    + id(tx));
+          }
+          drepRegisteredInTx.put(r.drep(), r.deposit());
+        }
+        case Cert.UnRegDRep u -> {
+          // AR4-01: unreg_drep_cert (tag 17) refund must equal the deposit the matching
+          // registration recorded (GovCert.hs checkRegistrationAndDepositAgainstPaidDeposit). Only
+          // the SAME-TX registration is enforced here — the cross-transaction DRep deposit map is
+          // provably incomplete after a snapshot bootstrap, so enforcing it there would false-reject
+          // chain-valid txs (a follow-path split), exactly the posture the UnRegStaking arm takes.
+          Long recorded = drepRegisteredInTx.remove(u.drep());
+          if (recorded != null && u.refund() != recorded) {
+            throw new ValidationException(
+                "unreg_drep refund "
+                    + u.refund()
+                    + " != the "
+                    + recorded
+                    + " this transaction's own reg_drep recorded (ConwayDRepIncorrectRefund) in tx "
                     + id(tx));
           }
         }

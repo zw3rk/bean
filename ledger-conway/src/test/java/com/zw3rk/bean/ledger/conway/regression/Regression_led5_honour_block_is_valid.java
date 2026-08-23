@@ -140,17 +140,21 @@ final class Regression_led5_honour_block_is_valid {
    */
   @Test
   void genuineInvalidTxStillAppliesInvalid() {
+    Transaction.Input regular = new Transaction.Input(filled(32, 0x01), 0);
     Transaction.Input collateralIn = new Transaction.Input(filled(32, 0x02), 0);
     byte[] txId = Blake2b.hash256(new byte[] {5, 2});
-    // A phase-2-failed tx: no regular outputs; collateral is consumed. No declared total/return.
+    // A phase-2-failed tx: a real regular input (AR4-03: bad-inputs/empty-input are unconditional
+    // upstream, so a genuine invalid tx has at least one existing spend input), no regular outputs;
+    // collateral is consumed. No declared total/return.
     Transaction.Collateral collateral = new Transaction.Collateral(List.of(collateralIn), null, 0);
     Transaction tx =
-        new Transaction(txId, List.of(), List.of(), 0, 0, 0, Certificates.NONE, collateral);
+        new Transaction(txId, List.of(regular), List.of(), 0, 0, 0, Certificates.NONE, collateral);
     ConwayBlockBody.BlockTransaction bt =
         new ConwayBlockBody.BlockTransaction(
             tx, filled(10, 0), new WitnessSet(List.of()), filled(10, 0), null, false);
 
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(regular, UtxoEntry.ofCoin(2_000_000));
     utxo.put(collateralIn, UtxoEntry.ofCoin(5_000_000));
     LedgerValidator validator = new LedgerValidator(utxo);
 
