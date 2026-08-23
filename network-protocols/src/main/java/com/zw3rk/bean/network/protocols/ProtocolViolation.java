@@ -51,6 +51,25 @@ public record ProtocolViolation(String peer, ProtocolViolationType type, String 
    * <pre>[violation] peer=&lt;id&gt; type=&lt;TYPE&gt; detail=&lt;…&gt;</pre>
    */
   public String logLine() {
-    return "[violation] peer=" + peer + " type=" + type + " detail=" + detail;
+    return "[violation] peer=" + sanitize(peer) + " type=" + type + " detail=" + sanitize(detail);
+  }
+
+  /**
+   * L-16: {@code peer} and {@code detail} are peer-controlled and land in a one-line log record, so
+   * a crafted value containing CR/LF (or other control characters) could forge additional log lines
+   * — a classic log-injection. Collapse every ISO control character to a single space so the
+   * rendering stays exactly one line and cannot spoof a second [violation] entry. {@code null} is
+   * rendered as the literal "null" (matching prior concatenation).
+   */
+  private static String sanitize(String s) {
+    if (s == null) {
+      return "null";
+    }
+    StringBuilder b = new StringBuilder(s.length());
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      b.append(Character.isISOControl(c) ? ' ' : c);
+    }
+    return b.toString();
   }
 }

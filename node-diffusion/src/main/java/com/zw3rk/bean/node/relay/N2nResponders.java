@@ -107,6 +107,23 @@ public final class N2nResponders {
    * label and routing it through {@code violations} (so an upstream relay that sends us something
    * out-of-protocol over the responder bundle is logged with its identity and counted).
    */
+  /**
+   * Run an essential responder body and collapse the whole bearer when it ends (return OR throw) —
+   * the dialled-duplex counterpart of RelayServer.startResponder's MUX-W2 teardown (AR4-07). Without
+   * it a malformed message to a served essential protocol on an OUTBOUND link kills that one
+   * responder while the bearer stays healthy, so our service to the peer dies with nothing
+   * reconnecting.
+   */
+  private static Runnable collapsingOnExit(Mux mux, Runnable body) {
+    return () -> {
+      try {
+        body.run();
+      } finally {
+        mux.close();
+      }
+    };
+  }
+
   private static void start(
       Mux mux, ChainReader reader, TxConsumer txConsumer, ProtocolViolationLog violations) {
     start(mux, reader, txConsumer, violations, null);
@@ -137,18 +154,19 @@ public final class N2nResponders {
       ProtocolViolationLog violations,
       LeiosRelayStore leiosStore) {
     String peer = mux.peerLabel();
-    Thread.ofVirtual()
-        .name("serve-chainsync")
-        .start(
-            new ChainSyncServer(
-                    mux.responderChannel(MiniProtocolId.CHAIN_SYNC), reader, peer, violations)
-                ::run);
-    Thread.ofVirtual()
-        .name("serve-blockfetch")
-        .start(
-            new BlockFetchServer(
-                    mux.responderChannel(MiniProtocolId.BLOCK_FETCH), reader, peer, violations)
-                ::run);
+    // AR4-07: the ESSENTIAL protocols (ChainSync/BlockFetch) must collapse the whole bearer when
+    // their responder ends — one malformed message otherwise kills our service to this peer while
+    // the dialled duplex link stays up, silently and un-reconnecting. This mirrors the inbound
+    // path's MUX-W2 (RelayServer.startResponder's finally{mux.close()}); mux.close() is idempotent
+    // and unblocks every sibling responder parked in receive(), so the dial loop reconnects clean.
+    ChainSyncServer chainSync =
+        new ChainSyncServer(
+            mux.responderChannel(MiniProtocolId.CHAIN_SYNC), reader, peer, violations);
+    Thread.ofVirtual().name("serve-chainsync").start(collapsingOnExit(mux, chainSync::run));
+    BlockFetchServer blockFetch =
+        new BlockFetchServer(
+            mux.responderChannel(MiniProtocolId.BLOCK_FETCH), reader, peer, violations);
+    Thread.ofVirtual().name("serve-blockfetch").start(collapsingOnExit(mux, blockFetch::run));
     // Always answer the peer's KeepAlive probes so it does not drop us as dead.
     Thread.ofVirtual()
         .name("serve-keepalive")

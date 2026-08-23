@@ -242,7 +242,7 @@ public final class MuxChannel {
           return typed;
         }
         if (closed) {
-          throw new MuxException("mux channel " + protocolId + " closed");
+          throw MuxException.channelClosed(protocolId);
         }
         more.awaitUninterruptibly();
       }
@@ -367,7 +367,7 @@ public final class MuxChannel {
           return typed;
         }
         if (closed) {
-          throw new MuxException("mux channel " + protocolId + " closed");
+          throw MuxException.channelClosed(protocolId);
         }
         long remaining = deadline - System.nanoTime();
         if (remaining <= 0) {
@@ -437,7 +437,7 @@ public final class MuxChannel {
           return (byte[]) item;
         }
         if (closed) {
-          throw new MuxException("mux channel " + protocolId + " closed");
+          throw MuxException.channelClosed(protocolId);
         }
         more.awaitUninterruptibly();
       }
@@ -468,7 +468,7 @@ public final class MuxChannel {
           return (byte[]) item;
         }
         if (closed) {
-          throw new MuxException("mux channel " + protocolId + " closed");
+          throw MuxException.channelClosed(protocolId);
         }
         long remaining = deadline - System.nanoTime();
         if (remaining <= 0) {

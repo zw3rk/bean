@@ -19,11 +19,35 @@ package com.zw3rk.bean.network.mux;
 /** Signals a mux/bearer transport failure (I/O error, EOF, or a closed channel). */
 public final class MuxException extends RuntimeException {
 
+  /** The protocol/channel id whose CLEAN close produced this, or -1 for any other transport fault. */
+  private final int closedChannelId;
+
   public MuxException(String message) {
     super(message);
+    this.closedChannelId = -1;
   }
 
   public MuxException(String message, Throwable cause) {
     super(message, cause);
+    this.closedChannelId = -1;
+  }
+
+  private MuxException(String message, int closedChannelId) {
+    super(message);
+    this.closedChannelId = closedChannelId;
+  }
+
+  /**
+   * L-08: a typed marker for a mux CHANNEL CLOSE, so consumers classify it by identity rather than
+   * by substring-matching the message text ("channel 0 closed"). {@link #closedChannelId()} then
+   * lets a caller tell the benign handshake-channel (0) teardown from a real violation.
+   */
+  public static MuxException channelClosed(int protocolId) {
+    return new MuxException("mux channel " + protocolId + " closed", protocolId);
+  }
+
+  /** The cleanly-closed channel id, or -1 if this is not a channel-close. */
+  public int closedChannelId() {
+    return closedChannelId;
   }
 }

@@ -931,8 +931,12 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       // handshake / oversized SDU / out-of-protocol message that surfaced before a server's own
       // catch) so it is logged + counted. This catch also stops an uncaught MuxException spamming
       // the virtual thread.
-      String msg = e.getMessage() != null ? e.getMessage() : e.toString();
-      if (!msg.contains("channel 0 closed")) {
+      // L-08: classify by the typed marker, not a message substring. A clean close of the
+      // handshake channel (protocol id 0) is the ordinary teardown symptom, not a violation.
+      boolean handshakeChannelClosed =
+          e instanceof com.zw3rk.bean.network.mux.MuxException me
+              && me.closedChannelId() == MiniProtocolId.HANDSHAKE.number();
+      if (!handshakeChannelClosed) {
         Responders.endOnViolation(this.violations, peer, "handshake/serve", e);
       }
     } finally {
