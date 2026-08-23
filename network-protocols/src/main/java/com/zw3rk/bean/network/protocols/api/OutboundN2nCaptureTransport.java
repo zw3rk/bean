@@ -21,6 +21,7 @@ import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
+import com.zw3rk.bean.network.protocols.Suppressing;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
@@ -285,14 +286,14 @@ public final class OutboundN2nCaptureTransport
     try {
       awaitDials();
     } catch (RuntimeException awaitFailure) {
-      failure = accumulate(failure, awaitFailure);
+      failure = Suppressing.accumulate(failure, awaitFailure);
     }
     List<TrackedLink> residue;
     synchronized (lifecycle) {
       residue = List.copyOf(links.values());
       links.clear();
     }
-    failure = accumulate(failure, closeAll(residue));
+    failure = Suppressing.accumulate(failure, closeAll(residue));
     events.clear();
     events.offer(new Event.Closed(Instant.now()));
     synchronized (lifecycle) {
@@ -1296,17 +1297,6 @@ public final class OutboundN2nCaptureTransport
       }
     }
     return first;
-  }
-
-  private static RuntimeException accumulate(
-      RuntimeException current, RuntimeException additional) {
-    if (current == null) {
-      return additional;
-    }
-    if (additional != null) {
-      current.addSuppressed(additional);
-    }
-    return current;
   }
 
   private static void safeClose(Link link) {

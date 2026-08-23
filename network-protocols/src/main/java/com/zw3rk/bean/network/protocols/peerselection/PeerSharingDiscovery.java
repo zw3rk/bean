@@ -70,15 +70,15 @@ public final class PeerSharingDiscovery {
   /**
    * Cool-off base after a dial failure — doubles per strike, capped at {@link #COOLOFF_MAX_NANOS}.
    */
-  public static final long COOLOFF_BASE_NANOS = 30_000_000_000L; // 30 s
+  public static final long COOLOFF_BASE_NANOS = CoolOffPolicy.COOLOFF_BASE_NANOS;
 
   /** Cool-off ceiling — a repeatedly-dead address is held out of re-discovery at most this long. */
-  public static final long COOLOFF_MAX_NANOS = 1_800_000_000_000L; // 30 min
+  public static final long COOLOFF_MAX_NANOS = CoolOffPolicy.COOLOFF_MAX_NANOS;
 
   /**
    * Bound on tracked cool-off addresses — caps memory against a long tail of distinct dead peers.
    */
-  public static final int MAX_COOLOFF_ENTRIES = 8192;
+  public static final int MAX_COOLOFF_ENTRIES = CoolOffPolicy.MAX_COOLOFF_ENTRIES;
 
   private final PeerSharingQuerier querier;
   private final Supplier<Set<PeerAddress>> established;
@@ -182,7 +182,7 @@ public final class PeerSharingDiscovery {
     }
     discovered.remove(peer);
     int strikes = cooloffStrikes.merge(peer, 1, Integer::sum);
-    long backoff = Math.min(COOLOFF_MAX_NANOS, COOLOFF_BASE_NANOS << Math.min(strikes - 1, 16));
+    long backoff = CoolOffPolicy.backoffNanos(strikes);
     cooloffUntil.put(peer, nanoTime.get() + backoff);
     // Bound memory: a long-running dialer sees many distinct dead addresses; cap the tracked set,
     // evicting the oldest (insertion order) so it cannot grow without bound.

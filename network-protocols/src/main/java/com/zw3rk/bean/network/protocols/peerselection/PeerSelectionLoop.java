@@ -73,15 +73,15 @@ public final class PeerSelectionLoop {
   /**
    * Cool-off base for an address that failed/dropped — doubles per strike, capped at the ceiling.
    */
-  public static final long COOLOFF_BASE_NANOS = 30_000_000_000L; // 30 s
+  public static final long COOLOFF_BASE_NANOS = CoolOffPolicy.COOLOFF_BASE_NANOS;
 
   /** Cool-off ceiling — a repeatedly-dead address is held out of re-discovery at most this long. */
-  public static final long COOLOFF_MAX_NANOS = 1_800_000_000_000L; // 30 min
+  public static final long COOLOFF_MAX_NANOS = CoolOffPolicy.COOLOFF_MAX_NANOS;
 
   /**
    * Cap on tracked cool-off addresses — bounds memory against a long tail of distinct dead peers.
    */
-  public static final int MAX_COOLOFF_ENTRIES = 8192;
+  public static final int MAX_COOLOFF_ENTRIES = CoolOffPolicy.MAX_COOLOFF_ENTRIES;
 
   /**
    * A connection up at least this long was productive — its later drop restarts (not escalates) the
@@ -478,7 +478,7 @@ public final class PeerSelectionLoop {
   /** Begin (or escalate) an address's cool-off after a dial failure or a drop. */
   private void coolOff(PeerAddress peer) {
     int strikes = cooloffStrikes.merge(peer, 1, Integer::sum);
-    long backoff = Math.min(COOLOFF_MAX_NANOS, COOLOFF_BASE_NANOS << Math.min(strikes - 1, 16));
+    long backoff = CoolOffPolicy.backoffNanos(strikes);
     cooloffUntilNanos.put(peer, System.nanoTime() + backoff);
     // Bound memory: an actively dialing node sees a long tail of distinct dead addresses over time,
     // and cooloffStrikes persists across expiry (to escalate a relapse). Cap it — evicting the

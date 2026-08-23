@@ -24,6 +24,7 @@ import com.zw3rk.bean.network.protocols.ProtocolViolation;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.ProtocolViolationType;
 import com.zw3rk.bean.network.protocols.Responders;
+import com.zw3rk.bean.network.protocols.Suppressing;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
@@ -1047,10 +1048,12 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
     activeMuxes.forEach(Mux::close);
     RuntimeException failure = joinOwned(accept, "accept");
     for (Thread connection : connections) {
-      failure = accumulate(failure, joinOwned(connection, "connection"));
+      failure = Suppressing.accumulate(failure, joinOwned(connection, "connection"));
     }
     if (ownedTaskCount() != 0) {
-      failure = accumulate(failure, new IllegalStateException("relay server tasks survived close"));
+      failure =
+          Suppressing.accumulate(
+              failure, new IllegalStateException("relay server tasks survived close"));
     }
     if (failure != null) {
       throw failure;
@@ -1086,16 +1089,5 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
     return task.isAlive()
         ? new IllegalStateException("relay " + description + " task survived close")
         : null;
-  }
-
-  private static RuntimeException accumulate(
-      RuntimeException current, RuntimeException additional) {
-    if (current == null) {
-      return additional;
-    }
-    if (additional != null) {
-      current.addSuppressed(additional);
-    }
-    return current;
   }
 }
