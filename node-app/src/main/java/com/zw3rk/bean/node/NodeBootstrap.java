@@ -162,36 +162,6 @@ final class NodeBootstrap {
   }
 
   /**
-   * Compose the {@link BlockSink} the follow loop feeds: the live UTxO ({@code LiveUtxo}), the
-   * mmap-backed LedgerDb (when present), the governance tracker (increment 6a), the
-   * protocol-version enactor (step 3), and the epoch-boundary governance enactor (the trigger).
-   * Returns {@code null} in the M1 persist-only mode (no snapshot UTxO), preserving the prior
-   * behaviour.
-   *
-   * <p>Sink order matters: the governance tracker folds a block's votes <em>before</em> the enactor
-   * runs at a boundary, and the enactor's full enactment precedes the protocol-version enactor's
-   * redundant version bump (both idempotent on the protocol-version field).
-   */
-  /**
-   * Start the G7 block producer(s) (--producer): one per {@code poolKeysDirs} entry (default a
-   * single {@code wallet/<network>}). Each loads its own pool keys, wires its own live σ from the
-   * ledger-state tracker (by its pool id), and forges on the <b>shared</b> ChainDb with the
-   * <b>shared</b> live η maintained across epochs. Multi-pool is safe on one ChainDb: {@link
-   * ChainDb#addBlock} is synchronized and links on the tip, so if two pools lead the same slot only
-   * one append wins and the other's forge returns empty ("tip moved under us"). Each block's body
-   * is drawn from the shared mempool (a tx submitted over N2C/N2N is forged into the next bean
-   * block, then drained so it is not re-forged). Defensive: any one pool's setup failure disables
-   * only that pool, never the others nor the node.
-   *
-   * <p><b>G3 enforce-prep (validate-before-forge).</b> Before each slot, the producer consults the
-   * header monitor: if bean's Praos header validation rejected the current ChainDb tip, the
-   * producer either logs an advisory and forges anyway (monitor — the default, so a still-imperfect
-   * validator cannot stall production) or, when {@code enforce} is set, refuses to build on that
-   * tip. The hard skip is gated on {@code enforce} (== --enforce-validation) precisely because a
-   * false divergence would otherwise waste a legitimate leader slot — flip it only after a
-   * divergence-clean soak.
-   */
-  /**
    * Our own pools' ids (hex Blake2b-224 of each cold verification key), to exclude from the
    * ledger-peer sample so we never dial our own registered relay (a tunnel self-loop). Mirrors the
    * producer's key-dir resolution: the {@code --pool-keys} dirs, or {@code wallet/<network>}

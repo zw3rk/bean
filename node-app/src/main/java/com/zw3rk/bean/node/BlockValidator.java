@@ -186,11 +186,6 @@ public final class BlockValidator {
   }
 
   /**
-   * Enable HE-B1 enforcement of {@code ProposalDepositIncorrect} on the follow path — only valid in
-   * lock-step with the recurring-enactment apply (so the served {@code govActionDeposit} tracks the
-   * network). Off by default (the carve-out holds, monitor-only); see the carve-out comment.
-   */
-  /**
    * BEAN-AR-20260818-41 — a source of the ENACTED protocol major, or {@code null} to keep the
    * compiled-in default. Read per block, because a hard fork enacts at an epoch boundary.
    */

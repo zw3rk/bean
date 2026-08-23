@@ -4338,12 +4338,6 @@ public final class FullNodeMain {
   }
 
   /**
-   * The decoded snapshot governance seed + the network epoch schedule, assembled once at bootstrap
-   * for {@link GovernanceEnactor}. {@code null} if the snapshot's governance state cannot be
-   * decoded or the epoch schedule does not match the snapshot (in which case enactment is disabled
-   * and the protocol version is still kept current by {@link ProtocolVersionEnactor}).
-   */
-  /**
    * The live per-pool active stake (pool cold-key credential → lovelace) for the current epoch —
    * the SPO tally input the recurring-RATIFY monitor (HE-B1) needs. Keyed by {@code
    * Credential.keyHash} to match the snapshot's {@code poolStakes} keying ({@link
@@ -4365,20 +4359,6 @@ public final class FullNodeMain {
         .orElseGet(Map::of);
   }
 
-  /**
-   * The Linear Leios parameters in force on the live <b>respun magic-164</b> net
-   * (prototype-2026w27; {@code lode/research/leios/respin-wire-2026-07.md}): {@code L_hdr=1} ⇒ a
-   * <b>3-slot</b> post-announcement wait ({@code lHdrWaitSlots=3} upstream — voting opens at {@code
-   * announce+3}) and {@code L_vote=4} ⇒ the vote window closes at {@code announce+7} (upstream
-   * {@code lVoteWindowSlots=4}); τ=3/4 quorum by weight; σ_c=1/1 — the whole staked set is the
-   * committee (the upstream "everyone votes" scheme, one seat per {@code nesPd} pool). The
-   * forge-side {@code minCertificationGap=10} is the {@link LeiosParams#MIN_CERTIFICATION_GAP}
-   * constant, not a field. {@code S_EB-tx = 12,000,000} is the upstream {@code
-   * leiosEBMaxClosureSize} (the EB-side overflow budget; the 13,888-ref structure cap rides the EB
-   * forge). {@code L_diff=40} keeps a wide legacy cert-inclusion window (only the pre-respin
-   * slot-keyed cert path reads it). PIN-AT-BUILD: the values follow the upstream prototype
-   * constants; the arithmetic is stable. Used only when {@code --leios-produce} is set.
-   */
   /**
    * WP6: arm a snapshot-less (from-genesis) node's mempool with full phase-1 validation — the
    * genesis-seeded {@link com.zw3rk.bean.ledger.conway.ProtocolParams} over the live folded
@@ -4528,14 +4508,6 @@ public final class FullNodeMain {
     return new LeiosParams(1, 4, 40, 90_000, 65_536, 12_000_000, 1, 1, 3, 4);
   }
 
-  /**
-   * Build the live {@link LeiosProducerService} (M9 T2): the committee comes from the tracker's
-   * current per-epoch active-pool stake distribution; this bean's local pool ids are the cold-key
-   * Blake2b-224 hashes of the {@code --pool-keys} dirs (default {@code wallet/<network>}). Returns
-   * {@code null} when there is no stake distribution yet, no decodable local pool, or the build
-   * fails — Leios production then stays off and the node forges plain Dijkstra RBs. Never throws
-   * out (a Leios bring-up failure must not stop the node).
-   */
   /**
    * Whether to open the real CIP-0164 Leios mini-protocols (ids 16/17/18/19) on a follow link: only
    * when a Leios producer is active AND the wire is {@code CIP}. Opening the CIP ids against a

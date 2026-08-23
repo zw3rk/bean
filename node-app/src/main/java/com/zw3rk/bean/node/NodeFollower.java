@@ -1653,26 +1653,6 @@ public final class NodeFollower {
   }
 
   /**
-   * Pick the chain-follow resume point so the follow NEVER starts ahead of the UTxO overlay. The
-   * overlay (the {@link BlockSink} the node serves {@code query utxo} from) is the authority for
-   * the resume point: were the follow to start past it, the blocks between the overlay's point and
-   * the chain store's tip would never be applied to the overlay — a silent gap in the UTxO view
-   * (postmortem {@code lode/postmortem/2026-06-12-node-restart-overlay-gap.md}). Returns the
-   * EARLIER (by slot) of the chain store's tip and the overlay's resume point, so a behind overlay
-   * is caught up by re-following from its point: block application is idempotent on the overlay
-   * (blocks at or below its point are skipped) and {@link ChainDb#addBlock} rejects blocks the
-   * store already holds.
-   *
-   * <p>Pure (no I/O) and so directly unit-testable — see {@code
-   * Regression_node_resume_overlay_gap}.
-   *
-   * @param chainDbTip the chain store's tip, or {@code null} when the store is empty
-   * @param overlayPoint the overlay's resume point (snapshot base or saved checkpoint), or {@code
-   *     null}/{@link Point#ORIGIN} when there is no overlay
-   * @return the resume point: never later than {@code chainDbTip}, never later than {@code
-   *     overlayPoint}
-   */
-  /**
    * The resume point using the overlay's <b>live</b> applied point ({@link BlockSink#appliedPoint},
    * advancing per block), falling back to {@code coldStart} (the startup snapshot point) only when
    * no sink has applied anything yet. Delegates to {@link #resumeStart(Point, Point)}, so the
