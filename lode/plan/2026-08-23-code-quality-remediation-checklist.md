@@ -325,3 +325,14 @@ validation + checklist.
 Session verified commits: 22 (off master 00cd12bcb). Held (compile-pending, patches saved): ARCH-5.
 The retry-verify pattern DID confirm TEL-1/DRY-4/CLEAN-6 when a load window opened (BUILD SUCCESSFUL);
 ARCH-5 + the rest will verify the same way once host load stays down.
+
+## UPDATE 7 — printf remainder is mostly NOT logging (scope correction)
+Mapped the ~345 remaining printf: node-app 300 (overwhelmingly CLI/diagnostic *mains* —
+ReplayBenchmarkMain, GenesisReplayMain, TurboResidueBoot, WitnessBench, etc.: STRUCTURED PROGRAM
+OUTPUT — benchmark results, replay reports, tables — that legitimately goes to stdout and would
+BREAK if routed through System.Logger in a standalone tool that lacks the finder), consensus 8,
+network-protocols 6, node-diffusion 6, storage 7, node-diagnostics 11, ledger-conway 7 (mostly
+diagnostic dumps). The genuine OPERATIONAL-LOG printf (ForgeLoop, HeaderValidator) is done. A mass
+printf->System.Logger migration is therefore WRONG (it would reformat/misroute program output).
+CLEAN-1's actionable logging subset (println + operational-log printf) is effectively COMPLETE.
+Remaining printf is out-of-scope program output, not a logging defect.
