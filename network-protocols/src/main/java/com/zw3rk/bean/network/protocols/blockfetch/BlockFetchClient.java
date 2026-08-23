@@ -41,6 +41,20 @@ public final class BlockFetchClient {
   private static final long MAX_BATCH_BYTES = 256L * 1024 * 1024;
 
   /**
+   * AR4-09a: MAX_BATCH_BYTES bounds ONE batch, but N concurrent followers each accumulating a batch
+   * could transiently buffer N × 256 MiB with no cross-session sum — against a documented -Xmx3g box
+   * that is an OOM. This global budget bounds the SIMULTANEOUS batch accumulation across every
+   * concurrent collectBatch: each reserves the bytes it buffers and releases them when it returns
+   * (a fetch batch is drained promptly by its caller — this class's contract). 768 MiB admits three
+   * full concurrent batches; a burst beyond it is rejected (ProtocolException) rather than allowed
+   * to grow the heap.
+   */
+  private static final long MAX_GLOBAL_INFLIGHT_BYTES = 768L * 1024 * 1024;
+
+  private static final java.util.concurrent.atomic.AtomicLong GLOBAL_INFLIGHT =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /**
    * BEAN-AR-20260818-16 — how long the server may take to send a message it already owes.
    *
    * <p>Unlike chain-sync, every message in a fetch batch is owed promptly: after {@code
@@ -119,24 +133,41 @@ public final class BlockFetchClient {
     }
     List<byte[]> blocks = new ArrayList<>();
     long bytes = 0;
-    while (true) {
-      BlockFetchMessage message = source.get();
-      switch (message) {
-        case BlockFetchMessage.Block block -> {
-          if (blocks.size() >= maxBlocks) {
-            throw new ProtocolException(
-                "block-fetch batch exceeds the requested range (" + maxBlocks + " blocks)");
+    long reserved = 0;
+    try {
+      while (true) {
+        BlockFetchMessage message = source.get();
+        switch (message) {
+          case BlockFetchMessage.Block block -> {
+            if (blocks.size() >= maxBlocks) {
+              throw new ProtocolException(
+                  "block-fetch batch exceeds the requested range (" + maxBlocks + " blocks)");
+            }
+            int len = block.raw().length;
+            bytes += len;
+            if (bytes > MAX_BATCH_BYTES) {
+              throw new ProtocolException("block-fetch batch exceeds the byte budget");
+            }
+            // AR4-09a: reserve against the cross-session budget before buffering.
+            reserved += len;
+            if (GLOBAL_INFLIGHT.addAndGet(len) > MAX_GLOBAL_INFLIGHT_BYTES) {
+              throw new ProtocolException(
+                  "block-fetch batches exceed the global in-flight byte budget across peers");
+            }
+            blocks.add(block.raw());
           }
-          bytes += block.raw().length;
-          if (bytes > MAX_BATCH_BYTES) {
-            throw new ProtocolException("block-fetch batch exceeds the byte budget");
+          case BlockFetchMessage.BatchDone done -> {
+            return blocks;
           }
-          blocks.add(block.raw());
+          default -> throw new ProtocolException("unexpected message within batch: " + message);
         }
-        case BlockFetchMessage.BatchDone done -> {
-          return blocks;
-        }
-        default -> throw new ProtocolException("unexpected message within batch: " + message);
+      }
+    } finally {
+      // Release this session's accumulation reservation. The returned blocks are drained promptly
+      // by the caller (fetch has no waiting protocol state), so accounting the transient
+      // accumulation window is what bounds the concurrent spike.
+      if (reserved != 0) {
+        GLOBAL_INFLIGHT.addAndGet(-reserved);
       }
     }
   }
