@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -153,7 +154,19 @@ public final class MithrilArchive {
         if (parent != null) {
           Files.createDirectories(parent);
         }
-        try (var os = Files.newOutputStream(out)) {
+        // L-17: a tar entry name is traversal-checked above, but the RESOLVED target may itself
+        // be (or sit under) a pre-planted symlink; a plain newOutputStream would follow it and write
+        // outside the extraction root. Refuse to write through a symlink, and remove any existing
+        // one so the create lands on a fresh regular file we control.
+        if (Files.isSymbolicLink(out)) {
+          throw new IOException("refusing to extract " + entry.getName() + " over a symlink at " + out);
+        }
+        Files.deleteIfExists(out);
+        try (var os =
+            Files.newOutputStream(
+                out,
+                StandardOpenOption.CREATE_NEW,
+                StandardOpenOption.WRITE)) {
           totalOut = boundedCopy(tar, os, entry.getName(), totalOut, counting, limits);
         }
         written.add(entry.getName());

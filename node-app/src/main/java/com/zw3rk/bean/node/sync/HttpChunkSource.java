@@ -40,6 +40,10 @@ import java.time.Duration;
  */
 public final class HttpChunkSource implements ChunkSource {
 
+  /** AR4-09b: hard ceiling on a single downloaded chunk (generously above any real Mithril chunk). */
+  private static final int MAX_CHUNK_BYTES = 256 * 1024 * 1024;
+
+
   private final HttpClient http =
       HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
   private final String baseUrl;
@@ -69,11 +73,34 @@ public final class HttpChunkSource implements ChunkSource {
     HttpRequest req =
         HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofMinutes(5)).GET().build();
     try {
-      HttpResponse<byte[]> resp = http.send(req, HttpResponse.BodyHandlers.ofByteArray());
+      // AR4-09b: cap the download. ofByteArray() buffers whatever a mirror returns with no ceiling
+      // ("untrusted plumbing", this class's own javadoc). A Mithril immutable-DB chunk is bounded;
+      // MAX_CHUNK_BYTES is a generous ceiling above any real chunk, so an honest fetch is unaffected
+      // but a hostile/broken mirror cannot drive unbounded heap. Reject a declared Content-Length
+      // over the cap up front, and enforce it again while reading (a lying length).
+      HttpResponse<java.io.InputStream> resp =
+          http.send(req, HttpResponse.BodyHandlers.ofInputStream());
       if (resp.statusCode() != 200) {
+        try (java.io.InputStream drain = resp.body()) {
+          drain.readAllBytes(); // free the connection
+        } catch (IOException ignored) {
+          // best-effort drain
+        }
         throw new IOException("chunk " + index + " HTTP " + resp.statusCode() + " from " + url);
       }
-      return resp.body();
+      long declared =
+          resp.headers().firstValueAsLong("content-length").orElse(-1L);
+      if (declared > MAX_CHUNK_BYTES) {
+        throw new IOException(
+            "chunk " + index + " declares " + declared + " bytes > cap " + MAX_CHUNK_BYTES);
+      }
+      try (java.io.InputStream in = resp.body()) {
+        byte[] body = in.readNBytes(MAX_CHUNK_BYTES + 1);
+        if (body.length > MAX_CHUNK_BYTES) {
+          throw new IOException("chunk " + index + " exceeded the " + MAX_CHUNK_BYTES + "-byte cap");
+        }
+        return body;
+      }
     } catch (IOException e) {
       throw new java.io.UncheckedIOException("fetching chunk " + index + " from " + url, e);
     } catch (InterruptedException e) {

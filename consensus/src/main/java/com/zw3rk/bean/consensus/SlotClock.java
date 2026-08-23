@@ -37,9 +37,21 @@ public record SlotClock(Instant systemStart, Duration slotLength) {
     return Duration.between(systemStart, time).dividedBy(slotLength);
   }
 
-  /** The instant at which {@code slot} begins — the left inverse of {@link #slotAt}. */
+  /**
+   * The instant at which {@code slot} begins — the left inverse of {@link #slotAt}. L-12: an absurd
+   * slot would overflow {@code Duration.multipliedBy} (ArithmeticException) or {@code Instant.plus}
+   * (out of Instant's range); guard so a hostile/garbage slot yields a clamped far-future instant
+   * rather than an uncaught exception on the header path.
+   */
   public Instant startOf(long slot) {
-    return systemStart.plus(slotLength.multipliedBy(slot));
+    if (slot < 0) {
+      throw new IllegalArgumentException("slot must be non-negative, got " + slot);
+    }
+    try {
+      return systemStart.plus(slotLength.multipliedBy(slot));
+    } catch (ArithmeticException | java.time.DateTimeException overflow) {
+      return Instant.MAX; // unrepresentably far in the future — treat as "beyond any real block"
+    }
   }
 
   /** The current slot according to {@code clock}. */

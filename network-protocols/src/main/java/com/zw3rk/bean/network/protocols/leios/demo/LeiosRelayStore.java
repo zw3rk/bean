@@ -76,6 +76,24 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
   /** EB points in arrival order — seeds a new subscriber with offers for everything held. */
   private final List<DemoPoint> ebOrder = new CopyOnWriteArrayList<>();
 
+  /**
+   * L-11: the demo EB store is upstream-driven and grew without bound (one entry per announced EB
+   * for the life of the process). Retain the most recent MAX_RETAINED_EBS in insertion order and
+   * evict the oldest beyond it — generously above the vote-window + closure-fetch working set, so a
+   * still-needed EB is never dropped, while a long-running relay's footprint stays bounded. Called
+   * under the instance monitor (putEb).
+   */
+  private static final int MAX_RETAINED_EBS = 8192;
+
+  private void evictOldestBeyondRetention() {
+    while (ebOrder.size() > MAX_RETAINED_EBS) {
+      DemoPoint oldest = ebOrder.remove(0);
+      ebs.remove(oldest);
+      ebTxs.remove(oldest);
+      haveTxs.remove(oldest);
+    }
+  }
+
   private final java.util.Set<DemoPoint> haveTxs = ConcurrentHashMap.newKeySet();
 
   /**
@@ -152,6 +170,7 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
     synchronized (this) {
       if (ebs.put(point, eb) == null) {
         ebOrder.add(point);
+        evictOldestBeyondRetention();
       }
       // Under the monitor, so the seed a new subscriber takes and the log position it starts from
       // are one snapshot: an EB is either in the seed or after the cursor, never both and never

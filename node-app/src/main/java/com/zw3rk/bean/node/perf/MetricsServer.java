@@ -85,9 +85,11 @@ public final class MetricsServer implements AutoCloseable {
               os.write(body);
             }
           } catch (RuntimeException renderFailed) {
+            // L-15: do NOT return the exception text to a scraper (it can leak internal detail).
+            // Log it server-side; the response body is a fixed, information-free marker.
+            System.err.println("[metrics] render failed: " + renderFailed);
             try {
-              byte[] err =
-                  ("# bean metrics error: " + renderFailed).getBytes(StandardCharsets.UTF_8);
+              byte[] err = "# bean metrics render error\n".getBytes(StandardCharsets.UTF_8);
               exchange.sendResponseHeaders(500, err.length);
               try (OutputStream os = exchange.getResponseBody()) {
                 os.write(err);
