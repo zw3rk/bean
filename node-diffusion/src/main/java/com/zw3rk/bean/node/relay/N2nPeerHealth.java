@@ -66,6 +66,8 @@ import java.util.stream.Collectors;
  */
 public class N2nPeerHealth {
 
+  private static final System.Logger LOG = System.getLogger(N2nPeerHealth.class.getName());
+
   protected N2nPeerHealth() {}
 
   /**
@@ -489,10 +491,13 @@ public class N2nPeerHealth {
     }
 
     if (targets.isEmpty()) {
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "usage: RelayFleetHealthMain [--region R] [--tip slot:hash] [--timeout S] [--table]"
               + " <net>:<host>:<port>:<magic> …");
-      System.err.println("       RelayFleetHealthMain --aggregate   (reads ROW lines from stdin)");
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "       RelayFleetHealthMain --aggregate   (reads ROW lines from stdin)");
       System.exit(2);
     }
 
@@ -504,7 +509,7 @@ public class N2nPeerHealth {
       System.out.print(renderTable(withFleetLag(rows)));
     } else {
       for (HealthRow r : rows) {
-        System.out.println(toTsv(r));
+        LOG.log(System.Logger.Level.INFO, toTsv(r));
       }
     }
   }

@@ -39,6 +39,8 @@ import java.util.function.LongUnaryOperator;
  */
 public final class Pruner {
 
+  private static final System.Logger LOG = System.getLogger(Pruner.class.getName());
+
   private final RetentionPolicy policy;
   private final LongSupplier frontierSlot;
   private final LongUnaryOperator pruneBelow;
@@ -124,7 +126,7 @@ public final class Pruner {
       try {
         tick();
       } catch (RuntimeException e) {
-        System.err.println("history-pruner tick failed (continuing): " + e);
+        LOG.log(System.Logger.Level.WARNING, "history-pruner tick failed (continuing): " + e);
       }
       try {
         Thread.sleep(interval);

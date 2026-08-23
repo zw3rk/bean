@@ -39,6 +39,7 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
  */
 public final class PeerDiscovery {
 
+  private static final System.Logger LOG = System.getLogger(PeerDiscovery.class.getName());
   private static final int SEED_TIMEOUT_MILLIS = 15_000;
   private static final int TRANSITIVE_BATCH = 64;
   private static final Query WIRE_QUERY = PeerDiscovery::discoverFrom;
@@ -66,7 +67,8 @@ public final class PeerDiscovery {
       try {
         found.addAll(query.request(seed, networkMagic, amount, SEED_TIMEOUT_MILLIS));
       } catch (RuntimeException skipped) {
-        System.err.println("[discovery] " + seed + " skipped: " + skipped.getMessage());
+        LOG.log(
+            System.Logger.Level.WARNING, "[discovery] " + seed + " skipped: " + skipped.getMessage());
       }
     }
     return List.copyOf(found);

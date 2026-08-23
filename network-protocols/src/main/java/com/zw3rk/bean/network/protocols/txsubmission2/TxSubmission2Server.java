@@ -51,6 +51,9 @@ import java.util.function.Supplier;
  */
 public final class TxSubmission2Server {
 
+  private static final System.Logger LOG =
+      System.getLogger(TxSubmission2Server.class.getName());
+
   /**
    * Maximum unacknowledged txids in flight — matches cardano-node's {@code txSubmissionMaxUnacked}.
    */
@@ -304,7 +307,8 @@ public final class TxSubmission2Server {
       // gone either way, but the same mux carries ChainSync/BlockFetch — on an outbound link, our
       // own block egress — and this responder cannot know the connection's role. The owner decides,
       // via onDead; the default is to end only this responder.
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "tx-submission2: ingest session with "
               + peer
               + " is dead ("
@@ -323,7 +327,8 @@ public final class TxSubmission2Server {
       // exactly the "nothing on the node said so" shape of the 50.5 h incident this file exists to
       // prevent. One line, named as OUR fault, is what makes it diagnosable.
       Throwable cause = ownerFailure.getCause();
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "tx-submission2: the ingest sink rejected a callback while serving "
               + peer
               + " — this is OUR fault, not the peer's ("

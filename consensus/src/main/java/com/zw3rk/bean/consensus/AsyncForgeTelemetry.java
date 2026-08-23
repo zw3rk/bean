@@ -44,6 +44,8 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class AsyncForgeTelemetry implements ForgeTelemetrySink, AutoCloseable {
 
+  private static final System.Logger LOG = System.getLogger(AsyncForgeTelemetry.class.getName());
+
   /**
    * Ample for ~1 forge/slot; a full queue means telemetry stalled, and dropping is the safe act.
    */
@@ -104,7 +106,7 @@ public final class AsyncForgeTelemetry implements ForgeTelemetrySink, AutoClosea
       task.run();
     } catch (RuntimeException e) {
       // Telemetry must never break the drain (and thus never a forge). Swallow + note.
-      System.err.println("forge-telemetry: task failed: " + e);
+      LOG.log(System.Logger.Level.WARNING, "forge-telemetry: task failed: " + e);
     }
   }
 

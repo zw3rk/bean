@@ -57,6 +57,9 @@ import com.zw3rk.bean.network.protocols.ProtocolException;
  */
 public final class LocalStateQueryServer {
 
+  private static final System.Logger LOG =
+      System.getLogger(LocalStateQueryServer.class.getName());
+
   private final MuxChannel channel;
   private final LocalStateQueryHandler handler;
 
@@ -76,7 +79,9 @@ public final class LocalStateQueryServer {
         return; // the client disconnected (the mux already closed the channel)
       } catch (RuntimeException malformed) {
         // A malformed/undecodable LocalStateQuery message: fatal, per the class javadoc.
-        System.err.println("n2c lsq: malformed message, closing the connection: " + malformed);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "n2c lsq: malformed message, closing the connection: " + malformed);
         channel.mux().close();
         return;
       }
@@ -102,7 +107,8 @@ public final class LocalStateQueryServer {
               // implement yet — ADR-0007's "deliberately partial surface"): fatal, per the class
               // javadoc. There is no legal MsgResult to send, and MsgFailure is not a legal reply
               // to MsgQuery, so the connection ends rather than lying on the wire.
-              System.err.println(
+              LOG.log(
+                  System.Logger.Level.WARNING,
                   "n2c lsq: unsupported/failed query, closing the connection: " + unsupported);
               channel.mux().close();
               return;
@@ -122,7 +128,7 @@ public final class LocalStateQueryServer {
         }
       } catch (RuntimeException sendFailed) {
         // A send failure or a protocol-state violation by the client: fatal, per the class javadoc.
-        System.err.println("n2c lsq: closing the connection: " + sendFailed);
+        LOG.log(System.Logger.Level.WARNING, "n2c lsq: closing the connection: " + sendFailed);
         channel.mux().close();
         return;
       }

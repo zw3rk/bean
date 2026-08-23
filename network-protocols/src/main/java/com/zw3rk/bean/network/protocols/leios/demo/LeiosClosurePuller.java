@@ -54,6 +54,9 @@ import java.util.function.BooleanSupplier;
  */
 public final class LeiosClosurePuller implements AutoCloseable {
 
+  private static final System.Logger LOG =
+      System.getLogger(LeiosClosurePuller.class.getName());
+
   /**
    * Pulls the closure of {@code point} over a <b>fresh throwaway connection</b> (dial, handshake,
    * fetch, close). Returns {@code true} iff the closure is held in the store afterwards; must
@@ -303,7 +306,8 @@ public final class LeiosClosurePuller implements AutoCloseable {
         }
       }
       if (!store.hasTxs(point)) {
-        System.err.println(
+        LOG.log(
+            System.Logger.Level.WARNING,
             "🌿 closure ladder exhausted for "
                 + point
                 + " — giving up (the targeted CertRB fetch remains as a backstop)");

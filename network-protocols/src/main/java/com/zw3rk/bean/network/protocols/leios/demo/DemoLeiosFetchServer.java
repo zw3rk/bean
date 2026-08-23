@@ -39,6 +39,9 @@ import java.util.function.BooleanSupplier;
  */
 public final class DemoLeiosFetchServer {
 
+  private static final System.Logger LOG =
+      System.getLogger(DemoLeiosFetchServer.class.getName());
+
   /** Supplies the EB bodies + transactions this relay can serve. */
   public interface Store {
     /** The EB body at {@code point}, if this relay has it. */
@@ -92,7 +95,8 @@ public final class DemoLeiosFetchServer {
             if (eb.isPresent()) {
               channel.send(eb.get().encode());
             } else {
-              System.err.println(
+              LOG.log(
+                  System.Logger.Level.WARNING,
                   "⚠️ LeiosFetch: no EB body for "
                       + req.point()
                       + " — skipping (offered without a retained body); serve stays alive");

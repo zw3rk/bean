@@ -36,6 +36,10 @@ import java.util.function.Consumer;
  */
 public interface ProtocolViolationLog {
 
+  // Interface fields are implicitly public static final (an explicit `private` modifier is not
+  // permitted here).
+  System.Logger LOG = System.getLogger(ProtocolViolationLog.class.getName());
+
   /** Record one violation. Must be thread-safe (called from many peer-serving virtual threads). */
   void record(ProtocolViolation violation);
 
@@ -123,6 +127,6 @@ public interface ProtocolViolationLog {
     private Shared() {}
 
     static final ProtocolViolationLog INSTANCE =
-        new Counting(v -> System.err.println(v.logLine()));
+        new Counting(v -> ProtocolViolationLog.LOG.log(System.Logger.Level.WARNING, v.logLine()));
   }
 }

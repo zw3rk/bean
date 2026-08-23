@@ -48,6 +48,7 @@ public record UtxoDiagnostics(
     Verdict verdict, OptionalLong overlaySlot, OptionalLong chainStoreSlot, long divergenceSlots) {
 
   private static final int MAX_POINT_FILE_BYTES = 4_096;
+  private static final System.Logger LOG = System.getLogger(UtxoDiagnostics.class.getName());
 
   public UtxoDiagnostics {
     Objects.requireNonNull(verdict, "verdict");
@@ -140,7 +141,7 @@ public record UtxoDiagnostics(
       overlaySlot = readOverlayPointSlot(dbDir.resolve("utxo-overlay-lsm-point"));
       chainStoreSlot = readImmutableTipSlot(dbDir.resolve("immutable"));
     } catch (Unreadable unreadable) {
-      System.err.println("⚠ UTxO diagnostics: " + unreadable.getMessage());
+      LOG.log(System.Logger.Level.WARNING, "⚠ UTxO diagnostics: " + unreadable.getMessage());
       return new UtxoDiagnostics(Verdict.UNREADABLE, OptionalLong.empty(), OptionalLong.empty(), 0);
     }
     return check(overlaySlot, chainStoreSlot);

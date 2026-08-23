@@ -43,6 +43,8 @@ import java.util.function.BooleanSupplier;
  */
 public final class RelayUpstreamClient {
 
+  private static final System.Logger LOG = System.getLogger(RelayUpstreamClient.class.getName());
+
   private RelayUpstreamClient() {}
 
   private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
@@ -323,7 +325,7 @@ public final class RelayUpstreamClient {
     }
     long now = System.nanoTime();
     if (now - lastBeatNanos >= EGRESS_HEARTBEAT_MILLIS * 1_000_000L) {
-      System.out.println(status.heartbeatLine(now, EGRESS_DOWN_ALARM_MILLIS));
+      LOG.log(System.Logger.Level.INFO, status.heartbeatLine(now, EGRESS_DOWN_ALARM_MILLIS));
       return now;
     }
     return lastBeatNanos;

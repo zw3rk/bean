@@ -65,6 +65,8 @@ import java.util.Set;
  */
 public final class LedgerValidator {
 
+  private static final System.Logger LOG = System.getLogger(LedgerValidator.class.getName());
+
   private static final HexFormat HEX = HexFormat.of(); // reused on the validation path
 
   private final Map<Transaction.Input, UtxoEntry> utxo;
@@ -557,7 +559,8 @@ public final class LedgerValidator {
     }
     if (blockTx.witnessSet().hasPlutus() && phase2.valid() != blockTx.valid()) {
       phase2Divergences++;
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "[ledger] ⚠ phase-2 divergence tx "
               + id(tx)
               + ": chain is_valid="

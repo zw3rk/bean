@@ -120,6 +120,8 @@ public final class ChainDb implements AutoCloseable {
     }
   }
 
+  private static final System.Logger LOG = System.getLogger(ChainDb.class.getName());
+
   /**
    * Upper bound on how far the volatile backlog may outgrow {@code k} before {@link #addBlock}
    * parks the producer to let the settler catch up. A safety valve only: the settler drains at disk
@@ -733,7 +735,8 @@ public final class ChainDb implements AutoCloseable {
         settleOldestBeyondK();
         backoffMs = 0; // made progress (or nothing to do) — clear the backoff
       } catch (RuntimeException settleFailed) {
-        System.err.println(
+        LOG.log(
+            System.Logger.Level.WARNING,
             "chaindb-settler: settle failed (retrying, node stays alive): " + settleFailed);
         backoffMs =
             Math.min(
@@ -751,7 +754,7 @@ public final class ChainDb implements AutoCloseable {
         // keep draining until recent.size() <= k
       }
     } catch (RuntimeException settleFailed) {
-      System.err.println("chaindb-settler: close-drain settle failed: " + settleFailed);
+      LOG.log(System.Logger.Level.WARNING, "chaindb-settler: close-drain settle failed: " + settleFailed);
     }
   }
 
@@ -1780,7 +1783,8 @@ public final class ChainDb implements AutoCloseable {
     try {
       VolatileFragmentStore.write(volatileFragmentFile, anchorHash, snapshot);
     } catch (java.io.IOException | RuntimeException writeFailed) {
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "↻ fast-restart: persisting the volatile fragment failed (next restart re-follows the"
               + " last-k window): "
               + writeFailed);

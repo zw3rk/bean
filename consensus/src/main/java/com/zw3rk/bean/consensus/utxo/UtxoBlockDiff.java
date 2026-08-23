@@ -54,6 +54,8 @@ import java.util.Map;
  */
 public final class UtxoBlockDiff {
 
+  private static final System.Logger LOG = System.getLogger(UtxoBlockDiff.class.getName());
+
   private UtxoBlockDiff() {}
 
   /**
@@ -116,7 +118,8 @@ public final class UtxoBlockDiff {
         // drifting the tip 30-151 s behind wall-clock and forging on a stale tip (it orphans).
         // Best-effort skip, exactly as LedgerStateTracker.applyTxBody (the CertState/σ fold) and
         // MempoolPruneBlockSink already do; a real EB spend decodes and still tombstones its input.
-        System.err.println(
+        LOG.log(
+            System.Logger.Level.WARNING,
             "utxo-fold: skipping EB tx that failed to decode/apply: " + notApplicable);
       }
     }

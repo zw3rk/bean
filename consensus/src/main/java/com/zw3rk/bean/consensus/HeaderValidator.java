@@ -51,6 +51,8 @@ import java.util.Optional;
  */
 public final class HeaderValidator {
 
+  private static final System.Logger LOG = System.getLogger(HeaderValidator.class.getName());
+
   private HeaderValidator() {}
 
   /**
@@ -114,7 +116,7 @@ public final class HeaderValidator {
     Optional<DecodedHeader> decoded = decodeHeader(header);
     if (decoded.isEmpty()) {
       if (DIAG) {
-        System.err.println("[hdr-diag] REJECT MALFORMED (undecodable header)");
+        LOG.log(System.Logger.Level.WARNING, "[hdr-diag] REJECT MALFORMED (undecodable header)");
       }
       return false; // malformed header (a negative slot, a wrong-size ocert key, bad CBOR)
     }

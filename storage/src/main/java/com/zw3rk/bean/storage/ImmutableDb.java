@@ -104,6 +104,8 @@ public final class ImmutableDb implements AutoCloseable {
       long bodyOffset,
       int bodyLen) {}
 
+  private static final System.Logger LOG = System.getLogger(ImmutableDb.class.getName());
+
   private static final String SEG_PREFIX = "seg-";
   private static final String SEG_SUFFIX = ".dat";
   private static final String INDEX_NAME = "index";
@@ -1139,7 +1141,8 @@ public final class ImmutableDb implements AutoCloseable {
     if (Files.isRegularFile(dir)) {
       Files.deleteIfExists(dir.resolveSibling(dir.getFileName().toString() + ".idx"));
       Files.move(dir, migrating, StandardCopyOption.REPLACE_EXISTING);
-      System.out.println(
+      LOG.log(
+          System.Logger.Level.INFO,
           "↻ migrating legacy single-file block store " + dir + " → chunked segment layout");
     }
     if (Files.isRegularFile(migrating)) {

@@ -28,6 +28,9 @@ import com.zw3rk.bean.network.protocols.ProtocolException;
  */
 public final class LocalTxSubmissionServer {
 
+  private static final System.Logger LOG =
+      System.getLogger(LocalTxSubmissionServer.class.getName());
+
   private final MuxChannel channel;
   private final LocalTxSubmitHandler handler;
 
@@ -46,7 +49,8 @@ public final class LocalTxSubmissionServer {
       // N2C-A1: a malformed message, or a server-only message a client illegally sent, ends only
       // THIS protocol — not the whole N2C connection (which would kill a sibling in-flight query on
       // the same connection). Mirrors the LocalStateQuery hardening (STOR-15).
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "n2c tx-submission: ending protocol on a bad client message: " + badMessage);
     }
   }

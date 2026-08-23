@@ -40,6 +40,9 @@ import java.util.function.Consumer;
  */
 public final class SnapshotUtxoStores {
 
+  private static final System.Logger LOG =
+      System.getLogger(SnapshotUtxoStores.class.getName());
+
   private SnapshotUtxoStores() {}
 
   /** The base store, live overlay, and whether pre-existing durable runs were reopened. */
@@ -246,7 +249,8 @@ public final class SnapshotUtxoStores {
         LedgerPoint lsmBase = tablesFile != null ? basePoint : genesisPoint;
         liveUtxo =
             new SnapshotUtxoLsm(tablesFile, networkId, rawUtxo, lsmOverlay, lsmBase, lsmPointFile);
-        System.out.println(
+        LOG.log(
+            System.Logger.Level.INFO,
             "live UTxO: off-heap LSM (ADR-0022)" + (tablesFile == null ? " from genesis" : ""));
       }
       if (liveUtxo != null && rawUtxo != null) {

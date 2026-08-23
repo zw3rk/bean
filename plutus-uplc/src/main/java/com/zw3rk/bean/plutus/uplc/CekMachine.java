@@ -36,6 +36,8 @@ import java.util.List;
  */
 public final class CekMachine {
 
+  private static final System.Logger LOG = System.getLogger(CekMachine.class.getName());
+
   private CekMachine() {}
 
   // ── CEK Values ──────────────────────────────────────────────────────────
@@ -650,7 +652,7 @@ public final class CekMachine {
       sb.append(valueSummary(args.get(i)));
     }
     sb.append(") = ").append(valueSummary(result));
-    System.err.println("[cek] " + sb);
+    LOG.log(System.Logger.Level.WARNING, "[cek] " + sb);
   }
 
   private static String valueSummary(CekValue v) {

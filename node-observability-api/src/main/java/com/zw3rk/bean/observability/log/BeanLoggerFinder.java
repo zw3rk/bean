@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node.log;
+package com.zw3rk.bean.observability.log;
 
 /**
  * The node's {@link System.LoggerFinder}, discovered process-wide via {@code
@@ -24,10 +24,14 @@ package com.zw3rk.bean.node.log;
  * {@code java.util.logging} routing.
  *
  * <p>This is the seam CLEAN-1 asked for: a single place the backend can later be swapped (structured
- * output, a file sink, a test capture) without touching any of the ~626 call sites. It ships in
- * {@code node-app} (the executable), so it is only active when the node runs — library unit tests,
- * which run without node-app on their classpath, keep the JDK default finder, which is fine because
- * they do not assert on operational log formatting.
+ * output, a file sink, a test capture) without touching any of the ~626 call sites. It lives in
+ * {@code node-observability-api} — the zero-dependency observability seam module — so a single
+ * registration reaches both production (node-app depends on it at runtime) and every module's test
+ * JVM (testkit depends on it, and every logging module depends on testkit for tests). That parity
+ * matters: a test that captures {@code System.out}/{@code System.err} to assert on a migrated log
+ * line only works if this backend — which resolves the stream lazily per call — is the one active,
+ * rather than the JDK default {@code java.util.logging} finder (whose ConsoleHandler binds the
+ * original stderr at init and so misses a later {@code setErr}).
  */
 public final class BeanLoggerFinder extends System.LoggerFinder {
 

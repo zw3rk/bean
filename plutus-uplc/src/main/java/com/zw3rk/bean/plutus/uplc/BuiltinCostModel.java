@@ -34,6 +34,8 @@ import java.util.Map;
  */
 public final class BuiltinCostModel {
 
+  private static final System.Logger LOG = System.getLogger(BuiltinCostModel.class.getName());
+
     private record Entry(CostingFun cpu, CostingFun mem) {}
 
     private final Map<UplcAst.BuiltinFunction, Entry> entries;
@@ -131,7 +133,7 @@ public final class BuiltinCostModel {
                 }
             }
             dbg.append("sizes=").append(java.util.Arrays.toString(sizes));
-            System.err.println(dbg);
+            LOG.log(System.Logger.Level.WARNING, dbg);
         }
         switch (fn) {
             case INTEGER_TO_BYTE_STRING -> {

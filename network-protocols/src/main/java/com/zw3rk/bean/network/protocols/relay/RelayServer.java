@@ -67,6 +67,8 @@ import java.util.function.IntFunction;
  */
 public final class RelayServer implements AutoCloseable, LoadSheddable {
 
+  private static final System.Logger LOG = System.getLogger(RelayServer.class.getName());
+
   /**
    * Default maximum simultaneous inbound connections (MUX-7). The accept loop refuses (and closes)
    * further sockets beyond this, so a connection-flood — each connection costing an ingress thread
@@ -545,7 +547,9 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         // than
         // spawning unbounded per-connection threads/buffers.
         if (!connectionSlots.tryAcquire()) {
-          System.err.println("relay: at connection cap (" + maxConnections + "), refusing peer");
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "relay: at connection cap (" + maxConnections + "), refusing peer");
           closeQuietly(socket);
           continue;
         }
@@ -561,7 +565,8 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         }
         // Per-IP cap: one source must not monopolise the inbound surface (eclipse / flood).
         if (!tryAcquireIp(socket.getInetAddress())) {
-          System.err.println(
+          LOG.log(
+              System.Logger.Level.WARNING,
               "relay: per-IP cap ("
                   + MAX_CONNECTIONS_PER_IP
                   + ") for "
@@ -582,7 +587,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         // that would drop one net's peers entirely. Log, back off briefly (bound a hot-spin on a
         // persistent accept error such as EMFILE from a sibling net's churn), and keep listening;
         // only the close flag exits the loop.
-        System.err.println("relay: accept failed, continuing to listen: " + e);
+        LOG.log(System.Logger.Level.WARNING, "relay: accept failed, continuing to listen: " + e);
         try {
           Thread.sleep(100);
         } catch (InterruptedException ie) {
@@ -717,7 +722,8 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
           // Local (UNKNOWN/LOCAL health check) or Absent (un-proxied sibling / loopback): keep
           // the socket address as the identity, exactly as an un-proxied listener does.
         } catch (ProxyProtocolException e) {
-          System.err.println(
+          LOG.log(
+              System.Logger.Level.WARNING,
               "relay: rejecting "
                   + socket.getRemoteSocketAddress()
                   + " — malformed PROXY protocol header: "
@@ -920,7 +926,8 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       // A peer connection error (typically the peer disconnecting) — drop just this connection;
       // the finally closes the mux + socket. Do not interrupt this serving thread. A one-line trace
       // distinguishes a genuine I/O fault (e.g. a malformed message) from a clean disconnect.
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "relay peer connection dropped: "
               + (e.getMessage() != null ? e.getMessage() : e.toString()));
     } catch (RuntimeException e) {

@@ -63,6 +63,9 @@ import java.util.Optional;
  */
 public final class SettledLedgerCheckpointer {
 
+  private static final System.Logger LOG =
+      System.getLogger(SettledLedgerCheckpointer.class.getName());
+
   private final LedgerStateTracker settledTracker;
   private final GovernanceTracker settledGov;
   private final Path
@@ -207,7 +210,8 @@ public final class SettledLedgerCheckpointer {
     } catch (RuntimeException | java.io.IOException best) {
       // Best-effort: a checkpoint is an optimisation, never a correctness dependency. Never wedge
       // the periodic task / shutdown hook.
-      System.err.println("[ledger-checkpoint] #157 settled write skipped: " + best);
+      LOG.log(
+          System.Logger.Level.WARNING, "[ledger-checkpoint] #157 settled write skipped: " + best);
       return result(Optional.empty(), budget);
     }
   }

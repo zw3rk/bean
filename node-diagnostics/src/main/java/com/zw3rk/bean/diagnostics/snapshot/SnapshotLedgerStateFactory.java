@@ -40,6 +40,9 @@ import java.util.function.Consumer;
  */
 public final class SnapshotLedgerStateFactory {
 
+  private static final System.Logger LOG =
+      System.getLogger(SnapshotLedgerStateFactory.class.getName());
+
   private SnapshotLedgerStateFactory() {}
 
   /** Inputs needed to construct the snapshot-less genesis tracker. */
@@ -89,7 +92,9 @@ public final class SnapshotLedgerStateFactory {
       return new GovernanceSeed(
           seed, committeeHotAuthorizations, epochs, bootstrapEpoch, committeeMinSize);
     } catch (RuntimeException e) {
-      System.err.println("governance enactment disabled: failed to decode the snapshot seed: " + e);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "governance enactment disabled: failed to decode the snapshot seed: " + e);
       return null;
     }
   }
@@ -140,7 +145,8 @@ public final class SnapshotLedgerStateFactory {
             epochs.shelleyEpochLength(),
             snapshotMaxLovelaceSupply);
       } catch (RuntimeException e) {
-        System.err.println(
+        LOG.log(
+            System.Logger.Level.WARNING,
             "↻ #157 TRUST resume: ledger-state restore failed — falling back to the snapshot seed: "
                 + e);
       }
@@ -193,18 +199,22 @@ public final class SnapshotLedgerStateFactory {
       try {
         ls.seedCurrentPoolParams(SnapshotLoader.loadCurrentPoolParameters(snapshotStateBytes));
       } catch (RuntimeException e) {
-        System.err.println(
+        LOG.log(
+            System.Logger.Level.WARNING,
             "current pool params unavailable (GetStakePoolParams may be stale): " + e);
       }
       try {
         ls.seedPoolRelays(SnapshotLoader.loadStakePoolParams(snapshotStateBytes));
       } catch (RuntimeException e) {
-        System.err.println("ledger-peer relays unavailable (peer discovery degraded): " + e);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "ledger-peer relays unavailable (peer discovery degraded): " + e);
       }
       try {
         ls.seedPoolRawWire(SnapshotLoader.loadStakePoolRawWire(snapshotStateBytes));
       } catch (RuntimeException e) {
-        System.err.println(
+        LOG.log(
+            System.Logger.Level.WARNING,
             "pool relays/metadata raw-wire unavailable (N2C re-emit re-encoded): " + e);
       }
       ls.seedPots(SnapshotLoader.loadPots(snapshotStateBytes));
@@ -233,7 +243,8 @@ public final class SnapshotLedgerStateFactory {
       try {
         ls.seedStakeDeposits(SnapshotLoader.loadAccountDeposits(snapshotStateBytes));
       } catch (RuntimeException e) {
-        System.err.println(
+        LOG.log(
+            System.Logger.Level.WARNING,
             "stake-deposit seed unavailable (GetStakeDelegDeposits falls back to keyDeposit): "
                 + e);
       }
@@ -248,7 +259,8 @@ public final class SnapshotLedgerStateFactory {
             "🏛️  seeded %d tabled gov-action deposits for boundary return%n",
             govSeed.govState().tabledProposals().size());
       } catch (RuntimeException e) {
-        System.err.println(
+        LOG.log(
+            System.Logger.Level.WARNING,
             "gov-action deposit returns unavailable (σ may undercount proposers): " + e);
       }
       snapshotUtxo.forEachLiveOutput(ls::seedUtxo);
@@ -260,7 +272,7 @@ public final class SnapshotLedgerStateFactory {
           epochs.shelleyEpochLength(),
           snapshotMaxLovelaceSupply);
     } catch (RuntimeException e) {
-      System.err.println("live ledger-state tracker disabled: " + e);
+      LOG.log(System.Logger.Level.WARNING, "live ledger-state tracker disabled: " + e);
       return null;
     }
   }

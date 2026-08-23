@@ -9,4 +9,5 @@ dependencies {
     api("org.junit.jupiter:junit-jupiter")
     api("net.jqwik:jqwik:1.8.5")
     implementation(project(":cbor"))
+    implementation(project(":node-observability-api"))
 }

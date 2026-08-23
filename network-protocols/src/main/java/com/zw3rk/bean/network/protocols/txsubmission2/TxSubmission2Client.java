@@ -43,6 +43,9 @@ import java.util.function.IntSupplier;
  */
 public final class TxSubmission2Client {
 
+  private static final System.Logger LOG =
+      System.getLogger(TxSubmission2Client.class.getName());
+
   /**
    * Liveness re-check interval while holding a blocking reply open. This is NOT a latency-poll: a
    * tx accepted into the mempool wakes {@link TxProvider#awaitChange} at once (event-driven); the
@@ -71,7 +74,7 @@ public final class TxSubmission2Client {
 
   private static void trace(String message) {
     if (TXSUB_TRACE) {
-      System.out.println(message);
+      LOG.log(System.Logger.Level.INFO, message);
     }
   }
 
@@ -304,7 +307,8 @@ public final class TxSubmission2Client {
     if (DIFFUSE_HEX) {
       HexFormat hex = HexFormat.of();
       for (byte[] tx : txs) {
-        System.out.println(
+        LOG.log(
+            System.Logger.Level.INFO,
             "[txdiffuse-hex] eraArm="
                 + arm
                 + " arity="

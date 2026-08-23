@@ -51,6 +51,8 @@ import java.util.Map;
  */
 public final class SnapshotLoader {
 
+  private static final System.Logger LOG = System.getLogger(SnapshotLoader.class.getName());
+
   /**
    * Conway's index in the HFC {@code ns8} telescope (Byron 0 … Conway 6). Kept local because {@code
    * ledger-conway} does not depend on {@code network-protocols}, where the {@code Era}
@@ -884,7 +886,8 @@ public final class SnapshotLoader {
     try {
       poolVrfs = readSnapshotPoolVrfs(r);
     } catch (RuntimeException e) {
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "snapshot["
               + snapshotIndex
               + "] frozen pool set unreadable — falling back to the live registration map,"

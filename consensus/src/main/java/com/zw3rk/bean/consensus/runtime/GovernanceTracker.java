@@ -61,6 +61,8 @@ import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
  */
 public final class GovernanceTracker implements BlockSink {
 
+  private static final System.Logger LOG = System.getLogger(GovernanceTracker.class.getName());
+
   /**
    * Reorgs never exceed {@code k} (2160); a history this deep always covers a coordinated reorg.
    */
@@ -445,7 +447,8 @@ public final class GovernanceTracker implements BlockSink {
     String reason = what + " at " + where + ": " + cause;
     lastDropReason = reason;
     long total = droppedTxCount.incrementAndGet();
-    System.err.println(
+    LOG.log(
+        System.Logger.Level.WARNING,
         "governance: DROPPED a tx whose "
             + reason
             + " — this tx's effect is now PERMANENTLY missing from the governance/delegation view"

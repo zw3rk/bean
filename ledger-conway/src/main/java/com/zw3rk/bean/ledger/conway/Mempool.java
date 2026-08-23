@@ -61,6 +61,8 @@ import java.util.function.Supplier;
  */
 public final class Mempool {
 
+  private static final System.Logger LOG = System.getLogger(Mempool.class.getName());
+
   private static final HexFormat HEX = HexFormat.of(); // reused on the admit/add/has hot path
 
   /**
@@ -2503,7 +2505,8 @@ public final class Mempool {
         }
       }
       if (missingAncestor != null) {
-        System.err.println(
+        LOG.log(
+            System.Logger.Level.WARNING,
             "⚒️  dropping packed tx "
                 + shortId(HEX.formatHex(tx.transaction().txId()))
                 + " before signing: spends an output of "
@@ -2513,7 +2516,8 @@ public final class Mempool {
       }
       if (!tx.transaction().withdrawalEntries().isEmpty()) {
         if (overlay == null) {
-          System.err.println(
+          LOG.log(
+              System.Logger.Level.WARNING,
               "⚒️  dropping packed tx "
                   + shortId(HEX.formatHex(tx.transaction().txId()))
                   + " before signing: no reward-account state to check its withdrawal against"
@@ -2523,7 +2527,8 @@ public final class Mempool {
         try {
           LedgerValidator.requireWithdrawalsDrainAccounts(tx.transaction(), overlay);
         } catch (ValidationException doesNotDrain) {
-          System.err.println(
+          LOG.log(
+              System.Logger.Level.WARNING,
               "⚒️  dropping packed tx "
                   + shortId(HEX.formatHex(tx.transaction().txId()))
                   + " before signing: "
@@ -2537,7 +2542,8 @@ public final class Mempool {
               || !tx.transaction().governanceProposals().isEmpty()
               || !tx.transaction().governance().votes().isEmpty();
       if (needsParentState && parentStateValidator == null) {
-        System.err.println(
+        LOG.log(
+            System.Logger.Level.WARNING,
             "⚒️  dropping packed tx "
                 + shortId(HEX.formatHex(tx.transaction().txId()))
                 + " before signing: no UTxO/protocol parent state to re-check its certificate or"
@@ -2548,7 +2554,8 @@ public final class Mempool {
         try {
           parentStateValidator.requireParentStateRules(tx.transaction());
         } catch (ValidationException parentStateChanged) {
-          System.err.println(
+          LOG.log(
+              System.Logger.Level.WARNING,
               "⚒️  dropping packed tx "
                   + shortId(HEX.formatHex(tx.transaction().txId()))
                   + " before signing: "
@@ -3102,7 +3109,7 @@ public final class Mempool {
   }
 
   private void trace(String message) {
-    System.err.println("[mempool] " + message);
+    LOG.log(System.Logger.Level.WARNING, "[mempool] " + message);
   }
 
   /** First 8 hex chars of a tx-id, for concise trace lines. */

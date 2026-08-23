@@ -68,6 +68,9 @@ import java.util.Optional;
  */
 public final class LedgerCheckpointResume {
 
+  private static final System.Logger LOG =
+      System.getLogger(LedgerCheckpointResume.class.getName());
+
   private LedgerCheckpointResume() {}
 
   /**
@@ -173,7 +176,8 @@ public final class LedgerCheckpointResume {
       return Optional.of(new Validated(cp, new LedgerPoint(sp.slotNo(), sp.hash())));
     } catch (RuntimeException fatal) {
       // Fail-closed: any unforeseen error validating a checkpoint degrades to the fresh fold.
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "↻ #157 checkpoint validation error — falling back to fresh-fold: " + fatal);
       return Optional.empty();
     }

@@ -60,6 +60,9 @@ import java.util.function.BooleanSupplier;
  */
 public final class LeiosEbFollower {
 
+  private static final System.Logger LOG =
+      System.getLogger(LeiosEbFollower.class.getName());
+
   private LeiosEbFollower() {}
 
   private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
@@ -389,7 +392,8 @@ public final class LeiosEbFollower {
         case DemoLeiosNotify.BlockOffer offer -> {
           DemoLeiosFetch.Block eb = fetchBlockOrNull(fetch, offer.point(), replyTimeoutNanos);
           if (eb == null) {
-            System.err.println(
+            LOG.log(
+                System.Logger.Level.WARNING,
                 "🌿 LeiosFetch: no EB-body reply for offered " + offer.point() + " — skipping");
           } else if (Arrays.equals(eb.computeEbHash(), offer.point().ebHash())) {
             store.putEb(offer.point(), eb);
@@ -417,7 +421,8 @@ public final class LeiosEbFollower {
         case DemoLeiosNotify.BlockTxsOffer txOffer -> {
           DemoLeiosFetch.Block eb = fetchBlockOrNull(fetch, txOffer.point(), replyTimeoutNanos);
           if (eb == null) {
-            System.err.println(
+            LOG.log(
+                System.Logger.Level.WARNING,
                 "🌿 LeiosFetch: no EB-body reply for tx-offered " + txOffer.point() + " — skipping");
             break;
           }
@@ -525,7 +530,8 @@ public final class LeiosEbFollower {
           // one fetch round per reconnect, then AWAIT until the peer reset — votes froze).
           replyItem = fetch.receiveItem(replyTimeoutNanos);
         } catch (com.zw3rk.bean.network.mux.MuxException timedOutOrClosed) {
-          System.err.println(
+          LOG.log(
+              System.Logger.Level.WARNING,
               "🌿 LeiosFetch: no closure reply for "
                   + point
                   + " ("

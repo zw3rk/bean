@@ -29,6 +29,9 @@ import java.util.Arrays;
  */
 public final class LocalTxMonitorServer {
 
+  private static final System.Logger LOG =
+      System.getLogger(LocalTxMonitorServer.class.getName());
+
   private final MuxChannel channel;
   private final LocalTxMonitorHandler handler;
 
@@ -47,7 +50,9 @@ public final class LocalTxMonitorServer {
       // N2C-A1: a malformed message, or a server-only message a client illegally sent, ends only
       // THIS protocol — not the whole N2C connection (which would kill an in-flight submit/query on
       // the same connection). Mirrors the LocalStateQuery hardening (STOR-15).
-      System.err.println("n2c tx-monitor: ending protocol on a bad client message: " + badMessage);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "n2c tx-monitor: ending protocol on a bad client message: " + badMessage);
     }
   }
 

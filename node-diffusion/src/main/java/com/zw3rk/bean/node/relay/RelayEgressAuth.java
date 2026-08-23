@@ -46,6 +46,8 @@ import java.util.Optional;
  */
 public record RelayEgressAuth(byte[] authSecret, RelayAuthCert cert) {
 
+  private static final System.Logger LOG = System.getLogger(RelayEgressAuth.class.getName());
+
   /** Defensively copy the secret on the way in (the cert is already an immutable value type). */
   public RelayEgressAuth {
     authSecret = authSecret.clone();
@@ -79,7 +81,8 @@ public record RelayEgressAuth(byte[] authSecret, RelayAuthCert cert) {
    */
   public static Optional<RelayEgressAuth> load(Path skeyPath, Path certPath, long networkMagic) {
     if (skeyPath == null || certPath == null) {
-      System.err.println(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "🔐 [relay-auth] ALARM: --relay set but --relay-auth-skey/--relay-auth-cert missing —"
               + " SKIPPING all relay egress; forging + follow + N2C stay up (RELAY-4)");
       return Optional.empty();

@@ -48,6 +48,9 @@ import java.util.Set;
  */
 public final class MithrilStmVerifier {
 
+  private static final System.Logger LOG =
+      System.getLogger(MithrilStmVerifier.class.getName());
+
   private MithrilStmVerifier() {}
 
   /** A single signature with its registered party (signer). */
@@ -71,7 +74,9 @@ public final class MithrilStmVerifier {
     try {
       return verifyChecked(cert);
     } catch (RuntimeException e) {
-      System.err.println("[mithril] STM certificate verification failed (malformed cert?): " + e);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "[mithril] STM certificate verification failed (malformed cert?): " + e);
       return false;
     }
   }
