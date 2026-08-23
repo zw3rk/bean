@@ -55,6 +55,7 @@ import org.junit.jupiter.api.Test;
 class ArchitectureTest {
 
   private static final String CONSENSUS_PKG = "com.zw3rk.bean.consensus";
+  private static final String NETWORK_PKG = "com.zw3rk.bean.network";
   private static final String SODIUM_PKG = "com.zw3rk.bean.crypto.sodium";
 
   /** Repo root, found by walking up to the settings file rather than assuming a working directory. */
@@ -107,6 +108,29 @@ class ArchitectureTest {
         List.of(),
         offenders,
         "ADR-0009: ledger-conway must not depend on consensus — the dependency runs downward only");
+  }
+
+  /**
+   * AR4-14c: ledger-conway must not depend on the network layer either — the ledger is below both
+   * consensus and network in the DAG. (The consensus→network edge for wire/domain types is a
+   * separate, known upward edge, documented in lode/decisions; this rule guards the ledger, which
+   * has no such dependency and must not grow one.)
+   */
+  @Test
+  void networkDoesNotLeakIntoLedgerConway() {
+    Path root = repoRoot();
+    List<Path> sources = mainSources(root, "ledger-conway");
+    assertTrue(!sources.isEmpty(), "precondition: ledger-conway has main sources to check");
+    List<String> offenders =
+        sources.stream()
+            .filter(f -> references(f, NETWORK_PKG))
+            .map(f -> root.relativize(f).toString())
+            .sorted()
+            .collect(Collectors.toList());
+    assertEquals(
+        List.of(),
+        offenders,
+        "AR4-14c: ledger-conway must not depend on the network layer — the dependency runs downward");
   }
 
   /**
