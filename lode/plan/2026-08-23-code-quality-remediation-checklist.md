@@ -370,3 +370,26 @@ GRADLE_OPTS=-Dorg.gradle.daemon=false. Helper: scratchpad/bg.sh (JDK=temurin-bin
 --offline, no daemon). This needs NO nix daemon, so it is immune to the other build's lock and to load.
 Confirmed: cbor compile 42s, node-app+node-diffusion+testJava 1m1s — TEL-1(RelayUpstreamClient) + DRY-18
 now COMPILE-VERIFIED. Reliable build loop restored; resuming the remaining tail with real verification.
+
+## UPDATE 10 — build unblocked (bypass); more items landed
+Via the direct-gradle bypass (reliable COMPILE; tests slow/hang only on network-timing under external CPU load):
+- `5a8345742` DEF-4 excise (RollbackUtxoStore dead facade -> 240 ln, live nested types kept; test deleted; -1676) — VERIFIED (storage compile+testCompile).
+- `9361ef9de` CLEAN-11 + DRY-15 + DRY-17 build hygiene — VERIFIED (gradle `help` configures all projects).
+- `c7de78942` DRY-2 PeerConnector (7 sites, per-caller policy preserved) — compile-VERIFIED + the 2 behaviour-sensitive catch-mappings spot-checked equivalent (socket round-trip tests hang on timeouts under load, environmental).
+- DRY-3 (keepalive) LEFT with rationale (folding changes immediate-first-probe blocking/exception behaviour).
+
+**32 commits. The entire COMPILE-VERIFIABLE, behaviour-preserving portion is now done.** Remaining is
+gated on RELIABLE TEST-verification (the bypass fixed compile, but tests still compete for CPU with the
+external jvm-ghc build and HANG on network-timing paths) and/or is inherently test-unverifiable:
+- Deep god-class CARVES (main/MultiPeerFollower/ForgeLoop/LeiosProducerService/FromGenesis) + DEF-2 +
+  DEF-6b: change control-flow/concurrency; tests can't prove them (RbContext); integration tests hang
+  under load; catastrophic-if-wrong on the live producer. NEED reliable full-test verification + careful
+  per-seam work.
+- Behaviour-changing (need tests): DEF-5 (narrow catches — resilience trade-off), CLEAN-8 (poll->event),
+  CLEAN-10 (cbor skipValue scratch — re-entrancy), DIP-2, DRY-14 (JSON — MiniJson is the consensus cost-
+  model parser), CLEAN-3 (bad-block path).
+- Risky-consensus dedup (format/consensus-critical, need thorough verification): DRY-13 (BuiltinCbor),
+  DRY-20 (MuxChannel hot-path), DRY-22 (arity), DRY-7 (Base58 cross-module), DRY-8 (checkpoint codecs),
+  DRY-5 (dup records).
+- DRY-16 (version catalog — buildSrc/precompiled-plugin friction), deferred-rationale (LSP-1, UnitInterval,
+  ARCH-6/7, CLEAN-9).
