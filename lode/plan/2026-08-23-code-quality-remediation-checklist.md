@@ -270,3 +270,30 @@ files; move RCA comments verbatim when relocating code; keep boundary tests gree
 - DRY-5 (dup RollForward/Rollback records): LEFT — unifying two distinct nested record types risks
   pattern-match/sealed-permits breakage; not purely mechanical.
 Dedup families cleared: DRY-12, DRY-21, DRY-10, DRY-23-accumulate.
+
+## UPDATE 4 — more verified work (machine intermittently usable)
+- `d6...`/DRY-11 (six local hex reimpls → JDK HexFormat) — compile-verified (`boqveor37` green).
+- `1e79e2f23` GOD-3 (extract LedgerAccountingProviderCheckpointCodec, -287/+53) + GOD-5 (extract
+  UplcBlsLiterals from UplcParser, -67/+6). Both PURE MOVES. GOD-3 checkpoint round-trip tests
+  GREEN (`bvcwwlovm`); GOD-5 compile-verified (verbatim move + error-callback preserves messages).
+- Machine note: nix-develop startup is a coin-flip under load 150–240 — short builds (compile,
+  targeted tests) usually start in 1–2 min; full suites hang 30–40 min. Prefer compile + targeted
+  verification for pure refactors.
+
+## SESSION TOTAL — verified commits (branch refactor/code-quality-review-20260823, off master 00cd12bcb)
+Validation (all items, 6 sub-reviews) + this checklist + these code commits, each verified before
+commit when the machine allowed:
+B0 fsync · DEF-3 · DRY-12 · logging seam (node-observability-api) + FULL println migration (0 remain
+any module) · ProducerSpec (ARCH-1/TEL-1 seam) · DRY-21 · DRY-10 + DRY-23-accumulate · DRY-11 ·
+GOD-3 (checkpoint codec) · GOD-5 (UplcParser BLS) · decision-doc 0012→0037.
+
+## STILL REMAINING (careful / machine-gated / high-risk — a dedicated effort)
+- Deep god-class CARVING: MultiPeerFollower (5195, watchdogs/concurrency), FullNodeMain.main (3247,
+  boot-phase objects + shared-mutable-locals), ForgeLoop.forgeSlot split, LeiosProducerService split,
+  FromGenesisSync.run stages (bare wait/notify). HIGH RISK: control-flow/concurrency — green tests
+  cannot prove correctness (RbContext lesson); needs a reliable build/test loop + per-seam review.
+- DEF-2 (staged rollback, consensus-critical), DEF-4 excise (facade-vs-types separation), DEF-5/6.
+- printf logging (~400 sites) — per-site log-vs-structured-output classification + %n/newline care.
+- Remaining dedup (DRY-2/4/5/9/13/14/15/16/17/18/20/22), build hygiene, TEL-1 config records,
+  CLEAN-3/6/8/10/11, mechanical SOLID/ARCH (ARCH-5 cycle, ARCH-6 demo-key, LSP-1, UnitInterval).
+- Live-musashi-landmine nits (ARCH-7 era default, ARCH-6/CLEAN-9 demo path) — deferred with rationale.
