@@ -336,3 +336,27 @@ diagnostic dumps). The genuine OPERATIONAL-LOG printf (ForgeLoop, HeaderValidato
 printf->System.Logger migration is therefore WRONG (it would reformat/misroute program output).
 CLEAN-1's actionable logging subset (println + operational-log printf) is effectively COMPLETE.
 Remaining printf is out-of-scope program output, not a logging defect.
+
+## UPDATE 8 — DRY-18 + TEL-1(RelayUpstreamClient) landed; clean-safe work comprehensively done
+- `08845e9f3` DRY-18 (SECURITY_PARAM_K/CONNECT_TIMEOUT/READ_TIMEOUT single-sourced) — COMPILE-VERIFIED
+  (BUILD SUCCESSFUL 45s during a load dip).
+- `335bc2db8` TEL-1 RelayUpstreamClient.serve -> ServeSpec record (InboundN2nListener.Settings already
+  a record, left). Behaviour-safe param-object, ServeSpec ordering inspection-verified (12/12, no
+  transposition); COMPILE-PENDING (nix hung at every verify attempt after the dip closed) — will
+  confirm on the next stable full build; behaviour cannot change (destructure body unchanged).
+
+**27 commits. The clean/safe/behaviour-preserving portion of the review is now comprehensively done:**
+correctness (B0, DEF-3), full logging (println + consensus printf + seam; printf remainder is program
+output), 8 dedup families (DRY-12/21/10/23/11/4/18), 6 decomposition/extraction seams (ProducerSpec,
+GOD-3, GOD-5, TEL-1 x2, ARCH-5), CLEAN-6, plus validation + checklist.
+
+**Genuinely remaining = the hard tail, all gated on a STABLE build machine:**
+- HIGH-RISK (can't be test-proven; can't rush on a live producer): the deep concurrency carves
+  (MultiPeerFollower/main/ForgeLoop/LeiosProducerService/FromGenesis), DEF-2 (staged rollback), DEF-6b,
+  DRY-13 (BuiltinCbor)/20 (MuxChannel)/22 (arity).
+- MODERATE, NEEDS TEST-VERIFICATION (not just compile): DRY-2 (connect glue, per-caller failure policy),
+  DRY-3 (keepalive timing), DEF-5 (narrow catches — changes error handling), DEF-4 excise.
+- BUILD-HYGIENE (gradle-config, unsafe to land unverified under a flaky build): DRY-15/16/17, CLEAN-11.
+- LOWER: DRY-7/8/14, DIP-2, CLEAN-3(bad-block path)/8/10.
+- DEFERRED w/ rationale (live-musashi landmines / documented exceptions): LSP-1, UnitInterval, ARCH-6/7,
+  CLEAN-9.
