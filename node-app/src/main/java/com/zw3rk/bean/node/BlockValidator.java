@@ -160,6 +160,16 @@ public final class BlockValidator {
   }
 
   /**
+   * The live {@code maxBlockBodySize} for the receive-side body-size ceiling (AR4-02), or 0 when no
+   * pparams are wired (⇒ the ceiling is not enforced). Reads the volatile field so a recurring
+   * enactment that changed it is reflected.
+   */
+  public long maxBlockBodySize() {
+    ProtocolParams p = pparams;
+    return p == null ? 0 : p.maxBlockBodySize();
+  }
+
+  /**
    * Enable phase-2 enforce (HE-C6): recompute every Plutus tx's validity and REJECT a block whose
    * {@code is_valid} disagrees with bean's verdict, instead of trusting the flag. Separate from
    * {@link #enforcing}; the FullNodeMain wiring sets it from the enforce posture by default (HE-C6

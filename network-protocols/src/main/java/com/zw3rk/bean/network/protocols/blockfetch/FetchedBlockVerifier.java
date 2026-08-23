@@ -55,9 +55,36 @@ public final class FetchedBlockVerifier {
    */
   public static VerifiedBlock verify(
       byte[] fetchedBlockBytes, BlockHeader expectedHeader, Point point) {
+    return verify(fetchedBlockBytes, expectedHeader, point, 0);
+  }
+
+  /**
+   * As {@link #verify(byte[], BlockHeader, Point)}, additionally enforcing the receive-side body
+   * size ceiling (AR4-02): the header's DECLARED {@code block_body_size} must not exceed {@code
+   * maxBlockBodySize}. This is upstream's Praos header rule ({@code bhviewBSize <= maxBodySize},
+   * Shelley/Protocol/Praos.hs), on the exact same declared field — so it can never reject a
+   * canonical followed block (the network already validated it), only an adversarial leader's
+   * oversized header. {@code maxBlockBodySize <= 0} disables it (unwired/tool path), the same
+   * posture the ledger deposit checks take. On a Leios ranking block the header declares {@code
+   * block_body_size ≈ 0} (its txs live in EBs), so the ceiling is inert there and the real fetch
+   * amplification stays bounded by the batch cap — matching upstream, which also bounds only the
+   * declared field.
+   */
+  public static VerifiedBlock verify(
+      byte[] fetchedBlockBytes, BlockHeader expectedHeader, Point point, long maxBlockBodySize) {
     Objects.requireNonNull(fetchedBlockBytes, "fetchedBlockBytes");
     Objects.requireNonNull(expectedHeader, "expectedHeader");
     Objects.requireNonNull(point, "point");
+
+    if (maxBlockBodySize > 0 && expectedHeader.bodySize() > maxBlockBodySize) {
+      throw new ProtocolException(
+          "block-fetch header declares block_body_size "
+              + expectedHeader.bodySize()
+              + " > maxBlockBodySize "
+              + maxBlockBodySize
+              + " (BlockSizeTooLarge) at "
+              + point);
+    }
 
     if (!expectedHeader.isParsed()) {
       throw new ProtocolException(

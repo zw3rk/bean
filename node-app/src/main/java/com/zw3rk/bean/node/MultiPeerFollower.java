@@ -986,6 +986,15 @@ public final class MultiPeerFollower {
    */
   private final java.util.function.LongSupplier wallClockSlot;
 
+  // AR4-02: the receive-side maxBlockBodySize ceiling source. Defaults to 0 (unenforced) so tests
+  // and unwired paths are unchanged; FullNodeMain sets it to the live BlockValidator's pparam.
+  private volatile java.util.function.LongSupplier maxBlockBodySize = () -> 0;
+
+  /** AR4-02: wire the live maxBlockBodySize source (0 ⇒ ceiling not enforced). */
+  public void setMaxBlockBodySize(java.util.function.LongSupplier source) {
+    this.maxBlockBodySize = source == null ? () -> 0 : source;
+  }
+
   /**
    * Fix 1 rollout mode ({@code -Dcardano.bean.follow.staleForkReanchor}). OFF (default) = never
    * re-anchor (byte-identical to today); MONITOR logs a would-re-anchor line; ENFORCE acts. Also
@@ -5011,7 +5020,11 @@ public final class MultiPeerFollower {
         FetchedBlockVerifier.VerifiedBlock verified;
         try {
           verified =
-              FetchedBlockVerifier.verify(fetchedBody, h, Point.at(h.slot(), h.headerHash()));
+              FetchedBlockVerifier.verify(
+                  fetchedBody,
+                  h,
+                  Point.at(h.slot(), h.headerHash()),
+                  maxBlockBodySize.getAsLong()); // AR4-02: receive-side body-size ceiling
           // H-06: the multi-peer network fetch is the other live follow boundary. Inspect Conway
           // bytes before they enter ChainDb; do not apply Conway reject rules to staged Dijkstra
           // codecs. Generic local replay remains unaffected.

@@ -4224,6 +4224,36 @@ public final class FullNodeMain {
     if (followerRef != null) {
       followerRef.set(follower);
     }
+    // AR4-02: wire the receive-side body-size ceiling from the served (enactment-tracked) pparams.
+    // A memoized supplier re-parses only when the served CBOR changes (Enact rewrites it), so the
+    // per-block cost is a reference compare. 0 (unwired query state) leaves the ceiling disabled.
+    if (snapshotQueryStateForOcert != null) {
+      final SnapshotNodeQueryState qs = snapshotQueryStateForOcert;
+      follower.setMaxBlockBodySize(
+          new java.util.function.LongSupplier() {
+            private byte[] cachedCbor;
+            private long cachedMax;
+
+            @Override
+            public synchronized long getAsLong() {
+              byte[] cbor = qs.protocolParametersCbor();
+              if (cbor == null) {
+                return 0;
+              }
+              if (cbor != cachedCbor) {
+                try {
+                  cachedMax =
+                      com.zw3rk.bean.ledger.conway.SnapshotLoader.protocolParamsFromArray(cbor)
+                          .maxBlockBodySize();
+                } catch (RuntimeException e) {
+                  cachedMax = 0; // unparsable ⇒ do not enforce (never wedge the follow)
+                }
+                cachedCbor = cbor;
+              }
+              return cachedMax;
+            }
+          });
+    }
     // #177 (recalibrated to peer-ahead-by-height): the follow loop's FAST stall watchdog now keys
     // on a peer being ahead BY HEIGHT (a validated candidate chain higher than our frozen tip) —
     // read from the follower's own registry — rather than a wall-clock slot lag, so no wall-clock
