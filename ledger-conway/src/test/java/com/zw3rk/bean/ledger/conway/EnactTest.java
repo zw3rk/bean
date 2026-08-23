@@ -381,4 +381,19 @@ final class EnactTest {
         IllegalArgumentException.class,
         () -> Enact.applyPreConwayUpdateInShape(conway, Map.of(0, cbor(1))));
   }
+
+  @org.junit.jupiter.api.Test
+  void ar411bUnknownUpdateKeyIsRejectedNotSilentlyDropped() {
+    byte[] base = ConwayProtocolParams.pparams();
+    // A protocol_param_update naming key 99 — no updatable parameter maps to it.
+    byte[] update = new CborWriter().writeMapHeader(1).writeUInt(99).writeUInt(7).toByteArray();
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> Enact.applyParameterChange(base, update),
+        "an unknown/non-updatable key must be rejected (upstream fails the proposal decode)");
+    // A valid key (0 = minFeeA) still applies.
+    byte[] ok = new CborWriter().writeMapHeader(1).writeUInt(0).writeUInt(123).toByteArray();
+    byte[] applied = Enact.applyParameterChange(base, ok);
+    assertTrue(applied.length > 0, "a valid ParameterChange applies");
+  }
 }

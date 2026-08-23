@@ -1997,15 +1997,21 @@ public final class LedgerState implements RewardAccountView {
     if (rewardAccounts == null || coins == null || rewardAccounts.size() != coins.size()) {
       return; // structurally absent or malformed: nothing enacted, nothing to move
     }
-    long total = 0;
+    // AR4-11a: sum in BigInteger. Two coins each ≥ 2^63 wrap a plain long to ≤ 0, and the old
+    // `total <= 0 -> return` then made a huge withdrawal silently do NOTHING (treasury not debited,
+    // accounts not credited). Real coins sum well inside a long (Σ ≤ maxLovelaceSupply ≪ 2^63), so
+    // an overflowing total is a malformed/adversarial enacted action — treat it as "nothing to
+    // move" overflow-safely, never as a silent zero-debit of a real withdrawal set.
+    java.math.BigInteger total = java.math.BigInteger.ZERO;
     for (Long c : coins) {
-      total += c == null ? 0 : c;
+      total = total.add(java.math.BigInteger.valueOf(c == null ? 0 : c));
     }
-    if (total <= 0) {
+    if (total.signum() <= 0 || total.bitLength() > 63) {
       return;
     }
+    long totalLong = total.longValueExact();
     if (pots != null) {
-      setPots(new Pots(pots.treasury() - total, pots.reserves(), pots.fees()));
+      setPots(new Pots(pots.treasury() - totalLong, pots.reserves(), pots.fees()));
     }
     for (int i = 0; i < rewardAccounts.size(); i++) {
       long coin = coins.get(i) == null ? 0 : coins.get(i);

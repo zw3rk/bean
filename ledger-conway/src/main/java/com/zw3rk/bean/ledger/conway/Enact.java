@@ -91,7 +91,19 @@ public final class Enact {
       long key = r.readUInt();
       byte[] value = raw(r.readRawItem());
       int idx = arrayIndexForUpdateKey(key);
-      if (idx >= 0 && idx < fields.size()) {
+      if (idx < 0) {
+        // AR4-11b: a key that maps to NO updatable parameter (the 12–15 protocolVersion gap, or
+        // out of the 0–33 Conway range) is a malformed ParameterChange — upstream fails the
+        // proposal DECODE rather than silently dropping the entry, which would quietly enact a
+        // DIFFERENT change than the one on the wire. Reject it. (The enact path is gated off by
+        // default, -Dcardano.bean.ratify.enact; a caller treats a throw as "do not enact this
+        // candidate".) A valid key whose index simply exceeds a shorter served array is NOT this
+        // case — it is tolerated (skipped) below, the prior behaviour, so a pre-Conway-length
+        // array does not reject a Conway-era update.
+        throw new IllegalArgumentException(
+            "protocol_param_update carries an unknown/non-updatable key " + key);
+      }
+      if (idx < fields.size()) {
         fields.set(idx, value);
       }
     }
