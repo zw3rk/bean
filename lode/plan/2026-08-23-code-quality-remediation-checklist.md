@@ -259,3 +259,14 @@ saga). Recommend authorizing these as their own supervised tranches, in this ord
 ## Verification per tranche
 `make check` green after each landable group; `make policy-check` always green; format only edited
 files; move RCA comments verbatim when relocating code; keep boundary tests green.
+
+## UPDATE 3 — more safe dedup landed (verified)
+- `cdd4cf719` DRY-21 (storage read*(Path) delegate to decoders, -71 ln).
+- `a481ea9ae` DRY-10 (CoolOffPolicy) + DRY-23-accumulate (Suppressing).
+- DRY-9 (ProducerService CSV): LEFT — the 4 inline copies log distinct CSV-identifying messages vs
+  appendCsv's generic one; a true dedup needs a `label` param on appendCsv (follow-up), not a
+  behaviour-preserving swap.
+- DRY-23 closeQuietly twins: LEFT — behaviourally identical, differ only in a catch-comment; low ROI.
+- DRY-5 (dup RollForward/Rollback records): LEFT — unifying two distinct nested record types risks
+  pattern-match/sealed-permits breakage; not purely mechanical.
+Dedup families cleared: DRY-12, DRY-21, DRY-10, DRY-23-accumulate.
