@@ -952,7 +952,14 @@ final class ProducerWiring {
             + " orphan class). Use --peers for multi-peer follow to arm the gates.");
   }
 
-  static void startBlockProducer(
+  /**
+   * Parameter object for {@link #startBlockProducer}. It replaces a 41-parameter positional
+   * signature (ARCH-1 / TEL-1 in the 2026-08-23 code-quality review: a transposition compiled
+   * silently whenever two argument types coincided). The per-component RCA rationale is carried
+   * verbatim on the components below; {@code startBlockProducer} destructures them straight back
+   * into locals so its body is byte-for-byte unchanged.
+   */
+  public record ProducerSpec(
       java.util.List<Path> poolKeysDirs,
       int protocolMajorArg,
       String network,
@@ -1052,7 +1059,52 @@ final class ProducerWiring {
       // ⇒ no push wired (behaviour byte-for-byte unchanged); the SW-2 flag also gates the client
       // end.
       com.zw3rk.bean.consensus.ForgeLoop.BlockPushSink blockPushSink,
-      java.util.function.BooleanSupplier running) {
+      java.util.function.BooleanSupplier running
+      ) {}
+
+  static void startBlockProducer(ProducerSpec spec) {
+    var poolKeysDirs = spec.poolKeysDirs();
+    var protocolMajorArg = spec.protocolMajorArg();
+    var network = spec.network();
+    var target = spec.target();
+    var chainDb = spec.chainDb();
+    var tracker = spec.tracker();
+    var headerMonitor = spec.headerMonitor();
+    var snapshotStateBytes = spec.snapshotStateBytes();
+    var shelleyGenesis = spec.shelleyGenesis();
+    var servedPParams = spec.servedPParams();
+    var mempool = spec.mempool();
+    var localAdoptionSink = spec.localAdoptionSink();
+    var enforce = spec.enforce();
+    var overrideEpochNonce = spec.overrideEpochNonce();
+    var networkTipSlot = spec.networkTipSlot();
+    var networkTipObservedAtMillis = spec.networkTipObservedAtMillis();
+    var forgeSpinToBoundary = spec.forgeSpinToBoundary();
+    var forgeSpinPreBoundaryMillis = spec.forgeSpinPreBoundaryMillis();
+    var latency = spec.latency();
+    var diffusion = spec.diffusion();
+    var forgeAdoption = spec.forgeAdoption();
+    var forgeAdoptionLedger = spec.forgeAdoptionLedger();
+    var bestCandidateBlockNo = spec.bestCandidateBlockNo();
+    var bestCandidateView = spec.bestCandidateView();
+    var partitionState = spec.partitionState();
+    var abandonOwnForkAtEqualHeight = spec.abandonOwnForkAtEqualHeight();
+    var preForgeReorg = spec.preForgeReorg();
+    var tipEvents = spec.tipEvents();
+    var forgeVetoMode = spec.forgeVetoMode();
+    var forgeMaxSlotsBehind = spec.forgeMaxSlotsBehind();
+    var forgeLateSpinMillis = spec.forgeLateSpinMillis();
+    var aheadForkVetoMode = spec.aheadForkVetoMode();
+    var lastNetworkDelivery = spec.lastNetworkDelivery();
+    var activeSlotsPerSecond = spec.activeSlotsPerSecond();
+    var relayHealthReady = spec.relayHealthReady();
+    var leios = spec.leios();
+    var leiosHeaderMode = spec.leiosHeaderMode();
+    var leiosHeaderDetector = spec.leiosHeaderDetector();
+    var announceBuffer = spec.announceBuffer();
+    var blockPushSink = spec.blockPushSink();
+    var running = spec.running();
+
     java.util.List<Path> keyDirs =
         poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
     // The forge major. We don't NEED --protocol-major: bean knows the network's ENACTED version —

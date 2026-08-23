@@ -2951,6 +2951,7 @@ public final class FullNodeMain {
         ProducerWiring.gateOpenStartupWarning(/* networkTipSignalsWired= */ liveEpochNonce != null)
             .ifPresent(System.err::println);
         ProducerWiring.startBlockProducer(
+            new ProducerWiring.ProducerSpec(
             poolKeysDirs,
             producerProtocolMajor,
             network,
@@ -3061,7 +3062,7 @@ public final class FullNodeMain {
             // block
             // to, so the authenticated relay-push client diffuses it at forge-time (flag-gated).
             blockPushFeed,
-            running::get);
+            running::get));
       }
 
       // --leadership-ical: emit our pools' leadership schedule from the live state, one file per
