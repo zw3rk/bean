@@ -153,6 +153,38 @@ facade-vs-types separation on the storage durability path. **Held**: report the 
 excise as a careful standalone step (separate the dead facade methods from the live types), not a
 blind delete. DEF-2 fixed independently.
 
+## UPDATE 2 (2026-08-23, resumed) — blocker 2 resolved; logging + first decomposition seam landed
+
+Machine recovered to slow-but-usable (~1–8 min/build under load ~150). **Blocker 2 (logging-seam
+home) RESOLVED**: the finder now lives in `node-observability-api` (zero-dep seam module) with
+`testkit → node-observability-api`, so one registration reaches production (node-app runtime) *and*
+every test JVM (via testkit). Additional landed + verified commits:
+- `25bbaf766` relocate finder to node-observability-api + migrate library `println` — the 4
+  previously-at-risk output-capturing tests now pass (txsub2 2/2, both leios, RelayEgressAuth),
+  BeanConsoleLoggerTest 6/6.
+- `d45640e6f` migrate node-app `println` (49 files incl FullNodeMain's 47). **`println` migration is
+  now COMPLETE**: 0 `System.out/err.println` remain in any main module (benchmark excluded), verified.
+- `36cdf4511` **ProducerSpec record** — startBlockProducer's 41-param signature → a nested record +
+  destructure (body byte-identical, RCA comments preserved); first ARCH-1/TEL-1 decomposition seam,
+  compile-verified.
+
+**Logging remaining (the harder half):** `printf` (~400 sites — `String.format` preserves the
+format, but the trailing-`%n`-vs-`println`-newline interaction needs per-site care) and
+`printStackTrace` (some intentional per AR4). Not a blind mechanical pass.
+
+**Decomposition remaining (the review's #1, high-risk on a live producer):** the deep carving of
+FullNodeMain.main (3247), MultiPeerFollower (5195), ForgeLoop.forgeSlot, LeiosProducerService,
+FromGenesisSync.run. These change control flow/concurrency — green tests cannot prove them correct
+(the RbContext lesson) — so they need careful per-seam work with a reliable build loop, not a tail-
+of-session rush. ProducerSpec (a pure param-object seam) is the safe start; the rest is a dedicated
+multi-session effort.
+
+**Also remaining:** DEF-2 (staged rollback restore — consensus-critical, unchecked-exception trigger,
+tied to DEF-4), DEF-4 excise (facade-vs-types separation, not a delete), DEF-5/6, the safe mechanical
+dedup (DRY-2/4/5/9/10/18/21/23), build hygiene (DRY-15/16/17, CLEAN-11), and the mechanical
+SOLID/ARCH slices (LSP-1, DOMAIN-NIT UnitInterval, ARCH-5/6). The live-musashi-landmine nits stay
+deferred with rationale.
+
 ## FINAL STATUS (2026-08-23) — two hard blockers hit
 
 **Landed + verified (branch `refactor/code-quality-review-20260823`, off master `00cd12bcb`):**
