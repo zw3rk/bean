@@ -61,10 +61,20 @@
 #        scripts/check-push-secrets.sh --range <git-range>            (direct, for tests)
 set -euo pipefail
 
-# Rules that must never reach a remote. `uuid-api-key-in-context` is the PoolTool key's shape and is
-# context-gated (a UUID beside pooltool/api-key/token wording), so it does not fire on the genesis
-# fixtures the way a bare-UUID rule would.
-BLOCKING_RULES="uuid-api-key-in-context"
+# Rules that must never reach a remote. Each is high-precision AND verified not to fire on this
+# repository's fixtures, because a gate that always fires gets switched off (which would take the
+# real protection with it):
+#   * uuid-api-key-in-context — the PoolTool key's shape, context-gated (a UUID beside
+#     pooltool/api-key/token wording), so it does not match the bare-UUID genesis fixtures.
+#   * private-key — a PEM `-----BEGIN … PRIVATE KEY-----` block (gitleaks default); zero in the tree.
+#   * cardano-bech32-secret-key — an ed25519/kes/vrf/pool `*_sk`/`*_xsk` bech32 signing key; the
+#     fixtures carry hex vkeys, never bech32 skeys, so it cannot fire on them.
+# AR4-05, deliberately NOT blocking (report-only, documented): `aws-access-token` — scripts/test/
+# secret-scan-test.sh carries an AKIA shape BY DESIGN to test the scanner, so blocking it would fail
+# any push whose range touches that test; and `generic-api-key` — too noisy, it matches the
+# high-entropy hex in the genesis fixtures. Rotating the PoolTool key and a server-side pre-receive
+# rule remain the only client-independent controls and are owner decisions outside this tree.
+BLOCKING_RULES="uuid-api-key-in-context private-key cardano-bech32-secret-key"
 
 ROOT=$(git rev-parse --show-toplevel)
 CONFIG="$ROOT/.gitleaks.toml"

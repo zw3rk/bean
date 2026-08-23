@@ -53,6 +53,7 @@ boundary-check:
 	@scripts/test/artifact-version-provenance-test.sh
 	@scripts/test/secret-scan-test.sh
 	@scripts/test/push-secrets-check-test.sh
+	@scripts/test/commit-secrets-check-test.sh
 	@scripts/test/push-gate-installed-test.sh
 	@scripts/test/ci-preflight-test.sh
 	@scripts/test/ci-runner-contract-test.sh

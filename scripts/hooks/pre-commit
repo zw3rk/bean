@@ -18,3 +18,7 @@ if [ "$branch" = "master" ] && [ "${BEAN_ALLOW_MASTER_COMMIT:-}" != "1" ]; then
   echo "  Deliberate exception: BEAN_ALLOW_MASTER_COMMIT=1 git commit …" >&2
   exit 1
 fi
+
+# AR4-05: commit-time secret gate — scan the staged diff for the blocking credential shapes, so a
+# secret is caught at commit, not only at push. Skipped by --no-verify (client-side, like the rest).
+"$(git rev-parse --show-toplevel)/scripts/check-commit-secrets.sh"

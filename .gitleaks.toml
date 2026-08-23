@@ -37,3 +37,15 @@ tags = ["api-key", "uuid", "pooltool"]
 # the review AND pins its exact bytes in .gitleaksignore.sha256, so if that constant is ever swapped
 # for a real credential the digest stops matching and the gate fires. Exempting the shape in this
 # file would throw that protection away to save one allow-list row.
+
+[[rules]]
+id = "cardano-bech32-secret-key"
+description = "A Cardano bech32-encoded SIGNING key (ed25519/kes/vrf/pool *_sk / *_xsk)"
+# Cardano signing keys are bech32 with an HRP ending in _sk or _xsk (ed25519_sk, ed25519e_sk,
+# ed25519_bip32_xsk, kes_sk, vrf_sk, pool_sk, and the CIP-1852 acct_/addr_/root_/stake_ variants).
+# The data part is bech32 (charset excludes 1, b, i, o) and a real key is long. Matching the HRP +
+# a long bech32 body is precise: verification keys end in _vk (not matched), and the genesis/test
+# fixtures carry hex, never bech32 skeys — so this cannot fire on them. A skey shape must NEVER
+# reach a remote, so it is a blocking rule.
+regex = '''\b(?:ed25519e?(?:_bip32)?|kes|vrf|pool|acct|addr|root|stake)_x?sk1[02-9ac-hj-np-z]{50,}\b'''
+tags = ["private-key", "cardano", "signing-key"]
