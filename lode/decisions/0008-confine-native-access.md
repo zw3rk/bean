@@ -13,7 +13,8 @@ title: "ADR-0008: Confine native access to a `crypto-ffi-sodium` leaf module"
   audit [../audit-2026-06-10.md](../audit-2026-06-10.md)
 
 > **Update (implemented).** The `crypto-ffi-sodium` leaf exists and holds the only
-> native-downcall code (`SodiumVrf`, plus `Bls12381` + `SchnorrBip340Native`); `crypto`
+> native-downcall code (`SodiumVrf`, plus `Bls12381`; `SchnorrBip340Native` was later REMOVED
+> along with its fixed FFM bug — L-06 — so no current native downcall depends on it); `crypto`
 > is pure-JVM; the blanket `--enable-native-access=ALL-UNNAMED` is gone from the
 > convention plugin. Decision items 1–3 are done. In the retained zw3rk repository the allow-list
 > contains `crypto-ffi-sodium`, `plutus-uplc`, `storage`, `node-app`, `node-diagnostics`, and
