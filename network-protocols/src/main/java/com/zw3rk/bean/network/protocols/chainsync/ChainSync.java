@@ -200,12 +200,16 @@ public final class ChainSync {
       case MSG_ROLL_FORWARD -> {
         if (arity != 3) throw new ProtocolException("RollForward: expected arity 3, got " + arity);
         // Capture the header item verbatim (it may be a bare [eraIdx, header]
-        // array or a tag-24-wrapped form); BlockHeader.decode peels it.
-        byte[] header = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-        if (header.length > MAX_HEADER_BYTES) {
+        // array or a tag-24-wrapped form); BlockHeader.decode peels it. L-09: check the raw slice's
+        // SIZE before materializing the array, so an oversized header is rejected without first
+        // copying it to the heap.
+        java.lang.foreign.MemorySegment headerSlice = r.readRawItem();
+        if (headerSlice.byteSize() > MAX_HEADER_BYTES) {
           throw new ProtocolException(
-              "RollForward header " + header.length + " bytes exceeds cap " + MAX_HEADER_BYTES);
+              "RollForward header " + headerSlice.byteSize() + " bytes exceeds cap "
+                  + MAX_HEADER_BYTES);
         }
+        byte[] header = headerSlice.toArray(ValueLayout.JAVA_BYTE);
         yield new ChainSyncMessage.RollForward(header, readTip(r));
       }
       case MSG_ROLL_BACKWARD -> {

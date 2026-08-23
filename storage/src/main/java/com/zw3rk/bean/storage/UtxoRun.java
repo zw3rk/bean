@@ -86,12 +86,38 @@ public final class UtxoRun implements AutoCloseable {
   private final MemorySegment data; // the whole <name>.dat file (NULL when no present bytes)
   private final long count;
 
+  /**
+   * AR4-06(c): disk bit-rot that flips a key byte silently misroutes the binary search to ABSENT
+   * with no alarm. Validate the index is strictly ascending on open — a one-time O(n) sequential
+   * mmap scan, sub-second at node-scale UTxO (~3M entries). Off by default only for the huge
+   * from-genesis analytics index (hundreds of millions of entries), where the scan cost outweighs
+   * the benefit and the per-lookup key confirmation already guards correctness:
+   * {@code -Dcardano.bean.utxorun.skipSortCheck=true}.
+   */
+  private static final boolean SKIP_SORT_CHECK =
+      Boolean.getBoolean("cardano.bean.utxorun.skipSortCheck");
+
   private UtxoRun(String name, Arena arena, MemorySegment index, MemorySegment data, long count) {
     this.name = name;
     this.arena = arena;
     this.index = index;
     this.data = data;
     this.count = count;
+    if (!SKIP_SORT_CHECK && count > 1) {
+      byte[] prev = keyAt(0);
+      for (long i = 1; i < count; i++) {
+        byte[] cur = keyAt(i);
+        if (java.util.Arrays.compareUnsigned(prev, cur) >= 0) {
+          throw new StorageException(
+              "UtxoRun index "
+                  + name
+                  + " is not strictly ascending at record "
+                  + i
+                  + " — corrupt index (binary search would misroute); rebuild the run");
+        }
+        prev = cur;
+      }
+    }
   }
 
   /** One run entry: a present value, or a tombstone (deletion marker) for {@code (txId, ix)}. */
