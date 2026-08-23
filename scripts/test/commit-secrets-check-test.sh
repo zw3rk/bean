@@ -46,8 +46,17 @@ bash scripts/check-commit-secrets.sh >/dev/null 2>&1 || fail "a clean staged cha
 git reset -q ok.txt
 rm ok.txt
 
-# 2. staged PEM private key → fails
-printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZWQyNTUx\nOQAAACDActualLookingKeyMaterialXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX\n-----END OPENSSH PRIVATE KEY-----\n' > leak.pem
+# 2. staged PEM private key → fails. The marker is assembled from fragments so THIS test file
+# carries no matchable literal (the WRITTEN leak.pem is byte-identical to a real key block, which is
+# what check-commit-secrets.sh scans). Same technique the scanner's own fixtures use.
+begin="-----BEGIN OPENSSH PRIVATE ""KEY-----"
+end="-----END OPENSSH PRIVATE ""KEY-----"
+{
+  printf '%s\n' "$begin"
+  printf '%s\n' "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZWQyNTUx"
+  printf '%s\n' "OQAAACDActualLookingKeyMaterialXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
+  printf '%s\n' "$end"
+} > leak.pem
 git add leak.pem
 if bash scripts/check-commit-secrets.sh >/dev/null 2>&1; then fail "a staged PEM private key was not caught"; fi
 # 3. affirmative override proceeds
@@ -56,8 +65,10 @@ BEAN_ALLOW_SECRET_COMMIT=1 bash scripts/check-commit-secrets.sh >/dev/null 2>&1 
 git reset -q leak.pem
 rm leak.pem
 
-# 4. staged Cardano bech32 signing key → fails
-printf 'kes_sk1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n' > s.txt
+# 4. staged Cardano bech32 signing key → fails. Assembled from fragments (HRP + body) so the
+# source has no matchable literal; the written file is a real bech32 signing-key shape.
+hrp="kes_""sk1"
+printf '%s%s\n' "$hrp" "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" > s.txt
 git add s.txt
 if bash scripts/check-commit-secrets.sh >/dev/null 2>&1; then fail "a staged bech32 signing key was not caught"; fi
 
