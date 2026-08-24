@@ -1078,6 +1078,30 @@ final class ProducerWiring {
       java.util.function.BooleanSupplier running
       ) {}
 
+  /**
+   * DEF-5 escalation (owner decision 2026-08-24): the pool-start loop below isolates one broken
+   * key dir from the others (a missing/corrupt {@code kes.skey}/{@code vrf.skey}/{@code
+   * opcert.cert} must not kill a healthy BEAN2..BEAN10-style sibling pool), but when {@code
+   * keyDirs} is non-empty and EVERY dir failed, {@code started} comes out at zero — a configured
+   * {@code --producer} that cannot forge at all. Degrading silently to a healthy-looking follower
+   * hides that from a supervisor that only watches the exit code / log level, so this throws
+   * instead: a configured producer that cannot forge is an incident, not a quiet mode change.
+   *
+   * <p>{@code keyDirs.isEmpty()} is excluded on purpose — it is the "no --producer" case (never
+   * actually reached from {@link #startBlockProducer}, since an empty {@code poolKeysDirs} is
+   * defaulted to a single wallet dir before the loop runs), kept here only so the guard states its
+   * own precondition rather than relying on the caller never passing an empty list.
+   */
+  static void requireStartedPools(int started, java.util.List<Path> keyDirs) {
+    if (started == 0 && !keyDirs.isEmpty()) {
+      throw new IllegalStateException(
+          "--producer: configured with "
+              + keyDirs.size()
+              + " pool key dir(s) but ZERO pools could be started — refusing to run as a silent"
+              + " follower; fix the key dirs or remove --producer");
+    }
+  }
+
   static void startBlockProducer(ProducerSpec spec) {
     var poolKeysDirs = spec.poolKeysDirs();
     var protocolMajorArg = spec.protocolMajorArg();
@@ -1889,12 +1913,14 @@ final class ProducerWiring {
         // DELIBERATE multi-pool isolation (DEF-5: KEEP-BROAD): one broken pool dir (missing or
         // corrupt keys — IOException / decode RuntimeException) must not kill the other pools on a
         // BEAN2..BEAN10-style multi-pool producer. The full stack is logged so a wiring BUG is
-        // distinguishable from a bad key file; the all-pools-failed case is escalated below.
+        // distinguishable from a bad key file; the all-pools-failed case IS escalated below —
+        // requireStartedPools throws once every dir in this loop has failed.
         LOG.log(System.Logger.Level.WARNING, "--producer: pool in " + keysDir + " disabled", e);
       }
     }
     if (poolProducers.isEmpty()) {
       LOG.log(System.Logger.Level.WARNING, "--producer disabled: no pools could be started");
+      requireStartedPools(started, keyDirs);
     } else {
       if (started > 1) {
         LOG.log(
