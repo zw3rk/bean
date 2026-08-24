@@ -764,3 +764,19 @@ diffed against this checklist. Ten IDs lacked an explicit disposition line — r
   MultiPeerConfig).
 With this audit + UPDATE 26, EVERY ID in both documents now has an explicit, first-hand-verified
 disposition.
+
+## UPDATE 28 — DRY-6 CLOSED with a REAL consensus bug fixed (commit 75)
+The audit's pin investigation found the mirror's requireNetwork lost its withdrawal half to a stale
+justification (43fa6139d admitted parent withdrawals; the drain rule is network-blind): wrong-network
+parent withdrawals were ACCEPTED under body key 23, rejected single-level — accept-what-the-reference-
+rejects on the LIVE magic-164 era. Fixed byte-for-byte from Conway's half, TDD with a STASH-DEMONSTRATED
+red; Phase1RuleMirrorAgreementTest now pins all five mirrored rules incl. the withdrawal axis (ordering
+proven outcome-irrelevant); full ledger suites green. The four identical pairs untouched.
+
+### FINAL STATE: both documents fully read + every ID dispositioned first-hand (UPDATE 27) —
+fixed/executed/pinned: B0, DEF-1..6a, DRY-1..4,6..15,17..23, CLEAN-1..3,6,11, GOD-3, GOD-5, TEL-1,
+LSP-1, DIP-1, ARCH-1/5/8 (+7 harness-verified carves of the composition root, run() 3253->2999, the
+5-test boot-harness suite as the standing carve enabler). Justified-left in-code/in-plan: CLEAN-4/5/
+7/8/9/10, DRY-5-seams, DRY-16, DIP-2, ARCH-2/3/4/6/7. NEEDS-OWNER (2): zero-pools escalation; the
+DEF-6b forgeSlot split. OPEN track: the god-class carving (GOD-1 MultiPeerFollower, GOD-2 Mempool,
+GOD-4 forgeSlot, the run() residue) — safe + routine via the harness loop. 75 commits, nothing pushed.
