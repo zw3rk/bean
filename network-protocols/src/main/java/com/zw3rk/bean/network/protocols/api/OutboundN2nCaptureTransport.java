@@ -1180,21 +1180,17 @@ public final class OutboundN2nCaptureTransport
 
   private static N2nResponderSession.Point fromInternal(
       com.zw3rk.bean.network.protocols.Point point) {
-    return point.isOrigin()
-        ? N2nResponderSession.Point.origin()
-        : N2nResponderSession.Point.at(point.slotNo(), point.hash());
+    return ApiPoints.fromInternal(point);
   }
 
   private static N2nResponderSession.Tip fromInternal(
       com.zw3rk.bean.network.protocols.Tip tip) {
-    return new N2nResponderSession.Tip(fromInternal(tip.point()), tip.blockNo());
+    return ApiPoints.fromInternal(tip);
   }
 
   private static com.zw3rk.bean.network.protocols.Point toInternal(
       N2nResponderSession.Point point) {
-    return point.isOrigin()
-        ? com.zw3rk.bean.network.protocols.Point.ORIGIN
-        : com.zw3rk.bean.network.protocols.Point.at(point.slot(), point.hash());
+    return ApiPoints.toInternal(point);
   }
 
   private static void join(Thread task, Duration timeout) {

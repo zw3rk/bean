@@ -872,16 +872,12 @@ public final class InboundN2nListener {
 
   private static com.zw3rk.bean.network.protocols.Point toInternal(
       N2nResponderSession.Point point) {
-    return point.isOrigin()
-        ? com.zw3rk.bean.network.protocols.Point.ORIGIN
-        : com.zw3rk.bean.network.protocols.Point.at(point.slot(), point.hash());
+    return ApiPoints.toInternal(point);
   }
 
   private static N2nResponderSession.Point fromInternal(
       com.zw3rk.bean.network.protocols.Point point) {
-    return point.isOrigin()
-        ? N2nResponderSession.Point.origin()
-        : N2nResponderSession.Point.at(point.slotNo(), point.hash());
+    return ApiPoints.fromInternal(point);
   }
 
   private static com.zw3rk.bean.network.protocols.peersharing.PeerAddress toInternalPeer(
