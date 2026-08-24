@@ -449,3 +449,19 @@ cleanest seam), verified by the harness.
 
 Step 1 (in progress): map the existing boot-wiring test infrastructure (Wiring classes, determinism
 techniques, the follow-loop seam location + wired-component inventory, fixtures, nondeterminism hazards).
+
+## UPDATE 13 — Phase 1 DONE: deterministic boot harness + run(args,BootHooks) seam (commit 36)
+- `main()` -> `run(String[], BootHooks)` (byte-identical body; main delegates with a no-op PRODUCTION
+  hook -> production behaviour-identical). One `hooks.onWired(new BootProbe(...))` at the follow seam.
+- `BootProbe` (6 distinct-typed fields -> transposition = compile error), `BootHooks` (no-op PRODUCTION).
+- `FullNodeBootHarnessTest`: boots the REAL run() from genesis (magic-164 fixture, clean-follower), hook
+  captures the probe + throws to unwind before any dial, asserts the wired components. Deterministic, no
+  real sockets, green under load. VERIFIED: :node-app:test --tests FullNodeBootHarnessTest -> 1/0 fail.
+- build.gradle tasks.test now forwards -Dcardano.bean.libsodium.path (no-op when unset).
+This is the verification asset for Phase 2. Every subsequent carve of main() re-runs this harness; a carve
+that breaks wiring -> boot fails or a probed component goes null/wrong -> caught.
+
+### Phase 2 plan (carve main() against the harness)
+Carve cohesive wiring blocks out of run() into named phase methods/records, re-running the harness after
+each. Expand BootProbe to cover more wired state as needed so the guard stays sensitive. Start with the
+blocks whose outputs the harness already asserts (storage/mempool/ledger assembly), then widen.
