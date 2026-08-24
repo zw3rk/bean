@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.storage.ChainDb;
 import java.util.List;
@@ -39,6 +40,15 @@ import java.util.List;
  *     (the validators block is guarded by {@code snapshotStateBytes != null})
  * @param headerMonitor the Praos header monitor; {@code null} on the from-genesis path (same
  *     guard), or when the network has no known system start
+ * @param stores the off-heap UTxO store pair (raw mmap base + durable LSM overlay) as the one
+ *     closeable unit {@code StorageWiring.buildLiveUtxo} returned — never {@code null} (its
+ *     members are null on a pure relay; {@code stores.snapshotUtxo()} is the same instance as
+ *     {@link #snapshotUtxo}). Production never closes it mid-process (the LSM's single-writer
+ *     directory lock is released at JVM exit, and the shutdown-hook steps close only the raw
+ *     base), but a double-boot (resume-path) harness MUST close boot&nbsp;#1's stores before
+ *     booting again over the same {@code --db-dir}: {@code LsmUtxoStore} refuses a second open
+ *     while the lock is held (RCA a09faa6f), and {@code Stores.close()} is the production-ordered
+ *     close (overlay + lock first, then the raw base)
  */
 public record BootProbe(
     ChainDb chainDb,
@@ -48,4 +58,5 @@ public record BootProbe(
     List<String> peers,
     boolean producerMode,
     BlockValidator blockValidator,
-    HeaderMonitor headerMonitor) {}
+    HeaderMonitor headerMonitor,
+    SnapshotUtxoStores.Stores stores) {}

@@ -16,16 +16,22 @@
  */
 package com.zw3rk.bean.node;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -108,6 +114,23 @@ final class FullNodeBootHarnessTest {
    * intended unwind.
    */
   private static final class StopBoot extends RuntimeException {}
+
+  /**
+   * Drive the real boot to the follow seam and return the captured {@link BootProbe} (the StopBoot
+   * unwind pattern the tests above use inline) — shared by the double-boot test, which boots
+   * twice.
+   */
+  private static BootProbe bootToSeam(String[] args) {
+    BootProbe[] box = new BootProbe[1];
+    BootHooks hook =
+        probe -> {
+          box[0] = probe;
+          throw new StopBoot(); // unwind before the follow dispatch can dial `peers`
+        };
+    assertThrows(StopBoot.class, () -> FullNodeMain.run(args, hook));
+    assertNotNull(box[0], "the hook must observe a BootProbe before run() unwinds");
+    return box[0];
+  }
 
   @Test
   void bootWiresTheNodeToTheFollowSeam(@TempDir Path dir) throws Exception {
@@ -206,5 +229,122 @@ final class FullNodeBootHarnessTest {
         probe.mempool().isFullValidationEnabled(),
         "WP6: from-genesis + a Leios wire must ARM full phase-1 validation (armFromGenesisMempool)"
             + " — a relaxed mempool here would leave the EB producer refusing to forge");
+  }
+
+  /**
+   * The <b>double-boot (resume-path)</b> arm: boot #1 is the exact none-wire from-genesis recipe
+   * above; boot #2 runs over the SAME {@code --db-dir}, so run()'s snapshot-less overlay
+   * reconciliation block — gated on {@code snapshotUtxo != null && basePoint == null &&
+   * overlayResumed} (the {@link GenesisOverlayResume#decide} wiring) — actually EXECUTES. A
+   * single-boot test can never reach it: a fresh {@code @TempDir} has no persisted overlay
+   * checkpoint, so {@code overlayResumed} stays false.
+   *
+   * <p><b>What boot #1 leaves behind, and what the test adds.</b> The StopBoot unwind closes only
+   * run()'s try-with-resources members (the N2C localClient — which unlinks its socket, so boot
+   * #2
+   * can rebind the same path); ChainDb and the off-heap UTxO stores are closed by the
+   * JVM-shutdown-hook steps, which never run mid-JVM. Nothing at the seam has written the overlay's
+   * point file either ({@code utxo-overlay-lsm-point} is written only by {@code
+   * SnapshotUtxoLsm.checkpoint}, reached via persist/persistUpTo/reset). So the test fabricates
+   * what a live follow + clean shutdown would leave: {@code setLivePoint} (the adoptHandle-mode
+   * production API) advances the overlay to a non-genesis point NO chain store holds, and {@code
+   * persist()} — the unbounded shutdown checkpoint: fold + flush + point-file write — persists
+   * it.
+   * (The bounded {@code persistUpTo} would no-op here: the harness chain store has no durable
+   * tip.) The empty-memtable flush still advances the LSM manifest's highestFlushedSlot to the
+   * fabricated slot, so boot #2's {@code loadCheckpoint} consistency guard (checkpoint slot ==
+   * highestFlushedSlot) ACCEPTS the checkpoint rather than self-healing it away.
+   *
+   * <p><b>The between-boots close, in production order.</b> The LSM overlay holds a single-writer
+   * directory lock for its lifetime (LsmUtxoStore LOCK, RCA a09faa6f), released in production only
+   * at process exit — a second boot in the SAME JVM refuses to open while it is held. {@link
+   * BootProbe#stores()} is the production close unit: {@code Stores.close()} releases the overlay
+   * (and its lock) BEFORE unmapping the raw base; the chain db closes last, mirroring the
+   * shutdown-hook step order. Boot #1's JVM-exit hook will later re-close these — harmless, since
+   * {@code runIsolatedShutdownSteps} isolates per-step failures by design.
+   *
+   * <p><b>What pins the branch.</b> Boot #2 reopens the overlay ({@code overlayResumed} true) at
+   * the fabricated checkpoint; the chain store is EMPTY (boot #1 never followed a block), so {@code
+   * GenesisOverlayResume.decide(checkpoint, empty tip, onChain=false)} is the genuine-divergence
+   * outcome RESET_TO_GENESIS, whose two observable effects the seam pins: (a) {@code
+   * currentPoint()} back at the genesis point {@code (0, 32 zero bytes)} — a skipped or regressed
+   * branch would leave the seam at the fabricated slot, because loadCheckpoint had already resumed
+   * there; and (b) the point file REWRITTEN at genesis by {@code reset()}'s checkpoint — which
+   * separates the reset from the constructor's fail-closed self-heal ({@code
+   * discardOverlayAfterInvalidCheckpoint} DELETES the file) and from a fresh re-create ({@code
+   * SnapshotUtxoStores} removes the checkpoint before creating a fresh overlay).
+   */
+  @Test
+  void fromGenesisSecondBootResumesTheOverlay(@TempDir Path dir) throws Exception {
+    String[] args = {
+      "--network", "leios",
+      "--db-dir", dir.toString(),
+      "--socket", dir.resolve("node.socket").toString(),
+      "--shelley-genesis", genesisFile(dir).toString(),
+      "--leios-wire", "none",
+      "--peers", "127.0.0.1:3001",
+    };
+
+    // Boot #1: the proven none-wire from-genesis boot, to the seam.
+    BootProbe first = bootToSeam(args);
+    assertNotNull(first.stores(), "the probe must carry the off-heap store pair");
+    assertSame(
+        first.snapshotUtxo(),
+        first.stores().snapshotUtxo(),
+        "stores() must be the SAME pair the probe's overlay came from (wiring pin)");
+    assertTrue(
+        first.snapshotUtxo() instanceof SnapshotUtxoLsm,
+        "the from-genesis live UTxO is the durable LSM overlay (ADR-0022)");
+    SnapshotUtxoLsm overlay = (SnapshotUtxoLsm) first.snapshotUtxo();
+    assertEquals(
+        0,
+        overlay.currentPoint().slot(),
+        "boot #1's fresh overlay sits at the genesis point — the double-boot premise");
+
+    // Fabricate the persisted residue of a follow the chain store then lost: a non-genesis
+    // checkpoint over an (empty) store — GenesisOverlayResume's genuine-divergence shape.
+    byte[] fabricatedHash = new byte[32];
+    Arrays.fill(fabricatedHash, (byte) 0x11);
+    LedgerPoint fabricated = new LedgerPoint(4_242, fabricatedHash);
+    overlay.setLivePoint(fabricated);
+    overlay.persist();
+    Path pointFile = dir.resolve("utxo-overlay-lsm-point");
+    assertTrue(
+        Files.isRegularFile(pointFile),
+        "persist() must write the durable overlay checkpoint boot #2 resumes from");
+
+    // Close boot #1's stores in production order: LSM overlay (+ its single-writer lock) before
+    // the raw base (Stores.close), then the chain db last (the shutdown-hook step order).
+    first.stores().close();
+    first.chainDb().close();
+
+    // Boot #2: same args, same --db-dir — the resume path.
+    BootProbe second = bootToSeam(args);
+    assertNotSame(
+        first.snapshotUtxo(), second.snapshotUtxo(), "boot #2 must build its own overlay");
+    assertNotNull(
+        second.ledgerStateTracker(), "the second boot must still seed σ/rewards from genesis");
+    assertNull(second.blockValidator(), "still the from-genesis config — no validators block");
+    assertNull(second.headerMonitor(), "still the from-genesis config — no validators block");
+    LedgerPoint at = second.snapshotUtxo().currentPoint();
+    assertNotNull(at, "the reconciled overlay must expose its point at the seam");
+    assertEquals(
+        0,
+        at.slot(),
+        "RESET_TO_GENESIS must have run: the reopened overlay resumed at the fabricated slot 4242"
+            + " (loadCheckpoint accepted the consistent checkpoint), so only the reconciliation"
+            + " block's reset(GENESIS_POINT) can put the seam back at slot 0");
+    assertArrayEquals(
+        new byte[32], at.hash(), "the reset returns the overlay to GENESIS_POINT (zero hash)");
+    assertTrue(
+        Files.isRegularFile(pointFile),
+        "reset() REWRITES the checkpoint at genesis — an absent file would mean the fail-closed"
+            + " loadCheckpoint self-heal (or a fresh re-create) ran instead of the"
+            + " GenesisOverlayResume reset branch");
+
+    // Hygiene: close boot #2's stores too (same production order), so the JVM-exit hooks and the
+    // @TempDir sweep meet already-closed stores.
+    second.stores().close();
+    second.chainDb().close();
   }
 }

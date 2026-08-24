@@ -3270,7 +3270,8 @@ public final class FullNodeMain {
               peers,
               producerMode,
               blockValidator,
-              headerMonitor));
+              headerMonitor,
+              stores));
 
       // The follow loop blocks the main thread until shutdown; the N2C server + tx-diffusion run on
       // virtual threads. The shared mempool links a client submit to N2N diffusion. With a snapshot
