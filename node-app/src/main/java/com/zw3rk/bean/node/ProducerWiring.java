@@ -128,10 +128,12 @@ final class ProducerWiring {
       return;
     }
     if (allowPublicOverride) {
-      System.err.printf(
-          "⚒️  WARNING: allowing explicit --protocol-major %d on public producer magic=%d because"
-              + " BEAN_ALLOW_PUBLIC_PRODUCER_PROTOCOL_MAJOR_OVERRIDE is set (dev/test only)%n",
-          protocolMajorArg, networkMagic);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚒️  WARNING: allowing explicit --protocol-major %d on public producer magic=%d because"
+                  + " BEAN_ALLOW_PUBLIC_PRODUCER_PROTOCOL_MAJOR_OVERRIDE is set (dev/test only)",
+              protocolMajorArg, networkMagic));
       return;
     }
     throw new IllegalStateException(
@@ -167,10 +169,12 @@ final class ProducerWiring {
     if (protocolMajorArg >= 0) {
       return () -> {
         if (warnedOverride == null || warnedOverride.compareAndSet(false, true)) {
-          System.err.printf(
-              "⚒️  WARNING: explicit --protocol-major %d override is active; using it instead of"
-                  + " live enacted pparams (devnet/test only)%n",
-              protocolMajorArg);
+          LOG.log(
+              System.Logger.Level.WARNING,
+              String.format(
+                  "⚒️  WARNING: explicit --protocol-major %d override is active; using it instead of"
+                      + " live enacted pparams (devnet/test only)",
+                  protocolMajorArg));
         }
         return protocolMajorArg;
       };
@@ -523,16 +527,18 @@ final class ProducerWiring {
       if (dropped > 0) {
         sink.submit(
             () ->
-                System.out.printf(
-                    "⚒️  packed %d/%d tx(s), body=%d bytes, exUnits=[%d,%d], dropped size=%d,"
-                        + " exUnits=%d%n",
-                    packed.rawTxs().size(),
-                    heldSnapshot.size(),
-                    packed.bodySize(),
-                    packed.exUnitsMem(),
-                    packed.exUnitsSteps(),
-                    packed.droppedForSize(),
-                    packed.droppedForExUnits()));
+                LOG.log(
+                    System.Logger.Level.INFO,
+                    String.format(
+                        "⚒️  packed %d/%d tx(s), body=%d bytes, exUnits=[%d,%d], dropped size=%d,"
+                            + " exUnits=%d",
+                        packed.rawTxs().size(),
+                        heldSnapshot.size(),
+                        packed.bodySize(),
+                        packed.exUnitsMem(),
+                        packed.exUnitsSteps(),
+                        packed.droppedForSize(),
+                        packed.droppedForExUnits())));
       }
       return packed.rawTxs();
     };
@@ -549,17 +555,19 @@ final class ProducerWiring {
       boolean relaxedWithTxs) {
     sink.submit(
         () ->
-            System.out.printf(
-                "🌿 forge tick slot=%d armed=%b mempool=%d packed=%d body=%dB ebOverflow=%d%s%n",
-                slot,
-                armed,
-                held,
-                packed,
-                bodyBytes,
-                ebOverflow,
-                relaxedWithTxs
-                    ? " — RELAXED-WITH-TXS: forging EMPTY despite held txs (arming missed)"
-                    : ""));
+            LOG.log(
+                System.Logger.Level.INFO,
+                String.format(
+                    "🌿 forge tick slot=%d armed=%b mempool=%d packed=%d body=%dB ebOverflow=%d%s",
+                    slot,
+                    armed,
+                    held,
+                    packed,
+                    bodyBytes,
+                    ebOverflow,
+                    relaxedWithTxs
+                        ? " — RELAXED-WITH-TXS: forging EMPTY despite held txs (arming missed)"
+                        : "")));
   }
 
   static long extraBodyBytesForForge(
@@ -605,9 +613,11 @@ final class ProducerWiring {
   private static void warnBlockPackingFailClosed(
       java.util.concurrent.atomic.AtomicBoolean warned, String reason) {
     if (warned == null || warned.compareAndSet(false, true)) {
-      System.err.printf(
-          "⚒️  WARNING: %s; forging empty block bodies until live block limits are available%n",
-          reason);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚒️  WARNING: %s; forging empty block bodies until live block limits are available",
+              reason));
     }
   }
 
@@ -753,24 +763,28 @@ final class ProducerWiring {
       MultiPeerFollower.PartitionState ps = partitionState.get();
       switch (ForgeSyncGate.partitionVetoDecision(mode, ps.confirmed())) {
         case VETO -> {
-          System.err.printf(
-              "⛔ forge veto #%d: network partition (no delivery %ds, %d solo blocks would orphan) —"
-                  + " skipping slot %d%n",
-              confirmedForgeSlotHits.incrementAndGet(),
-              ps.droughtSeconds(),
-              ps.soloBlocks(),
-              leaderSlot);
+          LOG.log(
+              System.Logger.Level.WARNING,
+              String.format(
+                  "⛔ forge veto #%d: network partition (no delivery %ds, %d solo blocks would orphan) —"
+                      + " skipping slot %d",
+                  confirmedForgeSlotHits.incrementAndGet(),
+                  ps.droughtSeconds(),
+                  ps.soloBlocks(),
+                  leaderSlot));
           return ForgeLoop.Verdict.skip();
         }
         case MONITOR_LOG ->
             // Soak: log what ENFORCE would have skipped, then fall through and forge anyway.
-            System.err.printf(
-                "⛔ would-veto (monitor) #%d: network partition (no delivery %ds, %d solo blocks"
-                    + " would orphan) — slot %d%n",
-                confirmedForgeSlotHits.incrementAndGet(),
-                ps.droughtSeconds(),
-                ps.soloBlocks(),
-                leaderSlot);
+            LOG.log(
+                System.Logger.Level.WARNING,
+                String.format(
+                    "⛔ would-veto (monitor) #%d: network partition (no delivery %ds, %d solo blocks"
+                        + " would orphan) — slot %d",
+                    confirmedForgeSlotHits.incrementAndGet(),
+                    ps.droughtSeconds(),
+                    ps.soloBlocks(),
+                    leaderSlot));
         case FORGE -> {
           /* not confirmed (or OFF, unreachable here) — the inner gate decides below */
         }
@@ -839,10 +853,12 @@ final class ProducerWiring {
                   bestCandidateBlockNo,
                   following);
           String lag = tipSlot == Long.MIN_VALUE ? "no-tip" : (wallClockSlot - tipSlot) + " slots";
-          System.err.printf(
-              "⚒️  [forge-veto monitor] leader slot %d: tip %s behind wall-clock — would %s"
-                  + " (forging anyway)%n",
-              leaderSlot, lag, action);
+          LOG.log(
+              System.Logger.Level.WARNING,
+              String.format(
+                  "⚒️  [forge-veto monitor] leader slot %d: tip %s behind wall-clock — would %s"
+                      + " (forging anyway)",
+                  leaderSlot, lag, action));
         });
     return ForgeLoop.Verdict.forgeOn(tip);
   }
@@ -1125,10 +1141,12 @@ final class ProducerWiring {
       protocolMajor =
           (int)
               Enact.protocolVersionOf(SnapshotLoader.rawProtocolParams(snapshotStateBytes)).major();
-      System.out.printf(
-          "⚒️  --producer: forge protocol major %d detected from the snapshot's enacted pparams"
-              + " (not tracked across a mid-run hard-fork enactment — see comment)%n",
-          protocolMajor);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "⚒️  --producer: forge protocol major %d detected from the snapshot's enacted pparams"
+                  + " (not tracked across a mid-run hard-fork enactment — see comment)",
+              protocolMajor));
     } else {
       protocolMajor = ForgeServeMain.forgeProtocolMajor();
     }
@@ -1170,19 +1188,21 @@ final class ProducerWiring {
                 long tip = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
                 long net = networkTipSlot.getAsLong();
                 String stats = latency.drainAndFormat();
-                System.out.printf(
-                    "📊 lat[30s] %s | tip %d (behind wall-clock %ds, network %s)%n",
-                    stats.isEmpty() ? "(no samples)" : stats,
-                    tip,
-                    tip < 0 ? -1 : wall - tip,
-                    net < 0 ? "?" : Long.toString(Math.max(0, net - tip)));
+                LOG.log(
+                    System.Logger.Level.INFO,
+                    String.format(
+                        "📊 lat[30s] %s | tip %d (behind wall-clock %ds, network %s)",
+                        stats.isEmpty() ? "(no samples)" : stats,
+                        tip,
+                        tip < 0 ? -1 : wall - tip,
+                        net < 0 ? "?" : Long.toString(Math.max(0, net - tip))));
                 // Accumulated (lifetime) forge distribution — forges are minutes/hours apart, so
                 // the
                 // 30s window above never shows a distribution. Printed only once any forge has
                 // fired.
                 String forgeDist = latency.formatLifetime("forge");
                 if (!forgeDist.isEmpty()) {
-                  System.out.printf("📈 forge[life] %s%n", forgeDist);
+                  LOG.log(System.Logger.Level.INFO, String.format("📈 forge[life] %s", forgeDist));
                 }
               }
             });
@@ -1279,10 +1299,12 @@ final class ProducerWiring {
               long w = lastSyncWarnSlot.get();
               if (dueForSyncWarn(w, wallClockSlot)
                   && lastSyncWarnSlot.compareAndSet(w, wallClockSlot)) {
-                System.err.printf(
-                    "⚒️  not leading slot %d: bean tip %d behind network %d / wall-clock %d"
-                        + " (net signal %s) — catching up before forging%n",
-                    wallClockSlot, beanTip, netTip, wallClockSlot, netFresh ? "fresh" : "STALE");
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    String.format(
+                        "⚒️  not leading slot %d: bean tip %d behind network %d / wall-clock %d"
+                            + " (net signal %s) — catching up before forging",
+                        wallClockSlot, beanTip, netTip, wallClockSlot, netFresh ? "fresh" : "STALE"));
               }
               return false;
             }
@@ -1291,11 +1313,13 @@ final class ProducerWiring {
               if (dueForSyncWarn(w, wallClockSlot)
                   && lastSyncWarnSlot.compareAndSet(w, wallClockSlot)) {
                 long candBlk = bestCand != null ? bestCand.view().blockNo() : Long.MIN_VALUE;
-                System.err.printf(
-                    "⚒️  not leading slot %d: bean tip block %d is behind a validated peer chain at"
-                        + " block %d — provably behind the network by height, skipping rather than"
-                        + " forging a born-orphan%n",
-                    wallClockSlot, ourBlockNo, candBlk);
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    String.format(
+                        "⚒️  not leading slot %d: bean tip block %d is behind a validated peer chain at"
+                            + " block %d — provably behind the network by height, skipping rather than"
+                            + " forging a born-orphan",
+                        wallClockSlot, ourBlockNo, candBlk));
               }
               return false;
             }
@@ -1312,14 +1336,16 @@ final class ProducerWiring {
                     candBlk == ourBlockNo
                         ? "equal-height sibling wins the Praos VRF tiebreak"
                         : "a validated peer chain is higher";
-                System.err.printf(
-                    "⚒️  not leading slot %d: bean tip block %d loses to candidate block %d (%s…) —"
-                        + " %s, skipping rather than forging a born-orphan%n",
-                    wallClockSlot,
-                    ourBlockNo,
-                    candBlk,
-                    hx.substring(0, Math.min(16, hx.length())),
-                    why);
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    String.format(
+                        "⚒️  not leading slot %d: bean tip block %d loses to candidate block %d (%s…) —"
+                            + " %s, skipping rather than forging a born-orphan",
+                        wallClockSlot,
+                        ourBlockNo,
+                        candBlk,
+                        hx.substring(0, Math.min(16, hx.length())),
+                        why));
               }
               return false;
             }
@@ -1348,16 +1374,18 @@ final class ProducerWiring {
               long w = lastSyncWarnSlot.get();
               if (dueForSyncWarn(w, aheadWallClockSlot)
                   && lastSyncWarnSlot.compareAndSet(w, aheadWallClockSlot)) {
-                System.err.printf(
-                    "⚒️  %sslot %d: bean tip block %d is AHEAD of the network on a PRIVATE FORK"
-                        + " (sustained delivery-drought) — %s%n",
-                    aheadEnforce ? "not leading " : "[ahead-fork-veto MONITOR] would skip ",
-                    aheadWallClockSlot,
-                    aheadOurBlockNo,
-                    aheadEnforce
-                        ? "skipping so the network out-grows our frozen tip and the reorg reclaims"
-                            + " us"
-                        : "forging anyway (monitor)");
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    String.format(
+                        "⚒️  %sslot %d: bean tip block %d is AHEAD of the network on a PRIVATE FORK"
+                            + " (sustained delivery-drought) — %s",
+                        aheadEnforce ? "not leading " : "[ahead-fork-veto MONITOR] would skip ",
+                        aheadWallClockSlot,
+                        aheadOurBlockNo,
+                        aheadEnforce
+                            ? "skipping so the network out-grows our frozen tip and the reorg reclaims"
+                                + " us"
+                            : "forging anyway (monitor)"));
               }
               if (aheadEnforce) {
                 return false;
@@ -1376,11 +1404,13 @@ final class ProducerWiring {
             long enactedMajor = Enact.protocolVersionOf(servedPParams.get()).major();
             if (refuseForgeForEnactedMajor(enactedMajor)) {
               if (warnedTooOld.compareAndSet(false, true)) {
-                System.err.printf(
-                    "⚒️  not forging: enacted protocol major %d exceeds bean's forgeable %d — bean"
-                        + " is too old for this era; upgrade bean (refusing rather than forging"
-                        + " invalid blocks)%n",
-                    enactedMajor, Era.highestForgeableProtocolMajor());
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    String.format(
+                        "⚒️  not forging: enacted protocol major %d exceeds bean's forgeable %d — bean"
+                            + " is too old for this era; upgrade bean (refusing rather than forging"
+                            + " invalid blocks)",
+                        enactedMajor, Era.highestForgeableProtocolMajor()));
               }
               return false;
             }
@@ -1405,17 +1435,21 @@ final class ProducerWiring {
           boolean firstWarn = !hx.equals(warnedDivergentTip.getAndSet(hx));
           if (enforce) {
             if (firstWarn) {
-              System.err.printf(
-                  "⚒️  not forging: tip %s… failed bean's header validation (enforce)%n",
-                  hx.substring(0, Math.min(16, hx.length())));
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  String.format(
+                      "⚒️  not forging: tip %s… failed bean's header validation (enforce)",
+                      hx.substring(0, Math.min(16, hx.length()))));
             }
             return false;
           }
           if (firstWarn) {
-            System.err.printf(
-                "⚒️  WARNING: forging on tip %s… that bean's header validation flagged"
-                    + " (monitor mode; --enforce-validation to skip such tips)%n",
-                hx.substring(0, Math.min(16, hx.length())));
+            LOG.log(
+                System.Logger.Level.WARNING,
+                String.format(
+                    "⚒️  WARNING: forging on tip %s… that bean's header validation flagged"
+                        + " (monitor mode; --enforce-validation to skip such tips)",
+                    hx.substring(0, Math.min(16, hx.length()))));
           }
           return true;
         };
@@ -1484,17 +1518,21 @@ final class ProducerWiring {
                       following,
                       tipEvents);
               if (!r.shouldForge()) {
-                System.err.printf(
-                    "⚒️  [forge-veto] leader slot %d: tip too stale, skipped after %dms"
-                        + " (would be a born-orphan)%n",
-                    leaderSlot, r.waitedMillis());
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    String.format(
+                        "⚒️  [forge-veto] leader slot %d: tip too stale, skipped after %dms"
+                            + " (would be a born-orphan)",
+                        leaderSlot, r.waitedMillis()));
                 return ForgeLoop.Verdict.skip();
               }
               if (r.waitedMillis() > 5) {
-                System.err.printf(
-                    "⚒️  [forge-veto] leader slot %d: forged late after %dms wait for a fresh"
-                        + " tip%n",
-                    leaderSlot, r.waitedMillis());
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    String.format(
+                        "⚒️  [forge-veto] leader slot %d: forged late after %dms wait for a fresh"
+                            + " tip",
+                        leaderSlot, r.waitedMillis()));
               }
               return ForgeLoop.Verdict.forgeOn(chainDb.tip());
             };
@@ -1512,11 +1550,13 @@ final class ProducerWiring {
             : (leaderSlot, tip) -> {
               if (preForgeReorg.forgeShouldDeferToNetworkBranch()) {
                 long ourTipBlk = tip.map(b -> b.blockNo()).orElse(-1L);
-                System.err.printf(
-                    "⏭️  [pre-forge #171] leader slot %d: tip block %d is a private fork (the"
-                        + " follow loop has a competing network branch buffered) — SKIP; we forge"
-                        + " on the network tip once it adopts%n",
-                    leaderSlot, ourTipBlk);
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    String.format(
+                        "⏭️  [pre-forge #171] leader slot %d: tip block %d is a private fork (the"
+                            + " follow loop has a competing network branch buffered) — SKIP; we forge"
+                            + " on the network tip once it adopts",
+                        leaderSlot, ourTipBlk));
                 return ForgeLoop.Verdict.skip(); // defer to the follow loop's reorg
               }
               return ForgeLoop.Verdict.forgeOn(tip); // on the network tip — forge normally
@@ -1609,15 +1649,17 @@ final class ProducerWiring {
       // (now-unused) self-maintained fallback. Without an override (legacy all-bean devnet) it
       // still
       // self-maintains the neutral nonce. Say which, so the log is honest about the forge η.
-      System.out.printf(
-          "⚒️  --producer: from-genesis consensus seed (epoch 0, η=%s, epochLength %d,"
-              + " f %s, stabilityWindow %d) — no snapshot%n",
-          overrideEpochNonce != null
-              ? "NETWORK nonce folded from the local chain (#119)"
-              : "neutral",
-          shelleyGenesis.get().epochLength(),
-          forgeActiveSlotCoeff,
-          forgeStabilityWindow);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "⚒️  --producer: from-genesis consensus seed (epoch 0, η=%s, epochLength %d,"
+                  + " f %s, stabilityWindow %d) — no snapshot",
+              overrideEpochNonce != null
+                  ? "NETWORK nonce folded from the local chain (#119)"
+                  : "neutral",
+              shelleyGenesis.get().epochLength(),
+              forgeActiveSlotCoeff,
+              forgeStabilityWindow));
       // Genesis bootstrap (multi-bean devnet): break the η chicken-and-egg. On the multi-peer path
       // the producer forges with overrideEpochNonce (the LiveEpochNonce), which MultiPeerFollower
       // fills only on a chain ADOPTION — but at genesis no peer has forged yet, so there is no
@@ -1633,10 +1675,12 @@ final class ProducerWiring {
         boolean seeded =
             live.seedIfUnset(seedEpoch, seedNonces.epoch().value(), seedNonces.epoch().value());
         if (seeded) {
-          System.out.printf(
-              "⚒️  --producer: seeded genesis epoch %d η (neutral) into the multi-peer η feed —"
-                  + " breaks the no-block bootstrap deadlock%n",
-              seedEpoch);
+          LOG.log(
+              System.Logger.Level.INFO,
+              String.format(
+                  "⚒️  --producer: seeded genesis epoch %d η (neutral) into the multi-peer η feed —"
+                      + " breaks the no-block bootstrap deadlock",
+                  seedEpoch));
         }
       }
     }
@@ -1754,7 +1798,9 @@ final class ProducerWiring {
                 mempool.remove(confirmed, forged.slot());
                 int drained = before - mempool.size();
                 if (drained > 0) {
-                  System.out.printf("⚒️  block %d carried %d tx(s)%n", forged.blockNo(), drained);
+                  LOG.log(
+                      System.Logger.Level.INFO,
+                      String.format("⚒️  block %d carried %d tx(s)", forged.blockNo(), drained));
                 }
               }
               // WP6: the EB is now forged + announced INSIDE the RB forge (the ForgeLoop's
@@ -1833,9 +1879,11 @@ final class ProducerWiring {
         // bit-identical to the live one.
         scheduleVrfSecretKeys.add(keys.vrfSecretKey());
         scheduleSigmas.add(memoizedSigma);
-        System.out.printf(
-            "⚒️  --producer: forging as the pool in %s (id %s…, protocol major %d)%n",
-            keysDir, beanPoolId.substring(0, Math.min(16, beanPoolId.length())), protocolMajor);
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "⚒️  --producer: forging as the pool in %s (id %s…, protocol major %d)",
+                keysDir, beanPoolId.substring(0, Math.min(16, beanPoolId.length())), protocolMajor));
         started++;
       } catch (Exception e) {
         LOG.log(System.Logger.Level.WARNING, "--producer: pool in " + keysDir + " disabled: " + e);
@@ -1845,7 +1893,9 @@ final class ProducerWiring {
       LOG.log(System.Logger.Level.WARNING, "--producer disabled: no pools could be started");
     } else {
       if (started > 1) {
-        System.out.printf("⚒️  --producer: %d pools forging on the shared chain%n", started);
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format("⚒️  --producer: %d pools forging on the shared chain", started));
       }
       // #75: the precomputed leadership schedule the shared thread consults each slot — so the
       // elected pool forges without waiting for the other ~19 pools' VRF leader checks (the ~7-20
@@ -2019,23 +2069,29 @@ final class ProducerWiring {
                   String tag = pid.substring(0, Math.min(12, pid.length()));
                   Long prev = last.put(pid, stake);
                   if (prev != null && stake < prev) {
-                    System.out.printf(
-                        "[σ-watch] DROP pool %s… live stake %d → %d (delegators=%d, registered=%b)"
-                            + " at tip slot %d%n",
-                        tag, prev, stake, cnt, reg, tipSlot);
+                    LOG.log(
+                        System.Logger.Level.INFO,
+                        String.format(
+                            "[σ-watch] DROP pool %s… live stake %d → %d (delegators=%d, registered=%b)"
+                                + " at tip slot %d",
+                            tag, prev, stake, cnt, reg, tipSlot));
                   }
                   // The σ=0 symptom is delegated stake present but VRF key absent (distributionOf
                   // drops such a pool). Log it the moment it holds — the precise root-cause signal.
                   if (stake > 0 && !reg) {
-                    System.out.printf(
-                        "[σ-watch] UNREGISTERED pool %s… liveStake=%d (delegators=%d) but NO VRF"
-                            + " key → σ=0 at tip slot %d%n",
-                        tag, stake, cnt, tipSlot);
+                    LOG.log(
+                        System.Logger.Level.INFO,
+                        String.format(
+                            "[σ-watch] UNREGISTERED pool %s… liveStake=%d (delegators=%d) but NO VRF"
+                                + " key → σ=0 at tip slot %d",
+                            tag, stake, cnt, tipSlot));
                   }
                   if (fullDump) {
-                    System.out.printf(
-                        "[σ-watch] pool %s… liveStake=%d delegators=%d registered=%b (tip %d)%n",
-                        tag, stake, cnt, reg, tipSlot);
+                    LOG.log(
+                        System.Logger.Level.INFO,
+                        String.format(
+                            "[σ-watch] pool %s… liveStake=%d delegators=%d registered=%b (tip %d)",
+                            tag, stake, cnt, reg, tipSlot));
                   }
                 }
               }

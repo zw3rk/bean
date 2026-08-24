@@ -412,11 +412,13 @@ public final class HeaderMonitor {
       implausibleSlots++;
       if (!loggedImplausibleSlot) {
         loggedImplausibleSlot = true;
-        System.err.printf(
-            "[hdrmon] refusing header at implausible slot %d (last folded %d) without examining it —"
-                + " no conforming peer can produce it, and evolving the nonce to its epoch would"
-                + " corrupt η (BEAN-AR-20260818-01); logged once, counted thereafter%n",
-            slot, lastFoldedSlot);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[hdrmon] refusing header at implausible slot %d (last folded %d) without examining it —"
+                    + " no conforming peer can produce it, and evolving the nonce to its epoch would"
+                    + " corrupt η (BEAN-AR-20260818-01); logged once, counted thereafter",
+                slot, lastFoldedSlot));
       }
       return false;
     }
@@ -454,10 +456,12 @@ public final class HeaderMonitor {
     // hard fork whose new rules bean's frozen validation may predate. Logged once per new major.
     if (protocolMajor > maxProtocolMajor) {
       if (maxProtocolMajor >= 0) {
-        System.out.printf(
-            "[hdrmon] protocol version advanced %d → %d at slot %d — re-check bean's header/ledger"
-                + " rule coverage for the new protocol version (CONS-10)%n",
-            maxProtocolMajor, protocolMajor, slot);
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "[hdrmon] protocol version advanced %d → %d at slot %d — re-check bean's header/ledger"
+                    + " rule coverage for the new protocol version (CONS-10)",
+                maxProtocolMajor, protocolMajor, slot));
       }
       maxProtocolMajor = protocolMajor;
     }
@@ -471,11 +475,13 @@ public final class HeaderMonitor {
     // the enacted version from the ledger, deferred here. (An earlier version flagged this as a
     // divergence; on Preview, which signals PV12 over enacted PV11, that was a false positive.)
     if (protocolMajor > MAX_SUPPORTED_PROTOCOL_MAJOR && futureProtocolVersions == 0) {
-      System.out.printf(
-          "[hdrmon] note: headers signal protocol version %d (> bean's supported %d) at slot %d —"
-              + " hard-fork signalling; not a divergence while the ENACTED version stays supported"
-              + " (CONS-10)%n",
-          protocolMajor, MAX_SUPPORTED_PROTOCOL_MAJOR, slot);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "[hdrmon] note: headers signal protocol version %d (> bean's supported %d) at slot %d —"
+                  + " hard-fork signalling; not a divergence while the ENACTED version stays supported"
+                  + " (CONS-10)",
+              protocolMajor, MAX_SUPPORTED_PROTOCOL_MAJOR, slot));
     }
     if (protocolMajor > MAX_SUPPORTED_PROTOCOL_MAJOR) {
       futureProtocolVersions++;
@@ -508,10 +514,12 @@ public final class HeaderMonitor {
         // A bad opcert counter is also a header the producer must not build on (G3 enforce-prep) —
         // record its hash, the same as a crypto/leadership failure.
         flagDivergentHeader(raw);
-        System.err.printf(
-            "[hdrmon] DIVERGENCE (opcert counter): issuer %s at slot %d has counter %d, expected"
-                + " %d..%d — a replayed/stale or skipped KES key the network rejects (CONS-5)%n",
-            issuerHex, slot, opcertCounter, m, m + 1);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[hdrmon] DIVERGENCE (opcert counter): issuer %s at slot %d has counter %d, expected"
+                    + " %d..%d — a replayed/stale or skipped KES key the network rejects (CONS-5)",
+                issuerHex, slot, opcertCounter, m, m + 1));
         if (enforce) {
           // BEAN-AR-20260818-09: this header is refused and never folded — unwind the epoch tick.
           nonces = preTickNonces;
@@ -568,11 +576,13 @@ public final class HeaderMonitor {
           && liveDistribution.isEmpty()
           && !loggedDeferredLeadership) {
         loggedDeferredLeadership = true;
-        System.out.printf(
-            "[hdrmon] past the snapshot epoch %d (now %d): verifying ocert/KES/VRF with the evolved"
-                + " nonce; leadership threshold deferred until the per-epoch stake distribution is"
-                + " maintained%n",
-            snapshotEpoch, currentEpoch);
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "[hdrmon] past the snapshot epoch %d (now %d): verifying ocert/KES/VRF with the evolved"
+                    + " nonce; leadership threshold deferred until the per-epoch stake distribution is"
+                    + " maintained",
+                snapshotEpoch, currentEpoch));
       }
       ok =
           headerCheck.verify(
@@ -588,10 +598,12 @@ public final class HeaderMonitor {
     if (!ok) {
       divergences++;
       flagDivergentHeader(raw);
-      System.err.printf(
-          "[hdrmon] DIVERGENCE: header at slot %d (epoch %d%s) failed Praos header validation that"
-              + " the network accepted — investigate before enforce mode%n",
-          slot, currentEpoch, stake != null ? ", leadership checked" : ", crypto-only");
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[hdrmon] DIVERGENCE: header at slot %d (epoch %d%s) failed Praos header validation that"
+                  + " the network accepted — investigate before enforce mode",
+              slot, currentEpoch, stake != null ? ", leadership checked" : ", crypto-only"));
       if (enforce) {
         // BEAN-AR-20260818-09: this header is refused and never folded — unwind the epoch tick
         // before leaving, so a rejected header cannot leave η permanently ahead of the chain. The
@@ -776,9 +788,11 @@ public final class HeaderMonitor {
       PraosNonces expected =
           SnapshotLoader.loadNonces(Files.readAllBytes(Path.of(nonceVerifyStateFile)));
       PraosNonces got = nonces;
-      System.out.printf(
-          "[hdrmon] NONCE-VERIFY at slot %d vs %s (per-block η evolution vs the node):%n",
-          slot, nonceVerifyStateFile);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "[hdrmon] NONCE-VERIFY at slot %d vs %s (per-block η evolution vs the node):",
+              slot, nonceVerifyStateFile));
       cmpNonce("epoch", expected.epoch(), got.epoch());
       cmpNonce("evolving", expected.evolving(), got.evolving());
       cmpNonce("candidate", expected.candidate(), got.candidate());
@@ -791,12 +805,14 @@ public final class HeaderMonitor {
 
   private static void cmpNonce(String name, Nonce expected, Nonce got) {
     boolean match = Arrays.equals(expected.value(), got.value());
-    System.out.printf(
-        "  %-15s %-8s expected=%s got=%s%n",
-        name,
-        match ? "MATCH" : "MISMATCH",
-        HexFormat.of().formatHex(expected.value()),
-        HexFormat.of().formatHex(got.value()));
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "  %-15s %-8s expected=%s got=%s",
+            name,
+            match ? "MATCH" : "MISMATCH",
+            HexFormat.of().formatHex(expected.value()),
+            HexFormat.of().formatHex(got.value())));
   }
 
   /** The maintained Praos nonces (epoch/evolving/candidate/lab/lastEpochBlock) — for tests. */

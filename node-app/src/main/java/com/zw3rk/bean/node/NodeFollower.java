@@ -583,11 +583,13 @@ public final class NodeFollower {
             // view.
             // With the live point this no longer fires on every catch-up reconnect — only on a real
             // gap.
-            System.err.printf(
-                "⚠ resume: UTxO overlay (slot %d) is behind the chain store (slot %d); re-following"
-                    + " from the overlay point to rebuild the UTxO view — no gap"
-                    + " (see lode/postmortem/2026-06-12-node-restart-overlay-gap.md).%n",
-                overlayPoint.slotNo(), chainDbTip.slotNo());
+            LOG.log(
+                System.Logger.Level.WARNING,
+                String.format(
+                    "⚠ resume: UTxO overlay (slot %d) is behind the chain store (slot %d); re-following"
+                        + " from the overlay point to rebuild the UTxO view — no gap"
+                        + " (see lode/postmortem/2026-06-12-node-restart-overlay-gap.md).",
+                    overlayPoint.slotNo(), chainDbTip.slotNo()));
           }
           // #74 — the OTHER divergence: the overlay raced AHEAD of the durable chain-store tip. On
           // a
@@ -629,14 +631,16 @@ public final class NodeFollower {
                     .message());
             boolean healed =
                 ledger.realignTo(new LedgerPoint(chainDbTip.slotNo(), chainDbTip.hash()));
-            System.err.printf(
-                healed
-                    ? "↻ UTxO overlay realigned to slot %d — the (%d, %d] window will be re-applied"
-                        + " (gapped view healed in place; no wipe/re-sync needed).%n"
-                    : "  UTxO overlay already at/behind slot %d — nothing to realign.%n",
-                chainDbTip.slotNo(),
-                chainDbTip.slotNo(),
-                overlayPoint.slotNo());
+            LOG.log(
+                System.Logger.Level.WARNING,
+                String.format(
+                    healed
+                        ? "↻ UTxO overlay realigned to slot %d — the (%d, %d] window will be re-applied"
+                            + " (gapped view healed in place; no wipe/re-sync needed)."
+                        : "  UTxO overlay already at/behind slot %d — nothing to realign.",
+                    chainDbTip.slotNo(),
+                    chainDbTip.slotNo(),
+                    overlayPoint.slotNo()));
             // Recompute the resume after the realign: the overlay is now at the chain-store tip, so
             // resumeStart yields that tip and the window is re-followed forward (no gap).
             overlayApplied = ledger.appliedPoint();
@@ -646,12 +650,14 @@ public final class NodeFollower {
           // Resume diagnostic: where this connection picks up, and why. "live@" means the overlay's
           // live applied point drove it (forward resume); "cold@" means the startup snapshot point
           // (a cold start). Lets an operator see that a reconnect resumes forward, not rewinds.
-          System.err.printf(
-              "▶ follow: resuming from %s (overlay %s%d, chain store %s)%n",
-              start.isOrigin() ? "origin" : "slot " + start.slotNo(),
-              overlayApplied.isPresent() ? "live@" : "cold@",
-              overlayPoint == null ? -1 : overlayPoint.slotNo(),
-              chainDbTip == null ? "empty" : "slot " + chainDbTip.slotNo());
+          LOG.log(
+              System.Logger.Level.WARNING,
+              String.format(
+                  "▶ follow: resuming from %s (overlay %s%d, chain store %s)",
+                  start.isOrigin() ? "origin" : "slot " + start.slotNo(),
+                  overlayApplied.isPresent() ? "live@" : "cold@",
+                  overlayPoint == null ? -1 : overlayPoint.slotNo(),
+                  chainDbTip == null ? "empty" : "slot " + chainDbTip.slotNo()));
           // The cross-restart overlay reconciliation above has now had its one chance; every later
           // (in-process) reconnect resumes purely from the live overlay point and never rewinds it.
           firstConnection = false;
@@ -872,13 +878,15 @@ public final class NodeFollower {
           // fix) and how long the peer kept us — a short-lived connection that carried many blocks
           // points at a relay rate-limit / connection cap; the mux ingress log above carries the
           // concrete socket cause (reset / broken pipe / EOF).
-          System.err.printf(
-              "node follower connection ended after %d ms / %d block(s) this connection;"
-                  + " reconnecting in %d ms: %s%n",
-              (System.nanoTime() - connStartNanos) / 1_000_000L,
-              blocksThisConnection,
-              reconnectBackoffMillis,
-              disconnect);
+          LOG.log(
+              System.Logger.Level.WARNING,
+              String.format(
+                  "node follower connection ended after %d ms / %d block(s) this connection;"
+                      + " reconnecting in %d ms: %s",
+                  (System.nanoTime() - connStartNanos) / 1_000_000L,
+                  blocksThisConnection,
+                  reconnectBackoffMillis,
+                  disconnect));
           disconnect.printStackTrace(System.err); // full trace for an unexpected (non-drop) failure
           sleep(reconnectBackoffMillis); // transient failure: reconnect after a backoff
         } finally {
@@ -1001,17 +1009,21 @@ public final class NodeFollower {
       ForgeTelemetrySink followLog, long blockNo, long slot, int bytes) {
     followLog.submit(
         () ->
-            System.out.printf(
-                "⛓  followed block %d at slot %d (%d bytes)%n", blockNo, slot, bytes));
+            LOG.log(
+                System.Logger.Level.INFO,
+                String.format(
+                    "⛓  followed block %d at slot %d (%d bytes)", blockNo, slot, bytes)));
   }
 
   /** PERF-14: as {@link #emitFollowedBlockLog}, for the #170 single-peer reorg-adopt line. */
   static void emitReorgAdoptedLog(ForgeTelemetrySink followLog, long blockNo, long slot) {
     followLog.submit(
         () ->
-            System.out.printf(
-                "⤳  reorg: adopted network block %d at slot %d off our forked tip (#170)%n",
-                blockNo, slot));
+            LOG.log(
+                System.Logger.Level.INFO,
+                String.format(
+                    "⤳  reorg: adopted network block %d at slot %d off our forked tip (#170)",
+                    blockNo, slot)));
   }
 
   /**
