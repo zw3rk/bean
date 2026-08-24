@@ -232,23 +232,9 @@ public final class MuxChannel {
    * item. Throws {@link MuxException} if the channel closes first.
    */
   public <T> T receive(CborDecoder<T> decoder) {
-    lock.lock();
-    try {
-      while (true) {
-        Object message = attemptDecode(decoder);
-        if (message != INCOMPLETE) {
-          @SuppressWarnings("unchecked")
-          T typed = (T) message;
-          return typed;
-        }
-        if (closed) {
-          throw MuxException.channelClosed(protocolId);
-        }
-        more.awaitUninterruptibly();
-      }
-    } finally {
-      lock.unlock();
-    }
+    @SuppressWarnings("unchecked")
+    T typed = (T) awaitComplete(decoder);
+    return typed;
   }
 
   /** Sentinel returned by {@link #attemptDecode} / {@link #attemptItem} when nothing is ready. */
@@ -293,6 +279,87 @@ public final class MuxChannel {
     readPos = frameEnd;
     compact(); // re-bases the framing cursor at the new readPos
     return out;
+  }
+
+  /**
+   * Shared blocking-wait loop behind the untimed {@link #receive(CborDecoder)} and {@link
+   * #receiveItem()}: repeatedly runs the reassembly step — {@link #attemptDecode} when {@code
+   * decoderOrNull} is non-null, else {@link #attemptItem} — until it produces a complete
+   * message/item, throwing if the channel closes first.
+   *
+   * @throws MuxException if the channel closes before a complete message/item arrives
+   */
+  private Object awaitComplete(CborDecoder<?> decoderOrNull) {
+    lock.lock();
+    try {
+      while (true) {
+        Object r = (decoderOrNull != null) ? attemptDecode(decoderOrNull) : attemptItem();
+        if (r != INCOMPLETE) {
+          return r;
+        }
+        if (closed) {
+          throw MuxException.channelClosed(protocolId);
+        }
+        more.awaitUninterruptibly();
+      }
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /**
+   * Shared blocking-wait loop behind the timed {@link #receive(CborDecoder, long)} and {@link
+   * #receiveItem(long)}: as {@link #awaitComplete(CborDecoder)}, but bounded by an absolute
+   * deadline {@code timeoutNanos} from now instead of waiting forever. Caller must have already
+   * excluded {@code timeoutNanos <= 0}.
+   *
+   * @throws MuxException if the channel closes first, or no complete message/item arrives in time
+   */
+  private Object awaitComplete(CborDecoder<?> decoderOrNull, long timeoutNanos) {
+    boolean interrupted = false;
+    lock.lock();
+    try {
+      // Absolute deadline against the monotonic clock: re-arm the wait with the remaining budget on
+      // every spurious wakeup / partial delivery, so the total wait is bounded by timeoutNanos.
+      long deadline = System.nanoTime() + timeoutNanos;
+      while (true) {
+        Object r = (decoderOrNull != null) ? attemptDecode(decoderOrNull) : attemptItem();
+        if (r != INCOMPLETE) {
+          return r;
+        }
+        if (closed) {
+          throw MuxException.channelClosed(protocolId);
+        }
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) {
+          throw new MuxException(
+              "mux channel "
+                  + protocolId
+                  + " "
+                  + (decoderOrNull != null ? "receive" : "receiveItem")
+                  + " timed out after "
+                  + (timeoutNanos / 1_000_000L)
+                  + "ms with no complete inbound "
+                  + (decoderOrNull != null ? "message" : "item")
+                  + " (unresponsive peer)");
+        }
+        // Wait up to the remaining budget. We recompute the remaining time from the absolute
+        // deadline on the next loop iteration, so this tolerates both spurious wakeups and a short
+        // interrupted wait — the deadline check above is the sole exit. The blocking receive() is
+        // uninterruptible by contract; we preserve that here by remembering an interrupt and
+        // restoring it once on return (clearing it for the wait keeps awaitNanos from spinning).
+        try {
+          more.awaitNanos(remaining);
+        } catch (InterruptedException ignored) {
+          interrupted = true;
+        }
+      }
+    } finally {
+      lock.unlock();
+      if (interrupted) {
+        Thread.currentThread().interrupt();
+      }
+    }
   }
 
   /**
@@ -353,48 +420,9 @@ public final class MuxChannel {
     if (timeoutNanos <= 0) {
       return receive(decoder);
     }
-    boolean interrupted = false;
-    lock.lock();
-    try {
-      // Absolute deadline against the monotonic clock: re-arm the wait with the remaining budget on
-      // every spurious wakeup / partial delivery, so the total wait is bounded by timeoutNanos.
-      long deadline = System.nanoTime() + timeoutNanos;
-      while (true) {
-        Object message = attemptDecode(decoder);
-        if (message != INCOMPLETE) {
-          @SuppressWarnings("unchecked")
-          T typed = (T) message;
-          return typed;
-        }
-        if (closed) {
-          throw MuxException.channelClosed(protocolId);
-        }
-        long remaining = deadline - System.nanoTime();
-        if (remaining <= 0) {
-          throw new MuxException(
-              "mux channel "
-                  + protocolId
-                  + " receive timed out after "
-                  + (timeoutNanos / 1_000_000L)
-                  + "ms with no complete inbound message (unresponsive peer)");
-        }
-        // Wait up to the remaining budget. We recompute the remaining time from the absolute
-        // deadline on the next loop iteration, so this tolerates both spurious wakeups and a short
-        // interrupted wait — the deadline check above is the sole exit. The blocking receive() is
-        // uninterruptible by contract; we preserve that here by remembering an interrupt and
-        // restoring it once on return (clearing it for the wait keeps awaitNanos from spinning).
-        try {
-          more.awaitNanos(remaining);
-        } catch (InterruptedException ignored) {
-          interrupted = true;
-        }
-      }
-    } finally {
-      lock.unlock();
-      if (interrupted) {
-        Thread.currentThread().interrupt();
-      }
-    }
+    @SuppressWarnings("unchecked")
+    T typed = (T) awaitComplete(decoder, timeoutNanos);
+    return typed;
   }
 
   // Called by the mux ingress thread.
@@ -429,21 +457,7 @@ public final class MuxChannel {
    * its own lenient codec. Throws {@link MuxException} if the channel closes first.
    */
   public byte[] receiveItem() {
-    lock.lock();
-    try {
-      while (true) {
-        Object item = attemptItem();
-        if (item != INCOMPLETE) {
-          return (byte[]) item;
-        }
-        if (closed) {
-          throw MuxException.channelClosed(protocolId);
-        }
-        more.awaitUninterruptibly();
-      }
-    } finally {
-      lock.unlock();
-    }
+    return (byte[]) awaitComplete(null);
   }
 
   /**
@@ -458,39 +472,7 @@ public final class MuxChannel {
     if (timeoutNanos <= 0) {
       return receiveItem();
     }
-    boolean interrupted = false;
-    lock.lock();
-    try {
-      long deadline = System.nanoTime() + timeoutNanos;
-      while (true) {
-        Object item = attemptItem();
-        if (item != INCOMPLETE) {
-          return (byte[]) item;
-        }
-        if (closed) {
-          throw MuxException.channelClosed(protocolId);
-        }
-        long remaining = deadline - System.nanoTime();
-        if (remaining <= 0) {
-          throw new MuxException(
-              "mux channel "
-                  + protocolId
-                  + " receiveItem timed out after "
-                  + (timeoutNanos / 1_000_000L)
-                  + "ms with no complete inbound item (unresponsive peer)");
-        }
-        try {
-          more.awaitNanos(remaining);
-        } catch (InterruptedException ignored) {
-          interrupted = true;
-        }
-      }
-    } finally {
-      lock.unlock();
-      if (interrupted) {
-        Thread.currentThread().interrupt();
-      }
-    }
+    return (byte[]) awaitComplete(null, timeoutNanos);
   }
 
   // ---- Incremental inbound framing (BEAN-AR-20260818-02) ---------------------------------------
