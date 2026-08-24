@@ -876,3 +876,56 @@ Read the 459-line report in full; status-checked all 55 findings vs HEAD; fixed 
   ChainExtension MAX_VALUE blockNo, candidate-anchor>maxHistory. Low priority; recorded.
 LESSON (memory): a shared-decoder consensus fix MUST be verified against every era that reuses it — the
 Conway-only green run masked a Dijkstra reject-valid.
+
+## UPDATE 33 — sixth-pass ultra-deep review (2026-08-24) verified + remediated (commits 94-99)
+Read the 404-line report in full; verified every finding first-hand at HEAD d95d5035a; fixed the genuine
+contained defects; documented the overstated/already-mitigated/design ones with evidence.
+
+FIXED (TDD, per-module suites green):
+- HIGH-13/C-C01 [crypto]: Blake2b.setBackend synchronized (parity w/ Ed25519) + both latches ->
+  AtomicBoolean. crypto 107/0.
+- HIGH-02 [ledger]: guard donation (real accept-invalid: understates conservation `produced`), fee,
+  total_collateral >=2^63. NOT pledge/cost (node accepts a nonsensical pledge -> a guard there would
+  reject-valid). HIGH-01: collectProposalScriptNeeds :578 int->long check (already neutralised by
+  Governance.fromTxBody/decodeGovAction which is long-safe; the report's Governance.java:465 claim is
+  wrong). HIGH-03: decodeBody rejects trailing bytes (defence-in-depth for public callers; internal
+  path is readRawItem-bounded). MEDIUM-01: auxDataHash/scriptDataHash reject duplicate keys. Regression
+  _sixthpass_coin_and_body_hardening (11 tests, 6 red-by-stash). ledger-conway 1339/0, dijkstra 137/0.
+- CRITICAL-01 [leios]: bound LeiosFetch (request-response) receives at 60s (mirror BlockFetch).
+  LeiosAnnounce left unbounded (blocking SUBSCRIPTION — a timeout would disconnect a healthy follower,
+  exactly like ChainSync's deliberate post-AwaitReply wait). network-protocols 795/0.
+- MEDIUM-07 [consensus]: advanceEpochTo runaway-loop backstop (MAX_EPOCH_ADVANCE=100000; a fixed small
+  cap would break long-downtime resume). consensus 577/0.
+- HIGH-09 [storage]: switchToFork restore now signals the restored tip (was a spurious RollBackward
+  stuck at the ancestor). MEDIUM-10: pruneBelow synchronized. MEDIUM-12: EbTxStore.pruneBelow verifies
+  survivor CRC before verbatim copy (else rot propagates + scan truncates the tail). storage 445/0.
+
+VERIFIED OVERSTATED / ALREADY-MITIGATED / BY-DESIGN (no change, evidence in commit bodies):
+- CRITICAL-02 (pipelined ChainSync receiveNext): ALREADY-MITIGATED by FollowStallWatchdog (both follow
+  paths; peer-ahead signal so it never disconnects a caught-up follower). A raw timeout would harm
+  healthy followers.
+- CRITICAL-03 (deferred-fsync crash 'hole'): OVERSTATED — misreads the model (recent is persisted only
+  on clean close(); a crash re-follows from durableTip; reloadVolatileFragment is fail-closed). ADR-0034,
+  ChainDbDeferredFsyncTest.
+- HIGH-04 (HeaderValidator body_size discard): fetch (FetchedBlockVerifier) is the authoritative gate;
+  selection is by VRF/blockNo, not body_size -> same outcome. Threading the param changes nothing.
+- HIGH-05 (PROXY per-IP cap waiver): REAL-BUT-NARROW — the cap runs at accept on the socket IP BEFORE
+  the PROXY parse, so the proper fix is an accept-loop refactor; and the live producer is loopback-only
+  via the reverse-SSH tunnel (not directly reachable), so it's not reachable for the current deployment.
+  Documented; needs-design (don't rush the live relay).
+- HIGH-06 (single write-watchdog thread): OVERSTATED — a 60s deadline has orders-of-magnitude slack over
+  scheduling latency; removeOnCancelPolicy keeps the queue tiny; the existing comment justifies one.
+- HIGH-07 (awaitSettled 1kHz poll): not a hot path. HIGH-08 (bloom built-not-consulted): deliberate per
+  in-code comment (wiring risks a false negative on a rotted bloom).
+- MEDIUM-03 (readLength dead/contradiction): OVERSTATED — it has 2 callers; ai==31 rejection is correct
+  (indefinite handled before it). MEDIUM-08 (ipowNonNeg linear): OVERSTATED — it IS by-squaring O(log n).
+- DM-MED-01 (junit 5.11.0-M2): keep (NOT dead — jqwik import-scope BOM; reverted in UPDATE 32).
+  HY-MED-01 (0.0.1-SNAPSHOT TSV rows): intentional lockstep-0.x placeholder, not gated.
+
+DESIGN-TRACK / CARVE-TRACK (large refactors or gated-feature completeness — deferred, consistent with
+UPDATE 31/32): HIGH-10 node-diagnostics facade, HIGH-11/12 consensus/ledger-dijkstra api->implementation
+(build-graph change needing full-graph recompile; pure encapsulation, no correctness), SOLID-CRIT-01/02
+(LedgerState/RollbackUtxoStoreSupport splits), SOLID-HIGH-01/02 (LedgerValidator/ForgeLoop), CLN-*,
+MEDIUM-13/14/15 (envelope codec / HeaderCodec / RunSink dedup), MEDIUM-02 (gov prevActionId validation —
+governance-completeness gap, gated-feature track), MEDIUM-05 (value-conservation pool-reg carve-out
+poolRegistrationCount refinement).
