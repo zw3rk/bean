@@ -101,6 +101,7 @@ import com.zw3rk.bean.storage.ChainExtension;
 import com.zw3rk.bean.storage.EbTxStore;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.RawUtxoStore;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -353,28 +354,8 @@ public final class FullNodeMain {
     // the conway genesis sits NEXT TO the shelley one as conway-genesis.json (true for the musashi
     // supervisor and the upstream testnet config); absent or unparsable leaves the lifetime
     // unseeded, the prior behaviour.
-    java.util.OptionalLong genesisGovActionLifetime = java.util.OptionalLong.empty();
-    if (shelleyGenesisFile != null) {
-      Path conwayGenesisFile = shelleyGenesisFile.resolveSibling("conway-genesis.json");
-      if (Files.isReadable(conwayGenesisFile)) {
-        try {
-          Object root =
-              com.zw3rk.bean.diagnostics.json.DiagnosticsJson.parse(
-                  Files.readString(conwayGenesisFile));
-          if (root instanceof java.util.Map<?, ?> m
-              && m.get("govActionLifetime") instanceof Number n) {
-            genesisGovActionLifetime = java.util.OptionalLong.of(n.longValue());
-            LOG.log(System.Logger.Level.WARNING, String.format(
-                "🏛️  conway-genesis: govActionLifetime=%d seeded from %s (proposal-deposit"
-                    + " tracking armed from genesis)",
-                n.longValue(), conwayGenesisFile));
-          }
-        } catch (RuntimeException e) {
-          LOG.log(System.Logger.Level.WARNING, 
-              "🏛️  conway-genesis unparsable (" + e + ") — proposal-deposit tracking stays off");
-        }
-      }
-    }
+    java.util.OptionalLong genesisGovActionLifetime =
+        loadGenesisGovActionLifetime(shelleyGenesisFile);
     Optional<ShelleyGenesis> shelleyGenesis =
         shelleyGenesisJson == null
             ? Optional.empty()
@@ -992,139 +973,30 @@ public final class FullNodeMain {
           servedSocket.toAbsolutePath(),
           servedSocket));
 
-      // Decode the snapshot's governance seed (tabled proposals + votes, committee, prev-action
-      // roots, and the pulser's pre-computed DRep/SPO stake distributions). Defensive: a decode
-      // failure disables governance enactment but never stops the node following.
-      SnapshotLedgerStateFactory.GovernanceSeed govSeed =
-          snapshotStateBytes != null && snapshotQueryState != null
-              ? NodeBootstrap.decodeGovernanceSeed(
-                  snapshotStateBytes, snapshotQueryState, network, basePoint)
-              : null;
-
-      // Keep the on-chain governance state current with the followed chain — the live inputs for
-      // the RATIFY/ENACT engine (increment 6a). Seeded from the snapshot's ConwayGovState so the
-      // proposals + votes that predate the bootstrap are present (the DRep-vote-delegation state is
-      // not needed here — the DRep stake distribution comes from the pulser snapshot, not from
-      // re-deriving delegations). The follow path folds later votes on top. Defensive (never throws
-      // out, so it cannot stall the follow loop); no precise rollback undo yet — see its Javadoc.
-      // Capture the byte-exact GovActionState meta (gasProposedIn = the block's epoch;
-      // gasExpiresAfter = gasProposedIn + govActionLifetime) for proposals tabled by FOLLOWED
-      // blocks, so GetProposals (31) can serve a post-snapshot proposal byte-exactly (residual 2).
-      // govActionLifetime is itself governance-updatable: a ParameterChange enacted between the
-      // snapshot point and a later-tabled proposal makes the snapshot value stale. So read the
-      // CURRENTLY-ENACTED lifetime each fold from the SAME authoritative served PParams CBOR the
-      // enactment engine writes through — the GovernanceEnactor's `enact` consumer updates
-      // snapshotQueryState, and protocolParametersCbor() returns the live effective pparams (not a
-      // frozen snapshot value, and not a parallel pparams source). cardano-ledger Gov.addAction:
-      // gasExpiresAfter = currentEpoch + (pp ^. ppGovActionLifetimeL), where pp is the CURRENT
-      // enacted params at the action.
-      final EpochSchedule govEpochs = EpochSchedule.forNetwork(network);
+      GovernanceWiring govWiring =
+          buildGovernance(
+              snapshotStateBytes,
+              snapshotQueryState,
+              network,
+              basePoint,
+              sigmaResume,
+              snapshotUtxo,
+              ledgerResume,
+              blockValidator,
+              mempool);
+      SnapshotLedgerStateFactory.GovernanceSeed govSeed = govWiring.govSeed();
+      GovernanceTracker governanceTracker = govWiring.governanceTracker();
+      ProtocolVersionEnactor pvEnactor = govWiring.pvEnactor();
+      GovernanceEnactor govEnactor = govWiring.govEnactor();
+      final EpochSchedule govEpochs = govWiring.govEpochs();
       final java.util.function.LongSupplier liveGovActionLifetime =
-          snapshotQueryState != null
-              ? () ->
-                  SnapshotLoader.loadGovActionLifetime(snapshotQueryState.protocolParametersCbor())
-              : () -> -1L;
-      // Seed the vote-delegation state from the snapshot DState (staker → DRep) so
-      // GetFilteredVoteDelegatees (28) reflects delegations made BEFORE the snapshot point, not
-      // just
-      // the ones the live fold accumulates — matching what a stock node serves from accountsMap.
-      VoteDelegationState seedVoteDelegation = VoteDelegationState.EMPTY;
-      if (snapshotStateBytes != null) {
-        try {
-          seedVoteDelegation =
-              VoteDelegationState.ofDelegations(
-                  SnapshotLoader.loadVoteDelegations(snapshotStateBytes));
-        } catch (RuntimeException e) {
-          LOG.log(System.Logger.Level.WARNING, 
-              "snapshot vote-delegations unavailable (GetFilteredVoteDelegatees seeds empty): "
-                  + e);
-        }
-      }
-      // #157 WP-C: on a TRUST resume seed the live governance tracker from the checkpoint's decoded
-      // GovState + VoteDelegationState (at settledPoint) instead of the snapshot seed, so gov
-      // resumes
-      // in lockstep with σ/UTxO/η and the follow folds only (settledPoint, tip] on top. Same slot→
-      // epoch + live-lifetime meta-capture wiring as the snapshot path. Otherwise: the snapshot
-      // seed.
-      GovernanceTracker governanceTracker;
-      if (sigmaResume && snapshotUtxo != null) {
-        var gc = LedgerCheckpointResume.restoreGovernance(ledgerResume.get());
-        governanceTracker =
-            new GovernanceTracker(
-                gc.gov(), gc.voteDelegation(), govEpochs::epochOf, liveGovActionLifetime);
-        LOG.log(System.Logger.Level.INFO, String.format(
-            "↻ #157 TRUST resume: governance state restored from the checkpoint (%d tabled"
-                + " proposals, %d vote-delegations)",
-            gc.gov().tabledProposals().size(), gc.voteDelegation().delegations().size()));
-      } else {
-        governanceTracker =
-            snapshotUtxo != null
-                ? (govSeed != null
-                    ? new GovernanceTracker(
-                        govSeed.seed().govState(),
-                        seedVoteDelegation,
-                        govEpochs::epochOf,
-                        liveGovActionLifetime)
-                    : new GovernanceTracker())
-                : null;
-      }
-
-      // Keep the served pparams' protocol version current with the followed chain (increment 6
-      // step 3): when a followed Conway header's protocol version differs from the served one,
-      // enact
-      // the bump into the served pparams — exact, no vote tally. Only with a served snapshot state.
-      ProtocolVersionEnactor pvEnactor =
-          snapshotQueryState != null
-              ? new ProtocolVersionEnactor(snapshotQueryState::protocolParametersCbor)
-              : null;
-
-      // Drive RATIFY/ENACT at the first epoch boundary (increment 6 step 5/the epoch trigger): run
-      // the full vote tally over the live gov-state + the snapshot's distributions and write any
-      // enacted pparams (incl. a ratified ParameterChange's cost model) to the served state.
-      // Engaged
-      // only when the per-network epoch schedule self-checks against the snapshot; composes with
-      // the
-      // header-driven pvEnactor (both write the served pparams). See GovernanceEnactor.
-      // Apply an enacted ParameterChange to ALL pparams consumers, not just the N2C-served copy:
-      // the block validator and the mempool would otherwise keep validating against the snapshot's
-      // frozen pparams (e.g. a govActionDeposit the network has since changed via governance →
-      // ProposalDepositIncorrect false-reject → an enforce-mode follower halts). Final locals so
-      // the
-      // enact consumer can capture them (blockValidator is reassigned above, so not effectively
-      // final); either may be null when no snapshot/validation is wired.
+          govWiring.liveGovActionLifetime();
+      VoteDelegationState seedVoteDelegation = govWiring.seedVoteDelegation();
+      // The RatifyMonitor block below still captures these copies in its enact/refresh lambdas;
+      // blockValidator is reassigned above, so not effectively final — keep the final copies here
+      // (the same values buildGovernance captured for its own enact consumer).
       final BlockValidator blockValidatorForEnact = blockValidator;
       final Mempool mempoolForEnact = mempool;
-      GovernanceEnactor govEnactor =
-          govSeed != null && governanceTracker != null
-              ? GovernanceEnactor.pointAware(
-                  govSeed.epochs(),
-                  govSeed.bootstrapEpoch(),
-                  govSeed.seed(),
-                  govSeed.committeeHotAuthorizations(),
-                  govSeed.committeeMinSize(),
-                  governanceTracker::govState,
-                  snapshotQueryState::protocolParametersCbor,
-                  (effectiveEpoch, pp) -> {
-                    snapshotQueryState.enact(pp); // N2C-served pparams (GetCurrentPParams)
-                    ProtocolParams enacted = SnapshotLoader.protocolParamsFromArray(pp);
-                    if (blockValidatorForEnact != null) {
-                      blockValidatorForEnact.refreshProtocolParams(
-                          effectiveEpoch, enacted); // phase-1 validation + fork history
-                    }
-                    if (mempoolForEnact != null) {
-                      mempoolForEnact.setProtocolParams(enacted); // mempool admission
-                    }
-                  })
-              : null;
-      if (govSeed != null) {
-        LOG.log(System.Logger.Level.INFO, String.format(
-            "⚖️  governance enactment armed for the epoch %d boundary (committee %d members,"
-                + " %d DReps, %d pools in the ratification distributions)",
-            govSeed.bootstrapEpoch() + 1,
-            govSeed.seed().committeeMembers().size(),
-            govSeed.seed().dRepDistribution().perDRep().size(),
-            govSeed.seed().poolStakes().size()));
-      }
 
       // Plan 1b/1c: keep the live cert/stake/pool state, per-epoch pool distribution, and
       // pots/rewards current with the followed chain — seeded from the snapshot. This is the source
@@ -1246,79 +1118,8 @@ public final class FullNodeMain {
       // the
       // from-genesis path only — a snapshot-bootstrapped tracker is seeded near the tip already.
       if (snapshotStateBytes == null && shelleyGenesis.isPresent() && ledgerStateTracker != null) {
-        // #193: fold EB-carried certs the RB-only replay would miss, resolved from the durable
-        // sidecar (populated by the live persist-through below on prior runs). Empty on a cold boot
-        // or a non-Leios net (ebTxStore == null) ⇒ behaviour-identical to the historical RB-only
-        // 2-arg rebuild. This is the boot-path seam FromGenesisCertStateReplay documents.
-        // WP9: the boot replay's targeted closure fetch deposits into its own relay store (the
-        // live demo store is built later), persisting through to the sidecar (#193) so the fetch
-        // is durable; the resolver unions sidecar + fetch deposits.
-        final com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore bootFetchStore =
-            cfg.leiosWire() != NodeConfig.LeiosWire.NONE
-                ? new com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore()
-                : null;
-        if (bootFetchStore != null && ebTxStore != null) {
-          bootFetchStore.setEbTxObserver(
-              (slot, ebHash, txs) -> {
-                try {
-                  if (!txs.isEmpty() && !ebTxStore.contains(slot, ebHash)) {
-                    ebTxStore.put(slot, ebHash, txs);
-                  }
-                } catch (RuntimeException persistFailed) {
-                  LOG.log(System.Logger.Level.WARNING, 
-                      "⚠️ boot closure-fetch persist failed at slot "
-                          + slot
-                          + ": "
-                          + persistFailed);
-                }
-              });
-        }
-        EbFoldingBlockSink.ClosureResolver bootEbTxs =
-            (slot, ebHash) -> {
-              if (ebTxStore != null) {
-                Optional<List<byte[]>> sidecar = ebTxStore.get(slot, ebHash);
-                if (sidecar.isPresent() && !sidecar.get().isEmpty()) {
-                  return sidecar;
-                }
-                // P1: a store written by a pre-(slot, EB hash) bean holds slot-only records. Serve
-                // them so an in-place upgrade keeps its EB history, but say so loudly — a slot-only
-                // resolution cannot tell two EBs announced at the same slot apart.
-                Optional<List<byte[]>> legacy = ebTxStore.getLegacyBySlot(slot);
-                if (legacy.isPresent() && !legacy.get().isEmpty()) {
-                  LOG.log(System.Logger.Level.WARNING, String.format(
-                      "⚠️ LEIOS legacy EB closure: slot %d resolved WITHOUT an EB-hash binding"
-                          + " (pre-P1 sidecar record) — it may not be the certified EB's closure."
-                          + " Refold with a rebuilt sidecar to converge.",
-                      slot));
-                  return legacy;
-                }
-              }
-              return bootFetchStore != null
-                  ? bootFetchStore.txsFor(slot, ebHash)
-                  : Optional.empty();
-            };
-        EbFoldingBlockSink.ClosureFetcher bootFetcher =
-            bootFetchStore == null
-                ? EbFoldingBlockSink.ClosureFetcher.NONE
-                : (announceSlot, ebHash) -> {
-                  try {
-                    return com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
-                        .fetchClosure(
-                            target.host(),
-                            target.port(),
-                            target.magic(),
-                            new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(
-                                announceSlot, ebHash),
-                            bootFetchStore);
-                  } catch (RuntimeException never) {
-                    // ClosureFetcher contract: NEVER throws. fetchClosure already swallows connection/protocol
-                    // failures internally (returns false); this backstop keeps any future fetchClosure
-                    // regression from escaping into the fold sink and wedging the follow — a miss is handled
-                    // loudly by the body-only continue + the shared per-EB closure budget. (DEF-5: KEEP.)
-                    return false;
-                  }
-                };
-        FromGenesisCertStateReplay.rebuild(chainDb, ledgerStateTracker, bootEbTxs, bootFetcher);
+        rebuildFromGenesisCertState(
+            chainDb, ledgerStateTracker, ebTxStore, cfg.leiosWire(), target);
       }
 
       // #119 from-genesis network epoch nonce η. Without a snapshot there is no HeaderMonitor, so a
@@ -1403,80 +1204,13 @@ public final class FullNodeMain {
                     () -> loop.stopAndJoin(MithrilSignerLoop.SHUTDOWN_JOIN_TIMEOUT)));
       }
 
-      // Wire the live staking ledger into the N2C query state so GetStakePools /
-      // Delegations+Rewards
-      // / StakeDelegDeposits (`query stake-pools`, `query stake-address-info`, the `transaction
-      // build` deposit-sizing path) read the real pool/delegation/reward state.
-      //
-      // Bind the SERIALIZED gate, not a bare supplier. `ledgerState()` synchronizes only the
-      // reference fetch, so a bare supplier left the whole projection running unlocked against a
-      // LedgerState and StakeSnapshots that both document themselves as not thread-safe: a query
-      // straddling a fold could return a torn mark/set/go triple as authoritative stake, throw
-      // ConcurrentModificationException mid-scan, or report a registered credential as
-      // unregistered during a map resize. LedgerReadGate.over runs each projection inside one hold
-      // of the monitor the fold holds (every LedgerStateTracker mutator is a synchronized instance
-      // method, so the tracker instance IS that monitor, and the hold is re-entrant with
-      // ledgerState()). Until the tracker exists (or on a node without one) the queries answer
-      // empty.
-      //
-      // Set the network id and supply BEFORE the bind: both are read by staking projections, and
-      // publishing the gate first left a boot-race window in which `query pool-params` could emit a
-      // testnet-flagged 0xE0 reward-account header on mainnet.
-      if (snapshotQueryState != null && ledgerStateTracker != null) {
-        final LedgerStateTracker lstForQueries = ledgerStateTracker;
-        // The network id fixes the reward-account header in the GetStakePoolParams/GetPoolState
-        // staking replies (0 testnet / 1 mainnet) — same value used for the UTxO bootstrap above.
-        snapshotQueryState.setNetworkId(networkId);
-        // maxLovelaceSupply is the basis of the GetStakeDistribution2 circulation denominator
-        // (maxLovelaceSupply − reserves); 45e15 across Cardano networks.
-        snapshotQueryState.setMaxLovelaceSupply(MAX_LOVELACE_SUPPLY);
-        snapshotQueryState.bindLedgerState(
-            LedgerReadGate.over(lstForQueries, lstForQueries::ledgerState));
-      } else if (chainQueryState != null && ledgerStateTracker != null) {
-        // P1-a: the snapshot-less (from-genesis / magic-164) path. The SAME tracker folds
-        // the reward / delegation / pool state here too (FullNodeMain.buildLedgerStateTracker seeds
-        // it from shelley-genesis and ticks each boundary), but ChainNodeQueryState was never wired
-        // to read it — so `query stake-address-info` (tag 10) read unregistered/0 on magic-164 even
-        // though the tracker held the true balance. Bind the same synchronized read handle the
-        // snapshot path uses, enabling tags 10/16/17. (Deposit/distribution/pool-state queries need
-        // served pparams/maxLovelaceSupply not available snapshot-less, so they stay empty here.)
-        final LedgerStateTracker lstForQueries = ledgerStateTracker;
-        chainQueryState.setNetworkId(networkId);
-        chainQueryState.bindLedgerState(
-            LedgerReadGate.over(lstForQueries, lstForQueries::ledgerState));
-      }
-      // Wire the live vote-delegation state (the GovernanceTracker's VoteDelegationState) into
-      // GetFilteredVoteDelegatees (28) — the 3rd query `cardano-cli query stake-address-info`
-      // fires.
-      // The tracker already folds every Conway vote-delegation cert (staker → DRep); this exposes
-      // that map on the query path. Until now tag 28 always answered empty.
-      if (snapshotQueryState != null && governanceTracker != null) {
-        final GovernanceTracker gtForQueries = governanceTracker;
-        snapshotQueryState.bindVoteDelegation(gtForQueries::delegationState);
-        // Wire GetProposals (31), the 4th query `query stake-address-info` fires (gov-deposit
-        // column). Serve the snapshot's verbatim GovActionState CBOR (byte-exact, incl. the
-        // gasProposedIn/gasExpiresAfter fields), filtered to the proposals still live-tabled by the
-        // followed chain, THEN append proposals tabled by followed blocks AFTER the snapshot —
-        // re-serialised byte-exactly from the meta the live fold now records (gasProposedIn /
-        // gasExpiresAfter + the verbatim procedure; residual 2 closed). Best-effort: a decode
-        // hiccup
-        // leaves tag 31 answering the snapshot subset, never stalls the node.
-        if (snapshotStateBytes != null) {
-          try {
-            java.util.Map<com.zw3rk.bean.ledger.conway.Governance.GovActionId, byte[]>
-                snapshotProposals =
-                    SnapshotGovStateLoader.loadProposalGovActionStatesRaw(
-                        SnapshotLoader.rawConwayGovState(snapshotStateBytes));
-            snapshotQueryState.bindProposals(
-                snapshotProposals,
-                () -> gtForQueries.govState().tabledProposals().keySet(),
-                gtForQueries
-                    ::govState); // also serve post-snapshot proposals byte-exact (residual 2)
-          } catch (RuntimeException e) {
-            LOG.log(System.Logger.Level.WARNING, "snapshot proposals unavailable (GetProposals serves empty): " + e);
-          }
-        }
-      }
+      bindLiveLedgerIntoQueries(
+          snapshotQueryState,
+          chainQueryState,
+          ledgerStateTracker,
+          governanceTracker,
+          networkId,
+          snapshotStateBytes);
 
       // #159 σ-exactness diagnostic (-Dcardano.bean.stake.check=true): every 60s, diff the live
       // incremental per-credential UTxO stake against a fresh UTxO re-scan and log any divergence —
@@ -3473,6 +3207,387 @@ public final class FullNodeMain {
           }
         }
       }
+  }
+
+  /**
+   * #117/#193/WP9 from-genesis CertState rebuild: replay the local durable chain (genesis→tip)
+   * through the tracker before the follow starts — including EB-carried certs resolved
+   * sidecar-first (with the legacy slot-only fallback) and a never-throwing targeted closure
+   * fetch that persists through to the sidecar. Extracted verbatim from the boot sequence
+   * (GOD-2); behaviour-identical. The from-genesis guard stays at the call site.
+   */
+  private static void rebuildFromGenesisCertState(
+      ChainDb chainDb,
+      LedgerStateTracker ledgerStateTracker,
+      EbTxStore ebTxStore,
+      NodeConfig.LeiosWire wire,
+      NetworkTarget target) {
+        // #193: fold EB-carried certs the RB-only replay would miss, resolved from the durable
+        // sidecar (populated by the live persist-through below on prior runs). Empty on a cold boot
+        // or a non-Leios net (ebTxStore == null) ⇒ behaviour-identical to the historical RB-only
+        // 2-arg rebuild. This is the boot-path seam FromGenesisCertStateReplay documents.
+        // WP9: the boot replay's targeted closure fetch deposits into its own relay store (the
+        // live demo store is built later), persisting through to the sidecar (#193) so the fetch
+        // is durable; the resolver unions sidecar + fetch deposits.
+        final com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore bootFetchStore =
+            wire != NodeConfig.LeiosWire.NONE
+                ? new com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore()
+                : null;
+        if (bootFetchStore != null && ebTxStore != null) {
+          bootFetchStore.setEbTxObserver(
+              (slot, ebHash, txs) -> {
+                try {
+                  if (!txs.isEmpty() && !ebTxStore.contains(slot, ebHash)) {
+                    ebTxStore.put(slot, ebHash, txs);
+                  }
+                } catch (RuntimeException persistFailed) {
+                  LOG.log(System.Logger.Level.WARNING, 
+                      "⚠️ boot closure-fetch persist failed at slot "
+                          + slot
+                          + ": "
+                          + persistFailed);
+                }
+              });
+        }
+        EbFoldingBlockSink.ClosureResolver bootEbTxs =
+            (slot, ebHash) -> {
+              if (ebTxStore != null) {
+                Optional<List<byte[]>> sidecar = ebTxStore.get(slot, ebHash);
+                if (sidecar.isPresent() && !sidecar.get().isEmpty()) {
+                  return sidecar;
+                }
+                // P1: a store written by a pre-(slot, EB hash) bean holds slot-only records. Serve
+                // them so an in-place upgrade keeps its EB history, but say so loudly — a slot-only
+                // resolution cannot tell two EBs announced at the same slot apart.
+                Optional<List<byte[]>> legacy = ebTxStore.getLegacyBySlot(slot);
+                if (legacy.isPresent() && !legacy.get().isEmpty()) {
+                  LOG.log(System.Logger.Level.WARNING, String.format(
+                      "⚠️ LEIOS legacy EB closure: slot %d resolved WITHOUT an EB-hash binding"
+                          + " (pre-P1 sidecar record) — it may not be the certified EB's closure."
+                          + " Refold with a rebuilt sidecar to converge.",
+                      slot));
+                  return legacy;
+                }
+              }
+              return bootFetchStore != null
+                  ? bootFetchStore.txsFor(slot, ebHash)
+                  : Optional.empty();
+            };
+        EbFoldingBlockSink.ClosureFetcher bootFetcher =
+            bootFetchStore == null
+                ? EbFoldingBlockSink.ClosureFetcher.NONE
+                : (announceSlot, ebHash) -> {
+                  try {
+                    return com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
+                        .fetchClosure(
+                            target.host(),
+                            target.port(),
+                            target.magic(),
+                            new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(
+                                announceSlot, ebHash),
+                            bootFetchStore);
+                  } catch (RuntimeException never) {
+                    // ClosureFetcher contract: NEVER throws. fetchClosure already swallows connection/protocol
+                    // failures internally (returns false); this backstop keeps any future fetchClosure
+                    // regression from escaping into the fold sink and wedging the follow — a miss is handled
+                    // loudly by the body-only continue + the shared per-EB closure budget. (DEF-5: KEEP.)
+                    return false;
+                  }
+                };
+        FromGenesisCertStateReplay.rebuild(chainDb, ledgerStateTracker, bootEbTxs, bootFetcher);
+  }
+
+  /** The governance wiring a boot assembles: seed, tracker, enactors, schedule and seeds. */
+  private record GovernanceWiring(
+      SnapshotLedgerStateFactory.GovernanceSeed govSeed,
+      GovernanceTracker governanceTracker,
+      ProtocolVersionEnactor pvEnactor,
+      GovernanceEnactor govEnactor,
+      EpochSchedule govEpochs,
+      java.util.function.LongSupplier liveGovActionLifetime,
+      VoteDelegationState seedVoteDelegation) {}
+
+  /**
+   * Assemble the governance wiring: decode the snapshot's governance seed, build the epoch
+   * schedule + live govActionLifetime supplier, seed the vote-delegation state, construct the
+   * GovernanceTracker (TRUST-resume / snapshot-seeded / bare), the ProtocolVersionEnactor, and the
+   * one-shot GovernanceEnactor whose enact consumer fans into the served state + BlockValidator +
+   * Mempool. Extracted verbatim from the boot sequence (GOD-2); behaviour-identical (the enact
+   * consumer captures the effectively-final params directly — run() keeps its own final copies for
+   * the RatifyMonitor block).
+   */
+  private static GovernanceWiring buildGovernance(
+      byte[] snapshotStateBytes,
+      SnapshotNodeQueryState snapshotQueryState,
+      String network,
+      LedgerPoint basePoint,
+      boolean sigmaResume,
+      LiveUtxo snapshotUtxo,
+      Optional<LedgerCheckpointResume.Validated> ledgerResume,
+      BlockValidator blockValidator,
+      Mempool mempool) {
+      // Decode the snapshot's governance seed (tabled proposals + votes, committee, prev-action
+      // roots, and the pulser's pre-computed DRep/SPO stake distributions). Defensive: a decode
+      // failure disables governance enactment but never stops the node following.
+      SnapshotLedgerStateFactory.GovernanceSeed govSeed =
+          snapshotStateBytes != null && snapshotQueryState != null
+              ? NodeBootstrap.decodeGovernanceSeed(
+                  snapshotStateBytes, snapshotQueryState, network, basePoint)
+              : null;
+
+      // Keep the on-chain governance state current with the followed chain — the live inputs for
+      // the RATIFY/ENACT engine (increment 6a). Seeded from the snapshot's ConwayGovState so the
+      // proposals + votes that predate the bootstrap are present (the DRep-vote-delegation state is
+      // not needed here — the DRep stake distribution comes from the pulser snapshot, not from
+      // re-deriving delegations). The follow path folds later votes on top. Defensive (never throws
+      // out, so it cannot stall the follow loop); no precise rollback undo yet — see its Javadoc.
+      // Capture the byte-exact GovActionState meta (gasProposedIn = the block's epoch;
+      // gasExpiresAfter = gasProposedIn + govActionLifetime) for proposals tabled by FOLLOWED
+      // blocks, so GetProposals (31) can serve a post-snapshot proposal byte-exactly (residual 2).
+      // govActionLifetime is itself governance-updatable: a ParameterChange enacted between the
+      // snapshot point and a later-tabled proposal makes the snapshot value stale. So read the
+      // CURRENTLY-ENACTED lifetime each fold from the SAME authoritative served PParams CBOR the
+      // enactment engine writes through — the GovernanceEnactor's `enact` consumer updates
+      // snapshotQueryState, and protocolParametersCbor() returns the live effective pparams (not a
+      // frozen snapshot value, and not a parallel pparams source). cardano-ledger Gov.addAction:
+      // gasExpiresAfter = currentEpoch + (pp ^. ppGovActionLifetimeL), where pp is the CURRENT
+      // enacted params at the action.
+      final EpochSchedule govEpochs = EpochSchedule.forNetwork(network);
+      final java.util.function.LongSupplier liveGovActionLifetime =
+          snapshotQueryState != null
+              ? () ->
+                  SnapshotLoader.loadGovActionLifetime(snapshotQueryState.protocolParametersCbor())
+              : () -> -1L;
+      // Seed the vote-delegation state from the snapshot DState (staker → DRep) so
+      // GetFilteredVoteDelegatees (28) reflects delegations made BEFORE the snapshot point, not
+      // just
+      // the ones the live fold accumulates — matching what a stock node serves from accountsMap.
+      VoteDelegationState seedVoteDelegation = VoteDelegationState.EMPTY;
+      if (snapshotStateBytes != null) {
+        try {
+          seedVoteDelegation =
+              VoteDelegationState.ofDelegations(
+                  SnapshotLoader.loadVoteDelegations(snapshotStateBytes));
+        } catch (RuntimeException e) {
+          LOG.log(System.Logger.Level.WARNING, 
+              "snapshot vote-delegations unavailable (GetFilteredVoteDelegatees seeds empty): "
+                  + e);
+        }
+      }
+      // #157 WP-C: on a TRUST resume seed the live governance tracker from the checkpoint's decoded
+      // GovState + VoteDelegationState (at settledPoint) instead of the snapshot seed, so gov
+      // resumes
+      // in lockstep with σ/UTxO/η and the follow folds only (settledPoint, tip] on top. Same slot→
+      // epoch + live-lifetime meta-capture wiring as the snapshot path. Otherwise: the snapshot
+      // seed.
+      GovernanceTracker governanceTracker;
+      if (sigmaResume && snapshotUtxo != null) {
+        var gc = LedgerCheckpointResume.restoreGovernance(ledgerResume.get());
+        governanceTracker =
+            new GovernanceTracker(
+                gc.gov(), gc.voteDelegation(), govEpochs::epochOf, liveGovActionLifetime);
+        LOG.log(System.Logger.Level.INFO, String.format(
+            "↻ #157 TRUST resume: governance state restored from the checkpoint (%d tabled"
+                + " proposals, %d vote-delegations)",
+            gc.gov().tabledProposals().size(), gc.voteDelegation().delegations().size()));
+      } else {
+        governanceTracker =
+            snapshotUtxo != null
+                ? (govSeed != null
+                    ? new GovernanceTracker(
+                        govSeed.seed().govState(),
+                        seedVoteDelegation,
+                        govEpochs::epochOf,
+                        liveGovActionLifetime)
+                    : new GovernanceTracker())
+                : null;
+      }
+
+      // Keep the served pparams' protocol version current with the followed chain (increment 6
+      // step 3): when a followed Conway header's protocol version differs from the served one,
+      // enact
+      // the bump into the served pparams — exact, no vote tally. Only with a served snapshot state.
+      ProtocolVersionEnactor pvEnactor =
+          snapshotQueryState != null
+              ? new ProtocolVersionEnactor(snapshotQueryState::protocolParametersCbor)
+              : null;
+
+      // Drive RATIFY/ENACT at the first epoch boundary (increment 6 step 5/the epoch trigger): run
+      // the full vote tally over the live gov-state + the snapshot's distributions and write any
+      // enacted pparams (incl. a ratified ParameterChange's cost model) to the served state.
+      // Engaged
+      // only when the per-network epoch schedule self-checks against the snapshot; composes with
+      // the
+      // header-driven pvEnactor (both write the served pparams). See GovernanceEnactor.
+      // Apply an enacted ParameterChange to ALL pparams consumers, not just the N2C-served copy:
+      // the block validator and the mempool would otherwise keep validating against the snapshot's
+      // frozen pparams (e.g. a govActionDeposit the network has since changed via governance →
+      // ProposalDepositIncorrect false-reject → an enforce-mode follower halts). The params are
+      // effectively final here, so the enact consumer captures them directly; either may be null
+      // when no snapshot/validation is wired.
+      GovernanceEnactor govEnactor =
+          govSeed != null && governanceTracker != null
+              ? GovernanceEnactor.pointAware(
+                  govSeed.epochs(),
+                  govSeed.bootstrapEpoch(),
+                  govSeed.seed(),
+                  govSeed.committeeHotAuthorizations(),
+                  govSeed.committeeMinSize(),
+                  governanceTracker::govState,
+                  snapshotQueryState::protocolParametersCbor,
+                  (effectiveEpoch, pp) -> {
+                    snapshotQueryState.enact(pp); // N2C-served pparams (GetCurrentPParams)
+                    ProtocolParams enacted = SnapshotLoader.protocolParamsFromArray(pp);
+                    if (blockValidator != null) {
+                      blockValidator.refreshProtocolParams(
+                          effectiveEpoch, enacted); // phase-1 validation + fork history
+                    }
+                    if (mempool != null) {
+                      mempool.setProtocolParams(enacted); // mempool admission
+                    }
+                  })
+              : null;
+      if (govSeed != null) {
+        LOG.log(System.Logger.Level.INFO, String.format(
+            "⚖️  governance enactment armed for the epoch %d boundary (committee %d members,"
+                + " %d DReps, %d pools in the ratification distributions)",
+            govSeed.bootstrapEpoch() + 1,
+            govSeed.seed().committeeMembers().size(),
+            govSeed.seed().dRepDistribution().perDRep().size(),
+            govSeed.seed().poolStakes().size()));
+      }
+      return new GovernanceWiring(
+          govSeed,
+          governanceTracker,
+          pvEnactor,
+          govEnactor,
+          govEpochs,
+          liveGovActionLifetime,
+          seedVoteDelegation);
+  }
+
+  /**
+   * Bind the live ledger + governance state into the N2C query states: the serialized
+   * LedgerReadGate over the staking tracker (network id + MAX_LOVELACE_SUPPLY set BEFORE the
+   * bind), then the vote-delegation (tag 28) and snapshot-proposals (tag 31) binds from the
+   * GovernanceTracker. Extracted verbatim from the boot sequence (GOD-2); behaviour-identical —
+   * statement order preserved.
+   */
+  private static void bindLiveLedgerIntoQueries(
+      SnapshotNodeQueryState snapshotQueryState,
+      ChainNodeQueryState chainQueryState,
+      LedgerStateTracker ledgerStateTracker,
+      GovernanceTracker governanceTracker,
+      int networkId,
+      byte[] snapshotStateBytes) {
+      // Wire the live staking ledger into the N2C query state so GetStakePools /
+      // Delegations+Rewards
+      // / StakeDelegDeposits (`query stake-pools`, `query stake-address-info`, the `transaction
+      // build` deposit-sizing path) read the real pool/delegation/reward state.
+      //
+      // Bind the SERIALIZED gate, not a bare supplier. `ledgerState()` synchronizes only the
+      // reference fetch, so a bare supplier left the whole projection running unlocked against a
+      // LedgerState and StakeSnapshots that both document themselves as not thread-safe: a query
+      // straddling a fold could return a torn mark/set/go triple as authoritative stake, throw
+      // ConcurrentModificationException mid-scan, or report a registered credential as
+      // unregistered during a map resize. LedgerReadGate.over runs each projection inside one hold
+      // of the monitor the fold holds (every LedgerStateTracker mutator is a synchronized instance
+      // method, so the tracker instance IS that monitor, and the hold is re-entrant with
+      // ledgerState()). Until the tracker exists (or on a node without one) the queries answer
+      // empty.
+      //
+      // Set the network id and supply BEFORE the bind: both are read by staking projections, and
+      // publishing the gate first left a boot-race window in which `query pool-params` could emit a
+      // testnet-flagged 0xE0 reward-account header on mainnet.
+      if (snapshotQueryState != null && ledgerStateTracker != null) {
+        final LedgerStateTracker lstForQueries = ledgerStateTracker;
+        // The network id fixes the reward-account header in the GetStakePoolParams/GetPoolState
+        // staking replies (0 testnet / 1 mainnet) — same value used for the UTxO bootstrap above.
+        snapshotQueryState.setNetworkId(networkId);
+        // maxLovelaceSupply is the basis of the GetStakeDistribution2 circulation denominator
+        // (maxLovelaceSupply − reserves); 45e15 across Cardano networks.
+        snapshotQueryState.setMaxLovelaceSupply(MAX_LOVELACE_SUPPLY);
+        snapshotQueryState.bindLedgerState(
+            LedgerReadGate.over(lstForQueries, lstForQueries::ledgerState));
+      } else if (chainQueryState != null && ledgerStateTracker != null) {
+        // P1-a: the snapshot-less (from-genesis / magic-164) path. The SAME tracker folds
+        // the reward / delegation / pool state here too (FullNodeMain.buildLedgerStateTracker seeds
+        // it from shelley-genesis and ticks each boundary), but ChainNodeQueryState was never wired
+        // to read it — so `query stake-address-info` (tag 10) read unregistered/0 on magic-164 even
+        // though the tracker held the true balance. Bind the same synchronized read handle the
+        // snapshot path uses, enabling tags 10/16/17. (Deposit/distribution/pool-state queries need
+        // served pparams/maxLovelaceSupply not available snapshot-less, so they stay empty here.)
+        final LedgerStateTracker lstForQueries = ledgerStateTracker;
+        chainQueryState.setNetworkId(networkId);
+        chainQueryState.bindLedgerState(
+            LedgerReadGate.over(lstForQueries, lstForQueries::ledgerState));
+      }
+      // Wire the live vote-delegation state (the GovernanceTracker's VoteDelegationState) into
+      // GetFilteredVoteDelegatees (28) — the 3rd query `cardano-cli query stake-address-info`
+      // fires.
+      // The tracker already folds every Conway vote-delegation cert (staker → DRep); this exposes
+      // that map on the query path. Until now tag 28 always answered empty.
+      if (snapshotQueryState != null && governanceTracker != null) {
+        final GovernanceTracker gtForQueries = governanceTracker;
+        snapshotQueryState.bindVoteDelegation(gtForQueries::delegationState);
+        // Wire GetProposals (31), the 4th query `query stake-address-info` fires (gov-deposit
+        // column). Serve the snapshot's verbatim GovActionState CBOR (byte-exact, incl. the
+        // gasProposedIn/gasExpiresAfter fields), filtered to the proposals still live-tabled by the
+        // followed chain, THEN append proposals tabled by followed blocks AFTER the snapshot —
+        // re-serialised byte-exactly from the meta the live fold now records (gasProposedIn /
+        // gasExpiresAfter + the verbatim procedure; residual 2 closed). Best-effort: a decode
+        // hiccup
+        // leaves tag 31 answering the snapshot subset, never stalls the node.
+        if (snapshotStateBytes != null) {
+          try {
+            java.util.Map<com.zw3rk.bean.ledger.conway.Governance.GovActionId, byte[]>
+                snapshotProposals =
+                    SnapshotGovStateLoader.loadProposalGovActionStatesRaw(
+                        SnapshotLoader.rawConwayGovState(snapshotStateBytes));
+            snapshotQueryState.bindProposals(
+                snapshotProposals,
+                () -> gtForQueries.govState().tabledProposals().keySet(),
+                gtForQueries
+                    ::govState); // also serve post-snapshot proposals byte-exact (residual 2)
+          } catch (RuntimeException e) {
+            LOG.log(System.Logger.Level.WARNING, "snapshot proposals unavailable (GetProposals serves empty): " + e);
+          }
+        }
+      }
+  }
+
+  /**
+   * sigma-8b: resolve the CONWAY genesis (conway-genesis.json beside the shelley genesis, the
+   * musashi/upstream-testnet convention) and parse govActionLifetime from it, warning on an
+   * unparsable file. Absent, unreadable, unparsable, or a null shelley genesis path all yield
+   * OptionalLong.empty() — the lifetime stays unseeded, the prior behaviour. Extracted verbatim
+   * from the boot sequence (GOD-2); behaviour-identical.
+   */
+  private static java.util.OptionalLong loadGenesisGovActionLifetime(Path shelleyGenesisFile)
+      throws IOException {
+    java.util.OptionalLong genesisGovActionLifetime = java.util.OptionalLong.empty();
+    if (shelleyGenesisFile != null) {
+      Path conwayGenesisFile = shelleyGenesisFile.resolveSibling("conway-genesis.json");
+      if (Files.isReadable(conwayGenesisFile)) {
+        try {
+          Object root =
+              com.zw3rk.bean.diagnostics.json.DiagnosticsJson.parse(
+                  Files.readString(conwayGenesisFile));
+          if (root instanceof java.util.Map<?, ?> m
+              && m.get("govActionLifetime") instanceof Number n) {
+            genesisGovActionLifetime = java.util.OptionalLong.of(n.longValue());
+            LOG.log(System.Logger.Level.WARNING, String.format(
+                "🏛️  conway-genesis: govActionLifetime=%d seeded from %s (proposal-deposit"
+                    + " tracking armed from genesis)",
+                n.longValue(), conwayGenesisFile));
+          }
+        } catch (RuntimeException e) {
+          LOG.log(System.Logger.Level.WARNING, 
+              "🏛️  conway-genesis unparsable (" + e + ") — proposal-deposit tracking stays off");
+        }
+      }
+    }
+    return genesisGovActionLifetime;
   }
 
   /** The snapshot-path validators: phase-1/2 block validation + the Praos header monitor. */

@@ -232,6 +232,43 @@ final class FullNodeBootHarnessTest {
   }
 
   /**
+   * The sigma-8b conway-genesis arm: a sibling {@code conway-genesis.json} (the musashi/upstream
+   * convention — NEXT TO the shelley genesis) carrying a {@code govActionLifetime} must be parsed
+   * by {@code FullNodeMain.loadGenesisGovActionLifetime} and seeded into the from-genesis ledger
+   * ({@code LedgerState.seedGovActionLifetime}, via {@code buildLedgerStateTracker}'s genesis
+   * bootstrap), arming proposal-deposit tracking from genesis. Every other arm in this harness
+   * boots WITHOUT the sibling file (absent → unseeded, the prior behaviour), so before this test
+   * the parse arm had no execution coverage at all. The fixture shape is the parse contract: a
+   * JSON object whose top-level {@code "govActionLifetime"} is a Number (the real musashi
+   * conway-genesis carries more keys; only this one is read).
+   */
+  @Test
+  void conwayGenesisSiblingSeedsGovActionLifetime(@TempDir Path dir) throws Exception {
+    Path shelley = genesisFile(dir);
+    Files.writeString(
+        shelley.resolveSibling("conway-genesis.json"), "{\"govActionLifetime\": 30}");
+    String[] args = {
+      "--network", "leios",
+      "--db-dir", dir.toString(),
+      "--socket", dir.resolve("node.socket").toString(),
+      "--shelley-genesis", shelley.toString(),
+      "--leios-wire", "none",
+      "--peers", "127.0.0.1:3001",
+    };
+
+    BootProbe probe = bootToSeam(args);
+    assertNotNull(
+        probe.ledgerStateTracker(),
+        "the from-genesis σ/reward seed must still succeed with the conway sibling present");
+    assertEquals(
+        30L,
+        probe.ledgerStateTracker().ledgerState().govActionLifetime(),
+        "the sibling conway-genesis.json's govActionLifetime must be parsed"
+            + " (loadGenesisGovActionLifetime) and seeded into the from-genesis LedgerState —"
+            + " -1 here would mean the parse arm silently regressed to the unseeded default");
+  }
+
+  /**
    * The <b>double-boot (resume-path)</b> arm: boot #1 is the exact none-wire from-genesis recipe
    * above; boot #2 runs over the SAME {@code --db-dir}, so run()'s snapshot-less overlay
    * reconciliation block — gated on {@code snapshotUtxo != null && basePoint == null &&
