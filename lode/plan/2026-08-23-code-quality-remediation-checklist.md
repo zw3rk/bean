@@ -646,3 +646,20 @@ covered — worth adding since that is the LIVE musashi path.
   overlay, boot again from the same --db-dir, assert the resume path). That is the next harness extension
   before carving those blocks. The deeply-nested follow/inbound/shutdown orchestration (threads, closures)
   remains the hard tail after that.
+
+## UPDATE 23 — double-boot harness + resume carves; run() below 3000
+- Double-boot resume harness (commit 61): boot twice from one --db-dir; between boots persist the overlay
+  point (SnapshotUtxoLsm.persist — an empty-memtable flush still advances highestFlushedSlot, which is what
+  lets boot#2's loadCheckpoint accept it) and close boot#1's stores in production order (LSM overlay+LOCK,
+  raw base, chainDb — the LSM single-writer directory lock makes this mandatory; BootProbe gained the ONE
+  closeable unit, SnapshotUtxoStores.Stores). Two scenarios GREEN first run: from-genesis RESET_TO_GENESIS
+  (pinned by currentPoint at genesis + the rewritten point file, excluding the self-heal + fresh-create
+  confounds) and snapshot FRESH_FOLD_FROM_SNAPSHOT (currentPoint back at the fixture base).
+- Carves 6+7 (commit 62): resumeSnapshotOverlay (OverlayResumePolicy reconciliation -> OverlayResume
+  record) + reconcileFromGenesisOverlay (GenesisOverlayResume wiring, void). Both verbatim, verified by the
+  exact double-boot scenarios that execute them. **run() 3253 -> 2999** (7 carves, all harness-verified).
+- Harness suite now: 5 tests / 4 boot scenarios (from-genesis none-wire, WP6 cip-wire = the LIVE musashi
+  shape, snapshot single-boot with validators under enforce, + 2 double-boot resumes). Every carve so far
+  proven behaviour-preserving by tests that execute the moved code.
+Remaining in run(): the deeply-nested try body (N2C/governance/staking/tip-sink orchestration + the follow
+dispatch) — next candidates need either further scenario coverage or are thread-spawning orchestration.
