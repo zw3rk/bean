@@ -1886,7 +1886,11 @@ final class ProducerWiring {
                 keysDir, beanPoolId.substring(0, Math.min(16, beanPoolId.length())), protocolMajor));
         started++;
       } catch (Exception e) {
-        LOG.log(System.Logger.Level.WARNING, "--producer: pool in " + keysDir + " disabled: " + e);
+        // DELIBERATE multi-pool isolation (DEF-5: KEEP-BROAD): one broken pool dir (missing or
+        // corrupt keys — IOException / decode RuntimeException) must not kill the other pools on a
+        // BEAN2..BEAN10-style multi-pool producer. The full stack is logged so a wiring BUG is
+        // distinguishable from a bad key file; the all-pools-failed case is escalated below.
+        LOG.log(System.Logger.Level.WARNING, "--producer: pool in " + keysDir + " disabled", e);
       }
     }
     if (poolProducers.isEmpty()) {

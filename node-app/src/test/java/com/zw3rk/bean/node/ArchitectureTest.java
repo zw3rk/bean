@@ -187,4 +187,46 @@ class ArchitectureTest {
             + " consumer widens native-access reach and must be a reviewed edit; a declared module"
             + " that no longer uses it must be pruned, or the manifest stops describing anything.");
   }
+
+  /**
+   * DEF-6a/#125 invariant: no unbudgeted network read may run inside {@code selectionMonitor}.
+   * Every {@code .fetchRange(} in MultiPeerFollower must be either the PeerSession adapter's
+   * delegation (not under the monitor) or inside a {@code budgetedSessionFetch(...)} argument
+   * lambda — a new bare fetch under the monitor reintroduces the #125 wedge class (a hung peer
+   * holding the monitor freezes the adopted tip → forge-on-fork orphans). If this fails: route
+   * the new fetch through budgetedSessionFetch and update the expected count.
+   */
+  @Test
+  void everyMultiPeerFetchRangeIsBudgetedOrTheAdapterDelegation() {
+    Path src =
+        repoRoot()
+            .resolve("node-app/src/main/java/com/zw3rk/bean/node/MultiPeerFollower.java");
+    List<String> lines;
+    try {
+      lines = Files.readAllLines(src, StandardCharsets.UTF_8);
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    int total = 0;
+    int justified = 0;
+    for (int i = 0; i < lines.size(); i++) {
+      if (!lines.get(i).contains(".fetchRange(")) {
+        continue;
+      }
+      total++;
+      if (lines.get(i).contains("return blockFetch.fetchRange(")) {
+        justified++; // the PeerSession adapter delegation — not under selectionMonitor
+        continue;
+      }
+      for (int j = Math.max(0, i - 8); j < i; j++) {
+        if (lines.get(j).contains("budgetedSessionFetch(")) {
+          justified++;
+          break;
+        }
+      }
+    }
+    assertEquals(2, total, "a new .fetchRange( appeared in MultiPeerFollower — see the DEF-6a note");
+    assertEquals(total, justified, "every fetchRange must be the adapter delegation or budgeted");
+  }
+
 }

@@ -4347,6 +4347,11 @@ public final class MultiPeerFollower {
    * time (peers maintain fragments concurrently; the chain mutates serially).
    */
   void selectAndMaybeSwitch() {
+    // INVARIANT (DEF-6a/#125): no unbudgeted network read may run inside selectionMonitor — route
+    // any fetch through budgetedSessionFetch (4s budget, abandon-on-expiry -> CANNOT_FETCH, retry
+    // next tick). A bare fetch here lets one hung peer freeze the adopted tip for the full mux
+    // timeout (forge-on-fork orphans, deep reorgs). Pinned by ArchitectureTest
+    // .everyMultiPeerFetchRangeIsBudgetedOrTheAdapterDelegation + Regression_125_reorg_fetch_budget.
     synchronized (selectionMonitor) {
       SelectView ourTip = chainDbTipView().orElse(GENESIS_FLOOR);
       Map<String, SelectView> tips = registry.candidateTips();
