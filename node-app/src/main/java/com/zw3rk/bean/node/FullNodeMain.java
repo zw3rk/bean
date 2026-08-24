@@ -495,45 +495,8 @@ public final class FullNodeMain {
         cfg.leiosWire() != NodeConfig.LeiosWire.NONE
             ? new EbTxStore(dbDir.resolve("eb-txs"))
             : null;
-    // Relaxed mempool (witness-only) — admits a self-contained signed tx with no ledger loaded, so
-    // a client can submit and have us diffuse it; full Conway phase-1 follows a loaded snapshot.
-    // M9.2 P3 (§7): on a Leios net size the mempool to the prototype's leiosMempoolSize (≈24 MiB)
-    // so
-    // a producer can hold a Ranking Block's AND its Endorser Block's txs in flight (CIP-0164 §9);
-    // off-Leios keeps the 4 MiB cardano-node default, unchanged. maxBytes is fixed at construction,
-    // so this one selection governs the budget through the later setFullValidation upgrade too.
-    long mempoolBytes =
-        cfg.leiosWire() != NodeConfig.LeiosWire.NONE ? LEIOS_MEMPOOL_BYTES : DEFAULT_MEMPOOL_BYTES;
-    // Ops/stress-test override — default is the pinned value above. Set
-    // -Dcardano.bean.mempool.bytes=<bytes> to raise the mempool byte budget for load testing;
-    // unset keeps the CIP-0164-pinned leios size (24_090_112) / the 4 MiB off-Leios default.
-    mempoolBytes = FullNodeMain.overriddenMempoolBytes(mempoolBytes);
-    Mempool mempool = Mempool.witnessesValid(mempoolBytes);
-    mempool.setBootstrapWitnessEnforce(enforceBootstrapWitnesses);
-    // Fix 2 (tx-count shed-cap, ops/stress-test knob) — disabled (0, unbounded by count) unless an
-    // operator sets -Dcardano.bean.mempool.txcount=<N>; a zero-behaviour-change default.
-    mempool.setMaxTxCount(FullNodeMain.overriddenMempoolTxCount());
-    // #120 (indexer): on a chain past the Conway→Dijkstra fork, normalize a submitted Conway
-    // 4-element tx to the native Dijkstra 3-element shape at admission, so N2N diffusion, the N2C
-    // tx-monitor and the forge all serve/embed the shape the network accepts. Track the live tip
-    // era exactly like the N2N diffusion era arm and the N2C served-era supplier below.
-    mempool.setDijkstraTip(
-        () ->
-            chainDb
-                .tip()
-                .flatMap(b -> BlockHeader.decode(b.header()).era())
-                .map(era -> era == Era.DIJKSTRA)
-                .orElse(false));
-    // Admission policy (orthogonal to relaxed/full validation): STRICT drops invalid txs; LENIENT
-    // also surfaces them to a passive observer instead of dropping silently. Set before the follow
-    // loop wires the N2C/N2N ingress; preserved across setFullValidation.
-    mempool.setAdmissionMode(admissionMode);
-    if (admissionMode == AdmissionMode.LENIENT) {
-      mempool.observe(rejectedTxLogObserver());
-      LOG.log(System.Logger.Level.WARNING, 
-          "ℹ️  mempool admission mode = LENIENT (observing): invalid txs are logged, not dropped; "
-              + "still never admitted to the forge/diffuse set");
-    }
+    // Relaxed mempool (witness-only), sized + configured for this net; see assembleMempool.
+    Mempool mempool = assembleMempool(cfg, enforceBootstrapWitnesses, admissionMode, chainDb);
     // #169 (Lat-1) opportunistic announce: ONE shared fast-path buffer. The producer's ForgeLoops
     // publish each just-forged block into it; every serve-path reader below (public/N2C, the
     // authenticated relay-egress backfill, the inbound RelayServer) consults it FIRST, so a peer
@@ -3581,6 +3544,58 @@ public final class FullNodeMain {
                 .build());
       }
     }
+  }
+
+  /**
+   * Assemble + configure the node's mempool: size it (Leios ≈24 MiB vs the 4 MiB default, with the
+   * {@code -Dcardano.bean.mempool.{bytes,txcount}} overrides), enforce bootstrap witnesses, cap tx
+   * count, track the Dijkstra tip for 4→3-element admission normalization (#120), and apply the
+   * admission mode (LENIENT surfaces rejects to the log observer). Extracted verbatim from the boot
+   * sequence (GOD-2 decomposition); behaviour-identical. Verified by FullNodeBootHarnessTest.
+   */
+  private static Mempool assembleMempool(
+      NodeConfig cfg,
+      boolean enforceBootstrapWitnesses,
+      AdmissionMode admissionMode,
+      ChainDb chainDb) {
+    // M9.2 P3 (§7): on a Leios net size the mempool to the prototype's leiosMempoolSize (≈24 MiB) so
+    // a producer can hold a Ranking Block's AND its Endorser Block's txs in flight (CIP-0164 §9);
+    // off-Leios keeps the 4 MiB cardano-node default, unchanged. maxBytes is fixed at construction,
+    // so this one selection governs the budget through the later setFullValidation upgrade too.
+    long mempoolBytes =
+        cfg.leiosWire() != NodeConfig.LeiosWire.NONE ? LEIOS_MEMPOOL_BYTES : DEFAULT_MEMPOOL_BYTES;
+    // Ops/stress-test override — default is the pinned value above. Set
+    // -Dcardano.bean.mempool.bytes=<bytes> to raise the mempool byte budget for load testing;
+    // unset keeps the CIP-0164-pinned leios size (24_090_112) / the 4 MiB off-Leios default.
+    mempoolBytes = FullNodeMain.overriddenMempoolBytes(mempoolBytes);
+    Mempool mempool = Mempool.witnessesValid(mempoolBytes);
+    mempool.setBootstrapWitnessEnforce(enforceBootstrapWitnesses);
+    // Fix 2 (tx-count shed-cap, ops/stress-test knob) — disabled (0, unbounded by count) unless an
+    // operator sets -Dcardano.bean.mempool.txcount=<N>; a zero-behaviour-change default.
+    mempool.setMaxTxCount(FullNodeMain.overriddenMempoolTxCount());
+    // #120 (indexer): on a chain past the Conway→Dijkstra fork, normalize a submitted Conway
+    // 4-element tx to the native Dijkstra 3-element shape at admission, so N2N diffusion, the N2C
+    // tx-monitor and the forge all serve/embed the shape the network accepts. Track the live tip
+    // era exactly like the N2N diffusion era arm and the N2C served-era supplier below.
+    mempool.setDijkstraTip(
+        () ->
+            chainDb
+                .tip()
+                .flatMap(b -> BlockHeader.decode(b.header()).era())
+                .map(era -> era == Era.DIJKSTRA)
+                .orElse(false));
+    // Admission policy (orthogonal to relaxed/full validation): STRICT drops invalid txs; LENIENT
+    // also surfaces them to a passive observer instead of dropping silently. Set before the follow
+    // loop wires the N2C/N2N ingress; preserved across setFullValidation.
+    mempool.setAdmissionMode(admissionMode);
+    if (admissionMode == AdmissionMode.LENIENT) {
+      mempool.observe(rejectedTxLogObserver());
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "ℹ️  mempool admission mode = LENIENT (observing): invalid txs are logged, not dropped; "
+              + "still never admitted to the forge/diffuse set");
+    }
+    return mempool;
   }
 
   /**
