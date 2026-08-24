@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -104,5 +105,9 @@ final class FullNodeSnapshotBootHarnessTest {
         probe.peers(),
         "with --ledger-peers unset (target 0) the configured --peers list survives to the seam");
     assertFalse(probe.producerMode(), "no --producer flag was given");
+    assertTrue(
+        probe.mempool().isFullValidationEnabled(),
+        "the snapshot path calls mempool.setFullValidation over the live UTxO view — the mempool"
+            + " must be ARMED at the seam");
   }
 }

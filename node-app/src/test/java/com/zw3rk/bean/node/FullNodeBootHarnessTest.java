@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -157,5 +158,53 @@ final class FullNodeBootHarnessTest {
     assertNull(
         probe.headerMonitor(),
         "snapshotStateBytes == null skips the validators block — no HeaderMonitor from genesis");
+    assertFalse(
+        probe.mempool().isFullValidationEnabled(),
+        "--leios-wire none + no --snapshot arms NEITHER full-validation path — the mempool stays"
+            + " relaxed (witnesses only) at the seam");
+  }
+
+  /**
+   * The WP6 arm — the LIVE musashi producer's config shape (from-genesis + a Leios wire): with
+   * {@code --leios-wire cip} (the production default) and no {@code --snapshot}, run() takes the
+   * {@code else if} arm and calls {@code armFromGenesisMempool}, promoting the mempool to full
+   * Conway phase-1 validation over the genesis-seeded live UTxO view. The validators block still
+   * does not run (no snapshot), so both validators stay null — this pins the arm SELECTION and its
+   * observable effect from a third angle, alongside the none-wire test above and the snapshot twin.
+   */
+  @Test
+  void fromGenesisLeiosWireArmsFullValidationAtTheSeam(@TempDir Path dir) throws Exception {
+    List<String> configuredPeers = List.of("127.0.0.1:3001");
+    String[] args = {
+      "--network", "leios",
+      "--db-dir", dir.toString(),
+      "--socket", dir.resolve("node.socket").toString(),
+      "--shelley-genesis", genesisFile(dir).toString(),
+      "--leios-wire", "cip",
+      "--peers", String.join(",", configuredPeers),
+    };
+
+    BootProbe[] box = new BootProbe[1];
+    BootHooks hook =
+        probe -> {
+          box[0] = probe;
+          throw new StopBoot();
+        };
+
+    assertThrows(StopBoot.class, () -> FullNodeMain.run(args, hook));
+
+    BootProbe probe = box[0];
+    assertNotNull(probe, "the hook must observe a BootProbe before run() unwinds");
+    assertNotNull(probe.ledgerStateTracker(), "the from-genesis σ/reward seed must still succeed");
+    assertNotNull(probe.snapshotUtxo(), "the genesis-seeded live UTxO overlay must be wired");
+    assertNull(
+        probe.blockValidator(),
+        "the WP6 arm arms the MEMPOOL only — no snapshot, so no BlockValidator");
+    assertNull(
+        probe.headerMonitor(), "the WP6 arm arms the MEMPOOL only — no snapshot, so no monitor");
+    assertTrue(
+        probe.mempool().isFullValidationEnabled(),
+        "WP6: from-genesis + a Leios wire must ARM full phase-1 validation (armFromGenesisMempool)"
+            + " — a relaxed mempool here would leave the EB producer refusing to forge");
   }
 }
