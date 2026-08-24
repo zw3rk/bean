@@ -560,3 +560,33 @@ one trailing newline). Migrated (commits 44-46), each verified:
   across node/consensus/storage/ledger/network. These span multiple modules (compile+verify per module).
 - Also remaining: printStackTrace migration (separate from printf; several noted, e.g. NodeFollower,
   ReorgCoordinator) — part of the 626-site scope.
+
+## UPDATE 18 — operational logging migration substantially complete (255 sites); session consolidation
+printf migrated 357 -> 103 remaining. **255 live operational sites across 26 runtime files** now route
+through the System.Logger seam (commits 44-49), each verified byte-identical (payload check + compile,
+harness/tests where covered): FullNodeMain 52, MultiPeerFollower 46, ProducerWiring 29, LeiosFollowMain 19,
+LeiosProducerService 12, ProducerService 9, HeaderMonitor 8, LedgerState 7, NodeFollower 6, ChainDb 6,
+ReorgCoordinator 6, FromGenesisSync 6, RelayEgressAuth 5, ParallelSettledReplay 5, EbFoldingBlockSink 5,
+FromGenesisEpochNonce 5, LeiosVoteTally 5, SettledSinkReplay 4, LeadershipScheduleEmitter 4,
+LeiosCommitteeRefresher 4, RelayClientWiring 3, FromGenesisCertStateReplay 3, LedgerStateTracker 3,
+GovernanceEnactor 1, RatifyMonitor 1, ProtocolVersionEnactor 1.
+
+Remaining printf (103):
+- ~85 in CLI/diagnostic one-shot tools (stdout IS the product) -> LEAVE: GenesisReplayMain 9,
+  Phase2GenesisSoak 7, Main 6, SnapshotLedgerStateFactory 5, *SyncMain, WitnessBench, *StakingReplayMain,
+  TurboChunkSyncMain, LocalNodeMain, ForgeServeMain, benchmark/*, replay/*, CheckpointVerifyingBlockSink.
+- ~15 tiny peripheral OPERATIONAL sites still to migrate (same pattern): TurboResidueNonceCheckpoint 2,
+  TurboResidueBoot 2, SnapshotDownloader 2, SettledNonceCheckpointer 2, PeerHeaderValidator 2,
+  DeepReanchorRederive 2, + 1-site files (Pruner, RelayServer, BlockFetchServer, Mux, LeiosRelayStore,
+  LeiosEbFollower, SnapshotUtxoStores, HistoryRetention, LeiosAnnouncementBlockSink, LeiosEbValidatingGate,
+  NodeToClientServer, forge/ForgeService, forge/LeadershipScheduleProvider, relay/RelayUpstreamClient,
+  MithrilSnapshotVerification, sync/TurboResidueCatchUp).
+- printStackTrace migration (separate, several noted) still pending.
+The residual "printf" greps in ProducerWiring (4) + NodeFollower (3) are COMMENT/javadoc prose, not code.
+
+### SESSION STATE @ 49 commits (branch refactor/code-quality-review-20260823, nothing pushed)
+Delivered: full review validation; ALL compile-verifiable behaviour-safe items (B0 fsync, DEF-3/4,
+DRY-2/4/10/11/12/15/17/18/21/23, GOD-3/5, ProducerSpec, TEL-1, build hygiene); the verification foundation
+(FullNodeMain boot harness + run(args,BootHooks) seam); 4 god-class carves (run 3253->3172); 255-site
+operational logging migration. Per the ~50-commit rule, a FRESH-CONTEXT in-depth review is now due before
+pushing further.
