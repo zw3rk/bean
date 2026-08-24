@@ -49,8 +49,16 @@ import java.util.function.Supplier;
  * <p>The KES signing key is <strong>mutable instance state</strong>: a {@code SumKES} key is
  * forward-secure, so it is <em>evolved</em> forward as slots cross KES-period boundaries and a
  * spent period can never be re-signed. This statefulness is intrinsic to the scheme, confined to
- * one {@code ForgeLoop} (never global), and guarded — {@link #forgeSlot} is {@code synchronized} so
- * the tip read, the key evolution, and the append are one atomic step.
+ * one {@code ForgeLoop} (never global), and guarded — {@link #forgeSlot} runs as two {@code
+ * synchronized} phases around an UNsynchronized forgeable-gate consult (the 2026-08-24 DEF-6b
+ * restructure): phase A decides leadership and checks the KES window; the gate — which in the
+ * producer's ENFORCE mode may block up to its late-forge spin — is consulted with the monitor
+ * RELEASED, so the only other synchronized entry, {@link #warmKesKey}, never stalls behind a
+ * spinning gate and no future adoption-side acquisition of this monitor can deadlock against it;
+ * phase C then RE-CHECKS the KES window under the re-acquired monitor and runs the key evolution,
+ * the signing, and the append as one atomic step. Forward security survives every interleaving: a
+ * key that advanced past the slot's period while the gate waited is refused by the re-check
+ * ({@code KES_EXPIRED}), never re-signed.
  *
  * <p>The block body is assembled from the transactions passed to {@link #forgeSlot} (typically
  * {@code mempool.bodyTxs()}); an empty list yields an empty block. Byte-exact acceptance by a stock
@@ -315,12 +323,14 @@ public final class ForgeLoop {
   private volatile BlockPushSink blockPushSink = BlockPushSink.NONE;
 
   /**
-   * #133: the leader-only forgeable gate. {@link #forgeSlot} reads the chain tip <b>once</b> (it is
-   * the sole writer under its own lock — the tip cannot move under a {@code synchronized} forge)
-   * and hands it here; the gate decides whether to forge and on WHICH tip to build. The default
-   * forges on the passed tip. The producer's ENFORCE late-spin may instead wait for a fresher
-   * adopted tip and return that, so the block is built on the freshest parent without a second
-   * {@code chainDb.tip()} read on the forge path. Never a correctness input to leadership (that is
+   * #133: the leader-only forgeable gate. {@link #forgeSlot} reads the chain tip <b>once</b> — in
+   * its unsynchronized bridge between the leadership/KES phase and the signing phase, so a gate
+   * that blocks (the producer's ENFORCE late-spin) never holds the ForgeLoop monitor — and hands
+   * it here; the gate decides whether to forge and on WHICH tip to build. The default forges on
+   * the passed tip. The producer's ENFORCE late-spin may instead wait for a fresher adopted tip
+   * and return that, so the block is built on the freshest parent without a second {@code
+   * chainDb.tip()} read on the forge path (a tip that moves after the verdict is caught by the
+   * append's linkage check — {@code TIP_MOVED}). Never a correctness input to leadership (that is
    * already decided) — only fork-choice liveness. See event-driven-forge-veto.md.
    */
   @FunctionalInterface
@@ -650,11 +660,12 @@ public final class ForgeLoop {
 
   /**
    * #137/#133: install the leader-only {@link ForgeableGate} (default: forge on the read tip). It
-   * is consulted inside {@link #forgeSlot} <em>after</em> the leadership + KES checks, is handed
-   * the single tip read, and returns the tip to build on, so a gate that blocks (the producer's
-   * event-driven late-spin) waits for a fresh tip and the forge builds on the one it returns.
-   * {@code null} restores the default. Set once at wiring; never per slot. See
-   * event-driven-forge-veto.md.
+   * is consulted inside {@link #forgeSlot} <em>after</em> the leadership + KES checks — with the
+   * ForgeLoop monitor released, so a blocking gate never stalls {@link #warmKesKey} or any other
+   * synchronized entry — is handed the single tip read, and returns the tip to build on, so a
+   * gate that blocks (the producer's event-driven late-spin) waits for a fresh tip and the forge
+   * builds on the one it returns. {@code null} restores the default. Set once at wiring; never
+   * per slot. See event-driven-forge-veto.md.
    */
   public void setForgeableGate(ForgeableGate gate) {
     this.forgeableGate = gate == null ? ForgeableGate.ALWAYS : gate;
@@ -847,13 +858,80 @@ public final class ForgeLoop {
    * the leadership check. The forged bytes are identical to passing the same list eagerly; only
    * <em>when</em> the snapshot is taken changes.
    */
-  public synchronized Optional<Forged> forgeSlot(
+  public Optional<Forged> forgeSlot(
       long slot,
       byte[] epochNonce,
       Ratio sigma,
       Ratio activeSlotCoeff,
       Supplier<List<RawTx>> bodyTxsSupplier) {
     long t0 = System.nanoTime(); // forge-stage telemetry: split slot→bytes into vrf/kes/enc/append
+    // Phase A (synchronized): leadership + the KES-window check. Empty ⇒ the slot is already
+    // decided (NOT_LED / KES_EXPIRED), with lastDecision and the logs emitted exactly as before
+    // the 2026-08-24 split.
+    Optional<LeaderPlan> planned = decideLeadershipAndKes(slot, epochNonce, sigma, activeSlotCoeff);
+    if (planned.isEmpty()) {
+      return Optional.empty();
+    }
+    LeaderPlan plan = planned.get();
+
+    // Phase B (UNsynchronized) — 2b. #137/#133 forgeable gate (leader-only: we are past the
+    // leadership + KES checks). Read the chain tip ONCE here and hand it to the gate; the producer
+    // installs its event-driven late-spin as this gate: if the adopted tip is momentarily stale it
+    // waits briefly for the follow to deliver a fresh one (woken via TipEvents) and returns THAT
+    // tip to build on, else it skips a born-orphan. Run AFTER KES (no point waiting for a fresh
+    // tip if we cannot sign). The gate returns the tip phase C builds on (#133 — one read shared
+    // across the gate + the build; phase C never re-reads the tip). Default: forge on the tip we
+    // read.
+    // INVARIANT (DEF-6b, restructured 2026-08-24): this consult runs with the ForgeLoop monitor
+    // RELEASED. The ENFORCE gate may block up to forgeLateSpinMillis (the TipEvents-woken
+    // late-forge spin); holding the monitor across that wait was a latent fragility — every other
+    // synchronized entry (warmKesKey) stalled behind the spin, and any future adoption/TipEvents-
+    // side path acquiring a ForgeLoop monitor would have deadlocked against it. The A→C
+    // interleaving with warmKesKey is benign: the warm evolves to the current wall slot's period,
+    // the same period this forge targets in steady state (same verdict); if a KES-period boundary
+    // does land inside the wait, phase C's window re-check refuses the slot (KES_EXPIRED) rather
+    // than sign with a wrong-period key. Lock order stays strictly ForgeLoop→ChainDb.
+    Optional<StoredBlock> tip = chainDb.tip();
+    Verdict verdict = forgeableGate.decide(slot, tip);
+    if (!verdict.forge()) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "⏭️  [forge] pool=%s slot=%d LED but skipped: forgeable gate (stale tip / veto)",
+              poolLabel, slot));
+      lastDecision = new ForgeDecision(slot, OutcomeReason.FORGE_VETO);
+      return Optional.empty();
+    }
+    long tGate = System.nanoTime(); // WP3b: forge_gate = tip read + forgeableGate.decide(slot, tip)
+
+    // Phase C (synchronized): re-check the KES window, evolve, build, sign, append, publish.
+    return evolveBuildSignAppend(slot, bodyTxsSupplier, plan, verdict, t0, tGate);
+  }
+
+  /**
+   * Phase-A output, carried across the unsynchronized gate consult into the signing phase: the
+   * slot's leader VRF cert (+ its telemetry classification), the slot's relative KES period, and
+   * the phase-A timing samples the {@link StageTiming} assembly needs.
+   */
+  private record LeaderPlan(
+      BlockForge.VrfCert cert,
+      VrfCacheStatus vrfCacheStatus,
+      long keyPeriod,
+      long tVrf,
+      long tKesCheck) {}
+
+  /**
+   * Phase A of {@link #forgeSlot} ({@code synchronized}): leadership — the slot's VRF cert
+   * against the stake threshold — and the KES-window check. Returns the {@link LeaderPlan} phase
+   * C signs with, or empty when the slot is already decided (NOT_LED / KES_EXPIRED; {@link
+   * #lastDecision} and the logs are emitted here, byte-identical to the pre-split forge).
+   * Deliberately does NOT
+   * evolve the KES key: evolution is needed only before SIGNING, so it lives in phase C — a
+   * forgeable-gate veto therefore leaves the key untouched (pre-split, a veto in a later period
+   * had already evolved it).
+   */
+  private synchronized Optional<LeaderPlan> decideLeadershipAndKes(
+      long slot, byte[] epochNonce, Ratio sigma, Ratio activeSlotCoeff) {
     // 1. Leadership: the slot's VRF cert, then test its leader value against the stake threshold.
     //    Reuse the #75 leadership schedule's already-proved cert when it matches this exact (slot,
     //    epochNonce, VRF key) — the schedule computed the identical prove when it decided this
@@ -941,42 +1019,55 @@ public final class ForgeLoop {
       lastDecision = new ForgeDecision(slot, OutcomeReason.KES_EXPIRED);
       return Optional.empty();
     }
-    evolveTo((int) keyPeriod);
-    long tEvolve = System.nanoTime(); // WP3b: kes_evolve = KES-window check + evolveTo
+    long tKesCheck =
+        System.nanoTime(); // WP3b: kes_evolve, first half — the window check (evolveTo is C's)
+    return Optional.of(new LeaderPlan(cert, vrfCacheStatus, keyPeriod, tVrf, tKesCheck));
+  }
 
-    // 2b. #137/#133 forgeable gate (leader-only — we are past the leadership + KES checks). Read
-    // the
-    //     chain tip ONCE here (forgeSlot is synchronized, so it is stable across the decision) and
-    //     hand it to the gate; the producer installs its event-driven late-spin as this gate: if
-    // the
-    //     adopted tip is momentarily stale it waits briefly for the follow to deliver a fresh one
-    //     (woken via TipEvents) and returns THAT tip to build on, else it skips a born-orphan. Run
-    //     AFTER KES (no point waiting for a fresh tip if we cannot sign). The gate returns the tip
-    //     step 3 builds on (#133 — one read shared across the gate + the build). Default: forge on
-    //     the tip we read.
-    // INVARIANT (DEF-6b): the ENFORCE gate may block up to forgeLateSpinMillis (TipEvents-woken
-    // late-forge spin) while HOLDING this ForgeLoop monitor. That is safe only because the lock
-    // order is strictly ForgeLoop→ChainDb and nothing on the adoption/TipEvents-signal side ever
-    // acquires a ForgeLoop monitor (warmKesKey, the only other synchronized entry, merely stalls
-    // ≤ the spin — benign best-effort warming). If a reverse path is ever introduced, split
-    // forgeSlot around this consult instead (leadership+KES check | gate | re-check+sign+emit).
-    Optional<StoredBlock> tip = chainDb.tip();
-    Verdict verdict = forgeableGate.decide(slot, tip);
-    if (!verdict.forge()) {
+  /**
+   * Phase C of {@link #forgeSlot} ({@code synchronized}): re-check the KES window, evolve the key,
+   * build the body, sign the header, append to the ChainDB, and publish — everything that ran
+   * after the gate before the 2026-08-24 split, unchanged. The window RE-check is the one
+   * addition: between phase A and here the monitor was released for the (possibly blocking) gate
+   * consult, so {@link #warmKesKey} may have evolved the key — normally to exactly this slot's
+   * period (the warm targets the current wall slot; the evolveTo below is then a no-op), but a
+   * KES-period boundary landing inside the gate wait leaves the key PAST this slot's period, and
+   * signing then would stamp a wrong-period signature the network rejects (and forward security
+   * forbids re-signing the spent period). Refusing here ({@code KES_EXPIRED}) is the verdict the
+   * phase-A check would have produced over the same state.
+   */
+  private synchronized Optional<Forged> evolveBuildSignAppend(
+      long slot,
+      Supplier<List<RawTx>> bodyTxsSupplier,
+      LeaderPlan plan,
+      Verdict verdict,
+      long t0,
+      long tGate) {
+    BlockForge.VrfCert cert = plan.cert();
+    VrfCacheStatus vrfCacheStatus = plan.vrfCacheStatus();
+    long keyPeriod = plan.keyPeriod();
+    long tVrf = plan.tVrf();
+    // 2c. RE-CHECK the KES window under the re-acquired monitor (see the method javadoc), then
+    //     evolve. keyPeriod is slot-determined and cannot have changed; only kesKeyPeriod can have
+    //     moved (monotonically forward), so a failure here is precisely "the key evolved past this
+    //     slot's period during the gate wait".
+    if (keyPeriod < kesKeyPeriod || keyPeriod >= maxKesEvolutions) {
       LOG.log(
           System.Logger.Level.INFO,
           String.format(
-              "⏭️  [forge] pool=%s slot=%d LED but skipped: forgeable gate (stale tip / veto)",
-              poolLabel, slot));
-      lastDecision = new ForgeDecision(slot, OutcomeReason.FORGE_VETO);
+              "⏭️  [forge] pool=%s slot=%d LED but skipped: KES keyPeriod=%d outside [%d,%d)",
+              poolLabel, slot, keyPeriod, kesKeyPeriod, maxKesEvolutions));
+      lastDecision = new ForgeDecision(slot, OutcomeReason.KES_EXPIRED);
       return Optional.empty();
     }
-    long tGate = System.nanoTime(); // WP3b: forge_gate = tip read + forgeableGate.decide(slot, tip)
+    evolveTo((int) keyPeriod);
+    long tEvolve = System.nanoTime(); // WP3b: kes_evolve, second half — the re-check + evolveTo
 
-    // 3. Chain position from the tip the gate decided to build on — the ONE read above, or the
-    //    fresher tip the enforce late-spin waited for (#133: no second chainDb.tip() read here).
+    // 3. Chain position from the tip the gate decided to build on — the ONE read in forgeSlot's
+    //    unsynchronized bridge, or the fresher tip the enforce late-spin waited for (#133: no
+    //    second chainDb.tip() read here).
     //    Next block number, and the parent's hash as prev_hash (null at genesis, empty ChainDB).
-    tip = verdict.tip();
+    Optional<StoredBlock> tip = verdict.tip();
     long blockNo = tip.map(b -> b.blockNo() + 1).orElse(0L);
     byte[] parentHash = tip.map(StoredBlock::hash).orElse(null);
     // Tip-gap: slots between our adopted tip and this (led) slot. A large gap ⇒ we are forging on a
@@ -985,7 +1076,7 @@ public final class ForgeLoop {
     // reorged away — the forge-on-stale-tip orphan. Logged on every forge below.
     long tipSlot = tip.map(StoredBlock::slotNo).orElse(-1L);
     long tipGap = tipSlot < 0 ? slot : slot - tipSlot;
-    long tTip = System.nanoTime(); // WP3b: tip_read = chainDb.tip() + chain-position extraction
+    long tTip = System.nanoTime(); // WP3b: tip_read = chain-position extraction (the read is B's)
 
     // Which era do we forge? Resolve the ENACTED protocol major through the Era registry (never a
     // hard-coded major), so a Dijkstra major (12) forges the arm-8 Leios ranking block while every
@@ -1278,9 +1369,13 @@ public final class ForgeLoop {
       lastStageTiming =
           new StageTiming(
               tVrf - t0,
-              tEvolve - tVrf,
-              tGate - tEvolve,
-              tTip - tGate,
+              // kes_evolve spans the split: phase A's window check + phase C's re-check/evolveTo.
+              // The two halves bracket the gate, so the seven sub-buckets still telescope to
+              // exactly tSign - tVrf — the kesNanos() back-compat aggregate (the CSV kes_ms
+              // column) keeps its meaning, gate wait included, as before the split.
+              (plan.tKesCheck() - tVrf) + (tEvolve - tGate),
+              tGate - plan.tKesCheck(),
+              tTip - tEvolve,
               tBody - tTip,
               tHashCert - tBody,
               tHeaderBody - tHashCert,
@@ -1409,8 +1504,13 @@ public final class ForgeLoop {
    * the ~30 ms that dominated the {@code kes} stage on a just-restarted node. Warming does exactly
    * that evolution, earlier and not on the critical path.
    *
-   * <p>{@code synchronized} on the same monitor as {@link #forgeSlot}, so a concurrent leadership
-   * check just waits out the warm-up — never a torn key. Pure forward evolution and a no-op outside
+   * <p>{@code synchronized} on the same monitor as {@link #forgeSlot}'s two synchronized phases,
+   * so a concurrent leadership check or signing phase just waits out the warm-up — never a torn
+   * key. The forgeable-gate consult between those phases runs with the monitor released, so a
+   * blocking ENFORCE gate never stalls this warm; a warm landing inside that window is benign —
+   * it evolves to the current wall slot's period, the period the forge itself targets, and the rare
+   * boundary-crossing case is refused by the forge's phase-C window re-check, never mis-signed.
+   * Pure forward evolution and a no-op outside
    * the valid window {@code (kesKeyPeriod, maxKesEvolutions)}: it never evolves backwards (a spent
    * period can't be re-signed) nor to/ past the opcert's end (that key can't sign there, and
    * over-evolving would burn the remaining periods). No correctness change — only timing.

@@ -20,6 +20,18 @@ testing {
     suites {
         withType<JvmTestSuite>().configureEach {
             useJUnitJupiter("5.10.2")
+            // Forward the native-crypto library paths to every forked test JVM (CRY-1): macOS strips
+            // DYLD_* on fork, so a `-D` on the gradle CLI is the reliable channel outside the nix dev
+            // shell (node-app's run tasks + tasks.test already did this individually; this makes it
+            // uniform — consensus's VRF/KES suites and plutus-uplc's BLS suites need it too). No-op
+            // when unset: in-shell runs still resolve via DYLD as before.
+            targets.configureEach {
+                testTask.configure {
+                    listOf("cardano.bean.libsodium.path", "cardano.bean.libblst.path").forEach { p ->
+                        System.getProperty(p)?.let { systemProperty(p, it) }
+                    }
+                }
+            }
         }
         if (hasPropertyTestSources) {
             register<JvmTestSuite>("propertyTest") {
