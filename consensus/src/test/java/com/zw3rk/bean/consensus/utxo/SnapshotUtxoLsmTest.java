@@ -539,6 +539,165 @@ class SnapshotUtxoLsmTest {
     }
   }
 
+  /** A distinct 32-byte header hash per slot (mirrors the reorg regression's construction). */
+  private static byte[] hashFor(int seed) {
+    byte[] h = new byte[32];
+    h[0] = (byte) (seed >>> 8);
+    h[1] = (byte) seed;
+    return h;
+  }
+
+  /** The DEF-2 fixture's derived ids: X (funded at 101) and the orphan-created 102 output. */
+  private record OrphanedFold(byte[] txidX, byte[] txid102) {}
+
+  /**
+   * The DEF-2 scenario (mirrors {@code Regression_single_peer_reorg_utxo_rollback}): fund X at
+   * slot 101 (on both forks) by spending the base UTxO {@code txidA}; spend X at 102 (orphan-only);
+   * fillers 103–105 push 101 and 102 {@code > maxHistory=3} deep so they FOLD (flushEvery=1) — the
+   * orphaned spend of X is settled, the frontier (and any checkpoint) lands at 102.
+   */
+  private static OrphanedFold applyOrphanedSpendScenario(SnapshotUtxoLsm impl, byte[] txidA) {
+    ConwayBlockBody b101 = spendAndCreate(txidA, conwayTxOut(enterpriseAddr(0x11), 9_500_000));
+    byte[] txidX = bodyTxId(b101);
+    impl.apply(new LedgerPoint(101, hashFor(101)), b101);
+    ConwayBlockBody b102 = spendAndCreate(txidX, conwayTxOut(enterpriseAddr(0x22), 9_400_000));
+    byte[] txid102 = bodyTxId(b102);
+    impl.apply(new LedgerPoint(102, hashFor(102)), b102);
+    ConwayBlockBody b103 = spendAndCreate(txid102, conwayTxOut(enterpriseAddr(0x33), 9_300_000));
+    byte[] txid103 = bodyTxId(b103);
+    impl.apply(new LedgerPoint(103, hashFor(103)), b103);
+    ConwayBlockBody b104 = spendAndCreate(txid103, conwayTxOut(enterpriseAddr(0x44), 9_200_000));
+    byte[] txid104 = bodyTxId(b104);
+    impl.apply(new LedgerPoint(104, hashFor(104)), b104);
+    impl.apply(
+        new LedgerPoint(105, hashFor(105)),
+        spendAndCreate(txid104, conwayTxOut(enterpriseAddr(0x55), 9_100_000)));
+    return new OrphanedFold(txidX, txid102);
+  }
+
+  /**
+   * (DEF-2 window (b)) A below-frontier restore is memtable-only — no flush, no manifest, no point
+   * write. A process crash before the frontier re-converges leaves disk = the pre-rollback runs +
+   * the checkpoint at the ORPHANED frontier, and that stale pair PASSES the loadCheckpoint guard
+   * (checkpoint slot == highestFlushedSlot holds for it too), so a reopen silently resumes the
+   * orphaned state: X reads absent (its orphan-only spend is baked into the runs) and the
+   * orphan-created 102 output reads live. The restore-intent marker published before the restore's
+   * first memtable write must make the reopen heal (the invalid-checkpoint discard) instead: back
+   * at the BASE with a pristine overlay. RED before the fix (resumes at 102); GREEN after.
+   */
+  @Test
+  void crashAfterBelowFrontierRollbackMustNotSilentlyResumeTheOrphanedState(@TempDir Path dir)
+      throws Exception {
+    byte[] txidA = txId(0xAA);
+    Path overlayDir = dir.resolve("overlay");
+    Path pointFile = dir.resolve("overlay-point");
+    Path restoreMarker = dir.resolve("overlay-point.restore"); // the pointFile sibling contract
+    LedgerPoint basePoint = new LedgerPoint(100, hashFor(100));
+    try (RawUtxoStore base =
+        RawUtxoStore.build(
+            dir.resolve("base"),
+            List.of(new RawUtxoStore.Entry(txidA, 0, conwayTxOut(enterpriseAddr(0xAA), 5_000_000)))
+                .iterator())) {
+      LsmUtxoStore overlay = LsmUtxoStore.create(overlayDir, BPK);
+      SnapshotUtxoLsm impl =
+          new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 3, 1, pointFile);
+      OrphanedFold f = applyOrphanedSpendScenario(impl, txidA);
+      assertEquals(
+          102, impl.resumePoint().slot(), "101 and 102 folded — frontier and checkpoint at 102");
+
+      // Deep re-anchor below the folded frontier: the orphan spend of X is undone — memtable-only.
+      impl.rollbackTo(new LedgerPoint(101, hashFor(101)));
+      assertEquals(
+          1,
+          mapSize(impl.byTxIn(txInQuery(f.txidX(), 0))),
+          "X is live after the below-frontier restore");
+
+      // Process death before re-convergence: close WITHOUT persist() — the memtable restore
+      // evaporates; disk keeps the pre-rollback runs + the checkpoint at the orphaned 102.
+      overlay.close();
+
+      LsmUtxoStore reopened = LsmUtxoStore.open(overlayDir, BPK);
+      SnapshotUtxoLsm resumed =
+          new SnapshotUtxoLsm(null, 0, base, reopened, basePoint, 3, 1, pointFile);
+
+      assertEquals(
+          basePoint,
+          resumed.resumePoint(),
+          "the reopen must NOT silently resume the orphaned frontier — the restore-intent marker"
+              + " forces the discard-heal back to the base point");
+      assertEquals(basePoint, resumed.currentPoint(), "the applied point healed to the base too");
+      assertEquals(
+          1,
+          mapSize(resumed.byTxIn(txInQuery(txidA, 0))),
+          "pristine overlay: the base UTxO reads live again (its spend is gone with the runs)");
+      assertEquals(
+          0,
+          mapSize(resumed.byTxIn(txInQuery(f.txid102(), 0))),
+          "the orphan-created 102 output is gone (the tainted runs were discarded)");
+      assertFalse(Files.exists(pointFile), "the tainted checkpoint was removed by the heal");
+      assertFalse(
+          Files.exists(restoreMarker), "the restore-intent marker never survives a boot");
+      reopened.close();
+    }
+  }
+
+  /**
+   * (DEF-2 window (a)) restoreSettledBelowFrontier used to POP each fold's undo entry off the log
+   * BEFORE replaying its keys — a mid-replay throw lost the popped fold's remaining keys forever,
+   * so a retried rollbackTo "succeeded" while serving a silently wrong UTxO (an orphan-only spend
+   * stayed tombstoned, or an orphan-created output stayed live, depending on map order). With
+   * stage-then-commit the throw precedes the pop, so the retry replays everything. Both keys are
+   * asserted, making the test HashMap-iteration-order-proof. RED before the fix; GREEN after.
+   */
+  @Test
+  void aMidRestoreThrowMustNotLoseTheFoldsRemainingKeysForARetry(@TempDir Path dir)
+      throws Exception {
+    byte[] txidA = txId(0xAA);
+    LedgerPoint basePoint = new LedgerPoint(100, hashFor(100));
+    try (RawUtxoStore base =
+            RawUtxoStore.build(
+                dir.resolve("base"),
+                List.of(
+                        new RawUtxoStore.Entry(txidA, 0, conwayTxOut(enterpriseAddr(0xAA), 5_000_000)))
+                    .iterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
+      SnapshotUtxoLsm impl = new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 3, 1, null);
+      OrphanedFold f = applyOrphanedSpendScenario(impl, txidA);
+      assertEquals(102, impl.resumePoint().slot(), "101 and 102 folded — frontier at 102");
+
+      // Arm the per-key seam: fold 102's undo holds exactly two keys (X's Present pre-image and
+      // the 102-created output's Absent pre-image). Throw on the SECOND, whichever comes first.
+      int[] keysSeen = {0};
+      impl.restoreReplayKeyHookForTest =
+          () -> {
+            if (++keysSeen[0] == 2) {
+              throw new IllegalStateException("injected mid-restore failure");
+            }
+          };
+      IllegalStateException thrown =
+          assertThrows(
+              IllegalStateException.class,
+              () -> impl.rollbackTo(new LedgerPoint(101, hashFor(101))),
+              "the injected mid-restore failure must surface, not be swallowed");
+      assertTrue(thrown.getMessage().contains("injected"), thrown.getMessage());
+      assertEquals(2, keysSeen[0], "the restore replayed per key and failed on the second");
+
+      // RETRY: the full canonical slot-101 state must come back — BOTH keys, order-proof.
+      impl.restoreReplayKeyHookForTest = null;
+      impl.rollbackTo(new LedgerPoint(101, hashFor(101)));
+
+      assertEquals(
+          1,
+          mapSize(impl.byTxIn(txInQuery(f.txidX(), 0))),
+          "X (spent only on the orphaned suffix) must be LIVE after the retried rollback");
+      assertEquals(
+          0,
+          mapSize(impl.byTxIn(txInQuery(f.txid102(), 0))),
+          "the orphan-created 102 output must be ABSENT after the retried rollback");
+      assertEquals(101, impl.currentPoint().slot(), "the applied point re-anchored at 101");
+    }
+  }
+
   @Test
   void overlayStaysBoundedWhileBaseSpendsAccumulate(@TempDir Path dir) throws Exception {
     // Apply many blocks, each spending its predecessor's output and creating a new one, with a tiny

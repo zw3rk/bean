@@ -56,6 +56,7 @@ import java.util.Deque;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -92,6 +93,16 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   private static final int POINT_ARITY = 2;
   private static final int POINT_HASH_BYTES = 32;
   private static final int MAX_CHECKPOINT_BYTES = 1024;
+
+  /**
+   * The restore-intent marker's filename suffix — a {@link #pointFile} sibling in the SAME
+   * directory (never the LSM run dir). Present on disk exactly while a below-frontier restore has
+   * begun but the durable runs + checkpoint have not yet re-converged (DEF-2 window (b)): a reopen
+   * that sees it must discard the overlay, because the memtable-only restore evaporated with the
+   * process while the checkpoint at the ORPHANED frontier still passes the {@link #loadCheckpoint}
+   * consistency guard (slot == highestFlushedSlot holds for the stale pair too).
+   */
+  private static final String RESTORE_MARKER_SUFFIX = ".restore";
 
   /**
    * The length above which cardano-ledger's {@code encodeMap} switches from a definite map header to
@@ -166,6 +177,14 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   /** Folds retained in {@link #undoLog} — the deepest below-frontier rollback we can value-undo. */
   private final int undoBound;
 
+  /**
+   * Test seam (DEF-2 window (a)): invoked once per staged key inside {@link
+   * #restoreSettledBelowFrontier}'s apply loop, so a test can inject a mid-restore failure and
+   * prove a retried rollback still restores EVERY key (stage-then-commit — the throw precedes the
+   * pop). Null in production. Precedent: {@code LsmUtxoStore.scanLiveCaptureGapHookForTest}.
+   */
+  Runnable restoreReplayKeyHookForTest;
+
   /** Full construction: an off-heap base + overlay, resuming from {@code pointFile} if present. */
   public SnapshotUtxoLsm(
       Path tables,
@@ -197,8 +216,24 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     this.head = LedgerHandle.base(settled);
     this.settledPoint = basePoint;
     this.currentPoint = basePoint;
-    if (pointFile != null && Files.isRegularFile(pointFile, LinkOption.NOFOLLOW_LINKS)) {
-      loadCheckpoint();
+    if (pointFile != null) {
+      if (restoreMarkerPresent()) {
+        // DEF-2 window (b): an interrupted below-frontier restore left the durable runs at the
+        // ORPHANED fork's state (the memtable-only undo evaporated with the process) while the
+        // checkpoint still satisfies the loadCheckpoint guard — slot == highestFlushedSlot holds
+        // for the stale pair too. The marker is the taint witness: heal with the same fail-closed
+        // discard as an invalid checkpoint, then clear it (a stale marker must never survive a
+        // boot — the double-boot harnesses re-boot over the same directories).
+        discardOverlayAfterInvalidCheckpoint();
+        try {
+          deleteRestoreMarker();
+        } catch (IOException e) {
+          // Leave the marker: the next boot repeats the (idempotent) heal. Never crash the boot —
+          // the in-memory state is already healthy (pristine overlay at the base point).
+        }
+      } else if (Files.isRegularFile(pointFile, LinkOption.NOFOLLOW_LINKS)) {
+        loadCheckpoint();
+      }
     }
   }
 
@@ -580,13 +615,47 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * pre-fold value so the settled backing reads exactly its state at {@code target}, then re-anchor
    * {@link #settledPoint} there. The caller has guaranteed {@code target} is still in {@link
    * #undoLog} (or is the settled/volatile boundary), so the log covers every fold above it.
+   *
+   * <p><b>Stage-then-commit (DEF-2 window (a)).</b> The folds are PEEKED, never popped, until every
+   * staged key has been applied: a throw while staging mutates nothing, and a throw mid-apply
+   * leaves the undo-log intact, so a retried {@code rollbackTo} replays everything (the
+   * already-applied prefix is idempotent). Popping first would lose the popped fold's remaining
+   * keys forever — the retry would then "succeed" while serving a silently wrong UTxO.
    */
   private void restoreSettledBelowFrontier(LedgerPoint target) {
-    while (!undoLog.isEmpty() && undoLog.peekLast().point().slot() > target.slot()) {
-      FoldUndo u = undoLog.removeLast();
-      for (Map.Entry<UtxoKey, UtxoLookup> e : u.prior().entrySet()) {
-        restoreSettled(e.getKey(), e.getValue(), target.slot());
+    // Stage: collect the pre-images to replay, walking newest→oldest. A plain put lets a LATER put
+    // (an OLDER fold) win for a key several folds touched — exactly the value the sequential
+    // newest→oldest replay left last, i.e. the key's value at the target.
+    Map<UtxoKey, UtxoLookup> staged = new LinkedHashMap<>();
+    int consumed = 0;
+    for (Iterator<FoldUndo> it = undoLog.descendingIterator(); it.hasNext(); ) {
+      FoldUndo u = it.next();
+      if (u.point().slot() <= target.slot()) {
+        break;
       }
+      staged.putAll(u.prior());
+      consumed++;
+    }
+    // DEF-2 window (b): before the first memtable write, durably publish the restore-intent
+    // marker. The restore is memtable-only — a crash before the runs + checkpoint re-converge
+    // leaves disk = pre-rollback runs + a checkpoint at the ORPHANED frontier, a pair the
+    // loadCheckpoint guard cannot tell from a healthy resume; the marker makes the reopen heal
+    // instead. A marker write failure aborts the rollback (safer than an unprotected restore).
+    // A memory-only store (no pointFile) skips it — window (b) needs a durable reopen to matter.
+    if (pointFile != null) {
+      writeRestoreMarker(target);
+    }
+    // Apply: restoreSettled's three cases are decided AT APPLY TIME (the Absent branch consults
+    // the live memtable), on the precomputed MAP — never re-derived per fold.
+    for (Map.Entry<UtxoKey, UtxoLookup> e : staged.entrySet()) {
+      if (restoreReplayKeyHookForTest != null) {
+        restoreReplayKeyHookForTest.run();
+      }
+      restoreSettled(e.getKey(), e.getValue(), target.slot());
+    }
+    // Commit: every apply succeeded — only now consume the folds and re-anchor the frontier.
+    for (int i = 0; i < consumed; i++) {
+      undoLog.removeLast();
     }
     settledPoint = target;
   }
@@ -965,6 +1034,15 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     sinceFlush = 0;
     this.settledPoint = base;
     this.currentPoint = base;
+    if (pointFile != null) {
+      try {
+        // The truncate above discarded any restore-tainted runs, so a pending restore-intent
+        // marker is void — clear it even when checkpoint(base) below no-ops (null/origin base).
+        deleteRestoreMarker();
+      } catch (IOException e) {
+        throw new UncheckedIOException("removing the UTxO restore-intent marker failed", e);
+      }
+    }
     checkpoint(base);
   }
 
@@ -988,26 +1066,99 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
             .writeArrayHeader(CHECKPOINT_ARITY)
             .writeUInt(CHECKPOINT_VERSION); // [version, point]
     writePoint(w, point);
-    Path absolute = pointFile.toAbsolutePath();
-    Path parent = absolute.getParent();
     try {
-      Files.createDirectories(parent);
-      Path tmp = Files.createTempFile(parent, pointFile.getFileName() + ".", ".tmp");
-      try {
-        Files.write(tmp, w.toByteArray(), StandardOpenOption.TRUNCATE_EXISTING);
-        try (FileChannel channel = FileChannel.open(tmp, StandardOpenOption.WRITE)) {
-          channel.force(true);
-        }
-        Files.move(
-            tmp, absolute, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        try (FileChannel directory = FileChannel.open(parent, StandardOpenOption.READ)) {
-          directory.force(true);
-        }
-      } finally {
-        Files.deleteIfExists(tmp);
-      }
+      atomicPublish(pointFile, w.toByteArray());
+      // Durable convergence: every call site checkpoints at slot == highestFlushedSlot, so this
+      // write proves the runs and the checkpoint agree again — a pending below-frontier
+      // restore-intent marker (DEF-2 window (b)) is void and must not survive to taint a reopen.
+      deleteRestoreMarker();
     } catch (IOException e) {
       throw new UncheckedIOException("persisting UTxO resume point " + pointFile + " failed", e);
+    }
+  }
+
+  /**
+   * Atomically publish {@code payload} at {@code file}: temp file in the same directory, {@code
+   * force(true)}, {@code ATOMIC_MOVE}, then a directory fsync — the {@link #checkpoint} discipline,
+   * shared with the restore-intent marker so both survive a crash at any instant as either the old
+   * or the new content, never a torn write.
+   */
+  private static void atomicPublish(Path file, byte[] payload) throws IOException {
+    Path absolute = file.toAbsolutePath();
+    Path parent = absolute.getParent();
+    Files.createDirectories(parent);
+    Path tmp = Files.createTempFile(parent, file.getFileName() + ".", ".tmp");
+    try {
+      Files.write(tmp, payload, StandardOpenOption.TRUNCATE_EXISTING);
+      try (FileChannel channel = FileChannel.open(tmp, StandardOpenOption.WRITE)) {
+        channel.force(true);
+      }
+      Files.move(
+          tmp, absolute, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+      try (FileChannel directory = FileChannel.open(parent, StandardOpenOption.READ)) {
+        directory.force(true);
+      }
+    } finally {
+      Files.deleteIfExists(tmp);
+    }
+  }
+
+  // ------------------------------------------------- restore-intent marker (DEF-2 window (b))
+
+  /** The restore-intent marker: a {@link #pointFile} sibling in the SAME directory. */
+  private Path restoreMarkerFile() {
+    return pointFile.resolveSibling(pointFile.getFileName() + RESTORE_MARKER_SUFFIX);
+  }
+
+  /**
+   * Durably publish the restore-intent marker BEFORE the first memtable write of a below-frontier
+   * restore, recording the rollback target (informational — the marker's EXISTENCE is the taint
+   * signal). Fails loud: an unprotected restore is worse than an aborted rollback, so the caller
+   * lets the exception propagate.
+   */
+  private void writeRestoreMarker(LedgerPoint target) {
+    CborWriter w =
+        new CborWriter()
+            .writeArrayHeader(CHECKPOINT_ARITY)
+            .writeUInt(CHECKPOINT_VERSION) // [version, point] — the checkpoint envelope
+            .writeArrayHeader(POINT_ARITY)
+            .writeUInt(Math.max(0, target.slot()))
+            .writeBytes(target.hash() != null ? target.hash() : new byte[0]);
+    try {
+      atomicPublish(restoreMarkerFile(), w.toByteArray());
+    } catch (IOException e) {
+      throw new UncheckedIOException(
+          "publishing the UTxO restore-intent marker beside " + pointFile + " failed", e);
+    }
+  }
+
+  /**
+   * Whether the restore-intent marker exists at boot. The read is bounded + NOFOLLOW exactly like
+   * the checkpoint's ({@link #readCheckpointBytes}); any read error is treated as PRESENT — an
+   * unreadable marker still witnesses an interrupted restore, and the discard-heal is safe
+   * (fail-closed, never a crashed boot).
+   */
+  private boolean restoreMarkerPresent() {
+    Path marker = restoreMarkerFile();
+    if (!Files.exists(marker, LinkOption.NOFOLLOW_LINKS)) {
+      return false;
+    }
+    try {
+      readBoundedNoFollow(marker); // content is informational; existence is the signal
+      return true;
+    } catch (IOException | RuntimeException e) {
+      return true;
+    }
+  }
+
+  /** Durably remove the restore-intent marker (delete + directory fsync); a no-op when absent. */
+  private void deleteRestoreMarker() throws IOException {
+    Path absolute = restoreMarkerFile().toAbsolutePath();
+    if (Files.deleteIfExists(absolute)) {
+      try (FileChannel directory =
+          FileChannel.open(absolute.getParent(), StandardOpenOption.READ)) {
+        directory.force(true);
+      }
     }
   }
 
@@ -1084,8 +1235,17 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   }
 
   private byte[] readCheckpointBytes() throws IOException {
+    return readBoundedNoFollow(pointFile);
+  }
+
+  /**
+   * Read a small control file (the checkpoint or the restore-intent marker) with the checkpoint's
+   * hardening: a regular, non-symlink file of at most {@link #MAX_CHECKPOINT_BYTES}, NOFOLLOW on
+   * both the attribute probe and the open, and a stable size across the read.
+   */
+  private static byte[] readBoundedNoFollow(Path file) throws IOException {
     BasicFileAttributes attributes =
-        Files.readAttributes(pointFile, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
     if (!attributes.isRegularFile()
         || attributes.isSymbolicLink()
         || attributes.size() < 1
@@ -1093,7 +1253,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       throw new IOException("UTxO checkpoint is not a bounded regular file");
     }
     try (FileChannel channel =
-        FileChannel.open(pointFile, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+        FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
       long size = channel.size();
       if (size < 1 || size > MAX_CHECKPOINT_BYTES) {
         throw new IOException("UTxO checkpoint size changed or is out of range");
