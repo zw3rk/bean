@@ -590,3 +590,12 @@ DRY-2/4/10/11/12/15/17/18/21/23, GOD-3/5, ProducerSpec, TEL-1, build hygiene); t
 (FullNodeMain boot harness + run(args,BootHooks) seam); 4 god-class carves (run 3253->3172); 255-site
 operational logging migration. Per the ~50-commit rule, a FRESH-CONTEXT in-depth review is now due before
 pushing further.
+
+## UPDATE 19 — operational printf migration COMPLETE (286 sites)
+The final wave (commit 51) migrated the last 31 peripheral operational sites across 22 files spanning
+node-app, node-diffusion, network-protocols, network-mux, storage, node-diagnostics. Every live
+operational printf now routes through the System.Logger seam. Remaining printf = 72, ALL in one-shot
+CLI/diagnostic tools (GenesisReplayMain, Phase2GenesisSoak, Main, SnapshotLedgerStateFactory, *Mains,
+benchmark/*, replay/*, CheckpointVerifyingBlockSink) whose stdout is the product -> correctly LEFT, plus
+comment prose. Verified per wave: string-literal payload check (byte-identical mod %n) + compile of every
+affected module (+ harness/tests where covered). Still pending from the 626 scope: printStackTrace sites.
