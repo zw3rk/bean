@@ -465,3 +465,18 @@ that breaks wiring -> boot fails or a probed component goes null/wrong -> caught
 Carve cohesive wiring blocks out of run() into named phase methods/records, re-running the harness after
 each. Expand BootProbe to cover more wired state as needed so the guard stays sensitive. Start with the
 blocks whose outputs the harness already asserts (storage/mempool/ledger assembly), then widen.
+
+## UPDATE 14 — Phase 2 carves against the harness (loop proven end-to-end)
+Each carve = verbatim Extract-Method out of run(), verified by compile + FullNodeBootHarnessTest
+(re-boots the real node to the follow seam; a broken carve -> boot fails / probed component null).
+- `assembleMempool(NodeConfig, boolean, AdmissionMode, ChainDb) -> Mempool` (~38 ln). All I/O distinct
+  types -> transposition = compile error. commit 38. Harness GREEN.
+- `installBootGuards()` (void: uncaught-handler + libsodium requirement). Zero I/O -> zero risk.
+- `loadVerifiedSnapshot(boolean,NetworkTarget,boolean,boolean,Path,Path) -> Bundle`. Single output;
+  same-typed boolean/Path inputs mitigated by writing sig+call in identical order + each param used in
+  its original position (inspection-verified) + harness.
+run() 3253 -> ~3160 ln. The loop is repeatable; verification is slowed only by external nix-build load
+(bypass compile ~1m; harness ~47s when the box isn't saturated). Remaining carves continue this pattern;
+the deeply-nested body blocks that spawn threads / capture wide mutable state will need BootProbe
+expansion (capture more wired state + assert expected values) before they can be carved with the same
+guarantee — that is the next infrastructure step when body carving begins.
