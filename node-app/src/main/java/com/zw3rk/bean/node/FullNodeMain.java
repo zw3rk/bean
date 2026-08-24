@@ -318,6 +318,17 @@ public final class FullNodeMain {
   }
 
   public static void main(String[] args) throws Exception {
+    run(args, BootHooks.PRODUCTION);
+  }
+
+  /**
+   * The full node boot + follow. Extracted verbatim from {@link #main} so a test harness can drive
+   * the real boot sequence via {@link BootHooks} and observe the wired {@link BootProbe} at the
+   * follow seam — without starting the (blocking, network) follow loop. Production passes {@link
+   * BootHooks#PRODUCTION} (a no-op), so this is behaviour-identical to the former inline {@code
+   * main()}.
+   */
+  static void run(String[] args, BootHooks hooks) throws Exception {
     // F1 backstop: no thread should die silently. Per-protocol responders end cleanly on their own
     // (see Responders.endOnViolation), but a default handler guarantees that ANY unexpected
     // uncaught exception on ANY thread — a virtual mini-protocol thread, an accept loop — is at
@@ -3409,6 +3420,12 @@ public final class FullNodeMain {
           ledgerStateTracker,
           snapshotUtxo != null,
           snapshotUtxo == null ? null : snapshotUtxo.currentPoint());
+
+      // Follow seam: all boot wiring is complete; the (blocking, network) follow loop has NOT
+      // started. In production this is a no-op (BootHooks.PRODUCTION); a test harness observes the
+      // wired components here and unwinds before any peer is dialed. See BootHooks/BootProbe.
+      hooks.onWired(
+          new BootProbe(chainDb, mempool, ledgerStateTracker, snapshotUtxo, peers, producerMode));
 
       // The follow loop blocks the main thread until shutdown; the N2C server + tx-diffusion run on
       // virtual threads. The shared mempool links a client submit to N2N diffusion. With a snapshot

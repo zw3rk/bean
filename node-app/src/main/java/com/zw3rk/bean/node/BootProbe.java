@@ -1,0 +1,45 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.storage.ChainDb;
+import java.util.List;
+
+/**
+ * A snapshot of the components {@link FullNodeMain} has wired at the follow seam — the point after
+ * all boot wiring is complete but before the (blocking, network) follow loop starts. Passed to
+ * {@link BootHooks#onWired} so a test harness can drive the real boot sequence and assert the wired
+ * state deterministically, with no real outbound sockets. Every field is a distinct type, so any
+ * transposition at the construction site is a compile error — the seam cannot silently swap wiring.
+ *
+ * @param chainDb the opened chain store (immutable + volatile fragment)
+ * @param mempool the configured mempool
+ * @param ledgerStateTracker the live ledger-state tracker
+ * @param snapshotUtxo the live UTxO overlay; {@code null} on a pure relay (no UTxO service)
+ * @param peers the resolved initial follow set
+ * @param producerMode whether this boot forges (--producer)
+ */
+public record BootProbe(
+    ChainDb chainDb,
+    Mempool mempool,
+    LedgerStateTracker ledgerStateTracker,
+    LiveUtxo snapshotUtxo,
+    List<String> peers,
+    boolean producerMode) {}

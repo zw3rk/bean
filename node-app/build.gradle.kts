@@ -128,6 +128,14 @@ tasks.test {
     listOf("cardano.bean.follow.failopen.off", "cardano.bean.follow.failopen.quorum").forEach { p ->
         System.getProperty(p)?.let { systemProperty(p, it) }
     }
+    // Forward the libsodium absolute path to the forked test JVM (CRY-1), same as the fullNode/
+    // genesisReplay run-tasks: a test that boots the real node (FullNodeBootHarnessTest) hits
+    // NativeCrypto.requireLibsodiumEd25519. macOS strips DYLD_* from a forked JVM, so a `-D` on the
+    // gradle CLI is the reliable channel. No-op when unset (the nix dev shell resolves libsodium via
+    // DYLD on its own), so this does not change the in-shell test flow.
+    System.getProperty("cardano.bean.libsodium.path")?.let {
+        systemProperty("cardano.bean.libsodium.path", it)
+    }
     // #156 Gate 1: the mainnet wedge replay reads real chain evidence (a copy of node-1's immutable
     // segments) from outside the repo — the bytes are never committed. Forward the pointer so the
     // test can find it; without it the test self-skips.
