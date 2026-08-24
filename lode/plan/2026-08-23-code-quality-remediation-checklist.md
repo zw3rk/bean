@@ -689,3 +689,24 @@ dispatch) — next candidates need either further scenario coverage or are threa
   accepts NESTED indefinite byte-string chunks where cborg requires definite — a theoretical
   accept-invalid divergence vs upstream on adversarial Data (no historical script hits it; the replay is
   byte-exact). AR2-24-class; candidate for a follow-up fail-closed tightening WITH its own regression.
+
+## UPDATE 25 — triage verdicts for the smaller remaining items (evidence-based, quotes verified)
+- **CLEAN-3 [EXECUTE, in flight]**: dumpBadBlock writes cwd-relative db/bad-block-*.hex ignoring --db-dir
+  AND silently swallows a missing-dir IOException. Fix: FollowParams gains dumpDir (default Path.of("db"),
+  byte-identical), FullNodeMain passes dbDir, createDirectories inside the try + WARN on failure, unit test.
+- **DRY-9 [EXECUTE, in flight]**: 4 inline CSV-append copies in ProducerService identical to appendCsv
+  except the warn label -> label param, byte-identical success+failure strings; 6 existing CSV tests pin it.
+- **CLEAN-8 [LEAVE]**: ChainDb.awaitSettled's 1ms poll is the #197 RCA design (vthread carrier-pinning),
+  pinned by Regression_197; RelayUpstreamClient's 1Hz poll IS the heartbeat driver (markServed+maybeHeartbeat
+  per tick) — an event seam needs new Mux close-notification machinery for <=1s re-dial gain. Negative ROI
+  on a live path.
+- **CLEAN-10 [LEAVE]**: skipValue's per-call long[32]+boolean[32] is ~290B TLAB, unmeasured; house rule =
+  measure before cleverness. Known mechanical fix (instance-field scratch, single-thread-per-reader contract
+  already documented; 127 cbor tests pin) recorded for if a profile ever fingers it.
+- **DRY-16 [LEAVE]**: only 3 duplicated version pairs (junit/jqwik/bcprov = 6 lines); a catalog hits the
+  precompiled-plugin accessor friction (2 of 3 pairs have a leg in buildSrc), a partial catalog SPLITS
+  sources of truth. If ever wanted: a buildSrc constants file, not a toml.
+- **DIP-2 [LEAVE]**: PeerHeaderValidator half ALREADY remediated (setViolationLog seam exists; only the
+  default remains). The MultiPeerFollower half is cosmetic standalone (producers in 3 modules still default
+  to shared(); meaningful injection = threading one instance through >=5 ctors) — correctly scoped by the
+  review itself INSIDE the tranche-3 MultiPeerFollower carve, where it stays.
