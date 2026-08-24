@@ -1,0 +1,206 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import com.zw3rk.bean.ledger.conway.Mempool.Tx;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * GOD-2 extraction of {@link Mempool}'s pre-sign forge-retention pass: the static {@link
+ * #retainForgeable} re-judge, deliberately lock-free (T22) — it must never take the Mempool
+ * monitor. {@link Mempool#retainForgeable(List, List, RewardAccountView)} and its four-argument
+ * overload are one-line delegates here, so every call site is unchanged.
+ */
+final class ForgeRetention {
+
+  private static final System.Logger LOG = System.getLogger(ForgeRetention.class.getName());
+
+  private static final HexFormat HEX = HexFormat.of(); // reused on the pre-sign re-judge path
+
+  private ForgeRetention() {} // static-only
+
+  /**
+   * The last gate before signing — re-judge an already-packed transaction list, in packing order,
+   * and return the prefix-consistent subset that is actually forgeable together.
+   *
+   * <p><b>Why a consistent held set is not enough.</b> Packing takes a <em>subset</em>: {@code
+   * BlockPacker} skips a transaction that would exceed a size or exec-units limit and keeps
+   * considering later ones. So the held set's invariants — each transaction resolves against the
+   * tip plus its held ancestors, each withdrawal drains its account given the held predecessors —
+   * do not survive into the packed body. Two ways that breaks a block, both from the same cause:
+   *
+   * <ul>
+   *   <li><b>Reward accounts (#204).</b> A drains an account, later B withdraws 0 from it. Drop A
+   *       for size, keep B, and the body declares a 0-withdrawal from an account that still holds a
+   *       balance: {@code IncompleteWithdrawals}.
+   *   <li><b>UTxO chains.</b> A produces an output B spends. Drop A, keep B, and B's input exists
+   *       nowhere: {@code BadInputsUTxO}. Nothing else on the pre-sign path checks this — the
+   *       mempool's own invariant covers the held set, not the packed subset.
+   * </ul>
+   *
+   * <p>One ordered pass settles both, and settles them jointly: a transaction is kept only if every
+   * input it takes from another <em>mempool</em> transaction comes from one already kept, and its
+   * withdrawals drain the accounts as the kept predecessors leave them. A drop therefore
+   * contributes neither outputs nor account effects, so dependents fall out in the same pass —
+   * including the cross-dimension case where a withdrawal-dropped transaction was some later
+   * transaction's UTxO ancestor. {@code heldSnapshot} is what distinguishes an input produced by a
+   * mempool transaction from one already on chain; only the former can go missing this way.
+   *
+   * <p>Deliberately {@code static} and un-{@code synchronized}: the forge's build-read is lock-free
+   * by design (T22 — a validating writer must never be able to starve it), so this must not take
+   * the mempool monitor. It consults {@code accounts} for one batched lookup and nothing else.
+   *
+   * <p>Fails closed: with no account view wired, a withdrawal-bearing transaction is dropped rather
+   * than signed unchecked. Such a transaction should never have been admitted — {@link
+   * LedgerValidator} refuses them without a view — so in practice that drops nothing.
+   *
+   * <p>As {@link Mempool#retainForgeable(List, List, RewardAccountView)}, additionally
+   * re-checking the packed subset against one certificate/governance parent snapshot and a
+   * progressive UTxO overlay.
+   */
+  static List<Tx> retainForgeable(
+      List<Tx> heldSnapshot,
+      List<Tx> packed,
+      RewardAccountView accounts,
+      Mempool.ForgeValidationState parentState) {
+    Set<Credential> union = new LinkedHashSet<>();
+    Mempool.collectWithdrawalCredentials(packed, union);
+    RewardAccountView.Overlay overlay =
+        union.isEmpty() || accounts == null
+            ? null
+            : new RewardAccountView.Overlay(accounts.lookup(union));
+    // Ids of every transaction the mempool holds: an input naming one of these was produced inside
+    // the mempool, so it exists only if that producer is also in the body. Any other input comes
+    // from the chain, where the held set's admission already established that it resolves.
+    Set<String> mempoolIds = new java.util.HashSet<>();
+    for (Tx tx : heldSnapshot) {
+      mempoolIds.add(HEX.formatHex(tx.transaction().txId()));
+    }
+    Set<String> keptIds = new java.util.HashSet<>();
+    List<Tx> kept = new ArrayList<>(packed.size());
+    OverlayUtxoMap forgeUtxo =
+        parentState == null || parentState.base() == null
+            ? null
+            : new OverlayUtxoMap(parentState.base());
+    LedgerValidator parentStateValidator =
+        forgeUtxo == null || parentState.pparams() == null
+            ? null
+            : new LedgerValidator(forgeUtxo, parentState.pparams());
+    if (parentStateValidator != null) {
+      CertStateSource certStateSource = parentState.certState();
+      CertState certState =
+          certStateSource == null
+              ? null
+              : certStateSource.snapshot(
+                  CertStateSource.credentialsFor(Mempool.transactions(List.of(), packed)),
+                  CertStateSource.poolIdsFor(Mempool.transactions(List.of(), packed)));
+      parentStateValidator.setCertState(certState);
+      parentStateValidator.setGovState(parentState.govState());
+      if (parentState.certStateRequired()) {
+        parentStateValidator.requireCertState();
+      }
+      if (parentState.govStateRequired()) {
+        parentStateValidator.requireGovState();
+      }
+    }
+    for (Tx tx : packed) {
+      String missingAncestor = null;
+      for (Transaction.Input in : tx.transaction().readInputs()) {
+        String producer = HEX.formatHex(in.txId());
+        if (mempoolIds.contains(producer) && !keptIds.contains(producer)) {
+          missingAncestor = producer;
+          break;
+        }
+      }
+      if (missingAncestor != null) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "⚒️  dropping packed tx "
+                + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                + " before signing: spends an output of "
+                + Mempool.shortId(missingAncestor)
+                + ", which the packed body does not carry (BadInputsUTxO)");
+        continue;
+      }
+      if (!tx.transaction().withdrawalEntries().isEmpty()) {
+        if (overlay == null) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "⚒️  dropping packed tx "
+                  + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                  + " before signing: no reward-account state to check its withdrawal against"
+                  + " (#204, fail-closed)");
+          continue;
+        }
+        try {
+          LedgerValidator.requireWithdrawalsDrainAccounts(tx.transaction(), overlay);
+        } catch (ValidationException doesNotDrain) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "⚒️  dropping packed tx "
+                  + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                  + " before signing: "
+                  + doesNotDrain.getMessage()
+                  + " (#204 — the packed subset is not the held set)");
+          continue;
+        }
+      }
+      boolean needsParentState =
+          tx.transaction().certificates().poolRegistration()
+              || !tx.transaction().governanceProposals().isEmpty()
+              || !tx.transaction().governance().votes().isEmpty();
+      if (needsParentState && parentStateValidator == null) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "⚒️  dropping packed tx "
+                + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                + " before signing: no UTxO/protocol parent state to re-check its certificate or"
+                + " governance rules (fail-closed)");
+        continue;
+      }
+      if (parentStateValidator != null) {
+        try {
+          parentStateValidator.requireParentStateRules(tx.transaction());
+        } catch (ValidationException parentStateChanged) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "⚒️  dropping packed tx "
+                  + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                  + " before signing: "
+                  + parentStateChanged.getMessage()
+                  + " (the packed subset is not the held set)");
+          continue;
+        }
+      }
+      if (overlay != null) {
+        overlay.applyValidated(tx.transaction());
+      }
+      if (parentStateValidator != null) {
+        Mempool.applyDeltaTo(forgeUtxo, tx.transaction());
+        parentStateValidator.replayCertificateEffects(tx.transaction());
+        parentStateValidator.replayGovernanceEffects(tx.transaction());
+      }
+      keptIds.add(HEX.formatHex(tx.transaction().txId()));
+      kept.add(tx);
+    }
+    return kept;
+  }
+}

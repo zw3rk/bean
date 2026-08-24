@@ -502,28 +502,10 @@ public final class Mempool {
    */
   private static final long DRAINED_HORIZON_SLOTS = 129_600;
 
-  // Monotone version bumped (via bumpChangeVersion(), from inside the synchronized monitor)
-  // whenever a tx is accepted; lets awaitChange() wake TxSubmission2 / N2C waiters the instant the
-  // mempool grows, with no poll latency (mirrors storage ChainDb.tipVersion/awaitTipChange for
-  // chain growth). Volatile so changeVersion() is a lock-free capture read.
-  //
-  // #197 (wedge-birth RCA): the change signal deliberately does NOT use the Mempool monitor's
-  // Object.wait/notifyAll. Every peer's tx-diffuse virtual thread blocks here in a 200 ms
-  // re-check loop while holding a blocking RequestTxIds reply open (the steady state on a quiet
-  // network), and a virtual thread's Object.wait unmounts only if the JEP 491 preempt-freeze
-  // succeeds — when it fails, the fallback parks the CARRIER inside the VM with no ForkJoinPool
-  // compensation. On the preprod producer (~21 waiters vs 8 carriers) that captured ALL carriers:
-  // thread dumps show 8 workers "Carrying virtual thread" pinned in Mempool.awaitChange while 30
-  // mux-ingress readers sat ready-but-unmounted, freezing every peer's ChainSync at once. A
-  // ReentrantLock Condition parks via LockSupport — the designed virtual-thread yield point,
-  // proven non-pinning at scale in the same dumps. Lock order: Mempool monitor -> changeLock
-  // (bumpChangeVersion); awaitChange takes changeLock ONLY, so there is no inversion.
-  // RCA: lode/reports/2026-07-18-197-wedge-birth-rca.md
-  private volatile long changeVersion;
-
-  private final java.util.concurrent.locks.ReentrantLock changeLock =
-      new java.util.concurrent.locks.ReentrantLock();
-  private final java.util.concurrent.locks.Condition changed = changeLock.newCondition();
+  // The accept-path change signal: a monotone version + waiter gate that deliberately never
+  // touches this monitor. Extracted to MempoolChangeSignal (GOD-2) — the #197 vthread-pinning
+  // rationale and the monitor -> changeLock lock-order note moved with it.
+  private final MempoolChangeSignal changeSignal = new MempoolChangeSignal();
 
   /**
    * PERF-8: the cached immutable snapshot and the {@link #contentVersion} it reflects. {@link
@@ -1089,7 +1071,7 @@ public final class Mempool {
     return union.isEmpty() ? null : rewardAccounts.lookup(union);
   }
 
-  private static void collectWithdrawalCredentials(Collection<Tx> txs, Set<Credential> into) {
+  static void collectWithdrawalCredentials(Collection<Tx> txs, Set<Credential> into) {
     for (Tx tx : txs) {
       for (Transaction.Withdrawal w : tx.transaction().withdrawalEntries()) {
         Credential c = Addresses.rewardAccountCredential(w.rewardAccount());
@@ -1190,7 +1172,7 @@ public final class Mempool {
     return false;
   }
 
-  private static List<Transaction> transactions(Collection<Tx> first, Collection<Tx> second) {
+  static List<Transaction> transactions(Collection<Tx> first, Collection<Tx> second) {
     List<Transaction> transactions = new ArrayList<>(first.size() + second.size());
     for (Tx tx : first) {
       transactions.add(tx.transaction());
@@ -2125,7 +2107,7 @@ public final class Mempool {
    * byte-for-byte. Used both for the live working overlay and for the POOL-01 scratch/rebuild
    * overlays.
    */
-  private static void applyDeltaTo(Map<Transaction.Input, UtxoEntry> overlay, Transaction tx) {
+  static void applyDeltaTo(Map<Transaction.Input, UtxoEntry> overlay, Transaction tx) {
     for (Transaction.Input input : tx.inputs()) {
       overlay.remove(input);
     }
@@ -2406,176 +2388,19 @@ public final class Mempool {
     return cachedSnapshot; // single volatile read; immutable; no lock
   }
 
-  /**
-   * The last gate before signing — re-judge an already-packed transaction list, in packing order,
-   * and return the prefix-consistent subset that is actually forgeable together.
-   *
-   * <p><b>Why a consistent held set is not enough.</b> Packing takes a <em>subset</em>: {@code
-   * BlockPacker} skips a transaction that would exceed a size or exec-units limit and keeps
-   * considering later ones. So the held set's invariants — each transaction resolves against the
-   * tip plus its held ancestors, each withdrawal drains its account given the held predecessors —
-   * do not survive into the packed body. Two ways that breaks a block, both from the same cause:
-   *
-   * <ul>
-   *   <li><b>Reward accounts (#204).</b> A drains an account, later B withdraws 0 from it. Drop A
-   *       for size, keep B, and the body declares a 0-withdrawal from an account that still holds a
-   *       balance: {@code IncompleteWithdrawals}.
-   *   <li><b>UTxO chains.</b> A produces an output B spends. Drop A, keep B, and B's input exists
-   *       nowhere: {@code BadInputsUTxO}. Nothing else on the pre-sign path checks this — the
-   *       mempool's own invariant covers the held set, not the packed subset.
-   * </ul>
-   *
-   * <p>One ordered pass settles both, and settles them jointly: a transaction is kept only if every
-   * input it takes from another <em>mempool</em> transaction comes from one already kept, and its
-   * withdrawals drain the accounts as the kept predecessors leave them. A drop therefore
-   * contributes neither outputs nor account effects, so dependents fall out in the same pass —
-   * including the cross-dimension case where a withdrawal-dropped transaction was some later
-   * transaction's UTxO ancestor. {@code heldSnapshot} is what distinguishes an input produced by a
-   * mempool transaction from one already on chain; only the former can go missing this way.
-   *
-   * <p>Deliberately {@code static} and un-{@code synchronized}: the forge's build-read is lock-free
-   * by design (T22 — a validating writer must never be able to starve it), so this must not take
-   * the mempool monitor. It consults {@code accounts} for one batched lookup and nothing else.
-   *
-   * <p>Fails closed: with no account view wired, a withdrawal-bearing transaction is dropped rather
-   * than signed unchecked. Such a transaction should never have been admitted — {@link
-   * LedgerValidator} refuses them without a view — so in practice that drops nothing.
-   */
+  /** @see ForgeRetention#retainForgeable(List, List, RewardAccountView, ForgeValidationState) */
   public static List<Tx> retainForgeable(
       List<Tx> heldSnapshot, List<Tx> packed, RewardAccountView accounts) {
     return retainForgeable(heldSnapshot, packed, accounts, null);
   }
 
-  /**
-   * As {@link #retainForgeable(List, List, RewardAccountView)}, additionally re-checking the packed
-   * subset against one certificate/governance parent snapshot and a progressive UTxO overlay.
-   */
+  /** @see ForgeRetention#retainForgeable(List, List, RewardAccountView, ForgeValidationState) */
   public static List<Tx> retainForgeable(
       List<Tx> heldSnapshot,
       List<Tx> packed,
       RewardAccountView accounts,
       ForgeValidationState parentState) {
-    Set<Credential> union = new LinkedHashSet<>();
-    collectWithdrawalCredentials(packed, union);
-    RewardAccountView.Overlay overlay =
-        union.isEmpty() || accounts == null
-            ? null
-            : new RewardAccountView.Overlay(accounts.lookup(union));
-    // Ids of every transaction the mempool holds: an input naming one of these was produced inside
-    // the mempool, so it exists only if that producer is also in the body. Any other input comes
-    // from the chain, where the held set's admission already established that it resolves.
-    Set<String> mempoolIds = new java.util.HashSet<>();
-    for (Tx tx : heldSnapshot) {
-      mempoolIds.add(HEX.formatHex(tx.transaction().txId()));
-    }
-    Set<String> keptIds = new java.util.HashSet<>();
-    List<Tx> kept = new ArrayList<>(packed.size());
-    OverlayUtxoMap forgeUtxo =
-        parentState == null || parentState.base() == null
-            ? null
-            : new OverlayUtxoMap(parentState.base());
-    LedgerValidator parentStateValidator =
-        forgeUtxo == null || parentState.pparams() == null
-            ? null
-            : new LedgerValidator(forgeUtxo, parentState.pparams());
-    if (parentStateValidator != null) {
-      CertStateSource certStateSource = parentState.certState();
-      CertState certState =
-          certStateSource == null
-              ? null
-              : certStateSource.snapshot(
-                  CertStateSource.credentialsFor(transactions(List.of(), packed)),
-                  CertStateSource.poolIdsFor(transactions(List.of(), packed)));
-      parentStateValidator.setCertState(certState);
-      parentStateValidator.setGovState(parentState.govState());
-      if (parentState.certStateRequired()) {
-        parentStateValidator.requireCertState();
-      }
-      if (parentState.govStateRequired()) {
-        parentStateValidator.requireGovState();
-      }
-    }
-    for (Tx tx : packed) {
-      String missingAncestor = null;
-      for (Transaction.Input in : tx.transaction().readInputs()) {
-        String producer = HEX.formatHex(in.txId());
-        if (mempoolIds.contains(producer) && !keptIds.contains(producer)) {
-          missingAncestor = producer;
-          break;
-        }
-      }
-      if (missingAncestor != null) {
-        LOG.log(
-            System.Logger.Level.WARNING,
-            "⚒️  dropping packed tx "
-                + shortId(HEX.formatHex(tx.transaction().txId()))
-                + " before signing: spends an output of "
-                + shortId(missingAncestor)
-                + ", which the packed body does not carry (BadInputsUTxO)");
-        continue;
-      }
-      if (!tx.transaction().withdrawalEntries().isEmpty()) {
-        if (overlay == null) {
-          LOG.log(
-              System.Logger.Level.WARNING,
-              "⚒️  dropping packed tx "
-                  + shortId(HEX.formatHex(tx.transaction().txId()))
-                  + " before signing: no reward-account state to check its withdrawal against"
-                  + " (#204, fail-closed)");
-          continue;
-        }
-        try {
-          LedgerValidator.requireWithdrawalsDrainAccounts(tx.transaction(), overlay);
-        } catch (ValidationException doesNotDrain) {
-          LOG.log(
-              System.Logger.Level.WARNING,
-              "⚒️  dropping packed tx "
-                  + shortId(HEX.formatHex(tx.transaction().txId()))
-                  + " before signing: "
-                  + doesNotDrain.getMessage()
-                  + " (#204 — the packed subset is not the held set)");
-          continue;
-        }
-      }
-      boolean needsParentState =
-          tx.transaction().certificates().poolRegistration()
-              || !tx.transaction().governanceProposals().isEmpty()
-              || !tx.transaction().governance().votes().isEmpty();
-      if (needsParentState && parentStateValidator == null) {
-        LOG.log(
-            System.Logger.Level.WARNING,
-            "⚒️  dropping packed tx "
-                + shortId(HEX.formatHex(tx.transaction().txId()))
-                + " before signing: no UTxO/protocol parent state to re-check its certificate or"
-                + " governance rules (fail-closed)");
-        continue;
-      }
-      if (parentStateValidator != null) {
-        try {
-          parentStateValidator.requireParentStateRules(tx.transaction());
-        } catch (ValidationException parentStateChanged) {
-          LOG.log(
-              System.Logger.Level.WARNING,
-              "⚒️  dropping packed tx "
-                  + shortId(HEX.formatHex(tx.transaction().txId()))
-                  + " before signing: "
-                  + parentStateChanged.getMessage()
-                  + " (the packed subset is not the held set)");
-          continue;
-        }
-      }
-      if (overlay != null) {
-        overlay.applyValidated(tx.transaction());
-      }
-      if (parentStateValidator != null) {
-        applyDeltaTo(forgeUtxo, tx.transaction());
-        parentStateValidator.replayCertificateEffects(tx.transaction());
-        parentStateValidator.replayGovernanceEffects(tx.transaction());
-      }
-      keptIds.add(HEX.formatHex(tx.transaction().txId()));
-      kept.add(tx);
-    }
-    return kept;
+    return ForgeRetention.retainForgeable(heldSnapshot, packed, accounts, parentState);
   }
 
   /**
@@ -2725,6 +2550,23 @@ public final class Mempool {
     if (!phase2Enforce || !fullValidation || working == null || pparams == null) {
       return Optional.of("Plutus scripts/redeemers are not yet supported (phase-2 deferred to M5)");
     }
+    return evaluatePhase2(tx, pparams, working, slotTime, protocolMajor, scriptPlanEnforce);
+  }
+
+  /**
+   * The pure phase-2 costing sub-step of {@link #validatePhase2} (GOD-2): evaluate the
+   * transaction's Plutus scripts against the supplied state; empty = passed, present = the reject
+   * reason. Static — it reads exactly its parameters, never Mempool fields — and is called from
+   * {@link #validatePhase2} under the monitor exactly as before. The field guard (enforcement,
+   * full-validation mode, wired state) stays in {@link #validatePhase2}.
+   */
+  private static Optional<String> evaluatePhase2(
+      Tx tx,
+      ProtocolParams pparams,
+      Map<Transaction.Input, UtxoEntry> working,
+      SlotTime slotTime,
+      int protocolMajor,
+      boolean scriptPlanEnforce) {
     try {
       Phase2Validator.Result r =
           scriptPlanEnforce
@@ -2891,64 +2733,19 @@ public final class Mempool {
     return Optional.empty();
   }
 
-  /**
-   * A monotone version bumped each time a transaction is accepted. Capture it <em>before</em> a
-   * {@link #snapshot}/{@link #txIds} read, then pass it to {@link #awaitChange} so a tx accepted in
-   * the meantime wakes the waiter immediately rather than being missed. A lock-free volatile read:
-   * a bump between this capture and the subsequent state read makes {@link #awaitChange} return at
-   * once, which is exactly the no-missed-wakeup contract.
-   */
+  /** @see MempoolChangeSignal#version() */
   public long changeVersion() {
-    return changeVersion;
+    return changeSignal.version();
   }
 
-  /**
-   * Bump {@link #changeVersion} and release every {@link #awaitChange} waiter. Called from the
-   * accept paths while the caller holds the Mempool monitor (lock order: monitor → {@code
-   * changeLock}, never reversed — {@link #awaitChange} takes {@code changeLock} only).
-   */
+  /** @see MempoolChangeSignal#bump() */
   private void bumpChangeVersion() {
-    changeLock.lock();
-    try {
-      changeVersion++; // volatile write under changeLock: waiters re-check under the same lock
-      changed.signalAll();
-    } finally {
-      changeLock.unlock();
-    }
+    changeSignal.bump();
   }
 
-  /**
-   * Block until {@link #changeVersion()} differs from {@code lastSeenVersion} (a transaction was
-   * accepted) or {@code timeout} elapses — the event-driven replacement for a mempool poll. The
-   * {@link #bumpChangeVersion} in the accept paths releases waiters the instant the mempool grows,
-   * so a locally-submitted tx is announced for N2N diffusion with no poll latency. On interrupt the
-   * flag is restored and the method returns (the caller's teardown path observes it).
-   *
-   * <p>#197: this wait runs on every peer's tx-diffuse <em>virtual</em> thread, essentially
-   * permanently (TxSubmission2Client.announce holds a blocking RequestTxIds reply open, re-checking
-   * every 200 ms). It must therefore park via {@code Condition.awaitNanos} (LockSupport — the
-   * designed virtual-thread yield point) and must never wait on a monitor: a virtual thread's
-   * {@code Object.wait} pins its carrier whenever the JEP 491 preempt-freeze fails, without
-   * ForkJoinPool compensation, and ~21 such waiters captured all 8 carriers on the preprod
-   * producer, freezing ChainSync on all 20 peers at once. Deliberately NOT {@code synchronized} —
-   * it must not touch the Mempool monitor at all.
-   */
+  /** @see MempoolChangeSignal#awaitChange(long, java.time.Duration) */
   public void awaitChange(long lastSeenVersion, java.time.Duration timeout) {
-    long deadlineNanos = System.nanoTime() + timeout.toNanos();
-    changeLock.lock();
-    try {
-      while (changeVersion == lastSeenVersion) {
-        long remainingNanos = deadlineNanos - System.nanoTime();
-        if (remainingNanos <= 0) {
-          return;
-        }
-        changed.awaitNanos(remainingNanos); // spurious wakeups re-checked by the loop
-      }
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-    } finally {
-      changeLock.unlock();
-    }
+    changeSignal.awaitChange(lastSeenVersion, timeout);
   }
 
   /**
@@ -3113,7 +2910,7 @@ public final class Mempool {
   }
 
   /** First 8 hex chars of a tx-id, for concise trace lines. */
-  private static String shortId(String idHex) {
+  static String shortId(String idHex) {
     return idHex.length() <= 8 ? idHex : idHex.substring(0, 8);
   }
 
