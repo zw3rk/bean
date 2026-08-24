@@ -29,9 +29,12 @@ import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Tip;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -182,13 +185,27 @@ final class ChainSyncServerTest {
                         violations)
                     ::run);
 
-    clientMux
-        .channel(MiniProtocolId.CHAIN_SYNC)
-        .send(ChainSync.findIntersect(List.of(Point.ORIGIN)));
-    serverThread.join(2_000);
+    // N-MED-03: an owner-side failure must not be silent — the operator needs a trace of it.
+    ByteArrayOutputStream captured = new ByteArrayOutputStream();
+    PrintStream original = System.err;
+    try {
+      System.setErr(new PrintStream(captured, true, StandardCharsets.UTF_8));
+      clientMux
+          .channel(MiniProtocolId.CHAIN_SYNC)
+          .send(ChainSync.findIntersect(List.of(Point.ORIGIN)));
+      serverThread.join(2_000);
+    } finally {
+      System.setErr(original);
+    }
 
     assertTrue(!serverThread.isAlive());
     assertEquals(0, violations.total());
+    String log = captured.toString(StandardCharsets.UTF_8);
+    assertTrue(
+        log.contains("chain-sync") && log.contains("owner failed"),
+        "an owner-side chain-store failure must name itself in the log instead of surfacing to"
+            + " the peer as a silent EOF; stderr was: "
+            + log);
   }
 
   /** A small in-memory chain of {@code n} blocks for the server to serve. */

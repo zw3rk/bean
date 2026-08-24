@@ -215,4 +215,19 @@ final class CborSkipTest {
     CborException ex = assertThrows(CborException.class, () -> reader(bomb).skipValue());
     assertTrue(ex.getMessage().contains("nesting depth"), ex.getMessage());
   }
+
+  @Test
+  void rejectsNestingJustOverTheLoweredBound() {
+    // S-MED-01: MAX_NESTING_DEPTH was lowered from 65 536 to 8 192 — still well above the ~5 400
+    // depth reachable by the deepest maxTxSize-bounded native script (see
+    // skipsDeeplyNestedWellFormedStructureWithoutRejecting, above, which stays well under the new
+    // bound at 5 000) — to shrink the work-stack allocation an unauthenticated TxSubmission2 /
+    // BlockFetch peer can force via skipValue growth. 10 000 levels sat comfortably under the old
+    // 65 536 bound but must now be rejected under the new 8 192 one.
+    int depth = 10_000;
+    byte[] bomb = new byte[depth];
+    java.util.Arrays.fill(bomb, (byte) 0x81); // array(1), repeated
+    CborException ex = assertThrows(CborException.class, () -> reader(bomb).skipValue());
+    assertTrue(ex.getMessage().contains("nesting depth"), ex.getMessage());
+  }
 }

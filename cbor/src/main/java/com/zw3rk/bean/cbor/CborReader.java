@@ -338,12 +338,15 @@ public final class CborReader {
    * recursion guard — it sits far above the deepest structure any size-limited Cardano message can
    * encode, so it never rejects data cardano-node accepts (CBOR-DEPTH). A transaction is bounded by
    * {@code maxTxSize} (≈ 16 KiB), within which the most deeply-nested native script (CBOR {@code
-   * [1,[…]]} ≈ 3 bytes/level) reaches depth ≈ 5 400; a block body (≈ 90 KiB) bounds block-level
-   * nesting to ≈ 45 000. 65 536 clears both with margin, while still tripping a genuinely
-   * pathological blob (e.g. a few-hundred-KiB nesting bomb) with a clean {@link CborException} (a
-   * protocol error → teardown) rather than OOMing on an unbounded heap stack.
+   * [1,[…]]} ≈ 3 bytes/level) reaches depth ≈ 5 400. 8 192 clears that real-chain depth with ~50%
+   * headroom while still bounding the backstop's own cost: at the limit the two work-stack arrays
+   * ({@code long[]} + {@code boolean[]}) top out around 72 KiB combined, down from ~576 KiB at the
+   * old 1&nbsp;&lt;&lt;&nbsp;16 (65 536) — so an unauthenticated TxSubmission2/BlockFetch peer can
+   * no longer force a ~512 KiB allocation per decode via skipValue growth alone (S-MED-01). A
+   * genuinely pathological blob (e.g. a few-hundred-KiB nesting bomb) still trips a clean {@link
+   * CborException} (a protocol error → teardown) rather than growing further.
    */
-  private static final int MAX_NESTING_DEPTH = 1 << 16;
+  private static final int MAX_NESTING_DEPTH = 8192;
 
   /** Initial work-stack capacity for {@link #skipValue()} (covers all real Cardano nesting). */
   private static final int INITIAL_SKIP_STACK = 32;

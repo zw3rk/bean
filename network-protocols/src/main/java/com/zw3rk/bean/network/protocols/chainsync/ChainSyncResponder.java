@@ -48,6 +48,8 @@ import java.util.Optional;
  */
 public final class ChainSyncResponder {
 
+  private static final System.Logger LOG = System.getLogger(ChainSyncResponder.class.getName());
+
   /**
    * Maps a served header to the bytes carried in {@code MsgRollForward}: the raw header (N2N) or
    * the whole block, CBOR-in-CBOR wrapped (N2C).
@@ -142,7 +144,18 @@ public final class ChainSyncResponder {
     } catch (MuxException disconnected) {
       // peer disconnected / channel closed (also a send after the peer left) — expected, quiet
     } catch (OwnerCallbackFailure ownerFailure) {
-      // The owner capability failed. End this responder, but do not attribute it to the peer.
+      // The owner capability (our chain store) failed. End this responder — we cannot serve
+      // anything — but do not attribute it to the peer, and do NOT stay silent about it (N-MED-03:
+      // this used to be a catch with a comment and nothing else, so a storage/disk failure surfaced
+      // to the peer as a bare EOF and the operator got no alert).
+      Throwable cause = ownerFailure.getCause();
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "chain-sync: the chain store rejected a callback while serving "
+              + peer
+              + " — this is OUR fault, not the peer's ("
+              + (cause == null ? ownerFailure.toString() : cause.toString())
+              + "); ending this chain-sync responder.");
     } catch (RuntimeException violation) {
       // F1: a malformed / out-of-protocol message from the untrusted peer. End cleanly instead of
       // dying silently on a bare thread; the supervisor closes the mux on exit (MUX-W2). Attribute

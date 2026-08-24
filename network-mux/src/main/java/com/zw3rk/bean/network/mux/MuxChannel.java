@@ -42,10 +42,12 @@ public final class MuxChannel {
   private final boolean responder;
 
   /**
-   * Coarse upper bound on the inbound reassembly buffer: a peer cannot make us hold more than this
-   * many un-decoded bytes (a remote-OOM guard). Generously above any legitimate single message; the
-   * per-mini-protocol {@code ProtocolSizeLimits} are a finer follow-up (review H-7). A power of two
-   * so the doubling-grow lands exactly on it.
+   * Coarse upper bound on the inbound reassembly buffer for the Node-to-Client protocols,
+   * provisional Leios ids (16..19), and unknown ids (a remote-OOM guard on those channels — see
+   * {@link #ingressCapFor}). It is <em>not</em> the ceiling across every protocol: BlockFetch's own
+   * cap ({@code ingressCapFor(3)} = 23_068_694 bytes, ~22 MiB) is higher (N-LOW-01) because a single
+   * block body can legitimately exceed 16 MiB. A power of two so the doubling-grow lands exactly on
+   * it.
    */
   public static final int MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 

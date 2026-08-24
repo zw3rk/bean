@@ -29,9 +29,12 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.ProtocolViolationType;
 import com.zw3rk.bean.network.protocols.Tip;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -232,13 +235,27 @@ final class BlockFetchServerTest {
     ProtocolViolationLog violations = ProtocolViolationLog.counting(ignored -> {});
     Thread responder = startServer(failingOwner, violations);
 
-    clientMux
-        .channel(MiniProtocolId.BLOCK_FETCH)
-        .send(BlockFetch.requestRange(chain.point(0), chain.point(1)));
-    responder.join(2_000);
+    // N-MED-03: an owner-side failure must not be silent — the operator needs a trace of it.
+    ByteArrayOutputStream captured = new ByteArrayOutputStream();
+    PrintStream original = System.err;
+    try {
+      System.setErr(new PrintStream(captured, true, StandardCharsets.UTF_8));
+      clientMux
+          .channel(MiniProtocolId.BLOCK_FETCH)
+          .send(BlockFetch.requestRange(chain.point(0), chain.point(1)));
+      responder.join(2_000);
+    } finally {
+      System.setErr(original);
+    }
 
     assertTrue(!responder.isAlive());
     assertEquals(0, violations.total());
+    String log = captured.toString(StandardCharsets.UTF_8);
+    assertTrue(
+        log.contains("block-fetch") && log.contains("owner failed"),
+        "an owner-side chain-store failure must name itself in the log instead of surfacing to"
+            + " the peer as a silent EOF; stderr was: "
+            + log);
   }
 
   @Test

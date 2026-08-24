@@ -120,7 +120,18 @@ public final class BlockFetchServer {
     } catch (MuxException disconnected) {
       // peer disconnected / channel closed (also a send after the peer left) — expected, quiet
     } catch (OwnerCallbackFailure ownerFailure) {
-      // The owner capability failed. End this responder, but do not attribute it to the peer.
+      // The owner capability (our chain store) failed. End this responder — we cannot serve
+      // anything — but do not attribute it to the peer, and do NOT stay silent about it (N-MED-03:
+      // this used to be a catch with a comment and nothing else, so a storage/disk failure surfaced
+      // to the peer as a bare EOF and the operator got no alert).
+      Throwable cause = ownerFailure.getCause();
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "block-fetch: the chain store rejected a callback while serving "
+              + peer
+              + " — this is OUR fault, not the peer's ("
+              + (cause == null ? ownerFailure.toString() : cause.toString())
+              + "); ending this block-fetch responder.");
     } catch (BodyDisappearedAfterPreflight localReorg) {
       // The range was complete during preflight, but our local chain rolled back before the body
       // stream read it. End this now-invalid batch without charging the requesting peer.

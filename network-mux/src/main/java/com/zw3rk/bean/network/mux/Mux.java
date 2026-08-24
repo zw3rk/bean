@@ -53,13 +53,17 @@ public final class Mux implements AutoCloseable {
   public static final int MAX_SDU_PAYLOAD = 12288;
 
   /**
-   * Highest valid Ouroboros mini-protocol number (PeerSharing = 10). The 15-bit conversation-id
-   * field allows 0..32767, but only 0..10 are assigned across N2N and N2C (handshake 0, N2C tx-sub
-   * 1, chain-sync 2, block-fetch 3, tx-submission2 4, local chain-sync 5, local tx-sub 6, local
-   * state-query 7, keep-alive 8, local tx-monitor 9, peer-sharing 10). The demuxer refuses an SDU
-   * naming any higher number rather than allocating a channel for it — otherwise a peer could name
-   * tens of thousands of distinct protocol ids and force us to allocate (and buffer into) a channel
-   * for each, a pre-authentication heap-exhaustion DoS (MUX-1).
+   * Highest valid <em>original</em> Ouroboros mini-protocol number (PeerSharing = 10). The 15-bit
+   * conversation-id field allows 0..32767, but only 0..10 are assigned across N2N and N2C
+   * (handshake 0, N2C tx-sub 1, chain-sync 2, block-fetch 3, tx-submission2 4, local chain-sync 5,
+   * local tx-sub 6, local state-query 7, keep-alive 8, local tx-monitor 9, peer-sharing 10) — plus
+   * the provisional Leios range {@link #LEIOS_PROTOCOL_MIN}..{@link #LEIOS_PROTOCOL_MAX} (16..19,
+   * N-LOW-03: this constant alone does <em>not</em> bound what the demuxer admits). The demuxer
+   * refuses an SDU naming any id outside {@code 0..MAX_KNOWN_PROTOCOL} and outside the Leios range
+   * (see {@link #N2N_PROTOCOLS} / {@link #N2C_PROTOCOLS} for the per-bearer allow-list) rather than
+   * allocating a channel for it — otherwise a peer could name tens of thousands of distinct
+   * protocol ids and force us to allocate (and buffer into) a channel for each, a pre-authentication
+   * heap-exhaustion DoS (MUX-1).
    */
   private static final int MAX_KNOWN_PROTOCOL = 10;
 
