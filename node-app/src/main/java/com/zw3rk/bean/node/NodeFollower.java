@@ -66,6 +66,9 @@ import com.zw3rk.bean.node.relay.N2nDuplex;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.VolatileDb;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -305,6 +308,7 @@ public final class NodeFollower {
     SinglePeerForkReorg sharedForkReorg = p.sharedForkReorg().orElse(null);
     SinglePeerValidationWindow forkValidationWindow = p.forkValidationWindow().orElse(null);
     LeiosHeaderFormatDetector leiosHeaderDetector = p.leiosHeaderDetector().orElse(null);
+    Path dumpDir = p.dumpDir(); // CLEAN-3: bad-block dump directory, honours --db-dir
     // Per-peer KeepAlive RTT, smoothed across reconnects (one upstream peer for this follower). The
     // upstream we dial is OUTBOUND from our point of view, though that dial may itself traverse the
     // operator's reverse SSH forward to reach a tunnelled relay (#49).
@@ -724,7 +728,8 @@ public final class NodeFollower {
                               forgeAdoption,
                               forkReorg,
                               leiosHeaderDetector,
-                              followLog));
+                              followLog,
+                              dumpDir));
               batch.clear();
               continue;
             }
@@ -762,7 +767,8 @@ public final class NodeFollower {
                                 forgeAdoption,
                                 forkReorg,
                                 leiosHeaderDetector,
-                                followLog));
+                                followLog,
+                                dumpDir));
                 batch.clear();
                 continue;
               }
@@ -796,7 +802,8 @@ public final class NodeFollower {
                                 forgeAdoption,
                                 forkReorg,
                                 leiosHeaderDetector,
-                                followLog));
+                                followLog,
+                                dumpDir));
                 batch.clear();
               }
             } else if (update instanceof ChainSyncMessage.RollBackward rollBackward) {
@@ -863,7 +870,8 @@ public final class NodeFollower {
                               forgeAdoption,
                               forkReorg,
                               leiosHeaderDetector,
-                              followLog));
+                              followLog,
+                              dumpDir));
               batch.clear();
               break; // server terminated ChainSync cleanly — leave the loop and reconnect
             }
@@ -1059,7 +1067,9 @@ public final class NodeFollower {
       LeiosHeaderFormatDetector leiosHeaderDetector,
       // PERF-14: the async drain the per-adopted-block follow log is routed through, off the follow
       // thread (never a synchronous System.out.printf per block). DIRECT for un-wired/test callers.
-      ForgeTelemetrySink followLog) {
+      ForgeTelemetrySink followLog,
+      // CLEAN-3: where a corrupt-block dump is written (honours --db-dir via FollowParams#dumpDir).
+      Path dumpDir) {
     if (batch.isEmpty()) {
       return 0;
     }
@@ -1111,7 +1121,7 @@ public final class NodeFollower {
                 + BLOCK_FETCH_ATTEMPTS
                 + " attempts:",
             lastError);
-        dumpBadBlock(badPoint, badRaw);
+        dumpBadBlock(dumpDir, badPoint, badRaw);
       }
       throw new ProtocolException(
           "batch BlockFetch ["
@@ -1546,18 +1556,25 @@ public final class NodeFollower {
         .telescopeIndex();
   }
 
-  /** Dump a block we could not decode to {@code db/bad-block-<slot>.hex} for offline diagnosis. */
-  private static void dumpBadBlock(Point point, byte[] raw) {
+  /**
+   * Dump a block we could not decode to {@code <dir>/bad-block-<slot>.hex} for offline diagnosis.
+   * {@code dir} honours {@code --db-dir} (CLEAN-3) rather than always being cwd-relative; it is
+   * created if missing. Package-private for {@code NodeFollowerDumpBadBlockTest}.
+   */
+  static void dumpBadBlock(Path dir, Point point, byte[] raw) {
     if (raw == null) {
       return;
     }
+    Path out = dir.resolve("bad-block-" + point.slotNo() + ".hex");
     try {
-      java.nio.file.Path out = java.nio.file.Path.of("db", "bad-block-" + point.slotNo() + ".hex");
-      java.nio.file.Files.writeString(out, java.util.HexFormat.of().formatHex(raw));
+      Files.createDirectories(dir);
+      Files.writeString(out, java.util.HexFormat.of().formatHex(raw));
       LOG.log(
           System.Logger.Level.WARNING, "  wrote " + raw.length + " bytes to " + out + " for diagnosis");
-    } catch (Exception ignored) {
-      // diagnostics only — never let a dump failure mask the original error
+    } catch (IOException e) {
+      // diagnostics only — never let a dump failure mask the original error, but don't swallow it
+      // silently either (CLEAN-3): a missing cwd db/ used to make the dump vanish without a trace.
+      LOG.log(System.Logger.Level.WARNING, "failed to write bad-block dump to " + out, e);
     }
   }
 

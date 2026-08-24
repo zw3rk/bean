@@ -160,17 +160,7 @@ public final class ProducerService {
             sigmaNanos,
             st,
             residualNanos);
-    synchronized (FORGE_CSV_LOCK) {
-      try {
-        if (!Files.exists(forgeCsv) || Files.size(forgeCsv) == 0) {
-          Files.writeString(
-              forgeCsv, FORGE_CSV_HEADER, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-        }
-        Files.writeString(forgeCsv, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-      } catch (IOException e) {
-        LOG.log(System.Logger.Level.WARNING, "forge-metrics csv: append failed: " + e);
-      }
-    }
+    appendCsv(forgeCsv, FORGE_CSV_HEADER, row, FORGE_CSV_LOCK, "forge-metrics csv: append failed");
   }
 
   /** The network-scoped led-slot outcome CSV path. */
@@ -213,20 +203,12 @@ public final class ProducerService {
     String row =
         ledSlotCsvRow(
             tsIso, network, slot, pf.pool().poolId(), pf.reason(), pf.eligibleLed(), pf.forged());
-    synchronized (LED_SLOT_CSV_LOCK) {
-      try {
-        if (!Files.exists(ledSlotCsv) || Files.size(ledSlotCsv) == 0) {
-          Files.writeString(
-              ledSlotCsv,
-              LED_SLOT_CSV_HEADER,
-              StandardOpenOption.CREATE,
-              StandardOpenOption.APPEND);
-        }
-        Files.writeString(ledSlotCsv, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-      } catch (IOException e) {
-        LOG.log(System.Logger.Level.WARNING, "led-slot-outcomes csv: append failed: " + e);
-      }
-    }
+    appendCsv(
+        ledSlotCsv,
+        LED_SLOT_CSV_HEADER,
+        row,
+        LED_SLOT_CSV_LOCK,
+        "led-slot-outcomes csv: append failed");
   }
 
   /**
@@ -297,20 +279,12 @@ public final class ProducerService {
    */
   static void appendForgeRestart(Path restartsCsv, String tsIso, String network, String version) {
     String row = forgeRestartsRow(tsIso, network, version);
-    synchronized (FORGE_RESTARTS_LOCK) {
-      try {
-        if (!Files.exists(restartsCsv) || Files.size(restartsCsv) == 0) {
-          Files.writeString(
-              restartsCsv,
-              FORGE_RESTARTS_HEADER,
-              StandardOpenOption.CREATE,
-              StandardOpenOption.APPEND);
-        }
-        Files.writeString(restartsCsv, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-      } catch (IOException e) {
-        LOG.log(System.Logger.Level.WARNING, "forge-restarts csv: append failed: " + e);
-      }
-    }
+    appendCsv(
+        restartsCsv,
+        FORGE_RESTARTS_HEADER,
+        row,
+        FORGE_RESTARTS_LOCK,
+        "forge-restarts csv: append failed");
   }
 
   // --- forge-run CSV (WP1; R-loadable run provenance, one row per producer (re)start) ---
@@ -467,8 +441,13 @@ public final class ProducerService {
         + "\n";
   }
 
-  /** Append a preformatted row to a CSV, writing {@code header} first to a fresh/empty file. */
-  private static void appendCsv(Path csv, String header, String row, Object lock) {
+  /**
+   * Append a preformatted row to a CSV, writing {@code header} first to a fresh/empty file.
+   * DRY-9: the sole open-append-close body every {@code appendXCsv} helper shares; {@code label}
+   * carries each call site's own failed-append warning text (so the collapse is byte-identical to
+   * every inline copy it replaces).
+   */
+  private static void appendCsv(Path csv, String header, String row, Object lock, String label) {
     synchronized (lock) {
       try {
         if (!Files.exists(csv) || Files.size(csv) == 0) {
@@ -476,9 +455,7 @@ public final class ProducerService {
         }
         Files.writeString(csv, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
       } catch (IOException e) {
-        LOG.log(
-            System.Logger.Level.WARNING,
-            "forge telemetry csv: append failed (" + csv.getFileName() + "): " + e);
+        LOG.log(System.Logger.Level.WARNING, label + ": " + e);
       }
     }
   }
@@ -491,7 +468,12 @@ public final class ProducerService {
     if (!producerMode) {
       return false;
     }
-    appendCsv(runCsv, FORGE_RUN_HEADER, row, FORGE_RUN_LOCK);
+    appendCsv(
+        runCsv,
+        FORGE_RUN_HEADER,
+        row,
+        FORGE_RUN_LOCK,
+        "forge telemetry csv: append failed (" + runCsv.getFileName() + ")");
     return true;
   }
 
@@ -634,7 +616,12 @@ public final class ProducerService {
             buildInflight,
             st,
             maxBlockBodySize);
-    appendCsv(stageDetailCsv, FORGE_STAGE_DETAIL_HEADER, row, FORGE_STAGE_DETAIL_LOCK);
+    appendCsv(
+        stageDetailCsv,
+        FORGE_STAGE_DETAIL_HEADER,
+        row,
+        FORGE_STAGE_DETAIL_LOCK,
+        "forge telemetry csv: append failed (" + stageDetailCsv.getFileName() + ")");
   }
 
   /** Build one WP2 schedule-build row (verbatim column order). Pure + package-private. */
@@ -657,7 +644,12 @@ public final class ProducerService {
 
   /** Append one schedule-build row to {@code forge-schedule-build-<network>.csv}. Best effort. */
   public static void appendScheduleBuildCsv(Path csv, LeadershipScheduleProvider.ScheduleBuild r) {
-    appendCsv(csv, FORGE_SCHEDULE_BUILD_HEADER, scheduleBuildRow(r), FORGE_SCHEDULE_BUILD_LOCK);
+    appendCsv(
+        csv,
+        FORGE_SCHEDULE_BUILD_HEADER,
+        scheduleBuildRow(r),
+        FORGE_SCHEDULE_BUILD_LOCK,
+        "forge telemetry csv: append failed (" + csv.getFileName() + ")");
   }
 
   /**
@@ -1074,20 +1066,12 @@ public final class ProducerService {
       long toSlot,
       long leapedSlots) {
     String row = loopHealthRow(tsIso, network, fromSlot, toSlot, leapedSlots);
-    synchronized (FORGE_LOOP_HEALTH_LOCK) {
-      try {
-        if (!Files.exists(loopHealthCsv) || Files.size(loopHealthCsv) == 0) {
-          Files.writeString(
-              loopHealthCsv,
-              FORGE_LOOP_HEALTH_HEADER,
-              StandardOpenOption.CREATE,
-              StandardOpenOption.APPEND);
-        }
-        Files.writeString(loopHealthCsv, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-      } catch (IOException e) {
-        LOG.log(System.Logger.Level.WARNING, "forge-loop-health csv: append failed: " + e);
-      }
-    }
+    appendCsv(
+        loopHealthCsv,
+        FORGE_LOOP_HEALTH_HEADER,
+        row,
+        FORGE_LOOP_HEALTH_LOCK,
+        "forge-loop-health csv: append failed");
   }
 
   /**

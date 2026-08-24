@@ -24,6 +24,7 @@ import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.node.leios.LeiosFollowSink;
 import com.zw3rk.bean.storage.ChainDb;
+import java.nio.file.Path;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
@@ -69,6 +70,9 @@ import java.util.function.BooleanSupplier;
  *     callers without validation wiring)
  * @param leiosHeaderDetector #168 (LX2) canonical-adopt header-format observer ({@code empty} ⇒
  *     none)
+ * @param dumpDir directory a corrupt-block dump is written under (CLEAN-3); defaults to {@code
+ *     Path.of("db")} — the historical cwd-relative behaviour — so an un-migrated caller is
+ *     byte-identical
  */
 public record FollowParams(
     String host,
@@ -88,7 +92,8 @@ public record FollowParams(
     Optional<ForgeAdoptionTracker> forgeAdoption,
     Optional<SinglePeerForkReorg> sharedForkReorg,
     Optional<SinglePeerValidationWindow> forkValidationWindow,
-    Optional<LeiosHeaderFormatDetector> leiosHeaderDetector) {
+    Optional<LeiosHeaderFormatDetector> leiosHeaderDetector,
+    Path dumpDir) {
 
   /** The required references and every {@link Optional} container must be non-null. */
   public FollowParams {
@@ -107,6 +112,7 @@ public record FollowParams(
     Objects.requireNonNull(sharedForkReorg, "sharedForkReorg");
     Objects.requireNonNull(forkValidationWindow, "forkValidationWindow");
     Objects.requireNonNull(leiosHeaderDetector, "leiosHeaderDetector");
+    Objects.requireNonNull(dumpDir, "dumpDir");
   }
 
   /**
@@ -148,6 +154,7 @@ public record FollowParams(
     private Optional<SinglePeerForkReorg> sharedForkReorg = Optional.empty();
     private Optional<SinglePeerValidationWindow> forkValidationWindow = Optional.empty();
     private Optional<LeiosHeaderFormatDetector> leiosHeaderDetector = Optional.empty();
+    private Path dumpDir = Path.of("db");
 
     private Builder(
         String host,
@@ -224,6 +231,15 @@ public record FollowParams(
       return this;
     }
 
+    /**
+     * CLEAN-3: directory a corrupt-block dump is written under. Defaults to {@code Path.of("db")}
+     * (the historical cwd-relative behaviour) when never called.
+     */
+    public Builder withDumpDir(Path dumpDir) {
+      this.dumpDir = dumpDir;
+      return this;
+    }
+
     public FollowParams build() {
       return new FollowParams(
           host,
@@ -243,7 +259,8 @@ public record FollowParams(
           forgeAdoption,
           sharedForkReorg,
           forkValidationWindow,
-          leiosHeaderDetector);
+          leiosHeaderDetector,
+          dumpDir);
     }
   }
 }

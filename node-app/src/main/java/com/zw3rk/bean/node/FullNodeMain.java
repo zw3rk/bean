@@ -1311,6 +1311,10 @@ public final class FullNodeMain {
                                 announceSlot, ebHash),
                             bootFetchStore);
                   } catch (RuntimeException never) {
+                    // ClosureFetcher contract: NEVER throws. fetchClosure already swallows connection/protocol
+                    // failures internally (returns false); this backstop keeps any future fetchClosure
+                    // regression from escaping into the fold sink and wedging the follow — a miss is handled
+                    // loudly by the body-only continue + the shared per-EB closure budget. (DEF-5: KEEP.)
                     return false;
                   }
                 };
@@ -2156,6 +2160,10 @@ public final class FullNodeMain {
                       announceSlot, ebHash),
                   store);
             } catch (RuntimeException never) {
+              // ClosureFetcher contract: NEVER throws. fetchClosure already swallows connection/protocol
+              // failures internally (returns false); this backstop keeps any future fetchClosure
+              // regression from escaping into the fold sink and wedging the follow — a miss is handled
+              // loudly by the body-only continue + the shared per-EB closure budget. (DEF-5: KEEP.)
               return false;
             }
           };
@@ -3323,6 +3331,9 @@ public final class FullNodeMain {
                 // #168 (LX2): observe each canonical adopt's Dijkstra Leios header format for the
                 // auto-detect forge switch (single-peer --target path — the live magic-164 follow).
                 .withLeiosHeaderDetector(leiosHeaderDetector)
+                // CLEAN-3: a corrupt-block dump must honour --db-dir, not always land in a
+                // cwd-relative db/ that may not exist.
+                .withDumpDir(dbDir)
                 .build());
       }
     }
