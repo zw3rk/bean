@@ -780,3 +780,10 @@ LSP-1, DIP-1, ARCH-1/5/8 (+7 harness-verified carves of the composition root, ru
 7/8/9/10, DRY-5-seams, DRY-16, DIP-2, ARCH-2/3/4/6/7. NEEDS-OWNER (2): zero-pools escalation; the
 DEF-6b forgeSlot split. OPEN track: the god-class carving (GOD-1 MultiPeerFollower, GOD-2 Mempool,
 GOD-4 forgeSlot, the run() residue) — safe + routine via the harness loop. 75 commits, nothing pushed.
+
+## UPDATE 29 — OWNER DECISIONS on the last two trade-offs + carving continues
+Owner (2026-08-24): (1) zero-pools = **FAIL HARD** (throw when started==0 && !keyDirs.isEmpty(); TDD in
+flight); (2) DEF-6b = **DO THE SPLIT** (forgeSlot -> sync-A leadership+KES-check | unsync single-tip-read
++ gate | sync-C re-check+evolve+sign+emit, preserving the #133 one-tip-read contract; new
+gate-blocked-while-warmKesKey-proceeds red test; TDD in flight); (3) god-class carving = **KEEP GOING**
+(next run() carves + GOD-2 Mempool safe extractions; scoping in flight).
