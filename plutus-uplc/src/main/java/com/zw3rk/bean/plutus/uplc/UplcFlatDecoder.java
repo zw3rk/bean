@@ -99,6 +99,31 @@ public final class UplcFlatDecoder {
    */
   static final int MAX_TERM_DEPTH = 100_000;
 
+  /**
+   * The maximum bit width {@link FlatReader#readNatural()} accumulates before failing closed
+   * (C-HIGH-02). {@code readNaturalWord64}/{@code readNaturalLong} narrow further (64/63 bits),
+   * but {@code decodeZigzag} — the INTEGER constant path — calls {@code readNatural()} directly
+   * with no cap at all: a crafted run of continuation bits ({@code more=1}) previously forced an
+   * unbounded {@code BigInteger} allocation, with O(n) big-integer add/multiply work on every
+   * chunk, before any bound applied. 4096 is not an arbitrary "generous" pick: it is the widest
+   * signed integer literal any real on-chain builtin ever needs — {@code
+   * BuiltinBls.MSM_SCALAR_MAX}/{@code MSM_SCALAR_MIN} (CIP-133) admit exactly {@code
+   * [-2^4095, 2^4095-1]}, whose zigzag encoding tops out at a 4096-bit natural — so this cap
+   * cannot reject any value the ledger itself treats as legal, while still bounding decode work
+   * to a fixed, cheap amount for a hostile stream. The check runs INSIDE the accumulation loop,
+   * from the chunk count alone (no BigInteger inspection needed), so it fires before an
+   * over-cap chunk is even read, let alone added.
+   */
+  static final int MAX_NATURAL_BITS = 4096;
+
+  /**
+   * {@link #MAX_NATURAL_BITS} in 7-bit flat chunks, rounded up so a natural of exactly {@code
+   * MAX_NATURAL_BITS} bits (the CIP-133 MSM-scalar boundary) still decodes: 4096 bits needs 586
+   * chunks (585 chunks only cover 4095 bits), so the cap must be expressed in whole chunks, not
+   * a raw bit count that falls mid-chunk.
+   */
+  private static final int MAX_NATURAL_CHUNKS = (MAX_NATURAL_BITS + 6) / 7;
+
   private static UplcAst.Program decodeProgram(
       byte[] bytes, CostModelParamOrder.PlutusLanguage language, int protocolMajor) {
     FlatReader r = new FlatReader(bytes);
@@ -216,17 +241,28 @@ public final class UplcFlatDecoder {
       return v;
     }
 
-    /** Decode a variable-length natural number. */
+    /**
+     * Decode a variable-length natural number, failing closed past {@link #MAX_NATURAL_BITS}
+     * (C-HIGH-02) so a hostile run of continuation bits cannot force an unbounded allocation.
+     */
     BigInteger readNatural() {
       BigInteger result = BigInteger.ZERO;
       BigInteger power = BigInteger.ONE;
       BigInteger base = BigInteger.valueOf(128);
-      while (true) {
-        boolean more = readBit() == 1;
+      int chunks = 0;
+      boolean more = true;
+      while (more) {
+        // Checked BEFORE consuming the next chunk: a plain int compare, so the cap is enforced
+        // without ever growing `result` past MAX_NATURAL_BITS.
+        if (chunks >= MAX_NATURAL_CHUNKS) {
+          throw new IllegalArgumentException(
+              "flat: natural number exceeds " + MAX_NATURAL_BITS + " bits");
+        }
+        more = readBit() == 1;
         long chunk = readBits(7);
         result = result.add(BigInteger.valueOf(chunk).multiply(power));
-        if (!more) break;
-        power = power.multiply(base);
+        chunks++;
+        if (more) power = power.multiply(base);
       }
       return result;
     }

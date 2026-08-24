@@ -228,4 +228,62 @@ class UplcFlatDecoderTest {
     assertInstanceOf(CekMachine.CekValue.Delayed.class, textResult.value());
     assertInstanceOf(CekMachine.CekValue.Delayed.class, flatResult.value());
   }
+
+  // C-HIGH-02: FlatReader.readNatural() accumulated an UNBOUNDED BigInteger — decodeZigzag (the
+  // INTEGER constant path) calls it directly with no cap, so a crafted run of continuation bits
+  // forced arbitrarily large allocation + O(n) big-integer work before any bound applied.
+
+  @Test
+  void integerConstantWithUnboundedContinuationRunIsRejected() {
+    // A "run of more=1 continuation bits" is exactly what a huge integer LITERAL looks like on
+    // the wire: each 8-bit chunk is 1 continuation bit + 7 payload bits. 2^5000 needs ~715 such
+    // chunks (~5000 continuation bits) — comfortably past the 4096-bit cap (586 chunks) — so with
+    // the cap in place this must fail closed deterministically instead of building a
+    // multi-hundred-byte (and, unbounded, attacker-scalable) BigInteger.
+    UplcAst.Program huge = new UplcAst.Program(
+        new UplcAst.Version(1, 0, 0),
+        new UplcAst.Term.Constant(
+            new UplcAst.Const.IntegerValue(BigInteger.TWO.pow(5000))));
+    byte[] flat = UplcFlatEncoder.encode(huge);
+
+    IllegalArgumentException ex =
+        assertThrows(IllegalArgumentException.class, () -> UplcFlatDecoder.decode(flat));
+    assertTrue(ex.getMessage().contains("exceeds"), ex.getMessage());
+  }
+
+  @Test
+  void largeButLegalIntegersStillDecode() {
+    // Real Plutus programs do carry large integer literals (hashes-as-integers, packed values,
+    // BLS scalars). The cap must not reject anything a real script could legally contain.
+    for (BigInteger n : List.of(
+        BigInteger.TWO.pow(80),
+        BigInteger.TWO.pow(80).negate(),
+        BigInteger.TWO.pow(256),
+        BigInteger.TWO.pow(256).negate())) {
+      UplcAst.Program orig = new UplcAst.Program(
+          new UplcAst.Version(1, 0, 0),
+          new UplcAst.Term.Constant(new UplcAst.Const.IntegerValue(n)));
+      UplcAst.Program decoded = UplcFlatDecoder.decode(UplcFlatEncoder.encode(orig));
+      UplcAst.Const c = ((UplcAst.Term.Constant) decoded.term()).value();
+      assertEquals(n, ((UplcAst.Const.IntegerValue) c).value());
+    }
+  }
+
+  @Test
+  void integerAtTheCip133MsmScalarBoundaryStillDecodes() {
+    // The 4096-bit cap is sized to exactly admit BuiltinBls's CIP-133 multi-scalar-mul scalar
+    // range [-2^4095, 2^4095-1] — the widest signed integer literal any real on-chain builtin
+    // needs. Both extremes zigzag-encode to a 4096-bit natural, i.e. the largest legal value —
+    // this must NOT be rejected by the C-HIGH-02 fix.
+    BigInteger max = BigInteger.ONE.shiftLeft(4095).subtract(BigInteger.ONE);
+    BigInteger min = BigInteger.ONE.shiftLeft(4095).negate();
+    for (BigInteger n : List.of(max, min)) {
+      UplcAst.Program orig = new UplcAst.Program(
+          new UplcAst.Version(1, 0, 0),
+          new UplcAst.Term.Constant(new UplcAst.Const.IntegerValue(n)));
+      UplcAst.Program decoded = UplcFlatDecoder.decode(UplcFlatEncoder.encode(orig));
+      UplcAst.Const c = ((UplcAst.Term.Constant) decoded.term()).value();
+      assertEquals(n, ((UplcAst.Const.IntegerValue) c).value());
+    }
+  }
 }
