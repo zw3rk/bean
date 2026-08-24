@@ -634,3 +634,15 @@ affected module (+ harness/tests where covered). Still pending from the 626 scop
 Next carves now harness-coverable on the snapshot path: the resume/realign + overlay blocks, HeaderMonitor
 adjacent wiring; the WP6 leios arm would need a third config (from-genesis + --leios-wire cip) to be
 covered — worth adding since that is the LIVE musashi path.
+
+## UPDATE 22 — harness TRIO complete; arm-selection fully pinned
+- Third config landed (commit 59): from-genesis + --leios-wire cip = the LIVE musashi boot shape ->
+  the WP6 arm (armFromGenesisMempool) runs; asserts mempool ARMED (isFullValidationEnabled) with both
+  validators null. The none-wire test now asserts RELAXED; the snapshot twin asserts ARMED+validators.
+  All three arms of the full-validation construct are pinned from every side. 3 configs / 3 tests GREEN.
+- Next-carve gating: the overlay resume/realign blocks run only on a RESUMED overlay (basePoint/current-
+  point non-null or overlayResumed) — none of the fresh-@TempDir configs reach them. Covering them needs a
+  DOUBLE-BOOT harness scenario (boot to the seam, unwind so the try-with-resources flushes/closes the
+  overlay, boot again from the same --db-dir, assert the resume path). That is the next harness extension
+  before carving those blocks. The deeply-nested follow/inbound/shutdown orchestration (threads, closures)
+  remains the hard tail after that.
