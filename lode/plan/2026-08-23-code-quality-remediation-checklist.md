@@ -599,3 +599,23 @@ CLI/diagnostic tools (GenesisReplayMain, Phase2GenesisSoak, Main, SnapshotLedger
 benchmark/*, replay/*, CheckpointVerifyingBlockSink) whose stdout is the product -> correctly LEFT, plus
 comment prose. Verified per wave: string-literal payload check (byte-identical mod %n) + compile of every
 affected module (+ harness/tests where covered). Still pending from the 626 scope: printStackTrace sites.
+
+## UPDATE 20 — logging scope COMPLETE + snapshot-harness FEASIBLE (in build)
+- printStackTrace: only 4 live sites existed (ReorgCoordinator x2, NodeFollower x2), each a LOG.log(msg)
+  immediately followed by e.printStackTrace(System.err). FOLDED into LOG.log(WARNING, msg, e) — the backend
+  prints msg then the trace on the same stderr stream under one monitor: byte-identical AND newly atomic
+  (commit 54). **The 626-site logging scope for operational classes is now COMPLETE** (println earlier,
+  printf 286, printStackTrace 4).
+- Snapshot-path harness: scoped in depth — VERDICT: FEASIBLE-WITH-WORK, NO capture needed. Every fixture
+  fragment mirrors a green test: 31-field Conway pparams array (SnapshotLoaderTest ~:372-405, tag-30
+  rationals at 9-11/16/30 — required or loadRewardParams nulls the tracker), nonces/chainDep blob
+  (Regression_37 ~:78-108), AnnTip shape (recovery test ~:198-213, must be At not Origin), tables =
+  CBOR [{}] (empty map valid). Flags: --snapshot <dir> --insecure-snapshot, non-producer preview ->
+  INSECURE_DEV_OVERRIDE without env vars; verification + digests skipped. The ledger-checkpoint block
+  (:687) is default-OFF -> skipped. buildLedgerStateTracker's snapshot branch degrades to null (never
+  throws) but the fixture makes it NON-null.
+  IN BUILD: SnapshotBootFixture (test-side CBOR builder) + FullNodeSnapshotBootHarnessTest + BootProbe
+  extended with blockValidator/headerMonitor (appended, all 8 types distinct -> still transposition-proof;
+  from-genesis test asserts them null, snapshot test non-null). Together the harness PAIR covers both boot
+  paths -> the validators block (~:545-634, BlockValidator + HeaderMonitor under enforce) becomes
+  harness-verified and CARVEABLE.
