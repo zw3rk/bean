@@ -710,3 +710,30 @@ dispatch) — next candidates need either further scenario coverage or are threa
   default remains). The MultiPeerFollower half is cosmetic standalone (producers in 3 modules still default
   to shared(); meaningful injection = threading one instance through >=5 ctors) — correctly scoped by the
   review itself INSIDE the tranche-3 MultiPeerFollower carve, where it stays.
+
+## UPDATE 26 — FULL DISPOSITION: every remaining deferred item closed (commits 64-72)
+- **DEF-2 FIXED** (TDD, commit 65) · **DEF-5 DONE** (commit 68+71: loadCheckpoint narrowed to the
+  provably-complete corruption family; the 3 other sites are deliberate resilience — now documented
+  in-code, ProducerWiring additionally logs the stack) · **DEF-6a DONE** (invariant comment +
+  ArchitectureTest anti-bypass source-scan guard; budget+tests pre-existed) · **DEF-6b** invariant
+  documented; the forgeSlot split stays **NEEDS-OWNER** (behaviour-changing on the live forge path;
+  no active bug — lock order ForgeLoop->ChainDb only, no reverse path exists).
+- **DRY-13 DONE** (commit 64, corrected scope) · **DRY-20 DONE** (commit 69, 4->2, 65/0) ·
+  **DRY-22 DONE** (commit 72: merge REJECTED with rationale; the 336-envelope agreement-lattice test
+  pins all five sites incl. the documented divergences + a newly-found sibling leniency) ·
+  **DRY-5 DONE** (commit 72: Point converters unified into ApiPoints; the ChainView/ChainReader
+  anti-corruption seam and the CaptureEvent/Event sealed twins are justified keeps) ·
+  **DRY-9 DONE** (commit 71) · **CLEAN-3 DONE** (commit 71, + NodeFollowerDumpBadBlockTest).
+- **Justified LEAVEs** (UPDATE 25, evidence-based): CLEAN-8 (RCA-#197-pinned poll + heartbeat-driving
+  loop), CLEAN-10 (unmeasured micro-alloc; fix path recorded), DRY-16 (buildSrc-constants is the right
+  future shape, not a toml), DIP-2 (half pre-remediated; rest scoped inside the tranche-3 carve).
+- **NEEDS-OWNER (2 genuine trade-offs, surfaced):** (1) ProducerWiring: fail hard when a configured
+  producer starts ZERO pools (today it degrades to a healthy-looking follower; crash-and-restart would
+  alert) — needs a wiring test either way; (2) DEF-6b: split forgeSlot around the gate consult
+  (changes the synchronized contract on the live forge path; invariant comment is the standing guard).
+
+### Standing state of the WHOLE review
+Every item from the two 2026-08-23 documents is now FIXED, EXECUTED, PINNED-BY-TEST, JUSTIFIED-LEFT
+in-code/in-plan, or NEEDS-OWNER (2). The only open-ended track is the god-class decomposition:
+7 harness-verified carves landed (run() 3253->2999), the 5-test/4-scenario boot-harness suite +
+documented loop make further carving safe and repeatable. 72 commits, nothing pushed.
