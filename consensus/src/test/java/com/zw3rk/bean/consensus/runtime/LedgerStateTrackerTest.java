@@ -19,6 +19,7 @@ package com.zw3rk.bean.consensus.runtime;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -543,5 +544,20 @@ final class LedgerStateTrackerTest {
     assertEquals(epoch + 1, LedgerStateTracker.settledEpoch(epoch, first + 86_399, first, len));
     // No epoch length ⇒ degrade to `current` (only the `set` is assertable).
     assertEquals(epoch, LedgerStateTracker.settledEpoch(epoch, first + 50_000, first, 0));
+  }
+
+  @org.junit.jupiter.api.Test
+  void advanceEpochToRejectsAnImplausibleSlotGap() {
+    // MEDIUM-07: a header with an astronomically large slot (e.g. 2^63) would make epochOf(slot)
+    // enormous and spin the per-epoch tick loop ~2^63/epochLength times. The runaway backstop rejects
+    // it. A normal multi-epoch advance is unaffected (covered by the other advanceEpochTo tests).
+    LedgerState ls = new LedgerState();
+    StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
+    ls.seedSnapshots(empty, empty, empty, 0L); // epoch 0
+    LedgerStateTracker t = new LedgerStateTracker(ls, EpochSchedule.forNetwork("preview"));
+    assertThrows(IllegalStateException.class, () -> t.advanceEpochTo(Long.MAX_VALUE / 2));
+    // A legitimate multi-epoch advance still works.
+    assertDoesNotThrow(() -> t.advanceEpochTo(2 * 86_400L));
+    assertEquals(2L, t.ledgerState().currentEpoch());
   }
 }

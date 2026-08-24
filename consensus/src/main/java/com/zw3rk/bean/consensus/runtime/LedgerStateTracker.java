@@ -624,11 +624,30 @@ public final class LedgerStateTracker
    * fresh chain / unit test). Normally advances by one epoch; the loop also handles a multi-epoch
    * gap (e.g. resuming after downtime). Package-visible for unit testing without a full block.
    */
+  /** Runaway-loop backstop for {@link #advanceEpochTo} (MEDIUM-07): a never-legitimate epoch gap. */
+  private static final long MAX_EPOCH_ADVANCE = 100_000L;
+
   synchronized void advanceEpochTo(long slot) {
     if (epochs == null || ledgerState.currentEpoch() < 0) {
       return;
     }
     long target = epochs.epochOf(slot);
+    // MEDIUM-07: runaway-loop backstop. A single advance never legitimately crosses many epochs
+    // (blocks are minutes apart, so per-call target-currentEpoch is 0..a few; even resuming from a
+    // snapshot seeds currentEpoch first). A header with an implausible slot (e.g. 2^63) would make
+    // epochOf(slot) astronomically large and spin this loop ~2^63/epochLength times. The live path
+    // already rejects such a slot upstream (HeaderSlotBound); this is defence-in-depth for any
+    // replay/apply path that reaches here without that gate. 100000 epochs (~1370y on mainnet) can
+    // never be a real gap, so it cannot break from-genesis catch-up (which advances per block).
+    long epochGap = target - ledgerState.currentEpoch();
+    if (epochGap > MAX_EPOCH_ADVANCE) {
+      throw new IllegalStateException(
+          "advanceEpochTo: implausible epoch gap "
+              + epochGap
+              + " for slot "
+              + slot
+              + " — the slot bound should have rejected this upstream");
+    }
     while (ledgerState.currentEpoch() < target) {
       // Compute the epoch's reward update from the pre-tick state (go snapshot + nesBprev + pots),
       // then tick — applying it, freezing the new mark (now reflecting credited rewards) and
