@@ -843,3 +843,36 @@ finding's SUBSTANCE, informed by 82 commits of execution evidence:
   isolation, DIP-1 RuntimeFlags, DRY-7/8/14 (equivalence-unproven or consensus-parser merges — same
   class as DRY-13's rejected merge; candidates for the agreement-pin pattern).
 Every line of both documents is now accounted for, first-hand.
+
+## UPDATE 32 — fifth-pass (muse-spark) adversarial review dispositioned (commits 84-92)
+Read the 459-line report in full; status-checked all 55 findings vs HEAD; fixed every genuinely-open one.
+- **C-CRIT-01 [FIXED]** the real one — accept-invalid via uint64-aliased CBOR discriminants (cert/DRep/
+  native/redeemer tags) -> StrictCborReader.readSmallTag / alias-only guard; TDD red per site. FOLLOW-UP
+  fixed: the shared decoders are reused by Dijkstra (guarding redeemer + script_require_guard at tag 6) —
+  the Conway-only-strict first cut reject-valid'd Dijkstra; corrected (redeemer max 6, native alias-only
+  guard preserving the switch-default deferral). ledger-conway 1328/0 + ledger-dijkstra 137/0.
+- **n_of_k threshold [FIXED]** MOf.required int->long (int64 CDDL); removed a latent reject-valid range
+  check; + Dijkstra scan readInt.
+- **C-HIGH-02 [FIXED]** UplcFlatDecoder.readNatural bit cap. **C-HIGH-04 [FIXED]** SlotClock clamp.
+  **C-MED-02 [FIXED]** epochLength>0. **DEF-3 mirrors [FIXED]** LedgerStateTracker + HeaderMonitor.
+  **N-MED-03 [FIXED]** OwnerCallbackFailure logging. **S-MED-01 [FIXED]** nesting depth 65536->8192.
+  **N-MED-05 [FIXED]** enforce-requires-liveDistribution. **P-MED-02 [FIXED]** AdaptivePeerPool cap 512.
+  **N-LOW-01/03 [FIXED]** stale mux docs.
+- **C-CRIT-02 [ALREADY FIXED]** (value-conservation BigInteger). **DM-MED-01 [REVERTED]** — the junit-bom
+  5.11.0-M2 entry is NOT dead (jqwik pulls it transitively as an import-scope BOM; not in lockfiles).
+- **OVERSTATED/INVALID [no action, evidence recorded]**: C-HIGH-01 (rejects already), C-HIGH-03 (single
+  compare not a loop), C-HIGH-05 (ipow is by-squaring O(log n), the "depth=exponent" claim is wrong),
+  C-HIGH-06 (withinWindow bounds delta<64 before toIntExact), C-MED-03/04 (re-decode/lenient-symmetric),
+  N-HIGH-01 (same-slot sigma-drift UNREACHABLE — every fork path rolls back to a lower-slot ancestor
+  first; mirror added anyway as defense-in-depth), N-MED-01 (per-call not per-byte deadline), P-MED-01
+  (geometric not quadratic).
+- **DESIGN-TRACK / documented / carve-track**: A-HIGH-01 (node-diagnostics governed facade — gated by 3
+  scripts + external-consumer fixture), A-MED-01/02/04 (api-vs-impl seams), SOLID-CRIT-01/02 + SOLID-HIGH
+  (LedgerState/RollbackUtxoStoreSupport/LedgerValidator/ForgeLoop — the god-class carve track; ForgeLoop
+  concurrency half already done via DEF-6b), BS-HIGH-01 (no-wrapper: nix is the documented driver,
+  ADR-0005), DRY-13/22 (SUPERSEDED by this session's deliberate resolutions), HY-* (stale trees are
+  0-tracked gitignored residue; TSV census rows are intentional).
+- **New tests still worth adding (T-01..T-10 gaps)**: mux Leios-range boundary, CBOR scan-depth boundary,
+  ChainExtension MAX_VALUE blockNo, candidate-anchor>maxHistory. Low priority; recorded.
+LESSON (memory): a shared-decoder consensus fix MUST be verified against every era that reuses it — the
+Conway-only green run masked a Dijkstra reject-valid.
