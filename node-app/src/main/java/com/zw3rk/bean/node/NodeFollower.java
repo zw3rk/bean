@@ -886,8 +886,8 @@ public final class NodeFollower {
                   (System.nanoTime() - connStartNanos) / 1_000_000L,
                   blocksThisConnection,
                   reconnectBackoffMillis,
-                  disconnect));
-          disconnect.printStackTrace(System.err); // full trace for an unexpected (non-drop) failure
+                  disconnect),
+              disconnect); // full trace for an unexpected (non-drop) failure
           sleep(reconnectBackoffMillis); // transient failure: reconnect after a backoff
         } finally {
           // #124: end the stall watchdog with the connection (the mux is now closed) so it never
@@ -1109,8 +1109,8 @@ public final class NodeFollower {
                 + badPoint
                 + " after "
                 + BLOCK_FETCH_ATTEMPTS
-                + " attempts:");
-        lastError.printStackTrace(System.err);
+                + " attempts:",
+            lastError);
         dumpBadBlock(badPoint, badRaw);
       }
       throw new ProtocolException(

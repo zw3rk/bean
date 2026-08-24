@@ -187,8 +187,8 @@ public final class ReorgCoordinator {
                     + " restoring the chain store to the ancestor so it cannot lead the sinks"
                     + " (σ-drift #35): %s",
                 commonAncestorPoint != null ? commonAncestorPoint.slot() : -1L,
-                healOrRollbackFailed));
-        healOrRollbackFailed.printStackTrace(System.err);
+                healOrRollbackFailed),
+            healOrRollbackFailed);
         rollChainBackOrFail(commonAncestorHash, commonAncestorPoint, healOrRollbackFailed);
         throw healOrRollbackFailed;
       }
@@ -238,12 +238,11 @@ public final class ReorgCoordinator {
                     i + 1,
                     newBranch.size(),
                     backPoint != null ? backPoint.slot() : -1L,
-                    applyFailed));
-            // The message alone hides WHERE a sink threw (e.g. an era-shape codec that indexes a
-            // segment past a non-segregated body). Emit the full stack trace so a live apply
-            // failure
-            // pins the exact file:line without a rebuild (#184).
-            applyFailed.printStackTrace(System.err);
+                    applyFailed),
+                // The message alone hides WHERE a sink threw (e.g. an era-shape codec that indexes
+                // a segment past a non-segregated body). Emit the full stack trace so a live apply
+                // failure pins the exact file:line without a rebuild (#184).
+                applyFailed);
             // P3: the chain half can be REFUSED (target outside the volatile fragment, or a roll
             // deeper than k — ChainDb.rollbackToLocked). Ignoring that boolean is what turned a
             // real inconsistency into a log line claiming a rollback that never happened.
