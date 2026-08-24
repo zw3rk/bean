@@ -31,10 +31,25 @@ import java.util.List;
  */
 public final class LeiosFetchClient {
 
+  /**
+   * CRITICAL-01: LeiosFetch is request-response (I request specific EBs/txs; the producer owes
+   * the reply promptly), so every receive is bounded — mirroring {@code
+   * BlockFetchClient.DEFAULT_MESSAGE_TIMEOUT_NANOS}. A producer that answers a MultiBlockRequest/
+   * BlockTxsRequest with silence can no longer park the consumer vthread forever. (Contrast
+   * LeiosAnnounce, a blocking subscription that legitimately waits indefinitely between blocks.)
+   */
+  public static final long DEFAULT_MESSAGE_TIMEOUT_NANOS = 60_000_000_000L;
+
   private final MuxChannel channel;
+  private final long messageTimeoutNanos;
 
   public LeiosFetchClient(MuxChannel channel) {
+    this(channel, DEFAULT_MESSAGE_TIMEOUT_NANOS);
+  }
+
+  public LeiosFetchClient(MuxChannel channel, long messageTimeoutNanos) {
     this.channel = channel;
+    this.messageTimeoutNanos = messageTimeoutNanos;
   }
 
   /**
@@ -44,7 +59,7 @@ public final class LeiosFetchClient {
     channel.send(new LeiosFetch.MultiBlockRequest(ebHashes).encode());
     List<LeiosFetch.Block> blocks = new ArrayList<>();
     while (true) {
-      LeiosFetch msg = channel.receive(LeiosFetch::decode);
+      LeiosFetch msg = channel.receive(LeiosFetch::decode, messageTimeoutNanos);
       switch (msg) {
         case LeiosFetch.Block b -> blocks.add(b);
         case LeiosFetch.NoMoreBlocks ignored -> {
@@ -58,7 +73,7 @@ public final class LeiosFetchClient {
   /** Request specific transactions of an EB by sequence index; return their raw bytes. */
   public List<byte[]> fetchTxs(byte[] ebHash, List<Integer> indices) {
     channel.send(new LeiosFetch.BlockTxsRequest(ebHash, indices).encode());
-    LeiosFetch msg = channel.receive(LeiosFetch::decode);
+    LeiosFetch msg = channel.receive(LeiosFetch::decode, messageTimeoutNanos);
     if (msg instanceof LeiosFetch.BlockTxs t) {
       return t.txs();
     }
