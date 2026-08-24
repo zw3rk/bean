@@ -1225,7 +1225,10 @@ public final class FullNodeMain {
             .name("stake-consistency-check")
             .start(
                 () -> {
-                  while (!Thread.currentThread().isInterrupted()) {
+                  // Also keyed on the shutdown flag (TRANCHE-3 note): nothing ever interrupts this
+                  // detached diagnostic vthread, so isInterrupted() alone kept it alive past
+                  // shutdown; now it exits within one sleep of running.set(false).
+                  while (running.get() && !Thread.currentThread().isInterrupted()) {
                     try {
                       Thread.sleep(java.time.Duration.ofSeconds(60));
                       var result =

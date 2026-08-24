@@ -79,6 +79,12 @@ public final class LocalStateQueryServer {
         return; // the client disconnected (the mux already closed the channel)
       } catch (RuntimeException malformed) {
         // A malformed/undecodable LocalStateQuery message: fatal, per the class javadoc.
+        // DELIBERATE divergence from the shared N2N responder taxonomy (DRY-4, owner-reviewed):
+        // the N2N responders attribute violations to a NETWORK peer (ProtocolViolationLog ->
+        // countable, de-peerable) and end only the responder; this serves the LOCAL N2C unix
+        // socket, where the client is the operator's own cardano-cli — there is no peer identity
+        // to attribute or ban, and closing the whole mux on garbage is the correct local-socket
+        // fail-fast. Do not "equalize" this onto the shared harness.
         LOG.log(
             System.Logger.Level.WARNING,
             "n2c lsq: malformed message, closing the connection: " + malformed);
