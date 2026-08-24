@@ -737,3 +737,30 @@ Every item from the two 2026-08-23 documents is now FIXED, EXECUTED, PINNED-BY-T
 in-code/in-plan, or NEEDS-OWNER (2). The only open-ended track is the god-class decomposition:
 7 harness-verified carves landed (run() 3253->2999), the 5-test/4-scenario boot-harness suite +
 documented loop make further carving safe and repeatable. 72 commits, nothing pushed.
+
+## UPDATE 27 — FIRST-HAND completeness audit of both named documents (every ID cross-checked)
+Read lode/handoff/2026-08-23-code-quality-review-handoff.md (DEF-1..6 — all dispositioned) and
+lode/reports/2026-08-23-code-quality-architecture-review.md directly; enumerated every item ID and
+diffed against this checklist. Ten IDs lacked an explicit disposition line — resolved first-hand:
+- **DRY-6 ⚠ [REAL GAP — pin IN FLIGHT]**: five phase-1 Conway rules mirrored into
+  DijkstraLedgerValidator (requireMinUtxo/ValueSize/Network/BodyNetworkId/CollateralInputs), sub-tx
+  order differs, originals private+map-bound. Consensus-critical drift hazard. Treatment = the proven
+  DRY-22 pattern: Phase1RuleMirrorAgreementTest (merge deliberately rejected).
+- **CLEAN-4 [LEAVE]**: `long[] x={0}` lambda-capture out-params are the idiomatic Java workaround;
+  restructuring ConwayTx.decodeBody's dataflow is consensus-decoder churn for style.
+- **CLEAN-5 [LEAVE]**: the *ForTest/FaultPoint seams in main sources are the HOUSE crash-simulation
+  pattern (scanLiveCaptureGapHookForTest precedent; the DEF-2 fix and its RED tests depend on exactly
+  this). Moving them out = restructuring the durability-test architecture for aesthetics.
+- **CLEAN-7 [SUBSUMED]**: reassignment-heavy dataflow in run() is what the carve track removes
+  incrementally (resumeSnapshotOverlay already eliminated a snapshotPoint reassignment site).
+- **ARCH-3 / ARCH-4 [DESIGN-TRACK, recorded]**: diffusion policy below the diffusion layer;
+  core<->api inversion via ConwayBlockBody implements ProjectableTransaction. Both are module-boundary
+  redesigns — same class as ARCH-2, owner-scheduled, not in-place fixes.
+- **GOD-2 (Mempool, 3145 ln) / GOD-4 (ForgeLoop.forgeSlot) [OPEN — the god-class track]**: part of
+  the ongoing carve effort; GOD-4's monitor-hazard half is the DEF-6b NEEDS-OWNER. NOTE: commits 57-72
+  labeled the FullNodeMain carves "(GOD-2)" — a MISLABEL (FullNodeMain is the composition-root finding;
+  GOD-2 is Mempool). History not rewritten; noted here.
+- **REUSE-1 / REUSE-4 [NOT FINDINGS]**: positive namings of existing patterns (FollowParams,
+  MultiPeerConfig).
+With this audit + UPDATE 26, EVERY ID in both documents now has an explicit, first-hand-verified
+disposition.
