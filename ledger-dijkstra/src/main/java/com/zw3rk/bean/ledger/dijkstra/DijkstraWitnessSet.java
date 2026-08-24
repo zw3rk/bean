@@ -154,7 +154,8 @@ public final class DijkstraWitnessSet {
       } else if (tag == 1 || tag == 2) {
         pending += childCount(r); // script_all / script_any = [t, [* native_script]]
       } else if (tag == 3) { // script_n_of_k = [3, n, [* native_script]]
-        r.readUInt(); // threshold n
+        r.readInt(); // threshold n is int64 (script_n_of_k CDDL); readUInt would reject a legal
+        // negative m (major 1) -> reject-valid. Value discarded here (scan only); Conway evaluates it.
         pending += childCount(r);
       } else if (tag == 4 || tag == 5) {
         r.readUInt(); // invalid_before / invalid_hereafter = [t, slot]

@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -135,23 +136,147 @@ final class NativeScriptTest {
     assertFalse(script.satisfied(Set.of(), NONE, OptionalLong.of(250)), "not signed");
   }
 
+  // script_n_of_k = (3, n : int64, [* native_script]). `n` is a SIGNED 64-bit value (conway.cddl
+  // int64; cardano-ledger `RequireMOf !Int` via decodeInt), carried verbatim and compared at
+  // evaluation (`m <= satisfiedCount`) — never range-checked or narrowed at decode. The old decoder
+  // read `(int) r.readUInt()`, so a hostile threshold ≥ 2^32 aliased down into the satisfiable
+  // range: a multisig that can never validate would validate (accept-invalid, C-CRIT-01-adjacent).
+
   @Test
-  void rejectsThresholdLargerThanSubScriptCount() {
-    // script_n_of_k = (3, n, [* native_script]); n must lie in [0, #scripts]. An n that exceeds
-    // the sub-script count can never be satisfied (and an under-zero n, via a wrapped uint, would
-    // be trivially satisfied) — a malformed threshold must fail loudly at decode, not silently
-    // accept or reject every witness set.
-    byte[] threeOfOne =
+  void hugeThresholdIsUnsatisfiableNotAliasedDown() {
+    // (3, 0x1_0000_0001, [ (0, signer) ]). The threshold 4294967297 truncates to `(int) 1` under
+    // the old cast, so a 1-of-1 that the present signer satisfies — accept-invalid. Read as the full
+    // int64 it exceeds the single sub-script, so the script is UNSATISFIABLE.
+    byte[] signer = keyHash(0x07);
+    byte[] cbor =
         new CborWriter()
             .writeArrayHeader(3)
             .writeUInt(3) // n_of_k
-            .writeUInt(3) // require 3 ...
-            .writeArrayHeader(1) // ... of only one sub-script
+            .writeUInt(0x1_0000_0001L) // require 4294967297 ...
+            .writeArrayHeader(1) // ... of a single sub-script
             .writeArrayHeader(2)
-            .writeUInt(0) // a single signature
+            .writeUInt(0) // signature
+            .writeBytes(signer)
+            .toByteArray();
+
+    NativeScript script = NativeScript.decode(cbor); // must NOT throw — decode is faithful
+    NativeScript.MOf mOf = assertInstanceOf(NativeScript.MOf.class, script);
+    assertEquals(0x1_0000_0001L, mOf.required(), "threshold preserved as a full int64, not aliased");
+    assertFalse(
+        script.satisfied(signers(signer), NONE, NONE),
+        "threshold 4294967297 of 1 can never be satisfied");
+  }
+
+  @Test
+  void nestedHugeThresholdSubScriptIsToleratedWhenASiblingSatisfies() {
+    // Guards against a decode-reject regression (reject-valid). An outer 1-of-2 whose first sub is
+    // the huge-threshold (hence unsatisfiable) n_of_k and whose second sub is a satisfiable
+    // signature MUST still validate via the sibling — cardano-ledger decodes the inner script and
+    // lets it fail rather than rejecting the whole witness set. A decoder that rejected `n > #subs`
+    // at decode (or threw on the widened value) would abort the entire tx here.
+    byte[] sig1 = keyHash(0x11);
+    byte[] sig2 = keyHash(0x22);
+    byte[] cbor =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeUInt(3) // outer n_of_k
+            .writeUInt(1) // require 1 ...
+            .writeArrayHeader(2) // ... of two sub-scripts
+            // sub 0: the unsatisfiable huge-threshold inner n_of_k (4294967297-of-1)
+            .writeArrayHeader(3)
+            .writeUInt(3)
+            .writeUInt(0x1_0000_0001L)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(sig1)
+            // sub 1: a plain, satisfiable signature
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(sig2)
+            .toByteArray();
+
+    NativeScript script = NativeScript.decode(cbor); // must NOT throw
+    assertInstanceOf(NativeScript.MOf.class, script);
+    // Only the sibling signer is present: the inner huge-threshold script is unsatisfiable, but the
+    // outer 1-of-2 is still satisfied by the sibling.
+    assertTrue(
+        script.satisfied(signers(sig2), NONE, NONE),
+        "outer 1-of-2 satisfied by the sibling signature");
+    assertFalse(
+        script.satisfied(signers(sig1), NONE, NONE),
+        "the huge-threshold inner script alone cannot satisfy the outer");
+  }
+
+  @Test
+  void legalThresholdDecodesAndEvaluatesFromCbor() {
+    // A real 2-of-3, exercised through the decoder: satisfied by 2 signers, not by 1.
+    byte[] a = keyHash(0x01);
+    byte[] b = keyHash(0x02);
+    byte[] c = keyHash(0x03);
+    byte[] cbor =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeUInt(3) // n_of_k
+            .writeUInt(2) // require 2 ...
+            .writeArrayHeader(3) // ... of three
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(a)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(b)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(c)
+            .toByteArray();
+
+    NativeScript script = NativeScript.decode(cbor);
+    assertEquals(2L, assertInstanceOf(NativeScript.MOf.class, script).required());
+    assertTrue(script.satisfied(signers(a, c), NONE, NONE), "two of three");
+    assertFalse(script.satisfied(signers(a), NONE, NONE), "only one of three");
+  }
+
+  @Test
+  void thresholdBeyondSignedRangeIsRejectedAtDecode() {
+    // A threshold ≥ 2^63 does not fit cardano-ledger's `Int` (decodeInt overflows), so cardano
+    // fails the decode — bean must too (matching that rejection), not silently narrow it. Under the
+    // old `(int) r.readUInt()` cast 0x8000_0000_0000_0000 aliased to 0, an always-satisfied
+    // 0-of-N (accept-invalid); readInt rejects the whole item instead.
+    byte[] cbor =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeUInt(3) // n_of_k
+            .writeUInt(0x8000_0000_0000_0000L) // 2^63 — outside signed int64
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(0)
             .writeBytes(keyHash(0x07))
             .toByteArray();
-    assertThrows(IllegalStateException.class, () -> NativeScript.decode(threeOfOne));
+    assertThrows(CborException.class, () -> NativeScript.decode(cbor));
+  }
+
+  @Test
+  void negativeThresholdIsTriviallySatisfied() {
+    // conway.cddl `n : int64` admits a negative threshold (CBOR major type 1). cardano-ledger
+    // evalTimelock computes `m <= satisfiedCount`, so a negative `m` is trivially satisfied — even
+    // with no signers. bean must match (rejecting it, as the old major-0-only readUInt would, is
+    // reject-valid).
+    byte[] cbor =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeUInt(3) // n_of_k
+            .writeInt(-1) // require -1 (trivially satisfied)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(keyHash(0x07))
+            .toByteArray();
+
+    NativeScript script = NativeScript.decode(cbor);
+    assertEquals(-1L, assertInstanceOf(NativeScript.MOf.class, script).required());
+    assertTrue(
+        script.satisfied(Set.of(), NONE, NONE), "a negative threshold is trivially satisfied");
   }
 
   @Test

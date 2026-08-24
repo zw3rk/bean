@@ -1432,11 +1432,11 @@ public final class ConwayTx {
       boolean indef = n < 0;
       for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
         r.readArrayHeader(); // key: [tag, index]
-        // redeemer_tag is the closed set 0..5 (the node decodes it as a Word8 enum, word8ToTag) —
+        // redeemer_tag is 0..5 in Conway, 6 (guarding) in Dijkstra — the node decodes it as a Word8 enum —
         // validate the full 64-bit argument before narrowing, else a uint ≥ 2^32 whose low 32
         // bits land in 0..5 aliases a valid tag (C-CRIT-01). StrictRedeemerTagCheck remains the
         // independent default-off monitor for this domain.
-        int tag = new StrictCborReader(r).readSmallTag(5);
+        int tag = new StrictCborReader(r).readSmallTag(6);
         int index = (int) r.readUInt();
         r.readArrayHeader(); // value: [data, ex_units]
         byte[] data = bytes(r.readRawItem());
@@ -1452,7 +1452,7 @@ public final class ConwayTx {
           () -> {
             r.readArrayHeader(); // [tag, index, data, ex_units]
             // Full-64-bit tag domain check, exactly as the map-form branch above (C-CRIT-01).
-            int tag = new StrictCborReader(r).readSmallTag(5);
+            int tag = new StrictCborReader(r).readSmallTag(6);
             int index = (int) r.readUInt();
             byte[] data = bytes(r.readRawItem());
             r.readArrayHeader(); // ex_units: [mem, steps]

@@ -17,7 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.cbor.StrictCborReader;
+import com.zw3rk.bean.cbor.CborException;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -36,7 +36,12 @@ import java.util.List;
  * <p>This decoder builds the tree with an explicit work-stack instead, so nesting depth is bounded
  * by the heap (and ultimately the input size / the {@code CborReader} depth backstop), never the
  * call stack. It mirrors the previous recursive decoder's semantics exactly — including the
- * optional {@code 258} set tag on a sub-script list and the {@code n_of_k} threshold range check.
+ * optional {@code 258} set tag on a sub-script list. The {@code n_of_k} threshold is decoded as a
+ * <em>signed 64-bit</em> {@code int64} (conway.cddl {@code n : int64}; cardano-ledger {@code
+ * RequireMOf !Int} via {@code decodeInt}) and carried verbatim: a threshold above the sub-script
+ * count is <em>not</em> rejected here — that would be reject-valid, because a nested outer {@code
+ * M-of-N} may still be satisfied by a sibling — but left for {@link NativeScript#satisfied} to find
+ * unsatisfiable, exactly as cardano-ledger {@code evalTimelock} does.
  */
 final class NativeScriptDecoder {
 
@@ -52,11 +57,11 @@ final class NativeScriptDecoder {
   /** A partially-built container awaiting more sub-scripts. */
   private static final class Frame {
     final int kind;
-    final int required; // n_of_k threshold (MOF only)
+    final long required; // n_of_k threshold (MOF only) — signed int64, carried verbatim
     long remaining; // sub-scripts still to read; -1 = indefinite (read until break)
     final List<NativeScript> children = new ArrayList<>();
 
-    Frame(int kind, int required, long remaining) {
+    Frame(int kind, long required, long remaining) {
       this.kind = kind;
       this.required = required;
       this.remaining = remaining;
@@ -93,10 +98,17 @@ final class NativeScriptDecoder {
       // `top` needs another sub-script: read one native_script head. A leaf is finished immediately
       // (becomes justBuilt); a container pushes a new frame whose children are read next.
       r.readArrayHeader();
-      // native_script tags are the closed set 0..5; the node's bounded-word decoder fails any
-      // other value, so validate the full 64-bit argument before narrowing (C-CRIT-01) — the old
-      // `(int)` cast let a uint ≥ 2^32 whose low 32 bits land in 0..5 alias a valid tag.
-      int tag = new StrictCborReader(r).readSmallTag(5);
+      // C-CRIT-01: reject only a tag that cannot be narrowed FAITHFULLY — a uint whose low 32 bits
+      // would alias a valid tag (e.g. 0x1_0000_0004 -> 4). An alias-only guard (not readSmallTag,
+      // which would over-reject a legit small out-of-range tag with the wrong exception): any value
+      // that fits a non-negative int narrows exactly and reaches the switch unchanged, so a Dijkstra
+      // script_require_guard (tag 6) still hits the switch default -> IllegalStateException, the
+      // form the Dijkstra witness-set path relies on to recognise/defer that novelty.
+      long rawTag = r.readUInt();
+      if (Long.compareUnsigned(rawTag, Integer.MAX_VALUE) > 0) {
+        throw new CborException("native_script tag out of range: " + Long.toUnsignedString(rawTag));
+      }
+      int tag = (int) rawTag;
       switch (tag) {
         case 0 ->
             justBuilt =
@@ -104,7 +116,16 @@ final class NativeScriptDecoder {
         case 1 -> stack.push(new Frame(ALL, 0, listHeader(r)));
         case 2 -> stack.push(new Frame(ANY, 0, listHeader(r)));
         case 3 -> {
-          int required = (int) r.readUInt();
+          // script_n_of_k threshold `n` is a signed int64 (conway.cddl `n : int64`; cardano-ledger
+          // RequireMOf !Int decoded via decodeInt). Read the FULL signed 64-bit value: the old
+          // `(int) r.readUInt()` truncated a hostile threshold — e.g. 0x1_0000_0001 aliased down to
+          // 1, and 0x8000_0000_0000_0000 down to 0 — into the satisfiable range (accept-invalid,
+          // C-CRIT-01-adjacent). readInt matches decodeInt exactly: it accepts the whole
+          // [-2^63, 2^63-1] range across CBOR major 0/1 and rejects a magnitude outside it (as
+          // decodeInt overflows the Int). The value is carried verbatim — no range check against
+          // the sub-script count — so a huge threshold is unsatisfiable and a negative one trivially
+          // satisfied at evaluation, exactly as evalTimelock (`m <= satisfiedCount`) computes.
+          long required = r.readInt();
           stack.push(new Frame(MOF, required, listHeader(r)));
         }
         case 4 -> justBuilt = new NativeScript.InvalidBefore(r.readUInt());
@@ -130,19 +151,10 @@ final class NativeScriptDecoder {
       case ROOT -> f.children.get(0);
       case ALL -> new NativeScript.All(List.copyOf(f.children));
       case ANY -> new NativeScript.Any(List.copyOf(f.children));
-      case MOF -> {
-        // Reject a threshold outside [0, #scripts]: a negative n would be trivially satisfied
-        // (count >= n always holds), an oversized n never (matches the recursive decoder).
-        if (f.required < 0 || f.required > f.children.size()) {
-          throw new IllegalStateException(
-              "native_script n_of_k: required "
-                  + f.required
-                  + " out of [0, "
-                  + f.children.size()
-                  + "]");
-        }
-        yield new NativeScript.MOf(f.required, List.copyOf(f.children));
-      }
+      // No range check on the threshold: cardano-ledger accepts any int64 `n` at decode and lets
+      // evalTimelock decide. Rejecting `n > #scripts` here would be reject-valid — a nested outer
+      // M-of-N can still be satisfied by a sibling even when this sub-script is unsatisfiable.
+      case MOF -> new NativeScript.MOf(f.required, List.copyOf(f.children));
       default -> throw new IllegalStateException("unknown native_script frame kind " + f.kind);
     };
   }

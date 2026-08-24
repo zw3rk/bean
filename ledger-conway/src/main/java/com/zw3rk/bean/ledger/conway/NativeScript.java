@@ -53,7 +53,16 @@ public sealed interface NativeScript {
 
   record Any(List<NativeScript> scripts) implements NativeScript {}
 
-  record MOf(int required, List<NativeScript> scripts) implements NativeScript {}
+  /**
+   * {@code script_n_of_k = (3, n : int64, [* native_script])}. The threshold {@code required} is a
+   * <em>signed 64-bit</em> value, faithful to conway.cddl {@code int64} and cardano-ledger {@code
+   * RequireMOf !Int} — it is NOT narrowed to {@code int}, so a hostile threshold ≥ 2<sup>32</sup>
+   * can no longer alias down into the satisfiable range (C-CRIT-01-adjacent). A threshold above the
+   * sub-script count is simply unsatisfiable at evaluation, and a negative threshold is trivially
+   * satisfied — both exactly as cardano-ledger {@code evalTimelock} computes ({@code m <=
+   * satisfiedCount}); neither is rejected at decode.
+   */
+  record MOf(long required, List<NativeScript> scripts) implements NativeScript {}
 
   record InvalidBefore(long slot) implements NativeScript {}
 
@@ -97,6 +106,9 @@ public sealed interface NativeScript {
             case Signature s -> signerKeyHashHex.contains(HexFormat.of().formatHex(s.keyHash()));
             case All a -> a.scripts().stream().allMatch(sat::get);
             case Any a -> a.scripts().stream().anyMatch(sat::get);
+            // cardano-ledger evalTimelock: `m <= satisfiedCount`. count() is a small long and
+            // m.required() is the full signed 64-bit threshold, so the comparison is done as
+            // longs — a huge threshold is unsatisfiable, a negative one trivially satisfied.
             case MOf m -> m.scripts().stream().filter(sat::get).count() >= m.required();
             // invalid_before slot: tx is invalid before `slot`, so its start must be >= slot.
             case InvalidBefore b ->
