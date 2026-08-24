@@ -554,14 +554,6 @@
             <sha256 value="169dd904a4b0f6520cffe658cc62292bfe9f3c14a989fa92120724cde43a9968" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
          </artifact>
       </component>
-      <component group="org.junit" name="junit-bom" version="5.11.0-M2">
-         <artifact name="junit-bom-5.11.0-M2.module">
-            <sha256 value="86477abcf490d6ca059aa9973cb108d22a506f49d1a5569bb32cc6cbf43c2cce" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
-         </artifact>
-         <artifact name="junit-bom-5.11.0-M2.pom">
-            <sha256 value="4a3ffc4a4edcfec2cb5d619922706a9407161798571939f854dfda73e4e17cc8" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
-         </artifact>
-      </component>
       <component group="org.junit.jupiter" name="junit-jupiter" version="5.10.2">
          <artifact name="junit-jupiter-5.10.2.jar">
             <sha256 value="263e43447f4b40f126ad6b1dcbd7df379448413bdedb8e0d240c5bcbba7c7a4f" origin="Reviewed CUT-08 retained zw3rk two-build proof"/>
