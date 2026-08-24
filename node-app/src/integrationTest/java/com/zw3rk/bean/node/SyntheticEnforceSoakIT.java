@@ -30,6 +30,7 @@ import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
@@ -90,6 +91,12 @@ final class SyntheticEnforceSoakIT {
             HeaderMonitor.randomnessStabilisationWindow(k),
             HeaderMonitor.SLOTS_PER_KES_PERIOD,
             HeaderMonitor.MAX_KES_EVOLUTIONS);
+    // This soak enforces the crypto chain + opcert counters only: it maintains no live ledger
+    // state, so there is deliberately no per-epoch σ source. Wire an explicitly-empty source —
+    // "no distribution for any epoch, defer leadership" — rather than leaving it UNWIRED, which
+    // enforce now refuses loudly past the snapshot epoch (N-MED-05: an unwired source under
+    // enforce is a wiring regression, not a degradation to run silently).
+    monitor.setLiveDistribution(epoch -> Optional.empty());
     monitor.setEnforce(true); // a failed Praos verify now THROWS — i.e. would halt the follower
 
     int maxChunks = Integer.getInteger("cardano.bean.soak.chunks", 6000);

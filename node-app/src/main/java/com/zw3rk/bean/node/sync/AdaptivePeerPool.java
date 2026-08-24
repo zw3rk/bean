@@ -40,6 +40,18 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class AdaptivePeerPool<P> {
 
+  /**
+   * Hard cap on candidacy (P-MED-02). PeerSharing replies carry up to 255 addresses each and the
+   * refill loop harvests them continuously, so without a bound an adversarial peer could grow the
+   * candidate set — and the memory + curation work behind it — without limit ({@link #curate} only
+   * drops peers AFTER they accumulate {@code minSamples} scores, so unscored flooding outruns it).
+   * Once the pool is full, {@link #add} rejects further newcomers instead of evicting: every peer
+   * already in the pool (scored or mid-audition) is retained, and curation stays the only path
+   * that removes candidates and frees slots. 512 comfortably exceeds the fetch fan-out and the
+   * {@code POOL_REFILL_TARGET}-sized refills while bounding a hostile flood.
+   */
+  public static final int MAX_CANDIDATES = 512;
+
   private final Set<P> pool = ConcurrentHashMap.newKeySet();
 
   public AdaptivePeerPool(Collection<P> initial) {
@@ -55,11 +67,24 @@ public final class AdaptivePeerPool<P> {
     return pool.size();
   }
 
-  /** Add newcomers (PeerSharing refill); returns how many were genuinely new. */
+  /**
+   * Add newcomers (PeerSharing refill); returns how many were genuinely new. Once the pool holds
+   * {@link #MAX_CANDIDATES} peers, further newcomers are rejected — never evicting an existing
+   * scored or auditioning candidate (P-MED-02); {@link #curate} frees slots again. The size check
+   * is per-element and unsynchronised, so concurrent adders can overshoot the cap by at most their
+   * thread count — a bound, not an exact ceiling, which is all the flood defence needs.
+   */
   public int add(Collection<P> newcomers) {
-    int before = pool.size();
-    pool.addAll(newcomers);
-    return pool.size() - before;
+    int added = 0;
+    for (P p : newcomers) {
+      if (pool.size() >= MAX_CANDIDATES) {
+        break; // full — reject the remaining newcomers rather than evict anyone (P-MED-02)
+      }
+      if (pool.add(p)) {
+        added++;
+      }
+    }
+    return added;
   }
 
   /**

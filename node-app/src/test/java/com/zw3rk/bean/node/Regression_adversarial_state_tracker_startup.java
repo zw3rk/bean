@@ -73,7 +73,11 @@ final class Regression_adversarial_state_tracker_startup {
             && ledgerArm > ledgerSource,
         "construct, require availability, wire source, then arm certificate validation");
 
-    int govConstruction = source.indexOf("GovernanceTracker governanceTracker;");
+    // buildGovernance (GOD-2 carve) constructs the tracker in a helper; run() receives it here.
+    // Anchor on that availability point in run() — the invariant is unchanged: available BEFORE the
+    // guard BEFORE the source BEFORE the arm.
+    int govConstruction =
+        source.indexOf("GovernanceTracker governanceTracker = govWiring.governanceTracker();");
     int govGuard = source.indexOf("\"governance state\"", govConstruction);
     int govSource = source.indexOf("mempool.setGovStateSource(", govGuard);
     int govArm = source.indexOf("mempool.requireGovState()", govSource);

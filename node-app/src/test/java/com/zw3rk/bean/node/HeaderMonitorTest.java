@@ -222,6 +222,85 @@ final class HeaderMonitorTest {
         "the live distribution's σ was consulted past the snapshot epoch (not crypto-only)");
   }
 
+  @Test
+  void enforceRefusesSilentCryptoOnlyDeferralWhenTheLiveDistributionIsUnwired() {
+    // N-MED-05 (the A-HIGH-14 fail-closed discipline): under enforce, a header past the snapshot
+    // epoch with NO live distribution wired must be a loud refusal — otherwise the monitor quietly
+    // verifies ocert/KES/VRF only and a non-leader is never rejected, while the posture claims
+    // "enforce". FullNodeMain wires setLiveDistribution unconditionally; this guards the wiring.
+    byte[] issuer = filled(32, 0xAB);
+    long slotEpoch1 = EpochSchedule.forNetwork("preview").firstSlotOf(1) + 10;
+
+    HeaderMonitor enforcing = monitor(0, distrWith(issuer, 1, 100));
+    enforcing.setEnforce(true); // deliberately no setLiveDistribution
+    IllegalStateException refused =
+        assertThrows(
+            IllegalStateException.class,
+            () -> enforcing.check(header(slotEpoch1, issuer)),
+            "enforce + unwired live distribution past the snapshot epoch must refuse loudly");
+    assertTrue(
+        refused.getMessage().contains("setLiveDistribution"),
+        "the refusal names the missing wiring");
+    assertEquals(
+        0, enforcing.currentEpoch(), "the refused header's epoch tick is unwound (η not ahead)");
+
+    // In the snapshot epoch the static snapshot distribution covers σ — the wiring guard must NOT
+    // fire (the synthetic header still fails crypto → HeaderValidationException, not the ISE).
+    HeaderMonitor inSnapshotEpoch = monitor(0, distrWith(issuer, 1, 100));
+    inSnapshotEpoch.setEnforce(true);
+    assertThrows(
+        HeaderValidationException.class,
+        () -> inSnapshotEpoch.check(header(100, issuer)),
+        "in the snapshot epoch the guard is silent — validation itself decides");
+
+    // Monitor mode (enforce off) keeps the graceful crypto-only deferral: reported, never thrown.
+    HeaderMonitor monitoring = monitor(0, distrWith(issuer, 1, 100));
+    assertFalse(
+        monitoring.check(header(slotEpoch1, issuer)),
+        "monitor mode still degrades to crypto-only past the snapshot epoch");
+    assertEquals(1, monitoring.checkedCount());
+    assertEquals(0, monitoring.leadershipCheckedCount(), "crypto-only — leadership deferred");
+  }
+
+  @Test
+  void aSameSlotConflictingHeaderIsNotSilentlyBlessed() {
+    // DEF-3: the idempotency guard tolerates a re-delivered block (same slot AND same header — the
+    // G1 nonce-double-fold fix, load-bearing for the catch-up→live overlap), but a DIFFERENT
+    // header at an already-folded slot with no intervening rollback is a conflicting block
+    // (same-slot equivocation or a follow-loop invariant breach), never a re-delivery — it must
+    // not be silently blessed as "validated".
+    byte[] issuer = filled(32, 0xAB);
+    HeaderMonitor m = monitor(0, distrWith(issuer, 1, 100));
+    byte[] first = header(200, issuer);
+    m.check(first); // folded (fails crypto in monitor mode, but the state follows the chain)
+    PraosNonces afterFirst = m.nonces();
+    assertEquals(1, m.divergenceCount(), "the synthetic header's crypto failure is a divergence");
+
+    assertTrue(m.check(first), "an exact re-delivery (same slot, same hash) is still tolerated");
+    assertEquals(afterFirst, m.nonces(), "and not folded again");
+    assertEquals(0, m.sameSlotConflictCount());
+
+    byte[] conflicting = header(200, issuer, 1, 9); // same slot, different bytes → different hash
+    assertFalse(m.check(conflicting), "a same-slot DIFFERENT header is refused, not skipped");
+    assertEquals(1, m.sameSlotConflictCount());
+    assertEquals(afterFirst, m.nonces(), "the conflicting header is never folded");
+    assertEquals(
+        1, m.divergenceCount(), "a same-slot conflict has its own counter, not a Praos divergence");
+    assertTrue(
+        m.headerDiverged(Blake2b.hash256(conflicting)),
+        "flagged so a producer refuses to build on that tip");
+
+    // Under enforce the conflict is refused like any other bad header, while the idempotent
+    // re-delivery skip stays intact.
+    m.setEnforce(true);
+    assertTrue(m.check(first), "enforce does not break the idempotent re-delivery skip");
+    assertThrows(
+        HeaderValidationException.class,
+        () -> m.check(header(200, issuer, 2, 9)),
+        "enforce refuses a same-slot conflicting header");
+    assertEquals(2, m.sameSlotConflictCount());
+  }
+
   private static PoolDistribution distrWith(byte[] issuerVkey, long num, long den) {
     byte[] poolId = Blake2b.hash224(issuerVkey); // poolId = Blake2b-224(cold vkey)
     return new PoolDistribution(

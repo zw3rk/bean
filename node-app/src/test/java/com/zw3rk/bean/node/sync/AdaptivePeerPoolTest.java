@@ -83,6 +83,40 @@ final class AdaptivePeerPoolTest {
   }
 
   @Test
+  void addRejectsAnUnscoredFloodBeyondTheCandidacyCap() {
+    // P-MED-02: PeerSharing replies (255 addresses each) refill the pool and curate() only drops
+    // peers AFTER they accumulate minSamples scores, so an adversarial peer could grow candidacy
+    // without bound. add() must cap the pool, rejecting newcomers once full — never evicting the
+    // peers already there (scored or mid-audition).
+    AdaptivePeerPool<String> pool = new AdaptivePeerPool<>(List.of("scored-a", "scored-b"));
+    PeerScoreboard<String> sb = new PeerScoreboard<>(0.5);
+    recordMBs(sb, "scored-a", 100);
+    recordMBs(sb, "scored-b", 50);
+
+    List<String> flood = new java.util.ArrayList<>();
+    for (int i = 0; i < 10_000; i++) {
+      flood.add("adversarial-" + i);
+    }
+    int added = pool.add(flood);
+    assertTrue(
+        pool.size() <= AdaptivePeerPool.MAX_CANDIDATES,
+        "a 10k unscored flood must not grow the pool past the cap (size " + pool.size() + ")");
+    assertEquals(
+        AdaptivePeerPool.MAX_CANDIDATES - 2, added, "only up to the cap is genuinely added");
+    assertTrue(
+        pool.candidates().containsAll(List.of("scored-a", "scored-b")),
+        "already-scored peers are retained — the cap rejects newcomers, it never evicts");
+    assertEquals(0, pool.add(List.of("late-1", "late-2")), "a full pool rejects all newcomers");
+
+    // Curation stays the only path that frees slots: after it drops the slow scored tail, a
+    // newcomer is accepted again.
+    recordMBs(sb, "adversarial-0", 1); // score one flood peer far below scored-a's 100
+    pool.curate(sb, 0.30, 1, 99, 1);
+    assertFalse(pool.candidates().contains("adversarial-0"), "the slow scored peer was dropped");
+    assertEquals(1, pool.add(List.of("late-1")), "curation freed a slot for a newcomer");
+  }
+
+  @Test
   void curateDropsStalledHighFailurePeersEvenWithoutSamples() {
     AdaptivePeerPool<String> pool = new AdaptivePeerPool<>(List.of("good", "stalled"));
     PeerScoreboard<String> sb = new PeerScoreboard<>(0.5);

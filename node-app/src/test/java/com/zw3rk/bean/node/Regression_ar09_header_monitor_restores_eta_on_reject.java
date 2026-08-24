@@ -33,6 +33,7 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -84,6 +85,10 @@ final class Regression_ar09_header_monitor_restores_eta_on_reject {
   void enforceRestoresTheNonceStateWhenAPraosVerdictRejectsAHeader() {
     HeaderMonitor m = monitor(0);
     m.setEnforce(true);
+    // Wired-but-empty σ source: this regression exercises the crypto-only Praos verdict past the
+    // snapshot epoch. Leaving the source UNWIRED under enforce is now a loud IllegalStateException
+    // (N-MED-05), which would mask the HeaderValidationException this test pins.
+    m.setLiveDistribution(epoch -> Optional.empty());
     PraosNonces beforeNonces = m.nonces();
     byte[] beforeEta = m.liveEpochNonce();
     byte[] beforeCandidate = m.nextEpochNonce();
@@ -129,6 +134,8 @@ final class Regression_ar09_header_monitor_restores_eta_on_reject {
     // chain. This is what "η never comes back" cost — the two diverged forever.
     HeaderMonitor refused = monitor(0);
     refused.setEnforce(true);
+    // Wired-but-empty σ source, as above (N-MED-05): keep the crypto-only Praos verdict path.
+    refused.setLiveDistribution(epoch -> Optional.empty());
     HeaderMonitor pristine = monitor(0);
 
     assertThrows(

@@ -189,6 +189,7 @@ public final class HeaderMonitor {
   private long divergences;
   private long implausibleSlots; // headers refused unexamined for a far-future slot (see check)
   private boolean loggedImplausibleSlot;
+  private long sameSlotConflicts; // conflicting headers at an already-folded slot, no rollback
 
   /**
    * Cap on tracked divergent header hashes — a healthy chain records none; bounds a pathological
@@ -332,6 +333,11 @@ public final class HeaderMonitor {
   // HE-A2).
   // The crypto-only path (σ unavailable, checkLeadership=false) returns true on sound crypto, so it
   // never false-rejects here. Default off (monitor mode).
+  //
+  // N-MED-05: under enforce, an UNWIRED liveDistribution past the snapshot epoch is refused loudly
+  // in check() (IllegalStateException) instead of silently downgrading every header to crypto-only
+  // — "enforce" that never rejects a non-leader. A deliberately σ-less enforce run (the synthetic
+  // soaks) wires an explicitly-empty source: setLiveDistribution(epoch -> Optional.empty()).
   private boolean enforce = false;
 
   /**
@@ -388,7 +394,40 @@ public final class HeaderMonitor {
     // evolving/candidate nonce and corrupt the next epoch nonce η — so skip a header at or before
     // the
     // last folded slot. (The block was already validated on its first delivery; no re-log.)
+    //
+    // DEF-3: the skip must not be hash-blind. Tolerating "same slot" alone would silently bless —
+    // return true, "validated" — a DIFFERENT header at a slot we already folded. That is never a
+    // re-delivery: a legitimate replacement branch arrives behind a RollBackward, which rewinds
+    // lastFoldedSlot below it ({@link #rollbackTo}) before its headers reach this guard. A
+    // conflicting header here with no rollback is same-slot equivocation or a follow-loop
+    // invariant breach, so where the retained history still holds the folded point we compare
+    // hashes: identical → the load-bearing idempotent skip (the G1 nonce-double-fold fix) stays;
+    // different → a logged/flagged divergence (never folded, the producer must not build on it),
+    // and under enforce a refusal like any other bad header — nothing is adopted unvalidated.
+    // Slots older than the retained history window stay tolerated (nothing left to compare).
     if (slot <= lastFoldedSlot) {
+      byte[] foldedHash = foldedHeaderHashAt(slot);
+      if (foldedHash != null && !Arrays.equals(foldedHash, header.headerHash())) {
+        sameSlotConflicts++;
+        flagDivergentHeader(raw);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[hdrmon] DIVERGENCE (same-slot conflict): slot %d re-delivered with header %s but"
+                    + " %s was already folded there and no rollback intervened — same-slot"
+                    + " equivocation or a follow-loop invariant breach; not folded (DEF-3)",
+                slot,
+                HexFormat.of().formatHex(header.headerHash()),
+                HexFormat.of().formatHex(foldedHash)));
+        if (enforce) {
+          // No epoch tick has run yet on this path — nothing to unwind before refusing.
+          throw new HeaderValidationException(
+              slot,
+              raw,
+              "conflicting header at already-folded slot " + slot + " without a rollback (DEF-3)");
+        }
+        return false;
+      }
       return true;
     }
 
@@ -569,6 +608,32 @@ public final class HeaderMonitor {
               raw, epochNonce, sigma, activeSlotCoeff, slotsPerKesPeriod, maxKesEvolutions, true);
       leadershipChecked++;
     } else {
+      // N-MED-05, the A-HIGH-14 requireWiredUnderEnforce discipline: past the snapshot epoch the
+      // leadership-σ threshold can only come from the live per-epoch distribution
+      // (setLiveDistribution — the FullNodeMain G1b wiring). Under enforce an UNWIRED source would
+      // silently downgrade every header to crypto-only: "enforce" would still verify ocert/KES/VRF
+      // but never reject a non-leader. Refuse loudly instead of enforcing less than the posture
+      // claims; monitor mode keeps the graceful logged-once deferral below.
+      if (enforce && liveDistribution.isEmpty() && currentEpoch != snapshotEpoch) {
+        // The epoch tick above already ran — unwind it, as for every refused header
+        // (BEAN-AR-20260818-09), so the wiring failure cannot also leave η ahead of the chain.
+        long headerEpoch = currentEpoch;
+        nonces = preTickNonces;
+        currentEpoch = preTickEpoch;
+        String message =
+            "[hdrmon] enforce posture requires the live per-epoch stake distribution"
+                + " (HeaderMonitor.setLiveDistribution) to check the leadership-σ threshold past"
+                + " the snapshot epoch "
+                + snapshotEpoch
+                + " (header at slot "
+                + slot
+                + ", epoch "
+                + headerEpoch
+                + "), but none is wired — refusing to continue rather than silently verifying"
+                + " ocert/KES/VRF only and never rejecting a non-leader (N-MED-05, A-HIGH-14)";
+        LOG.log(System.Logger.Level.ERROR, message);
+        throw new IllegalStateException(message);
+      }
       // Genuinely deferred only when no live distribution is wired; with the tracker live, an
       // absent
       // issuer is σ = 0 (crypto-only here, tightened to a rejection in enforce mode — G3).
@@ -765,6 +830,26 @@ public final class HeaderMonitor {
     trimHistory();
   }
 
+  /**
+   * The header hash folded at exactly {@code slot}, or {@code null} when the retained history no
+   * longer covers it (or no block of ours sits at that slot) — the DEF-3 comparison source for the
+   * idempotency guard in {@link #check}. Walks newest→oldest and stops once past the slot: the
+   * checkpoints are appended in fold order, so their slots decrease along the descent.
+   */
+  private byte[] foldedHeaderHashAt(long slot) {
+    var descending = history.descendingIterator();
+    while (descending.hasNext()) {
+      Checkpoint checkpoint = descending.next();
+      if (checkpoint.point().slot() == slot) {
+        return checkpoint.point().hash();
+      }
+      if (checkpoint.point().slot() < slot) {
+        return null; // slot-ordered — nothing at this slot is retained
+      }
+    }
+    return null;
+  }
+
   private void trimHistory() {
     while (history.size() > maxHistory) {
       history.removeFirst();
@@ -872,6 +957,16 @@ public final class HeaderMonitor {
    */
   public long implausibleSlots() {
     return implausibleSlots;
+  }
+
+  /**
+   * How many headers arrived at an already-folded slot with a DIFFERENT hash and no intervening
+   * rollback (DEF-3; see {@link #check}). Zero on a healthy follow: a re-delivered block is
+   * hash-identical, and a replacement branch arrives behind a RollBackward. Non-zero means
+   * same-slot equivocation or a follow-loop invariant breach.
+   */
+  public long sameSlotConflictCount() {
+    return sameSlotConflicts;
   }
 
   /**
