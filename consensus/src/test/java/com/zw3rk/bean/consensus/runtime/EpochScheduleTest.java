@@ -18,6 +18,7 @@ package com.zw3rk.bean.consensus.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -84,5 +85,16 @@ final class EpochScheduleTest {
     assertEquals(207, mainnet.epochOf(4_492_799L), "last Byron slot");
     assertEquals(208, mainnet.epochOf(4_492_800L), "first Shelley slot");
     assertEquals(209, mainnet.epochOf(4_492_800L + 432_000), "first slot of epoch 209");
+  }
+
+  @Test
+  void fromGenesisRejectsANonPositiveEpochLength() {
+    // C-MED-02: epochLength comes straight from shelley-genesis.json — untrusted config. A
+    // malformed epochLength: 0 must fail fast at construction with a named cause, not surface as
+    // an ArithmeticException (divide by zero) on the follow/forge thread inside epochOf.
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> EpochSchedule.fromGenesis(0));
+    assertTrue(e.getMessage().contains("epochLength"), e.getMessage());
+    assertThrows(IllegalArgumentException.class, () -> EpochSchedule.fromGenesis(-86_400));
   }
 }

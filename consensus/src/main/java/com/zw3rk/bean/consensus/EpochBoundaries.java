@@ -37,6 +37,12 @@ public interface EpochBoundaries {
    * begins in a Shelley-based era at epoch 0, like Preview).
    */
   static EpochBoundaries uniform(long epochLength) {
+    // C-MED-02: epochLength comes from shelley-genesis.json — untrusted config. A zero (or
+    // negative) length must fail fast here, at construction, not as an ArithmeticException
+    // (divide by zero) on the follow/forge thread the first time epochOf is called.
+    if (epochLength <= 0) {
+      throw new IllegalArgumentException("epochLength must be > 0, got " + epochLength);
+    }
     return new EpochBoundaries() {
       @Override
       public long epochOf(long slot) {

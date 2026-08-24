@@ -32,8 +32,16 @@ import java.time.Instant;
  */
 public record SlotClock(Instant systemStart, Duration slotLength) {
 
-  /** The slot containing {@code time} (floored). Assumes {@code time ≥ systemStart}. */
+  /**
+   * The slot containing {@code time} (floored). C-HIGH-04: a {@code time} before {@code
+   * systemStart} (clock skew, a misconfigured genesis) would yield a NEGATIVE slot, which
+   * propagates to {@code epochOf} → a negative epoch; clamp to slot 0, the floor of the chain —
+   * the counterpart of {@link #startOf}'s {@code slot < 0} guard.
+   */
   public long slotAt(Instant time) {
+    if (time.isBefore(systemStart)) {
+      return 0;
+    }
     return Duration.between(systemStart, time).dividedBy(slotLength);
   }
 

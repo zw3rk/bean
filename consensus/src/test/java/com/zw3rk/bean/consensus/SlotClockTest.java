@@ -54,6 +54,15 @@ final class SlotClockTest {
   }
 
   @Test
+  void slotAtClampsAPreSystemStartTimeToSlotZero() {
+    // C-HIGH-04: clock skew (or a misconfigured genesis) can put "now" before systemStart. The
+    // unguarded division yielded a NEGATIVE slot, which propagates to epochOf → a negative epoch;
+    // slot 0 is the correct floor — the counterpart of startOf's slot < 0 guard.
+    assertEquals(0, CLOCK.slotAt(START.minusMillis(1)));
+    assertEquals(0, CLOCK.slotAt(START.minusSeconds(3_600)));
+  }
+
+  @Test
   void currentSlotReadsTheClock() {
     Clock fixed = Clock.fixed(START.plusSeconds(100), ZoneOffset.UTC);
     assertEquals(100, CLOCK.currentSlot(fixed));

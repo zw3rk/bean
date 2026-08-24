@@ -312,6 +312,21 @@ public final class LedgerStateTracker
     // Idempotent per point: ignore a block at or before the point we've already folded. This also
     // guards the EB fold below — the EB certs of an already-folded RB must never be double-applied.
     if (currentPoint != null && point.slot() <= currentPoint.slot()) {
+      // DEF-3 (mirror of SnapshotUtxoLsm.applyDiff): the guard compares slots, but LedgerPoint
+      // carries a hash. A DIFFERENT block at the CURRENT slot with no intervening rollbackTo is
+      // not re-delivery — it is a multi-leader slot being folded without the fork switch that
+      // must precede it (a fork switch calls rollbackTo, which moves currentPoint back below this
+      // slot, so the legitimate path never reaches here). Silently discarding it would let a
+      // wrong σ/CertState persist unseen; fail loud instead. Earlier slots and the same point
+      // re-delivered (catch-up→live overlap / batch re-fetch) remain legitimate and are skipped.
+      if (point.slot() == currentPoint.slot() && !point.equals(currentPoint)) {
+        throw new IllegalStateException(
+            "applyBlock: a different block at the current slot ("
+                + point
+                + " vs already-applied "
+                + currentPoint
+                + ") with no intervening rollbackTo — same-slot fork folded without a switch");
+      }
       if (RESUME_DIAG) {
         LOG.log(
             System.Logger.Level.WARNING,
