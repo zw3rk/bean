@@ -810,3 +810,36 @@ gate-blocked-while-warmKesKey-proceeds red test; TDD in flight); (3) god-class c
   covers Ed25519 only (the earlier 161-failure and 100-failure runs were this, environmental).
 Remaining open: further GOD-1/GOD-2/run() carving via the loop (next specs: M-deferred Tx record move,
 the Leios Gate-B sub-slices, T1-skipped gated blocks needing new harness configs).
+
+## UPDATE 31 — FIRST-HAND FULL READ of both documents: per-item validity verdicts
+Read every line of the handoff (76 ln) and the review (557 ln) directly. Validity assessment of every
+finding's SUBSTANCE, informed by 82 commits of execution evidence:
+- **VALID + FIXED**: B0(new), DEF-1(pre-fixed by AR4-08), DEF-2, DEF-3, DEF-5(site 1), DRY-1(via B0/
+  DEF-1 family), DRY-2, DRY-4, DRY-6(+ a REAL live bug the review itself missed — the withdrawal-network
+  drift POST-dates its HEAD's ancestor 43fa6139d but predates review: the review under-called this one),
+  DRY-9..12, DRY-15, DRY-17..18, DRY-20..21, DRY-23, CLEAN-1(626 sites incl. the printf half the first
+  pass under-scoped), CLEAN-3, CLEAN-11, GOD-3, GOD-5(UplcParser part), TEL-1(ProducerSpec/StartSpec/
+  ServeSpec), DEF-6a, DEF-6b(owner-approved split), zero-pools(owner), ARCH-1(11 carves + ongoing).
+- **VALID BUT RECOMMENDATION WRONG**: DRY-13 (NOT a duplicate pair — deliberately distinct profiles;
+  'collapse onto :cbor' would have been a consensus bug; one provably-safe slice collapsed instead),
+  DRY-22 (merge rejected; agreement lattice pinned), DRY-5 (2 of 3 'mirrors' are load-bearing seams).
+- **VALID, DELIBERATE-DESIGN (documented in-code)**: DEF-5 sites 2-4, CLEAN-8 (#197-pinned), DRY-3
+  (immediate-first-probe semantics), LSQ fault policy (local-socket vs network-peer taxonomies —
+  the handoff's open decision, resolved as DOCUMENT, commit 83).
+- **VALID-MINOR, JUSTIFIED-LEFT**: CLEAN-4/5/7/10, DRY-16 (buildSrc constants > toml), DIP-2 (half
+  pre-remediated), ISP-1 (LiveUtxo split = API redesign; the no-op + throwing-view are documented
+  contracts; deferred to the era/interface track with ARCH-4), LSP-1/UnitInterval/Transaction-record
+  nits (deferred pre-compaction), DRY-19 residue (the boot/live closure-dial pair differs BY DESIGN —
+  boot-store union; partially subsumed by the rebuildFromGenesisCertState carve).
+- **OVERSTATED/STALE (per the pre-compaction validation, confirmed)**: DEF-1 was already fixed at
+  review time (AR4-08); DEF-4's '1.8k dead lines' misread the facade-vs-live-types split; ARCH-7
+  overstated (Era enum exists; deferred pending Dijkstra CDDL freeze); ARCH-8 = gitignored residue;
+  DRY-11's >=26 not reproducible (6 real); tcpFactory 8 -> actually 6; CLEAN-2's identity-compare
+  already fixed in-tree.
+- **BURIED NON-ID ITEMS the full read caught**: the stake-check !isInterrupted() loop (TRANCHE-3 text)
+  -> FIXED (commit 83); SchnorrBip340 BIP-340 vector suite (tranche-4 item) -> recorded as a test-
+  improvement follow-up; ObservabilityLoops/'8+ fire-and-get vthreads' -> part of the open carve track.
+- **DESIGN-TRACK (owner-scheduled)**: ARCH-2/3/4/5/6, sealed LedgerEra (ARCH-7 timing), CLEAN-9 demo
+  isolation, DIP-1 RuntimeFlags, DRY-7/8/14 (equivalence-unproven or consensus-parser merges — same
+  class as DRY-13's rejected merge; candidates for the agreement-pin pattern).
+Every line of both documents is now accounted for, first-hand.
