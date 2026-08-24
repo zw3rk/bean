@@ -146,10 +146,12 @@ public final class TurboResidueBoot {
               21600, // Byron slots/epoch — only used for a Byron arm, which a Conway residue never
               // has
               securityParam);
-      System.out.printf(
-          "[turbo-residue] EXPERIMENTAL bulk catch-up over the settled residue from snapshot slot"
-              + " %d via %s:%d (k=%d)%n",
-          snapshotPoint.slotNo(), targetHost, targetPort, securityParam);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "[turbo-residue] EXPERIMENTAL bulk catch-up over the settled residue from snapshot slot"
+                  + " %d via %s:%d (k=%d)",
+              snapshotPoint.slotNo(), targetHost, targetPort, securityParam));
       new TurboResidueCatchUp(cfg).run(store, snapshotPoint);
     } catch (RuntimeException e) {
       LOG.log(
@@ -236,10 +238,12 @@ public final class TurboResidueBoot {
               chainDb, lsm, ResidueLedgerStore.batchVerifier(replay), raw -> {}, snapshotPoint);
       TurboResidueCatchUp.Config cfg =
           TurboResidueCatchUp.Config.forNetwork(fetchPeers, networkMagic, 21600, securityParam);
-      System.out.printf(
-          "[turbo-residue] EXPERIMENTAL multi-peer bulk catch-up over the settled residue from"
-              + " snapshot slot %d via %d peer(s) (k=%d)%n",
-          snapshotPoint.slotNo(), fetchPeers.size(), securityParam);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "[turbo-residue] EXPERIMENTAL multi-peer bulk catch-up over the settled residue from"
+                  + " snapshot slot %d via %d peer(s) (k=%d)",
+              snapshotPoint.slotNo(), fetchPeers.size(), securityParam));
       TurboResidueCatchUp.Result result = new TurboResidueCatchUp(cfg).run(store, snapshotPoint);
       if (!result.ran() || store.storedBlocks() == 0) {
         return; // nothing settled to hand off — the follower does the whole gap + its own seed

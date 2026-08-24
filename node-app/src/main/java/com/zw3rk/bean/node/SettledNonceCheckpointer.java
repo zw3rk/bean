@@ -189,10 +189,12 @@ final class SettledNonceCheckpointer {
           awaitingGenesisRoot = false;
         } else if (!Arrays.equals(h.prevHash(), cursorHash)) {
           if (!gapReported) {
-            System.err.printf(
-                "[nonce-checkpoint] #78 SEED GAP: settled block %s (slot %d) does not descend from"
-                    + " the seed point %s — not writing a checkpoint (a stale db vs snapshot).%n",
-                HEX.formatHex(b.hash()), b.slotNo(), HEX.formatHex(cursorHash));
+            LOG.log(
+                System.Logger.Level.WARNING,
+                String.format(
+                    "[nonce-checkpoint] #78 SEED GAP: settled block %s (slot %d) does not descend from"
+                        + " the seed point %s — not writing a checkpoint (a stale db vs snapshot).",
+                    HEX.formatHex(b.hash()), b.slotNo(), HEX.formatHex(cursorHash)));
             gapReported = true;
           }
           break;
@@ -211,14 +213,16 @@ final class SettledNonceCheckpointer {
           // checkpoint would pair one point with another point's state — the invariant
           // PeerHeaderValidator.fastForwardThrough depends on. Writing nothing costs only the
           // fast-resume; writing this would wedge the follow.
-          System.err.printf(
-              "[nonce-checkpoint] STATE/POINT SKEW: settled block %s (slot %d, era %s) was not"
-                  + " folded (η is still at slot %d) — not writing a checkpoint whose state does"
-                  + " not correspond to its point.%n",
-              HEX.formatHex(b.hash()),
-              b.slotNo(),
-              h.era().map(Object::toString).orElse("?"),
-              folder.lastFoldedSlot());
+          LOG.log(
+              System.Logger.Level.WARNING,
+              String.format(
+                  "[nonce-checkpoint] STATE/POINT SKEW: settled block %s (slot %d, era %s) was not"
+                      + " folded (η is still at slot %d) — not writing a checkpoint whose state does"
+                      + " not correspond to its point.",
+                  HEX.formatHex(b.hash()),
+                  b.slotNo(),
+                  h.era().map(Object::toString).orElse("?"),
+                  folder.lastFoldedSlot()));
           break;
         }
         cursorHash = b.hash();

@@ -70,6 +70,8 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
 
+  private static final System.Logger LOG = System.getLogger(LeiosRelayStore.class.getName());
+
   private final Map<DemoPoint, DemoLeiosFetch.Block> ebs = new ConcurrentHashMap<>();
   private final Map<DemoPoint, List<byte[]>> ebTxs = new ConcurrentHashMap<>();
 
@@ -439,9 +441,11 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
     } catch (RuntimeException failed) {
       // One consumer's failure must not strand the log for every other consumer: the drain owns
       // the ORDER, and dropping it would stall the whole Leios layer on one bad callback.
-      System.err.printf(
-          "⚠️ LEIOS notification delivery failed (%s: %s) — continuing in order%n",
-          failed.getClass().getSimpleName(), failed.getMessage());
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚠️ LEIOS notification delivery failed (%s: %s) — continuing in order",
+              failed.getClass().getSimpleName(), failed.getMessage()));
     }
   }
 
@@ -504,9 +508,11 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
     }
     DemoLeiosFetch.Block eb = ebs.get(point);
     if (eb != null && !referencesMatch(eb, txs)) {
-      System.err.printf(
-          "⚠️ LEIOS closure/EB reference mismatch for %s — refusing to serve it for the fold%n",
-          point);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚠️ LEIOS closure/EB reference mismatch for %s — refusing to serve it for the fold",
+              point));
       return Optional.empty();
     }
     return Optional.of(txs);

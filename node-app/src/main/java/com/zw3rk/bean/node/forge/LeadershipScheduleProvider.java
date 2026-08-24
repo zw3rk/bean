@@ -470,9 +470,11 @@ public final class LeadershipScheduleProvider {
   void install(long epoch, LeadershipSchedule schedule) {
     schedules.put(epoch, schedule);
     schedules.keySet().removeIf(e -> e < epoch - 1);
-    System.out.printf(
-        "📅 leadership schedule ready: epoch %d — %d leader slot(s) across %d pool(s)%n",
-        epoch, schedule.leaderSlotCount(), schedule.poolCount());
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "📅 leadership schedule ready: epoch %d — %d leader slot(s) across %d pool(s)",
+            epoch, schedule.leaderSlotCount(), schedule.poolCount()));
   }
 
   /** Test hook: the schedule currently held for {@code epoch}, if any. */

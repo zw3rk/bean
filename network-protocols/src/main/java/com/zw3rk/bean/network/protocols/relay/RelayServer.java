@@ -772,8 +772,9 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         // protocol-compliant peer sends periodic KeepAlives, so a healthy idle peer is not torn
         // down; only one that goes wholly silent is reaped. See steadyStateReadTimeoutMillis.
         socket.setSoTimeout(steadyStateReadTimeoutMillis);
-        System.out.printf(
-            "🤝 [diffuse] %s handshake OK (v%d) — serving our chain%n", peer, accepted.version());
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format("🤝 [diffuse] %s handshake OK (v%d) — serving our chain", peer, accepted.version()));
         // Per-peer reader decorator (default identity): lets a caller wrap the served reader per
         // connection — node-app logs/times diffusion here; a passive observer passes identity.
         ChainReader peerReader = perPeerReader.apply(reader, peer);
@@ -914,7 +915,9 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
           leiosNotify.interrupt();
           leiosNotify.join();
         }
-        System.out.printf("📥 %s disconnected (was syncing our chain)%n", peer);
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format("📥 %s disconnected (was syncing our chain)", peer));
       } else if (handshake instanceof HandshakeResult.Refused refused) {
         // The peer's handshake was refused (wrong network magic / no common version / a probe).
         // Attribute it to the peer so it is logged + counted (HE — adversary attributable).

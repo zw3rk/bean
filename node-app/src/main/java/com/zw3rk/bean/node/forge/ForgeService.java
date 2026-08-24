@@ -44,6 +44,8 @@ import java.util.function.Supplier;
  */
 public final class ForgeService {
 
+  private static final System.Logger LOG = System.getLogger(ForgeService.class.getName());
+
   private final ForgeLoop loop;
   private final SlotClock slotClock;
   private final LongFunction<List<RawTx>> pendingTxs;
@@ -114,10 +116,13 @@ public final class ForgeService {
     if (leaped > 0) {
       skippedSlots += leaped; // counted regardless of logging — the observable miss signal
       if (logLeaps) {
-        System.err.printf(
-            "⚠ forge loop leaped %d→%d — %d slot(s) [%d..%d] never evaluated (an uncontested leader"
-                + " slot in this gap is silently lost; #104)%n",
-            lastSlot, slot, leaped, lastSlot + 1, slot - 1);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "⚠ forge loop leaped %d→%d — %d slot(s) [%d..%d] never evaluated (an uncontested"
+                    + " leader"
+                    + " slot in this gap is silently lost; #104)",
+                lastSlot, slot, leaped, lastSlot + 1, slot - 1));
       }
     }
     lastSlot = slot;

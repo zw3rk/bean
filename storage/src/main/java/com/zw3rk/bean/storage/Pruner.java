@@ -103,7 +103,9 @@ public final class Pruner {
     long removed = pruneBelow.applyAsLong(h);
     lastHorizon = h;
     if (removed > 0) {
-      System.out.printf("🧹 pruned %d settled block(s) below slot %d%n", removed, h);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format("🧹 pruned %d settled block(s) below slot %d", removed, h));
     }
     return OptionalLong.of(h);
   }

@@ -139,10 +139,12 @@ public final class TurboResidueCatchUp {
     if (stored <= 0) {
       return new Result(false, snapshotBlockNo, snapshotBlockNo, 0);
     }
-    System.out.printf(
-        "[turbo-residue] settled catch-up done: snapshot block %d → handoff block %d (%d blocks,"
-            + " chainLinkViol=%d witnessViol=%d) — the follower takes the volatile tail%n",
-        snapshotBlockNo, handoff, stored, store.chainLinkViolations(), store.witnessViolations());
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "[turbo-residue] settled catch-up done: snapshot block %d → handoff block %d (%d blocks,"
+                + " chainLinkViol=%d witnessViol=%d) — the follower takes the volatile tail",
+            snapshotBlockNo, handoff, stored, store.chainLinkViolations(), store.witnessViolations()));
     return new Result(true, snapshotBlockNo, handoff, stored);
   }
 

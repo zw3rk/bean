@@ -79,6 +79,9 @@ import com.zw3rk.bean.storage.ChainDb;
  */
 public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepReanchorGuard {
 
+  private static final System.Logger LOG =
+      System.getLogger(DeepReanchorRederive.class.getName());
+
   /** The live query view + settled overlay whose runs carry the (corruptible) folded state. */
   private final SnapshotUtxoLsm overlay;
 
@@ -135,12 +138,17 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
       // repaired the live view; nothing was baked into the settled runs that needs undoing.
       return false;
     }
-    System.err.printf(
-        "↻ [deep-reanchor] rollback target slot %d is BELOW the settled UTxO frontier slot %d — the"
-            + " volatile truncate cannot value-undo the folded runs; re-deriving the live UTxO from"
-            + " the local chain store (base slot %d → tip), the in-node equivalent of a genesis"
-            + " resync (RCA utxo-reorg-view-corruption option 3)%n",
-        ancestor.slot(), frontierBefore, base.slot());
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "↻ [deep-reanchor] rollback target slot %d is BELOW the settled UTxO frontier slot %d —"
+                + " the"
+                + " volatile truncate cannot value-undo the folded runs; re-deriving the live UTxO"
+                + " from"
+                + " the local chain store (base slot %d → tip), the in-node equivalent of a"
+                + " genesis"
+                + " resync (RCA utxo-reorg-view-corruption option 3)",
+            ancestor.slot(), frontierBefore, base.slot()));
     // Reset the UTxO to the base (both the sink's volatile window and the overlay's settled runs),
     // then re-fold the canonical local chain forward. Reuses the startup re-derive primitives
     // verbatim; feeding the core sink advances only the reset UTxO (the σ/gov trackers, left at the
@@ -148,10 +156,13 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
     utxoSink.rollbackTo(base); // drop the multi-fork UTxO sink's volatile window back to the base
     overlay.reset(base); // truncate the settled overlay runs + return the query view to the base
     long folded = SettledSinkReplay.rebuild(chainDb, coreSink, base);
-    System.err.printf(
-        "✓ [deep-reanchor] re-derived the live UTxO from %d local block(s) — the funded outputs the"
-            + " orphaned fold had dropped are restored on the canonical chain%n",
-        folded);
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "✓ [deep-reanchor] re-derived the live UTxO from %d local block(s) — the funded outputs"
+                + " the"
+                + " orphaned fold had dropped are restored on the canonical chain",
+            folded));
     return true;
   }
 }

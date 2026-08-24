@@ -118,9 +118,11 @@ public final class HistoryRetention {
           "📦 history retention: archival (keeping the full settled chain)");
       return null;
     }
-    System.out.printf(
-        "📦 history retention: keep ~%d slots; pruning settled blocks%s below the horizon%n",
-        policy.windowSlots().getAsLong(), ebTxStore == null ? "" : " and EB transactions");
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "📦 history retention: keep ~%d slots; pruning settled blocks%s below the horizon",
+            policy.windowSlots().getAsLong(), ebTxStore == null ? "" : " and EB transactions"));
     Pruner pruner =
         new Pruner(
             policy,

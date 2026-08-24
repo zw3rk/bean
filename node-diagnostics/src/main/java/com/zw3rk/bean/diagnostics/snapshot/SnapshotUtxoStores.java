@@ -197,9 +197,11 @@ public final class SnapshotUtxoStores {
               generationFaults);
       rawUtxo = generation.store();
       generationIdentity = generation.identity();
-      System.out.printf(
-          "%s off-heap UTxO: %d entries (%s)%n",
-          generation.reused() ? "opened" : "built", rawUtxo.size(), utxoDir);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "%s off-heap UTxO: %d entries (%s)",
+              generation.reused() ? "opened" : "built", rawUtxo.size(), utxoDir));
     } else if (shelleyGenesisFile != null) {
       SnapshotGeneration.Opened generation =
           SnapshotGeneration.openOrBuild(
@@ -216,9 +218,11 @@ public final class SnapshotUtxoStores {
               generationFaults);
       rawUtxo = generation.store();
       generationIdentity = generation.identity();
-      System.out.printf(
-          "🌱 seeded off-heap UTxO from shelley-genesis: %d initialFunds output(s)%n",
-          rawUtxo.size());
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🌱 seeded off-heap UTxO from shelley-genesis: %d initialFunds output(s)",
+              rawUtxo.size()));
     } else {
       rawUtxo = null;
       generationIdentity = null;

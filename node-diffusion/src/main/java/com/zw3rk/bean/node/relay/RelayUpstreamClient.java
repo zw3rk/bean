@@ -284,8 +284,11 @@ public final class RelayUpstreamClient {
                             .run());
           }
           markUp(status, chainToServe);
-          System.out.printf(
-              "🔗 producer: connected to relay %s:%d — serving our chain%n", relayHost, relayPort);
+          LOG.log(
+              System.Logger.Level.INFO,
+              String.format(
+                  "🔗 producer: connected to relay %s:%d — serving our chain",
+                  relayHost, relayPort));
           // Park until the connection drops (the relay drives the follow + KeepAlive, and our
           // prober
           // reaps a stall), then reconnect.

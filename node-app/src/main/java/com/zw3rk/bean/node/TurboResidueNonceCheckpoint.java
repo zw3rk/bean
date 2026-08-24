@@ -59,6 +59,9 @@ import java.util.Optional;
  */
 public final class TurboResidueNonceCheckpoint {
 
+  private static final System.Logger LOG =
+      System.getLogger(TurboResidueNonceCheckpoint.class.getName());
+
   private TurboResidueNonceCheckpoint() {}
 
   /**
@@ -153,11 +156,13 @@ public final class TurboResidueNonceCheckpoint {
       // The fold did not reach the handoff tip — REFUSE. A checkpoint is only ever written at the
       // handoff point with the correct η; a short/wrong η is never persisted (the follower falls
       // back to the snapshot seed over the contiguous chain, or a prior checkpoint).
-      System.err.printf(
-          "[turbo-residue] REFUSING the multi-peer nonce checkpoint: the settled fold reached slot"
-              + " %d (block %d), not the handoff tip slot %d (block %d) — writing nothing, the"
-              + " follower re-derives η from the snapshot.%n",
-          cursorSlot, cursorBlockNo, tip.slotNo(), tip.blockNo());
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[turbo-residue] REFUSING the multi-peer nonce checkpoint: the settled fold reached slot"
+                  + " %d (block %d), not the handoff tip slot %d (block %d) — writing nothing, the"
+                  + " follower re-derives η from the snapshot.",
+              cursorSlot, cursorBlockNo, tip.slotNo(), tip.blockNo()));
       return Optional.empty();
     }
 
@@ -184,11 +189,13 @@ public final class TurboResidueNonceCheckpoint {
               + " failed its durability read-back (torn write) — refusing the turbo handoff"
               + " result");
     }
-    System.out.printf(
-        "[turbo-residue] wrote the multi-peer nonce checkpoint at the handoff tip slot %d (epoch"
-            + " %d) — a --peers boot seeds every per-peer validator here, no snapshot"
-            + " re-derivation%n",
-        checkpoint.slot(), checkpoint.epoch());
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "[turbo-residue] wrote the multi-peer nonce checkpoint at the handoff tip slot %d (epoch"
+                + " %d) — a --peers boot seeds every per-peer validator here, no snapshot"
+                + " re-derivation",
+            checkpoint.slot(), checkpoint.epoch()));
     return Optional.of(checkpoint);
   }
 }

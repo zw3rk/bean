@@ -334,12 +334,14 @@ public final class NodeToClientServer implements AutoCloseable {
       // LF-7 (#186): log the mempool size AFTER admit + the GenTx era + the standalone arity, so a
       // single run shows the tx was actually inserted (size>0), what era arm the client sent, and
       // whether the Conway→Dijkstra re-wrap fired — pinning "never inserted" vs a later drop/wipe.
-      System.out.printf(
-          "📥 [n2c-submit] ACCEPTED txid %s era=%s inWireArity=%d mempoolSize=%d%n",
-          HexFormat.of().formatHex(accepted.txId()),
-          GenTx.eraName(genTx),
-          GenTx.standaloneArity(standaloneTx),
-          mempool.size());
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "📥 [n2c-submit] ACCEPTED txid %s era=%s inWireArity=%d mempoolSize=%d",
+              HexFormat.of().formatHex(accepted.txId()),
+              GenTx.eraName(genTx),
+              GenTx.standaloneArity(standaloneTx),
+              mempool.size()));
       return LocalTxSubmitHandler.Verdict.accept();
     }
     Mempool.Rejected rejected =

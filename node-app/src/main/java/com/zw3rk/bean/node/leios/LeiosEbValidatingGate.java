@@ -118,6 +118,9 @@ import java.util.function.Supplier;
  */
 public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureValidator {
 
+  private static final System.Logger LOG =
+      System.getLogger(LeiosEbValidatingGate.class.getName());
+
   /** Fail-closed posture, staged like the header / phase-2 enforce flip (enforcement-flips.md). */
   public enum Mode {
     /**
@@ -424,15 +427,18 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
         // storage fault, an NPE, a programming error — now PROPAGATES instead of being silently
         // swallowed as "undecodable".
         long n = undecodableSkips.incrementAndGet();
-        System.err.printf(
-            "🌿 Leios Gate B: skipping closure entry %d of certified EB %s (announce slot %d) — not"
-                + " a standalone Dijkstra transaction [%s: %s] (%d skipped this run)%n",
-            index,
-            shortHex(ebHash),
-            announceSlot,
-            undecodable.getClass().getSimpleName(),
-            undecodable.getMessage(),
-            n);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "🌿 Leios Gate B: skipping closure entry %d of certified EB %s (announce slot %d) —"
+                    + " not"
+                    + " a standalone Dijkstra transaction [%s: %s] (%d skipped this run)",
+                index,
+                shortHex(ebHash),
+                announceSlot,
+                undecodable.getClass().getSimpleName(),
+                undecodable.getMessage(),
+                n));
       }
     }
     return EbFoldingBlockSink.Verdict.FOLD;

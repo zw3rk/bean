@@ -147,9 +147,11 @@ final class MithrilSnapshotVerification {
             manifest,
             snapshotState,
             () -> verifyCertificateChain(snapshotDir, manifest, policy, pinnedNetwork));
-    System.out.printf(
-        "✓ Mithril ancillary signature verified (%d files, base %s)%n",
-        manifest.sortedEntries().size(), baseDir);
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "✓ Mithril ancillary signature verified (%d files, base %s)",
+            manifest.sortedEntries().size(), baseDir));
     return verified;
   }
 

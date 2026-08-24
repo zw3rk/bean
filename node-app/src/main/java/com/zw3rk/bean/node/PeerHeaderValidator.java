@@ -94,6 +94,8 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
       boolean hadPrevCounter,
       long prevCounter) {}
 
+  private static final System.Logger LOG = System.getLogger(PeerHeaderValidator.class.getName());
+
   private static final HexFormat HEX = HexFormat.of();
 
   /**
@@ -471,23 +473,25 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
             srcEpoch == Long.MIN_VALUE
                 ? "?"
                 : currentEpoch == srcEpoch ? "set" : currentEpoch == srcEpoch + 1 ? "mark" : "none";
-        System.err.printf(
-            "[hdr-diag] peer-validator REJECT slot %d issuer %s… counter %d (recorded m=%s):"
-                + " opcertOk=%b cryptoOk=%b | σ=%s leadershipChecked=%b (snap=%s headerEpoch=%d"
-                + " ledgerEpoch=%d settledFrontier=%d) η=%s…%n",
-            slot,
-            issuerHex.substring(0, Math.min(12, issuerHex.length())),
-            counter,
-            m == null ? "none" : Long.toString(m),
-            opcertOk,
-            cryptoOk,
-            sigma,
-            checkLeadership,
-            snap,
-            currentEpoch,
-            srcEpoch,
-            settledFrontier,
-            HEX.formatHex(eta, 0, Math.min(8, eta.length)));
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[hdr-diag] peer-validator REJECT slot %d issuer %s… counter %d (recorded m=%s):"
+                    + " opcertOk=%b cryptoOk=%b | σ=%s leadershipChecked=%b (snap=%s headerEpoch=%d"
+                    + " ledgerEpoch=%d settledFrontier=%d) η=%s…",
+                slot,
+                issuerHex.substring(0, Math.min(12, issuerHex.length())),
+                counter,
+                m == null ? "none" : Long.toString(m),
+                opcertOk,
+                cryptoOk,
+                sigma,
+                checkLeadership,
+                snap,
+                currentEpoch,
+                srcEpoch,
+                settledFrontier,
+                HEX.formatHex(eta, 0, Math.min(8, eta.length))));
       }
       nonces = prevNonces; // a rejected header must not advance the nonce
       currentEpoch = prevEpoch;
@@ -559,26 +563,28 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
         srcEpoch == Long.MIN_VALUE
             ? "?"
             : currentEpoch == srcEpoch ? "set" : currentEpoch == srcEpoch + 1 ? "mark" : "none";
-    System.err.printf(
-        "[peer-leadership monitor] WOULD-REJECT #%d slot %d issuer %s | σ=%s f=%s"
-            + " leaderValue=%s pos=%s threshold=%s excess=%s | η=%s snapshot=%s headerEpoch=%d"
-            + " ledgerEpoch=%d settledFrontier=%d suppressed=%d verdict=WOULD-REJECT (admitting"
-            + " anyway — Gate 2, #156)%n",
-        n,
-        slot,
-        issuerHex,
-        sigma,
-        activeSlotCoeff,
-        leaderValue.toString(16),
-        position.toPlainString(),
-        threshold.toPlainString(),
-        position.subtract(threshold).toPlainString(),
-        HEX.formatHex(eta),
-        snapshot,
-        currentEpoch,
-        srcEpoch,
-        frontier,
-        MONITOR_REPORTER.takeSuppressed());
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "[peer-leadership monitor] WOULD-REJECT #%d slot %d issuer %s | σ=%s f=%s"
+                + " leaderValue=%s pos=%s threshold=%s excess=%s | η=%s snapshot=%s headerEpoch=%d"
+                + " ledgerEpoch=%d settledFrontier=%d suppressed=%d verdict=WOULD-REJECT (admitting"
+                + " anyway — Gate 2, #156)",
+            n,
+            slot,
+            issuerHex,
+            sigma,
+            activeSlotCoeff,
+            leaderValue.toString(16),
+            position.toPlainString(),
+            threshold.toPlainString(),
+            position.subtract(threshold).toPlainString(),
+            HEX.formatHex(eta),
+            snapshot,
+            currentEpoch,
+            srcEpoch,
+            frontier,
+            MONITOR_REPORTER.takeSuppressed()));
   }
 
   /**

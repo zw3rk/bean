@@ -40,6 +40,8 @@ import java.util.Optional;
  */
 public final class BlockFetchServer {
 
+  private static final System.Logger LOG = System.getLogger(BlockFetchServer.class.getName());
+
   /** Public responder guardrail: large catch-up clients must request multiple bounded ranges. */
   public static final int DEFAULT_MAX_RANGE_BLOCKS = 4096;
 
@@ -140,10 +142,12 @@ public final class BlockFetchServer {
         // with "not on our chain". Honest ouroboros clients stay well within the caps; a client
         // that
         // trips this must split its request into smaller ranges.
-        System.out.printf(
-            "📦 block-fetch: %s requested a held range over the responder cap (%s) — replying"
-                + " MsgNoBlocks; the client must split it into smaller ranges%n",
-            peer, cap.detail());
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "📦 block-fetch: %s requested a held range over the responder cap (%s) — replying"
+                    + " MsgNoBlocks; the client must split it into smaller ranges",
+                peer, cap.detail()));
         channel.send(BlockFetch.noBlocks());
       }
       case RangePreflight.Serve serve -> {

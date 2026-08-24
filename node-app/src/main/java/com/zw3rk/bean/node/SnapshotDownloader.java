@@ -79,9 +79,11 @@ public final class SnapshotDownloader {
     Map<String, Object> artifact = client.latestCardanoDatabaseArtifact();
     String certHash = str(artifact, "certificate_hash");
     Map<String, Object> beacon = map(artifact, "beacon");
-    System.out.printf(
-        "  beacon: epoch=%s immutable=%s  merkle_root=%s%n",
-        beacon.get("epoch"), beacon.get("immutable_file_number"), artifact.get("merkle_root"));
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "  beacon: epoch=%s immutable=%s  merkle_root=%s",
+            beacon.get("epoch"), beacon.get("immutable_file_number"), artifact.get("merkle_root")));
 
     Files.createDirectories(dbRoot);
 
@@ -104,7 +106,9 @@ public final class SnapshotDownloader {
     LOG.log(System.Logger.Level.INFO, "  ③ walking the certificate chain to genesis…");
     List<byte[]> chain = client.certificateChainRaw(certHash);
     writeJsonArray(chain, dbRoot.resolve("certificate-chain.json"));
-    System.out.printf("     %d certificates → certificate-chain.json%n", chain.size());
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format("     %d certificates → certificate-chain.json", chain.size()));
 
     // ④ the bundled trust anchors (pinned in the binary — the genesis vkey is the trust root)
     copyBundledResource(

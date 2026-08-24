@@ -189,11 +189,13 @@ public final class LeiosEbFollower {
                       while (running.getAsBoolean()) {
                         Thread.sleep(KEEP_ALIVE_PERIOD_MILLIS);
                         if (System.nanoTime() - lastNotifyNanos.get() > deadlineNanos) {
-                          System.err.printf(
-                              "🌿 LeiosNotify: no notification for %ds on the standing EB"
-                                  + " connection — the upstream is half-quiet (keepalive answered,"
-                                  + " stream silent). Reconnecting.%n",
-                              NOTIFY_INACTIVITY_MILLIS / 1000);
+                          LOG.log(
+                              System.Logger.Level.WARNING,
+                              String.format(
+                                  "🌿 LeiosNotify: no notification for %ds on the standing EB"
+                                      + " connection — the upstream is half-quiet (keepalive"
+                                      + " answered, stream silent). Reconnecting.",
+                                  NOTIFY_INACTIVITY_MILLIS / 1000));
                           mux.close();
                           return;
                         }

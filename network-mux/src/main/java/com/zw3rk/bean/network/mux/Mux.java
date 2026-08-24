@@ -44,6 +44,8 @@ import jdk.net.ExtendedSocketOptions;
  */
 public final class Mux implements AutoCloseable {
 
+  private static final System.Logger LOG = System.getLogger(Mux.class.getName());
+
   /**
    * Maximum payload we put in one outbound SDU. Matches the Cardano initiator default; the 16-bit
    * length field allows up to 65535. Inbound SDUs are read at whatever length the peer announces.
@@ -511,15 +513,17 @@ public final class Mux implements AutoCloseable {
         // who closed it (local churn vs peer reset/EOF) + a per-channel activity summary naming
         // which
         // mini-protocols were live (and which never spoke) when it dropped.
-        System.err.printf(
-            "mux[%s] terminated %s after %d ms (%d SDUs, %d bytes): %s [%s]%n",
-            peerLabel,
-            closedLocally ? "LOCAL" : "PEER",
-            upMillis,
-            sdus,
-            bytes,
-            describeCause(terminated),
-            channelSummary());
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "mux[%s] terminated %s after %d ms (%d SDUs, %d bytes): %s [%s]",
+                peerLabel,
+                closedLocally ? "LOCAL" : "PEER",
+                upMillis,
+                sdus,
+                bytes,
+                describeCause(terminated),
+                channelSummary()));
       }
     } finally {
       running = false;

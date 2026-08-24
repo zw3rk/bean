@@ -46,6 +46,9 @@ import java.util.function.Supplier;
  */
 public final class LeiosAnnouncementBlockSink implements BlockSink {
 
+  private static final System.Logger LOG =
+      System.getLogger(LeiosAnnouncementBlockSink.class.getName());
+
   private final BlockSink delegate;
   private final Supplier<LeiosProducerService> leios;
 
@@ -150,11 +153,14 @@ public final class LeiosAnnouncementBlockSink implements BlockSink {
       // leios_announcement we cannot decode means the RB is silently never registered, so bean's OWN
       // committee seats can never vote on its announced EB within the [announce+3, announce+7]
       // window (the exact WP14 gap this class exists to close) — with zero trace it ever happened.
-      System.err.printf(
-          "⚠️ Leios announcement observation failed for RB %s (slot %d) — this RB will NOT be"
-              + " registered as an announcer, so no committee seat (including bean's own) can be"
-              + " credited with voting on whatever EB it announced. Cause: %s%n",
-          shortHex(hash), slot, decodeFailed);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚠️ Leios announcement observation failed for RB %s (slot %d) — this RB will NOT be"
+                  + " registered as an announcer, so no committee seat (including bean's own) can"
+                  + " be"
+                  + " credited with voting on whatever EB it announced. Cause: %s",
+              shortHex(hash), slot, decodeFailed));
     }
   }
 
