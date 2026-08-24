@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.plutus.uplc;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -33,6 +34,19 @@ import java.util.List;
  * under the size limit; no behaviour changed. {@link Builtins} re-exposes the externally-referenced
  * entry points as thin forwarders so callers (UplcParser, ExMemory, CekMachine, ScriptDataBuilder,
  * tests) see an unchanged surface.
+ *
+ * <p><b>Relationship to the {@code :cbor} module (DRY-13).</b> This is <em>not</em> a duplicate of
+ * {@code CborReader}/{@code CborWriter}: the two implement deliberately different CBOR profiles.
+ * {@code :cbor} is the Cardano-ledger wire profile (canonical encode, width-lenient decode,
+ * fail-loud truncation, CBOR-6 canonical-simple rejection, iterative skip with a 65 536 depth cap,
+ * {@code CborException} taxonomy); this class is the Plutus-{@code Data} cborg-plain profile pinned
+ * to {@code PlutusCore.Data} at plutus rev {@code 252301cbb7} (truncation-lenient structural skip
+ * with the {@link #MAX_DATA_DEPTH} recursive cap, Constr tags 121/1280/102, 64-byte bytestring
+ * chunking, indefinite non-empty arrays, {@code IllegalArgumentException} contract pinned by the
+ * AR2-24/AR42/C1 regressions). Only where the profiles provably coincide is code shared: plain
+ * integer encoding delegates to {@link CborWriter#writeInteger} (byte-equivalence proven by
+ * BuiltinCborCrossCodecTest before the local copy was removed). Do not "unify" the rest — the
+ * differences are the point.
  */
 final class BuiltinCbor {
 
@@ -53,128 +67,15 @@ final class BuiltinCbor {
   // ===========================================================================
 
   /**
-   * Encodes a BigInteger as a CBOR integer. Uses the smallest representation: 0-23 as single byte,
-   * otherwise bignum tag 2/3 for large values.
+   * Encodes a BigInteger as a CBOR integer: uint/nint heads up to ±2^64 with minimal widths,
+   * bignum tag 2/3 with a minimal definite magnitude beyond. DRY-13: for plain integers the
+   * Plutus-Data cborg-plain profile coincides with the ledger wire profile, so this delegates to
+   * the ledger codec's {@link CborWriter#writeInteger} — byte-equivalence across every width
+   * threshold (plus a 20k-value seeded random sweep) was proven by BuiltinCborCrossCodecTest
+   * BEFORE the independent implementation here was removed, and that test remains as the guard.
    */
   static byte[] encodeCborInteger(BigInteger n) {
-    // Plutus Core iData encodes integers as raw CBOR integers
-    // For values 0-23: single byte
-    // For values -1 to -24: single byte
-    // For larger values: use tag 2 (positive bignum) or tag 3 (negative bignum - 1)
-    if (n.signum() >= 0) {
-      if (n.compareTo(BigInteger.valueOf(24)) < 0) {
-        // 0..23
-        return new byte[] {(byte) n.intValue()};
-      }
-    } else {
-      if (n.compareTo(BigInteger.valueOf(-24)) >= 0) {
-        // -1..-24 → CBOR negative integer encoding: 0x20 to 0x37
-        // -1 → 0x20, -2 → 0x21, ..., -24 → 0x37
-        return new byte[] {(byte) (0x20 + (-n.intValue() - 1))};
-      }
-    }
-
-    // For bignums: use tag 2/3 with bytestring
-    // But for values up to 23 bits, use 1/2/4/8-byte CBOR integers
-    if (n.signum() >= 0) {
-      // Positive: try to fit in CBOR uint
-      return encodeCborUint(n);
-    } else {
-      // Negative: try to fit in CBOR nint (-1-n)
-      return encodeCborNint(n);
-    }
-  }
-
-  private static byte[] encodeCborUint(BigInteger n) {
-    if (n.compareTo(BigInteger.valueOf(24)) < 0) {
-      return new byte[] {(byte) n.intValue()};
-    }
-    if (n.compareTo(BigInteger.valueOf(256)) < 0) {
-      return new byte[] {0x18, (byte) n.intValue()};
-    }
-    if (n.compareTo(BigInteger.valueOf(65536)) < 0) {
-      int v = n.intValue();
-      return new byte[] {0x19, (byte) (v >> 8), (byte) v};
-    }
-    if (n.compareTo(BigInteger.valueOf(1L << 32)) < 0) {
-      long v = n.longValue();
-      return new byte[] {0x1a, (byte) (v >> 24), (byte) (v >> 16), (byte) (v >> 8), (byte) v};
-    }
-    if (n.compareTo(BigInteger.ONE.shiftLeft(64)) < 0) {
-      long v = n.longValue();
-      return new byte[] {
-        0x1b,
-        (byte) (v >> 56),
-        (byte) (v >> 48),
-        (byte) (v >> 40),
-        (byte) (v >> 32),
-        (byte) (v >> 24),
-        (byte) (v >> 16),
-        (byte) (v >> 8),
-        (byte) v
-      };
-    }
-    // Bignum: tag 2
-    return encodeCborBignum(n, 2);
-  }
-
-  private static byte[] encodeCborNint(BigInteger n) {
-    // CBOR negative integer: encode -(n+1) as uint
-    BigInteger v = n.negate().subtract(BigInteger.ONE);
-    if (v.compareTo(BigInteger.valueOf(24)) < 0) {
-      return new byte[] {(byte) (0x20 + v.intValue())};
-    }
-    if (v.compareTo(BigInteger.valueOf(256)) < 0) {
-      return new byte[] {0x38, (byte) v.intValue()};
-    }
-    if (v.compareTo(BigInteger.valueOf(65536)) < 0) {
-      int iv = v.intValue();
-      return new byte[] {0x39, (byte) (iv >> 8), (byte) iv};
-    }
-    if (v.compareTo(BigInteger.valueOf(1L << 32)) < 0) {
-      long lv = v.longValue();
-      return new byte[] {0x3a, (byte) (lv >> 24), (byte) (lv >> 16), (byte) (lv >> 8), (byte) lv};
-    }
-    if (v.compareTo(BigInteger.ONE.shiftLeft(64)) < 0) {
-      long lv = v.longValue();
-      return new byte[] {
-        0x3b,
-        (byte) (lv >> 56),
-        (byte) (lv >> 48),
-        (byte) (lv >> 40),
-        (byte) (lv >> 32),
-        (byte) (lv >> 24),
-        (byte) (lv >> 16),
-        (byte) (lv >> 8),
-        (byte) lv
-      };
-    }
-    // Bignum: tag 3
-    return encodeCborBignum(n, 3);
-  }
-
-  private static byte[] encodeCborBignum(BigInteger n, int tag) {
-    byte[] bytes;
-    if (n.signum() < 0) {
-      // For tag 3: encode -(n+1) as unsigned bignum
-      bytes = n.negate().subtract(BigInteger.ONE).toByteArray();
-    } else {
-      bytes = n.toByteArray();
-    }
-    // Remove leading zero if present (BigInteger.toByteArray adds sign byte)
-    int offset = 0;
-    if (bytes.length > 1 && bytes[0] == 0) {
-      offset = 1;
-    }
-    int dataLen = bytes.length - offset;
-
-    byte[] cbor = new byte[1 + headerSize(dataLen) + dataLen];
-    int pos = 0;
-    cbor[pos++] = (byte) ((byte) 0xC0 | tag); // 0xC2 or 0xC3
-    // encodeCborByteStringHeader returns the NEW absolute position, not a size.
-    pos = encodeCborByteStringHeader(cbor, pos, dataLen);
-    System.arraycopy(bytes, offset, cbor, pos, dataLen);
-    return cbor;
+    return new CborWriter().writeInteger(n).toByteArray();
   }
 
   static byte[] encodeCborByteString(byte[] bs) {
