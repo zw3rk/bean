@@ -663,3 +663,29 @@ covered — worth adding since that is the LIVE musashi path.
   proven behaviour-preserving by tests that execute the moved code.
 Remaining in run(): the deeply-nested try body (N2C/governance/staking/tip-sink orchestration + the follow
 dispatch) — next candidates need either further scenario coverage or are thread-spawning orchestration.
+
+## UPDATE 24 — DEF-2 FIXED (TDD) + DRY-13 RESOLVED (corrected scope)
+- **DEF-2 [DONE, commit 65]**: both crash windows verified REAL by deep investigation (pop-before-replay
+  loses undo keys on a mid-replay throw -> silent wrong UTxO on retry; a crash after the memtable-only
+  restore passes loadCheckpoint's slot==highestFlushedSlot guard on the STALE orphaned frontier ->
+  silently resumes rolled-back state). Fixed: stage-then-commit replay + a '<pointFile>.restore' intent
+  marker (checkpoint's atomic-publish discipline; boot-heal via the existing
+  discardOverlayAfterInvalidCheckpoint; deleted on every durable-convergence path). TDD: RED-1/RED-2
+  demonstrated failing on unfixed code, green with the fix; SnapshotUtxoLsmTest 16/0 +
+  Regression_single_peer_reorg 1/0 + both boot harnesses green (the every-boot marker check is inert on
+  clean boots). Blast radius: single-peer/--target + reopen paths; the live multi-peer producer path
+  (MultiForkUtxoSink/DeepReanchorRederive) untouched.
+- **DRY-13 [DONE, commit 64] — the finding was ⅔ a misread**: BuiltinCbor is the Plutus-Data cborg-plain
+  profile, DELIBERATELY distinct from :cbor's ledger profile (truncation/depth/CBOR-6/exception-contract
+  drift, pinned by regressions) — 'collapse onto :cbor' as recommended would have been a consensus bug.
+  The one provably-coinciding slice (plain BigInteger encode, ~120 ln) IS collapsed onto
+  CborWriter.writeInteger, with byte-equivalence PROVEN FIRST by the new BuiltinCborCrossCodecTest
+  (every width boundary + 20k random values — the conformance corpus does NOT pin this slice: 0
+  serialiseData cases). Class javadoc now documents the profile-distinction table so no future 'unify'.
+  Verified: ConformanceTest 999/999, Builtins/V3/Data suites, all pinned CBOR regressions, :cbor 127/0.
+- BYPASS NOTE: BLS tests need -Dcardano.bean.libblst.path under the bypass (a 161-failure conformance
+  run without it is the Bls12381 class-init cascade — environmental, recorded in memory).
+- Separate NEW finding worth its own triage (from the DRY-13 investigation): BuiltinCbor.decodeCborByteString
+  accepts NESTED indefinite byte-string chunks where cborg requires definite — a theoretical
+  accept-invalid divergence vs upstream on adversarial Data (no historical script hits it; the replay is
+  byte-exact). AR2-24-class; candidate for a follow-up fail-closed tightening WITH its own regression.
