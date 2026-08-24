@@ -619,3 +619,18 @@ affected module (+ harness/tests where covered). Still pending from the 626 scop
   from-genesis test asserts them null, snapshot test non-null). Together the harness PAIR covers both boot
   paths -> the validators block (~:545-634, BlockValidator + HeaderMonitor under enforce) becomes
   harness-verified and CARVEABLE.
+
+## UPDATE 21 — snapshot harness BUILT (green first run) + the flagship validators carve LANDED
+- FullNodeSnapshotBootHarnessTest + SnapshotBootFixture (commit 56): the synthesized state blob (31-field
+  pparams / Regression_37 nonces / recovery-test AnnTip) + empty tables boots the REAL snapshot path to the
+  seam — GREEN ON FIRST RUN. BootProbe extended with blockValidator + headerMonitor (8 distinct types);
+  from-genesis asserts null, snapshot asserts non-null. Both boot paths now harness-covered.
+- buildSnapshotValidators carve (commit 57): the ~94-line validators block — previously the #1 deferred
+  "unverifiable" carve — extracted verbatim and PROVEN behaviour-preserving by the harness pair. run()
+  3253 -> 3099 (5 carves).
+- Also this pass: the 4 printStackTrace sites folded into their LOG.log calls (626-site logging scope
+  COMPLETE, commit 54); leios prototype-2026w34 gap analysis committed (no wire change since w32 — no respin,
+  verification-only actions; lode/research/leios/2026-08-24-prototype-2026w34-adaptation.md).
+Next carves now harness-coverable on the snapshot path: the resume/realign + overlay blocks, HeaderMonitor
+adjacent wiring; the WP6 leios arm would need a third config (from-genesis + --leios-wire cip) to be
+covered — worth adding since that is the LIVE musashi path.
