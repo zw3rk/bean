@@ -1351,34 +1351,7 @@ public final class FullNodeMain {
       // σ-fold census — including any drop the boot replay already recorded on this same
       // LedgerState — is re-reported every 30s instead of scrolling away.
       sigmaFoldReport.set(ledgerStateTracker);
-      if (ledgerStateTracker != null) {
-        mempool.setSigmaDependentStateReady(ledgerStateTracker::sigmaDependentStateReady);
-      }
-
-      // #204: publish the live reward/registration state to everything that decides withdrawals.
-      // The tracker — not the raw LedgerState — is the production boundary: LedgerState is
-      // explicitly unsynchronized and confinement is the caller's job, while the mempool is driven
-      // by many protocol threads; the tracker resolves a whole batch under its own monitor.
-      //
-      // This wiring is what keeps the drain rule's fail-closed posture from costing liveness: the
-      // validator refuses any withdrawal-bearing transaction it cannot check, so an unwired node
-      // would reject legitimate reward withdrawals at admission (and flag them on followed blocks).
-      // A null tracker is therefore reported loudly rather than passed over in silence.
-      if (ledgerStateTracker != null) {
-        mempool.setRewardAccounts(ledgerStateTracker);
-        mempool.setCertStateSource(ledgerStateTracker::certStateForValidation);
-        mempool.requireCertState();
-        if (blockValidator != null) {
-          blockValidator.setRewardAccounts(ledgerStateTracker);
-          blockValidator.setValidationCertStateSource(ledgerStateTracker::certStateForValidation);
-          blockValidator.requireValidationCertState();
-        }
-      } else {
-        LOG.log(System.Logger.Level.WARNING, 
-            "⚠ no live ledger-state tracker: the withdrawal drain rule (#204) cannot be checked, so"
-                + " withdrawal-bearing transactions will be REFUSED at mempool admission and"
-                + " reported as divergences on followed blocks");
-      }
+      wireLedgerStateIntoMempool(ledgerStateTracker, mempool, blockValidator);
 
       // #204: the forge's mempool-readiness point is deliberately NOT seeded here. The boot replay
       // below has not run yet, so the chain tip at this instant is exactly the stale-derived-state
@@ -3525,6 +3498,46 @@ public final class FullNodeMain {
                 .withLeiosHeaderDetector(leiosHeaderDetector)
                 .build());
       }
+    }
+  }
+
+  /**
+   * Wire the live ledger-state tracker into the mempool and (if present) the block validator: the
+   * σ-dependent readiness gate and the #204 reward/registration + cert state that the withdrawal
+   * drain rule checks. A null tracker is reported loudly (withdrawal-bearing txs are then refused at
+   * admission). Extracted verbatim from the boot sequence (GOD-2); behaviour-identical. Inputs are
+   * distinct types, so the extraction introduces no argument transposition.
+   */
+  private static void wireLedgerStateIntoMempool(
+      LedgerStateTracker ledgerStateTracker, Mempool mempool, BlockValidator blockValidator) {
+    if (ledgerStateTracker != null) {
+      mempool.setSigmaDependentStateReady(ledgerStateTracker::sigmaDependentStateReady);
+    }
+
+    // #204: publish the live reward/registration state to everything that decides withdrawals.
+    // The tracker — not the raw LedgerState — is the production boundary: LedgerState is
+    // explicitly unsynchronized and confinement is the caller's job, while the mempool is driven
+    // by many protocol threads; the tracker resolves a whole batch under its own monitor.
+    //
+    // This wiring is what keeps the drain rule's fail-closed posture from costing liveness: the
+    // validator refuses any withdrawal-bearing transaction it cannot check, so an unwired node
+    // would reject legitimate reward withdrawals at admission (and flag them on followed blocks).
+    // A null tracker is therefore reported loudly rather than passed over in silence.
+    if (ledgerStateTracker != null) {
+      mempool.setRewardAccounts(ledgerStateTracker);
+      mempool.setCertStateSource(ledgerStateTracker::certStateForValidation);
+      mempool.requireCertState();
+      if (blockValidator != null) {
+        blockValidator.setRewardAccounts(ledgerStateTracker);
+        blockValidator.setValidationCertStateSource(ledgerStateTracker::certStateForValidation);
+        blockValidator.requireValidationCertState();
+      }
+    } else {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "⚠ no live ledger-state tracker: the withdrawal drain rule (#204) cannot be checked, so"
+              + " withdrawal-bearing transactions will be REFUSED at mempool admission and"
+              + " reported as divergences on followed blocks");
     }
   }
 
