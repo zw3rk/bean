@@ -127,7 +127,7 @@ public final class ConwayTx {
   public static byte[] auxDataHash(byte[] body) {
     CborReader r = new CborReader(MemorySegment.ofArray(body));
     byte[][] hash = {null};
-    forEachMapEntry(
+    forEachMapEntryNoDuplicateKeys( // MEDIUM-01: node SparseKeyed rejects a duplicate body key
         r,
         key -> {
           if (key == 7) {
@@ -151,7 +151,7 @@ public final class ConwayTx {
   public static byte[] scriptDataHash(byte[] body) {
     CborReader r = new CborReader(MemorySegment.ofArray(body));
     byte[][] hash = {null};
-    forEachMapEntry(
+    forEachMapEntryNoDuplicateKeys( // MEDIUM-01: node SparseKeyed rejects a duplicate body key
         r,
         key -> {
           if (key == 11) {
@@ -357,7 +357,17 @@ public final class ConwayTx {
           switch (key) {
             case 0 -> inputs.addAll(decodeInputs(r, preConway));
             case 1 -> outputs.addAll(decodeOutputs(r, preConway));
-            case 2 -> fee[0] = r.readUInt();
+            case 2 -> {
+              // HIGH-02: a coin >= 2^63 lands negative; no legal fee approaches max supply
+              // (~45e15 < 2^63). The node reads Coin=Word64->Integer and would reject it at
+              // balance/min-fee; reject explicitly so it can never wrap into conservation math.
+              long v = r.readUInt();
+              if (v < 0) {
+                throw new IllegalStateException(
+                    "fee coin declares >= 2^63 (above max supply): " + Long.toUnsignedString(v));
+              }
+              fee[0] = v;
+            }
             // invalid_hereafter (ttl). A declared value >= 2^63 lands negative and is read as
             // "unconstrained" — deliberately left alone, because that is what upstream computes
             // too: `inInterval slot (ValidityInterval _ (SJust top)) = slot < top`
@@ -423,7 +433,14 @@ public final class ConwayTx {
             case 16 ->
                 collateralReturn[0] =
                     ConwayOutputCodec.decodeSizedOutput(r, preConway); // collateral return
-            case 17 -> totalCollateral[0] = r.readUInt(); // total collateral coin
+            case 17 -> { // total collateral coin
+              long v = r.readUInt();
+              if (v < 0) {
+                throw new IllegalStateException(
+                    "total_collateral coin declares >= 2^63: " + Long.toUnsignedString(v));
+              }
+              totalCollateral[0] = v;
+            }
             case 18 ->
                 referenceInputs.addAll(
                     decodeInputs(r, preConway)); // reference_inputs (read, not spent)
@@ -455,11 +472,27 @@ public final class ConwayTx {
               }
               currentTreasuryValue[0] = declaredTreasury;
             }
-            case 22 -> donation[0] = r.readUInt(); // treasury donation
+            case 22 -> { // treasury donation
+              // HIGH-02 (accept-invalid): donation is on the PRODUCED side of value conservation
+              // (produced = fee + donation + ...). A value >= 2^63 wraps negative and understates
+              // produced, so an unbalanced tx could pass conservation where the node (Coin=Word64
+              // ->Integer, huge positive donation) rejects it. No legal donation nears 2^63.
+              long v = r.readUInt();
+              if (v < 0) {
+                throw new IllegalStateException(
+                    "treasury donation declares >= 2^63: " + Long.toUnsignedString(v));
+              }
+              donation[0] = v;
+            }
             // Conway's decoder is strict: an out-of-range key is a malformed body, not skippable.
             default -> throw new IllegalStateException("unknown transaction_body key " + key);
           }
         });
+    // HIGH-03: reject trailing bytes after the body map (node decodeFull is total). A no-op for
+    // the internal envelope path (readRawItem bounds the body to one item); guards public callers.
+    if (r.hasRemaining()) {
+      throw new IllegalStateException("trailing bytes after transaction_body");
+    }
     Transaction.Collateral collateral =
         collateralInputs.isEmpty() && collateralReturn[0] == null && totalCollateral[0] == 0
             ? Transaction.Collateral.NONE
@@ -575,7 +608,10 @@ public final class ConwayTx {
           r.skipValue(); // deposit
           r.skipValue(); // reward_account
           long len = r.readArrayHeader(); // gov_action = [type, ...]
-          int type = (int) r.readUInt();
+          // Full 64-bit range check (mirrors Governance.decodeGovAction): the raw (int) cast let
+          // 0x1_0000_0005 alias to 5. Harmless for accept/reject (the structured decode via
+          // Governance.fromTxBody already rejects an aliased type), but keep the gate consistent.
+          long type = r.readUInt();
           if (type < 0 || type > 6) {
             throw new IllegalStateException("unknown gov_action type " + type);
           }
