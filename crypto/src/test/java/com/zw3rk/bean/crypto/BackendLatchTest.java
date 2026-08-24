@@ -121,4 +121,50 @@ final class BackendLatchTest {
     assertDoesNotThrow(
         () -> Blake2b.setBackend(ZERO_BLAKE), "install before first hash is allowed");
   }
+
+  // --- concurrency: the latch must engage atomically under a first-use race -------------------
+
+  @Test
+  void ed25519LatchEngagesUnderConcurrentFirstUse() throws InterruptedException {
+    runConcurrentFirstUse(() -> Ed25519.verify(RFC_PK, RFC_MSG, RFC_SIG));
+    assertThrows(
+        IllegalStateException.class,
+        () -> Ed25519.setBackend(REJECT_ALL_ED),
+        "after a concurrent first-use race the latch is engaged (no thread slipped the CAS window)");
+  }
+
+  @Test
+  void blake2bLatchEngagesUnderConcurrentFirstUse() throws InterruptedException {
+    runConcurrentFirstUse(() -> Blake2b.hash256(new byte[] {1, 2, 3}));
+    assertThrows(
+        IllegalStateException.class,
+        () -> Blake2b.setBackend(ZERO_BLAKE),
+        "after a concurrent first-use race the latch is engaged (no thread slipped the CAS window)");
+  }
+
+  private static void runConcurrentFirstUse(Runnable firstUse) throws InterruptedException {
+    int n = 16;
+    var pool = java.util.concurrent.Executors.newFixedThreadPool(n);
+    var start = new java.util.concurrent.CountDownLatch(1);
+    var done = new java.util.concurrent.CountDownLatch(n);
+    try {
+      for (int i = 0; i < n; i++) {
+        pool.submit(
+            () -> {
+              try {
+                start.await();
+                firstUse.run();
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              } finally {
+                done.countDown();
+              }
+            });
+      }
+      start.countDown();
+      done.await();
+    } finally {
+      pool.shutdownNow();
+    }
+  }
 }

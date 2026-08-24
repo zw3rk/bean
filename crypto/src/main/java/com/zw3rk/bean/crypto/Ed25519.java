@@ -74,7 +74,8 @@ public final class Ed25519 {
    * fail loudly instead of silently changing consensus behaviour. Written write-once behind a
    * volatile read so the hot verify path pays no repeated store.
    */
-  private static volatile boolean verifierUsed = false;
+  private static final java.util.concurrent.atomic.AtomicBoolean verifierUsed =
+      new java.util.concurrent.atomic.AtomicBoolean(false);
 
   /**
    * Install the verification backend (e.g. the libsodium-backed one, to match cardano-node's accept
@@ -89,7 +90,7 @@ public final class Ed25519 {
   public static synchronized void setBackend(Backend newBackend) {
     java.util.Objects.requireNonNull(newBackend, "backend must not be null");
     Backend current = backend;
-    if (verifierUsed && newBackend.getClass() != current.getClass()) {
+    if (verifierUsed.get() && newBackend.getClass() != current.getClass()) {
       throw new IllegalStateException(
           "Ed25519 verification backend is latched after first use (CRY-1): the consensus verifier"
               + " must be installed once at startup, before any verification. Refusing to swap "
@@ -107,7 +108,7 @@ public final class Ed25519 {
    */
   static void resetBackendForTesting() {
     backend = BOUNCY_CASTLE;
-    verifierUsed = false;
+    verifierUsed.set(false);
   }
 
   private Ed25519() {}
@@ -147,8 +148,10 @@ public final class Ed25519 {
     if (publicKey.length != PUBLIC_KEY_SIZE || signature.length != SIGNATURE_SIZE) {
       return false;
     }
-    if (!verifierUsed) {
-      verifierUsed = true; // latch: the verifier is now relied upon (LOWLVL-11); write-once
+    if (!verifierUsed.get()) {
+      // latch: the verifier is now relied upon (LOWLVL-11); atomic compare-and-set closes the
+      // check-then-set race with a concurrent setBackend (only the false->true transition writes).
+      verifierUsed.compareAndSet(false, true);
     }
     return backend.verify(publicKey, message, signature);
   }

@@ -19,6 +19,7 @@ package com.zw3rk.bean.crypto;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.bouncycastle.crypto.digests.Blake2bDigest;
 
 /**
@@ -59,7 +60,7 @@ public final class Blake2b {
    * discipline is enforced for consistency — once hashing has begun, {@link #setBackend} refuses to
    * swap the backend for a different implementation. Written write-once behind a volatile read.
    */
-  private static volatile boolean hasherUsed = false;
+  private static final AtomicBoolean hasherUsed = new AtomicBoolean(false);
 
   /**
    * Install the hashing backend (e.g. the libsodium one). Must be byte-identical to BouncyCastle.
@@ -67,10 +68,12 @@ public final class Blake2b {
    * idempotent no-op; swapping to a different implementation after the first hash throws {@link
    * IllegalStateException} (the backend is latched).
    */
-  public static void setBackend(Backend newBackend) {
+  // synchronized (parity with Ed25519.setBackend, LOWLVL-11): closes the setBackend-vs-setBackend
+  // check-then-act race; the install-before-first-use contract still governs setBackend-vs-hash.
+  public static synchronized void setBackend(Backend newBackend) {
     Objects.requireNonNull(newBackend, "backend must not be null");
     Backend current = backend;
-    if (hasherUsed && newBackend.getClass() != current.getClass()) {
+    if (hasherUsed.get() && newBackend.getClass() != current.getClass()) {
       throw new IllegalStateException(
           "Blake2b backend is latched after first use: install once at startup, before any hashing."
               + " Refusing to swap "
@@ -88,7 +91,7 @@ public final class Blake2b {
    */
   static void resetBackendForTesting() {
     backend = BOUNCY_CASTLE;
-    hasherUsed = false;
+    hasherUsed.set(false);
   }
 
   /** Blake2b-256 (32-byte) digest. */
@@ -134,8 +137,8 @@ public final class Blake2b {
   }
 
   private static byte[] hash(byte[] data, int bits) {
-    if (!hasherUsed) {
-      hasherUsed = true; // latch: the backend is now in use (LOWLVL-11); write-once
+    if (!hasherUsed.get()) {
+      hasherUsed.compareAndSet(false, true); // latch (LOWLVL-11); atomic write-once
     }
     return backend.hash(data, bits);
   }
