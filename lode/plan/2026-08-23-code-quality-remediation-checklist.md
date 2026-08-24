@@ -531,3 +531,32 @@ This is a multi-session grind, but now DE-RISKED (every carve is boot-verified) 
 - The from-genesis residue is mostly orchestration glue + lambda-heavy conditional blocks (cert-state
   replay closures, producer-gated nonce) — lower extraction value + higher care; carve fresh, not at
   session-tail.
+
+## UPDATE 17 — logging migration (printf half): 202 sites across 12 runtime files
+The println half was done earlier; the printf half was under-scoped (I'd wrongly treated all printf as
+structured CLI output). Corrected: OPERATIONAL RUNTIME classes' printf ARE logs (status/diagnostic on the
+live node) and route byte-identically through the seam (out->INFO->stdout, err->WARNING->stderr, plain,
+one trailing newline). Migrated (commits 44-46), each verified:
+- FullNodeMain 52, MultiPeerFollower 46, ProducerWiring 29, HeaderMonitor 8, NodeFollower 6,
+  LeiosFollowMain 19, LeiosProducerService 12, LeiosCommitteeRefresher 4, ProducerService 9,
+  ReorgCoordinator 6, FromGenesisSync 6, FromGenesisEpochNonce 5  = **202 sites**.
+- Pattern: `System.out/err.printf("FMT%n", args)` -> `LOG.log(INFO/WARNING, String.format("FMT", args))`
+  (strip exactly one trailing %n; keep internal %n/%%; String.format not MessageFormat). Byte-exact by
+  construction (verbatim format+args extraction via a string-literal-aware transform).
+- **Verification method (reusable):** (1) grep no stray live printf; (2) a Python string-literal PAYLOAD
+  check — concatenate every string literal's content per file, strip %n, diff HEAD vs working — proves the
+  concatenated output text is unchanged (catches +-concatenation reflow errors); (3) compile; (4) tests/
+  harness where the path is covered (HeaderMonitorTest 17/0, FullNodeBootHarnessTest 1/0).
+
+**Remaining printf: 156.** Split:
+- ~100 in CLI/diagnostic MAINS + benchmark (GenesisReplayMain, Phase2GenesisSoak, *SyncMain, WitnessBench,
+  *StakingReplayMain, TurboChunkSyncMain, LocalNodeMain, ForgeServeMain, DecodeBench, CorpusExportMain,
+  benchmark/*, node/Main, ...): these are one-shot tools whose stdout IS the product -> LEAVE (structured
+  output, not logs).
+- ~50 scattered peripheral OPERATIONAL sites (migrate, same pattern): ledger-conway/LedgerState 7,
+  storage/ChainDb 6, node/RelayEgressAuth 5, ParallelSettledReplay 5, EbFoldingBlockSink 5,
+  consensus/leios/LeiosVoteTally 5, SettledSinkReplay 4, LeadershipScheduleEmitter 4, consensus/runtime/
+  LedgerStateTracker 3, RelayClientWiring 3, FromGenesisCertStateReplay 3, + ~20 files with 1-2 sites
+  across node/consensus/storage/ledger/network. These span multiple modules (compile+verify per module).
+- Also remaining: printStackTrace migration (separate from printf; several noted, e.g. NodeFollower,
+  ReorgCoordinator) — part of the 626-site scope.
