@@ -75,6 +75,8 @@ import java.util.Set;
  */
 public final class LedgerState implements RewardAccountView {
 
+  private static final System.Logger LOG = System.getLogger(LedgerState.class.getName());
+
   private static final HexFormat HEX = HexFormat.of();
 
   /** staking credential → pool id it delegates to (28-byte cold-key hash). */
@@ -680,9 +682,11 @@ public final class LedgerState implements RewardAccountView {
 
   private void watch(String op, Credential cred, Transaction.Input ref, long coin) {
     if (!WATCH_CRED.isEmpty() && HEX.formatHex(cred.hash()).equals(WATCH_CRED)) {
-      System.err.printf(
-          "[stake-watch] %s ref=%s#%d coin=%d -> stakeOf=%d%n",
-          op, HEX.formatHex(ref.txId()), ref.index(), coin, stake.stakeOf(cred));
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[stake-watch] %s ref=%s#%d coin=%d -> stakeOf=%d",
+              op, HEX.formatHex(ref.txId()), ref.index(), coin, stake.stakeOf(cred)));
     }
   }
 
@@ -1837,24 +1841,28 @@ public final class LedgerState implements RewardAccountView {
     if (rewardUpdate != null) {
       if (RU_DIAG) {
         long entering = snapshots.currentEpoch() + 1;
-        System.err.printf(
-            "[ru-diag] entering=%d deltaT=%d deltaR=%d feesConsumed=%d paid=%d reserves=%d"
-                + " fees=%d blocksPrev=%d%n",
-            entering,
-            rewardUpdate.deltaTreasury(),
-            rewardUpdate.deltaReserves(),
-            rewardUpdate.feesConsumed(),
-            rewardUpdate.effectiveRewards(),
-            pots == null ? -1 : pots.reserves(),
-            pots == null ? -1 : pots.fees(),
-            blocksPrevEpoch.values().stream().mapToLong(Long::longValue).sum());
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[ru-diag] entering=%d deltaT=%d deltaR=%d feesConsumed=%d paid=%d reserves=%d"
+                    + " fees=%d blocksPrev=%d",
+                entering,
+                rewardUpdate.deltaTreasury(),
+                rewardUpdate.deltaReserves(),
+                rewardUpdate.feesConsumed(),
+                rewardUpdate.effectiveRewards(),
+                pots == null ? -1 : pots.reserves(),
+                pots == null ? -1 : pots.fees(),
+                blocksPrevEpoch.values().stream().mapToLong(Long::longValue).sum()));
         rewardUpdate.poolRewards().entrySet().stream()
             .sorted(Map.Entry.comparingByKey())
             .forEach(
                 e ->
-                    System.err.printf(
-                        "[ru-pool] entering=%d pool %s reward=%d%n",
-                        entering, e.getKey(), e.getValue()));
+                    LOG.log(
+                        System.Logger.Level.WARNING,
+                        String.format(
+                            "[ru-pool] entering=%d pool %s reward=%d",
+                            entering, e.getKey(), e.getValue())));
       }
       applyRewardUpdate(rewardUpdate);
     }
@@ -2094,13 +2102,16 @@ public final class LedgerState implements RewardAccountView {
       sumReward += r;
     }
     if (FREEZE_DIAG) {
-      System.err.printf(
-          "[freeze-diag] mark for epoch %d: delegations=%d ΣutxoStake=%d Σrewards=%d total=%d%n",
-          (snapshots == null ? -1 : snapshots.currentEpoch() + 1),
-          delegations.size(),
-          sumUtxo,
-          sumReward,
-          sumUtxo + sumReward);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[freeze-diag] mark for epoch %d: delegations=%d ΣutxoStake=%d Σrewards=%d"
+                  + " total=%d",
+              (snapshots == null ? -1 : snapshots.currentEpoch() + 1),
+              delegations.size(),
+              sumUtxo,
+              sumReward,
+              sumUtxo + sumReward));
     }
     // #162: per-pool σ dump for the reward-exactness oracle cross-check — diff each registered
     // pool's frozen σ against Koios pool_history.active_stake / cardano-node `query stake-snapshot`
@@ -2120,18 +2131,22 @@ public final class LedgerState implements RewardAccountView {
         totalAll += st;
       }
       long epoch = snapshots == null ? -1 : snapshots.currentEpoch() + 1;
-      System.err.printf(
-          "[freeze-total] epoch %d totalActive=%d pools=%d%n", epoch, totalAll, perPool.size());
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[freeze-total] epoch %d totalActive=%d pools=%d", epoch, totalAll, perPool.size()));
       perPool.entrySet().stream()
           .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
           .forEach(
               e ->
-                  System.err.printf(
-                      "[freeze-perpool] epoch %d pool %s σ=%d %s%n",
-                      epoch,
-                      e.getKey(),
-                      e.getValue(),
-                      registeredPools.containsKey(e.getKey()) ? "[reg]" : "[UNREG]"));
+                  LOG.log(
+                      System.Logger.Level.WARNING,
+                      String.format(
+                          "[freeze-perpool] epoch %d pool %s σ=%d %s",
+                          epoch,
+                          e.getKey(),
+                          e.getValue(),
+                          registeredPools.containsKey(e.getKey()) ? "[reg]" : "[UNREG]")));
     }
     if (!POOL_WATCH.isEmpty()) {
       long epoch = snapshots == null ? -1 : snapshots.currentEpoch() + 1;
@@ -2150,8 +2165,11 @@ public final class LedgerState implements RewardAccountView {
                   "%n[pool-watch]   cred=%s utxo=%d reward=%d", HEX.formatHex(c.hash()), u, r));
         }
       }
-      System.err.printf(
-          "[pool-watch] epoch %d pool %s delegators=%d σ=%d%s%n", epoch, POOL_WATCH, n, tot, sb);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[pool-watch] epoch %d pool %s delegators=%d σ=%d%s", epoch, POOL_WATCH, n, tot,
+              sb));
     }
     // WP12: freeze the pool set (pool id → VRF) WITH the stake — cardano-ledger's per-snapshot
     // ssStakePoolsSnapShot. nesPd (and thus the Leios committee) filters by THIS set, never by the

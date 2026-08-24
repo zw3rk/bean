@@ -68,6 +68,8 @@ public final class LedgerStateTracker
         PoolDistributionSource,
         com.zw3rk.bean.ledger.conway.RewardAccountView {
 
+  private static final System.Logger LOG = System.getLogger(LedgerStateTracker.class.getName());
+
   /** The Praos security parameter k — the maximum rollback depth the undo log must cover. */
   private static final int SECURITY_PARAM_K = ConsensusConstants.SECURITY_PARAM_K;
 
@@ -311,13 +313,17 @@ public final class LedgerStateTracker
     // guards the EB fold below — the EB certs of an already-folded RB must never be double-applied.
     if (currentPoint != null && point.slot() <= currentPoint.slot()) {
       if (RESUME_DIAG) {
-        System.err.printf(
-            "[tracker] SKIP slot %d (currentPoint=%d)%n", point.slot(), currentPoint.slot());
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[tracker] SKIP slot %d (currentPoint=%d)", point.slot(), currentPoint.slot()));
       }
       return;
     }
     if (RESUME_DIAG && currentPoint == null) {
-      System.err.printf("[tracker] FIRST APPLY at slot %d%n", point.slot());
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format("[tracker] FIRST APPLY at slot %d", point.slot()));
     }
     // A1/STATE-01: the point we roll the CertState back to if ANY step below throws after the frame
     // is opened — the parent (the last committed block). Captured before beginBlock, so a
@@ -522,14 +528,16 @@ public final class LedgerStateTracker
     if (total > FOLD_FAILURE_LOG_EVERY && total % FOLD_FAILURE_LOG_EVERY != 0) {
       return;
     }
-    System.err.printf(
-        "⚠️ σ DIVERGENCE: %s failed to fold and was DROPPED; the fold is CONTINUING%s."
-            + " Its delegations / registrations / pool params / withdrawals / UTxO flow are missing"
-            + " from σ and are never retried. σ-fold drops so far: %d. Cause: %s%n",
-        what,
-        clean ? "" : " — and it was PARTIALLY APPLIED, so σ is now internally inconsistent",
-        total,
-        e);
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "⚠️ σ DIVERGENCE: %s failed to fold and was DROPPED; the fold is CONTINUING%s. Its"
+                + " delegations / registrations / pool params / withdrawals / UTxO flow are"
+                + " missing from σ and are never retried. σ-fold drops so far: %d. Cause: %s",
+            what,
+            clean ? "" : " — and it was PARTIALLY APPLIED, so σ is now internally inconsistent",
+            total,
+            e));
   }
 
   /**

@@ -56,6 +56,8 @@ import java.util.TreeMap;
  */
 public final class LeiosVoteTally {
 
+  private static final System.Logger LOG = System.getLogger(LeiosVoteTally.class.getName());
+
   private final LeiosCommittee committee;
   private final List<byte[]> committeeKeys;
   private final byte[] rbHash;
@@ -317,10 +319,12 @@ public final class LeiosVoteTally {
       return;
     }
     LeiosCommittee.Member signer = committee.member(signerSeat).orElseThrow();
-    System.out.printf(
-        "🔎 vote %s: rb=%s voterId=%d seat[%d]=%s → verified as %s (seat %d, weight %d)%n",
-        kind, shortHex(rbHash), voterId, voterId, seatPool(voterId),
-        shortHex(signer.poolId()), signerSeat, signer.stake());
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "🔎 vote %s: rb=%s voterId=%d seat[%d]=%s → verified as %s (seat %d, weight %d)",
+            kind, shortHex(rbHash), voterId, voterId, seatPool(voterId),
+            shortHex(signer.poolId()), signerSeat, signer.stake()));
   }
 
   /**
@@ -335,13 +339,15 @@ public final class LeiosVoteTally {
       return;
     }
     LeiosCommittee.Member signer = committee.member(signerSeat).orElseThrow();
-    System.out.printf(
-        "🔎 vote UNRECOVERABLE: rb=%s voterId=%d seat[%d]=%s (weight %d) → signed by %s"
-            + " (seat %d, weight %d) — a committee member signed but at a weight-distant seat"
-            + " (beyond the %d ppm σ-drift tolerance); dropped%n",
-        shortHex(rbHash), voterId, voterId, seatPool(voterId),
-        committee.member(voterId).map(LeiosCommittee.Member::stake).orElse(0L),
-        shortHex(signer.poolId()), signerSeat, signer.stake(), DRIFT_STAKE_TOLERANCE_PPM);
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "🔎 vote UNRECOVERABLE: rb=%s voterId=%d seat[%d]=%s (weight %d) → signed by %s"
+                + " (seat %d, weight %d) — a committee member signed but at a weight-distant seat"
+                + " (beyond the %d ppm σ-drift tolerance); dropped",
+            shortHex(rbHash), voterId, voterId, seatPool(voterId),
+            committee.member(voterId).map(LeiosCommittee.Member::stake).orElse(0L),
+            shortHex(signer.poolId()), signerSeat, signer.stake(), DRIFT_STAKE_TOLERANCE_PPM));
   }
 
   /**
@@ -414,11 +420,13 @@ public final class LeiosVoteTally {
     // occupant of that index, printed as the local reference point, not as an identification of the
     // signer. Over-claiming here would hand an operator a committee-set conclusion that hostile
     // input can manufacture.
-    System.out.printf(
-        "🔎 vote INVALID: rb=%s voterId=%d — no key in bean's committee verifies it (bean seats %s"
-            + " at %d; the signer is NOT identified, and malformed/forged input lands here too)"
-            + " (invalid #%d on this rb)%n",
-        shortHex(rbHash), voterId, seatPool(voterId), voterId, n);
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "🔎 vote INVALID: rb=%s voterId=%d — no key in bean's committee verifies it (bean"
+                + " seats %s at %d; the signer is NOT identified, and malformed/forged input lands"
+                + " here too) (invalid #%d on this rb)",
+            shortHex(rbHash), voterId, seatPool(voterId), voterId, n));
   }
 
   /** Short hex of the pool bean seats at {@code seat}, or {@code ?} when it seats none. */
@@ -535,25 +543,30 @@ public final class LeiosVoteTally {
         remaining.add(a.signerSeat());
       }
       if (bits.isEmpty() || !committee.reachesQuorum(remaining, tauNum, tauDen)) {
-        System.out.printf(
-            "🚫 [leios] declining to certify RB %s: %d recovered + %d unrecoverable vote(s) show"
-                + " this node's committee ordering differs from the network's, so its OWN seat %d is"
-                + " not a network seat; without that vote the remaining %d peer vote(s) miss τ%n",
-            java.util.HexFormat.of().formatHex(rbHash).substring(0, 8),
-            recoveredVotes,
-            unrecoverableVotes,
-            ownSeat,
-            bits.size());
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "🚫 [leios] declining to certify RB %s: %d recovered + %d unrecoverable vote(s)"
+                    + " show this node's committee ordering differs from the network's, so its OWN"
+                    + " seat %d is not a network seat; without that vote the remaining %d peer"
+                    + " vote(s) miss τ",
+                java.util.HexFormat.of().formatHex(rbHash).substring(0, 8),
+                recoveredVotes,
+                unrecoverableVotes,
+                ownSeat,
+                bits.size()));
         return Optional.empty();
       }
-      System.out.printf(
-          "⚠ [leios] RB %s: dropping this node's OWN vote (local seat %d) from the certificate —"
-              + " %d recovered vote(s) show the orderings differ, so that bit would name a seat"
-              + " whose key did not sign; the %d peer vote(s) still reach τ%n",
-          java.util.HexFormat.of().formatHex(rbHash).substring(0, 8),
-          ownSeat,
-          recoveredVotes,
-          bits.size());
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "⚠ [leios] RB %s: dropping this node's OWN vote (local seat %d) from the"
+                  + " certificate — %d recovered vote(s) show the orderings differ, so that bit"
+                  + " would name a seat whose key did not sign; the %d peer vote(s) still reach τ",
+              java.util.HexFormat.of().formatHex(rbHash).substring(0, 8),
+              ownSeat,
+              recoveredVotes,
+              bits.size()));
     }
     byte[] bitfield = LeiosCert.bitfield(committee.size(), bits.keySet());
     List<byte[]> sigs = new ArrayList<>(bits.size());

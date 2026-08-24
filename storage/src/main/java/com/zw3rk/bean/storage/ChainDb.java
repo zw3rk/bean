@@ -1693,32 +1693,38 @@ public final class ChainDb implements AutoCloseable {
     byte[] recoveryParentHash =
         recoveryParent == null ? new byte[0] : recoveryParent.hash().clone();
     if (!java.util.Arrays.equals(loaded.get().anchorHash(), recoveryParentHash)) {
-      System.err.printf(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "↻ fast-restart: volatile-fragment sidecar does not anchor onto the settled or verified"
               + " bootstrap parent (stale/swapped store) — discarding it; the last-k window will"
-              + " be re-followed from the network%n");
+              + " be re-followed from the network");
       return;
     }
     if (volatileRecoveryValidator == null) {
-      System.err.printf(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "↻ fast-restart: volatile-fragment recovery has no era-aware integrity validator —"
-              + " discarding it; the last-k window will be re-followed from the network%n");
+              + " discarding it; the last-k window will be re-followed from the network");
       return;
     }
     if (recoveryParent != null && recoveryParent.blockNo() == Long.MAX_VALUE) {
-      System.err.printf(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "↻ fast-restart: volatile-fragment parent block number cannot have a successor —"
-              + " discarding it; the last-k window will be re-followed from the network%n");
+              + " discarding it; the last-k window will be re-followed from the network");
       return;
     }
     long expectedNo = recoveryParent == null ? 0L : recoveryParent.blockNo() + 1;
     byte[] expectedParentHash = recoveryParentHash;
     for (StoredBlock b : blocks) {
       if (b.blockNo() != expectedNo) {
-        System.err.printf(
-            "↻ fast-restart: volatile-fragment sidecar is non-contiguous at block %d (expected %d)"
-                + " — discarding it; the last-k window will be re-followed from the network%n",
-            b.blockNo(), expectedNo);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "↻ fast-restart: volatile-fragment sidecar is non-contiguous at block %d (expected"
+                    + " %d) — discarding it; the last-k window will be re-followed from the"
+                    + " network",
+                b.blockNo(), expectedNo));
         return;
       }
       boolean valid;
@@ -1728,11 +1734,13 @@ public final class ChainDb implements AutoCloseable {
         valid = false;
       }
       if (!valid) {
-        System.err.printf(
-            "↻ fast-restart: volatile-fragment block %d fails header/body/hash/parent integrity —"
-                + " discarding the whole fragment; the last-k window will be re-followed from the"
-                + " network%n",
-            b.blockNo());
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "↻ fast-restart: volatile-fragment block %d fails header/body/hash/parent"
+                    + " integrity — discarding the whole fragment; the last-k window will be"
+                    + " re-followed from the network",
+                b.blockNo()));
         return;
       }
       expectedParentHash = b.hash();
@@ -1744,15 +1752,17 @@ public final class ChainDb implements AutoCloseable {
       recentByHash.put(key(b.hash()), b);
       recentByNumber.put(b.blockNo(), b);
     }
-    System.out.printf(
-        "↻ fast-restart: reloaded %d volatile block(s) from disk [block %d → %d, slot %d → %d] —"
-            + " the chain store resumes at the volatile tip; only blocks minted during downtime are"
-            + " re-followed from the network%n",
-        recent.size(),
-        recent.peekFirst().blockNo(),
-        recent.peekLast().blockNo(),
-        recent.peekFirst().slotNo(),
-        recent.peekLast().slotNo());
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "↻ fast-restart: reloaded %d volatile block(s) from disk [block %d → %d, slot %d →"
+                + " %d] — the chain store resumes at the volatile tip; only blocks minted during"
+                + " downtime are re-followed from the network",
+            recent.size(),
+            recent.peekFirst().blockNo(),
+            recent.peekLast().blockNo(),
+            recent.peekFirst().slotNo(),
+            recent.peekLast().slotNo()));
   }
 
   /**
