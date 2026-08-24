@@ -1355,6 +1355,15 @@ public final class ChainDb implements AutoCloseable {
       recentByHash.put(key(sb.hash()), sb);
       recentByNumber.put(sb.blockNo(), sb);
     }
+    if (!suffix.isEmpty()) {
+      // HIGH-09: the direct re-append above (not addBlockLocked) does not signal. Without this, a
+      // ChainSync responder woken by this method's rollbackToLocked would emit a RollBackward to
+      // the ancestor and never learn the tip was restored until the next real block. Signal the
+      // restored tip so responders re-advertise it (mirrors rollbackToLocked / addBlockLocked).
+      tipVersion++;
+      bumpSettleProgress();
+      signalTipChanged();
+    }
   }
 
   // STOR-6 + async settle: the read methods hold the instance monitor ONLY for the in-memory
@@ -1568,7 +1577,13 @@ public final class ChainDb implements AutoCloseable {
    * settled store is touched; the volatile (rollback-able) fragment is always retained (ADR-0020).
    */
   public long pruneBelow(long horizonSlot) {
-    return immutable.pruneBelow(horizonSlot);
+    // MEDIUM-10: hold the instance monitor across the settled-store prune so a concurrent reader's
+    // cross-store view cannot observe a half-applied segment drop. The this->immutable lock order
+    // is safe: readers release `this` before touching immutable, and the settler acquires
+    // immutable off the monitor, so there is no cycle.
+    synchronized (this) {
+      return immutable.pruneBelow(horizonSlot);
+    }
   }
 
   /**

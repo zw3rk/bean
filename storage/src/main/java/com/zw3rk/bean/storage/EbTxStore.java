@@ -315,10 +315,31 @@ public final class EbTxStore implements AutoCloseable {
         long at = 0;
         for (Map.Entry<EbKey, long[]> survivor : survivors) {
           long from = survivor.getValue()[0];
-          ByteBuffer record = readAt(current.channel(), from, (int) survivor.getValue()[1]);
+          int byteLen = (int) survivor.getValue()[1];
+          ByteBuffer record = readAt(current.channel(), from, byteLen);
           if (record == null) {
             throw new StorageException(
                 "EB record at offset " + from + " vanished during prune in " + dir);
+          }
+          // MEDIUM-12: verify the CRC before copying the survivor VERBATIM. Otherwise a
+          // bit-rotted survivor's bad checksum is propagated, and the next open's scan() truncates
+          // at it — losing that record AND every survivor written after it. Mirror scan()'s check
+          // (CRC-32 over slot..last-tx-byte) and refuse to prune a store that is already corrupt.
+          ByteBuffer body = readAt(current.channel(), from + 4, byteLen - 4 - CRC_LEN);
+          ByteBuffer crcBuf = readAt(current.channel(), from + byteLen - CRC_LEN, CRC_LEN);
+          if (body == null || crcBuf == null) {
+            throw new StorageException(
+                "EB record at offset " + from + " truncated during prune in " + dir);
+          }
+          CRC32 recordCrc = new CRC32();
+          recordCrc.update(body);
+          if ((int) recordCrc.getValue() != crcBuf.getInt()) {
+            throw new StorageException(
+                "EB record CRC mismatch at offset "
+                    + from
+                    + " during prune in "
+                    + dir
+                    + " — refusing to propagate a corrupt record");
           }
           while (record.hasRemaining()) {
             at += out.write(record, at);

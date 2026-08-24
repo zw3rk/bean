@@ -19,8 +19,10 @@ package com.zw3rk.bean.storage;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -385,5 +387,35 @@ final class EbTxStoreTest {
     crc.update(buf.array(), crcStart, buf.position() - crcStart);
     buf.putInt((int) crc.getValue());
     return buf.array();
+  }
+
+  @Test
+  void pruneRefusesToPropagateACrcCorruptedSurvivor(@TempDir Path dir) throws Exception {
+    // MEDIUM-12: pruneBelow copies survivors VERBATIM. A bit-rotted survivor must be caught by its
+    // CRC and refused, not propagated (a later scan() would truncate at it, losing it and every
+    // survivor after). Corrupt the survivor's body WHILE the store is open (its index still points
+    // at the good offset), then prune — the copy reads the rot and the CRC check fires.
+    Path store = dir.resolve("eb-txs");
+    try (EbTxStore w = new EbTxStore(store)) {
+      w.put(10L, EB_A, List.of(filled(32, 0x11))); // below the horizon -> pruned
+      w.put(100L, EB_B, List.of(filled(32, 0x22))); // survivor (>= horizon)
+      Path data = store.resolve(EbTxStore.DATA_FILE);
+      try (FileChannel ch =
+          FileChannel.open(data, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+        long size = ch.size();
+        long at = size - 5; // the survivor's last body byte, just before its 4-byte trailing crc32
+        ByteBuffer one = ByteBuffer.allocate(1);
+        while (one.hasRemaining()) {
+          ch.read(one, at + one.position());
+        }
+        one.flip();
+        one.put(0, (byte) (one.get(0) ^ 0xFF));
+        one.rewind(); // position 0, limit 1 — a second flip() would zero the limit (writes nothing)
+        ch.write(one, at);
+        ch.force(true);
+      }
+      StorageException e = assertThrows(StorageException.class, () -> w.pruneBelow(50L));
+      assertTrue(e.getMessage().contains("CRC mismatch"), e.getMessage());
+    }
   }
 }
