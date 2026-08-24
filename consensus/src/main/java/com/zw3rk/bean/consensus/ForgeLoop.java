@@ -954,6 +954,12 @@ public final class ForgeLoop {
     //     AFTER KES (no point waiting for a fresh tip if we cannot sign). The gate returns the tip
     //     step 3 builds on (#133 — one read shared across the gate + the build). Default: forge on
     //     the tip we read.
+    // INVARIANT (DEF-6b): the ENFORCE gate may block up to forgeLateSpinMillis (TipEvents-woken
+    // late-forge spin) while HOLDING this ForgeLoop monitor. That is safe only because the lock
+    // order is strictly ForgeLoop→ChainDb and nothing on the adoption/TipEvents-signal side ever
+    // acquires a ForgeLoop monitor (warmKesKey, the only other synchronized entry, merely stalls
+    // ≤ the spin — benign best-effort warming). If a reverse path is ever introduced, split
+    // forgeSlot around this consult instead (leadership+KES check | gate | re-check+sign+emit).
     Optional<StoredBlock> tip = chainDb.tip();
     Verdict verdict = forgeableGate.decide(slot, tip);
     if (!verdict.forge()) {

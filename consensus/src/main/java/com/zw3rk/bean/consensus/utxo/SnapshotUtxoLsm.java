@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.consensus.utxo;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.ConsensusConstants;
@@ -1200,8 +1201,15 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
         currentPoint = p;
         valid = true;
       }
-    } catch (IOException | RuntimeException e) {
-      // Handled by the same fail-closed recovery path as a checkpoint/run mismatch below.
+    } catch (IOException | UncheckedIOException | CborException | IllegalArgumentException e) {
+      // Corruption-family ONLY (bounded file read, CBOR decode, point validation) — handled by the
+      // same fail-closed recovery path as a checkpoint/run mismatch below. Any other
+      // RuntimeException is a coding bug and must propagate (fail-loud at boot) instead of
+      // silently discarding the overlay and forcing a rebuild-from-chain every start (DEF-5).
+      // The corruption surface is closed: readBoundedNoFollow throws only IOException, CborReader
+      // throws only the CborException family on arbitrary garbage (length-hardened advance()),
+      // readPoint throws IllegalArgumentException, and highestFlushedSlot at worst surfaces
+      // UncheckedIOException.
     }
     if (!valid) {
       discardOverlayAfterInvalidCheckpoint();
