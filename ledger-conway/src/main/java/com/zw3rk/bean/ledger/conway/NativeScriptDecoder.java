@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.StrictCborReader;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -92,7 +93,10 @@ final class NativeScriptDecoder {
       // `top` needs another sub-script: read one native_script head. A leaf is finished immediately
       // (becomes justBuilt); a container pushes a new frame whose children are read next.
       r.readArrayHeader();
-      int tag = (int) r.readUInt();
+      // native_script tags are the closed set 0..5; the node's bounded-word decoder fails any
+      // other value, so validate the full 64-bit argument before narrowing (C-CRIT-01) — the old
+      // `(int)` cast let a uint ≥ 2^32 whose low 32 bits land in 0..5 alias a valid tag.
+      int tag = new StrictCborReader(r).readSmallTag(5);
       switch (tag) {
         case 0 ->
             justBuilt =

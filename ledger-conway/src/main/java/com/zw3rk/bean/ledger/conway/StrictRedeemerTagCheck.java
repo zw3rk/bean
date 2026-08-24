@@ -55,18 +55,25 @@ import java.lang.foreign.MemorySegment;
  * 5} (Spend, Mint, Cert, Reward, and Conway's Voting / Proposing) — while {@code index : uint}
  * beside it is a plain unbounded {@code Word64}, deliberately <em>not</em> narrowed here.
  *
- * <p>bean's lenient {@link ConwayTx} redeemer decoder reads the tag as {@code (int) r.readUInt()}
- * and maps it with a {@code switch (0..5)}. That {@code (int)} cast <b>truncates the full unsigned
- * argument to its low 32 bits before the switch</b>, so a tag of {@code 2^32} (header {@code 1b
- * 0000000100000000}) truncates to {@code 0} and is admitted as {@code Spend}, whereas the node's
- * {@code Word8} decoder <b>rejects</b> it (a value ≥ 256, let alone ≥ 2^32, overflows {@code
- * Word8}). This is the alias-a-tag-from-a-uint's-low-bits class the {@code StrictCborReader} was
- * built for: for tags in {@code [6, 2^32)} bean's switch and the node both reject, so the
- * <em>only</em> accept-vs-reject split is a tag {@code ≥ 2^32} whose low 32 bits land in {@code
+ * <p>bean's lenient {@link ConwayTx} redeemer decoder used to read the tag as {@code (int)
+ * r.readUInt()} and map it with a {@code switch (0..5)}. That {@code (int)} cast <b>truncated the
+ * full unsigned argument to its low 32 bits before the switch</b>, so a tag of {@code 2^32} (header
+ * {@code 1b 0000000100000000}) truncated to {@code 0} and was admitted as {@code Spend}, whereas
+ * the node's {@code Word8} decoder <b>rejects</b> it (a value ≥ 256, let alone ≥ 2^32, overflows
+ * {@code Word8}). This is the alias-a-tag-from-a-uint's-low-bits class the {@code
+ * StrictCborReader} was built for: for tags in {@code [6, 2^32)} bean's switch and the node both
+ * reject, so the <em>only</em> accept-vs-reject split is a tag {@code ≥ 2^32} whose low 32 bits
+ * land in {@code
  * {0..5}} — accepted by bean, rejected by the node. Because a node-rejected transaction can never
  * appear on settled history, {@link StrictCborReader#readSmallTag(int)} (which validates the
  * <em>full</em> 64-bit argument against {@code [0, 5]} before narrowing) must fire <b>zero</b>
  * times over the settled chain while catching the aliased tag on a crafted vector.
+ *
+ * <p><b>Since the C-CRIT-01 fix the hot path self-guards:</b> {@code ConwayTx.decodeRedeemers}
+ * itself reads the tag via {@link StrictCborReader#readSmallTag(int)} with {@code max = 5}, so an
+ * aliased tag is now a <em>both-reject</em> (lenient and strict agree). This check stays as the
+ * independent reject-differential monitor for the domain and must observe <b>zero</b> divergences
+ * on any input, settled or crafted — a non-zero here means the two readers have drifted apart.
  *
  * <h2>Faithful navigation</h2>
  *

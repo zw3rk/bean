@@ -16,10 +16,11 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.io.IOException;
 import java.io.InputStream;
@@ -52,10 +53,13 @@ import org.junit.jupiter.api.Timeout;
  *   <li><b>zero false-rejects over settled history</b> — the vendored real Preview Conway block
  *       (always present) and, when supplied, a full real ImmutableDB replay, both yield zero
  *       divergences; and
- *   <li><b>the monitor actually fires</b> — an injected witness set whose redeemer tag is {@code
- *       2^32} (which the lenient decoder accepts, its {@code (int)} cast aliasing it to {@code
- *       Spend = 0}) is recorded as exactly one divergence, so a "zero" over settled history is a
- *       real gate.
+ *   <li><b>the strict check actually fires</b> — an injected witness set whose redeemer tag is
+ *       {@code 2^32} throws in {@link StrictRedeemerTagCheck#inspect} standalone. Historically the
+ *       lenient decoder accepted that vector (its {@code (int)} cast aliased it to {@code Spend =
+ *       0}) and the harness recorded it as exactly one divergence; since the C-CRIT-01 fix the
+ *       lenient {@link ConwayTx#decodeWitnessSet} reads the tag via {@code readSmallTag(5)} too,
+ *       so the same vector is a <em>both-reject</em> — the injected tests now pin that agreement
+ *       from both sides (lenient rejects, strict rejects, zero divergences).
  * </ul>
  *
  * <p>Source of soundness (why an out-of-enum tag is a genuine node reject, so the strict reader can
@@ -88,20 +92,29 @@ final class StrictRedeemerTagHarnessIT {
             + " false-rejects)");
   }
 
-  // ────────────────────────── proof (a): the monitor detects a divergence ──────────────────────
+  // ─────────────── proof (a): the strict check fires; the hot path agrees (C-CRIT-01) ──────────
 
   @Test
   @Timeout(60)
-  void theMonitorFlagsAnInjectedAliasedRedeemerTag() {
+  void theAliasedRedeemerTagIsABothReject() {
     // A real-shape Conway witness_set whose single redeemer tag is 2^32 — one past the Word8 the
-    // node decodes the tag as. bean's lenient decodeWitnessSet reads it as (int) 2^32 == 0 (Spend)
-    // and accepts; the node rejects it (Word8 overflow / unknown redeemer tag).
+    // node decodes the tag as. Before the C-CRIT-01 fix bean's lenient decodeWitnessSet read it as
+    // (int) 2^32 == 0 (Spend) and accepted, and this harness recorded exactly one divergence. The
+    // hot path now reads the tag via readSmallTag(5) itself, so lenient and strict agree: both
+    // reject, and a both-reject is outside the accepted set — no divergence by definition.
     byte[] aliased = redeemerWitnessSet("1b0000000100000000"); // tag = 2^32
 
-    // The lenient path must accept it, so it is genuinely in the accepted set (not a both-reject).
-    assertDoesNotThrow(
+    // The lenient hot path rejects the aliased tag (C-CRIT-01;
+    // Regression_crit01_discriminant_uint64_alias covers every aliased-discriminant site).
+    assertThrows(
+        CborException.class,
         () -> ConwayTx.decodeWitnessSet(aliased),
-        "bean's lenient decoder accepts the aliased-tag witness set");
+        "the lenient decoder must reject the aliased-tag witness set since C-CRIT-01");
+    // The strict monitor still fires on the raw bytes, independently of the lenient path.
+    assertThrows(
+        CborException.class,
+        () -> StrictRedeemerTagCheck.inspect(aliased),
+        "the strict check must reject the aliased tag standalone");
 
     RedeemerResult result = runOverWitnessSets(List.of(aliased));
 
@@ -109,43 +122,47 @@ final class StrictRedeemerTagHarnessIT {
         "[reject-diff redeemer] injected: witnessSets=%d divergences=%d %s%n",
         result.witnessSets, result.divergences.size(), result.divergences);
 
-    assertEquals(1, result.witnessSets, "the lenient decoder accepts the injected witness set");
-    assertEquals(
-        1,
-        result.divergences.size(),
-        "the monitor must record the aliased redeemer tag as a divergence");
+    assertEquals(0, result.witnessSets, "a lenient-rejected witness set never enters the diff");
+    assertEquals(List.of(), result.divergences, "both-reject => no divergence");
   }
 
   @Test
   @Timeout(60)
   void aValidTagAlongsideTheInjectedOneStaysClean() {
-    // Confirms the gate distinguishes: a valid-tag witness set (node-accepted) yields no
-    // divergence,
-    // while the aliased one does — so it is neither all-pass nor all-fail.
+    // Confirms the gate distinguishes: a valid-tag witness set is lenient-accepted and
+    // strict-clean, while the aliased one is a both-reject (lenient-rejected since C-CRIT-01, so
+    // it never enters the accepted set) — neither all-pass nor all-fail.
     byte[] validTag = redeemerWitnessSet("00"); // tag 0 = Spend
     byte[] aliasedTag = redeemerWitnessSet("1b0000000100000000"); // tag = 2^32
 
     RedeemerResult result = runOverWitnessSets(List.of(validTag, aliasedTag));
 
-    assertEquals(2, result.witnessSets);
-    assertEquals(1, result.divergences.size(), "only the aliased tag diverges");
-    assertEquals(1, result.divergences.get(0).index(), "the second (aliased) witness set diverges");
+    assertEquals(1, result.witnessSets, "only the valid-tag witness set is lenient-accepted");
+    assertEquals(
+        List.of(),
+        result.divergences,
+        "the valid tag is strict-clean and the aliased tag is a both-reject");
   }
 
   @Test
   @Timeout(60)
   void aLegacyArrayFormTagIsAlsoChecked() {
-    // The legacy Alonzo list redeemer form must be navigated + tag-checked too: an aliased tag in a
-    // [tag, index, data, ex_units] list element is accepted by the lenient decoder and flagged
-    // here.
+    // The legacy Alonzo list redeemer form must be navigated + tag-checked too: an aliased tag in
+    // a [tag, index, data, ex_units] list element is rejected by BOTH readers — the lenient hot
+    // path (C-CRIT-01) and the standalone strict check — so the harness sees a both-reject.
     byte[] aliasedLegacy = legacyRedeemerWitnessSet("1b0000000100000000");
-    assertDoesNotThrow(
+    assertThrows(
+        CborException.class,
         () -> ConwayTx.decodeWitnessSet(aliasedLegacy),
-        "bean's lenient decoder accepts the legacy-form aliased-tag witness set");
+        "the lenient decoder must reject the legacy-form aliased tag since C-CRIT-01");
+    assertThrows(
+        CborException.class,
+        () -> StrictRedeemerTagCheck.inspect(aliasedLegacy),
+        "the strict check must reject the legacy-form aliased tag standalone");
 
     RedeemerResult result = runOverWitnessSets(List.of(aliasedLegacy));
-    assertEquals(
-        1, result.divergences.size(), "the monitor flags the aliased tag in the legacy list form");
+    assertEquals(0, result.witnessSets, "a lenient-rejected witness set never enters the diff");
+    assertEquals(List.of(), result.divergences, "both-reject => no divergence");
   }
 
   // ────────────────────────── the full settled soak (opt-in) ──────────────────────────

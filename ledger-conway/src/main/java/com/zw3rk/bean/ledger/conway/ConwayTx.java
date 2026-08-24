@@ -607,7 +607,12 @@ public final class ConwayTx {
         r,
         () -> {
           long fields = r.readArrayHeader(); // [tag, ...]
-          int tag = (int) r.readUInt();
+          // The node decodes the certificate tag as a bounded word and fails on any value outside
+          // the closed set 0..18 (invalidKey); a bare `(int) readUInt()` kept only the low 32
+          // bits, so a hostile uint such as 0x1_0000_0001 aliased tag 1 and was dispatched as a
+          // valid certificate the node rejects. Validate the full 64-bit argument before
+          // narrowing (C-CRIT-01); CborException is the reject the decode paths already propagate.
+          int tag = new StrictCborReader(r).readSmallTag(18);
           long rest = fields - 1;
           switch (tag) {
             case 0 -> { // stake_registration => +keyDeposit (no required witness)
@@ -836,7 +841,9 @@ public final class ConwayTx {
   /** Read a {@code drep} ({@code [0,keyhash] / [1,scripthash] / [2] / [3]}). */
   private static Cert.DRep readDRep(CborReader r) {
     r.readArrayHeader(); // [type] or [type, hash]
-    int type = (int) r.readUInt();
+    // drep is the closed set 0..3 upstream — validate the full 64-bit argument before narrowing,
+    // else a uint ≥ 2^32 whose low 32 bits land in 0..3 aliases a valid variant (C-CRIT-01).
+    int type = new StrictCborReader(r).readSmallTag(3);
     return switch (type) {
       case 0 -> new Cert.DRep.Cred(Credential.keyHash(bytes(r.readByteString())));
       case 1 -> new Cert.DRep.Cred(Credential.scriptHash(bytes(r.readByteString())));
@@ -1425,7 +1432,11 @@ public final class ConwayTx {
       boolean indef = n < 0;
       for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
         r.readArrayHeader(); // key: [tag, index]
-        int tag = (int) r.readUInt();
+        // redeemer_tag is the closed set 0..5 (the node decodes it as a Word8 enum, word8ToTag) —
+        // validate the full 64-bit argument before narrowing, else a uint ≥ 2^32 whose low 32
+        // bits land in 0..5 aliases a valid tag (C-CRIT-01). StrictRedeemerTagCheck remains the
+        // independent default-off monitor for this domain.
+        int tag = new StrictCborReader(r).readSmallTag(5);
         int index = (int) r.readUInt();
         r.readArrayHeader(); // value: [data, ex_units]
         byte[] data = bytes(r.readRawItem());
@@ -1440,7 +1451,8 @@ public final class ConwayTx {
           r,
           () -> {
             r.readArrayHeader(); // [tag, index, data, ex_units]
-            int tag = (int) r.readUInt();
+            // Full-64-bit tag domain check, exactly as the map-form branch above (C-CRIT-01).
+            int tag = new StrictCborReader(r).readSmallTag(5);
             int index = (int) r.readUInt();
             byte[] data = bytes(r.readRawItem());
             r.readArrayHeader(); // ex_units: [mem, steps]
