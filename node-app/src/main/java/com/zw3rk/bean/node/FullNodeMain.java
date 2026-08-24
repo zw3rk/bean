@@ -543,100 +543,19 @@ public final class FullNodeMain {
     BlockValidator blockValidator = null;
     HeaderMonitor headerMonitor = null;
     if (snapshotStateBytes != null && snapshotUtxo != null && rawUtxo != null) {
-      ProtocolParams pparams = SnapshotLoader.loadProtocolParams(snapshotStateBytes);
-      // Wire the network SlotTime so the mempool's phase-2 builds validRange in POSIX (the ledger's
-      // unit), not raw slots — else a time-locked tx falsely fails phase-2 and is wrongly rejected.
-      mempool.setFullValidation(
-          snapshotUtxo.liveView(), pparams, networkId, SlotTime.forNetwork(network));
-      blockValidator =
-          new BlockValidator(snapshotUtxo.liveView(), pparams, networkId, enforceValidation);
-      blockValidator.setBootstrapWitnessEnforce(enforceBootstrapWitnesses);
-      // Phase-2: convert validity-interval slots → POSIX time in the ScriptContext (the ledger's
-      // unit) so time-checking validators agree with the network.
-      blockValidator.setSlotTime(SlotTime.forNetwork(network));
-      // HE-C6 flip (2026-06-27): phase-2 block-path enforce now FOLLOWS the enforce posture by
-      // default (alongside header + phase-1). HE-C5 is discharged — per-epoch deployed cost models
-      // (EpochCostModelTable) + enacted PV (EnactedProtocolVersion) made the from-genesis is_valid
-      // aggregate a TRUE oracle, byte-exact across all eras (safeDirection=0/dangerous=0 over 5.7M
-      // redeemers). Override this layer alone with -Dcardano.bean.phase2.enforce=true|false; the
-      // mempool enforces phase-2 independently (admission cannot fork).
-      blockValidator.setPhase2Enforce(
-          EnforcementPosture.resolvePhase2Enforce(
-              enforceValidation, System.getProperty("cardano.bean.phase2.enforce")));
-      LOG.log(System.Logger.Level.WARNING, 
-          enforceValidation
-              ? "⚠ phase-1 block validation: ENFORCE mode — bean will REJECT blocks failing"
-                  + " phase-1 (only safe after a divergence-clean soak)"
-              : "phase-1 block validation: monitor mode (logs divergences, never rejects)");
-      if (basePoint != null) {
-        mempool.setCurrentSlot(
-            basePoint.slot()); // seed validity-interval admission at the snapshot
-      }
-      // TX-4: judge validity intervals against the wall-clock slot (as cardano-node's mempool
-      // does),
-      // not just the chain tip — a lagging follower must still reject txs already expired in real
-      // time and admit ones whose start slot has passed. networkSystemStart yields a 1s SlotClock
-      // reporting the absolute slot for Preview (Shelley-from-genesis) and Preprod (its 86,400-slot
-      // Byron prefix folded into the anchor); mainnet's 208 Byron epochs are too large to fold, so
-      // there we leave the tip-slot fallback (setWallClockSlot not called).
-      Optional<Instant> systemStart = networkSystemStart(target.magic());
-      if (systemStart.isPresent()) {
-        SlotClock slotClock = new SlotClock(systemStart.get(), Duration.ofSeconds(1));
-        mempool.setWallClockSlot(() -> slotClock.currentSlot(Clock.systemUTC()));
-      }
-      // CONS-1 (first increment): Praos header validation in MONITOR mode — validate each followed
-      // header's operational cert, KES signature, VRF certificate and (where the issuer's stake is
-      // known) the leader-stake threshold, logging any divergence without ever rejecting. The
-      // monitor maintains the snapshot's PraosState nonce, evolving it per header and across epoch
-      // boundaries, so validation extends past the snapshot epoch (the leadership threshold is
-      // deferred there until the per-epoch stake distribution is maintained — see HeaderMonitor).
-      // Gated to Preview/Preprod (where f = 1/20 and the linear epoch schedule hold). Defensive:
-      // any
-      // decode failure disables the monitor, never the node.
-      if (systemStart.isPresent()) {
-        try {
-          headerMonitor =
-              new HeaderMonitor(
-                  SnapshotLoader.loadNonces(snapshotStateBytes),
-                  SnapshotLoader.loadEpoch(snapshotStateBytes),
-                  EpochSchedule.forNetwork(network),
-                  SnapshotLoader.loadPoolDistr(snapshotStateBytes),
-                  SnapshotLoader.loadOcertCounters(snapshotStateBytes),
-                  HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
-                  HeaderMonitor.randomnessStabilisationWindow(
-                      HeaderMonitor.securityParam(target.magic())),
-                  HeaderMonitor.SLOTS_PER_KES_PERIOD,
-                  HeaderMonitor.MAX_KES_EVOLUTIONS);
-          // HE-A1: in enforce mode the single-peer follow halts on a header bean rejects (a failed
-          // Praos verify or an opcert-counter violation), rather than only logging the divergence.
-          headerMonitor.setEnforce(enforceValidation);
-          LOG.log(System.Logger.Level.INFO, String.format(
-              "🔎 Praos header monitor armed for epoch %d (%s)",
-              SnapshotLoader.loadEpoch(snapshotStateBytes),
-              enforceValidation ? "enforce — rejects diverging headers" : "monitor"));
-        } catch (RuntimeException e) {
-          // A-HIGH-14: under the enforce posture a monitor that cannot be built is FATAL.
-          // Swallowing it to null left the node with no header validation, no tip-divergence forge
-          // gate, and no follow-η source (resolveFollowEpochNonce(null, …) ⇒ the producer
-          // self-maintains η from the snapshot seed, so every block it forges carries a wrong η and
-          // is rejected) — all while the banner read "enforce (halts)". Monitor mode may still
-          // degrade, but the banner then says so.
-          EnforcementPosture.requireWiredUnderEnforce(
-              enforceValidation, "Praos header validation (HeaderMonitor)", false, e);
-          LOG.log(System.Logger.Level.WARNING, 
-              "Praos header monitor disabled (MONITOR mode — the follow path will NOT validate"
-                  + " headers): "
-                  + e);
-        }
-      } else {
-        // No wall-clock system start for this network magic ⇒ no HeaderMonitor at all. Not fatal
-        // (the devnet/Leios magics legitimately run without one), but it must never be silent: the
-        // banner reports the layer UNWIRED, and this line names it at the point of the decision.
-        LOG.log(System.Logger.Level.WARNING, String.format(
-            "⚠ no Praos header monitor for network magic %d (no known system start) — the follow"
-                + " path does NOT validate headers on this network",
-            target.magic()));
-      }
+      Validators v =
+          buildSnapshotValidators(
+              snapshotStateBytes,
+              snapshotUtxo,
+              mempool,
+              networkId,
+              network,
+              enforceValidation,
+              enforceBootstrapWitnesses,
+              basePoint,
+              target);
+      blockValidator = v.blockValidator();
+      headerMonitor = v.headerMonitor();
     } else if (cfg.leiosWire() != NodeConfig.LeiosWire.NONE
         && snapshotUtxo != null
         && shelleyGenesis.isPresent()) {
@@ -3507,6 +3426,127 @@ public final class FullNodeMain {
                 .build());
       }
     }
+  }
+
+  /** The snapshot-path validators: phase-1/2 block validation + the Praos header monitor. */
+  private record Validators(BlockValidator blockValidator, HeaderMonitor headerMonitor) {}
+
+  /**
+   * Arm full validation from a loaded snapshot: upgrade the mempool to full Conway phase-1 over the
+   * live UTxO view, build the BlockValidator (phase-2 enforce follows the posture), seed
+   * validity-interval admission (snapshot slot + wall-clock slot where the network has a known
+   * system start), and construct the Praos HeaderMonitor (fatal under enforce if it cannot be
+   * built; absent — with a loud banner — on networks without a known system start). Extracted
+   * verbatim from the boot sequence (GOD-2); behaviour-identical. Verified by
+   * FullNodeSnapshotBootHarnessTest (non-null under enforce) and FullNodeBootHarnessTest (the
+   * from-genesis path never calls this).
+   */
+  private static Validators buildSnapshotValidators(
+      byte[] snapshotStateBytes,
+      LiveUtxo snapshotUtxo,
+      Mempool mempool,
+      int networkId,
+      String network,
+      boolean enforceValidation,
+      boolean enforceBootstrapWitnesses,
+      LedgerPoint basePoint,
+      NetworkTarget target) {
+    HeaderMonitor headerMonitor = null;
+      ProtocolParams pparams = SnapshotLoader.loadProtocolParams(snapshotStateBytes);
+      // Wire the network SlotTime so the mempool's phase-2 builds validRange in POSIX (the ledger's
+      // unit), not raw slots — else a time-locked tx falsely fails phase-2 and is wrongly rejected.
+      mempool.setFullValidation(
+          snapshotUtxo.liveView(), pparams, networkId, SlotTime.forNetwork(network));
+      BlockValidator blockValidator =
+          new BlockValidator(snapshotUtxo.liveView(), pparams, networkId, enforceValidation);
+      blockValidator.setBootstrapWitnessEnforce(enforceBootstrapWitnesses);
+      // Phase-2: convert validity-interval slots → POSIX time in the ScriptContext (the ledger's
+      // unit) so time-checking validators agree with the network.
+      blockValidator.setSlotTime(SlotTime.forNetwork(network));
+      // HE-C6 flip (2026-06-27): phase-2 block-path enforce now FOLLOWS the enforce posture by
+      // default (alongside header + phase-1). HE-C5 is discharged — per-epoch deployed cost models
+      // (EpochCostModelTable) + enacted PV (EnactedProtocolVersion) made the from-genesis is_valid
+      // aggregate a TRUE oracle, byte-exact across all eras (safeDirection=0/dangerous=0 over 5.7M
+      // redeemers). Override this layer alone with -Dcardano.bean.phase2.enforce=true|false; the
+      // mempool enforces phase-2 independently (admission cannot fork).
+      blockValidator.setPhase2Enforce(
+          EnforcementPosture.resolvePhase2Enforce(
+              enforceValidation, System.getProperty("cardano.bean.phase2.enforce")));
+      LOG.log(System.Logger.Level.WARNING, 
+          enforceValidation
+              ? "⚠ phase-1 block validation: ENFORCE mode — bean will REJECT blocks failing"
+                  + " phase-1 (only safe after a divergence-clean soak)"
+              : "phase-1 block validation: monitor mode (logs divergences, never rejects)");
+      if (basePoint != null) {
+        mempool.setCurrentSlot(
+            basePoint.slot()); // seed validity-interval admission at the snapshot
+      }
+      // TX-4: judge validity intervals against the wall-clock slot (as cardano-node's mempool
+      // does),
+      // not just the chain tip — a lagging follower must still reject txs already expired in real
+      // time and admit ones whose start slot has passed. networkSystemStart yields a 1s SlotClock
+      // reporting the absolute slot for Preview (Shelley-from-genesis) and Preprod (its 86,400-slot
+      // Byron prefix folded into the anchor); mainnet's 208 Byron epochs are too large to fold, so
+      // there we leave the tip-slot fallback (setWallClockSlot not called).
+      Optional<Instant> systemStart = networkSystemStart(target.magic());
+      if (systemStart.isPresent()) {
+        SlotClock slotClock = new SlotClock(systemStart.get(), Duration.ofSeconds(1));
+        mempool.setWallClockSlot(() -> slotClock.currentSlot(Clock.systemUTC()));
+      }
+      // CONS-1 (first increment): Praos header validation in MONITOR mode — validate each followed
+      // header's operational cert, KES signature, VRF certificate and (where the issuer's stake is
+      // known) the leader-stake threshold, logging any divergence without ever rejecting. The
+      // monitor maintains the snapshot's PraosState nonce, evolving it per header and across epoch
+      // boundaries, so validation extends past the snapshot epoch (the leadership threshold is
+      // deferred there until the per-epoch stake distribution is maintained — see HeaderMonitor).
+      // Gated to Preview/Preprod (where f = 1/20 and the linear epoch schedule hold). Defensive:
+      // any
+      // decode failure disables the monitor, never the node.
+      if (systemStart.isPresent()) {
+        try {
+          headerMonitor =
+              new HeaderMonitor(
+                  SnapshotLoader.loadNonces(snapshotStateBytes),
+                  SnapshotLoader.loadEpoch(snapshotStateBytes),
+                  EpochSchedule.forNetwork(network),
+                  SnapshotLoader.loadPoolDistr(snapshotStateBytes),
+                  SnapshotLoader.loadOcertCounters(snapshotStateBytes),
+                  HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
+                  HeaderMonitor.randomnessStabilisationWindow(
+                      HeaderMonitor.securityParam(target.magic())),
+                  HeaderMonitor.SLOTS_PER_KES_PERIOD,
+                  HeaderMonitor.MAX_KES_EVOLUTIONS);
+          // HE-A1: in enforce mode the single-peer follow halts on a header bean rejects (a failed
+          // Praos verify or an opcert-counter violation), rather than only logging the divergence.
+          headerMonitor.setEnforce(enforceValidation);
+          LOG.log(System.Logger.Level.INFO, String.format(
+              "🔎 Praos header monitor armed for epoch %d (%s)",
+              SnapshotLoader.loadEpoch(snapshotStateBytes),
+              enforceValidation ? "enforce — rejects diverging headers" : "monitor"));
+        } catch (RuntimeException e) {
+          // A-HIGH-14: under the enforce posture a monitor that cannot be built is FATAL.
+          // Swallowing it to null left the node with no header validation, no tip-divergence forge
+          // gate, and no follow-η source (resolveFollowEpochNonce(null, …) ⇒ the producer
+          // self-maintains η from the snapshot seed, so every block it forges carries a wrong η and
+          // is rejected) — all while the banner read "enforce (halts)". Monitor mode may still
+          // degrade, but the banner then says so.
+          EnforcementPosture.requireWiredUnderEnforce(
+              enforceValidation, "Praos header validation (HeaderMonitor)", false, e);
+          LOG.log(System.Logger.Level.WARNING, 
+              "Praos header monitor disabled (MONITOR mode — the follow path will NOT validate"
+                  + " headers): "
+                  + e);
+        }
+      } else {
+        // No wall-clock system start for this network magic ⇒ no HeaderMonitor at all. Not fatal
+        // (the devnet/Leios magics legitimately run without one), but it must never be silent: the
+        // banner reports the layer UNWIRED, and this line names it at the point of the decision.
+        LOG.log(System.Logger.Level.WARNING, String.format(
+            "⚠ no Praos header monitor for network magic %d (no known system start) — the follow"
+                + " path does NOT validate headers on this network",
+            target.magic()));
+      }
+    return new Validators(blockValidator, headerMonitor);
   }
 
   /**
