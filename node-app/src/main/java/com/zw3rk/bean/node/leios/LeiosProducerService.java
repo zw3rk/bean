@@ -1285,13 +1285,15 @@ public final class LeiosProducerService {
           for (int i = 0; i < seatCommittee.size(); i++) {
             LeiosSeatCommittee.Seat occupied = seatCommittee.seats().get(i);
             if (Arrays.equals(occupied.poolId(), poolId) && !occupied.keyed()) {
-              System.err.printf(
-                  "🌿 Leios w32: ⚠ pool %s holds seat %d but that seat is KEYLESS — it registers no"
-                      + " usable leios_key on-chain, so it CANNOT cast a verifiable vote even"
-                      + " though this node holds its BLS signing key. Re-register the pool WITH its"
-                      + " leios_key (a registration replaces every pool parameter; omitting the"
-                      + " field removes it).%n",
-                  hex, i);
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  String.format(
+                      "🌿 Leios w32: ⚠ pool %s holds seat %d but that seat is KEYLESS — it"
+                          + " registers no usable leios_key on-chain, so it CANNOT cast a"
+                          + " verifiable vote even though this node holds its BLS signing key."
+                          + " Re-register the pool WITH its leios_key (a registration replaces"
+                          + " every pool parameter; omitting the field removes it).",
+                      hex, i));
               break;
             }
           }
@@ -1300,18 +1302,22 @@ public final class LeiosProducerService {
       }
       BigInteger secret = operatorSecretsByPoolIdHex.get(hex);
       if (secret == null) {
-        System.err.printf(
-            "🌿 Leios w32: pool %s holds keyed seat %d but no operator BLS signing key was loaded"
-                + " — not voting for it%n",
-            hex, seat.getAsInt());
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "🌿 Leios w32: pool %s holds keyed seat %d but no operator BLS signing key was"
+                    + " loaded — not voting for it",
+                hex, seat.getAsInt()));
         continue;
       }
       byte[] registered = seatCommittee.seats().get(seat.getAsInt()).verificationKey();
       if (!Arrays.equals(BlsVote.publicKey(secret), registered)) {
-        System.err.printf(
-            "🌿 Leios w32: pool %s operator BLS key does NOT match its on-chain leios_key —"
-                + " not voting for it (votes would be unverifiable)%n",
-            hex);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "🌿 Leios w32: pool %s operator BLS key does NOT match its on-chain leios_key —"
+                    + " not voting for it (votes would be unverifiable)",
+                hex));
         continue;
       }
       locals.add(new LocalPool(poolId.clone(), secret));
@@ -1803,13 +1809,15 @@ public final class LeiosProducerService {
   private String closureGapSuspension() {
     String gap = unobtainableClosureGap();
     if (gap != null && suspendVoting(gap)) {
-      System.err.printf(
-          "🌿 Leios: a certified EB closure was UNOBTAINABLE (%s) — the certifying RB applied"
-              + " BODY-ONLY, so the local UTxO/σ does not describe the chain for that EB and the"
-              + " seat order derived from σ may already be superseded. bean is NOT VOTING and NOT"
-              + " CERTIFYING until the ledger is rebuilt (there is no refold path in-process);"
-              + " following, serving and plain-RB forging continue.%n",
-          gap);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "🌿 Leios: a certified EB closure was UNOBTAINABLE (%s) — the certifying RB applied"
+                  + " BODY-ONLY, so the local UTxO/σ does not describe the chain for that EB and"
+                  + " the seat order derived from σ may already be superseded. bean is NOT VOTING"
+                  + " and NOT CERTIFYING until the ledger is rebuilt (there is no refold path"
+                  + " in-process); following, serving and plain-RB forging continue.",
+              gap));
     }
     return gap;
   }
@@ -1845,19 +1853,21 @@ public final class LeiosProducerService {
 
   /** One-line committee summary, shared by build + refresh logging. */
   private static void logCommittee(String label, CommitteeState state, LeiosParams params) {
-    System.out.printf(
-        "🌿 %s: epoch %d, generation %d, committee size %d (σ_c=%d/%d, τ=%d/%d), %d local committee"
-            + " pool(s), S_EB-tx=%d B%n",
-        label,
-        state.sourceEpoch(),
-        state.generation(),
-        state.committee().size(),
-        params.sigmaCNum(),
-        params.sigmaCDen(),
-        params.tauNum(),
-        params.tauDen(),
-        state.localPools().size(),
-        params.sizeEbTx());
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "🌿 %s: epoch %d, generation %d, committee size %d (σ_c=%d/%d, τ=%d/%d), %d local"
+                + " committee pool(s), S_EB-tx=%d B",
+            label,
+            state.sourceEpoch(),
+            state.generation(),
+            state.committee().size(),
+            params.sigmaCNum(),
+            params.sigmaCDen(),
+            params.tauNum(),
+            params.tauDen(),
+            state.localPools().size(),
+            params.sizeEbTx()));
     // WP12: the FULL seat map, once per refresh — voter_ids are positional, so any divergence
     // from the network's committee (an unseated pool shifts every seat above it and no vote
     // verifies in either direction) must be directly diagnosable from the log, seat by seat.
@@ -1999,9 +2009,11 @@ public final class LeiosProducerService {
         eb -> {
           ebsForged.incrementAndGet();
           announceSlotByEbHash.put(java.util.HexFormat.of().formatHex(eb.id()), slot);
-          System.out.printf(
-              "🌿 forged Leios EB %s at slot %d: %d tx ref(s), %d B%n",
-              shortHex(eb.id()), slot, eb.referenceCount(), eb.totalTxBytes());
+          LOG.log(
+              System.Logger.Level.INFO,
+              String.format(
+                  "🌿 forged Leios EB %s at slot %d: %d tx ref(s), %d B",
+                  shortHex(eb.id()), slot, eb.referenceCount(), eb.totalTxBytes()));
           // #116: when the demo wire is on (magic-164), mirror the forged EB into the demo store so
           // a prototype peer can pull it over DemoLeiosNotify(18)/DemoLeiosFetch(19). A vote for
           // our own EB must wait for OUR announcing RB to be adopted (onRbAnnouncement) — bean does
@@ -2218,16 +2230,18 @@ public final class LeiosProducerService {
                   if (n <= 3) {
                     // WP8 diagnostics: the first few FRESH misses carry enough to pinpoint a live
                     // freeze (which RB, when, and what the tip was at classification).
-                    System.err.printf(
-                        "🗳 skip[tip-not-announcer #%d]: rb=%s announceSlot=%d now=%d tip=%s%n",
-                        n,
-                        shortHex(ctx.rbHash),
-                        ctx.announceSlot,
-                        now,
-                        selectedTipHash
-                            .get()
-                            .map(LeiosProducerService::shortHex)
-                            .orElse("unknown"));
+                    LOG.log(
+                        System.Logger.Level.WARNING,
+                        String.format(
+                            "🗳 skip[tip-not-announcer #%d]: rb=%s announceSlot=%d now=%d tip=%s",
+                            n,
+                            shortHex(ctx.rbHash),
+                            ctx.announceSlot,
+                            now,
+                            selectedTipHash
+                                .get()
+                                .map(LeiosProducerService::shortHex)
+                                .orElse("unknown")));
                   }
                 } else if (!ctx.sawClosureInWindow && !closureHeld(ctx)) {
                   skipNoClosure.incrementAndGet();
@@ -2326,10 +2340,12 @@ public final class LeiosProducerService {
       }
       if (quorum) {
         long n = certsFinalized.incrementAndGet();
-        System.out.printf(
-            "🌿 Leios quorum cert #%d ready for RB %s (peer vote completed quorum, announce slot"
-                + " %d)%n",
-            n, shortHex(vote.rbHash()), ctx.announceSlot);
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "🌿 Leios quorum cert #%d ready for RB %s (peer vote completed quorum, announce"
+                    + " slot %d)",
+                n, shortHex(vote.rbHash()), ctx.announceSlot));
       }
     }
   }
@@ -2405,9 +2421,11 @@ public final class LeiosProducerService {
               .writeBytes(announcedHash)
               .writeUInt(announcedSize)
               .toByteArray();
-      System.out.printf(
-          "🌿 announcing Leios EB %s at slot %d: %d tx ref(s), announced size %d B%n",
-          shortHex(announcedHash), slot, eb.referenceCount(), announcedSize);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🌿 announcing Leios EB %s at slot %d: %d tx ref(s), announced size %d B",
+              shortHex(announcedHash), slot, eb.referenceCount(), announcedSize));
       return Optional.of(new PreparedAnnouncement(announcement, eb.id()));
     } catch (RuntimeException | Error failedPreparation) {
       // forgeFrom already published and reserved this exact EB. Before the transactional handle is
@@ -2545,18 +2563,20 @@ public final class LeiosProducerService {
     } else {
       lastCertifySkipReason = reason;
     }
-    System.out.printf(
-        "🏅 certify-decision: slot=%d parent=%s parentSlot=%d gap=%d announcer=%s closure=%s"
-            + " cert-ready=%s epoch-ok=%s → %s%n",
-        slot,
-        shortHex(parentHash),
-        parentSlot,
-        gap,
-        announcer,
-        closure,
-        certReady,
-        epochOk,
-        reason);
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "🏅 certify-decision: slot=%d parent=%s parentSlot=%d gap=%d announcer=%s closure=%s"
+                + " cert-ready=%s epoch-ok=%s → %s",
+            slot,
+            shortHex(parentHash),
+            parentSlot,
+            gap,
+            announcer,
+            closure,
+            certReady,
+            epochOk,
+            reason));
     return result;
   }
 
@@ -2684,10 +2704,15 @@ public final class LeiosProducerService {
         // Vote-ledger: one cast event per (pool seat, RB) — the row's seats_signed counter.
         voteAccounting.onVoteCast(ctx.rbHash, outcome.cast().voterId());
         reserved.add(outcome.cast());
-        System.out.printf(
-            "🗳 vote cast pool=%s seat=%d rb=%s (announce slot %d, now %d)%n",
-            shortHex(poolId), outcome.cast().voterId(), shortHex(ctx.rbHash), ctx.announceSlot,
-            now);
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "🗳 vote cast pool=%s seat=%d rb=%s (announce slot %d, now %d)",
+                shortHex(poolId),
+                outcome.cast().voterId(),
+                shortHex(ctx.rbHash),
+                ctx.announceSlot,
+                now));
       }
       if (reserved.isEmpty()) {
         return;
@@ -2755,9 +2780,11 @@ public final class LeiosProducerService {
         current |= outcome.current();
         if (outcome.newQuorum()) {
           long n = certsFinalized.incrementAndGet();
-          System.out.printf(
-              "🌿 Leios quorum cert #%d ready for RB %s (our vote completed quorum)%n",
-              n, shortHex(ctx.rbHash));
+          LOG.log(
+              System.Logger.Level.INFO,
+              String.format(
+                  "🌿 Leios quorum cert #%d ready for RB %s (our vote completed quorum)",
+                  n, shortHex(ctx.rbHash)));
         }
       }
       if (current) {

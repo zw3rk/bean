@@ -203,10 +203,12 @@ public final class FromGenesisSync {
             // log the first harvested peer, then every ~100, so it is visible the source is
             // live
             if (total - added == 0 || total / 100 > (total - added) / 100) {
-              System.out.printf(
-                  "[from-genesis] ledger peers: %d on-chain pool relays added to the fetch"
-                      + " pool%n",
-                  total);
+              LOG.log(
+                  System.Logger.Level.INFO,
+                  String.format(
+                      "[from-genesis] ledger peers: %d on-chain pool relays added to the fetch"
+                          + " pool",
+                      total));
             }
           }
         });
@@ -359,13 +361,15 @@ public final class FromGenesisSync {
                               HeaderConn up = openHeaderOn(top.get(0), List.of(lastPoint[0]));
                               if (up != null) {
                                 closeQuietly(muxes, hc[0].mux());
-                                System.out.printf(
-                                    "[sync-header] migrated %s:%d -> %s:%d (%.0f MB/s)%n",
-                                    hc[0].peer().host(),
-                                    hc[0].peer().port(),
-                                    up.peer().host(),
-                                    up.peer().port(),
-                                    scoreboard.score(up.peer()) / 1e6);
+                                LOG.log(
+                                    System.Logger.Level.INFO,
+                                    String.format(
+                                        "[sync-header] migrated %s:%d -> %s:%d (%.0f MB/s)",
+                                        hc[0].peer().host(),
+                                        hc[0].peer().port(),
+                                        up.peer().host(),
+                                        up.peer().port(),
+                                        scoreboard.score(up.peer()) / 1e6));
                                 hc[0] = up;
                                 muxes.add(up.mux());
                                 threads.add(keepAlive(up.mux(), stop));
@@ -492,20 +496,24 @@ public final class FromGenesisSync {
                         reorder = ready.size();
                         assignedSize = assigned.size(); // tail-loss diag: in-flight/failed units
                       }
-                      System.out.printf(
-                          "[sync-mon] %.0f blk/s | unitQueue=%d/%d reorder=%d assigned=%d"
-                              + " inFlightHeld=%d/%d%n",
-                          (stored - lastStored) / Math.max(secs, 1e-9),
-                          unitQueue.size(),
-                          unitQueueCap,
-                          reorder,
-                          assignedSize,
-                          // HELD permits = units produced-but-unstored (NOT available — a prior
-                          // read
-                          // of availablePermits as "held" mistook a healthy caught-up tip [1 held,
-                          // 193 free] for a 193 "over-hold" that never existed). held = gap + 1.
-                          inFlightCap - inFlight.availablePermits(),
-                          inFlightCap);
+                      LOG.log(
+                          System.Logger.Level.INFO,
+                          String.format(
+                              "[sync-mon] %.0f blk/s | unitQueue=%d/%d reorder=%d assigned=%d"
+                                  + " inFlightHeld=%d/%d",
+                              (stored - lastStored) / Math.max(secs, 1e-9),
+                              unitQueue.size(),
+                              unitQueueCap,
+                              reorder,
+                              assignedSize,
+                              // HELD permits = units produced-but-unstored (NOT available — a
+                              // prior read
+                              // of availablePermits as "held" mistook a healthy caught-up tip [1
+                              // held,
+                              // 193 free] for a 193 "over-hold" that never existed). held = gap +
+                              // 1.
+                              inFlightCap - inFlight.availablePermits(),
+                              inFlightCap));
                       // Turbo-p2p visibility: the curated fast-peer set (top-3 graded throughputs).
                       StringBuilder top = new StringBuilder();
                       for (Peer p : scoreboard.fastest(3)) {
@@ -520,9 +528,11 @@ public final class FromGenesisSync {
                           totalConns += v;
                         }
                       }
-                      System.out.printf(
-                          "[sync-peers] scored=%d peers=%d conns=%d top3:%s%n",
-                          scoreboard.size(), distinct, totalConns, top.isEmpty() ? " -" : top);
+                      LOG.log(
+                          System.Logger.Level.INFO,
+                          String.format(
+                              "[sync-peers] scored=%d peers=%d conns=%d top3:%s",
+                              scoreboard.size(), distinct, totalConns, top.isEmpty() ? " -" : top));
                       lastStored = stored;
                       lastT = now;
                     }
@@ -580,9 +590,11 @@ public final class FromGenesisSync {
                         // best-effort: a transient PeerSharing failure must not affect the sync
                       }
                       if (!dropped.isEmpty() || added > 0) {
-                        System.out.printf(
-                            "[pool-curate] dropped=%d added=%d pool=%d%n",
-                            dropped.size(), added, pool.size());
+                        LOG.log(
+                            System.Logger.Level.INFO,
+                            String.format(
+                                "[pool-curate] dropped=%d added=%d pool=%d",
+                                dropped.size(), added, pool.size()));
                       }
                     }
                   }));
@@ -628,19 +640,22 @@ public final class FromGenesisSync {
                 wedgeDumped = true;
                 List<Long> ak = new ArrayList<>(assigned.keySet());
                 Collections.sort(ak);
-                System.out.printf(
-                    "[WEDGE] nextSeq=%d inAssigned=%b inReady=%b inHedged=%b | assigned=%d ready=%d"
-                        + " unitQueue=%d hedged=%d | assignedKeys(first15)=%s totalUnits=%d%n",
-                    nextSeq,
-                    assigned.containsKey(nextSeq),
-                    ready.containsKey(nextSeq),
-                    hedged.contains(nextSeq),
-                    assigned.size(),
-                    ready.size(),
-                    unitQueue.size(),
-                    hedged.size(),
-                    ak.subList(0, Math.min(15, ak.size())),
-                    totalUnits[0]);
+                LOG.log(
+                    System.Logger.Level.INFO,
+                    String.format(
+                        "[WEDGE] nextSeq=%d inAssigned=%b inReady=%b inHedged=%b | assigned=%d"
+                            + " ready=%d unitQueue=%d hedged=%d | assignedKeys(first15)=%s"
+                            + " totalUnits=%d",
+                        nextSeq,
+                        assigned.containsKey(nextSeq),
+                        ready.containsKey(nextSeq),
+                        hedged.contains(nextSeq),
+                        assigned.size(),
+                        ready.size(),
+                        unitQueue.size(),
+                        hedged.size(),
+                        ak.subList(0, Math.min(15, ak.size())),
+                        totalUnits[0]));
               }
               // #197 NOTE (audited, deliberately NOT converted): this timed Object.wait is safe
               // ONLY because the store stage runs on a PLATFORM thread (FromGenesisSyncMain's main

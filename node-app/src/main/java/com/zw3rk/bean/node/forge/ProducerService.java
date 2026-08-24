@@ -993,10 +993,12 @@ public final class ProducerService {
               try {
                 int evolved = loop.warmKesKey(slotClock.currentSlot(Clock.systemUTC()));
                 if (evolved > 0) {
-                  System.out.printf(
-                      "🔥 KES key warmed: %d period(s) pre-evolved (pool %s…) — first forge skips"
-                          + " the catch-up%n",
-                      evolved, poolId.substring(0, Math.min(16, poolId.length())));
+                  LOG.log(
+                      System.Logger.Level.INFO,
+                      String.format(
+                          "🔥 KES key warmed: %d period(s) pre-evolved (pool %s…) — first forge"
+                              + " skips the catch-up",
+                          evolved, poolId.substring(0, Math.min(16, poolId.length()))));
                 }
               } catch (RuntimeException e) {
                 LOG.log(System.Logger.Level.WARNING, "KES warm-up skipped: " + e);
@@ -1016,24 +1018,30 @@ public final class ProducerService {
   private static void logKesStatus(ForgeLoop loop, long slot, String label, String why) {
     ForgeLoop.KesStatus ks = loop.kesStatus(slot);
     if (ks.expired()) {
-      System.out.printf(
-          "🔑 [kes] pool=%s (%s) ✗ OPCERT EXPIRED — keyPeriod=%d outside [0,%d); this pool CANNOT"
-              + " forge until the opcert is re-issued%n",
-          label, why, ks.keyPeriod(), ks.maxPeriods());
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🔑 [kes] pool=%s (%s) ✗ OPCERT EXPIRED — keyPeriod=%d outside [0,%d); this pool"
+                  + " CANNOT forge until the opcert is re-issued",
+              label, why, ks.keyPeriod(), ks.maxPeriods()));
     } else if (ks.expiringSoon()) {
-      System.out.printf(
-          "🔑 [kes] pool=%s (%s) ⚠ opcert expiring in %d period(s) (~%.0f days) — rotate before it"
-              + " stops forging%n",
-          label, why, ks.periodsRemaining(), ks.periodsRemaining() * 1.5);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🔑 [kes] pool=%s (%s) ⚠ opcert expiring in %d period(s) (~%.0f days) — rotate"
+                  + " before it stops forging",
+              label, why, ks.periodsRemaining(), ks.periodsRemaining() * 1.5));
     } else {
-      System.out.printf(
-          "🔑 [kes] pool=%s (%s) opcert ok — %d/%d periods used, %d (~%.0f days) left%n",
-          label,
-          why,
-          ks.keyPeriod(),
-          ks.maxPeriods(),
-          ks.periodsRemaining(),
-          ks.periodsRemaining() * 1.5);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🔑 [kes] pool=%s (%s) opcert ok — %d/%d periods used, %d (~%.0f days) left",
+              label,
+              why,
+              ks.keyPeriod(),
+              ks.maxPeriods(),
+              ks.periodsRemaining(),
+              ks.periodsRemaining() * 1.5));
     }
   }
 
@@ -1171,9 +1179,11 @@ public final class ProducerService {
         .daemon()
         .start(
             () -> {
-              System.out.printf(
-                  "⚒️  block producer started (%d pool(s) on %s, protocol %d.%d)%n",
-                  pools.size(), network, protocolMajor, BlockForge.BEAN_PROTOCOL_MINOR);
+              LOG.log(
+                  System.Logger.Level.INFO,
+                  String.format(
+                      "⚒️  block producer started (%d pool(s) on %s, protocol %d.%d)",
+                      pools.size(), network, protocolMajor, BlockForge.BEAN_PROTOCOL_MINOR));
               try {
                 long lastSlot =
                     -1; // #104: loop-level leap tracking (one shared thread, one tracker)
@@ -1202,10 +1212,13 @@ public final class ProducerService {
                     if (leaped > 0) {
                       appendLoopHealthCsv(
                           loopHealthCsv, now.toString(), network, lastSlot, slot, leaped);
-                      System.err.printf(
-                          "⚠ forge loop leaped %d→%d — %d slot(s) [%d..%d] never evaluated (an"
-                              + " uncontested leader slot in this gap is silently lost; #104)%n",
-                          lastSlot, slot, leaped, lastSlot + 1, slot - 1);
+                      LOG.log(
+                          System.Logger.Level.WARNING,
+                          String.format(
+                              "⚠ forge loop leaped %d→%d — %d slot(s) [%d..%d] never evaluated"
+                                  + " (an uncontested leader slot in this gap is silently lost;"
+                                  + " #104)",
+                              lastSlot, slot, leaped, lastSlot + 1, slot - 1));
                     }
                     lastSlot = slot;
                     // KE-1 (#179): warm every pool's KES key to THIS slot's period BEFORE the
@@ -1515,9 +1528,11 @@ public final class ProducerService {
         perOutcome.accept(pf);
       } catch (RuntimeException e) {
         String poolId = pf.pool() != null ? String.valueOf(pf.pool().poolId()) : "?";
-        System.err.printf(
-            "block producer: pool %s bookkeeping skipped at slot %d (pass continues): %s%n",
-            poolId, slot, e);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "block producer: pool %s bookkeeping skipped at slot %d (pass continues): %s",
+                poolId, slot, e));
       }
     }
   }
@@ -1684,15 +1699,17 @@ public final class ProducerService {
               buildInflight,
               st,
               maxBlockBodySize);
-          System.out.printf(
-              "⚒️  forged block %d at slot %d (wake %dms + work %dms = %dms after slot start),"
-                  + " hash %s%n",
-              b.blockNo(),
-              b.slot(),
-              wakeMs,
-              produceMs,
-              totalMs,
-              HexFormat.of().formatHex(b.hash()));
+          LOG.log(
+              System.Logger.Level.INFO,
+              String.format(
+                  "⚒️  forged block %d at slot %d (wake %dms + work %dms = %dms after slot"
+                      + " start), hash %s",
+                  b.blockNo(),
+                  b.slot(),
+                  wakeMs,
+                  produceMs,
+                  totalMs,
+                  HexFormat.of().formatHex(b.hash())));
         });
     // Drain the mempool of exactly the txs this block carried (or any other post-forge hook). The
     // snapshot the pendingTxs supplier captured for THIS forge tick is what onForged removes, so it

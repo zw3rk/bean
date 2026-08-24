@@ -43,6 +43,8 @@ import java.util.List;
  */
 public final class ReorgCoordinator {
 
+  private static final System.Logger LOG = System.getLogger(ReorgCoordinator.class.getName());
+
   /**
    * P3 — the chain store could not be rolled back after a failed apply, so it is left LEADING the
    * derived sinks: a later adoption computes its common ancestor from the advanced store and
@@ -145,12 +147,14 @@ public final class ReorgCoordinator {
       return false; // refused: chain (and therefore derived state) untouched
     }
     if (commonAncestorPoint != null && priorTipSlot > commonAncestorPoint.slot()) {
-      System.out.printf(
-          "[reorg] rollback depth=%d (tip slot %d → ancestor slot %d), +%d new block(s)%n",
-          priorTipSlot - commonAncestorPoint.slot(),
-          priorTipSlot,
-          commonAncestorPoint.slot(),
-          newBranch.size());
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "[reorg] rollback depth=%d (tip slot %d → ancestor slot %d), +%d new block(s)",
+              priorTipSlot - commonAncestorPoint.slot(),
+              priorTipSlot,
+              commonAncestorPoint.slot(),
+              newBranch.size()));
     }
     if (sink != null) {
       // WP11: the chain store may LEAD the sinks — the ForgeLoop appends a self-forged block to
@@ -176,10 +180,14 @@ public final class ReorgCoordinator {
           sink.rollbackTo(commonAncestorPoint); // null ⇒ bootstrap extend (sinks at the snapshot)
         }
       } catch (RuntimeException healOrRollbackFailed) {
-        System.err.printf(
-            "[reorg] heal/rollback FAILED before the branch apply (ancestor slot %d) — restoring"
-                + " the chain store to the ancestor so it cannot lead the sinks (σ-drift #35): %s%n",
-            commonAncestorPoint != null ? commonAncestorPoint.slot() : -1L, healOrRollbackFailed);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[reorg] heal/rollback FAILED before the branch apply (ancestor slot %d) —"
+                    + " restoring the chain store to the ancestor so it cannot lead the sinks"
+                    + " (σ-drift #35): %s",
+                commonAncestorPoint != null ? commonAncestorPoint.slot() : -1L,
+                healOrRollbackFailed));
         healOrRollbackFailed.printStackTrace(System.err);
         rollChainBackOrFail(commonAncestorHash, commonAncestorPoint, healOrRollbackFailed);
         throw healOrRollbackFailed;
@@ -221,14 +229,16 @@ public final class ReorgCoordinator {
               sink.rollbackTo(backPoint);
             }
             byte[] backHash = i == 0 ? commonAncestorHash : newBranch.get(i - 1).stored().hash();
-            System.err.printf(
-                "[reorg] sink apply FAILED at slot %d (block %d/%d) — rolling chain+sinks back to"
-                    + " slot %d to avoid a silent gap-skip (σ-drift #35): %s%n",
-                fb.point().slot(),
-                i + 1,
-                newBranch.size(),
-                backPoint != null ? backPoint.slot() : -1L,
-                applyFailed);
+            LOG.log(
+                System.Logger.Level.WARNING,
+                String.format(
+                    "[reorg] sink apply FAILED at slot %d (block %d/%d) — rolling chain+sinks"
+                        + " back to slot %d to avoid a silent gap-skip (σ-drift #35): %s",
+                    fb.point().slot(),
+                    i + 1,
+                    newBranch.size(),
+                    backPoint != null ? backPoint.slot() : -1L,
+                    applyFailed));
             // The message alone hides WHERE a sink threw (e.g. an era-shape codec that indexes a
             // segment past a non-segregated body). Emit the full stack trace so a live apply
             // failure
@@ -304,7 +314,7 @@ public final class ReorgCoordinator {
             + tipSlot
             + " LEADING the derived sinks — a later adoption would gap-skip the unapplied blocks"
             + " (σ-drift #35). A resume realign is required to converge.";
-    System.err.printf("⚠️ [reorg] %s%n", message);
+    LOG.log(System.Logger.Level.WARNING, String.format("⚠️ [reorg] %s", message));
     throw new ChainRollbackRefusedException(message, cause);
   }
 
@@ -349,16 +359,20 @@ public final class ReorgCoordinator {
       at = b.hash();
     }
     if (healed > 0) {
-      System.out.printf(
-          "[reorg] healed %d unapplied local block(s) (sink slot %d → ancestor slot %d) — a"
-              + " forged block reaches the sinks at the next adoption (WP11)%n",
-          healed, applied.slot(), commonAncestorPoint.slot());
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "[reorg] healed %d unapplied local block(s) (sink slot %d → ancestor slot %d) — a"
+                  + " forged block reaches the sinks at the next adoption (WP11)",
+              healed, applied.slot(), commonAncestorPoint.slot()));
     } else {
-      System.err.printf(
-          "⚠️ [reorg] sink applied point (slot %d) trails the adoption ancestor (slot %d) but no"
-              + " local chain window could be applied — the derived views may lag until a resume"
-              + " realign (WP11)%n",
-          applied.slot(), commonAncestorPoint.slot());
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚠️ [reorg] sink applied point (slot %d) trails the adoption ancestor (slot %d) but"
+                  + " no local chain window could be applied — the derived views may lag until a"
+                  + " resume realign (WP11)",
+              applied.slot(), commonAncestorPoint.slot()));
     }
   }
 }

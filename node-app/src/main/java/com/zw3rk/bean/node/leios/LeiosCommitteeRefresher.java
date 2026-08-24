@@ -46,6 +46,9 @@ import java.util.function.Supplier;
  */
 public final class LeiosCommitteeRefresher {
 
+  private static final System.Logger LOG =
+      System.getLogger(LeiosCommitteeRefresher.class.getName());
+
   /**
    * How many CONSECUTIVE refresh attempts may be skipped on a failed {@code leios_key} join before
    * bean stops voting altogether — {@code BEAN-ADR-20260817-10}.
@@ -107,8 +110,9 @@ public final class LeiosCommitteeRefresher {
       return;
     }
     if (producer.refreshCommittee(epoch, w32.get())) {
-      System.out.printf(
-          "🌿 Leios committee refreshed at epoch %d — %s%n", epoch, producer.status());
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format("🌿 Leios committee refreshed at epoch %d — %s", epoch, producer.status()));
     }
     // Mark this epoch handled even on a no-op (identical committee), so a stable distribution does
     // not re-poll every cycle. Deliberately NOT marked on a skip, so the next cycle retries.
@@ -120,10 +124,12 @@ public final class LeiosCommitteeRefresher {
     // for whichever call actually lifted the suspension, so on the ordinary path refreshCommittee
     // has already logged the recovery and this stays quiet.
     if (producer.resumeVoting()) {
-      System.err.printf(
-          "🌿 Leios w32: the leios_key join RECOVERED at epoch %d — the committee is current again,"
-              + " RESUMING voting (BEAN-ADR-20260817-10)%n",
-          epoch);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "🌿 Leios w32: the leios_key join RECOVERED at epoch %d — the committee is current"
+                  + " again, RESUMING voting (BEAN-ADR-20260817-10)",
+              epoch));
     }
   }
 
@@ -139,24 +145,29 @@ public final class LeiosCommitteeRefresher {
       consecutiveSkips++; // saturating: past the bound the count carries no further decision
     }
     if (consecutiveSkips < MAX_CONSECUTIVE_SKIPPED_REFRESHES) {
-      System.err.printf(
-          "🌿 Leios w32: committee refresh at epoch %d SKIPPED (%d of %d tolerated) — the leios_key"
-              + " join failed and falling back to the legacy committee would re-seat every pool;"
-              + " keeping the current committee and retrying%n",
-          epoch, consecutiveSkips, MAX_CONSECUTIVE_SKIPPED_REFRESHES);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "🌿 Leios w32: committee refresh at epoch %d SKIPPED (%d of %d tolerated) — the"
+                  + " leios_key join failed and falling back to the legacy committee would re-seat"
+                  + " every pool; keeping the current committee and retrying",
+              epoch, consecutiveSkips, MAX_CONSECUTIVE_SKIPPED_REFRESHES));
       return;
     }
     // The bound. Log the transition once — the refresher keeps retrying every poll, and the
     // suspension itself stays visible on LeiosProducerService.status() until it is lifted.
     if (producer.suspendVoting("leios_key join failed at epoch " + epoch)) {
-      System.err.printf(
-          "🌿 Leios w32: committee refresh FAILED %d consecutive times (through epoch %d) — the"
-              + " committee in force was computed for an earlier epoch and its seat indices are"
-              + " superseded, so bean is NOT VOTING until the leios_key join succeeds again."
-              + " Falling back to the legacy committee would re-seat every pool and every vote"
-              + " would resolve to the wrong key (BEAN-ADR-20260817-10). Retrying every poll; a"
-              + " successful refresh resumes voting with no restart.%n",
-          consecutiveSkips, epoch);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "🌿 Leios w32: committee refresh FAILED %d consecutive times (through epoch %d) —"
+                  + " the committee in force was computed for an earlier epoch and its seat"
+                  + " indices are superseded, so bean is NOT VOTING until the leios_key join"
+                  + " succeeds again. Falling back to the legacy committee would re-seat every"
+                  + " pool and every vote would resolve to the wrong key"
+                  + " (BEAN-ADR-20260817-10). Retrying every poll; a successful refresh resumes"
+                  + " voting with no restart.",
+              consecutiveSkips, epoch));
     }
   }
 

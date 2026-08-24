@@ -76,6 +76,9 @@ import java.util.function.LongSupplier;
  */
 public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
 
+  private static final System.Logger LOG =
+      System.getLogger(FromGenesisEpochNonce.class.getName());
+
   private final GenesisVrfReplay replay; // the proven η-fold engine, seeded at η₀
   private final LongSupplier tipSlot; // the live chain-tip absolute slot (< 0 ⇒ no block yet)
   private long lastFoldedSlot = Long.MIN_VALUE; // idempotency guard (re-delivery)
@@ -195,9 +198,11 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     } catch (RuntimeException e) {
       // A trusted, already-followed block should always decode/fold; a failure here would silently
       // skew the nonce, so make it loud. Do not advance lastFoldedSlot (the follow may re-deliver).
-      System.err.printf(
-          "⚠ from-genesis η: could not fold block at slot %d into the nonce chain: %s%n",
-          point.slot(), e);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚠ from-genesis η: could not fold block at slot %d into the nonce chain: %s",
+              point.slot(), e));
     }
   }
 
@@ -224,16 +229,21 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
       // store reproduces the canonical state; without a store reference (pre-rebuild), go loud —
       // never serve a silently-corrupt η.
       if (chainDbForRefold != null) {
-        System.err.printf(
-            "⚠ from-genesis η: rollback to slot %d exceeds the undo-log floor (last folded %d) —"
-                + " refolding the full local chain (#198)%n",
-            target, lastFoldedSlot);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "⚠ from-genesis η: rollback to slot %d exceeds the undo-log floor (last folded"
+                    + " %d) — refolding the full local chain (#198)",
+                target, lastFoldedSlot));
         refoldFromStore();
       } else {
-        System.err.printf(
-            "⚠ from-genesis η: rollback to slot %d exceeds the undo-log floor (last folded %d) and"
-                + " no chain store is wired — η may be stale until the next rebuild (#198)%n",
-            target, lastFoldedSlot);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "⚠ from-genesis η: rollback to slot %d exceeds the undo-log floor (last folded"
+                    + " %d) and no chain store is wired — η may be stale until the next rebuild"
+                    + " (#198)",
+                target, lastFoldedSlot));
       }
     }
   }
@@ -275,18 +285,23 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     if (total == 0) {
       return 0L;
     }
-    System.out.printf(
-        "↻ from-genesis: rebuilding the Praos epoch nonce η from the local chain (%d block(s))…%n",
-        total);
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "↻ from-genesis: rebuilding the Praos epoch nonce η from the local chain (%d"
+                + " block(s))…",
+            total));
     Optional<StoredBlock> cursor = chainDb.next(null);
     while (cursor.isPresent()) {
       StoredBlock b = cursor.get();
       applyBlock(new LedgerPoint(b.slotNo(), b.hash()), b.body());
       cursor = chainDb.atNumber(b.blockNo() + 1);
     }
-    System.out.printf(
-        "✓ from-genesis: epoch nonce η rebuilt from %d block(s) — epoch %d η=%s%n",
-        foldedBlocks, replay.currentEpoch(), describe(forEpoch(replay.currentEpoch())));
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "✓ from-genesis: epoch nonce η rebuilt from %d block(s) — epoch %d η=%s",
+            foldedBlocks, replay.currentEpoch(), describe(forEpoch(replay.currentEpoch()))));
     return foldedBlocks;
   }
 

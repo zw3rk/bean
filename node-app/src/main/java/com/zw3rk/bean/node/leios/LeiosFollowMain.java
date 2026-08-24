@@ -151,16 +151,19 @@ public final class LeiosFollowMain {
       // vote resolves to the wrong key and nothing on the network can verify it. Emitting such
       // votes is precisely what cost sixteen days of unverifiable voting, so this diagnostic
       // follower must not do it either — not voting is recoverable, voting wrongly is not.
-      System.err.printf(
+      LOG.log(
+          System.Logger.Level.WARNING,
           "🗳  --pool-id voting REFUSED: it derives the voting key from the pool id, a scheme the"
               + " network no longer implements. A vote needs the operator's registered leios_key;"
-              + " run a real producer (--leios-produce) to vote. Following read-only.%n");
+              + " run a real producer (--leios-produce) to vote. Following read-only.");
     } else if (voteKeyDir != null) {
       LeiosVotingKey key = LeiosVotingKey.loadFrom(voteKeyDir);
       voteCaster = new LeiosVoteCaster(key.secretKey(), voterId);
-      System.out.printf(
-          "🗳  Leios voter enabled (standalone key): voterId=%d, voting public key = %s%n",
-          voterId, java.util.HexFormat.of().formatHex(voteCaster.publicKey()));
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🗳  Leios voter enabled (standalone key): voterId=%d, voting public key = %s",
+              voterId, java.util.HexFormat.of().formatHex(voteCaster.publicKey())));
     }
 
     // (a) Live-vote verification: derive each candidate pool's voting key and check observed votes
@@ -169,9 +172,11 @@ public final class LeiosFollowMain {
     // voter_id ↔ pool mapping. Candidates come from --committee-pool-ids (+ our own --pool-id).
     LeiosVoteVerifier voteVerifier = LeiosVoteVerifier.of(committeePoolIds);
     if (!voteVerifier.isEmpty()) {
-      System.out.printf(
-          "🔎 live-vote verification armed for %d candidate pool(s)%n",
-          voteVerifier.candidateCount());
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🔎 live-vote verification armed for %d candidate pool(s)",
+              voteVerifier.candidateCount()));
     }
     AtomicBoolean running = new AtomicBoolean(true);
     Runtime.getRuntime()
@@ -183,9 +188,11 @@ public final class LeiosFollowMain {
                 },
                 "leios-follow-shutdown"));
 
-    System.out.printf(
-        "🫘 cardano-bean: following the Leios testnet %s:%d (magic %d) — RB chain + EB layer%n",
-        host, port, magic);
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "🫘 cardano-bean: following the Leios testnet %s:%d (magic %d) — RB chain + EB layer",
+            host, port, magic));
 
     // Level 1: when --listen is set, accept inbound peers and serve them our followed RB chain
     // (ChainDb) + the Leios layer (relayStore) — bean as a dial-able Leios relay.
@@ -195,8 +202,9 @@ public final class LeiosFollowMain {
               .leiosRelay(relayStore);
       relay.start();
       Runtime.getRuntime().addShutdownHook(new Thread(relay::close, "leios-relay-shutdown"));
-      System.out.printf(
-          "📡 serving as a Leios relay on port %d (RB chain + EB layer)%n", relay.port());
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format("📡 serving as a Leios relay on port %d (RB chain + EB layer)", relay.port()));
     }
 
     while (running.get()) {
@@ -259,9 +267,11 @@ public final class LeiosFollowMain {
       start = tip.point();
       cs.findIntersect(List.of(start));
     }
-    System.out.printf(
-        "▶ following RB chain from slot %d (relay tip blockNo %d)%n",
-        start.slotNo(), tip.blockNo());
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "▶ following RB chain from slot %d (relay tip blockNo %d)",
+            start.slotNo(), tip.blockNo()));
     cs.requestNext(); // initial RollBackward to the intersection
 
     // Respin vote binding: a vote signs the ANNOUNCING RB header hash, and an EB's announce slot
@@ -299,21 +309,25 @@ public final class LeiosFollowMain {
             chainDb.addBlock(
                 new ChainDb.Block(
                     h.blockNo(), h.slot(), h.headerHash(), h.prevHash(), h.rawHeader(), raw));
-        System.out.printf(
-            "  ↳ RB blockNo=%d slot=%d %dB%s%n",
-            h.blockNo(), h.slot(), raw.length, stored ? "" : " (not linked)");
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "  ↳ RB blockNo=%d slot=%d %dB%s",
+                h.blockNo(), h.slot(), raw.length, stored ? "" : " (not linked)"));
         // Decode the Dijkstra RB body: transactions + the on-chain Leios fields (announced EB /
         // certificate), and verify the body hash binds them to the header. This is the on-chain
         // link from the RB chain back to the off-chain EB layer.
         if (raw.length > 0) {
           try {
             DijkstraBlock rb = DijkstraBlock.decode(raw);
-            System.out.printf(
-                "      ⊢ body: %d tx(s), leiosCert=%s perasCert=%s bodyHash=%s%n",
-                rb.transactionCount(),
-                rb.carriesLeiosCert(),
-                rb.carriesPerasCert(),
-                rb.bodyHashValid() ? "ok" : "MISMATCH");
+            LOG.log(
+                System.Logger.Level.INFO,
+                String.format(
+                    "      ⊢ body: %d tx(s), leiosCert=%s perasCert=%s bodyHash=%s",
+                    rb.transactionCount(),
+                    rb.carriesLeiosCert(),
+                    rb.carriesPerasCert(),
+                    rb.bodyHashValid() ? "ok" : "MISMATCH"));
           } catch (RuntimeException badBody) {
             LOG.log(
                 System.Logger.Level.INFO, "      ⚠ RB body decode failed: " + badBody.getMessage());
@@ -360,12 +374,16 @@ public final class LeiosFollowMain {
                   notify.send(new DemoLeiosNotify.RequestNext().encode());
                   switch (DemoLeiosNotify.decode(notify.receiveItem())) {
                     case DemoLeiosNotify.BlockOffer o -> {
-                      System.out.printf(
-                          "  ⊕ EB offer slot=%d size=%d%n", o.point().slot(), o.ebSize());
+                      LOG.log(
+                          System.Logger.Level.INFO,
+                          String.format(
+                              "  ⊕ EB offer slot=%d size=%d", o.point().slot(), o.ebSize()));
                       toFetch.offer(new FetchJob(o.point(), false));
                     }
                     case DemoLeiosNotify.BlockTxsOffer to -> {
-                      System.out.printf("  ⊞ EB tx-offer slot=%d%n", to.point().slot());
+                      LOG.log(
+                          System.Logger.Level.INFO,
+                          String.format("  ⊞ EB tx-offer slot=%d", to.point().slot()));
                       toFetch.offer(new FetchJob(to.point(), true));
                     }
                     case DemoLeiosNotify.Votes v -> {
@@ -380,20 +398,26 @@ public final class LeiosFollowMain {
                               .whichPool(vote.rbHash(), vote.signature())
                               .ifPresentOrElse(
                                   pool ->
-                                      System.out.printf(
-                                          "  🔎 ✓ live vote voterId=%d verified — scheme matches;"
-                                              + " pool=%s%n",
-                                          vote.voterId(), hex(pool)),
+                                      LOG.log(
+                                          System.Logger.Level.INFO,
+                                          String.format(
+                                              "  🔎 ✓ live vote voterId=%d verified — scheme"
+                                                  + " matches; pool=%s",
+                                              vote.voterId(), hex(pool))),
                                   () ->
-                                      System.out.printf(
-                                          "  🔎 · live vote voterId=%d not matched by any candidate"
-                                              + " pool%n",
-                                          vote.voterId()));
+                                      LOG.log(
+                                          System.Logger.Level.INFO,
+                                          String.format(
+                                              "  🔎 · live vote voterId=%d not matched by any"
+                                                  + " candidate pool",
+                                              vote.voterId())));
                         }
                       }
                       relayStore.putVotes(v.votes()); // forward to downstream peers (relay)
-                      System.out.printf(
-                          "  ✎ %d vote(s) over %d RB(s)%n", v.votes().size(), votesByRb.size());
+                      LOG.log(
+                          System.Logger.Level.INFO,
+                          String.format(
+                              "  ✎ %d vote(s) over %d RB(s)", v.votes().size(), votesByRb.size()));
                     }
                     case DemoLeiosNotify.Done ignored -> {
                       LOG.log(
@@ -432,12 +456,14 @@ public final class LeiosFollowMain {
                   // Verify the EB body integrity: bean's Blake2b256 over the verbatim eb bytes must
                   // match the ebHash the relay addressed it by (byte-exact compatibility).
                   boolean hashOk = java.util.Arrays.equals(eb.computeEbHash(), p.ebHash());
-                  System.out.printf(
-                      "  ⤓ fetched EB slot=%d: %d tx refs, %d B (hash %s)%n",
-                      p.slot(),
-                      eb.references().size(),
-                      eb.totalTxBytes(),
-                      hashOk ? "ok" : "MISMATCH");
+                  LOG.log(
+                      System.Logger.Level.INFO,
+                      String.format(
+                          "  ⤓ fetched EB slot=%d: %d tx refs, %d B (hash %s)",
+                          p.slot(),
+                          eb.references().size(),
+                          eb.totalTxBytes(),
+                          hashOk ? "ok" : "MISMATCH"));
                   // Store-and-forward (relay): only re-serve EBs that are byte-exact (hash back to
                   // the offered point) — never propagate a corrupt body downstream.
                   if (hashOk) {
@@ -455,14 +481,18 @@ public final class LeiosFollowMain {
                           .ifPresent(
                               v -> {
                                 relayStore.putVotes(List.of(v));
-                                System.out.printf(
-                                    "  🗳 cast + diffused vote for RB slot=%d voterId=%d%n",
-                                    p.slot(), voteCaster.voterId());
+                                LOG.log(
+                                    System.Logger.Level.INFO,
+                                    String.format(
+                                        "  🗳 cast + diffused vote for RB slot=%d voterId=%d",
+                                        p.slot(), voteCaster.voterId()));
                               });
                     } else if (voteCaster != null) {
-                      System.out.printf(
-                          "  🗳 · vote skipped: announcing RB for slot %d not yet followed%n",
-                          p.slot());
+                      LOG.log(
+                          System.Logger.Level.INFO,
+                          String.format(
+                              "  🗳 · vote skipped: announcing RB for slot %d not yet followed",
+                              p.slot()));
                     }
                   }
                   // For a tx-offered EB, pull the actual tx bodies for (up to) the first 64 refs.
@@ -491,9 +521,11 @@ public final class LeiosFollowMain {
                       if (hashOk && verified == txs.txs().size()) {
                         relayStore.putTxs(p, txs.txs());
                       }
-                      System.out.printf(
-                          "    ⤓ EB tx bodies: %d/%d txs, %d B (%d/%d hash-verified)%n",
-                          txs.txs().size(), want, bytes, verified, txs.txs().size());
+                      LOG.log(
+                          System.Logger.Level.INFO,
+                          String.format(
+                              "    ⤓ EB tx bodies: %d/%d txs, %d B (%d/%d hash-verified)",
+                              txs.txs().size(), want, bytes, verified, txs.txs().size()));
                       // Level 4: read (decode) the EB's transactions — they are standalone Conway
                       // txs — and summarise their phase-1 content. Applying them to ledger state is
                       // gated on a magic-164 ledger snapshot + the Dijkstra validator (see
@@ -514,19 +546,23 @@ public final class LeiosFollowMain {
                           // One-shot diagnostic dump to learn what the demo wire's tx bytes are.
                           if (EB_TX_DUMPED.compareAndSet(false, true)) {
                             int show = Math.min(160, txBytes.length);
-                            System.out.printf(
-                                "    🔬 EB tx decode failed (%s): %d bytes; hex[0..%d]=%s%n",
-                                notConway.getMessage(),
-                                txBytes.length,
-                                show,
-                                java.util.HexFormat.of()
-                                    .formatHex(java.util.Arrays.copyOf(txBytes, show)));
+                            LOG.log(
+                                System.Logger.Level.INFO,
+                                String.format(
+                                    "    🔬 EB tx decode failed (%s): %d bytes; hex[0..%d]=%s",
+                                    notConway.getMessage(),
+                                    txBytes.length,
+                                    show,
+                                    java.util.HexFormat.of()
+                                        .formatHex(java.util.Arrays.copyOf(txBytes, show))));
                           }
                         }
                       }
-                      System.out.printf(
-                          "    ⊢ EB txs decoded: %d/%d (%d in, %d out, %d lovelace fees)%n",
-                          decoded, txs.txs().size(), ins, outs, fees);
+                      LOG.log(
+                          System.Logger.Level.INFO,
+                          String.format(
+                              "    ⊢ EB txs decoded: %d/%d (%d in, %d out, %d lovelace fees)",
+                              decoded, txs.txs().size(), ins, outs, fees));
                     }
                   }
                 }
