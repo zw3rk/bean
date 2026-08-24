@@ -35,6 +35,10 @@ import java.util.List;
  * @param snapshotUtxo the live UTxO overlay; {@code null} on a pure relay (no UTxO service)
  * @param peers the resolved initial follow set
  * @param producerMode whether this boot forges (--producer)
+ * @param blockValidator the phase-1/phase-2 block validator; {@code null} on the from-genesis path
+ *     (the validators block is guarded by {@code snapshotStateBytes != null})
+ * @param headerMonitor the Praos header monitor; {@code null} on the from-genesis path (same
+ *     guard), or when the network has no known system start
  */
 public record BootProbe(
     ChainDb chainDb,
@@ -42,4 +46,6 @@ public record BootProbe(
     LedgerStateTracker ledgerStateTracker,
     LiveUtxo snapshotUtxo,
     List<String> peers,
-    boolean producerMode) {}
+    boolean producerMode,
+    BlockValidator blockValidator,
+    HeaderMonitor headerMonitor) {}

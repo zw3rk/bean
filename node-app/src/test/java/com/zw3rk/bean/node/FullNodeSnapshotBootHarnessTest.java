@@ -1,0 +1,108 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import java.nio.file.Path;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * The <b>snapshot-path twin</b> of {@link FullNodeBootHarnessTest}: the same deterministic
+ * drive-the-real-boot-to-the-follow-seam harness, but through {@code --snapshot} instead of the
+ * from-genesis path. Together the two tests cover both boot paths {@link FullNodeMain#run} can
+ * take to the seam, so future carves of the validators block (the {@code snapshotStateBytes !=
+ * null} guarded construction of {@link BlockValidator} + {@link HeaderMonitor}) are
+ * harness-verified on both sides: this test pins that the block RUNS with a snapshot (both
+ * validators wired, the full outer-try ledger seed succeeding), while the from-genesis twin pins
+ * that it is SKIPPED without one (both validators null).
+ *
+ * <p>The snapshot is fully <b>synthesized</b> — see {@link SnapshotBootFixture} for the exact CBOR
+ * layout and which green test each section mirrors. {@code --insecure-snapshot} short-circuits
+ * Mithril verification to the unverified selection (a follower on a public magic without pinned
+ * roots is not a protected boot, so no env override is needed); {@code --peers 127.0.0.1:3001} is
+ * never dialed because the hook throws at the seam, strictly before the follow dispatch.
+ */
+final class FullNodeSnapshotBootHarnessTest {
+
+  /**
+   * Thrown by the test's {@link BootHooks} the instant it observes the wired {@link BootProbe}, to
+   * unwind {@link FullNodeMain#run} out of its try-with-resources before the follow dispatch dials
+   * anything. A dedicated type (rather than a generic {@link RuntimeException}) so {@link
+   * org.junit.jupiter.api.Assertions#assertThrows} cannot mistake a genuine boot failure for the
+   * intended unwind. (Same pattern as {@link FullNodeBootHarnessTest}.)
+   */
+  private static final class StopBoot extends RuntimeException {}
+
+  @Test
+  void snapshotBootWiresValidatorsToTheFollowSeam(@TempDir Path dir) throws Exception {
+    Path snap = SnapshotBootFixture.writeSnapshotDir(dir);
+    List<String> configuredPeers = List.of("127.0.0.1:3001");
+    String[] args = {
+      "--network", "preview",
+      "--db-dir", dir.toString(),
+      "--socket", dir.resolve("node.socket").toString(),
+      "--snapshot", snap.toString(),
+      "--insecure-snapshot",
+      "--peers", String.join(",", configuredPeers),
+    };
+
+    BootProbe[] box = new BootProbe[1];
+    BootHooks hook =
+        probe -> {
+          box[0] = probe;
+          throw new StopBoot(); // unwind before the follow dispatch can dial `peers`
+        };
+
+    assertThrows(StopBoot.class, () -> FullNodeMain.run(args, hook));
+
+    BootProbe probe = box[0];
+    assertNotNull(probe, "the hook must observe a BootProbe before run() unwinds");
+    assertNotNull(probe.chainDb(), "the chain store must be opened by the follow seam");
+    assertNotNull(probe.mempool(), "the mempool must be constructed by the follow seam");
+    assertNotNull(
+        probe.snapshotUtxo(),
+        "the snapshot dir carries a `tables` file, so StorageWiring builds the live UTxO overlay"
+            + " from it (RawUtxoBootstrap.fromTables handles the 0-entry map)");
+    assertNotNull(
+        probe.ledgerStateTracker(),
+        "the FULL outer-try snapshot seed (SnapshotLedgerStateFactory.build) must succeed over the"
+            + " synthesized state — this is why the 31-field pparams with tag-30 rationals at 9-11"
+            + " matter: loadRewardParams reads them inside that try, and any throw there degrades"
+            + " the tracker to null");
+    assertNotNull(
+        probe.blockValidator(),
+        "with snapshotStateBytes + snapshotUtxo + rawUtxo all present the validators block runs"
+            + " under the default enforce posture — a null BlockValidator means the guard or the"
+            + " pparams load regressed");
+    assertNotNull(
+        probe.headerMonitor(),
+        "preview has a known system start, so the HeaderMonitor is built from the snapshot's"
+            + " PraosState (loadNonces/loadOcertCounters over the chainDep telescope) — under"
+            + " enforce a build failure is fatal, so null here means the guard regressed");
+    assertEquals(
+        configuredPeers,
+        probe.peers(),
+        "with --ledger-peers unset (target 0) the configured --peers list survives to the seam");
+    assertFalse(probe.producerMode(), "no --producer flag was given");
+  }
+}

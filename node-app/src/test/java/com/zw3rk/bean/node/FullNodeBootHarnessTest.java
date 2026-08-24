@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.InputStream;
@@ -146,5 +147,15 @@ final class FullNodeBootHarnessTest {
         "with --ledger-peers unset (target 0) the configured --peers list is never reassigned to"
             + " a governor sample, so it survives to the seam unchanged");
     assertFalse(probe.producerMode(), "no --producer flag was given");
+    // On the from-genesis path (no --snapshot ⇒ snapshotStateBytes == null) the validators block
+    // in run() is skipped entirely — its guard is `snapshotStateBytes != null && ...` — so both
+    // validators must be null here. The snapshot-path twin (FullNodeSnapshotBootHarnessTest)
+    // asserts the non-null half; together they pin the guard from both sides.
+    assertNull(
+        probe.blockValidator(),
+        "snapshotStateBytes == null skips the validators block — no BlockValidator from genesis");
+    assertNull(
+        probe.headerMonitor(),
+        "snapshotStateBytes == null skips the validators block — no HeaderMonitor from genesis");
   }
 }

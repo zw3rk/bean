@@ -3343,7 +3343,15 @@ public final class FullNodeMain {
       // started. In production this is a no-op (BootHooks.PRODUCTION); a test harness observes the
       // wired components here and unwinds before any peer is dialed. See BootHooks/BootProbe.
       hooks.onWired(
-          new BootProbe(chainDb, mempool, ledgerStateTracker, snapshotUtxo, peers, producerMode));
+          new BootProbe(
+              chainDb,
+              mempool,
+              ledgerStateTracker,
+              snapshotUtxo,
+              peers,
+              producerMode,
+              blockValidator,
+              headerMonitor));
 
       // The follow loop blocks the main thread until shutdown; the N2C server + tx-diffusion run on
       // virtual threads. The shared mempool links a client submit to N2N diffusion. With a snapshot
