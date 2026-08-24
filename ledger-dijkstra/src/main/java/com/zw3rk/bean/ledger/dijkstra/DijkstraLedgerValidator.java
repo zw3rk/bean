@@ -726,9 +726,12 @@ public final class DijkstraLedgerValidator {
    *       subject, exactly as the reference has none.
    * </ul>
    *
-   * <p>{@code validateWrongNetworkWithdrawal} is covered for free: a withdrawal at any level of a
-   * hierarchy is refused outright by {@link #requireNoUncheckedWithdrawals} (#204), so no level here
-   * carries one. {@code validateOutputBootAddrAttrsTooBig} and the Dijkstra-only {@code
+   * <p>{@code validateWrongNetworkWithdrawal} is mirrored inside {@link #requireNetwork} (DRY-6).
+   * It was previously skipped as "covered for free" because every withdrawal was refused outright
+   * by {@link #requireNoUncheckedWithdrawals} — stale since BEAN-AR-20260818-28 ({@code
+   * 43fa6139d}) admitted a <em>parent</em>-level withdrawal via the network-blind drain rule; see
+   * the {@code requireNetwork} javadoc. Sub levels still refuse withdrawals outright (#204).
+   * {@code validateOutputBootAddrAttrsTooBig} and the Dijkstra-only {@code
    * validateBatchCollateral} / {@code validateNoPtrInCollateralReturn} are not implemented on
    * <em>either</em> bean path (the single-level Conway path does not run them either), so they stay
    * out of scope here rather than becoming a sub-tx-only divergence.
@@ -821,10 +824,23 @@ public final class DijkstraLedgerValidator {
   }
 
   /**
-   * Mirror of Conway's {@code requireNetwork} ({@code Shelley.validateWrongNetwork}): every output
-   * address must be on the configured network. The withdrawal half of the Conway rule has no subject
-   * here — a withdrawal at any level is refused by {@link #requireNoUncheckedWithdrawals}. Skipped
-   * when no network is configured.
+   * Mirror of Conway's {@code requireNetwork} ({@code Shelley.validateWrongNetwork} + the {@code
+   * validateWrongNetworkWithdrawal} half): every output address — and every withdrawal reward
+   * account — must be on the configured network. Skipped when no network is configured.
+   *
+   * <p><b>The withdrawal half is live here (DRY-6).</b> It used to be omitted on the grounds that
+   * a withdrawal at any level was refused outright by {@link #requireNoUncheckedWithdrawals} — but
+   * BEAN-AR-20260818-28 ({@code 43fa6139d}) started ADMITTING a <em>parent</em>-level withdrawal
+   * via the drain rule, and the drain rule is network-blind ({@code
+   * Addresses.rewardAccountCredential} reads only the type nibble). Without this loop a parent
+   * withdrawal from a wrong-network reward account (registered credential, exact drain) was
+   * accepted the moment body key 23 was attached, while the identical single-level transaction was
+   * rejected — an accept-what-the-node-rejects divergence (the reference runs {@code
+   * validateWrongNetworkWithdrawal} in the Dijkstra UTXO family too). A sub level still never
+   * carries a withdrawal ({@code requireNoUncheckedWithdrawals} refuses it before this rule runs),
+   * so for sub levels the loop is vacuous. Pinned by {@code
+   * Regression_dry6_wrong_network_withdrawal} and the {@code Phase1RuleMirrorAgreementTest}
+   * withdrawal axis.
    */
   private void requireNetwork(Transaction level) {
     if (networkId < 0) {
@@ -841,6 +857,17 @@ public final class DijkstraLedgerValidator {
                 + ") in tx "
                 + idHex(level.txId()),
             new ConwayApplyTxErr.WrongNetwork(networkId, List.of(output.address())));
+      }
+    }
+    for (byte[] account : level.withdrawalRewardAccounts()) {
+      if (account.length > 0 && (account[0] & 0x0F) != networkId) {
+        throw new ValidationException(
+            "withdrawal reward account on wrong network ("
+                + (account[0] & 0x0F)
+                + " != "
+                + networkId
+                + ") in tx "
+                + idHex(level.txId()));
       }
     }
   }
