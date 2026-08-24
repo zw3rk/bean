@@ -787,3 +787,26 @@ flight); (2) DEF-6b = **DO THE SPLIT** (forgeSlot -> sync-A leadership+KES-check
 + gate | sync-C re-check+evolve+sign+emit, preserving the #133 one-tip-read contract; new
 gate-blocked-while-warmKesKey-proceeds red test; TDD in flight); (3) god-class carving = **KEEP GOING**
 (next run() carves + GOD-2 Mempool safe extractions; scoping in flight).
+
+## UPDATE 30 — owner decisions executed + carving round 2 (commits 78-81)
+- **Zero-pools FAIL-HARD [DONE, 78]**: requireStartedPools throws when a configured producer starts 0
+  pools; per-pool isolation untouched; ProducerWiringZeroPoolsTest 4/0 + ProducerWiringTest 32/0.
+- **DEF-6b SPLIT [DONE, 80, owner-approved]**: forgeSlot = sync-A (leadership+KES check) | unsync B
+  (single tip read + gate; #133 intact) | sync-C (KES re-check + evolve + sign/append/publish). GENUINE
+  red by stash (warmKesKey monitor-blocked / veto-evolves / mid-gate mis-time all fail pre-split; the
+  byte-identical control run passes post-split). Improvements: veto no longer evolves; a mid-gate KES
+  period boundary now REFUSES instead of mis-signing. Full :consensus:test 568/0.
+- **GOD-2 Mempool carves 1-3 [DONE, 79]**: ForgeRetention (T22 lock-free retainForgeable, ~135 ln),
+  MempoolChangeSignal (#197 machinery), evaluatePhase2 (pure phase-2 sub-step). Zero monitor changes;
+  :ledger-conway:test 1310/0.
+- **run() carves 8-11 [DONE, 81]**: buildGovernance (GovernanceWiring record), rebuildFromGenesisCertState,
+  bindLiveLedgerIntoQueries, loadGenesisGovActionLifetime (+ a NEW harness arm pinning the conway-genesis
+  parse: govActionLifetime==30 through to the LedgerState). Harnesses 4/0 + 2/0.
+  **run() 3253 -> 2743 (-510, 11 carves, every one verified).**
+- **INFRA [80]**: the conventions plugin forwards -Dcardano.bean.libsodium.path/libblst.path to every
+  forked test JVM -> the consensus VRF/KES suites (previously un-runnable outside the shell) now run
+  under the bypass. CORRECTION: VRF needs the libsodium-vrf FORK dylib
+  (/nix/store/j2wqg97...-libsodium-vrf-dbb48cc/lib/libsodium.dylib — has crypto_vrf); plain libsodium
+  covers Ed25519 only (the earlier 161-failure and 100-failure runs were this, environmental).
+Remaining open: further GOD-1/GOD-2/run() carving via the loop (next specs: M-deferred Tx record move,
+the Leios Gate-B sub-slices, T1-skipped gated blocks needing new harness configs).
