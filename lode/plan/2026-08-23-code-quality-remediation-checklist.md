@@ -509,3 +509,25 @@ operational.
   harness config where those booleans differ.
 
 This is a multi-session grind, but now DE-RISKED (every carve is boot-verified) and REPEATABLE.
+
+## UPDATE 16 — 4th carve landed; harness coverage boundary identified
+- `wireLedgerStateIntoMempool(LedgerStateTracker, Mempool, BlockValidator)` (#204 wiring, ~28 ln, void,
+  distinct-typed) — commit 42, harness GREEN. run() 3253 -> 3172 (4 carves: mempool, bootGuards,
+  snapshot, ledger-wiring).
+- **Harness coverage boundary (important for whoever continues):** the current harness boots the
+  FROM-GENESIS path (magic-164 — the LIVE musashi producer's path). It therefore does NOT execute the
+  `snapshotStateBytes != null` blocks — the biggest high-ratio carves (the validators block ~150 ln ->
+  BlockValidator+HeaderMonitor at FullNodeMain:545, the ledger-checkpoint block :687, HeaderMonitor
+  construction). To carve those safely, ADD A SNAPSHOT-PATH HARNESS CONFIG first (a 2nd @Test booting
+  with a --snapshot fixture). That fixture is non-trivial to synthesize (run()'s snapshot path needs a
+  ledger-state blob that SnapshotLoader.loadProtocolParams + loadNonces + buildLedgerStateTracker parse;
+  the recovery test's minimal openChainDb blob is insufficient) and we do not commit real snapshots —
+  so this is the next real infrastructure task, deferred here rather than done blind.
+- **Residual boot-path operational printfs to fold into the logging migration** (missed in the first
+  pass, which scoped out structured-CLI printf): FullNodeMain:~1302 (govSeed, System.out.printf),
+  :~1470 (LEIOS legacy EB closure, System.err.printf), :~1529 (#119 from-genesis nonce, System.out.printf).
+  Low-risk (the seam routes out/err the same way) but needs per-site format preservation like the
+  ForgeLoop/HeaderValidator migration.
+- The from-genesis residue is mostly orchestration glue + lambda-heavy conditional blocks (cert-state
+  replay closures, producer-gated nonce) — lower extraction value + higher care; carve fresh, not at
+  session-tail.
