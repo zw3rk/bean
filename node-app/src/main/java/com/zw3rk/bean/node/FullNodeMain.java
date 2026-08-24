@@ -329,20 +329,7 @@ public final class FullNodeMain {
    * main()}.
    */
   static void run(String[] args, BootHooks hooks) throws Exception {
-    // F1 backstop: no thread should die silently. Per-protocol responders end cleanly on their own
-    // (see Responders.endOnViolation), but a default handler guarantees that ANY unexpected
-    // uncaught exception on ANY thread — a virtual mini-protocol thread, an accept loop — is at
-    // least logged rather than vanishing without a trace.
-    Thread.setDefaultUncaughtExceptionHandler(
-        (t, e) ->
-            System.err.printf(
-                "[uncaught] thread %s died: %s%n",
-                t.getName(),
-                e.getMessage() != null
-                    ? e.getClass().getName() + ": " + e.getMessage()
-                    : e.toString()));
-    NativeCrypto
-        .requireLibsodiumEd25519(); // match cardano-node's Ed25519 accept set (CRY-1/POOLCRY-1)
+    installBootGuards();
     NodeConfig cfg = NodeConfig.parse(args);
     String network = cfg.network();
     Path socket = cfg.socket();
@@ -456,19 +443,14 @@ public final class FullNodeMain {
       Files.createDirectories(socket.getParent());
     }
 
-    MithrilSnapshotVerification.VerificationPolicy snapshotVerificationPolicy =
-        NodeBootstrap.snapshotVerificationPolicy(
-            producerMode,
-            target.magic(),
-            insecureSnapshot,
-            NodeConfig.isEnvTrue(System.getenv("BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT")),
-            enforcePinnedSnapshotRoots);
     SnapshotBundleLoader.Bundle snap =
-        NodeBootstrap.loadSnapshotBundle(
+        loadVerifiedSnapshot(
+            producerMode,
+            target,
+            insecureSnapshot,
+            enforcePinnedSnapshotRoots,
             snapshotState,
-            ancillaryVkey,
-            snapshotVerificationPolicy,
-            NodeBootstrap.pinnedSnapshotNetwork(target.magic(), enforcePinnedSnapshotRoots));
+            ancillaryVkey);
     byte[] snapshotStateBytes = snap.stateBytes();
     Point snapshotPoint = snap.point();
     Path tablesFile = snap.tablesFile();
@@ -3544,6 +3526,57 @@ public final class FullNodeMain {
                 .build());
       }
     }
+  }
+
+  /**
+   * Resolve the snapshot verification policy and load the verified snapshot bundle. Extracted
+   * verbatim from the boot sequence (GOD-2); behaviour-identical. Parameters are in the same order as
+   * the single call site, and each is used in its original position, so the extraction introduces no
+   * argument transposition.
+   */
+  private static SnapshotBundleLoader.Bundle loadVerifiedSnapshot(
+      boolean producerMode,
+      NetworkTarget target,
+      boolean insecureSnapshot,
+      boolean enforcePinnedSnapshotRoots,
+      Path snapshotState,
+      Path ancillaryVkey)
+      throws Exception {
+    MithrilSnapshotVerification.VerificationPolicy snapshotVerificationPolicy =
+        NodeBootstrap.snapshotVerificationPolicy(
+            producerMode,
+            target.magic(),
+            insecureSnapshot,
+            NodeConfig.isEnvTrue(System.getenv("BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT")),
+            enforcePinnedSnapshotRoots);
+    return NodeBootstrap.loadSnapshotBundle(
+        snapshotState,
+        ancillaryVkey,
+        snapshotVerificationPolicy,
+        NodeBootstrap.pinnedSnapshotNetwork(target.magic(), enforcePinnedSnapshotRoots));
+  }
+
+  /**
+   * Fail-loud boot guards installed before any config is parsed: a default uncaught-exception handler
+   * (F1 — no thread dies silently) and the libsodium Ed25519 requirement (CRY-1/POOLCRY-1 — refuse to
+   * run on the BouncyCastle accept set). Extracted verbatim from the boot sequence (GOD-2);
+   * behaviour-identical.
+   */
+  private static void installBootGuards() {
+    // F1 backstop: no thread should die silently. Per-protocol responders end cleanly on their own
+    // (see Responders.endOnViolation), but a default handler guarantees that ANY unexpected
+    // uncaught exception on ANY thread — a virtual mini-protocol thread, an accept loop — is at
+    // least logged rather than vanishing without a trace.
+    Thread.setDefaultUncaughtExceptionHandler(
+        (t, e) ->
+            System.err.printf(
+                "[uncaught] thread %s died: %s%n",
+                t.getName(),
+                e.getMessage() != null
+                    ? e.getClass().getName() + ": " + e.getMessage()
+                    : e.toString()));
+    NativeCrypto
+        .requireLibsodiumEd25519(); // match cardano-node's Ed25519 accept set (CRY-1/POOLCRY-1)
   }
 
   /**
