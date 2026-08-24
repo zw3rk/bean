@@ -47,6 +47,9 @@ import java.util.Optional;
  */
 public final class LeadershipScheduleEmitter {
 
+  private static final System.Logger LOG =
+      System.getLogger(LeadershipScheduleEmitter.class.getName());
+
   private static final HexFormat HEX = HexFormat.of();
   private static final DateTimeFormatter ICAL_UTC =
       DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
@@ -190,10 +193,12 @@ public final class LeadershipScheduleEmitter {
     List<Path> poolDirs = keyDirs.stream().filter(Files::isDirectory).toList();
     Optional<PoolDistribution> distribution = sigmaSource.poolDistributionForEpoch(targetEpoch);
     if (!poolDirs.isEmpty() && distribution.isEmpty()) {
-      System.out.printf(
-          "📅 epoch %d: leadership schedule withheld — σ not yet available"
-              + " (stake distribution unavailable for this epoch)%n",
-          targetEpoch);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "📅 epoch %d: leadership schedule withheld — σ not yet available"
+                  + " (stake distribution unavailable for this epoch)",
+              targetEpoch));
       return Result.WITHHELD_SIGMA_UNAVAILABLE;
     }
     PoolDistribution pd = distribution.orElse(null); // non-null whenever poolDirs is non-empty
@@ -208,9 +213,11 @@ public final class LeadershipScheduleEmitter {
       if (sigma.numerator().signum() == 0) {
         // Genuine σ=0: the pool is absent from an AVAILABLE distribution (no active stake), so it
         // leads no slots. Distinct from the unavailable-distribution case, which deferred above.
-        System.out.printf(
-            "📅 epoch %d: %s (%s…) σ=0 → 0 leader slots%n",
-            targetEpoch, pool, poolId.substring(0, 12));
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "📅 epoch %d: %s (%s…) σ=0 → 0 leader slots",
+                targetEpoch, pool, poolId.substring(0, 12)));
         continue;
       }
       List<Long> slots = new ArrayList<>();
@@ -222,17 +229,21 @@ public final class LeadershipScheduleEmitter {
           slots.add(slot);
         }
       }
-      System.out.printf(
-          "📅 epoch %d: %s (%s…) → %d leader slot(s): %s%n",
-          targetEpoch, pool, poolId.substring(0, 12), slots.size(), slots);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "📅 epoch %d: %s (%s…) → %d leader slot(s): %s",
+              targetEpoch, pool, poolId.substring(0, 12), slots.size(), slots));
       leaders.add(new PoolLeaders(pool, poolId, slots));
       totalSlots += slots.size();
     }
 
     Files.writeString(icalOut, buildIcal(targetEpoch, leaders, systemStart));
-    System.out.printf(
-        "📅 wrote leadership iCalendar for epoch %d (%d leader slot(s)): %s%n",
-        targetEpoch, totalSlots, icalOut.toAbsolutePath());
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "📅 wrote leadership iCalendar for epoch %d (%d leader slot(s)): %s",
+            targetEpoch, totalSlots, icalOut.toAbsolutePath()));
     return Result.EMITTED;
   }
 

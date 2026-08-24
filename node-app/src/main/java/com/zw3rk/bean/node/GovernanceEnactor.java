@@ -192,13 +192,15 @@ public final class GovernanceEnactor implements BlockSink {
     if (!Arrays.equals(outcome.pparams(), before)) {
       enact.accept(targetEpoch, outcome.pparams());
       govRelation = outcome.enacted();
-      System.out.printf(
-          "⚖️  governance enactment at epoch %d: enacted %d action(s), served protocol version now"
-              + " %d.%d%n",
-          targetEpoch,
-          outcome.enactedIds().size(),
-          Enact.protocolVersionOf(outcome.pparams()).major(),
-          Enact.protocolVersionOf(outcome.pparams()).minor());
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "⚖️  governance enactment at epoch %d: enacted %d action(s), served protocol version"
+                  + " now %d.%d",
+              targetEpoch,
+              outcome.enactedIds().size(),
+              Enact.protocolVersionOf(outcome.pparams()).major(),
+              Enact.protocolVersionOf(outcome.pparams()).minor()));
     }
   }
 

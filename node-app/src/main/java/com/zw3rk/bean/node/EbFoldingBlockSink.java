@@ -521,14 +521,16 @@ public final class EbFoldingBlockSink implements BlockSink {
       LeiosEbReuseSet.Unseen unseen = reuse.unseen(closure);
       List<byte[]> toApply = unseen.closure();
       if (toApply.size() != closure.size()) {
-        System.out.printf(
-            "🌿 Leios reuse: certified EB %s (announce slot %d) re-references %d of %d transaction(s)"
-                + " already applied — folding %d%n",
-            shortHex(parent.ebHash()),
-            parent.announceSlot(),
-            closure.size() - toApply.size(),
-            closure.size(),
-            toApply.size());
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "🌿 Leios reuse: certified EB %s (announce slot %d) re-references %d of %d"
+                    + " transaction(s) already applied — folding %d",
+                shortHex(parent.ebHash()),
+                parent.announceSlot(),
+                closure.size() - toApply.size(),
+                closure.size(),
+                toApply.size()));
       }
       long frontier = durableSettledFrontier.getAsLong();
       if (point.slot() <= frontier) {
@@ -537,10 +539,13 @@ public final class EbFoldingBlockSink implements BlockSink {
         // the first skip of a run and then a periodic sample — always naming the frontier value.
         long n = frontierSkips.incrementAndGet();
         if (n == 1 || n % FRONTIER_SKIP_LOG_EVERY == 0) {
-          System.out.printf(
-              "🧊 Leios Gate B SKIPPED for cert block %s (slot %d) — at/below the durable settled"
-                  + " frontier %d (#131 realign: already folded on this chain); skip #%d%n",
-              shortHex(point.hash()), point.slot(), frontier, n);
+          LOG.log(
+              System.Logger.Level.INFO,
+              String.format(
+                  "🧊 Leios Gate B SKIPPED for cert block %s (slot %d) — at/below the durable"
+                      + " settled frontier %d (#131 realign: already folded on this chain); skip"
+                      + " #%d",
+                  shortHex(point.hash()), point.slot(), frontier, n));
         }
         // On the CERTIFICATE's authority, like every other route that folds a certified closure.
         // Skipping Gate B does not make the closure bean's own: it is still quorum-certified, and
@@ -777,11 +782,13 @@ public final class EbFoldingBlockSink implements BlockSink {
     long n =
         divergence.record(LeiosClosureDivergence.Kind.UNOBTAINABLE, point, ebHash, what);
     if (n == 1 || (n > 0 && n % DIVERGENCE_LOG_EVERY == 0)) {
-      System.err.printf(
-          "⚠️ LEIOS CLOSURE UNOBTAINABLE (#%d): cert block %s (slot %d) %s — applying BODY-ONLY and"
-              + " CONTINUING the fold; the local state does NOT match the canonical ledger for this"
-              + " EB. A refold with the closure available is required to converge.%n",
-          n, shortHex(point.hash()), point.slot(), what);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚠️ LEIOS CLOSURE UNOBTAINABLE (#%d): cert block %s (slot %d) %s — applying BODY-ONLY"
+                  + " and CONTINUING the fold; the local state does NOT match the canonical ledger"
+                  + " for this EB. A refold with the closure available is required to converge.",
+              n, shortHex(point.hash()), point.slot(), what));
     }
     delegate.applyBlock(point, rawBlock);
   }
@@ -852,12 +859,15 @@ public final class EbFoldingBlockSink implements BlockSink {
         divergence.record(
             LeiosClosureDivergence.Kind.DISAGREEMENT, point, parent.ebHash(), reason);
     if (n == 1 || (n > 0 && n % DIVERGENCE_LOG_EVERY == 0)) {
-      System.err.printf(
-          "⚠️ LEIOS GATE-B DISAGREEMENT (#%d): cert block %s (slot %d) / EB %s — %s [%s]. The"
-              + " closure is CERTIFIED by a network quorum, so it WAS FOLDED on the certificate's"
-              + " authority; bean's local verdict is recorded, not enforced. Investigate bean's"
-              + " phase-1 — a real disagreement here is a bean bug or a hostile net.%n",
-          n, shortHex(point.hash()), point.slot(), shortHex(parent.ebHash()), what, reason);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚠️ LEIOS GATE-B DISAGREEMENT (#%d): cert block %s (slot %d) / EB %s — %s [%s]. The"
+                  + " closure is CERTIFIED by a network quorum, so it WAS FOLDED on the"
+                  + " certificate's authority; bean's local verdict is recorded, not enforced."
+                  + " Investigate bean's phase-1 — a real disagreement here is a bean bug or a"
+                  + " hostile net.",
+              n, shortHex(point.hash()), point.slot(), shortHex(parent.ebHash()), what, reason));
     }
   }
 
@@ -905,19 +915,21 @@ public final class EbFoldingBlockSink implements BlockSink {
       throw new LeiosCertRbParkedException(parkMessage);
     }
     if (decision.firstTransition()) {
-      System.err.printf(
-          "⚠️ LEIOS ENFORCE PARK → CONVERGE after %d ms / %d park attempt(s) (window %d ms) — cert"
-              + " block %s (slot %d) / EB %s persistently fails bean's phase-1 [%s]; the park cannot"
-              + " be permanent, so the CERTIFIED closure is now folded on the certificate's"
-              + " authority. Degrading to a body-only fold here would have ended enforce in the"
-              + " same silent divergence monitor had, two minutes later.%n",
-          decision.elapsedMillis(),
-          decision.attempts(),
-          parkFallback.windowMillis(),
-          shortHex(point.hash()),
-          point.slot(),
-          shortHex(parent.ebHash()),
-          reason);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚠️ LEIOS ENFORCE PARK → CONVERGE after %d ms / %d park attempt(s) (window %d ms) —"
+                  + " cert block %s (slot %d) / EB %s persistently fails bean's phase-1 [%s]; the"
+                  + " park cannot be permanent, so the CERTIFIED closure is now folded on the"
+                  + " certificate's authority. Degrading to a body-only fold here would have ended"
+                  + " enforce in the same silent divergence monitor had, two minutes later.",
+              decision.elapsedMillis(),
+              decision.attempts(),
+              parkFallback.windowMillis(),
+              shortHex(point.hash()),
+              point.slot(),
+              shortHex(parent.ebHash()),
+              reason));
     }
     // Degrade toward CONVERGENCE for this CertRB: fold the certified closure and continue.
     foldOnCertificate(

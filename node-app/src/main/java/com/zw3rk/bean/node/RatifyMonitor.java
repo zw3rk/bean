@@ -237,14 +237,16 @@ public final class RatifyMonitor implements BlockSink {
       RatifyLoop.Outcome outcome = candidateForEpoch(epoch);
       relation = outcome.enacted(); // thread the monitor's own enacted chain forward
       var pv = Enact.protocolVersionOf(outcome.pparams());
-      System.out.printf(
-          "🔬 RATIFY-monitor epoch %d (HE-B1): candidate enacts %d"
-              + " action(s), candidate protocol version %d.%d, candidate pparams %s%n",
-          epoch,
-          outcome.enactedIds().size(),
-          pv.major(),
-          pv.minor(),
-          HexFormat.of().formatHex(outcome.pparams()));
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🔬 RATIFY-monitor epoch %d (HE-B1): candidate enacts %d"
+                  + " action(s), candidate protocol version %d.%d, candidate pparams %s",
+              epoch,
+              outcome.enactedIds().size(),
+              pv.major(),
+              pv.minor(),
+              HexFormat.of().formatHex(outcome.pparams())));
       // HE-B1 flip hook (default no-op = monitor-only): when the operator has enabled the
       // soak-verified recurring enactment, apply the candidate pparams to the served state.
       enact.accept(epoch, outcome.pparams());

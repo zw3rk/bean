@@ -78,6 +78,9 @@ import java.util.Optional;
  */
 public final class FromGenesisCertStateReplay {
 
+  private static final System.Logger LOG =
+      System.getLogger(FromGenesisCertStateReplay.class.getName());
+
   /**
    * Emit a progress line every this many folded blocks (a long replay is ~10^5 Dijkstra blocks).
    */
@@ -144,9 +147,11 @@ public final class FromGenesisCertStateReplay {
     if (total == 0) {
       return 0L; // cold from-genesis boot: nothing to replay; the live follow builds forward
     }
-    System.out.printf(
-        "↻ from-genesis: rebuilding CertState from the local chain (%d block(s) → tracker)…%n",
-        total);
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "↻ from-genesis: rebuilding CertState from the local chain (%d block(s) → tracker)…",
+            total));
     long folded = 0L;
     // WP7: drive the replay through the SAME certification-gated fold decorator the live follow
     // uses — an EB's txs apply ONLY at the direct-child CertRB (closure then the empty cert
@@ -176,16 +181,20 @@ public final class FromGenesisCertStateReplay {
       certGated.applyBlock(point, b.body());
       folded++;
       if (folded % PROGRESS_EVERY == 0) {
-        System.out.printf(
-            "↻ from-genesis: rebuilding CertState from the local chain: %d/%d block(s)…%n",
-            folded, total);
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "↻ from-genesis: rebuilding CertState from the local chain: %d/%d block(s)…",
+                folded, total));
       }
       cursor = chainDb.atNumber(b.blockNo() + 1);
     }
-    System.out.printf(
-        "✓ from-genesis: CertState rebuilt from %d local block(s) — the follow now resumes from the"
-            + " tip with pools/σ reflecting full history%n",
-        folded);
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "✓ from-genesis: CertState rebuilt from %d local block(s) — the follow now resumes"
+                + " from the tip with pools/σ reflecting full history",
+            folded));
     return folded;
   }
 }

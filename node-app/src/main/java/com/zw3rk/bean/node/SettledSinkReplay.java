@@ -88,6 +88,8 @@ import java.util.Optional;
  */
 public final class SettledSinkReplay {
 
+  private static final System.Logger LOG = System.getLogger(SettledSinkReplay.class.getName());
+
   /** Emit a progress line every this many folded blocks (a mainnet residue is ~10^3–10^4 blocks). */
   private static final long PROGRESS_EVERY = 20_000L;
 
@@ -134,11 +136,13 @@ public final class SettledSinkReplay {
       StoredBlock b = cursor.get();
       if (b.slotNo() > resumeFrom.slot()) {
         if (!announced) {
-          System.out.printf(
-              "↻ fast-restart: replaying the local settled chain [slot %d → tip] into the live"
-                  + " UTxO/σ (up to %d block(s) on disk) — no network re-follow of the settled"
-                  + " residue (#157 fresh-fold, from disk)%n",
-              resumeFrom.slot(), total);
+          LOG.log(
+              System.Logger.Level.INFO,
+              String.format(
+                  "↻ fast-restart: replaying the local settled chain [slot %d → tip] into the live"
+                      + " UTxO/σ (up to %d block(s) on disk) — no network re-follow of the settled"
+                      + " residue (#157 fresh-fold, from disk)",
+                  resumeFrom.slot(), total));
           announced = true;
         }
         try {
@@ -148,30 +152,36 @@ public final class SettledSinkReplay {
           sink.applyBlock(new LedgerPoint(b.slotNo(), b.hash()), b.body());
           folded++;
           if (folded % PROGRESS_EVERY == 0) {
-            System.out.printf(
-                "↻ fast-restart: replayed %d local settled block(s) (at slot %d)…%n",
-                folded, b.slotNo());
+            LOG.log(
+                System.Logger.Level.INFO,
+                String.format(
+                    "↻ fast-restart: replayed %d local settled block(s) (at slot %d)…",
+                    folded, b.slotNo()));
           }
         } catch (RuntimeException applyFailed) {
           // A settled block failed to re-fold — never wedge the boot. Stop here; the sink is left at
           // the last good point (the composite sink rolls the failed block back), and the network
           // follow resumes FORWARD from there — still far ahead of the snapshot, degrading to the
           // prior network re-follow only for the residual tail.
-          System.err.printf(
-              "⚠ fast-restart: local replay stopped at slot %d after %d block(s) — the follow"
-                  + " resumes forward from here: %s%n",
-              b.slotNo(), folded, applyFailed);
+          LOG.log(
+              System.Logger.Level.WARNING,
+              String.format(
+                  "⚠ fast-restart: local replay stopped at slot %d after %d block(s) — the follow"
+                      + " resumes forward from here: %s",
+                  b.slotNo(), folded, applyFailed));
           break;
         }
       }
       cursor = chainDb.atNumber(b.blockNo() + 1);
     }
     if (folded > 0) {
-      System.out.printf(
-          "✓ fast-restart: advanced the live UTxO/σ by %d local settled block(s) to slot %s — the"
-              + " follow resumes at the tip, fetching only the volatile tail%n",
-          folded,
-          sink.appliedPoint().map(p -> Long.toString(p.slot())).orElse("<tip>"));
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "✓ fast-restart: advanced the live UTxO/σ by %d local settled block(s) to slot %s —"
+                  + " the follow resumes at the tip, fetching only the volatile tail",
+              folded,
+              sink.appliedPoint().map(p -> Long.toString(p.slot())).orElse("<tip>")));
     }
     return folded;
   }

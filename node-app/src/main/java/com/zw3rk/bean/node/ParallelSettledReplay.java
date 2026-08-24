@@ -72,6 +72,8 @@ import java.util.concurrent.ForkJoinPool;
  */
 public final class ParallelSettledReplay {
 
+  private static final System.Logger LOG = System.getLogger(ParallelSettledReplay.class.getName());
+
   /** Emit a progress line every this many folded blocks (a mainnet residue is ~10^3–10^4 blocks). */
   private static final long PROGRESS_EVERY = 20_000L;
 
@@ -133,11 +135,14 @@ public final class ParallelSettledReplay {
         // (an older snapshot's residue), matching SettledSinkReplay.
         if (b.slotNo() > resumeFrom.slot()) {
           if (!announced) {
-            System.out.printf(
-                "↻ fast-restart (parallel): replaying the local settled chain [slot %d → tip] into"
-                    + " the live UTxO/σ (up to %d block(s) on disk) across %d decode thread(s) — no"
-                    + " network re-follow of the settled residue (#157 fresh-fold, from disk)%n",
-                resumeFrom.slot(), total, decodeParallelism());
+            LOG.log(
+                System.Logger.Level.INFO,
+                String.format(
+                    "↻ fast-restart (parallel): replaying the local settled chain [slot %d → tip]"
+                        + " into the live UTxO/σ (up to %d block(s) on disk) across %d decode"
+                        + " thread(s) — no network re-follow of the settled residue (#157"
+                        + " fresh-fold, from disk)",
+                    resumeFrom.slot(), total, decodeParallelism()));
             announced = true;
           }
           batch.add(b);
@@ -150,9 +155,12 @@ public final class ParallelSettledReplay {
               return reportStop(sink, folded);
             }
             if (folded / PROGRESS_EVERY > before / PROGRESS_EVERY) {
-              System.out.printf(
-                  "↻ fast-restart (parallel): replayed %d local settled block(s) (at slot %d)…%n",
-                  folded, b.slotNo());
+              LOG.log(
+                  System.Logger.Level.INFO,
+                  String.format(
+                      "↻ fast-restart (parallel): replayed %d local settled block(s) (at slot"
+                          + " %d)…",
+                      folded, b.slotNo()));
             }
           }
         }
@@ -169,11 +177,13 @@ public final class ParallelSettledReplay {
       pool.shutdown();
     }
     if (folded > 0) {
-      System.out.printf(
-          "✓ fast-restart (parallel): advanced the live UTxO/σ by %d local settled block(s) to slot"
-              + " %s — the follow resumes at the tip, fetching only the volatile tail%n",
-          folded,
-          sink.appliedPoint().map(p -> Long.toString(p.slot())).orElse("<tip>"));
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "✓ fast-restart (parallel): advanced the live UTxO/σ by %d local settled block(s) to"
+                  + " slot %s — the follow resumes at the tip, fetching only the volatile tail",
+              folded,
+              sink.appliedPoint().map(p -> Long.toString(p.slot())).orElse("<tip>")));
     }
     return folded;
   }
@@ -195,10 +205,12 @@ public final class ParallelSettledReplay {
         sink.applyDecoded(pre);
         applied++;
       } catch (RuntimeException applyFailed) {
-        System.err.printf(
-            "⚠ fast-restart (parallel): local replay stopped at slot %d after %d block(s) in this"
-                + " batch — the follow resumes forward from here: %s%n",
-            pre.point().slot(), applied, applyFailed);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "⚠ fast-restart (parallel): local replay stopped at slot %d after %d block(s) in"
+                    + " this batch — the follow resumes forward from here: %s",
+                pre.point().slot(), applied, applyFailed));
         return new BatchOutcome(applied, true);
       }
     }
@@ -257,10 +269,12 @@ public final class ParallelSettledReplay {
 
   /** Log the final tip after a stop-on-failure and return the clean-folded count. */
   private static long reportStop(BlockSink sink, long folded) {
-    System.out.printf(
-        "✓ fast-restart (parallel): advanced the live UTxO/σ by %d local settled block(s) to slot"
-            + " %s before stopping — the follow resumes forward from here%n",
-        folded, sink.appliedPoint().map(p -> Long.toString(p.slot())).orElse("<tip>"));
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "✓ fast-restart (parallel): advanced the live UTxO/σ by %d local settled block(s) to"
+                + " slot %s before stopping — the follow resumes forward from here",
+            folded, sink.appliedPoint().map(p -> Long.toString(p.slot())).orElse("<tip>")));
     return folded;
   }
 }

@@ -97,24 +97,30 @@ public record RelayEgressAuth(byte[] authSecret, RelayAuthCert cert) {
       // cert
       // (unchecked, from decode()) must ALL fail open here — the cert gates only relay egress, so
       // none of them may crash-loop the whole producer. Name the reason, skip egress, stay up.
-      System.err.printf(
-          "🔐 [relay-auth] ALARM: cannot load relay egress auth (skey=%s cert=%s): %s — SKIPPING"
-              + " all relay egress; forging + follow + N2C stay up (RELAY-4)%n",
-          skeyPath, certPath, failed);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "🔐 [relay-auth] ALARM: cannot load relay egress auth (skey=%s cert=%s): %s —"
+                  + " SKIPPING all relay egress; forging + follow + N2C stay up (RELAY-4)",
+              skeyPath, certPath, failed));
       return Optional.empty();
     }
     // Happy path: name the cert version + magic + expiry at boot, so a v1/v2 or wrong-net mismatch
     // is a greppable startup line rather than a netstat hunt. decode() rejected the legacy v1
     // (arity-3) cert above, so a cert here is always the v2 (arity-5) wire form; the load-bearing
     // check is that its networkMagic matches the net we are dialing for.
-    System.out.printf(
-        "🔐 [relay-auth] cert v2 (arity-5) magic=%d expiresAt=%s counter=%d%n",
-        cert.networkMagic(), Instant.ofEpochSecond(cert.expiresAtEpochSecond()), cert.counter());
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "🔐 [relay-auth] cert v2 (arity-5) magic=%d expiresAt=%s counter=%d",
+            cert.networkMagic(), Instant.ofEpochSecond(cert.expiresAtEpochSecond()), cert.counter()));
     if (cert.networkMagic() != networkMagic) {
-      System.err.printf(
-          "🔐 [relay-auth] ⚠ cert magic %d != this node's network magic %d — the relay will REJECT"
-              + " this cert; re-mint a v2 cert for magic %d%n",
-          cert.networkMagic(), networkMagic, networkMagic);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "🔐 [relay-auth] ⚠ cert magic %d != this node's network magic %d — the relay will"
+                  + " REJECT this cert; re-mint a v2 cert for magic %d",
+              cert.networkMagic(), networkMagic, networkMagic));
     }
     // An expired cert is the SAME operator error as a wrong magic — the relay rejects the dial-in
     // and egress silently stops — so it gets the same loud treatment. The boot line above already
@@ -128,20 +134,24 @@ public record RelayEgressAuth(byte[] authSecret, RelayAuthCert cert) {
     // egress into a dead producer.
     long secondsLeft = cert.expiresAtEpochSecond() - Instant.now().getEpochSecond();
     if (secondsLeft <= 0) {
-      System.err.printf(
-          "🔐 [relay-auth] ⚠ cert EXPIRED %s (%d day(s) ago) — the relay will REJECT this cert and"
-              + " relay egress is DEAD; re-mint with counter > %d (see the relay-auth-keygen"
-              + " runbook)%n",
-          Instant.ofEpochSecond(cert.expiresAtEpochSecond()),
-          Duration.ofSeconds(-secondsLeft).toDays(),
-          cert.counter());
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "🔐 [relay-auth] ⚠ cert EXPIRED %s (%d day(s) ago) — the relay will REJECT this cert"
+                  + " and relay egress is DEAD; re-mint with counter > %d (see the"
+                  + " relay-auth-keygen runbook)",
+              Instant.ofEpochSecond(cert.expiresAtEpochSecond()),
+              Duration.ofSeconds(-secondsLeft).toDays(),
+              cert.counter()));
     } else if (secondsLeft <= EXPIRY_WARNING_WINDOW.toSeconds()) {
-      System.err.printf(
-          "🔐 [relay-auth] ⚠ cert expires in %d day(s) (%s) — rotate BEFORE then or relay egress"
-              + " stops silently; re-mint with counter > %d%n",
-          Duration.ofSeconds(secondsLeft).toDays(),
-          Instant.ofEpochSecond(cert.expiresAtEpochSecond()),
-          cert.counter());
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "🔐 [relay-auth] ⚠ cert expires in %d day(s) (%s) — rotate BEFORE then or relay"
+                  + " egress stops silently; re-mint with counter > %d",
+              Duration.ofSeconds(secondsLeft).toDays(),
+              Instant.ofEpochSecond(cert.expiresAtEpochSecond()),
+              cert.counter()));
     }
     return Optional.of(new RelayEgressAuth(authSecret, cert));
   }

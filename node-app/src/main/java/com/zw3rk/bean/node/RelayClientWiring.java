@@ -132,12 +132,16 @@ final class RelayClientWiring {
                             // SW-2 (#172): push each forged block over this authenticated duplex
                             // (flag-gated).
                             pushSource)));
-        System.out.printf("📤 topology (i): dialing relay %s — serving our chain%n", relay);
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format("📤 topology (i): dialing relay %s — serving our chain", relay));
       } catch (RuntimeException badRelay) {
-        System.err.printf(
-            "🔐 [relay-auth] ALARM: skipping relay egress to %s: %s — other relays + the node stay"
-                + " up (RELAY-4)%n",
-            relay, badRelay);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "🔐 [relay-auth] ALARM: skipping relay egress to %s: %s — other relays + the node"
+                    + " stay up (RELAY-4)",
+                relay, badRelay));
       }
     }
   }
@@ -155,10 +159,12 @@ final class RelayClientWiring {
         .name("relay-producer-health-gate")
         .start(
             () -> {
-              System.out.printf(
-                  "🩺 [relay-gate] waiting up to %ds for relay fan-out(s) %s to carry the producer"
-                      + " tip%n",
-                  timeoutSeconds, cfg.relayHealth());
+              LOG.log(
+                  System.Logger.Level.INFO,
+                  String.format(
+                      "🩺 [relay-gate] waiting up to %ds for relay fan-out(s) %s to carry the"
+                          + " producer tip",
+                      timeoutSeconds, cfg.relayHealth()));
               RelayProducerHealthGate.Verdict verdict =
                   RelayProducerHealthGate.waitForHealthy(
                       cfg.relayHealth(),

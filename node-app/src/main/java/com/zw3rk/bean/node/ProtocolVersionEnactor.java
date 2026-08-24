@@ -93,10 +93,12 @@ public final class ProtocolVersionEnactor implements BlockSink {
     long enactedMajor = Enact.protocolVersionOf(served).major();
     if (newMajor > enactedMajor && !loggedSignal) {
       loggedSignal = true;
-      System.out.printf(
-          "[pvenact] headers signal protocol major %d (enacted %d) — hard-fork signalling; the"
-              + " served version follows GOVERNANCE enactment, not the header%n",
-          newMajor, enactedMajor);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "[pvenact] headers signal protocol major %d (enacted %d) — hard-fork signalling; the"
+                  + " served version follows GOVERNANCE enactment, not the header",
+              newMajor, enactedMajor));
     }
   }
 
