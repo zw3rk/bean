@@ -140,6 +140,14 @@ tasks.test {
     // segments) from outside the repo — the bytes are never committed. Forward the pointer so the
     // test can find it; without it the test self-skips.
     System.getProperty("bean.evidence.dir")?.let { systemProperty("bean.evidence.dir", it) }
+    // The boot-harness tests boot the REAL node, which calls NativeCrypto.requireLibsodiumEd25519()
+    // exactly as production does. Ed25519 latches its verification backend on FIRST USE and then
+    // refuses to swap it (CRY-1), and the default backend is the BouncyCastle lambda — so whichever
+    // test in this shared JVM verifies a signature first latches BouncyCastle, and the later boot
+    // cannot install libsodium. That made the harness pass alone and fail in the full suite purely
+    // on class order. They run in their own JVM instead: see the bootHarnessTest task below, which
+    // `check` depends on, so this splits the JVM without dropping the coverage.
+    filter { excludeTestsMatching("*BootHarnessTest") }
 }
 
 // σ-7 (task #33): the self-frozen-σ measurements against node-1's own settled ledger-checkpoint and
@@ -174,6 +182,26 @@ tasks.register<Test>("sigma7Measurement") {
     }
     outputs.upToDateWhen { false }
 }
+
+// Boot-harness isolation (see the exclude in tasks.test above): booting the real node installs the
+// libsodium Ed25519 backend, which only succeeds while nothing has verified yet in this JVM. A
+// dedicated JVM makes that precondition true regardless of what the other 2300+ unit tests do.
+tasks.register<Test>("bootHarnessTest") {
+    group = "verification"
+    description = "Boot FullNodeMain to the follow seam in a dedicated JVM (Ed25519 latch isolation)."
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    useJUnitPlatform()
+    filter { includeTestsMatching("*BootHarnessTest") }
+    // Same daemon-vs-forked-JVM gotcha as tasks.test: forward the native paths the boot needs.
+    listOf(
+            "cardano.bean.libsodium.path",
+            "cardano.bean.libblst.path",
+            "cardano.bean.libed25519batch.path")
+        .forEach { p -> System.getProperty(p)?.let { systemProperty(p, it) } }
+}
+tasks.named("check") { dependsOn("bootHarnessTest") }
 
 tasks.named<Test>("integrationTest") {
     // Same daemon-vs-forked-JVM gotcha as tasks.test above: forward the live-cardano-cli
