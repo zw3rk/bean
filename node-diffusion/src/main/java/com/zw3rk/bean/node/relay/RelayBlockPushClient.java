@@ -44,6 +44,9 @@ import java.util.function.BooleanSupplier;
  */
 public final class RelayBlockPushClient {
 
+  private static final System.Logger LOG =
+      System.getLogger(RelayBlockPushClient.class.getName());
+
   /** How long a push waits for the relay's {@code msgAck} before treating the backhaul as dead. */
   private static final long ACK_DEADLINE_MILLIS = 5_000;
 
@@ -74,6 +77,8 @@ public final class RelayBlockPushClient {
     // holds
     // simply does not link its tip and is a harmless accepted=false.
     long cursor = 0;
+    long pushed = 0;
+    long acked = 0;
     try {
       while (running.getAsBoolean()) {
         Optional<BlockSource.Next> next = source.awaitNext(cursor, NEXT_BLOCK_POLL);
@@ -90,14 +95,34 @@ public final class RelayBlockPushClient {
         // blocks (bean's own forge is always definite-framed today). See
         // BlockView#canonicalBareBlock.
         channel.send(RelayBlockPush.pushBlock(n.header(), BlockView.canonicalBareBlock(n.block())));
+        pushed++;
         // Await the relay's verdict, bounded — a relay that accepts the push but never acks (a
         // black-holed backhaul) must not pin this thread. A miss throws MuxException → we return
         // and
         // the serve loop re-dials. The block is already ingested + fannable on the relay by now.
         channel.receive(RelayBlockPush::decodeAck, ACK_DEADLINE_MILLIS * 1_000_000L);
+        acked++;
       }
     } catch (MuxException dropped) {
-      // connection dropped / ack timed out — end quietly; RelayUpstreamClient re-dials.
+      // Connection dropped / ack timed out. Ending here is correct — RelayUpstreamClient re-dials —
+      // but ending SILENTLY is not: a relay that never answers a single push is indistinguishable
+      // from a healthy one, so a lockstep-deploy mismatch (the push flag flipped on THIS end only,
+      // the relay not understanding MiniProtocolId.RELAY_BLOCK_PUSH) reads as "push is working".
+      // Observed on the magic-164 producer 2026-08-25: 1023 pushes, ZERO acks, invisible for a day
+      // while every unanswered push preceded the relay tearing the bearer down — which interrupted
+      // the tx-submission ingest riding the SAME duplex, starving the mempool. Distinguish the two
+      // cases loudly: never-acked (a wiring/version fault the operator must fix) vs acked-then-lost
+      // (an ordinary drop).
+      if (pushed > 0 && acked == 0) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "📤 relay block-push: %d push(es) on this connection, ZERO acks — the relay is not"
+                    + " answering RELAY_BLOCK_PUSH. Push is NOT working (and an unanswered push can"
+                    + " cost the connection, which also carries tx ingest). Both ends must enable"
+                    + " block-push together (bean.relay.blockPush): %s",
+                pushed, dropped));
+      }
     }
   }
 
