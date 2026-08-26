@@ -140,14 +140,46 @@ public final class LeiosEbFollower {
       LeiosRelayStore store,
       BooleanSupplier running,
       LeiosClosurePuller.AcquisitionListener listener) {
+    follow(
+        host,
+        port,
+        magic,
+        LeiosClosureSources.single(new LeiosClosureSource(host, port, magic)),
+        store,
+        running,
+        listener);
+  }
+
+  /**
+   * As above, with an explicit set of closure sources. The <b>standing</b> notify link still rides
+   * {@code host:port} — that is the peer whose offers we are following — but the throwaway closure
+   * ladder rotates across {@code sources}, one per rung. Before 2026-08-26 the ladder could only
+   * ever dial the standing peer, so one transient miss there was terminal (EB {@code 9db9c96f625f},
+   * cert slot 1581015: body-only fold, diverged ledger, 59 orphaned forges).
+   */
+  public static void follow(
+      String host,
+      int port,
+      long magic,
+      LeiosClosureSources sources,
+      LeiosRelayStore store,
+      BooleanSupplier running,
+      LeiosClosurePuller.AcquisitionListener listener) {
     // 2026-07-17 RCA: closure pulls for bare BlockOffers are ISOLATED from this standing
-    // connection — the puller dials the SAME upstream on short-lived throwaway connections
-    // (defer-then-pull, then the front-loaded ladder; see LeiosClosurePuller). Constructed
-    // OUTSIDE the reconnect loop so a defer/ladder in flight survives a standing-link drop.
+    // connection — the puller dials on short-lived throwaway connections (defer-then-pull, then
+    // the front-loaded ladder; see LeiosClosurePuller). Constructed OUTSIDE the reconnect loop so
+    // a defer/ladder in flight survives a standing-link drop.
     try (LeiosClosurePuller puller =
         new LeiosClosurePuller(
-            (point, replyTimeoutNanos) ->
-                fetchClosure(host, port, magic, point, store, replyTimeoutNanos),
+            sources.rotatingDialer(
+                (source, point, replyTimeoutNanos) ->
+                    fetchClosure(
+                        source.host(),
+                        source.port(),
+                        source.magic(),
+                        point,
+                        store,
+                        replyTimeoutNanos)),
             store,
             running)) {
       puller.setListener(listener);
@@ -287,8 +319,12 @@ public final class LeiosEbFollower {
     }
   }
 
-  /** Reply deadline for the targeted fetch — a peer skipping a missing-EB reply must not hang it. */
-  private static final long TARGETED_REPLY_TIMEOUT_NANOS = 10_000_000_000L;
+  /**
+   * Reply deadline for the targeted fetch — a peer skipping a missing-EB reply must not hang it.
+   * Public because the multi-source backstop sweep applies the SAME per-source deadline: each peer
+   * in the sweep gets a full targeted fetch, not a divided slice of one.
+   */
+  public static final long TARGETED_REPLY_TIMEOUT_NANOS = 10_000_000_000L;
 
   /**
    * A block fetch that returns {@code null} instead of throwing OR hanging: the demo-fetch

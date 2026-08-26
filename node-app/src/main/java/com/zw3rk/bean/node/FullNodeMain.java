@@ -1119,7 +1119,7 @@ public final class FullNodeMain {
       // from-genesis path only — a snapshot-bootstrapped tracker is seeded near the tip already.
       if (snapshotStateBytes == null && shelleyGenesis.isPresent() && ledgerStateTracker != null) {
         rebuildFromGenesisCertState(
-            chainDb, ledgerStateTracker, ebTxStore, cfg.leiosWire(), target);
+            chainDb, ledgerStateTracker, ebTxStore, cfg.leiosWire(), target, configuredRoots);
       }
 
       // #119 from-genesis network epoch nonce η. Without a snapshot there is no HeaderMonitor, so a
@@ -1882,6 +1882,12 @@ public final class FullNodeMain {
       // at the standard populate point (demo store → #193 persist → the closure resolver).
       // Never throws; a genuine miss falls back to the loud body-only continue (never a wedge).
       final NetworkTarget fetchTarget = target;
+      // MULTI-SOURCE (2026-08-26): the backstop sweeps EVERY closure source, not just --target.
+      // It runs after the vote window is already lost, so there is no schedule left to protect and
+      // breadth beats timing (the ladder, which IS in-window, rotates one source per rung instead).
+      final com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources closureSources =
+          com.zw3rk.bean.node.leios.LeiosClosureSourceResolver.resolve(
+              fetchTarget, configuredRoots);
       EbFoldingBlockSink.ClosureFetcher targetDial =
           (announceSlot, ebHash) -> {
             var store = demoLeiosStoreRef.get();
@@ -1889,13 +1895,19 @@ public final class FullNodeMain {
               return false;
             }
             try {
-              return com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower.fetchClosure(
-                  fetchTarget.host(),
-                  fetchTarget.port(),
-                  fetchTarget.magic(),
+              return closureSources.sweep(
                   new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(
                       announceSlot, ebHash),
-                  store);
+                  com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
+                      .TARGETED_REPLY_TIMEOUT_NANOS,
+                  (source, point, replyTimeoutNanos) ->
+                      com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower.fetchClosure(
+                          source.host(),
+                          source.port(),
+                          source.magic(),
+                          point,
+                          store,
+                          replyTimeoutNanos));
             } catch (RuntimeException never) {
               // ClosureFetcher contract: NEVER throws. fetchClosure already swallows connection/protocol
               // failures internally (returns false); this backstop keeps any future fetchClosure
@@ -2410,6 +2422,10 @@ public final class FullNodeMain {
                         target.host(),
                         target.port(),
                         target.magic(),
+                        // The standing notify link stays on --target; only the throwaway closure
+                        // ladder fans out (one source per rung — see LeiosClosureSources).
+                        com.zw3rk.bean.node.leios.LeiosClosureSourceResolver.resolve(
+                            target, configuredRoots),
                         demoLeiosStore,
                         running::get,
                         // Vote-ledger path attribution: OFFER / LADDER_n / ladder give-up per EB
@@ -3224,7 +3240,8 @@ public final class FullNodeMain {
       LedgerStateTracker ledgerStateTracker,
       EbTxStore ebTxStore,
       NodeConfig.LeiosWire wire,
-      NetworkTarget target) {
+      NetworkTarget target,
+      List<String> peerRoots) {
         // #193: fold EB-carried certs the RB-only replay would miss, resolved from the durable
         // sidecar (populated by the live persist-through below on prior runs). Empty on a cold boot
         // or a non-Leios net (ebTxStore == null) ⇒ behaviour-identical to the historical RB-only
@@ -3276,19 +3293,32 @@ public final class FullNodeMain {
                   ? bootFetchStore.txsFor(slot, ebHash)
                   : Optional.empty();
             };
+        final com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources
+            bootClosureSources =
+                com.zw3rk.bean.node.leios.LeiosClosureSourceResolver.resolve(
+                    target, peerRoots);
         EbFoldingBlockSink.ClosureFetcher bootFetcher =
             bootFetchStore == null
                 ? EbFoldingBlockSink.ClosureFetcher.NONE
                 : (announceSlot, ebHash) -> {
                   try {
-                    return com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
-                        .fetchClosure(
-                            target.host(),
-                            target.port(),
-                            target.magic(),
-                            new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(
-                                announceSlot, ebHash),
-                            bootFetchStore);
+                    // MULTI-SOURCE (2026-08-26): the boot replay sweeps every closure source too.
+                    // This is the path that re-folds a diverged ledger, so it is the LAST place
+                    // that should be able to miss a closure one other peer would have served.
+                    return bootClosureSources.sweep(
+                        new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(
+                            announceSlot, ebHash),
+                        com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
+                            .TARGETED_REPLY_TIMEOUT_NANOS,
+                        (source, point, replyTimeoutNanos) ->
+                            com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
+                                .fetchClosure(
+                                    source.host(),
+                                    source.port(),
+                                    source.magic(),
+                                    point,
+                                    bootFetchStore,
+                                    replyTimeoutNanos));
                   } catch (RuntimeException never) {
                     // ClosureFetcher contract: NEVER throws. fetchClosure already swallows connection/protocol
                     // failures internally (returns false); this backstop keeps any future fetchClosure

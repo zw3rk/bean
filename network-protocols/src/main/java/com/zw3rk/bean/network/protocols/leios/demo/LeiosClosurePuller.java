@@ -65,6 +65,16 @@ public final class LeiosClosurePuller implements AutoCloseable {
   @FunctionalInterface
   public interface Dialer {
     boolean pull(DemoPoint point, long replyTimeoutNanos);
+
+    /**
+     * As above, additionally naming the <b>ladder rung</b> making the request. A multi-source
+     * dialer ({@code LeiosClosureSources.rotatingDialer}) uses it to pick ONE source per rung, so
+     * adding sources never multiplies a rung's cost and the front-loaded schedule stays honest.
+     * Defaults to the rung-less form, which is correct for every single-source dialer.
+     */
+    default boolean pull(DemoPoint point, long replyTimeoutNanos, int attempt) {
+      return pull(point, replyTimeoutNanos);
+    }
   }
 
   /**
@@ -295,7 +305,7 @@ public final class LeiosClosurePuller implements AutoCloseable {
               offsetMillis < IN_WINDOW_HORIZON_MILLIS
                   ? IN_WINDOW_REPLY_TIMEOUT_NANOS
                   : SALVAGE_REPLY_TIMEOUT_NANOS;
-          if (dialer.pull(point, replyTimeoutNanos)) {
+          if (dialer.pull(point, replyTimeoutNanos, rung)) {
             // Acquired on a throwaway connection — deposited at the standard populate point.
             // Report WHICH rung landed it, so a vote-ledger row can pinpoint acquisition timing.
             listener.closureAcquired(point, PATH_LADDER_PREFIX + rung);

@@ -1,0 +1,120 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.leios;
+
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources;
+import com.zw3rk.bean.node.NetworkTarget;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Resolves the peers the EB tx closure may be fetched from: the {@code --target} primary, then the
+ * {@code --peers} roots, then whatever {@link #CLOSURE_PEERS_PROPERTY} names.
+ *
+ * <p><b>Why the system property.</b> On the magic-164 producer {@code --target} and {@code --peers}
+ * are the SAME host, so deriving sources from the existing options alone collapses back to one and
+ * buys nothing — which is precisely the configuration that lost EB {@code 9db9c96f625f} on
+ * 2026-08-25. The property is the operator's lever to name a genuinely independent second source
+ * (bean's own fly relay, another testnet node) without a new {@code NodeConfig} field. It follows
+ * the {@code -Dcardano.bean.leios.*} convention the leios supervisor already uses.
+ *
+ * <p>Format: comma-separated {@code host:port} or {@code host:port:magic}; the magic defaults to
+ * the target's. <b>Every parse failure is skipped, never thrown</b> — this feeds the fold path, and
+ * a typo in an operator flag must cost one source, not the node.
+ */
+public final class LeiosClosureSourceResolver {
+
+  private static final System.Logger LOG =
+      System.getLogger(LeiosClosureSourceResolver.class.getName());
+
+  /** Comma-separated extra closure peers: {@code host:port} or {@code host:port:magic}. */
+  public static final String CLOSURE_PEERS_PROPERTY = "cardano.bean.leios.closure.peers";
+
+  private LeiosClosureSourceResolver() {}
+
+  /** Resolve from the live system property. */
+  public static LeiosClosureSources resolve(NetworkTarget target, List<String> peerRoots) {
+    return resolve(target, peerRoots, System.getProperty(CLOSURE_PEERS_PROPERTY));
+  }
+
+  /** Resolve with an explicit property value (the testable form). */
+  public static LeiosClosureSources resolve(
+      NetworkTarget target, List<String> peerRoots, String propertyValue) {
+    List<LeiosClosureSource> extras = new ArrayList<>();
+    if (peerRoots != null) {
+      for (String root : peerRoots) {
+        addIfParsed(extras, root, target.magic());
+      }
+    }
+    if (propertyValue != null) {
+      for (String spec : propertyValue.split(",")) {
+        addIfParsed(extras, spec, target.magic());
+      }
+    }
+    LeiosClosureSources sources =
+        LeiosClosureSources.of(
+            new LeiosClosureSource(target.host(), target.port(), target.magic()), extras);
+    if (sources.size() == 1) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🌿 Leios closure fetch has ONE source ("
+              + sources.all().getFirst()
+              + "). A single transient miss then folds a CertRB body-only and diverges the ledger"
+              + " (2026-08-25, EB 9db9c96f625f). Name a second peer with -D"
+              + CLOSURE_PEERS_PROPERTY
+              + "=host:port.");
+    } else {
+      LOG.log(
+          System.Logger.Level.INFO,
+          "🌿 Leios closure fetch sources (primary first): " + sources.all());
+    }
+    return sources;
+  }
+
+  private static void addIfParsed(List<LeiosClosureSource> into, String spec, long defaultMagic) {
+    LeiosClosureSource parsed = parse(spec, defaultMagic);
+    if (parsed != null) {
+      into.add(parsed);
+    }
+  }
+
+  /** {@code host:port[:magic]} → a source, or {@code null} when the spec is unusable. */
+  static LeiosClosureSource parse(String spec, long defaultMagic) {
+    if (spec == null) {
+      return null;
+    }
+    String trimmed = spec.trim();
+    if (trimmed.isEmpty()) {
+      return null;
+    }
+    String[] parts = trimmed.split(":");
+    if (parts.length < 2 || parts.length > 3 || parts[0].isBlank()) {
+      return null;
+    }
+    try {
+      int port = Integer.parseInt(parts[1].trim());
+      if (port < 1 || port > 65_535) {
+        return null;
+      }
+      long magic = parts.length == 3 ? Long.parseLong(parts[2].trim()) : defaultMagic;
+      return new LeiosClosureSource(parts[0].trim(), port, magic);
+    } catch (NumberFormatException malformed) {
+      return null;
+    }
+  }
+}
