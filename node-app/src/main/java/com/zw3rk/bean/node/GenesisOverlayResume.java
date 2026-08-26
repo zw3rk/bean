@@ -109,6 +109,29 @@ public record GenesisOverlayResume() {
       Optional<LedgerPoint> overlayPoint,
       Optional<LedgerPoint> chainStoreTip,
       Predicate<LedgerPoint> onChain) {
+    return decide(overlayPoint, chainStoreTip, onChain, false);
+  }
+
+  /**
+   * As above, but a pending <b>refold</b> ({@link
+   * com.zw3rk.bean.node.leios.LeiosRefoldMarker}) forces {@link Action#RESET_TO_GENESIS}.
+   *
+   * <p>A ledger diverged by a body-only EB fold is <em>indistinguishable</em> from a healthy one by
+   * these points alone — the overlay sits exactly on the chain store's chain and every check below
+   * says RESUME. Only the marker knows the CONTENT is wrong, so it must override the point-based
+   * decision rather than be folded into it. (2026-08-25: EB 9db9c96f625f, cert slot 1581015 — the
+   * node resumed happily over a diverged overlay for a full day.)
+   *
+   * @param refoldRequired a recovered closure has asked for a from-genesis re-fold
+   */
+  public static Action decide(
+      Optional<LedgerPoint> overlayPoint,
+      Optional<LedgerPoint> chainStoreTip,
+      Predicate<LedgerPoint> onChain,
+      boolean refoldRequired) {
+    if (refoldRequired) {
+      return Action.RESET_TO_GENESIS;
+    }
     if (overlayPoint.isEmpty()) {
       return Action.RESUME; // no overlay point to be stale (a fresh/empty overlay)
     }

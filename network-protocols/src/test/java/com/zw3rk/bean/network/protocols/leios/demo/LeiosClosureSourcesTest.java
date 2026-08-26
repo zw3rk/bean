@@ -107,7 +107,9 @@ final class LeiosClosureSourcesTest {
 
     assertFalse(sources.sweep(POINT, 1_000, fetcher));
     assertEquals(
-        List.of("a.example", "b.example"), fetcher.dialed, "the same endpoint is never dialed twice");
+        List.of("a.example", "b.example"),
+        fetcher.dialed,
+        "the same endpoint is never dialed twice");
     assertEquals(2, sources.size());
   }
 
@@ -148,7 +150,8 @@ final class LeiosClosureSourcesTest {
   @DisplayName("(+) the legacy 2-arg Dialer still routes to the primary (contract preserved)")
   void legacyTwoArgDialerRoutesToPrimary() {
     RecordingFetcher fetcher = new RecordingFetcher(A);
-    LeiosClosurePuller.Dialer dialer = LeiosClosureSources.of(A, List.of(B)).rotatingDialer(fetcher);
+    LeiosClosurePuller.Dialer dialer =
+        LeiosClosureSources.of(A, List.of(B)).rotatingDialer(fetcher);
 
     assertTrue(dialer.pull(POINT, 1_000));
     assertEquals(List.of("a.example"), fetcher.dialed);

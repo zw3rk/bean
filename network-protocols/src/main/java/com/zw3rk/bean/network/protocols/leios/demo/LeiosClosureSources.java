@@ -28,12 +28,12 @@ import java.util.Objects;
  * <p><b>Why this exists.</b> Until 2026-08-26 every closure fetch — all six {@link
  * LeiosClosurePuller} ladder rungs <em>and</em> the targeted CertRB backstop — dialed the single
  * {@code --target} upstream. One transient miss was therefore unrecoverable: on 2026-08-25 the
- * closure for EB {@code 9db9c96f625f} (announce slot 1581003) could not be obtained inside the
- * ~40 s ladder budget, the certifying RB at slot 1581015 applied BODY-ONLY, and the local UTxO/σ
+ * closure for EB {@code 9db9c96f625f} (announce slot 1581003) could not be obtained inside the ~40
+ * s ladder budget, the certifying RB at slot 1581015 applied BODY-ONLY, and the local UTxO/σ
  * diverged from the chain. The cost was 59 consecutive orphaned forges and a terminal vote/certify
  * suspension that only a from-genesis rebuild cleared. The data was never actually gone — the same
- * host served that closure fine during the rebuild — so a second source would have prevented all
- * of it.
+ * host served that closure fine during the rebuild — so a second source would have prevented all of
+ * it.
  *
  * <h2>Two policies, because the two callers have different budgets</h2>
  *
@@ -70,9 +70,9 @@ public final class LeiosClosureSources {
   }
 
   /**
-   * The primary ({@code --target}) followed by {@code extras} in the order given, de-duplicated.
-   * A null entry in {@code extras} is skipped so a partially-configured peer list cannot NPE the
-   * fold path; a null {@code primary} is a wiring bug and fails loudly.
+   * The primary ({@code --target}) followed by {@code extras} in the order given, de-duplicated. A
+   * null entry in {@code extras} is skipped so a partially-configured peer list cannot NPE the fold
+   * path; a null {@code primary} is a wiring bug and fails loudly.
    */
   public static LeiosClosureSources of(
       LeiosClosureSource primary, Collection<LeiosClosureSource> extras) {

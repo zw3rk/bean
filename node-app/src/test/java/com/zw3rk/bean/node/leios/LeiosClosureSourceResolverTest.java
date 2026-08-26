@@ -16,8 +16,8 @@
  */
 package com.zw3rk.bean.node.leios;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources;

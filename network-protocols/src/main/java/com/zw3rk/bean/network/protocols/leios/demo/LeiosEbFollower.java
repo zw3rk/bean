@@ -43,26 +43,25 @@ import java.util.function.BooleanSupplier;
  * an offer-driven follower starves forever (eb-txs.dat stayed 0 bytes; votes cast=0). The pull
  * fetches the EB's <em>entire</em> closure (or the missing subset), in ≤{@link #MAX_REQUEST_BYTES}
  * sub-requests, hash-verifying every tx against its EB reference and re-requesting a
- * partially-answered subset up to {@link #MAX_CLOSURE_ATTEMPTS} rounds — then deposits the
- * COMPLETE closure at the same populate point ({@link LeiosRelayStore#putTxs} → the #193 persist +
+ * partially-answered subset up to {@link #MAX_CLOSURE_ATTEMPTS} rounds — then deposits the COMPLETE
+ * closure at the same populate point ({@link LeiosRelayStore#putTxs} → the #193 persist +
  * downstream {@code BlockTxsOffer}). An EB whose closure the store already holds is skipped; an
  * unresponsive peer costs a bounded number of requests, never a wedge.
  *
- * <p><b>Where that pull runs (2026-07-17 closure-loss RCA).</b> A bare {@code BlockOffer} does
- * NOT imply the peer completed the closure — the w27+ upstream offers early ({@code
- * missingEbTxs}) and a closure request naming a tx its DB lacks hits a connection-killing {@code
- * error} ({@code LeiosDemoLogic.hs:182}), resetting the standing notify stream with it (the EB is
- * then never re-offered: ~75% of announced closures were lost). The dedicated {@link #follow}
- * therefore hands bare-offer closures to a {@link LeiosClosurePuller} — defer briefly for the
- * peer's {@code BlockTxsOffer} (its completeness signal; then the standing-link pull is safe),
- * else a front-loaded retry ladder on <em>throwaway connections</em>, so an upstream kill costs a
+ * <p><b>Where that pull runs (2026-07-17 closure-loss RCA).</b> A bare {@code BlockOffer} does NOT
+ * imply the peer completed the closure — the w27+ upstream offers early ({@code missingEbTxs}) and
+ * a closure request naming a tx its DB lacks hits a connection-killing {@code error} ({@code
+ * LeiosDemoLogic.hs:182}), resetting the standing notify stream with it (the EB is then never
+ * re-offered: ~75% of announced closures were lost). The dedicated {@link #follow} therefore hands
+ * bare-offer closures to a {@link LeiosClosurePuller} — defer briefly for the peer's {@code
+ * BlockTxsOffer} (its completeness signal; then the standing-link pull is safe), else a
+ * front-loaded retry ladder on <em>throwaway connections</em>, so an upstream kill costs a
  * throwaway socket, never the standing link. The inline WP4 pull remains for puller-less callers
  * (loopback consumers / the chain-sync-bearer seam, where no dial-back target exists).
  */
 public final class LeiosEbFollower {
 
-  private static final System.Logger LOG =
-      System.getLogger(LeiosEbFollower.class.getName());
+  private static final System.Logger LOG = System.getLogger(LeiosEbFollower.class.getName());
 
   private LeiosEbFollower() {}
 
@@ -79,10 +78,10 @@ public final class LeiosEbFollower {
    * notifications at all — the wedged-upstream state (a node stuck on missing EB bodies stops
    * offering but stays connected). {@code receiveItem}'s wait is untimed and uninterruptible, so
    * without this watchdog the whole Leios intake (w32 announcements, EB offers AND votes all ride
-   * this one stream) is dead for the life of the process while every other subsystem looks
-   * healthy. musashi carries an announcement roughly every 20 s, so two minutes of silence is
-   * unambiguous; a reconnect re-resolves the relay DNS (8 A-records) and may land on a healthy
-   * one. A false-positive reconnect costs one dial.
+   * this one stream) is dead for the life of the process while every other subsystem looks healthy.
+   * musashi carries an announcement roughly every 20 s, so two minutes of silence is unambiguous; a
+   * reconnect re-resolves the relay DNS (8 A-records) and may land on a healthy one. A
+   * false-positive reconnect costs one dial.
    */
   private static final long NOTIFY_INACTIVITY_MILLIS = 120_000;
 
@@ -130,8 +129,8 @@ public final class LeiosEbFollower {
    * As {@link #follow(String, int, long, LeiosRelayStore, BooleanSupplier)} with an acquisition
    * accounting listener (the per-EB vote ledger): every closure acquisition is attributed to its
    * path — {@code OFFER} (standing on-offer pull, reported below), {@code LADDER_n} / exhausted
-   * (reported by the {@link LeiosClosurePuller} the listener is attached to). Accounting only —
-   * the acquisition strategy is unchanged.
+   * (reported by the {@link LeiosClosurePuller} the listener is attached to). Accounting only — the
+   * acquisition strategy is unchanged.
    */
   public static void follow(
       String host,
@@ -285,8 +284,8 @@ public final class LeiosEbFollower {
   }
 
   /**
-   * As above with an explicit per-reply deadline — the closure ladder's in-window rungs use a
-   * tight bound so a hung dial cannot eat the next rung's slot in the vote window.
+   * As above with an explicit per-reply deadline — the closure ladder's in-window rungs use a tight
+   * bound so a hung dial cannot eat the next rung's slot in the vote window.
    */
   public static boolean fetchClosure(
       String host,
@@ -328,8 +327,8 @@ public final class LeiosEbFollower {
 
   /**
    * A block fetch that returns {@code null} instead of throwing OR hanging: the demo-fetch
-   * responder legitimately sends NO reply for an EB body it does not hold (#126), so the reply
-   * wait is bounded (WP15 — the standing follow loop is bounded too).
+   * responder legitimately sends NO reply for an EB body it does not hold (#126), so the reply wait
+   * is bounded (WP15 — the standing follow loop is bounded too).
    */
   private static DemoLeiosFetch.Block fetchBlockOrNull(
       MuxChannel fetch, DemoPoint point, long replyTimeoutNanos) {
@@ -346,8 +345,8 @@ public final class LeiosEbFollower {
 
   /**
    * Drain up to {@code maxNotifications} notifications, fetching + verifying + storing each offer.
-   * Every EB whose closure the store does not yet hold is pulled to COMPLETION proactively (see
-   * the class doc — offers for txs are not required and, on w27+, may never come).
+   * Every EB whose closure the store does not yet hold is pulled to COMPLETION proactively (see the
+   * class doc — offers for txs are not required and, on w27+, may never come).
    */
   public static Stats followInto(
       MuxChannel notify, MuxChannel fetch, LeiosRelayStore store, int maxNotifications) {
@@ -462,7 +461,9 @@ public final class LeiosEbFollower {
           if (eb == null) {
             LOG.log(
                 System.Logger.Level.WARNING,
-                "🌿 LeiosFetch: no EB-body reply for tx-offered " + txOffer.point() + " — skipping");
+                "🌿 LeiosFetch: no EB-body reply for tx-offered "
+                    + txOffer.point()
+                    + " — skipping");
             break;
           }
           // #126 fetch-before-fold: we fetched the EB body here only to size its txs — RETAIN it so
@@ -492,9 +493,7 @@ public final class LeiosEbFollower {
               if (puller != null) {
                 // Vote-ledger accounting: THIS standing on-offer pull completed the closure —
                 // the OFFER acquisition path (routed through the puller's single listener).
-                puller
-                    .listener()
-                    .closureAcquired(txOffer.point(), LeiosClosurePuller.PATH_OFFER);
+                puller.listener().closureAcquired(txOffer.point(), LeiosClosurePuller.PATH_OFFER);
               }
             }
             if (puller != null && !store.hasTxs(txOffer.point())) {
@@ -608,8 +607,8 @@ public final class LeiosEbFollower {
 
   /**
    * Split {@code indices} (ascending) into request batches whose referenced tx bytes stay under
-   * {@link #MAX_REQUEST_BYTES}, always taking at least one tx per batch (a single oversize tx
-   * still gets its own request).
+   * {@link #MAX_REQUEST_BYTES}, always taking at least one tx per batch (a single oversize tx still
+   * gets its own request).
    */
   private static java.util.List<java.util.List<Integer>> byteBudgetBatches(
       java.util.List<Integer> indices, DemoLeiosFetch.Block eb) {
@@ -631,5 +630,4 @@ public final class LeiosEbFollower {
     }
     return batches;
   }
-
 }

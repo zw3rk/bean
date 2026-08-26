@@ -18,9 +18,7 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.PraosHeader;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
-import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.runtime.PreDecodedBlock;
-import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.leios.LeiosCertRbParkedException;
@@ -56,20 +54,19 @@ import java.util.function.LongSupplier;
  *       resolved (the registry, else the pluggable parent-header fallback over the ChainDb), the
  *       closure is resolved via the {@link ClosureResolver} keyed by (announce slot, EB hash) — and
  *       when it is not held, a <b>targeted on-demand fetch</b> ({@link ClosureFetcher}, WP9) pulls
- *       the announced EB +
- *       closure from a serving peer (upstream's CertRB semantics guarantee the cert block's server
- *       also serves that EB), retried a bounded number of times with a bounded wait each round.
- *       Once held, the delegate's 3-arg apply folds <b>closure THEN the cert block</b> — and it
- *       does so <b>whatever Gate B says</b>: a certified closure has been validated by a network
- *       quorum, upstream applies it WITHOUT re-validation, and a private local verdict at this
- *       seam is a different ledger protocol, not a stricter one (see {@link #foldOnCertificate}).
- *       Gate B's disagreement is COUNTED and made sticky ({@link LeiosClosureDivergence}), never
- *       acted on. When the closure genuinely cannot be OBTAINED — a different fault, with nothing
- *       to fold — the cert block applies <b>body-only</b> and the gap is counted in its own class;
- *       a missing historical closure taints UTxO exactness but must NEVER wedge chain adoption.
- *       (WP9: the previous park-by-throw looped forever — throw → reorg → peer reconnect → the
- *       same cert block → throw — permanently sticking a from-genesis fold at the first historical
- *       CertRB, live at block ~28,358 / slot 571249.)
+ *       the announced EB + closure from a serving peer (upstream's CertRB semantics guarantee the
+ *       cert block's server also serves that EB), retried a bounded number of times with a bounded
+ *       wait each round. Once held, the delegate's 3-arg apply folds <b>closure THEN the cert
+ *       block</b> — and it does so <b>whatever Gate B says</b>: a certified closure has been
+ *       validated by a network quorum, upstream applies it WITHOUT re-validation, and a private
+ *       local verdict at this seam is a different ledger protocol, not a stricter one (see {@link
+ *       #foldOnCertificate}). Gate B's disagreement is COUNTED and made sticky ({@link
+ *       LeiosClosureDivergence}), never acted on. When the closure genuinely cannot be OBTAINED — a
+ *       different fault, with nothing to fold — the cert block applies <b>body-only</b> and the gap
+ *       is counted in its own class; a missing historical closure taints UTxO exactness but must
+ *       NEVER wedge chain adoption. (WP9: the previous park-by-throw looped forever — throw → reorg
+ *       → peer reconnect → the same cert block → throw — permanently sticking a from-genesis fold
+ *       at the first historical CertRB, live at block ~28,358 / slot 571249.)
  *   <li>anything else (plain RB, Conway, undecodable): plain body-only apply.
  * </ul>
  *
@@ -116,18 +113,31 @@ public final class EbFoldingBlockSink implements BlockSink {
   }
 
   /**
-   * <b>P1 — closure identity</b> ({@code lode/plan/leios-fork-recovery.md}): resolve the transaction
-   * closure of the Endorser Block <b>{@code ebHash} announced at {@code announceSlot}</b> — the
-   * exact EB the CertRB certifies — in EB reference order, or empty when that EB's closure is not
-   * held.
+   * Reported once per closure the fold had to concede. The whole point of the 2026-08-26 work is
+   * that a conceded closure is a REPAIRABLE fault, not a permanent one: something else re-fetches
+   * it later and drives the refold. Must never throw — it is called from the fold path.
+   */
+  @FunctionalInterface
+  public interface ClosureRepairQueue {
+    void conceded(long announceSlot, byte[] ebHash, LedgerPoint certifyingPoint);
+
+    /** Discard the report — the pre-2026-08-26 behaviour, where a concession was terminal. */
+    ClosureRepairQueue NONE = (announceSlot, ebHash, certifyingPoint) -> {};
+  }
+
+  /**
+   * <b>P1 — closure identity</b> ({@code lode/plan/leios-fork-recovery.md}): resolve the
+   * transaction closure of the Endorser Block <b>{@code ebHash} announced at {@code
+   * announceSlot}</b> — the exact EB the CertRB certifies — in EB reference order, or empty when
+   * that EB's closure is not held.
    *
    * <p>The announce slot alone is <b>not</b> an identity: two EBs can share it (a slot battle, an
    * equivocating announcer, two announcing RBs on competing branches). Resolving by slot returned
    * whichever EB happened to be stored first (live) or last (durable sidecar), so Gate B could
    * validate — and the fold apply — the wrong EB's transactions: divergent UTxO/σ state, or a
    * phase-1 false-reject that PARKs a good CertRB (the fork factory of {@code
-   * lode/research/leios/eb-park-cascade.md}). Every backing store is keyed by the pair:
-   * {@code LeiosRelayStore.txsFor}, {@code LeiosProducerService.ebTxsFor}, {@code EbTxStore.get}.
+   * lode/research/leios/eb-park-cascade.md}). Every backing store is keyed by the pair: {@code
+   * LeiosRelayStore.txsFor}, {@code LeiosProducerService.ebTxsFor}, {@code EbTxStore.get}.
    */
   @FunctionalInterface
   public interface ClosureResolver {
@@ -145,11 +155,11 @@ public final class EbFoldingBlockSink implements BlockSink {
    *
    * <p>It <b>measures</b>; it does not route. Every obtained closure is folded — a rejection is
    * counted and made sticky, not acted on, because the closure is quorum-certified (see {@link
-   * #foldOnCertificate}). The verdict is the divergence signal a future enforce flip needs, and
-   * the PARK verdict is the one place it still halts, and only inside the fallback guard's window.
-   * The concrete validator is {@link com.zw3rk.bean.node.leios.LeiosEbValidatingGate}
-   * (dual-state apply over the live UTxO handle); {@link #ACCEPT_ALL} reports nothing at all, for
-   * the off-Leios / no-multi-fork paths and every existing test.
+   * #foldOnCertificate}). The verdict is the divergence signal a future enforce flip needs, and the
+   * PARK verdict is the one place it still halts, and only inside the fallback guard's window. The
+   * concrete validator is {@link com.zw3rk.bean.node.leios.LeiosEbValidatingGate} (dual-state
+   * apply over the live UTxO handle); {@link #ACCEPT_ALL} reports nothing at all, for the off-Leios
+   * / no-multi-fork paths and every existing test.
    */
   @FunctionalInterface
   public interface ClosureValidator {
@@ -159,15 +169,14 @@ public final class EbFoldingBlockSink implements BlockSink {
      * was computed against a UTxO base that no longer exists.
      *
      * <p>Default no-op, because a stateless validator ({@link #ACCEPT_ALL}, every lambda in tests)
-     * has nothing to invalidate. A validator that MEMOISES must override it: a verdict keyed only by
-     * EB hash outlives the base it was computed on, so a rollback-and-re-advance re-presenting the
-     * same EB is otherwise served the pre-reorg answer.
+     * has nothing to invalidate. A validator that MEMOISES must override it: a verdict keyed only
+     * by EB hash outlives the base it was computed on, so a rollback-and-re-advance re-presenting
+     * the same EB is otherwise served the pre-reorg answer.
      */
     default void rollbackTo(long slot) {}
 
     /**
-     * The verdict for an obtained closure: agreement, disagreement, or park (see {@link
-     * Verdict}).
+     * The verdict for an obtained closure: agreement, disagreement, or park (see {@link Verdict}).
      */
     Verdict validate(long announceSlot, byte[] ebHash, List<byte[]> closure);
 
@@ -179,8 +188,8 @@ public final class EbFoldingBlockSink implements BlockSink {
      * <p>A memoising validator must key its invalidation off THIS slot, not the announce slot. The
      * fold, the reuse marks and the UTxO base a verdict was computed against all belong to the
      * certifying block; a rollback landing inside the announce→certify window unwinds every one of
-     * them while leaving an announce-keyed memo in place, so the next fork's certifying RB is served
-     * the pre-reorg answer without re-validation.
+     * them while leaving an announce-keyed memo in place, so the next fork's certifying RB is
+     * served the pre-reorg answer without re-validation.
      *
      * <p>Defaults to the announce-slot form, which is correct for a stateless validator ({@link
      * #ACCEPT_ALL}, every lambda in tests): with nothing memoised there is nothing to invalidate.
@@ -206,9 +215,8 @@ public final class EbFoldingBlockSink implements BlockSink {
        * An EB tx failed phase-1. The closure is still FOLDED on the certificate's authority (the
        * quorum outranks bean's local verdict) and the disagreement is recorded — the name is
        * retained because it is the gate's own verdict vocabulary, which this fix deliberately does
-       * not change: Gate B must keep computing and reporting the divergence signal a future
-       * enforce flip needs. Only the ROUTING changed. See {@link
-       * EbFoldingBlockSink#foldOnCertificate}.
+       * not change: Gate B must keep computing and reporting the divergence signal a future enforce
+       * flip needs. Only the ROUTING changed. See {@link EbFoldingBlockSink#foldOnCertificate}.
        */
       BODY_ONLY,
       /** An EB tx failed phase-1 in ENFORCE mode — park the CertRB (owner-gated, do not fold). */
@@ -232,8 +240,7 @@ public final class EbFoldingBlockSink implements BlockSink {
   /** A registered announcement: the announcing RB's slot and the announced EB's hash. */
   public record Announced(long announceSlot, byte[] ebHash) {}
 
-  private static final System.Logger LOG =
-      System.getLogger(EbFoldingBlockSink.class.getName());
+  private static final System.Logger LOG = System.getLogger(EbFoldingBlockSink.class.getName());
 
   /** How long a registered announcer is retained (slots) before pruning. */
   private static final long ANNOUNCER_RETENTION_SLOTS = 4_320;
@@ -242,11 +249,17 @@ public final class EbFoldingBlockSink implements BlockSink {
   private static final long CLOSURE_POLL_MILLIS = 200;
 
   /**
+   * Poll/redial cadence while STALLING. Slower than {@link #CLOSURE_POLL_MILLIS} on purpose: the
+   * stall runs for minutes, and each round is a real multi-source dial, not a store peek.
+   */
+  private static final long CLOSURE_STALL_POLL_MILLIS = 1_000;
+
+  /**
    * Bounded targeted-fetch attempts before the loud body-only fallback (never a wedge).
    *
    * <p>Public because it is the size of the budget a shared coordinator spends on behalf of BOTH
-   * fold sinks ({@link com.zw3rk.bean.node.leios.LeiosSharedClosureBudget}) — the number has to
-   * be the same one, not a second copy that can drift away from this loop.
+   * fold sinks ({@link com.zw3rk.bean.node.leios.LeiosSharedClosureBudget}) — the number has
+   * to be the same one, not a second copy that can drift away from this loop.
    */
   public static final int CLOSURE_FETCH_ATTEMPTS = 3;
 
@@ -261,6 +274,9 @@ public final class EbFoldingBlockSink implements BlockSink {
   private final ClosureResolver ebClosure;
   private final Function<byte[], Optional<Announced>> parentAnnouncementFallback;
   private final long closureWaitMillis;
+  // Stall-before-concede (2026-08-26). Default 0 = the historical behaviour; the live folds set it.
+  private volatile long closureStallMillis;
+  private volatile ClosureRepairQueue repairQueue = ClosureRepairQueue.NONE;
   private final ClosureFetcher closureFetcher;
   private final ClosureValidator closureValidator; // Gate B (M9.2 P2) — ACCEPT_ALL ⇒ pre-M9.2 fold
 
@@ -281,11 +297,12 @@ public final class EbFoldingBlockSink implements BlockSink {
    * enforce benefit) or converge once the SAME CertRB has persistently blocked the follow beyond
    * the window, so a genuinely-invalid certified EB can never wedge the node forever. Past the
    * window it folds on the certificate ({@link #foldOnCertificate}), not body-only: ending enforce
-   * in the same silent divergence monitor had, two minutes later, is not a fallback. {@code null} ⇒ no guard wired: a PARK throws unconditionally, exactly the pre-guard
-   * behaviour (every ACCEPT_ALL / monitor / registry-only / test composition). A single instance is
-   * shared across the two fold sinks (UTxO + σ) AND reused across every reconnect, so its
-   * per-CertRB window state survives the park → reconnect → re-fetch loop (the correctness crux —
-   * see {@link LeiosParkFallbackTracker}).
+   * in the same silent divergence monitor had, two minutes later, is not a fallback. {@code null} ⇒
+   * no guard wired: a PARK throws unconditionally, exactly the pre-guard behaviour (every
+   * ACCEPT_ALL / monitor / registry-only / test composition). A single instance is shared across
+   * the two fold sinks (UTxO + σ) AND reused across every reconnect, so its per-CertRB window state
+   * survives the park → reconnect → re-fetch loop (the correctness crux — see {@link
+   * LeiosParkFallbackTracker}).
    */
   private final LeiosParkFallbackTracker parkFallback;
 
@@ -408,10 +425,10 @@ public final class EbFoldingBlockSink implements BlockSink {
    * safety): a certified EB that PARKs under ENFORCE stays parked only for the guard's first
    * window, then — if the SAME CertRB keeps blocking the follow past it — folds on the
    * certificate's authority + a loud banner, so an invalid certified EB can never wedge the node
-   * forever. {@code
-   * parkFallback == null} is exactly the 7-arg behaviour (a PARK throws unconditionally). The
-   * <b>same</b> tracker instance must be passed to both fold sinks (UTxO + σ) and reused across
-   * reconnects for its per-CertRB window state to survive the park → reconnect → re-fetch loop.
+   * forever. {@code parkFallback == null} is exactly the 7-arg behaviour (a PARK throws
+   * unconditionally). The <b>same</b> tracker instance must be passed to both fold sinks (UTxO + σ)
+   * and reused across reconnects for its per-CertRB window state to survive the park → reconnect →
+   * re-fetch loop.
    */
   public EbFoldingBlockSink(
       BlockSink delegate,
@@ -450,6 +467,33 @@ public final class EbFoldingBlockSink implements BlockSink {
     }
   }
 
+  /**
+   * How long the fold <b>stalls</b>, still dialing every closure source, before it gives up and
+   * applies a CertRB body-only. {@code 0} (the default) is the pre-2026-08-26 behaviour.
+   *
+   * <p><b>Why stalling is the right trade.</b> On 2026-08-25 the closure for EB {@code
+   * 9db9c96f625f} missed the ordinary ~30 s budget and the CertRB at slot 1581015 folded body-only.
+   * The closure was not gone — the same upstream served it during the from-genesis rebuild — but
+   * body-only had already diverged the local UTxO/σ from the chain, which cost 59 consecutive
+   * orphaned forges and a terminal vote/certify suspension. A stall spends FOLLOWING LATENCY, which
+   * the node recovers from in seconds; conceding spends LEDGER CORRECTNESS, which it never recovers
+   * from without a rebuild. So the stall is set for live folds and left at 0 for the boot replay,
+   * which walks millions of historical blocks and must never pause on any one of them.
+   */
+  public void setClosureStallMillis(long millis) {
+    this.closureStallMillis = Math.max(0L, millis);
+  }
+
+  /**
+   * Where a conceded closure is reported so it can be re-fetched and refolded later. Without one, a
+   * body-only fold is a permanent, silent taint that only an operator-driven rebuild clears.
+   */
+  public void setClosureRepairQueue(ClosureRepairQueue queue) {
+    if (queue != null) {
+      this.repairQueue = queue;
+    }
+  }
+
   /** The sticky closure-fault record this sink writes (counters + latched first occurrence). */
   public LeiosClosureDivergence closureDivergence() {
     return divergence;
@@ -472,10 +516,7 @@ public final class EbFoldingBlockSink implements BlockSink {
         // (retry / halt / taint policy is separate work) — but it is counted in its OWN class,
         // because conflating it with a Gate-B disagreement is how the live defect stayed invisible.
         applyBodyOnlyUnobtainable(
-            point,
-            rawBlock,
-            null,
-            "has no known announcing parent " + shortHex(facts.prevHash()));
+            point, rawBlock, null, "has no known announcing parent " + shortHex(facts.prevHash()));
         return;
       }
       List<byte[]> closure = obtainClosure(parent, point);
@@ -483,6 +524,7 @@ public final class EbFoldingBlockSink implements BlockSink {
         // Also UNOBTAINABLE: a genuine data-availability failure. bean does not hold the
         // transactions, so it cannot apply them however authoritative the certificate is.
         // Unchanged fold, own counter class (see the parent == null branch above).
+        repairQueue.conceded(parent.announceSlot(), parent.ebHash(), point);
         applyBodyOnlyUnobtainable(
             point,
             rawBlock,
@@ -514,7 +556,8 @@ public final class EbFoldingBlockSink implements BlockSink {
       // EBs are built from overlapping mempools, so EB k+1 routinely re-references a transaction EB
       // k already folded. Applying it twice is wrong in both directions: validation reads its input
       // as an already-spent tombstone and false-rejects ("input not found in UTxO: …#0" — the
-      // observed park cascade), and the fold writes Present over an older Tombstone, resurrecting an
+      // observed park cascade), and the fold writes Present over an older Tombstone, resurrecting
+      // an
       // already-spent output. Reduce the closure to the references this chain has NOT applied; the
       // reduced list is what Gate B validates AND what the delegate folds, so the gate and
       // UtxoBlockDiff share one source of truth. See LeiosEbReuseSet for the lifecycle.
@@ -564,11 +607,11 @@ public final class EbFoldingBlockSink implements BlockSink {
       // and the disagreement is recorded — the verdict is reported, never acted on
       // (#foldOnCertificate). On PARK (enforce: owner-gated) halt on the CertRB inside the guard's
       // window, then converge onto the same fold once the park cannot be permanent.
-      // BEAN-AR-20260818-18: the verdict is computed HERE, at the certifying RB's slot — that is the
+      // BEAN-AR-20260818-18: the verdict is computed HERE, at the certifying RB's slot — that is
+      // the
       // slot a rollback must invalidate it by, not the (earlier) announce slot.
       Verdict verdict =
-          closureValidator.validate(
-              parent.announceSlot(), point.slot(), parent.ebHash(), toApply);
+          closureValidator.validate(parent.announceSlot(), point.slot(), parent.ebHash(), toApply);
       switch (verdict.decision()) {
         case FOLD -> {
           // Also on the CERTIFICATE's authority. Gate B's agreement is not transferable: it says
@@ -618,16 +661,16 @@ public final class EbFoldingBlockSink implements BlockSink {
    * #applyBlock(LedgerPoint, byte[])}.
    *
    * <p>{@link ParallelSettledReplay} decodes off-thread but CANNOT resolve a certified EB's closure
-   * there: it constructs every {@link PreDecodedBlock} with an <b>empty</b> endorser-tx list, on the
-   * assumption that a settled boot chain carries no EB txs. That assumption does not hold — a
-   * CertRB's EB txs live in the {@code ebTxStore} sidecar keyed by announce slot and EB hash, not in
-   * the block body, so they are exactly what {@link #obtainClosure} exists to fetch.
+   * there: it constructs every {@link PreDecodedBlock} with an <b>empty</b> endorser-tx list, on
+   * the assumption that a settled boot chain carries no EB txs. That assumption does not hold — a
+   * CertRB's EB txs live in the {@code ebTxStore} sidecar keyed by announce slot and EB hash, not
+   * in the block body, so they are exactly what {@link #obtainClosure} exists to fetch.
    *
    * <p>Without this override the default {@code applyDecoded} would hand that empty list to the
    * three-argument {@code applyBlock} above, whose contract is "already resolved — pass through".
-   * Two things would then be silently lost on every parallel boot replay: a certified EB's txs would
-   * never be resolved, validated by Gate B, or folded (the CertRB would fold body-only with no
-   * banner), and an announcing RB would never be registered in {@code announcers}, so any later
+   * Two things would then be silently lost on every parallel boot replay: a certified EB's txs
+   * would never be resolved, validated by Gate B, or folded (the CertRB would fold body-only with
+   * no banner), and an announcing RB would never be registered in {@code announcers}, so any later
    * CertRB could not find its parent either. The serial {@link SettledSinkReplay} — which calls the
    * two-argument {@code applyBlock} — does resolve and validate, so the two drivers would disagree
    * on the resulting UTxO/σ, contradicting the parity the parallel driver is documented to keep.
@@ -654,7 +697,8 @@ public final class EbFoldingBlockSink implements BlockSink {
     // folded above the rollback point is no longer applied and must be re-applied if a later
     // branch references it — a global set would poison the winning fork here.
     reuse.rollbackTo(point.slot());
-    // BEAN-AR-20260818-32: Gate B's memo is a property of the applied chain too — a FOLD verdict was
+    // BEAN-AR-20260818-32: Gate B's memo is a property of the applied chain too — a FOLD verdict
+    // was
     // computed against a UTxO base that this rollback has just discarded.
     closureValidator.rollbackTo(point.slot());
     // The same argument for the closure fetch: a shared "unobtainable" verdict is a property of the
@@ -731,10 +775,77 @@ public final class EbFoldingBlockSink implements BlockSink {
         return held;
       }
     }
+    return stallForClosure(parent, certifyingPoint);
+  }
+
+  /**
+   * The last chance before a body-only concession: keep dialing every closure source for {@link
+   * #setClosureStallMillis} before giving up. Returns the closure if it lands, else {@code null}.
+   *
+   * <p>Bounded on purpose — a stall must never become a wedge. When it expires the caller concedes
+   * exactly as it always did, and the fold continues.
+   */
+  private List<byte[]> stallForClosure(Announced parent, LedgerPoint certifyingPoint) {
+    long stallMillis = closureStallMillis;
+    if (stallMillis <= 0) {
+      return null;
+    }
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "🌿 Leios closure STALL: EB %s (announce slot %d) missed the fetch budget at cert block"
+                + " %s — holding the fold for up to %d ms and still dialing every source rather"
+                + " than folding body-only and diverging the ledger.",
+            shortHex(parent.ebHash()),
+            parent.announceSlot(),
+            certifyingPoint == null ? "?" : shortHex(certifyingPoint.hash()),
+            stallMillis));
+    long start = System.nanoTime();
+    long deadline = start + stallMillis * 1_000_000L;
+    int rounds = 0;
+    while (System.nanoTime() < deadline) {
+      rounds++;
+      try {
+        if (closureFetcher.fetch(parent.announceSlot(), parent.ebHash(), certifyingPoint)) {
+          List<byte[]> held = heldClosure(parent);
+          if (held != null) {
+            LOG.log(
+                System.Logger.Level.INFO,
+                String.format(
+                    "🌿 Leios closure STALL RESOLVED after %d ms / %d round(s): EB %s folded"
+                        + " normally — no divergence.",
+                    (System.nanoTime() - start) / 1_000_000L, rounds, shortHex(parent.ebHash())));
+            return held;
+          }
+        }
+      } catch (RuntimeException fetcherBug) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "⚠️ Leios closure fetcher threw during the stall (treating as a miss): " + fetcherBug);
+      }
+      List<byte[]> held = heldClosure(parent);
+      if (held != null) {
+        return held; // landed via another path (the ladder, an on-offer pull)
+      }
+      try {
+        Thread.sleep(CLOSURE_STALL_POLL_MILLIS);
+      } catch (InterruptedException shuttingDown) {
+        Thread.currentThread().interrupt();
+        return null; // a shutdown must not be held up by a stall
+      }
+    }
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "🌿 Leios closure STALL EXPIRED after %d ms / %d round(s): EB %s is still unobtainable"
+                + " — conceding body-only and queuing it for repair.",
+            stallMillis, rounds, shortHex(parent.ebHash())));
     return null;
   }
 
-  /** P1: the closure of EXACTLY the announced EB — (announce slot, EB hash), never the slot alone. */
+  /**
+   * P1: the closure of EXACTLY the announced EB — (announce slot, EB hash), never the slot alone.
+   */
   private List<byte[]> heldClosure(Announced parent) {
     Optional<List<byte[]>> held = ebClosure.resolve(parent.announceSlot(), parent.ebHash());
     return held.isPresent() && !held.get().isEmpty() ? held.get() : null;
@@ -769,18 +880,17 @@ public final class EbFoldingBlockSink implements BlockSink {
    * previous park-by-throw → reorg → reconnect → the same block → throw loop) froze the node at the
    * first historical CertRB it met during catch-up.
    *
-   * <p>Fold behaviour is deliberately UNCHANGED by the certificate-wins fix — a retry / halt / taint
-   * policy for genuine data unavailability is separate work. What changed is that the gap now has
-   * its own counter and its own sticky record, so it can never again be read as (or hidden behind)
-   * a Gate-B disagreement.
+   * <p>Fold behaviour is deliberately UNCHANGED by the certificate-wins fix — a retry / halt /
+   * taint policy for genuine data unavailability is separate work. What changed is that the gap now
+   * has its own counter and its own sticky record, so it can never again be read as (or hidden
+   * behind) a Gate-B disagreement.
    *
    * @param ebHash the certified EB's hash, or {@code null} when the announcing parent — and so the
    *     EB's identity — could not be resolved at all
    */
   private void applyBodyOnlyUnobtainable(
       LedgerPoint point, byte[] rawBlock, byte[] ebHash, String what) {
-    long n =
-        divergence.record(LeiosClosureDivergence.Kind.UNOBTAINABLE, point, ebHash, what);
+    long n = divergence.record(LeiosClosureDivergence.Kind.UNOBTAINABLE, point, ebHash, what);
     if (n == 1 || (n > 0 && n % DIVERGENCE_LOG_EVERY == 0)) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -821,9 +931,9 @@ public final class EbFoldingBlockSink implements BlockSink {
    *
    * <p><b>The gate stays.</b> Gate B's verdict COMPUTATION is untouched: its disagreement signal is
    * the soak evidence a future enforce flip needs, and it must keep reporting. Only the routing
-   * changed — and with it the self-invalidation the old routing had, where a reject mutated the very
-   * state that produced the next verdict, so after the first event the gate measured its own damage
-   * rather than the network.
+   * changed — and with it the self-invalidation the old routing had, where a reject mutated the
+   * very state that produced the next verdict, so after the first event the gate measured its own
+   * damage rather than the network.
    *
    * <p>{@code reuse.markFolded} is called exactly as the FOLD case does: the transactions DID land,
    * so the CIP-0164 work-reuse set must say so, or the next EB that re-references one of them
@@ -856,8 +966,7 @@ public final class EbFoldingBlockSink implements BlockSink {
     delegate.applyCertifiedBlock(point, rawBlock, toApply);
     reuse.markFolded(point.slot(), unseen.referenceHashes());
     long n =
-        divergence.record(
-            LeiosClosureDivergence.Kind.DISAGREEMENT, point, parent.ebHash(), reason);
+        divergence.record(LeiosClosureDivergence.Kind.DISAGREEMENT, point, parent.ebHash(), reason);
     if (n == 1 || (n > 0 && n % DIVERGENCE_LOG_EVERY == 0)) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -885,8 +994,8 @@ public final class EbFoldingBlockSink implements BlockSink {
    * ended in exactly the silent divergence MONITOR had — two minutes later. Staying live is worth a
    * bounded park; it is not worth silently rewriting a certified block.
    *
-   * <p>The banner fires exactly once, on the transition, so a later re-present or the sibling σ sink
-   * does not re-log it.
+   * <p>The banner fires exactly once, on the transition, so a later re-present or the sibling σ
+   * sink does not re-log it.
    */
   private void parkOrFallback(
       LedgerPoint point,

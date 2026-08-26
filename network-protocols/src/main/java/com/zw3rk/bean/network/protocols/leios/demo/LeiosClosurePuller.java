@@ -24,43 +24,42 @@ import java.util.function.BooleanSupplier;
 
 /**
  * Isolated, deferred, front-loaded <b>closure acquisition</b> for the standing EB follow — the
- * 2026-07-17 closure-loss RCA fix (see
- * {@code lode/reports/2026-07-18-upstream-leios-closure-error-kill.md}).
+ * 2026-07-17 closure-loss RCA fix (see {@code
+ * lode/reports/2026-07-18-upstream-leios-closure-error-kill.md}).
  *
  * <p><b>Why this exists.</b> The w27+ upstream offers an EB ({@code BlockOffer}) <em>before</em>
  * its own tx closure has completed ({@code missingEbTxs}, upstream {@code LeiosDemoLogic.hs:431}).
  * A {@code MsgLeiosBlockTxsRequest} naming any tx the upstream DB lacks hits Haskell {@code error
  * "Missing txBytes for offset …"} ({@code LeiosDemoLogic.hs:182}) — the exception kills the whole
  * connection (TCP reset), destroying the standing LeiosNotify stream riding the same link; after
- * reconnect the failed EB is never re-offered, so its closure is permanently lost (audited live:
- * 89 resets : 89 closure failures, 1:1 — ~75% of announced closures lost; bean voted on ~31% of
- * EBs). The fix, owner-approved:
+ * reconnect the failed EB is never re-offered, so its closure is permanently lost (audited live: 89
+ * resets : 89 closure failures, 1:1 — ~75% of announced closures lost; bean voted on ~31% of EBs).
+ * The fix, owner-approved:
  *
  * <ol>
- *   <li><b>Defer-then-pull.</b> After a bare {@code BlockOffer}, wait {@link #DEFER_MILLIS} for
- *       the peer's {@code BlockTxsOffer} — its completeness signal. An offer implies the peer
- *       HOLDS the closure, so an on-offer pull on the standing link cannot hit the error; when
- *       the offer arrives in time, no throwaway connection is dialed at all.
- *   <li><b>Throwaway connections.</b> A proactive pull for a never-offered closure runs on its
- *       own short-lived connection to the same upstream, so an upstream error-kill costs one
- *       throwaway socket — never the standing notify stream.
+ *   <li><b>Defer-then-pull.</b> After a bare {@code BlockOffer}, wait {@link #DEFER_MILLIS} for the
+ *       peer's {@code BlockTxsOffer} — its completeness signal. An offer implies the peer HOLDS the
+ *       closure, so an on-offer pull on the standing link cannot hit the error; when the offer
+ *       arrives in time, no throwaway connection is dialed at all.
+ *   <li><b>Throwaway connections.</b> A proactive pull for a never-offered closure runs on its own
+ *       short-lived connection to the same upstream, so an upstream error-kill costs one throwaway
+ *       socket — never the standing notify stream.
  *   <li><b>Front-loaded retry ladder.</b> Rung offsets are shaped by the vote window (upstream
  *       {@code LeiosVoting.hs:84-91,170}: {@code lHdrWaitSlots=3}, {@code lVoteWindowSlots=4},
- *       TooLate iff {@code now > announce+7}; Leios-testnet slots are 1 s): the early rungs can still
- *       make the vote window, the late rungs salvage certify-at-child-slot + fold + serve. The
- *       ladder is bounded — a dead upstream never wedges anything and is never redialed
+ *       TooLate iff {@code now > announce+7}; Leios-testnet slots are 1 s): the early rungs can
+ *       still make the vote window, the late rungs salvage certify-at-child-slot + fold + serve.
+ *       The ladder is bounded — a dead upstream never wedges anything and is never redialed
  *       unboundedly.
  * </ol>
  */
 public final class LeiosClosurePuller implements AutoCloseable {
 
-  private static final System.Logger LOG =
-      System.getLogger(LeiosClosurePuller.class.getName());
+  private static final System.Logger LOG = System.getLogger(LeiosClosurePuller.class.getName());
 
   /**
    * Pulls the closure of {@code point} over a <b>fresh throwaway connection</b> (dial, handshake,
-   * fetch, close). Returns {@code true} iff the closure is held in the store afterwards; must
-   * never throw (an upstream error-kill is an expected outcome).
+   * fetch, close). Returns {@code true} iff the closure is held in the store afterwards; must never
+   * throw (an upstream error-kill is an expected outcome).
    */
   @FunctionalInterface
   public interface Dialer {
@@ -117,9 +116,9 @@ public final class LeiosClosurePuller implements AutoCloseable {
 
   /**
    * Ladder rung offsets (ms from ladder start, i.e. from defer expiry). Front-loaded: the first
-   * three can still make the vote window (see {@link #DEFER_MILLIS}); +5 s is marginal
-   * (≈ aw+7, the deadline slot itself); +15/+30 s salvage certify-at-child (the cert gap is
-   * &gt;10 slots) + fold + serve. After the last rung the puller gives up — never unbounded.
+   * three can still make the vote window (see {@link #DEFER_MILLIS}); +5 s is marginal (≈ aw+7, the
+   * deadline slot itself); +15/+30 s salvage certify-at-child (the cert gap is &gt;10 slots) + fold
+   * + serve. After the last rung the puller gives up — never unbounded.
    */
   static final long[] RUNG_OFFSETS_MILLIS = {0, 1_000, 2_000, 5_000, 15_000, 30_000};
 
@@ -190,19 +189,19 @@ public final class LeiosClosurePuller implements AutoCloseable {
   }
 
   /**
-   * A hash-verified EB body just landed from a bare {@code BlockOffer} whose closure the store
-   * does not hold: start defer-then-pull for it (idempotent per point — a re-offer while a
-   * defer/ladder is live does not double-schedule).
+   * A hash-verified EB body just landed from a bare {@code BlockOffer} whose closure the store does
+   * not hold: start defer-then-pull for it (idempotent per point — a re-offer while a defer/ladder
+   * is live does not double-schedule).
    */
   public void ebOffered(DemoPoint point) {
     schedule(point, deferMillis);
   }
 
   /**
-   * The peer sent {@code BlockTxsOffer} for {@code point}: the standing link pulls it (safe —
-   * the offer implies the closure is held upstream), so a pending deferred ladder stands down.
-   * The entry is removed HERE (not by the ladder thread) so a subsequent {@link #escalate} can
-   * always re-schedule without racing the stand-down.
+   * The peer sent {@code BlockTxsOffer} for {@code point}: the standing link pulls it (safe — the
+   * offer implies the closure is held upstream), so a pending deferred ladder stands down. The
+   * entry is removed HERE (not by the ladder thread) so a subsequent {@link #escalate} can always
+   * re-schedule without racing the stand-down.
    */
   public void closureOffered(DemoPoint point) {
     Entry e = pending.remove(point);
@@ -238,13 +237,15 @@ public final class LeiosClosurePuller implements AutoCloseable {
   @Override
   public void close() {
     closed = true;
-    pending.values().forEach(
-        e -> {
-          Thread t = e.thread;
-          if (t != null) {
-            t.interrupt();
-          }
-        });
+    pending
+        .values()
+        .forEach(
+            e -> {
+              Thread t = e.thread;
+              if (t != null) {
+                t.interrupt();
+              }
+            });
   }
 
   private void schedule(DemoPoint point, long deferMillisForThis) {
@@ -271,8 +272,8 @@ public final class LeiosClosurePuller implements AutoCloseable {
   /**
    * The per-EB acquisition plan: (defer for the peer's completeness signal) → the front-loaded
    * throwaway ladder. Rung offsets are measured from the LADDER start (defer expiry), and a slow
-   * dial simply eats into the next rung's wait (never re-anchors the schedule) — so the shape
-   * stays front-loaded in wall-clock terms.
+   * dial simply eats into the next rung's wait (never re-anchors the schedule) — so the shape stays
+   * front-loaded in wall-clock terms.
    */
   private void runDeferThenLadder(DemoPoint point, Entry e, long deferMillisForThis) {
     try {
