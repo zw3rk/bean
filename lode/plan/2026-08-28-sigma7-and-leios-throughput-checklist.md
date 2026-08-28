@@ -90,7 +90,7 @@ tx**. With a drained pool the same code costs ~6–7 ms/tx ⇒ **~900 tx/s capab
 `req=3` is the PEER's window (bean's consumer uses 10) — ~75 tx/s per link, so ≥4 pullers clear
 240/s. Not the binder. Ed25519/phase-2: **zero samples**.
 
-- [ ] **B1 — `MempoolTxProvider.entriesFrom`: make it incremental. ~29 % of app CPU.**
+- [x] **B1 — DONE (`3b474cd5b`) — `MempoolTxProvider.entriesFrom`: make it incremental. ~29 % of app CPU.**
       Every announce round hex-formats all ~45k txids into fresh Strings, builds a 45k
       `LinkedHashSet` and runs an O(n) `retainAll` — to return at most 3 txs. Every INSERT
       `signalAll()`s ~26 peer loops, each re-running the whole scan. Measured 4.42 ms and 5.6 MB
@@ -99,22 +99,26 @@ tx**. With a drained pool the same code costs ~6–7 ms/tx ⇒ **~900 tx/s capab
       version is unchanged. 26×O(n) per insert → 1×O(n) per mutation. Risk: low; per-peer dedup
       semantics must be preserved (DIFF-7 leak-guard test exists).
 
-- [ ] **B2 — `Mempool.refreshForgeSnapshot`: stop copying the world. ~12 % of app CPU.**
+- [x] **B2 — DONE (`1d28555e5`) — `Mempool.refreshForgeSnapshot`: stop copying the world. ~12 % of app CPU.**
       Full `List.copyOf` + `Set.copyOf` of the 45k pool on EVERY insert, under the monitor,
       measured 2.91 ms each — O(n²) over a flood. Fix: incremental copy-on-write publish, or
       rate-limit republish (≥10 ms). Risk: low-medium — the T22 lock-free publish contract must
       stay "at most one mutation behind".
 
-- [ ] **B3 — `SnapshotUtxoLsm.byAddress`: address→outputs index. ~31 % of app CPU, the single
+- [x] **B3 — DONE (`2f0f81601`, memo not index) — `SnapshotUtxoLsm.byAddress`: address→outputs index. ~31 % of app CPU, the single
       largest consumer.** Full UTxO-store scan per N2C `LocalStateQuery`, with a per-entry LSM
       tombstone lookup — this is the flood client's own query traffic. Fix: in-memory index for
       the volatile window + lazily built per LSM run, or a cached scan per (addressSet, store
       generation). Risk: medium — index invalidation across folds and reorgs.
 
-- [ ] **B4 — Dup-check before full decode on the submit path.**
-      ~69 of 91 submits/s are the flooder re-submitting txs bean already holds; each pays a full
-      CBOR `Tx.decode` plus monitor acquisition before `admitInternal`'s `accepted.containsKey`.
-      Compute the txid from the standalone envelope's body slice and dup-check first.
+- [>] **B4 — Dup-check before full decode: NOT DONE, deliberately.**
+      ~69 of 91 submits/s are the flooder re-submitting txs bean already holds, each paying a full
+      CBOR `Tx.decode` before `admitInternal`'s `accepted.containsKey`. But the submit path does
+      NOT appear in the profile's top consumers, so the win is unmeasured — and hashing the body
+      slice to dup-check before decoding would let a MALFORMED envelope whose body collides with a
+      held txid be answered ACCEPTED instead of MALFORMED. No stored state changes, but it is a
+      real weakening of an adversarial path for an unmeasured gain. The duplicate submission is
+      the flooder's own bug (B7). Revisit only if a profile ever indicts `Tx.decode`.
 
 - [ ] **B5 — Rate-limit/sample per-tx traces, and de-risk `StdioTimestamps` before it ships.**
       325 lines/s ≈ 58 KB/s today — minor now, but at 240 tx/s the ACCEPTED + INSERT + announce
