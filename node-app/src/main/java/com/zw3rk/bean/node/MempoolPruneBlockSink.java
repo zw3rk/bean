@@ -229,7 +229,7 @@ public final class MempoolPruneBlockSink implements BlockSink {
         // The held set now lags every block in this chunk, so it reflects NO block until the flush.
         // Publishing anything here would tell the forge it may build on a tip the mempool has not
         // been reconciled with — the readiness invariant (#204).
-        mempool.publishRevalidatedAt(null);
+        publishReadiness(null);
         pendingTip = point;
       } else {
         // Immediate (per-block) prune — settled replay, single-peer forward apply, or any direct
@@ -245,13 +245,13 @@ public final class MempoolPruneBlockSink implements BlockSink {
         // Reconciliation for this block is complete: the held set, its UTxO overlay and its
         // reward-account verdicts all describe the chain as of `point`. Only now may the forge
         // build a body to extend it (#204).
-        mempool.publishRevalidatedAt(point);
+        publishReadiness(point);
       }
     } catch (RuntimeException e) {
       LOG.log(System.Logger.Level.WARNING, "mempool-prune: skipping block whose body failed to decode: " + e);
       // Reconciliation did not complete, so the held set describes no known tip. Fail closed: the
       // forge must not build on a block whose effects never reached the mempool.
-      mempool.publishRevalidatedAt(null);
+      publishReadiness(null);
     }
   }
 
@@ -317,6 +317,48 @@ public final class MempoolPruneBlockSink implements BlockSink {
    * a batch always starts clean (a preceding batch that failed and was rolled back leaves nothing
    * to leak). {@link ReorgCoordinator#reorg} brackets its per-block loop with this + endReorgBatch.
    */
+  /**
+   * #204 readiness, with the one number the 2026-08-28 flood proved we were missing.
+   *
+   * <p>While readiness is withdrawn the producer CANNOT forge — correctly, because the held set
+   * does not describe the tip a block would extend. But nothing measured how long that lasted, so
+   * when the soak lost two won leader slots (slots 1855896 and 1855967, either side of a {@code
+   * rollback depth=71}) the only evidence was two skips 71 slots apart and a window of unknown
+   * length. A reorg bracket over a deep mempool is exactly when this gets long, and that is exactly
+   * when a 1-second-slot network hands out leader slots.
+   *
+   * <p>So: time every withdrawal, and report the ones long enough to have cost something. This is
+   * not debug output — a producer that silently cannot forge for a minute at a time is a
+   * production fault, and this is the line that names it.
+   */
+  private static final long READINESS_WARN_MILLIS =
+      Long.getLong("cardano.bean.forge.readiness.warnMillis", 2_000L);
+
+  private long withdrawnAtNanos = -1;
+
+  private void publishReadiness(LedgerPoint point) {
+    if (point == null) {
+      if (withdrawnAtNanos < 0) {
+        withdrawnAtNanos = System.nanoTime();
+      }
+    } else if (withdrawnAtNanos >= 0) {
+      long heldMillis = (System.nanoTime() - withdrawnAtNanos) / 1_000_000L;
+      withdrawnAtNanos = -1;
+      if (heldMillis >= READINESS_WARN_MILLIS) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "⚒️  [forge-readiness] the mempool was unreconciled for "
+                + heldMillis
+                + " ms (now at "
+                + point
+                + "). The producer could not forge for that whole window; any leader slot inside it"
+                + " was lost. A long window here means reorg reconciliation is slow against the"
+                + " current mempool depth.");
+      }
+    }
+    mempool.publishRevalidatedAt(point);
+  }
+
   @Override
   public void beginReorgBatch() {
     batching = true;
@@ -331,7 +373,7 @@ public final class MempoolPruneBlockSink implements BlockSink {
     pendingTip = mempool.revalidatedAt();
     // From here until the flush the held set may trail the chain. Withdraw the forge's readiness
     // signal for the whole bracket rather than letting it name a tip the batch is moving off.
-    mempool.publishRevalidatedAt(null);
+    publishReadiness(null);
   }
 
   /**
@@ -359,16 +401,16 @@ public final class MempoolPruneBlockSink implements BlockSink {
       // held set, with the common ancestor; publishing it now re-arms the forge. Returning without
       // publishing would leave readiness withdrawn forever (beginReorgBatch cleared it, and only an
       // applied block would ever restore it), silently stopping the producer from forging at all.
-      mempool.publishRevalidatedAt(tip); // null when the rollback did not complete: still fail-closed
+      publishReadiness(tip); // null when the rollback did not complete: still fail-closed
       return;
     }
     try {
       mempool.pruneConfirmed(ids, slot);
       // The chunk is now fully folded into the held set: re-arm the forge against its last block.
-      mempool.publishRevalidatedAt(tip);
+      publishReadiness(tip);
     } catch (RuntimeException e) {
       LOG.log(System.Logger.Level.WARNING, "mempool-prune: batched flush skipped: " + e);
-      mempool.publishRevalidatedAt(null); // reconciliation failed — stay fail-closed
+      publishReadiness(null); // reconciliation failed — stay fail-closed
     }
   }
 
@@ -385,7 +427,7 @@ public final class MempoolPruneBlockSink implements BlockSink {
     pendingTip = null;
     // The held set is mid-rewind and describes neither the old tip nor the new one until the
     // re-admit + revalidate below complete; withhold the forge's readiness signal meanwhile (#204).
-    mempool.publishRevalidatedAt(null);
+    publishReadiness(null);
     // Inputs the rolled-back blocks spent are live again; re-check the mempool against the restored
     // UTxO so now-valid transactions are kept. The UTxO sink rolls back first (it precedes this
     // sink in the composite), so revalidate sees the restored state.
@@ -404,7 +446,7 @@ public final class MempoolPruneBlockSink implements BlockSink {
       if (batching) {
         pendingTip = point;
       } else {
-        mempool.publishRevalidatedAt(point);
+        publishReadiness(point);
       }
     } catch (RuntimeException e) {
       LOG.log(System.Logger.Level.WARNING, "mempool-prune: rollback revalidate skipped: " + e);

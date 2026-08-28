@@ -40,6 +40,7 @@ public final class Main {
   }
 
   public static void main(String[] args) throws Exception {
+    StdioTimestamps.install(); // idempotent; FullNodeMain may install it again on delegation
     // Leios follower mode (bean --leios-follow): follow the live Leios testnet's RB + EB layer and
     // optionally serve it (--listen PORT) / vote (--vote-key). Delegates to LeiosFollowMain (which
     // initializes its own crypto), so route before requireLibsodiumEd25519. Lets the `make dist`

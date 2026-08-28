@@ -319,6 +319,9 @@ public final class FullNodeMain {
   }
 
   public static void main(String[] args) throws Exception {
+    // Timestamp every line FIRST, before anything can print (see StdioTimestamps: node.log had
+    // none, so it could not be correlated with the relays' fly logs).
+    StdioTimestamps.install();
     run(args, BootHooks.PRODUCTION);
   }
 
