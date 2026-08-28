@@ -175,18 +175,27 @@ public final class MempoolTxProvider implements TxProvider {
     // mempool monitor for an O(mempool) rescan (RCA §1.1/§1.2), and every serve round used to queue
     // behind it. serveSnapshot() is at most one committed mutation behind snapshot() — the same
     // harmless staleness contract forgeSnapshot() already documents for the block forge.
-    // PERF-10: nothing in the mempool has changed since we last announced everything we could, so
-    // there is provably nothing new for this peer. Every INSERT wakes all ~26 peer loops, and
-    // without this each one rescanned the whole backlog to discover it had no work.
-    long version = mempool.changeVersion();
+    // A peer that asked for nothing gets nothing. Answering an ack-only RequestTxIds(req=0) with a
+    // txid is the "more txids than requested" violation peers disconnect for.
+    if (max <= 0) {
+      return List.of();
+    }
+    // PERF-13: read the snapshot, its version and its indexing generation as ONE published object.
+    // Reading them separately let a round land between store()'s version bump and the republish,
+    // record the new version against the OLD view, and then short-circuit that peer forever.
+    Mempool.Served view = mempool.servedView();
+    long version = view.version();
+    // PERF-10: nothing has changed since we last told this peer everything we could, so there is
+    // provably nothing new. Every INSERT wakes all ~26 peer loops; without this each one rescanned
+    // the whole backlog only to discover it had no work.
     if (version == fullyServedVersion) {
       return List.of();
     }
-    List<Mempool.Tx> snapshot = mempool.serveSnapshot();
+    List<Mempool.Tx> snapshot = view.transactions();
     List<Entry> out = new ArrayList<>();
     boolean cappedOut = false;
     int withheld = 0;
-    long generation = mempool.publishGeneration();
+    long generation = view.generation(); // same object as the snapshot — cannot skew
     int index =
         (generation == cursorGeneration && cursorUsable) ? Math.min(cursorIndex, snapshot.size()) : 0;
     for (; index < snapshot.size(); index++) {
@@ -195,7 +204,7 @@ public final class MempoolTxProvider implements TxProvider {
       // PERF-10: stop at the round's quota. The pre-fix loop kept scanning the whole backlog to
       // finish building the retain set; that set is now built only when it is actually needed
       // (see the prune below), so there is nothing left to walk for.
-      if (!out.isEmpty() && out.size() >= max) {
+      if (out.size() >= max) {
         cappedOut = true;
         break;
       }

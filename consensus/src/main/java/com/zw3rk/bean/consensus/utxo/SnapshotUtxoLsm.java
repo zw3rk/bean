@@ -324,14 +324,17 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     // cached answer.
     @Override
     public void put(byte[] txId, long ix, byte[] value, long slot) {
-      invalidateQueryCaches();
       overlay.put(txId, ix, value, slot);
+      // PERF-13: AFTER the mutation, never before. Bumping first publishes a new generation while
+      // the old contents are still live, so a query racing the last write of a fold can cache a
+      // spent output as live UNDER THE CURRENT generation and serve it until the next block.
+      invalidateQueryCaches();
     }
 
     @Override
     public void delete(byte[] txId, long ix, long slot) {
-      invalidateQueryCaches();
       overlay.delete(txId, ix, slot);
+      invalidateQueryCaches(); // after the mutation — see put()
     }
 
     @Override
@@ -1099,6 +1102,11 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       }
     }
     checkpoint(base);
+    // PERF-13: a hard reset discards the whole overlay and the volatile window — every cached
+    // answer describes a chain this node has just abandoned. Reachable at runtime through
+    // DeepReanchorRederive; without this the orphaned fork's UTxO set is served until the first
+    // re-fold.
+    invalidateQueryCaches();
   }
 
   // --------------------------------------------------------- persistence
