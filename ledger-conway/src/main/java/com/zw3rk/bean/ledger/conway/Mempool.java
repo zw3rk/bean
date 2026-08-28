@@ -625,6 +625,18 @@ public final class Mempool {
    */
   private boolean publishAppendOnly = true;
 
+  /**
+   * PERF-12: bumped whenever {@link #publishBuf} is REBUILT — i.e. whenever the published snapshot
+   * re-indexes, which only a drain or clear can cause. An append leaves it alone, because an append
+   * cannot move an element that is already published.
+   *
+   * <p>This is what lets a TxSubmission2 peer resume its announce scan from where it stopped
+   * instead of re-walking the whole backlog on every insert. Under a flood that rescan was the
+   * reason ingest throughput fell as the pool grew (183 tx/s at 5 s → 55 tx/s at 30 min on the
+   * 2026-08-28 run): every INSERT signals every peer loop, and each loop was O(depth).
+   */
+  private volatile long publishGeneration;
+
   /** {@link VersionedIdSet#version} the published local-origin mirror reflects. */
   private long cachedLocalOriginVersion = -1;
 
@@ -2532,6 +2544,7 @@ public final class Mempool {
       publishBuf = accepted.values().toArray(new Tx[0]);
       pendingLen = publishBuf.length;
       publishAppendOnly = true;
+      publishGeneration++; // the snapshot re-indexed — every index cursor over it is now stale
     }
     // PERF-10: publishing an append is now one small object over the SHARED array, not a copy of
     // the whole pool. Indices below the previous publishedLen are frozen and never rewritten, so
@@ -2608,6 +2621,15 @@ public final class Mempool {
    */
   public int sizeLockFree() {
     return cachedSnapshot.size(); // single volatile read; no lock — see forgeSnapshot()
+  }
+
+  /**
+   * PERF-12: the generation of the published snapshot's INDEXING. Stable across appends, bumped
+   * whenever a drain or clear re-indexes it. A reader that remembers a position in {@link
+   * #serveSnapshot()} may reuse it only while this is unchanged.
+   */
+  public long publishGeneration() {
+    return publishGeneration; // single volatile read; no lock
   }
 
   /**

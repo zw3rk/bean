@@ -86,6 +86,15 @@ public final class MempoolTxProvider implements TxProvider {
   // While the version is unchanged there is provably nothing new to say, so the round returns
   // immediately instead of rescanning the whole snapshot. -1 = "rescan next round".
   private long fullyServedVersion = -1;
+  // PERF-12: where this peer's scan stopped, valid only while the snapshot's INDEXING is unchanged
+  // (mempool.publishGeneration()). Appends do not move published entries, so between drains the
+  // scan can resume instead of re-walking the whole backlog — which is what made ingest throughput
+  // fall as the pool grew. Correctness never rests on the cursor: `announced` is still the dedup.
+  private long cursorGeneration = -1;
+  private int cursorIndex;
+  // A relaxed mempool withheld relayed txs last round, so they must be re-examined from the start:
+  // full validation can turn on without any version bump.
+  private boolean cursorUsable;
   // LF-7 (#186): whether this provider has already logged that it is withholding relayed txs from a
   // relaxed mempool (log once per connection, not per RequestTxIds round).
   private boolean warnedWithheld;
@@ -177,7 +186,11 @@ public final class MempoolTxProvider implements TxProvider {
     List<Entry> out = new ArrayList<>();
     boolean cappedOut = false;
     int withheld = 0;
-    for (Mempool.Tx tx : snapshot) {
+    long generation = mempool.publishGeneration();
+    int index =
+        (generation == cursorGeneration && cursorUsable) ? Math.min(cursorIndex, snapshot.size()) : 0;
+    for (; index < snapshot.size(); index++) {
+      Mempool.Tx tx = snapshot.get(index);
       byte[] txId = tx.transaction().txId();
       // PERF-10: stop at the round's quota. The pre-fix loop kept scanning the whole backlog to
       // finish building the retain set; that set is now built only when it is actually needed
@@ -207,6 +220,12 @@ public final class MempoolTxProvider implements TxProvider {
         out.add(new Entry(txId, TxSubmission2.txWireSize(cbor.get().length), cbor.get()));
       }
     }
+    // PERF-12: everything below `index` has been considered this round. A capped round stops
+    // early and resumes exactly there; a withheld relayed tx invalidates the cursor, because it
+    // becomes announceable the moment full validation arrives and that does not bump the version.
+    cursorIndex = index;
+    cursorGeneration = generation;
+    cursorUsable = withheld == 0;
     // DIFF-7 (#PERF-10): bound the dedup set to the live snapshot, so it cannot accumulate one
     // entry per tx EVER announced on a long-lived duplex (tens of MB/day at mainnet rates — a slow
     // OOM on the 256 MB fly tier). A drained tx can never be served again, so it must not linger.
