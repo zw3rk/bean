@@ -152,3 +152,69 @@ tx**. With a drained pool the same code costs ~6–7 ms/tx ⇒ **~900 tx/s capab
 - [ ] Distinct active txsub pullers — `[txsub]` traces are not peer-tagged.
 - [ ] magic-164's actual EB tx/byte budget — read the leios testnet config, or decode a certified EB.
 - [ ] Whether upstream's `req=3` is a fixed prototype constant or live backpressure.
+
+---
+
+## Track C — the 200 tx/s stress loop (2026-08-28 afternoon)
+
+Four flood iterations against the LEIOS producer, each halted on a real fault, diagnosed, fixed,
+redeployed. Recorded because the sequence of WRONG diagnoses is as instructive as the fixes.
+
+| # | outcome | what it taught |
+|---|---|---|
+| ladder | 239.55 tx/s sustained, 48k depth, 0 vetoes | the node can do it briefly |
+| soak 1 | halted: 2 forge vetoes | blind window ≥71 s; cause **misdiagnosed** as an unlucky deep reorg |
+| soak 2 | halted: 1 veto, but MEASURED | 2 189 ms @ 9 793 tx → 9 022 ms @ 29 949, back-to-back, **not reorgs** |
+| soak 3 | halted: node lost the chain | 0 vetoes (fix worked); windows 16–32 s @ 75k, tip 121 s behind |
+| soak 4 | running | tx-count cap 10 000 |
+
+- [x] **C1 — the veto is NOT a stale tip.** The umbrella message `forgeable gate (stale tip / veto)`
+      hid the real line one above it: `the mempool was last reconciled at null`. That is the #204
+      readiness gate, and it is CORRECT — a body drawn from state predating the selected tip forges
+      an invalid block.
+- [x] **C2 — timestamps (`8b03981e8`).** `node.log` had none, which is why every correlation all day
+      went through an ad-hoc tail-stamping pipe, and why soak 1's window length was unknowable.
+      Hardened before shipping into a flood: the stamp is formatted once per millisecond, and
+      stamp+line go downstream as ONE write — that stream is a global lock.
+- [x] **C3 — measure the blind window.** Every readiness publish is now timed. This is what turned
+      "probably a deep reorg" into "O(mempool), every block, back to back".
+- [x] **C4 — empty-body forge (`14ea70598`, opt-in).** #204 argues against the BODY, not the BLOCK:
+      an empty body is valid against any tip. Skipping forfeits a won slot to protect transactions
+      that were not going into it. Inside a reorg it still skips — there the chain is mid-change.
+      **OFF by default**; the six Regression_204 tests pin the old contract and are unchanged.
+- [x] **C5 — the tx-count cap.** `cardano.bean.mempool.txcount=10000`. Not invented here: the repo's
+      own RCA (`2026-07-22-leios-sustained-load-tip-wedge.md`) documents the identical failure —
+      90 325 tx / ~20 MiB, never tripping the 128 MiB BYTE cap — and prescribes this knob. Unset
+      until now.
+- [ ] **C6 — make reconciliation O(block), not O(mempool). THE REAL FIX, not done.**
+      `revalidateIncremental` walks every held tx and replays its UTxO delta, because a survivor's
+      validity depends on the progressive overlay built from prior survivors — chained txs cascade.
+      Only txs whose inputs a block touched (plus their descendants) can change validity, so an
+      input→tx index plus a dependency graph would remove the depth dependence entirely. Deferred:
+      a large change to a critical component, and one of today's own perf commits already needed a
+      critical hotfix.
+- [ ] **C7 — the cap's admit path is itself O(mempool).** `overCountCap` does
+      `new ArrayList<>(accepted.values())` then `selectNonLocalVictims` on EVERY admit once the pool
+      is at the cap. Under an all-local flood there are never any victims, so it pays an O(cap) copy
+      only to reject. Add a fast path: no non-local entries ⇒ reject without the copy.
+
+### The arithmetic that reframes the goal
+
+magic-164 drains **~5.5 tx/s**; the flood offers 200. The excess accumulates without limit and every
+per-block cost scales with it. **No configuration lets bean sustainably ACCEPT 200 tx/s into a pool
+the chain drains at 5.5.** The reachable and worthwhile target is bean staying healthy under 200
+tx/s OFFERED — following the chain, forging, voting, certifying, and rejecting what it cannot hold.
+That is correct behaviour under overload; chasing 200 accepted was chasing something that cannot
+exist on this network.
+
+### Also settled today
+
+- The certified-EB **DISAGREEMENT is not bean's bug**: a certified EB on magic-164 carries a tx
+  missing a required vkey witness (tx extracted from bean's own closure store, txid recomputed,
+  signature verified independently, spent output's lock confirmed on-chain and via KleioScan). The
+  Leios prototype certifies AVAILABILITY, not validity. Monitor-only. **Do not flip
+  `leios.eb.enforce` on this network** — bean would park on CertRBs the network accepts.
+- **Two of my own monitoring defects**, both caught only because they disagreed with a second
+  source: a watchdog counting vetoes over a sliding 200 MB window (missed two real lost slots as the
+  log outgrew the window), and one holding multi-MB log chunks in a shell variable (reported
+  `maxRdyMs=2` for a line reading 2189 ms). A measurement you cannot trust is worse than none.
