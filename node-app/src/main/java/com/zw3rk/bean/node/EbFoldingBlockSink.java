@@ -113,6 +113,33 @@ public final class EbFoldingBlockSink implements BlockSink {
     }
 
     /**
+     * Record that this certified EB was conceded BODY-ONLY, so a sibling fold sink asking later is
+     * bound by the same decision.
+     *
+     * <p>Sharing the fetch budget is not enough to keep the two ledger halves in step. Both sinks
+     * also read the EB store directly via {@link ClosureResolver}, and a store read is not
+     * something a fetch decorator can intercept: once the UTxO half concedes, any deposit from the
+     * repair sweep or the EB follower makes the σ half fold transactions the UTxO half never saw.
+     * The FETCH verdict is shared; this shares the FOLD verdict.
+     *
+     * <p>Only the concession binds. The opposite direction needs no memo — a sink that folded WITH
+     * the closure left it in the store, so the next sink finds it — and could not be honoured
+     * anyway, since no memo can conjure a closure this node does not hold.
+     */
+    default void concedeBodyOnly(long announceSlot, byte[] ebHash, LedgerPoint certifyingPoint) {}
+
+    /**
+     * True when a sibling fold sink already conceded this exact certified EB body-only. Consistency
+     * between bean's two ledger halves outranks folding one of them more completely: a closure that
+     * arrives too late for BOTH halves is a bounded, repairable gap, whereas a split verdict is the
+     * permanent divergence of 2026-08-25.
+     */
+    default boolean concededBodyOnly(
+        long announceSlot, byte[] ebHash, LedgerPoint certifyingPoint) {
+      return false;
+    }
+
+    /**
      * The applied chain rolled back to {@code slot}: discard any shared verdict, because a CertRB
      * re-presented after a rollback is a genuinely NEW opportunity to obtain its closure and must
      * dial again. Mirrors {@link ClosureValidator#rollbackTo}; a stateless fetcher has nothing to
@@ -767,6 +794,16 @@ public final class EbFoldingBlockSink implements BlockSink {
    * body-only, NEVER wedging the fold (WP9).
    */
   private List<byte[]> obtainClosure(Announced parent, LedgerPoint certifyingPoint) {
+    if (closureFetcher.concededBodyOnly(parent.announceSlot(), parent.ebHash(), certifyingPoint)) {
+      // A sibling fold sink already gave this EB up. Folding it here would split the verdict.
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "🌿 Leios closure CONCEDED BY SIBLING: EB %s (announce slot %d) — this fold applies"
+                  + " body-only too, so both ledger halves stay in step.",
+              shortHex(parent.ebHash()), parent.announceSlot()));
+      return null;
+    }
     List<byte[]> held = heldClosure(parent);
     if (held != null) {
       return held;
@@ -790,7 +827,12 @@ public final class EbFoldingBlockSink implements BlockSink {
         return held;
       }
     }
-    return stallForClosure(parent, certifyingPoint);
+    List<byte[]> stalled = stallForClosure(parent, certifyingPoint);
+    if (stalled == null) {
+      // Bind the sibling to this concession BEFORE the caller applies body-only.
+      closureFetcher.concedeBodyOnly(parent.announceSlot(), parent.ebHash(), certifyingPoint);
+    }
+    return stalled;
   }
 
   /**
@@ -845,12 +887,31 @@ public final class EbFoldingBlockSink implements BlockSink {
         return held; // landed via another path (the ladder, an on-offer pull)
       }
       try {
-        Thread.sleep(pollMillis);
+        // Clamped: sleeping past the deadline only widens the window below for no extra dial.
+        long remaining = (deadline - System.nanoTime()) / 1_000_000L;
+        if (remaining <= 0) {
+          break;
+        }
+        Thread.sleep(Math.min(pollMillis, remaining));
         pollMillis = Math.min(pollMillis * 2, CLOSURE_STALL_POLL_MAX_MILLIS);
       } catch (InterruptedException shuttingDown) {
         Thread.currentThread().interrupt();
         return null; // a shutdown must not be held up by a stall
       }
+    }
+    // The deadline expired, but the store is the authority on whether we HOLD the closure, and a
+    // deposit during the final sleep is exactly the case worth catching: conceding a closure that
+    // already arrived diverges the ledger for nothing. awaitClosure re-checks before reporting a
+    // miss; so must the stall.
+    List<byte[]> lateArrival = heldClosure(parent);
+    if (lateArrival != null) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🌿 Leios closure STALL RESOLVED at the deadline (%d ms / %d round(s)): EB %s landed"
+                  + " during the final wait — folded normally, no divergence.",
+              stallMillis, rounds, shortHex(parent.ebHash())));
+      return lateArrival;
     }
     LOG.log(
         System.Logger.Level.WARNING,

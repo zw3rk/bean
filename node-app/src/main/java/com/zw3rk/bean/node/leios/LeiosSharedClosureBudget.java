@@ -86,6 +86,8 @@ public final class LeiosSharedClosureBudget implements EbFoldingBlockSink.Closur
   private static final class Budget {
     private int roundsUsed;
     private boolean obtained;
+    /** A fold sink gave this EB up body-only; every other sink must do the same. */
+    private boolean conceded;
   }
 
   private final EbFoldingBlockSink.ClosureFetcher dial;
@@ -114,17 +116,20 @@ public final class LeiosSharedClosureBudget implements EbFoldingBlockSink.Closur
     return dial.fetch(announceSlot, ebHash);
   }
 
+  private static Scope scopeOf(long announceSlot, byte[] ebHash, LedgerPoint certifyingPoint) {
+    return new Scope(
+        certifyingPoint.slot(),
+        HexFormat.of().formatHex(certifyingPoint.hash()),
+        announceSlot,
+        HexFormat.of().formatHex(ebHash));
+  }
+
   @Override
   public boolean fetch(long announceSlot, byte[] ebHash, LedgerPoint certifyingPoint) {
     if (certifyingPoint == null || ebHash == null) {
       return dial.fetch(announceSlot, ebHash);
     }
-    Scope wanted =
-        new Scope(
-            certifyingPoint.slot(),
-            HexFormat.of().formatHex(certifyingPoint.hash()),
-            announceSlot,
-            HexFormat.of().formatHex(ebHash));
+    Scope wanted = scopeOf(announceSlot, ebHash, certifyingPoint);
     Budget current;
     synchronized (lock) {
       if (!wanted.equals(scope)) {
@@ -181,6 +186,47 @@ public final class LeiosSharedClosureBudget implements EbFoldingBlockSink.Closur
           System.Logger.Level.WARNING,
           "⚠️ Leios closure unbudgeted fetch threw (treating as a miss): " + fetcherBug);
       return false;
+    }
+  }
+
+  /**
+   * <b>The FOLD decision, shared the same way the fetch budget is.</b>
+   *
+   * <p>The budget already stops the second sink dialling a second campaign, but it cannot stop it
+   * finding the closure: both sinks read the EB store directly, and the repair sweep and the EB
+   * follower deposit into that store on their own threads. So the UTxO half can concede while the
+   * closure lands moments later and the σ half folds it — the two halves then disagree about one
+   * certified EB, which is precisely the divergence this class exists to prevent, reached from the
+   * side the fetch verdict does not cover.
+   *
+   * <p>Scoped and discarded exactly like the fetch verdict: keyed by the certifying point plus the
+   * P1 closure identity, dropped on {@link #rollbackTo}. A concession recorded on a branch that no
+   * longer exists must not bind a fold on the branch that replaced it.
+   */
+  @Override
+  public void concedeBodyOnly(long announceSlot, byte[] ebHash, LedgerPoint certifyingPoint) {
+    if (certifyingPoint == null || ebHash == null) {
+      return; // unscoped: no composite application to bind a sibling to
+    }
+    Scope wanted = scopeOf(announceSlot, ebHash, certifyingPoint);
+    synchronized (lock) {
+      if (!wanted.equals(scope)) {
+        // The concession creates the campaign if the fold never had to dial for it.
+        scope = wanted;
+        budget = new Budget();
+      }
+      budget.conceded = true;
+    }
+  }
+
+  @Override
+  public boolean concededBodyOnly(long announceSlot, byte[] ebHash, LedgerPoint certifyingPoint) {
+    if (certifyingPoint == null || ebHash == null) {
+      return false;
+    }
+    Scope wanted = scopeOf(announceSlot, ebHash, certifyingPoint);
+    synchronized (lock) {
+      return wanted.equals(scope) && budget != null && budget.conceded;
     }
   }
 

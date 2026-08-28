@@ -136,11 +136,18 @@ public final class FullNodeMain {
 
   /**
    * Default live stall before conceding an EB closure ({@code -Dcardano.bean.leios.closure
-   * .stallMillis}). 45 s — aligned with {@code MultiPeerFollower.STALL_PEER_AHEAD_RECOVERY_MILLIS}
-   * so a closure hold does not routinely trip force-reconnect, and below {@code
-   * ADOPT_STUCK_WINDOW_MILLIS} so adoption does not raise a false stuck alarm while the single
-   * chain-select thread is frozen. Long enough to outlast the transient upstream miss that cost
-   * 2026-08-25 (the closure was servable again well inside a minute). 0 disables the stall.
+   * .stallMillis}). 45 s — chosen against {@code
+   * MultiPeerFollower.STALL_PEER_AHEAD_RECOVERY_MILLIS}, and long enough to outlast the transient
+   * upstream miss that cost 2026-08-25 (the closure was servable again well inside a minute). 0
+   * disables the stall.
+   *
+   * <p><b>This bounds the STALL PHASE only, not the fold.</b> The fold also spends the ordinary
+   * fetch budget before it stalls — {@code CLOSURE_FETCH_ATTEMPTS} rounds of (multi-source sweep +
+   * bounded await), each source serial at {@code LeiosEbFollower.TARGETED_REPLY_TIMEOUT_NANOS} —
+   * and the σ half then runs its own await rounds afterwards. A worst-case hold on a slow
+   * multi-source sweep therefore still exceeds both {@code STALL_PEER_AHEAD_RECOVERY_MILLIS} and
+   * {@code ADOPT_STUCK_WINDOW_MILLIS}, and can trip a force-reconnect. That is the accepted trade:
+   * a reconnect is recoverable, a body-only fold is not.
    */
   private static final long DEFAULT_CLOSURE_STALL_MILLIS = 45_000L;
 

@@ -223,8 +223,16 @@ final class LeiosSharedClosureBudgetTest {
       budget.fetch(100L, EB_A, CERT_1);
     }
     int afterBudget = dial.dials.get();
+
+    // The stalling sink dials outside the budget — that is the whole point of the seam.
+    budget.fetchUnbudgeted(100L, EB_A, CERT_1);
+    int afterStall = dial.dials.get();
+    assertEquals(afterBudget + 1, afterStall, "the stall dial must reach the delegate");
+
+    // ...but it must not REFRESH the budget: the sibling sink still gets the standing verdict,
+    // or the stall would silently hand the second fold a brand-new campaign.
     assertFalse(budget.fetch(100L, EB_A, CERT_1), "budgeted fetch still returns the cached verdict");
-    assertEquals(afterBudget, dial.dials.get());
+    assertEquals(afterStall, dial.dials.get(), "and dials nothing further");
   }
 
   @Test
