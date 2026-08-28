@@ -20,8 +20,8 @@ import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
 import java.util.ArrayList;
-import java.util.HexFormat;
-import java.util.LinkedHashSet;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
@@ -59,8 +59,6 @@ public final class MempoolTxProvider implements TxProvider {
 
   private static final System.Logger LOG = System.getLogger(MempoolTxProvider.class.getName());
 
-  private static final HexFormat HEX = HexFormat.of();
-
   // LF-7 (#186): one-shot diffusion trace, sharing the mempool trace toggle
   // (-Dcardano.bean.mempool.trace=false to silence). Logs once per provider (per peer connection)
   // when a relaxed mempool withholds relayed txs, so the [txsub] "mempool empty" is disambiguated.
@@ -77,8 +75,17 @@ public final class MempoolTxProvider implements TxProvider {
   // (a follow that wires no LivenessShedController never sheds — byte-identical to before).
   private final BooleanSupplier shedding;
   // Txids already announced to this peer (by this provider instance) — never re-announced, and
-  // immune to snapshot re-indexing when the mempool drains. Iteration order = announce order.
-  private final Set<String> announced = new LinkedHashSet<>();
+  // immune to snapshot re-indexing when the mempool drains.
+  //
+  // PERF-10: keyed by the raw 32 bytes, NOT by a hex String. Under a flood this set is consulted
+  // once per mempool entry per peer per mutation; hex-formatting every txid into a fresh 64-char
+  // String cost ~29% of application CPU and most of an 0.8 GB/s allocation rate on the magic-164
+  // producer (2026-08-28 profile), to decide something a 32-byte compare answers directly.
+  private final Set<TxKey> announced = new HashSet<>();
+  // PERF-10: the mempool version at which this provider had announced EVERYTHING available to it.
+  // While the version is unchanged there is provably nothing new to say, so the round returns
+  // immediately instead of rescanning the whole snapshot. -1 = "rescan next round".
+  private long fullyServedVersion = -1;
   // LF-7 (#186): whether this provider has already logged that it is withholding relayed txs from a
   // relaxed mempool (log once per connection, not per RequestTxIds round).
   private boolean warnedWithheld;
@@ -111,6 +118,30 @@ public final class MempoolTxProvider implements TxProvider {
     this.shedding = shedding == null ? () -> false : shedding;
   }
 
+  /**
+   * A txid by value. {@code byte[]} has identity equality, so the dedup set needs a wrapper; this
+   * caches the hash because the same key is probed on every announce round.
+   */
+  private static final class TxKey {
+    private final byte[] id;
+    private final int hash;
+
+    TxKey(byte[] id) {
+      this.id = id;
+      this.hash = Arrays.hashCode(id);
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      return other instanceof TxKey key && Arrays.equals(id, key.id);
+    }
+
+    @Override
+    public int hashCode() {
+      return hash;
+    }
+  }
+
   @Override
   public List<Entry> entriesFrom(int fromIndex, int max) {
     // #23 liveness shed: while the follow loop is shedding best-effort load (a self-inflicted
@@ -135,23 +166,28 @@ public final class MempoolTxProvider implements TxProvider {
     // mempool monitor for an O(mempool) rescan (RCA §1.1/§1.2), and every serve round used to queue
     // behind it. serveSnapshot() is at most one committed mutation behind snapshot() — the same
     // harmless staleness contract forgeSnapshot() already documents for the block forge.
+    // PERF-10: nothing in the mempool has changed since we last announced everything we could, so
+    // there is provably nothing new for this peer. Every INSERT wakes all ~26 peer loops, and
+    // without this each one rescanned the whole backlog to discover it had no work.
+    long version = mempool.changeVersion();
+    if (version == fullyServedVersion) {
+      return List.of();
+    }
     List<Mempool.Tx> snapshot = mempool.serveSnapshot();
     List<Entry> out = new ArrayList<>();
-    // DIFF-7 (#PERF-10): the txids LIVE in this snapshot. We retain `announced` to exactly this set
-    // at the end of the round, so the dedup memory stays O(mempool size) instead of accumulating
-    // one 64-char String per tx EVER announced on a long-lived duplex (tens of MB/day at mainnet
-    // rates — a slow OOM on the 256 MB fly tier). A drained tx drops out of `announced` because it
-    // is gone from the snapshot and can never be re-served; the only consequence is that a tx which
-    // drains and is later RE-ADMITTED (a rare rollback) is announced a second time — harmless.
-    Set<String> live = new LinkedHashSet<>(Math.max(16, snapshot.size() * 2));
+    boolean cappedOut = false;
     int withheld = 0;
     for (Mempool.Tx tx : snapshot) {
       byte[] txId = tx.transaction().txId();
-      String key = HEX.formatHex(txId);
-      live.add(key);
-      // Keep scanning past `max` (to complete `live` for the retain below), but do no more announce
-      // work once this round is full, and never re-announce a txid already sent to this peer.
-      if (out.size() >= max || announced.contains(key)) {
+      // PERF-10: stop at the round's quota. The pre-fix loop kept scanning the whole backlog to
+      // finish building the retain set; that set is now built only when it is actually needed
+      // (see the prune below), so there is nothing left to walk for.
+      if (!out.isEmpty() && out.size() >= max) {
+        cappedOut = true;
+        break;
+      }
+      TxKey key = new TxKey(txId);
+      if (announced.contains(key)) {
         continue;
       }
       // Piece C: the lock-free counterpart of isLocalOrigin(byte[]) — never blocks on the monitor.
@@ -171,9 +207,27 @@ public final class MempoolTxProvider implements TxProvider {
         out.add(new Entry(txId, TxSubmission2.txWireSize(cbor.get().length), cbor.get()));
       }
     }
-    // DIFF-7: drop every announced txid no longer in the live snapshot — this is what bounds the
-    // set to the mempool size across a days-long connection (see the `live` comment above).
-    announced.retainAll(live);
+    // DIFF-7 (#PERF-10): bound the dedup set to the live snapshot, so it cannot accumulate one
+    // entry per tx EVER announced on a long-lived duplex (tens of MB/day at mainnet rates — a slow
+    // OOM on the 256 MB fly tier). A drained tx can never be served again, so it must not linger.
+    //
+    // PERF-10: this can only be needed once the set has outgrown the snapshot, which happens when
+    // a tx DRAINS (~3/min, one per adopted block) — never merely because one was submitted. The
+    // pre-fix code rebuilt the whole live set on every round regardless, i.e. ~26 times per
+    // submitted tx. The extra pass costs one O(n) walk on the rounds that genuinely follow a
+    // drain. A tx that drains and is later RE-ADMITTED (a rare rollback) is announced a second
+    // time — harmless, and unchanged from before.
+    if (announced.size() > snapshot.size()) {
+      Set<TxKey> live = new HashSet<>(Math.max(16, (snapshot.size() * 4) / 3 + 1));
+      for (Mempool.Tx tx : snapshot) {
+        live.add(new TxKey(tx.transaction().txId()));
+      }
+      announced.retainAll(live);
+    }
+    // Only claim the version as fully served when nothing held us back: a capped round still owes
+    // this peer the remainder, and a relaxed mempool's withheld txs become announceable the moment
+    // full validation arrives, which does not itself bump the version.
+    fullyServedVersion = (cappedOut || withheld > 0) ? -1 : version;
     if (TRACE && out.isEmpty() && withheld > 0 && !warnedWithheld) {
       warnedWithheld = true;
       LOG.log(
