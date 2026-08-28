@@ -2591,6 +2591,26 @@ public final class Mempool {
   }
 
   /**
+   * PERF-11: the held-set depth <b>without taking the monitor</b>.
+   *
+   * <p>Observed live on the magic-164 producer under a transaction flood (2026-08-28): every
+   * BLOCKED thread in a 12-sample jstack was {@code MultiPeerFollower.selectAndMaybeSwitch → … →
+   * Mempool.size}. The follower's depth probe was wired to {@link #size()}, which is {@code
+   * synchronized}, so the CHAIN-SELECTION tick queued behind whatever held the mempool monitor — an
+   * admit, or an {@code O(mempool)} revalidate over a 42k pool. Transaction ingest could hold the
+   * tip back, and forging on a stale tip is the documented root cause of this producer's 100%
+   * orphan episode (RCA 2026-07-04).
+   *
+   * <p>Reads the T22 published view ({@link #serveSnapshot()}), so it is at most one committed
+   * mutation behind — the same contract the forge and the N2N serve path already rely on, and
+   * exactly the right precision for a depth heuristic that decides how hard to work, never what is
+   * valid.
+   */
+  public int sizeLockFree() {
+    return cachedSnapshot.size(); // single volatile read; no lock — see forgeSnapshot()
+  }
+
+  /**
    * Instrumentation (lode/plan/leios-adopt-throughput-under-load.md): the number of full held-set
    * revalidation passes performed so far — each an {@code O(mempool)} overlay rebuild on the adopt
    * path. Monotone; used by the adopt-throughput perf test to assert the batched prune is {@code

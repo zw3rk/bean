@@ -4469,7 +4469,14 @@ public final class FullNodeMain {
             // and the shared shed switch. If a ~50 tx/s flood freezes the tip while the mempool
             // stays non-empty, the follow loop sheds tx-diffusion (via livenessShed, read by the
             // factory below) until the tip advances — so a full mempool can never wedge the node.
-            .mempoolDepth(mempool == null ? null : mempool::size)
+            .mempoolDepth(
+                mempool == null
+                    ? null
+                    // PERF-11: the LOCK-FREE depth. mempool::size is synchronized, and wiring the
+                    // selection tick to it let transaction ingest block chain selection — every
+                    // BLOCKED thread in a flood jstack was this probe waiting on the mempool
+                    // monitor. Depth is a heuristic; one committed mutation of staleness is fine.
+                    : mempool::sizeLockFree)
             .livenessShed(livenessShed)
             // RCA option 3: the deep-re-anchor UTxO self-heal hook (null ⇒ no self-heal, off the
             // off-heap LSM path). The follower passes it to the trusted deep-re-anchor executor.
