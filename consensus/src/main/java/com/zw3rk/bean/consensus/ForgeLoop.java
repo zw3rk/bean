@@ -347,8 +347,8 @@ public final class ForgeLoop {
    * tip} is the tip forgeSlot read (or a fresher one the enforce late-spin waited for) and is
    * ignored when {@code forge} is false.
    */
-  public record Verdict(boolean forge, Optional<StoredBlock> tip) {
-    private static final Verdict SKIP = new Verdict(false, Optional.empty());
+  public record Verdict(boolean forge, Optional<StoredBlock> tip, boolean emptyBody) {
+    private static final Verdict SKIP = new Verdict(false, Optional.empty(), false);
 
     /** Skip this slot rather than forge a born-orphan (the tip stays the read one, unused). */
     public static Verdict skip() {
@@ -357,7 +357,19 @@ public final class ForgeLoop {
 
     /** Forge on {@code tip} — the tip forgeSlot read, or a fresher one the gate waited for. */
     public static Verdict forgeOn(Optional<StoredBlock> tip) {
-      return new Verdict(true, tip);
+      return new Verdict(true, tip, false);
+    }
+
+    /**
+     * Forge on {@code tip} with an EMPTY body — the block is taken, the transactions are not.
+     *
+     * <p>For when the mempool cannot safely supply a body but the CHAIN is settled: a body drawn
+     * from state that predates the selected tip forges an invalid block (#204), yet an empty body
+     * is valid against any tip. Skipping in that situation forfeits a won slot to keep
+     * transactions that were never going to make it into this block anyway.
+     */
+    public static Verdict forgeEmptyOn(Optional<StoredBlock> tip) {
+      return new Verdict(true, tip, true);
     }
   }
 
@@ -1104,7 +1116,10 @@ public final class ForgeLoop {
         (forgeLeiosHeader && parentHash != null)
             ? leiosCertifySource.certFor(slot, parentHash, tipSlot)
             : Optional.empty();
-    List<RawTx> bodyTxs = respinCert.isPresent() ? List.of() : bodyTxsSupplier.get();
+    // An empty body is forced when the gate said so: the chain is settled but the mempool cannot
+    // safely supply transactions for THIS tip, and a block is worth more than the fees in it.
+    List<RawTx> bodyTxs =
+        (respinCert.isPresent() || verdict.emptyBody()) ? List.of() : bodyTxsSupplier.get();
     BlockBody body = forgeLeiosHeader ? null : BlockForge.body(bodyTxs);
     // Respin announce (cert XOR announce): a NON-certifying v2 forge asks the announce source for
     // this slot's EB announcement — consulted AFTER the body snapshot, because the announcing RB

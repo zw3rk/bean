@@ -84,7 +84,7 @@ public final class MempoolPruneBlockSink implements BlockSink {
    * thread (the sink's existing single-writer contract), so the plain buffer needs no
    * synchronization.
    */
-  private boolean batching;
+  private volatile boolean batching;
 
   private final List<byte[]> pendingIds = new ArrayList<>();
   private long pendingMaxSlot = Long.MIN_VALUE;
@@ -362,6 +362,9 @@ public final class MempoolPruneBlockSink implements BlockSink {
   @Override
   public void beginReorgBatch() {
     batching = true;
+    // The chain is mid-change from here until the flush: the readiness gate must not take the
+    // empty-body escape while it is, because the branch a block would extend may lose.
+    mempool.publishReorgInFlight(true);
     pendingIds.clear();
     pendingMaxSlot = Long.MIN_VALUE;
     // Carry the currently-reconciled point INTO the bracket before withdrawing it publicly. A
@@ -390,6 +393,7 @@ public final class MempoolPruneBlockSink implements BlockSink {
       return;
     }
     batching = false;
+    mempool.publishReorgInFlight(false);
     List<byte[]> ids = List.copyOf(pendingIds);
     long slot = pendingMaxSlot;
     LedgerPoint tip = pendingTip;

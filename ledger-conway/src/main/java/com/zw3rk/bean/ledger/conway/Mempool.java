@@ -1089,6 +1089,23 @@ public final class Mempool {
    * reconciliation starts to lag (a reorg batch in flight, a mid-rewind rollback, a failed fold),
    * so the window is closed from both ends.
    */
+  /**
+   * True while a REORG bracket is open. Lives beside {@link #revalidatedAt()} because it qualifies
+   * it: an unreconciled mempool means something different depending on whether the CHAIN is also
+   * mid-change. Outside a reorg the chain is settled and only the mempool lags, so a led slot can
+   * still be taken with an empty body; inside one the branch may be about to lose. Published by the
+   * prune sink's reorg bracket, read off the forge thread.
+   */
+  private volatile boolean reorgInFlight;
+
+  public void publishReorgInFlight(boolean inFlight) {
+    this.reorgInFlight = inFlight;
+  }
+
+  public boolean reorgInFlight() {
+    return reorgInFlight;
+  }
+
   public void publishRevalidatedAt(LedgerPoint point) {
     // Copy on publication. LedgerPoint clones its hash at CONSTRUCTION, but its hash() accessor
     // hands back the internal array — so retaining the caller's instance would leave the forge's

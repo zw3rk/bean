@@ -287,6 +287,40 @@ final class ProducerWiring {
    */
   static ForgeLoop.ForgeableGate composeMempoolReadiness(
       ForgeLoop.ForgeableGate inner, Mempool mempool) {
+    return composeMempoolReadiness(inner, mempool, false);
+  }
+
+  /**
+   * Opt in to taking the slot with an empty body when the mempool is behind but the chain is not.
+   * {@code -Dcardano.bean.forge.emptyOnUnreconciled=true}.
+   *
+   * <p>Default OFF. The #204 behaviour — skip the slot — is the conservative one and stays the
+   * default until the empty-body trade has been demonstrated under sustained load on a testnet.
+   * The regression suite for #204 pins the default, unchanged.
+   */
+  static final String EMPTY_ON_UNRECONCILED = "cardano.bean.forge.emptyOnUnreconciled";
+
+  static boolean emptyOnUnreconciledEnabled() {
+    return Boolean.parseBoolean(System.getProperty(EMPTY_ON_UNRECONCILED, "false"));
+  }
+
+  /**
+   * As above, but told whether a REORG bracket is open.
+   *
+   * <p>The distinction decides what an unreconciled mempool costs. Under the 2026-08-28 flood
+   * reconciliation after each applied block was measured at O(mempool) — 2,189 ms at 9,793
+   * transactions, 9,022 ms at 29,949 — and the windows ran back to back, so at that depth the
+   * producer was blind more than half the time and lost won leader slots on a network that hands
+   * out one every second. Almost none of those windows were reorgs: the chain was settled and only
+   * the mempool lagged.
+   *
+   * <p>When the chain is settled, forfeiting the slot is the wrong trade. An empty body is valid
+   * against any tip, so the block is taken and only its fees are lost — and skipping loses those
+   * too. When a reorg bracket IS open the chain itself is mid-change and the branch may be about to
+   * lose, so there we still skip.
+   */
+  static ForgeLoop.ForgeableGate composeMempoolReadiness(
+      ForgeLoop.ForgeableGate inner, Mempool mempool, boolean emptyOnUnreconciled) {
     if (mempool == null) {
       return inner;
     }
@@ -309,6 +343,24 @@ final class ProducerWiring {
         // swallowed because an unrelated one happened hours ago.
         warned.set(false);
         return verdict;
+      }
+      if (emptyOnUnreconciled && !mempool.reorgInFlight()) {
+        // The chain is settled; only the mempool lags. Take the block with an empty body rather
+        // than forfeit a won slot — see the class of windows this was measured against.
+        if (warned.compareAndSet(false, true)) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "⚒️  led slot "
+                  + slot
+                  + ": the mempool was last reconciled at "
+                  + mempool.revalidatedAt()
+                  + " but the forge would build on "
+                  + selected
+                  + " — forging an EMPTY body rather than forfeiting the slot (#204: a body drawn"
+                  + " from state that predates the tip would be invalid; an empty one is not)."
+                  + " Logged once until readiness recovers.");
+        }
+        return ForgeLoop.Verdict.forgeEmptyOn(verdict.tip());
       }
       if (warned.compareAndSet(false, true)) {
         LOG.log(
@@ -1610,9 +1662,21 @@ final class ProducerWiring {
     LOG.log(
         System.Logger.Level.INFO,
         partitionVetoConfigEcho(partitionVetoMode, resolvedConfirmFires, vetoDensity));
+    // The readiness gate needs to know whether a REORG bracket is open: outside one the chain is
+    // settled and an unreconciled mempool costs only the body, so (when opted in) take the slot
+    // with an empty block rather than forfeit it. Inside one, still skip.
+    boolean emptyOnUnreconciled = emptyOnUnreconciledEnabled();
+    if (emptyOnUnreconciled) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          "⚒️  forge: -D" + EMPTY_ON_UNRECONCILED + "=true — a led slot whose mempool is behind"
+              + " will be taken with an EMPTY body rather than skipped (outside a reorg).");
+    }
     ForgeLoop.ForgeableGate forgeableGate =
         composeMempoolReadiness(
-            composePartitionVeto(composedGate, partitionVetoMode, partitionState), mempool);
+            composePartitionVeto(composedGate, partitionVetoMode, partitionState),
+            mempool,
+            emptyOnUnreconciled);
     // #104 forge-thread consolidation: build each pool's forge state in the loop, then drive ALL of
     // them from ONE shared platform thread (ProducerService.runConsolidated) — instead of one
     // busy-spinning platform thread per pool. With 20 pools × 2 producers = 40 threads contending
