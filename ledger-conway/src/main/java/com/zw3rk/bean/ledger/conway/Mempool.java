@@ -424,7 +424,47 @@ public final class Mempool {
    * diffuse <em>local-origin</em> txs even while relaxed (the documented purpose) while still
    * gating relayed txs on full validation.
    */
-  private final Set<String> localOriginIds = new LinkedHashSet<>();
+  private final VersionedIdSet localOriginIds = new VersionedIdSet();
+
+  /**
+   * PERF-10: a {@code LinkedHashSet} that counts its own structural mutations, so {@link
+   * #refreshForgeSnapshot()} can skip re-copying the local-origin mirror when nothing changed. The
+   * whole set was copied on EVERY publish, i.e. on every mempool mutation; under an all-local
+   * transaction flood that is a second O(mempool) copy per admitted tx on top of the held-set copy.
+   *
+   * <p>Only {@code add}/{@code remove}/{@code clear} are used on this set (verified at every call
+   * site); an iterator removal or a bulk {@code removeAll} would bypass the counter and must not be
+   * introduced without overriding it here too.
+   */
+  private static final class VersionedIdSet extends LinkedHashSet<String> {
+    private transient long version;
+
+    @Override
+    public boolean add(String id) {
+      boolean changed = super.add(id);
+      if (changed) {
+        version++;
+      }
+      return changed;
+    }
+
+    @Override
+    public boolean remove(Object id) {
+      boolean changed = super.remove(id);
+      if (changed) {
+        version++;
+      }
+      return changed;
+    }
+
+    @Override
+    public void clear() {
+      if (!isEmpty()) {
+        version++;
+      }
+      super.clear();
+    }
+  }
 
   private Map<Transaction.Input, UtxoEntry> working;
   private LedgerValidator validator;
@@ -562,6 +602,61 @@ public final class Mempool {
    * immutable reference is safely published to the lock-free reader.
    */
   private volatile List<Tx> cachedSnapshot = List.of(); // never null (empty until first publish)
+
+  /**
+   * PERF-10: the backing array the published views share. Indices below {@code publishedLen} are
+   * FROZEN — a published {@link PrefixList} may be read off-monitor at any time, so nothing may
+   * ever write there. Appends land at {@code pendingLen} (always ≥ {@code publishedLen}), which no
+   * published view can see, and become visible only when {@link #refreshForgeSnapshot()} publishes
+   * a longer view. Growing the array leaves older views on the old array, still valid.
+   */
+  private Tx[] publishBuf = new Tx[0];
+
+  /** Elements written into {@link #publishBuf}, published or not. Monitor-guarded. */
+  private int pendingLen;
+
+  /** Elements a published view can see; {@code cachedSnapshot.size()}. Monitor-guarded. */
+  private int publishedLen;
+
+  /**
+   * False once a removal or clear has made {@link #publishBuf} no longer a prefix of the held set —
+   * the next publish rebuilds. Removals cannot share a prefix; they are also rare (a drain is one
+   * per adopted block, ~3/min, against tens of admits per second under a flood).
+   */
+  private boolean publishAppendOnly = true;
+
+  /** {@link VersionedIdSet#version} the published local-origin mirror reflects. */
+  private long cachedLocalOriginVersion = -1;
+
+  /**
+   * PERF-10: an immutable view of the first {@code n} elements of a shared array. Sharing is what
+   * makes publishing an append O(1) instead of O(mempool): the pre-fix {@code
+   * List.copyOf(accepted.values())} re-copied the entire pool on every mutation, 2.91 ms at n=44k,
+   * under the monitor.
+   */
+  private static final class PrefixList extends java.util.AbstractList<Tx>
+      implements java.util.RandomAccess {
+    private final Tx[] frozen;
+    private final int n;
+
+    PrefixList(Tx[] frozen, int n) {
+      this.frozen = frozen;
+      this.n = n;
+    }
+
+    @Override
+    public Tx get(int index) {
+      if (index < 0 || index >= n) {
+        throw new IndexOutOfBoundsException("index " + index + " of " + n);
+      }
+      return frozen[index];
+    }
+
+    @Override
+    public int size() {
+      return n;
+    }
+  }
 
   private volatile long cachedSnapshotVersion =
       -1; // contentVersion the cache reflects (-1 => none)
@@ -2431,10 +2526,26 @@ public final class Mempool {
     if (cachedSnapshotVersion == contentVersion) {
       return; // held set unchanged since the last publish — nothing to copy
     }
-    cachedSnapshot = List.copyOf(accepted.values());
+    if (!publishAppendOnly || pendingLen != accepted.size()) {
+      // A removal or clear happened: the buffer is no longer a prefix of the held set, so rebuild
+      // it. O(mempool), but only on the rounds that follow a drain.
+      publishBuf = accepted.values().toArray(new Tx[0]);
+      pendingLen = publishBuf.length;
+      publishAppendOnly = true;
+    }
+    // PERF-10: publishing an append is now one small object over the SHARED array, not a copy of
+    // the whole pool. Indices below the previous publishedLen are frozen and never rewritten, so
+    // an off-monitor reader holding an older view can never see a later write.
+    cachedSnapshot = new PrefixList(publishBuf, pendingLen);
+    publishedLen = pendingLen;
     // Piece C: republish the local-origin mirror in the SAME guarded call, so a lock-free reader
     // can never observe cachedSnapshot and cachedLocalOriginIds from two different mutations.
-    cachedLocalOriginIds = Set.copyOf(localOriginIds);
+    // PERF-10: but only when it actually changed — most mutations do not touch it, and copying it
+    // was a second O(mempool) pass per admit under an all-local flood.
+    if (cachedLocalOriginVersion != localOriginIds.version) {
+      cachedLocalOriginIds = Set.copyOf(localOriginIds);
+      cachedLocalOriginVersion = localOriginIds.version;
+    }
     cachedSnapshotVersion = contentVersion;
   }
 
@@ -2832,8 +2943,28 @@ public final class Mempool {
    * Add a newly-accepted tx to the store (caller has dedup-checked {@code idHex}); bump version.
    */
   private void putAccepted(String idHex, Tx tx) {
-    accepted.put(idHex, tx); // id-keyed store; insertion order == arrival order
+    Tx replaced = accepted.put(idHex, tx); // id-keyed store; insertion order == arrival order
     contentVersion++;
+    if (replaced != null) {
+      // Callers dedup-check before storing, so this should not happen; if it ever does the buffer
+      // is no longer a prefix of the held set and the next publish must rebuild rather than lie.
+      publishAppendOnly = false;
+      return;
+    }
+    if (publishAppendOnly) {
+      appendToPublishBuf(tx);
+    }
+  }
+
+  /**
+   * PERF-10: stage one appended tx. Never writes below {@link #publishedLen}, so no published view
+   * can observe it; growing reallocates, leaving older views on the array they were published with.
+   */
+  private void appendToPublishBuf(Tx tx) {
+    if (pendingLen == publishBuf.length) {
+      publishBuf = java.util.Arrays.copyOf(publishBuf, Math.max(16, publishBuf.length * 2));
+    }
+    publishBuf[pendingLen++] = tx;
   }
 
   /** Remove the tx with this id; bump the version when one was present. Returns the removed Tx. */
@@ -2841,6 +2972,7 @@ public final class Mempool {
     Tx removed = accepted.remove(idHex); // O(1) keyed removal, was an O(n) list scan+shift
     if (removed != null) {
       contentVersion++;
+      publishAppendOnly = false; // the buffer is no longer a prefix — rebuild on the next publish
     }
     return removed;
   }
@@ -2850,6 +2982,7 @@ public final class Mempool {
     if (!accepted.isEmpty()) {
       accepted.clear();
       contentVersion++;
+      publishAppendOnly = false;
     }
   }
 
