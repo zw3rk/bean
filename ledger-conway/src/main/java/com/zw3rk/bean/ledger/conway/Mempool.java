@@ -1526,6 +1526,19 @@ public final class Mempool {
     // byte-cap evictToFit below so a partial count-shed never happens for a doomed candidate.
     if (overCountCap) {
       int needed = (int) Math.max(0, accepted.size() - (maxTxCount - 1));
+      // PERF-15: no non-local entry exists ⇒ no victim can be found ⇒ reject WITHOUT copying and
+      // scanning the whole pool. Under the all-local flood this cap exists for, that copy was pure
+      // waste on the hot rejection path.
+      if (!hasSheddableNonLocal()) {
+        return observed(
+            standaloneTxCbor,
+            txId,
+            new Rejected(
+                "mempool tx-count budget exceeded ("
+                    + maxTxCount
+                    + "); no non-local transaction available to shed"),
+            TxObserver.Verdict.RESOURCE);
+      }
       List<Tx> ordered = new ArrayList<>(accepted.values()); // oldest-first; O(mempool), shed-only
       List<String> victims = selectNonLocalVictims(ordered, needed);
       if (victims.size() < needed) {
@@ -2957,6 +2970,28 @@ public final class Mempool {
    * and {@link #localOriginIds} — no mutation, so the caller can decide feasibility before removing
    * anything (mirrors {@link #admitWithEviction}'s decide-then-commit shape).
    */
+  /**
+   * PERF-15: is ANY held transaction shed-eligible? The shed policy only evicts NON-local entries,
+   * so when every held transaction arrived over N2C there is provably no victim and the whole
+   * candidate copy-and-scan is wasted work.
+   *
+   * <p>That is not a corner case, it is the case the cap exists for. Under the all-local flood the
+   * cap is meant to backpressure, each rejected admission was copying the entire pool and scanning
+   * it — at a 10 000 cap and 200 submissions a second, two million pointer copies a second spent
+   * re-deriving what the held set already knows. Backpressure should cost less than acceptance.
+   */
+  public synchronized boolean hasSheddableNonLocal() {
+    return localOriginIds.size() < accepted.size();
+  }
+
+  /**
+   * PERF-15: the cap decision on its own — true when a new transaction must be rejected because the
+   * pool is full and nothing may be shed. Visible for the regression that measures its cost.
+   */
+  synchronized boolean rejectedForCountCap() {
+    return maxTxCount > 0 && accepted.size() >= maxTxCount && !hasSheddableNonLocal();
+  }
+
   private List<String> selectNonLocalVictims(List<Tx> candidates, int needed) {
     if (needed <= 0) {
       return List.of();
