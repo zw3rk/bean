@@ -132,6 +132,26 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    */
   private volatile LedgerHandle head;
 
+  /**
+   * PERF-10: bumped at the end of every mutator ({@code apply}, {@code rollbackTo}, {@code
+   * realignTo}, {@code checkpointResume}). It is the cache key for {@link #byAddress}: the answer
+   * to a UTxO query cannot change while this has not.
+   */
+  private volatile long storeGeneration;
+
+  /**
+   * PERF-10: the last {@link #byAddress} answer, valid only for the exact address set it was asked
+   * for and only while {@link #storeGeneration} is unchanged.
+   *
+   * <p>Single-entry on purpose. It matches the shape that produced the 2026-08-28 profile — one
+   * client polling its own addresses between blocks — and a miss simply does what the method always
+   * did, so alternating queries degrade to the old cost rather than to something worse. A real
+   * by-address index (ADR-0011 / ADR-0022 L3) is a separate, larger piece of work.
+   */
+  private record ByAddressAnswer(long generation, byte[] addressSetCbor, byte[] encoded) {}
+
+  private volatile ByAddressAnswer byAddressCache;
+
   /** The points of the volatile blocks, oldest→newest, kept 1:1 with {@link #head}'s layers. */
   private final Deque<LedgerPoint> volatilePoints = new ArrayDeque<>();
 
@@ -298,13 +318,19 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       return UtxoLookup.ABSENT;
     }
 
+    // PERF-10: the adoptHandle-mode follower folds its selected fork straight into the overlay
+    // through this seam, without going through SnapshotUtxoLsm's own mutators — so the query memo
+    // has to be invalidated here too, or a fold could move an entry between layers behind a
+    // cached answer.
     @Override
     public void put(byte[] txId, long ix, byte[] value, long slot) {
+      invalidateQueryCaches();
       overlay.put(txId, ix, value, slot);
     }
 
     @Override
     public void delete(byte[] txId, long ix, long slot) {
+      invalidateQueryCaches();
       overlay.delete(txId, ix, slot);
     }
 
@@ -348,6 +374,16 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * external-indexer projection, ADR-0011/0022 L3).
    */
   public byte[] byAddress(byte[] addressSetCbor) {
+    // PERF-10: read the generation BEFORE scanning. A mutation that lands mid-scan bumps it, so the
+    // entry this round stores is stamped with a generation no later query can ask for and is simply
+    // never served — the cache can go stale-and-dead, never stale-and-served.
+    long generation = storeGeneration;
+    ByAddressAnswer cached = byAddressCache;
+    if (cached != null
+        && cached.generation() == generation
+        && Arrays.equals(cached.addressSetCbor(), addressSetCbor)) {
+      return cached.encoded().clone(); // callers own their response buffer
+    }
     Set<AddrKey> wanted = decodeAddressSet(addressSetCbor);
     if (wanted.isEmpty()) {
       return encodeUtxoMap(Map.of());
@@ -410,7 +446,19 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
             }
           }
         });
-    return encodeUtxoMap(result);
+    byte[] encoded = encodeUtxoMap(result);
+    byAddressCache = new ByAddressAnswer(generation, addressSetCbor.clone(), encoded);
+    return encoded.clone(); // the cached array is shared; hand the caller its own
+  }
+
+  /**
+   * PERF-10: invalidate {@link #byAddress}'s memo. Called at the end of every mutator, never at the
+   * start: stamping a scan with a generation the store has already left is harmless (the entry is
+   * dead), whereas publishing a new generation before the mutation finished would let a concurrent
+   * scan cache a torn read under it.
+   */
+  private void invalidateQueryCaches() {
+    storeGeneration++;
   }
 
   // ------------------------------------------------------- block application
@@ -556,6 +604,8 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       }
       sinceFlush = 0;
     }
+
+    invalidateQueryCaches();
   }
 
   @Override
@@ -592,6 +642,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       restoreSettledBelowFrontier(point); // undo the settled folds down to the target
     }
     currentPoint = point;
+    invalidateQueryCaches();
   }
 
   /**
@@ -727,6 +778,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     if (settledPoint != null && settledPoint.slot() > resumePoint.slot()) {
       settledPoint = resumePoint;
     }
+    invalidateQueryCaches();
     return true;
   }
 
@@ -773,6 +825,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    */
   public synchronized void adoptHandle(LedgerHandle handle) {
     this.head = handle;
+    invalidateQueryCaches(); // a selection switch changes what every query answers
   }
 
   /**
@@ -804,6 +857,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     }
     this.settledPoint = settled;
     checkpoint(settledPoint);
+    invalidateQueryCaches();
   }
 
   /**
