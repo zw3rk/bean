@@ -102,6 +102,17 @@ public final class EbFoldingBlockSink implements BlockSink {
     }
 
     /**
+     * On-demand fetch for the stall-before-concede phase: dial every closure source without
+     * spending the shared per-EB budget ({@link com.zw3rk.bean.node.leios.LeiosSharedClosureBudget}).
+     * The ordinary {@link #fetch(long, byte[], LedgerPoint)} rounds run first; once they are spent,
+     * only this path may dial again. Defaults to {@code fetch(...)} so every fetcher that shares
+     * nothing stays byte-identical.
+     */
+    default boolean fetchUnbudgeted(long announceSlot, byte[] ebHash, LedgerPoint certifyingPoint) {
+      return fetch(announceSlot, ebHash, certifyingPoint);
+    }
+
+    /**
      * The applied chain rolled back to {@code slot}: discard any shared verdict, because a CertRB
      * re-presented after a rollback is a genuinely NEW opportunity to obtain its closure and must
      * dial again. Mirrors {@link ClosureValidator#rollbackTo}; a stateless fetcher has nothing to
@@ -249,10 +260,14 @@ public final class EbFoldingBlockSink implements BlockSink {
   private static final long CLOSURE_POLL_MILLIS = 200;
 
   /**
-   * Poll/redial cadence while STALLING. Slower than {@link #CLOSURE_POLL_MILLIS} on purpose: the
-   * stall runs for minutes, and each round is a real multi-source dial, not a store peek.
+   * Initial poll/redial backoff while STALLING. Each round is a real multi-source dial ({@link
+   * ClosureFetcher#fetchUnbudgeted}), so the interval doubles up to {@link
+   * #CLOSURE_STALL_POLL_MAX_MILLIS} to avoid self-inflicted upstream rate-limit during a long hold.
    */
-  private static final long CLOSURE_STALL_POLL_MILLIS = 1_000;
+  private static final long CLOSURE_STALL_POLL_INITIAL_MILLIS = 500;
+
+  /** Cap for stall poll backoff — long enough to spread dials, short enough to keep trying. */
+  private static final long CLOSURE_STALL_POLL_MAX_MILLIS = 8_000;
 
   /**
    * Bounded targeted-fetch attempts before the loud body-only fallback (never a wedge).
@@ -803,10 +818,12 @@ public final class EbFoldingBlockSink implements BlockSink {
     long start = System.nanoTime();
     long deadline = start + stallMillis * 1_000_000L;
     int rounds = 0;
+    long pollMillis = CLOSURE_STALL_POLL_INITIAL_MILLIS;
     while (System.nanoTime() < deadline) {
       rounds++;
       try {
-        if (closureFetcher.fetch(parent.announceSlot(), parent.ebHash(), certifyingPoint)) {
+        if (closureFetcher.fetchUnbudgeted(
+            parent.announceSlot(), parent.ebHash(), certifyingPoint)) {
           List<byte[]> held = heldClosure(parent);
           if (held != null) {
             LOG.log(
@@ -828,7 +845,8 @@ public final class EbFoldingBlockSink implements BlockSink {
         return held; // landed via another path (the ladder, an on-offer pull)
       }
       try {
-        Thread.sleep(CLOSURE_STALL_POLL_MILLIS);
+        Thread.sleep(pollMillis);
+        pollMillis = Math.min(pollMillis * 2, CLOSURE_STALL_POLL_MAX_MILLIS);
       } catch (InterruptedException shuttingDown) {
         Thread.currentThread().interrupt();
         return null; // a shutdown must not be held up by a stall

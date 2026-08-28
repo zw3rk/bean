@@ -136,11 +136,13 @@ public final class FullNodeMain {
 
   /**
    * Default live stall before conceding an EB closure ({@code -Dcardano.bean.leios.closure
-   * .stallMillis}). Two minutes: long enough to outlast the transient upstream miss that cost
-   * 2026-08-25 (the closure was servable again well inside a minute), short enough that a genuinely
-   * lost closure does not hold the follow for a meaningful part of an epoch. 0 disables the stall.
+   * .stallMillis}). 45 s — aligned with {@code MultiPeerFollower.STALL_PEER_AHEAD_RECOVERY_MILLIS}
+   * so a closure hold does not routinely trip force-reconnect, and below {@code
+   * ADOPT_STUCK_WINDOW_MILLIS} so adoption does not raise a false stuck alarm while the single
+   * chain-select thread is frozen. Long enough to outlast the transient upstream miss that cost
+   * 2026-08-25 (the closure was servable again well inside a minute). 0 disables the stall.
    */
-  private static final long DEFAULT_CLOSURE_STALL_MILLIS = 120_000L;
+  private static final long DEFAULT_CLOSURE_STALL_MILLIS = 45_000L;
 
   private static final System.Logger LOG = System.getLogger(FullNodeMain.class.getName());
 
@@ -2154,7 +2156,11 @@ public final class FullNodeMain {
                   parkFallback); // SAME instance as the UTxO sink — shared, reconnect-surviving
           // state
           sigmaFoldSink.setClosureDivergence(closureDivergence); // and the SAME fault record
-          sigmaFoldSink.setClosureStallMillis(liveClosureStallMillis);
+          // Stall ONLY on the UTxO fold. Both sinks share the budget VERDICT but read heldClosure()
+          // straight from the store, which the budget cannot intercept. A 120s stall on BOTH let
+          // LeiosClosureRepair's background sweep deposit the closure while the UTxO sink conceded
+          // body-only, so σ then folded WITH it — the split LeiosSharedClosureBudget exists to
+          // prevent. σ stays at 0: it reads the closure once the UTxO stall lands it.
           sigmaFoldSink.setClosureRepairQueue(closureRepair);
           foldedLedgerStateSink = sigmaFoldSink;
         }

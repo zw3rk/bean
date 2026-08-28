@@ -198,6 +198,36 @@ final class LeiosSharedClosureBudgetTest {
   }
 
   @Test
+  void fetchUnbudgetedBypassesTheSpentBudgetAndDialsAgain() {
+    CountingDial dial = new CountingDial();
+    LeiosSharedClosureBudget budget = new LeiosSharedClosureBudget(dial);
+
+    for (int attempt = 0; attempt < LeiosSharedClosureBudget.ROUNDS_PER_CLOSURE; attempt++) {
+      budget.fetch(100L, EB_A, CERT_1);
+    }
+    int afterBudget = dial.dials.get();
+    dial.succeedFrom = afterBudget + 1;
+
+    assertTrue(
+        budget.fetchUnbudgeted(100L, EB_A, CERT_1),
+        "the stall path must dial through the delegate, not read the cached miss");
+    assertEquals(afterBudget + 1, dial.dials.get());
+  }
+
+  @Test
+  void fetchUnbudgetedDoesNotLetTheSecondSinkStartANewBudgetedCampaign() {
+    CountingDial dial = new CountingDial();
+    LeiosSharedClosureBudget budget = new LeiosSharedClosureBudget(dial);
+
+    for (int attempt = 0; attempt < LeiosSharedClosureBudget.ROUNDS_PER_CLOSURE; attempt++) {
+      budget.fetch(100L, EB_A, CERT_1);
+    }
+    int afterBudget = dial.dials.get();
+    assertFalse(budget.fetch(100L, EB_A, CERT_1), "budgeted fetch still returns the cached verdict");
+    assertEquals(afterBudget, dial.dials.get());
+  }
+
+  @Test
   void aDialThatBreaksItsNeverThrowContractIsAMissNotAnEscape() {
     // EbFoldingBlockSink handles a miss by continuing body-only; an exception escaping into the
     // fold would wedge chain adoption, which is the failure WP9 exists to remove.

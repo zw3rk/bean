@@ -165,6 +165,26 @@ public final class LeiosSharedClosureBudget implements EbFoldingBlockSink.Closur
   }
 
   /**
+   * Stall-before-concede dials: bypass the shared budget so the hold can keep sweeping sources
+   * after the ordinary {@link #fetch(long, byte[], LedgerPoint)} rounds are spent. Does not mutate
+   * the budget verdict — the σ fold reads the closure from the store once the UTxO stall lands it.
+   */
+  @Override
+  public boolean fetchUnbudgeted(long announceSlot, byte[] ebHash, LedgerPoint certifyingPoint) {
+    if (certifyingPoint == null || ebHash == null) {
+      return dial.fetchUnbudgeted(announceSlot, ebHash, certifyingPoint);
+    }
+    try {
+      return dial.fetch(announceSlot, ebHash);
+    } catch (RuntimeException fetcherBug) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "⚠️ Leios closure unbudgeted fetch threw (treating as a miss): " + fetcherBug);
+      return false;
+    }
+  }
+
+  /**
    * The applied chain rolled back: discard the shared verdict. A CertRB re-presented after a
    * rollback is a genuinely new opportunity — the branch changed, and so may the peers holding the
    * closure — so it must dial again rather than inherit an "unobtainable" computed on a chain that
