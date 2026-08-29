@@ -2124,10 +2124,35 @@ public final class FullNodeMain {
       // liveness guard) so a wedged fork can't masquerade as adopted. Producer-only — a pure
       // follower
       // forges nothing. Feeds watch-forge-adoption-<network>.sh and the FAD-09 adoption ledger.
+      // 2026-08-28 orphan-run containment (defects A+B of the RCA): the poison bench consumes the
+      // tracker's verdict stream, joins it with each forge's body manifest, and (a) ALWAYS raises
+      // the [forge-poison] alarm on a run of consecutive non-empty orphans — a producer must never
+      // again fail silently for 8.5 h — and (b) under -Dcardano.bean.forge.poisonBench=true also
+      // benches the riders of refusal-shaped orphans out of future bodies (opt-in; see
+      // ProducerWiring.POISON_BENCH). The winner-slot oracle is the same local-canonical chain the
+      // tracker reads its verdicts from.
+      final ForgePoisonBench forgePoisonBench =
+          producerMode
+              ? new ForgePoisonBench(
+                  n ->
+                      chainDb
+                          .atNumber(n)
+                          .map(sb -> java.util.OptionalLong.of(sb.slotNo()))
+                          .orElse(java.util.OptionalLong.empty()),
+                  System.out::println)
+              : null;
       final ForgeAdoptionTracker forgeAdoption =
           producerMode
               ? new ForgeAdoptionTracker(
-                  forgeAdoptionLedger,
+                  ForgeAdoptionTracker.DEFAULT_GRACE_SLOTS,
+                  System.out::println,
+                  verdict -> {
+                    // FAD-09 ledger first (the pre-bench behaviour), then the poison bench.
+                    if (forgeAdoptionLedger != null) {
+                      forgeAdoptionLedger.onAdoptionVerdict(verdict);
+                    }
+                    forgePoisonBench.onVerdict(verdict);
+                  },
                   n -> chainDb.atNumber(n).map(ImmutableDb.StoredBlock::hash),
                   () -> chainDb.tip().map(ImmutableDb.StoredBlock::slotNo).orElse(Long.MIN_VALUE))
               : null;
@@ -2490,6 +2515,7 @@ public final class FullNodeMain {
             // its follow-sink half (composed above) resolves ADOPTED/ORPHANED. Null ⇒ verdict off.
             forgeAdoption,
             forgeAdoptionLedger,
+            forgePoisonBench,
             // #101 fork-choice gate: the highest validated cross-peer candidate height (via the
             // follower, populated once the multi-peer follow starts). mayForge skips when bean's
             // tip

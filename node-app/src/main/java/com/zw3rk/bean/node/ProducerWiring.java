@@ -511,6 +511,49 @@ final class ProducerWiring {
       ReservedTxPredicate reservedTx,
       java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedEbOverflow,
       java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> telemetry) {
+    return productionForgeBodySupplier(
+        mempool,
+        warnedRelaxed,
+        liveLimits,
+        protocolMajor,
+        leiosCertSource,
+        reservedTx,
+        capturedEbOverflow,
+        telemetry,
+        null);
+  }
+
+  /**
+   * Opt in to excluding {@link ForgePoisonBench}-benched transactions from forged bodies (and from
+   * the EB overflow share, which is carved from the same snapshot).
+   * {@code -Dcardano.bean.forge.poisonBench=true}.
+   *
+   * <p>Default OFF — body selection is byte-for-byte unchanged, the {@code emptyOnUnreconciled}
+   * landing pattern. Bench <b>detection</b> (the {@code [forge-poison]} orphan-run alarm and the
+   * strike ledger) is always on for a producer; only this forge-side filter is gated. See the
+   * 2026-08-28 magic-164 orphan-run RCA: a mempool residue the network refuses re-forged into
+   * every non-empty body for 8.5 h with no containment and no alarm.
+   */
+  static final String POISON_BENCH = "cardano.bean.forge.poisonBench";
+
+  static boolean poisonBenchEnabled() {
+    return Boolean.parseBoolean(System.getProperty(POISON_BENCH, "false"));
+  }
+
+  /**
+   * As above, with the opt-in poison bench consulted per candidate ({@code null} ⇒ no filtering —
+   * the default path, byte-for-byte the pre-bench behaviour).
+   */
+  static java.util.function.LongFunction<List<RawTx>> productionForgeBodySupplier(
+      Mempool mempool,
+      java.util.concurrent.atomic.AtomicBoolean warnedRelaxed,
+      java.util.function.Supplier<BlockPacker.Limits> liveLimits,
+      java.util.function.IntSupplier protocolMajor,
+      java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource,
+      ReservedTxPredicate reservedTx,
+      java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedEbOverflow,
+      java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> telemetry,
+      ForgePoisonBench poisonBench) {
     return slot -> {
       boolean armed = mempool != null && mempool.isFullValidationEnabled();
       List<Mempool.Tx> heldSnapshot = mempool == null ? List.of() : mempool.forgeSnapshot();
@@ -547,6 +590,28 @@ final class ProducerWiring {
             heldSnapshot.stream()
                 .filter(tx -> !reservedTx.test(tx.transaction().txId(), slot))
                 .toList();
+      }
+      // Poison bench (opt-in, the 2026-08-28 orphan-run containment): exclude riders the network
+      // has repeatedly refused. Before the packer AND before the EB overflow split, so a benched
+      // tx leaves neither via the RB body nor via bean's own announced EB. Benched txs remain in
+      // the mempool (still relayed, still revalidated) and every bench expires — see
+      // ForgePoisonBench.
+      if (poisonBench != null) {
+        List<Mempool.Tx> unbenched =
+            forgeSnapshot.stream()
+                .filter(tx -> !poisonBench.isBenched(tx.transaction().txId(), slot))
+                .toList();
+        int excluded = forgeSnapshot.size() - unbenched.size();
+        if (excluded > 0) {
+          sink.submit(
+              () ->
+                  LOG.log(
+                      System.Logger.Level.INFO,
+                      String.format(
+                          "⛔ [forge-poison] slot %d: excluded %d benched tx(s) from the body",
+                          slot, excluded)));
+        }
+        forgeSnapshot = unbenched;
       }
       // BEAN-AR-20260818-04: the interval must contain THIS slot. Nothing between admission and the
       // forge re-checks it (revalidate runs on adoption events only), so a short-TTL transaction held
@@ -1057,6 +1122,11 @@ final class ProducerWiring {
       // FAD-09: joins producer led-slot outcomes with forgeAdoption's verdict stream for the
       // adopted / eligible-led KPI. Nullable ⇒ the legacy CSV/log streams still run.
       ForgeAdoptionLedger forgeAdoptionLedger,
+      // 2026-08-28 orphan-run containment: rider strike-ledger fed by every forge (manifest) and
+      // by forgeAdoption's verdict stream (in FullNodeMain's composed sink). Detection (the
+      // [forge-poison] alarm) is always on when non-null; the forge-side body filter arms only
+      // under -Dcardano.bean.forge.poisonBench=true. Nullable ⇒ no detection, no filtering.
+      ForgePoisonBench poisonBench,
       // #101 fork-choice gate: the highest validated cross-peer candidate height — mayForge skips a
       // slot when bean's tip is behind it (don't forge a stale-fork born-orphan). Long.MIN_VALUE on
       // the single-peer path ⇒ fail-open. #104: the gate reads this in-memory only; adoption runs
@@ -1848,6 +1918,18 @@ final class ProducerWiring {
         // consults the announce path (cert block / v1) leaves nothing stale.
         java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedEbOverflow =
             new java.util.concurrent.atomic.AtomicReference<>(List.of());
+        // Poison-bench filter: armed only under -Dcardano.bean.forge.poisonBench=true (opt-in;
+        // detection stays on regardless via the verdict-stream feed below / in FullNodeMain).
+        final ForgePoisonBench poisonBenchFilter =
+            poisonBenchEnabled() ? spec.poisonBench() : null;
+        if (spec.poisonBench() != null) {
+          LOG.log(
+              System.Logger.Level.INFO,
+              poisonBenchFilter != null
+                  ? "⛔ [forge-poison] bench ENFORCING: benched txs are excluded from forged bodies"
+                  : "⛔ [forge-poison] bench MONITORING: strikes and alarms only —"
+                      + " -Dcardano.bean.forge.poisonBench=true excludes benched txs from bodies");
+        }
         java.util.function.LongFunction<List<RawTx>> pendingTxs =
             productionForgeBodySupplier(
                 mempool,
@@ -1857,7 +1939,8 @@ final class ProducerWiring {
                 leiosCertSource,
                 leios == null ? null : leios::isTransactionReserved,
                 capturedEbOverflow,
-                monitorForgeVetoTelemetry);
+                monitorForgeVetoTelemetry,
+                poisonBenchFilter);
         java.util.function.Consumer<com.zw3rk.bean.consensus.ForgeLoop.Forged> onForged =
             forged -> {
               // Diffusion timing: start tracking this block's fan-out the instant it's forged, so
@@ -1881,6 +1964,12 @@ final class ProducerWiring {
               // buffer, so if this block later loses an equal-height fork (#171) the txs return
               // (defect B — reAdmitDrainedAbove on rollback).
               List<byte[]> confirmed = MempoolPruneBlockSink.blockTxIds(forged.block());
+              // Poison bench: record this forge's body manifest (possibly empty) so the later
+              // adoption verdict can strike or exonerate exactly the txs that actually rode it.
+              if (spec.poisonBench() != null) {
+                spec.poisonBench()
+                    .onForged(forged.blockNo(), forged.slot(), forged.hash(), confirmed);
+              }
               if (!confirmed.isEmpty()) {
                 int before = mempool.size();
                 mempool.remove(confirmed, forged.slot());
