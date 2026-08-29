@@ -63,13 +63,31 @@ public final class MempoolTxConsumer implements TxConsumer {
 
   private static final System.Logger LOG = System.getLogger(MempoolTxConsumer.class.getName());
 
+  /**
+   * I7 ({@code -Dcardano.bean.mempool.ingest.shedThrough}, default off): whether the gate stands
+   * down at the cap when the mempool's own I6 at-cap shed ({@link Mempool#atCapShedOldestArmed()})
+   * is armed, so a fresh relayed tx reaches {@link Mempool#admit} and displaces the oldest instead
+   * of being binned pre-decode. See {@link #receive}. Off is today's behaviour byte for byte, so a
+   * live producer rolls back without a rebuild.
+   */
+  public static boolean configuredShedThrough() {
+    return Boolean.getBoolean("cardano.bean.mempool.ingest.shedThrough");
+  }
+
   private final Mempool mempool;
 
   /** Max mempool tx count above which inbound relayed txs are dropped; {@code ≤ 0} disables it. */
   private final int cap;
 
+  /** I7: at the cap, defer to the mempool's armed at-cap shed instead of binning pre-decode. */
+  private final boolean shedThrough;
+
   /** D2: relayed transactions shed at {@link #cap}, so the gate is never silent. */
   private final java.util.concurrent.atomic.AtomicLong droppedAtCap =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** I7 visibility: relayed transactions the mempool REFUSED (see {@link #rejectedByMempool()}). */
+  private final java.util.concurrent.atomic.AtomicLong rejectedByMempool =
       new java.util.concurrent.atomic.AtomicLong();
 
   public MempoolTxConsumer(Mempool mempool) {
@@ -81,8 +99,18 @@ public final class MempoolTxConsumer implements TxConsumer {
    *     cap (the mempool's byte budget still applies).
    */
   public MempoolTxConsumer(Mempool mempool, int cap) {
+    this(mempool, cap, configuredShedThrough());
+  }
+
+  /**
+   * As above with an explicit shed-through choice — the test seam. Production resolves it from
+   * {@code -Dcardano.bean.mempool.ingest.shedThrough} (default off) through the chained
+   * constructors; see {@link #configuredShedThrough()}.
+   */
+  public MempoolTxConsumer(Mempool mempool, int cap, boolean shedThrough) {
     this.mempool = mempool;
     this.cap = cap;
+    this.shedThrough = shedThrough;
   }
 
   @Override
@@ -103,26 +131,56 @@ public final class MempoolTxConsumer implements TxConsumer {
     // avoid. sizeLockFree() reads the published snapshot instead; it can be one committed mutation
     // stale, which for a shed threshold is immaterial.
     if (cap > 0 && mempool.sizeLockFree() >= cap) {
-      // D2: and the drop is COUNTED and reported. It used to be a bare `return` — no log, no
-      // counter — so a node dropping every inbound tx looked exactly like a node whose peers had
-      // gone quiet. During the 2026-08-29 flood that ambiguity cost real diagnosis time: the log
-      // showed no relayed inserts and nothing said why. Logged on the first drop and then once per
-      // power of two, so a sustained shed is visible without becoming the flood itself.
-      long n = droppedAtCap.incrementAndGet();
+      // I7 (2026-08-29 live finding): when the mempool's OWN at-cap policy is armed — I6
+      // shed-oldest, built precisely so a full pool keeps churning — this gate used to starve it:
+      // it binned every fresh relayed tx BEFORE decode, so the policy never saw one (65,536+
+      // pre-decode drops counted while INSERT-relayed ran at ~30/s against ~300/s offered, and the
+      // discard was invisible: not a REJECT, barely a log). With
+      // -Dcardano.bean.mempool.ingest.shedThrough armed AND the policy armed, the gate stands down
+      // and admit() governs the cap: the I6 shed evicts the oldest shed-eligible closure in
+      // O(closure) and admits the fresh tx, so at-cap ingest tracks the pull rate instead of the
+      // pool's drain rate. Both conditions are required (fail-safe): without the mempool policy an
+      // at-cap admit is a guaranteed reject that still costs decode+validation — the exact work
+      // this gate exists to shed under a flood.
+      if (!(shedThrough && mempool.atCapShedOldestArmed())) {
+        // D2: and the drop is COUNTED and reported. It used to be a bare `return` — no log, no
+        // counter — so a node dropping every inbound tx looked exactly like a node whose peers had
+        // gone quiet. During the 2026-08-29 flood that ambiguity cost real diagnosis time: the log
+        // showed no relayed inserts and nothing said why. Logged on the first drop and then once
+        // per power of two, so a sustained shed is visible without becoming the flood itself.
+        long n = droppedAtCap.incrementAndGet();
+        if ((n & (n - 1)) == 0) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "🚱 [tx-ingest] mempool at the ingest cap ("
+                  + cap
+                  + "): dropped "
+                  + n
+                  + " relayed tx(s) before decode. Inbound diffusion is throttled while this holds;"
+                  + " raise -Dcardano.bean.mempool.ingest.cap (or 0 to disable), or arm"
+                  + " -Dcardano.bean.mempool.ingest.shedThrough with"
+                  + " -Dcardano.bean.mempool.atCapShedOldest so fresh relayed txs displace the"
+                  + " oldest, if this is not intended.");
+        }
+        return;
+      }
+    }
+    // Validated + de-duplicated by the mempool. A refusal is dropped (bean is not the authority
+    // for a relayed tx) but COUNTED and reported, throttled — I7 visibility: STRICT admission logs
+    // nothing on a reject and this consumer used to discard the result, so a node refusing
+    // hundreds of relayed txs/s (at-cap count rejects, inputs already spent on-chain) was
+    // indistinguishable in the log from a node whose peers offered nothing.
+    if (mempool.admit(tx) instanceof Mempool.Rejected rejected) {
+      long n = rejectedByMempool.incrementAndGet();
       if ((n & (n - 1)) == 0) {
         LOG.log(
             System.Logger.Level.WARNING,
-            "🚱 [tx-ingest] mempool at the ingest cap ("
-                + cap
-                + "): dropped "
+            "🛑 [tx-ingest] mempool refused "
                 + n
-                + " relayed tx(s) before decode. Inbound diffusion is throttled while this holds;"
-                + " raise -Dcardano.bean.mempool.ingest.cap (or 0 to disable) if this is not"
-                + " intended.");
+                + " relayed tx(s); latest: "
+                + rejected.reason());
       }
-      return;
     }
-    mempool.admit(tx); // validated + de-duplicated by the mempool; a rejected tx is simply dropped
   }
 
   /**
@@ -131,5 +189,18 @@ public final class MempoolTxConsumer implements TxConsumer {
    */
   public long droppedAtCap() {
     return droppedAtCap.get();
+  }
+
+  /**
+   * How many peer-relayed transactions the mempool itself REFUSED ({@link Mempool#admit} returned
+   * {@link Mempool.Rejected}). Exposed — and logged, throttled, in {@link #receive} — because the
+   * relayed path used to discard the admit result entirely while STRICT admission logs nothing on
+   * a reject: on the 2026-08-29 live flood, "REJECTED=0 in the log" coexisted with hundreds of
+   * relayed txs per second silently refused (at-cap count rejects, inputs already spent on-chain),
+   * which mis-read as "bean is not pulling". Duplicates are NOT counted (a re-offered held tx is
+   * accepted idempotently).
+   */
+  public long rejectedByMempool() {
+    return rejectedByMempool.get();
   }
 }

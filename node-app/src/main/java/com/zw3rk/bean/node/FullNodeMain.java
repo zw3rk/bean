@@ -3931,6 +3931,27 @@ public final class FullNodeMain {
                   + " to at least the tx-count cap, or lower the tx-count cap.",
               ingestCap, txCountCap, MEMPOOL_TXCOUNT_PROP, ingestCap));
     }
+    // I7 coherence (the 2026-08-29 live trap): the I6 at-cap shed armed, but the INBOUND ingest
+    // gate still in front of it — at the cap every fresh relayed tx is binned BEFORE decode, so
+    // the policy armed precisely to keep a full pool churning never sees one, and sustained
+    // relayed ingest collapses to the pool's drain rate (measured ~30/s against ~300/s offered,
+    // 65,536+ silent pre-decode drops). Neither knob is wrong alone; the combination starves the
+    // shed. Say so at startup rather than leaving it to be found in a flood.
+    if (mempool.atCapShedOldestArmed()
+        && ingestCap > 0
+        && (txCountCap <= 0 || ingestCap <= txCountCap)
+        && !com.zw3rk.bean.node.relay.MempoolTxConsumer.configuredShedThrough()) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚠️  -Dcardano.bean.mempool.atCapShedOldest is armed, but the relayed-ingest gate"
+                  + " (-Dcardano.bean.mempool.ingest.cap=%d) will bin fresh relayed txs before the"
+                  + " shed can run once the pool reaches it. Arm"
+                  + " -Dcardano.bean.mempool.ingest.shedThrough so the mempool's at-cap shed"
+                  + " governs the cap (fresh relayed txs displace the oldest), or raise the ingest"
+                  + " cap above the tx-count cap.",
+              ingestCap));
+    }
     // #120 (indexer): on a chain past the Conway→Dijkstra fork, normalize a submitted Conway
     // 4-element tx to the native Dijkstra 3-element shape at admission, so N2N diffusion, the N2C
     // tx-monitor and the forge all serve/embed the shape the network accepts. Track the live tip

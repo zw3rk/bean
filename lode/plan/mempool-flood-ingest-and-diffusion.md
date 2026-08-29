@@ -625,3 +625,72 @@ than at the round-trip saving itself. The flag stays default-off in code, so not
 
 Open question for whoever picks this up: whether the pipelined path serialises somewhere shared
 across sessions, or whether issuing the ack-request early makes providers withhold the next batch.
+
+RESOLVED — see §10. The regression was a measurement confound, not a pipelining defect: the ON
+and OFF windows sat in different pool-headroom regimes. Within the pipelined window itself,
+30-minute INSERT-relayed counts ranged from 199 to 219,640 (a 1,000× spread under one unchanged
+config) — the count tracks the pool sawtooth (drain bursts opening headroom), not consumer
+efficiency. The OFF comparison window (17:14–17:22Z) was the freshly restarted node re-ingesting
+into an EMPTY pool (9,924 INSERTs in minute 17:14 alone). And the pipelined loop demonstrably
+pulls >120 tx/s sustained against this very generator (13:00–13:30Z: 219,640 INSERTs). Pipelining
+is safe to re-arm; on the loopback flood it is ~neutral (RTT≈0), its designed win is real-RTT
+peers.
+
+---
+
+## §10 — 2026-08-29 RCA: ingest was never serialised; the at-cap gate starves the armed I6 shed (I7)
+
+Evidence: bounded reads of the live darwin-2 node log (bundle `fb8187d24`, restarted 17:13Z,
+flags: `txcount=10000`, `ingest.cap=10000`, `atCapShedOldest`, `maxAgeSlots=3600`) and the flood
+generator's own log (`/tmp/leios-diffuse/master.log`; bean-wallet `flood`, 24 N2N sessions to
+127.0.0.1:3003, `--rate 400 --independent`, i.e. loopback — the ~50 ms-RTT model never applied).
+
+**Part A answer: nothing serialises the sessions.** The Loom thread dump (all 49 tx-ingest
+sessions parked in `awaitPeer`, zero BLOCKED, zero in `Mempool.admit`) plus the generator's
+15 s samples (`accepted-distinct` ≈ `offered-distinct` ≈ 300–310 tx/s sustained, `idle-sessions`
+8–23 of 24, `queued-min=0`) show bean draining every session's queue and waiting on the
+generator's own pacer. Single minutes reach 9,924 INSERT-relayed (~165/s) when the pool has
+headroom — far above one session's ~93/s. The "one session's worth" aggregate was never a
+parallelism ceiling.
+
+**Where the offered ~300/s actually went.** The pool is a 10,000-deep bucket that drains at the
+chain's real mined rate (`DROP-ON-REVALIDATE reason=input spent on-chain` — with input-deduped
+generator txs that means THE TX ITSELF landed on-chain: ~19–30/s in the measured window, bursts
+to ~70/s) plus evictions. Ingest fills it in ~30 s, then:
+
+- `MempoolTxConsumer.receive` binned every further relayed tx **before decode** once
+  `sizeLockFree() >= ingest.cap` — 65,536+ cumulative pre-decode drops on one counter by 17:28Z
+  (power-of-two logging hid the volume; counters are per-consumer-instance, so the global figure
+  is higher). NOT a REJECT line — hence "REJECTED=0" while hundreds/s were discarded.
+- The few that slipped the (one-mutation-stale) gate reached `admit`, where the armed I6 shed
+  worked exactly as designed (4,665 EVICT(at-cap-oldest) txs in 13 min).
+- STRICT admission logs nothing on a reject and the consumer discarded the admit result, so
+  at-cap count-rejects were equally invisible.
+
+So the armed `atCapShedOldest` — built precisely so a full pool keeps churning — was starved by
+the gate in front of it whenever `ingest.cap <= txcount`. Sustained INSERT-relayed collapses to
+the pool's drain rate; every INSERT burst in the log is a drain burst (reval drop storm, setTip
+clear, restart) being refilled at full pull speed.
+
+**Fix (I7), flag-gated, default off:**
+
+- `-Dcardano.bean.mempool.ingest.shedThrough` (`MempoolTxConsumer`): at the cap, when the
+  mempool's I6 shed is armed (`Mempool.atCapShedOldestArmed()`, new lock-free read), the gate
+  stands down and `admit` governs — the O(closure) shed displaces the oldest, so at-cap ingest
+  tracks the pull rate (~300/s) instead of the drain rate (~30/s). Both flags required
+  (fail-safe: without I6, an at-cap admit is a guaranteed reject that still costs
+  decode+validation). Off = today's behaviour byte for byte.
+- Visibility: the consumer now counts and (power-of-two) logs mempool refusals of relayed txs
+  (`🛑 [tx-ingest] mempool refused N relayed tx(s); latest: <reason>`), and the 🚱 gate line names
+  the shedThrough remedy. `FullNodeMain` warns at startup when the I6 shed is armed but the gate
+  would starve it.
+- Interim, no-rebuild alternative already available: `-Dcardano.bean.mempool.ingest.cap=0`
+  disables the gate outright (admit-side I3/I5/I6 exits keep at-cap work bounded), at the cost of
+  the gate's protection if the shed is ever disarmed.
+
+**What to expect on deploy** (`-Dcardano.bean.mempool.ingest.shedThrough` next restart):
+INSERT-relayed sustained at ≈ the offered rate (~300/s), pool pinned at 10,000 with
+`EVICT(at-cap-oldest)` at ≈ the same rate, and the 🚱 counter flat. The 250+ tx/s *ingest* target
+is then met; note the network's *mined* throughput (~20–70/s here) is a separate ceiling that no
+consumer-side change moves — a tx now spends ≈ txcount/offered-rate ≈ 33 s in the pool before
+eviction, so raise `txcount` if pool residency must cover slower mining.

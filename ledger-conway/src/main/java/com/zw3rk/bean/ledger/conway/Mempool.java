@@ -584,7 +584,8 @@ public final class Mempool {
    * I5-style bounded reject. Default OFF ({@code -Dcardano.bean.mempool.atCapShedOldest} / {@link
    * #setAtCapShedOldest}): today's behaviour byte-for-byte.
    */
-  private boolean atCapShedOldest = Boolean.getBoolean("cardano.bean.mempool.atCapShedOldest");
+  private volatile boolean atCapShedOldest =
+      Boolean.getBoolean("cardano.bean.mempool.atCapShedOldest");
 
   /**
    * I1 diffusion ledger: tx-id hexes served at least once to at least one peer over TxSubmission2 —
@@ -2362,6 +2363,20 @@ public final class Mempool {
    */
   public synchronized void setAtCapShedOldest(boolean shed) {
     this.atCapShedOldest = shed;
+  }
+
+  /**
+   * Whether the I6 at-cap incremental shed ({@link #setAtCapShedOldest}) is armed — a lock-free
+   * {@code volatile} read, NOT a {@code synchronized} one, for the same reason as {@link
+   * #sizeLockFree()}: the inbound ingest gate consults it per relayed tx while this monitor can be
+   * held for seconds by the adopt-path reconciliation. The 2026-08-29 magic-164 flood measured why
+   * the gate needs it: with the shed armed but the gate unaware, every fresh relayed tx at the cap
+   * was binned <em>before decode</em>, so the policy built to keep the pool churning never saw a
+   * single one (65,536+ pre-decode drops counted while INSERT-relayed ran at ~30/s against ~300/s
+   * offered).
+   */
+  public boolean atCapShedOldestArmed() {
+    return atCapShedOldest;
   }
 
   /**
