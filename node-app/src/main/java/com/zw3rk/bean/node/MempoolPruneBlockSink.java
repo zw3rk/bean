@@ -26,6 +26,7 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
@@ -87,6 +88,15 @@ public final class MempoolPruneBlockSink implements BlockSink {
   private volatile boolean batching;
 
   private final List<byte[]> pendingIds = new ArrayList<>();
+
+  /**
+   * R1: the union of the chunk's spent inputs, or {@code null} once any block in the chunk could
+   * not be fully accounted for — a partial union must never reach the no-op detector, so the whole
+   * chunk then takes the full pass. Reset to an empty list (not null) when a batch opens.
+   */
+  private List<Transaction.Input> pendingSpentInputs =
+      new ArrayList<>();
+
   private long pendingMaxSlot = Long.MIN_VALUE;
 
   /**
@@ -141,6 +151,77 @@ public final class MempoolPruneBlockSink implements BlockSink {
    * <b>bare</b> {@code conway_block} the Conway forge path's {@code Forged.block()} carries (#199 —
    * see {@link #eraWrapped(byte[])}).
    */
+  /**
+   * R1: the inputs the ranking block's own transactions spent, or {@code null} when that set cannot
+   * be proven COMPLETE.
+   *
+   * <p>The no-op detector's caller contract is total: {@code blockSpentInputs} must be every input
+   * the adopted block took from the ledger, because the detector concludes "no held transaction was
+   * invalidated" from that set alone. An input we fail to report is an input the detector will not
+   * check, and the pass it then skips is exactly the pass that would have dropped a held
+   * double-spend. So every uncertainty returns {@code null}, which takes the full pass — the same
+   * behaviour as before R1. Being wrong here is silent, so this fails closed.
+   */
+  // Package-private so the fail-closed property can be pinned directly; see
+  // Regression_r1_prune_sink_reports_spent_inputs_or_declines.
+  static List<Transaction.Input> blockSpentInputsOrNull(byte[] rawBlock) {
+    BlockView block;
+    try {
+      block = BlockView.decode(eraWrapped(rawBlock));
+    } catch (RuntimeException undecodable) {
+      return null; // cannot enumerate what it spent
+    }
+    if (!block.isParsed()) {
+      // Not a Conway/Dijkstra body: blockTxIds() yields no ids, but the UTxO fold may still have
+      // mutated the base. We cannot enumerate the spends, so we must not license a skipped pass.
+      return null;
+    }
+    List<Transaction.Input> spent = new ArrayList<>();
+    for (ConwayBlockBody.BlockTransaction bt : ConwayShapedBody.of(block).transactions()) {
+      // An is_valid=false transaction spends only its collateral, which the mempool does not model
+      // as a read input; treating it like a normal spend would be wrong, and skipping it would make
+      // the set incomplete. Neither is safe to guess, so defer to the full pass.
+      if (!bt.valid()) {
+        return null;
+      }
+      spent.addAll(bt.tx().inputs());
+    }
+    return spent;
+  }
+
+  /**
+   * R1: extend {@code spent} with the inputs of the certified-EB closure this block confirms,
+   * mirroring {@link #addCertifiedEbTxIds} exactly. Returns {@code false} when the closure's spends
+   * cannot be proven complete, in which case the caller must fall back to the full pass.
+   *
+   * <p>On a Leios net most transactions are confirmed inside EBs, so a closure whose inputs are
+   * unaccounted for is the likeliest way to hand the detector a partial set. Note the resolver may
+   * be absent here while {@code EbFoldingBlockSink} still folds the closure into the UTxO — the
+   * base would then move under inputs this sink cannot see — so an absent resolver is itself a
+   * reason to decline.
+   */
+  private boolean addCertifiedEbSpentInputs(byte[] rawBlock, List<Transaction.Input> spent) {
+    if (parentAnnouncement == null || ebClosure == null) {
+      return false; // a CertRB's closure could have been folded without us being able to see it
+    }
+    EbFoldingBlockSink.Announced announced = certifiedParentAnnouncement(rawBlock);
+    if (announced == null) {
+      return true; // not a CertRB: no closure was applied, so the RB-body spends are the whole set
+    }
+    Optional<List<byte[]>> bodies = ebClosure.resolve(announced.announceSlot(), announced.ebHash());
+    if (bodies.isEmpty()) {
+      return false; // certified, but we cannot read what it spent
+    }
+    for (byte[] body : bodies.get()) {
+      try {
+        spent.addAll(ConwayTx.decodeBody(body).inputs());
+      } catch (RuntimeException undecodable) {
+        return false; // one unreadable body makes the whole set partial
+      }
+    }
+    return true;
+  }
+
   public static List<byte[]> blockTxIds(byte[] rawBlock) {
     BlockView block = BlockView.decode(eraWrapped(rawBlock));
     if (!block.isParsed()) { // parsed == Conway or Dijkstra; other eras carry no Conway body here
@@ -216,6 +297,12 @@ public final class MempoolPruneBlockSink implements BlockSink {
       // fold), so an EB fetched only after its announcing RB was adopted is still drained once
       // certified. Inert without the resolver (non-Leios / RB-body-only paths).
       addCertifiedEbTxIds(rawBlock, ids);
+      // R1: alongside the confirmed ids, the complete set of inputs this block took from the
+      // ledger — or null if any part of it could not be enumerated, which forces the full pass.
+      List<Transaction.Input> spent = blockSpentInputsOrNull(rawBlock);
+      if (spent != null && !addCertifiedEbSpentInputs(rawBlock, spent)) {
+        spent = null;
+      }
       if (batching) {
         // Fix A: inside a reorg batch, defer the prune to endReorgBatch. Still advance the
         // mempool's
@@ -225,6 +312,13 @@ public final class MempoolPruneBlockSink implements BlockSink {
         // survivor's drop reason depends only on the final UTxO + slot.
         mempool.setCurrentSlot(point.slot());
         pendingIds.addAll(ids);
+        // R1: the chunk's spends are the union over its blocks, and the union is complete only if
+        // EVERY block's was. One unaccountable block poisons the whole chunk to the full pass.
+        if (spent == null) {
+          pendingSpentInputs = null;
+        } else if (pendingSpentInputs != null) {
+          pendingSpentInputs.addAll(spent);
+        }
         pendingMaxSlot = Math.max(pendingMaxSlot, point.slot());
         // The held set now lags every block in this chunk, so it reflects NO block until the flush.
         // Publishing anything here would tell the forge it may build on a tip the mempool has not
@@ -241,7 +335,7 @@ public final class MempoolPruneBlockSink implements BlockSink {
         // (defect B re-admit bookkeeping) AND the revalidate in a SINGLE overlay rebuild, instead
         // of
         // remove()'s rebuild followed by revalidate()'s second rebuild.
-        mempool.pruneConfirmed(ids, point.slot());
+        mempool.pruneConfirmed(ids, spent, point.slot());
         // Reconciliation for this block is complete: the held set, its UTxO overlay and its
         // reward-account verdicts all describe the chain as of `point`. Only now may the forge
         // build a body to extend it (#204).
@@ -366,6 +460,7 @@ public final class MempoolPruneBlockSink implements BlockSink {
     // empty-body escape while it is, because the branch a block would extend may lose.
     mempool.publishReorgInFlight(true);
     pendingIds.clear();
+    pendingSpentInputs = new ArrayList<>();
     pendingMaxSlot = Long.MIN_VALUE;
     // Carry the currently-reconciled point INTO the bracket before withdrawing it publicly. A
     // reorg's heal rollback runs outside the bracket and reconciles the held set at the common
@@ -398,6 +493,7 @@ public final class MempoolPruneBlockSink implements BlockSink {
     long slot = pendingMaxSlot;
     LedgerPoint tip = pendingTip;
     pendingIds.clear();
+    pendingSpentInputs = new ArrayList<>();
     pendingMaxSlot = Long.MIN_VALUE;
     pendingTip = null;
     if (slot == Long.MIN_VALUE) {
@@ -409,7 +505,7 @@ public final class MempoolPruneBlockSink implements BlockSink {
       return;
     }
     try {
-      mempool.pruneConfirmed(ids, slot);
+      mempool.pruneConfirmed(ids, pendingSpentInputs, slot);
       // The chunk is now fully folded into the held set: re-arm the forge against its last block.
       publishReadiness(tip);
     } catch (RuntimeException e) {
@@ -427,6 +523,7 @@ public final class MempoolPruneBlockSink implements BlockSink {
     // ReorgCoordinator's pre-loop rollbackTo(commonAncestor) runs inside the open bracket, and the
     // per-block failure path's rollbackTo must leave the finally's endReorgBatch to reset the flag.
     pendingIds.clear();
+    pendingSpentInputs = new ArrayList<>();
     pendingMaxSlot = Long.MIN_VALUE;
     pendingTip = null;
     // The held set is mid-rewind and describes neither the old tip nor the new one until the
