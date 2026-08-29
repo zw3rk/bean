@@ -222,6 +222,50 @@ public final class FullNodeMain {
     return v;
   }
 
+  /**
+   * System property (ops backstop) bounding how many slots a transaction may sit in the mempool
+   * before the age check drops it — the escape hatch the tx-count shed-cap does not provide.
+   *
+   * <p>Measured on magic-164, 2026-08-29: {@link #MEMPOOL_TXCOUNT_PROP}'s shed policy evicts only
+   * NON-local transactions ("a local-origin transaction is never shed to make room"). Under an
+   * all-local submission flood the pool filled to its 10,000 cap with nothing but local
+   * transactions, so every later admit found no eligible victim and was rejected — {@code
+   * "mempool tx-count budget exceeded (10000); no non-local transaction available to shed"} at
+   * ~420/s, 181,330 rejects and 0 accepts in one window. RELAYED transactions were rejected by the
+   * same rule, so the node stopped accepting anything at all and stopped pulling over N2N. With
+   * {@link com.zw3rk.bean.ledger.conway.Mempool#setMaxAgeSlots(long)} defaulting to 0
+   * (disabled — "keeps all") nothing aged out either: the pool sat at {@code kept=10000 dropped=0}
+   * indefinitely, drainable only by the node forging its own blocks.
+   *
+   * <p>This wires that existing setter, which had no production caller. It is a BACKSTOP against
+   * the wedge, not a fix for the shed policy itself.
+   */
+  static final String MEMPOOL_MAX_AGE_SLOTS_PROP = "cardano.bean.mempool.maxAgeSlots";
+
+  /**
+   * Resolve the mempool age backstop, honoring {@link #MEMPOOL_MAX_AGE_SLOTS_PROP}. Returns {@code
+   * 0} (disabled — transactions never age out, the unchanged default) when the property is
+   * unset/blank; otherwise parses it as a positive long. Kept default-off deliberately: enabling it
+   * everywhere would silently start dropping transactions on existing deployments.
+   */
+  static long overriddenMempoolMaxAgeSlots() {
+    String override = System.getProperty(MEMPOOL_MAX_AGE_SLOTS_PROP);
+    if (override == null || override.isBlank()) {
+      return 0;
+    }
+    long v = Long.parseLong(override.trim());
+    if (v <= 0) {
+      throw new IllegalArgumentException(
+          MEMPOOL_MAX_AGE_SLOTS_PROP + " must be positive, got " + v);
+    }
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "🧪 mempool age backstop enabled: %d slots via -D%s",
+            v, MEMPOOL_MAX_AGE_SLOTS_PROP));
+    return v;
+  }
+
   /** Origin point for a snapshot-less (from-genesis) net — the follow + UTxO start at slot 0. */
   private static final LedgerPoint GENESIS_POINT = new LedgerPoint(0, new byte[32]);
 
@@ -3861,6 +3905,12 @@ public final class FullNodeMain {
     // Fix 2 (tx-count shed-cap, ops/stress-test knob) — disabled (0, unbounded by count) unless an
     // operator sets -Dcardano.bean.mempool.txcount=<N>; a zero-behaviour-change default.
     mempool.setMaxTxCount(FullNodeMain.overriddenMempoolTxCount());
+    // Age backstop (ops knob) — disabled (0, never age out) unless an operator sets
+    // -Dcardano.bean.mempool.maxAgeSlots=<N>. The tx-count cap above sheds only NON-local txs, so
+    // an all-local pool at the cap has no victim and rejects EVERYTHING, relayed txs included,
+    // with no way back (measured wedged at kept=10000 dropped=0 on magic-164, 2026-08-29). This
+    // gives such a pool a way to drain without a restart; a zero-behaviour-change default.
+    mempool.setMaxAgeSlots(FullNodeMain.overriddenMempoolMaxAgeSlots());
     // #120 (indexer): on a chain past the Conway→Dijkstra fork, normalize a submitted Conway
     // 4-element tx to the native Dijkstra 3-element shape at admission, so N2N diffusion, the N2C
     // tx-monitor and the forge all serve/embed the shape the network accepts. Track the live tip
