@@ -38,11 +38,14 @@ import java.util.List;
  * previous batch (FIFO), requests a fresh window of txids, requests the full transactions for any
  * we do not already hold, and hands them to the {@link TxConsumer}.
  *
- * <p>Policy: process-then-acknowledge. Each batch is fully handled (txs fetched and admitted)
- * before the next request acknowledges it, so no more than {@code MAX_UNACKED} txids are ever
- * outstanding and every request is blocking (nothing remains outstanding after the ack) — simple
- * and protocol-correct, though it does not pipeline. The provider answers a blocking request with
- * at least one txid or {@link TxSubmission2Message.Done} — enforced, see {@link
+ * <p>Policy: process-then-acknowledge. Each round acknowledges the whole previous batch, so no
+ * more than {@code MAX_UNACKED} txids are ever outstanding and every request is blocking (nothing
+ * remains outstanding once the ack is applied). By default the loop is serial — each batch is
+ * fully handled before the next request is sent, one batch costing two round-trips. With {@code
+ * -Dcardano.bean.txsub2.ingest.pipeline} the body request and the acknowledging next-window
+ * request go out in one flight instead, halving the wire wait per batch while producing the
+ * identical message sequence — see {@link #pullPipelined}. The provider answers a blocking request
+ * with at least one txid or {@link TxSubmission2Message.Done} — enforced, see {@link
  * #checkOfferedTxIds}; on Done we return. Run {@link #run} on its own (virtual) thread.
  *
  * <p><b>The ingest path cannot wedge forever.</b> Every inbound wait is bounded — see {@link
@@ -62,13 +65,21 @@ public final class TxSubmission2Server {
   public static final int MAX_UNACKED = 10;
 
   /**
-   * Every {@code MsgRequestTxIds} this responder sends is blocking: process-then-acknowledge leaves
-   * nothing outstanding, so our unacked window is always empty when we ask — and a non-blocking
-   * request with an empty window is itself a protocol error. Named, rather than inlined as {@code
-   * true}, because the rules a reply must satisfy depend on this flag: see {@link
-   * #checkOfferedTxIds}.
+   * Every {@code MsgRequestTxIds} this responder sends is blocking: in both modes the request
+   * acknowledges the <em>entire</em> previous announce, so the provider's unacked window is empty
+   * once the ack is applied — and a non-blocking request with an empty window is itself a protocol
+   * error. Named, rather than inlined as {@code true}, because the rules a reply must satisfy
+   * depend on this flag: see {@link #checkOfferedTxIds}.
    */
   private static final boolean BLOCKING_REQUESTS = true;
+
+  /**
+   * Opt-in consumer pipelining ({@code -Dcardano.bean.txsub2.ingest.pipeline}) — see {@link
+   * #pullPipelined}. Default off: the serial process-then-acknowledge loop, byte-identical to the
+   * pre-flag behaviour, so a live producer can roll the change back without a rebuild.
+   */
+  private static final boolean PIPELINE_DEFAULT =
+      Boolean.getBoolean("cardano.bean.txsub2.ingest.pipeline");
 
   /**
    * The idle-deadline policy for one tx-ingest session. All values are nanoseconds.
@@ -211,6 +222,9 @@ public final class TxSubmission2Server {
    */
   private final Runnable onDead;
 
+  /** Whether {@link #pull} runs the pipelined loop — see {@link #pullPipelined}. */
+  private final boolean pipeline;
+
   public TxSubmission2Server(MuxChannel channel, TxConsumer consumer) {
     this(channel, consumer, "?", ProtocolViolationLog.shared());
   }
@@ -273,6 +287,23 @@ public final class TxSubmission2Server {
       TxIngestActivity activity,
       IdlePolicy policy,
       Runnable onDead) {
+    this(channel, consumer, peer, violations, activity, policy, onDead, PIPELINE_DEFAULT);
+  }
+
+  /**
+   * As above with an explicit pipelining choice — the test seam for {@link #pullPipelined}.
+   * Production resolves the flag from {@code -Dcardano.bean.txsub2.ingest.pipeline} (default off,
+   * the serial loop) through the chained constructors.
+   */
+  public TxSubmission2Server(
+      MuxChannel channel,
+      TxConsumer consumer,
+      String peer,
+      ProtocolViolationLog violations,
+      TxIngestActivity activity,
+      IdlePolicy policy,
+      Runnable onDead,
+      boolean pipeline) {
     this.channel = channel;
     this.consumer = consumer;
     this.peer = peer;
@@ -280,6 +311,7 @@ public final class TxSubmission2Server {
     this.activity = activity;
     this.policy = policy;
     this.onDead = java.util.Objects.requireNonNull(onDead, "onDead");
+    this.pipeline = pipeline;
   }
 
   /** Pull the peer's transactions until it is done, the channel closes, or the session goes dead. */
@@ -465,7 +497,15 @@ public final class TxSubmission2Server {
       throw new ProtocolException(
           "expected TxSubmission2 MsgInit, got " + init.getClass().getSimpleName());
     }
+    if (pipeline) {
+      pullPipelined(session);
+    } else {
+      pullSerial(session);
+    }
+  }
 
+  /** The default process-then-acknowledge loop — see the class contract. */
+  private void pullSerial(TxIngestActivity.Session session) {
     int ackNext = 0; // txids announced last round, acknowledged on the next request
     while (true) {
       // Acknowledge last round's batch (already processed), then request a fresh window. With
@@ -475,123 +515,205 @@ public final class TxSubmission2Server {
               new TxSubmission2Message.RequestTxIds(BLOCKING_REQUESTS, ackNext, MAX_UNACKED)));
       ackNext = 0;
 
-      // The peer may legitimately hold this reply open indefinitely (its mempool may be empty), so
-      // this is the polled wait, not a deadline.
-      TxSubmission2Message reply = awaitPeer(session, "MsgReplyTxIds");
-      if (reply instanceof TxSubmission2Message.Done) {
-        return;
+      TxSubmission2Message.ReplyTxIds ids = awaitOffer(session);
+      if (ids == null) {
+        return; // MsgDone
       }
-      if (!(reply instanceof TxSubmission2Message.ReplyTxIds ids)) {
-        throw new ProtocolException(
-            "expected TxSubmission2 MsgReplyTxIds, got " + reply.getClass().getSimpleName());
-      }
-      // N2N-5 (over-window) and BEAN-ADR-20260817-04 (empty answer to a blocking request): both are
-      // peer faults that must be caught before the reply is treated as ingest.
-      checkOfferedTxIds(BLOCKING_REQUESTS, ids.txIds().size());
-
-      // The peer offered us something: this session is alive. Recorded before any consumer work, so
-      // the gauge and the cross-session discriminator measure the PEER's silence, never our own
-      // processing. An EMPTY offer is deliberately not recorded — see checkOfferedTxIds.
-      if (!ids.txIds().isEmpty()) {
-        session.noteOffer(ids.txIds().size());
-      }
-
-      List<TxSubmission2Message.TxIdAndSize> toRequest = new ArrayList<>();
-      for (TxSubmission2Message.TxIdAndSize e : ids.txIds()) {
-        if (!owner(() -> consumer.hasTx(e.txId()))) {
-          toRequest.add(e);
-        }
-      }
+      List<TxSubmission2Message.TxIdAndSize> toRequest = unknownIds(ids.txIds());
       if (!toRequest.isEmpty()) {
         channel.send(
             TxSubmission2.encode(
                 new TxSubmission2Message.RequestTxs(
                     toRequest.stream().map(TxSubmission2Message.TxIdAndSize::txId).toList())));
-        // Unlike the txid request above, this reply is NOT legitimately open-ended: the peer has
-        // just told us it holds these transactions, so it owes them now. Upstream bounds this state
-        // too (ouroboros-network ProtocolTimeLimits: shortWait). A breach ends the session.
-        TxSubmission2Message txsReply;
-        try {
-          txsReply = channel.receive(TxSubmission2::decode, policy.responseNanos());
-        } catch (MuxException noBodies) {
-          if (!channel.isOpen()) {
-            throw noBodies;
-          }
-          throw new IngestWedged(
-              "peer advertised "
-                  + toRequest.size()
-                  + " txid(s) then sent no MsgReplyTxs within "
-                  + policy.responseNanos() / 1_000_000_000L
-                  + "s");
-        }
-        if (!(txsReply instanceof TxSubmission2Message.ReplyTxs txs)) {
-          throw new ProtocolException(
-              "expected TxSubmission2 MsgReplyTxs, got " + txsReply.getClass().getSimpleName());
-        }
-        // D1: a provider may legitimately return FEWER transactions than requested — a tx can be
-        // committed or evicted between announcing its id and the body being asked for. bean's OWN
-        // provider does exactly this: TxSubmission2Client.serve skips an entry it no longer holds
-        // ("a tx we no longer hold is simply omitted (allowed)") and stops early once the reply
-        // exceeds its byte budget ("the consumer can re-request the remainder"). Treating a short
-        // reply as a protocol violation therefore convicted honest peers — including other bean
-        // nodes — and, because the responder is not restarted for the connection, ended tx ingest
-        // from that peer for good (46 teardowns and the "pulled 532 then stopped" stall measured on
-        // magic-164, 2026-08-29). An omitted id is simply not delivered this round; the peer may
-        // re-announce it later. MORE bodies than requested is still a fault: the peer owes us a
-        // subset, never a superset.
-        if (txs.txs().size() > toRequest.size()) {
-          throw new ProtocolException(
-              "provider returned "
-                  + txs.txs().size()
-                  + " txs for "
-                  + toRequest.size()
-                  + " requested");
-        }
-        // FAD-13/N2N-5: enforce the returned-tx anti-spoof binding for consumers that want it (the
-        // mempool). A CAPTURE consumer opts out (enforceReturnedTxBinding()=false) so it can RECORD
-        // adversarial / malformed / spoofed-txid bodies — its whole purpose — instead of the
-        // binding
-        // ending the responder before those bodies ever reach receive().
-        //
-        // D1: the binding is matched by the body's RECOMPUTED txid against a FORWARD-ONLY cursor
-        // over the ids we asked for — i.e. the reply must be a SUBSEQUENCE of the request.
-        //
-        // Omission is tolerated because providers legitimately omit (above). Re-ORDERING is NOT:
-        // nothing observed requires it, and bean's own provider preserves request order (serve()
-        // walks a LinkedHashSet built from the request). Relaxing order too would have been an
-        // unforced loss of an existing guarantee, so the cursor only ever moves forward: a body
-        // whose id sits BEHIND the cursor was either already delivered or is out of order, and is
-        // a peer fault exactly as before. Positional indexing could not express this — with a hole
-        // anywhere but the tail it checked every later body against the wrong id.
-        // The whole reply is verified BEFORE any of it is delivered, so a faulty batch still admits
-        // nothing — the atomicity the up-front count check used to provide. Delivering as we verify
-        // would hand the consumer the good prefix of a batch we are about to reject.
-        boolean enforceBinding = owner(consumer::enforceReturnedTxBinding);
-        if (enforceBinding) {
-          int cursor = 0;
-          for (byte[] tx : txs.txs()) {
-            byte[] returnedId = txIdOf(tx);
-            int found = -1;
-            for (int i = cursor; i < toRequest.size(); i++) {
-              if (Arrays.equals(toRequest.get(i).txId(), returnedId)) {
-                found = i;
-                break;
-              }
-            }
-            if (found < 0) {
-              throw new ProtocolException(
-                  "provider returned a tx body we did not request, already sent, or sent out of"
-                      + " order");
-            }
-            verifyReturnedTx(toRequest.get(found), tx);
-            cursor = found + 1; // forward-only: ids at or before this are spent
-          }
-        }
-        for (byte[] tx : txs.txs()) {
-          owner(() -> consumer.receive(tx));
-        }
+        awaitAndDeliverBodies(toRequest);
       }
       ackNext = ids.txIds().size(); // acknowledge this batch next round
+    }
+  }
+
+  /**
+   * The opt-in pipelined loop ({@code -Dcardano.bean.txsub2.ingest.pipeline}): the body request for
+   * the last announce and the acknowledging request for the next window go out in ONE flight, and
+   * both replies are collected in order.
+   *
+   * <p><b>Why.</b> Measured on the live magic-164 flood (2026-08-29, 15 concurrently fed
+   * sessions): a serial round is ~107 ms of which &le;10 ms is bean-side work — mempool admission
+   * itself streams at ~0.4 ms/tx — so ~95% of every round is wire wait, and the per-session ingest
+   * ceiling is {@code MAX_UNACKED / (2·RTT)}. Pipelining removes one of the two round-trips:
+   * {@code MAX_UNACKED / RTT}, and the admit work of a batch overlaps the provider preparing the
+   * next announce instead of extending the round.
+   *
+   * <p><b>Why it is safe.</b> The provider receives <em>exactly the message sequence the serial
+   * loop produces</em>: … ReplyTxIds(batch k) → RequestTxs(k's unknowns) → RequestTxIds(ack k) → …
+   * — fetch-before-ack, the ack always emptying the window so the request stays legally blocking.
+   * Only the SEND TIME differs (we no longer wait for ReplyTxs in between), and the bearer is a
+   * TCP stream, so a provider that processes messages in order cannot distinguish the two
+   * consumers. Verified against ouroboros-network (4b3ab76): {@code recvMsgRequestTxs} requires
+   * requested ids to still be unacknowledged (fetch-before-ack is mandatory — and preserved), the
+   * window rule is {@code unacked − ack + req ≤ maxUnacked} (10; our ack always empties it), and
+   * upstream's own {@code txSubmissionProtocolLimits} states the consumer "can pipeline both
+   * 'MsgRequestTxIds' and 'MsgRequestTx'" — its ingress queue is sized for exactly this. bean's own
+   * provider ({@code TxSubmission2Client}) holds announced entries until they are acked, so the
+   * early ack cannot un-serve a pipelined fetch there either.
+   *
+   * <p>{@code MAX_UNACKED} itself is NOT raised: upstream's provider throws {@code
+   * ProtocolErrorRequestedTooManyTxids} past its {@code maxUnacknowledgedTxIds = 10}, so a larger
+   * window would tear the session down against every stock peer.
+   *
+   * <p>Everything else is the serial leg, shared: the D1 subsequence rule and verify-before-deliver
+   * atomicity ({@link #awaitAndDeliverBodies}), {@link #checkOfferedTxIds}, and the {@link
+   * IdlePolicy} bounded waits ({@code responseNanos} for the owed bodies, the polled {@link
+   * #awaitPeer} for the legitimately open-ended announce).
+   */
+  private void pullPipelined(TxIngestActivity.Session session) {
+    // The batch announced by the last ReplyTxIds; its unknowns are fetched — and the WHOLE batch
+    // acknowledged — by the next flight. Empty only before the first announce.
+    List<TxSubmission2Message.TxIdAndSize> announced = List.of();
+    while (true) {
+      List<TxSubmission2Message.TxIdAndSize> toRequest = unknownIds(announced);
+      if (!toRequest.isEmpty()) {
+        channel.send(
+            TxSubmission2.encode(
+                new TxSubmission2Message.RequestTxs(
+                    toRequest.stream().map(TxSubmission2Message.TxIdAndSize::txId).toList())));
+      }
+      channel.send(
+          TxSubmission2.encode(
+              new TxSubmission2Message.RequestTxIds(
+                  BLOCKING_REQUESTS, announced.size(), MAX_UNACKED)));
+      if (!toRequest.isEmpty()) {
+        // Replies arrive in request order: the owed bodies first, then the (possibly open-ended)
+        // next announce.
+        awaitAndDeliverBodies(toRequest);
+      }
+      TxSubmission2Message.ReplyTxIds ids = awaitOffer(session);
+      if (ids == null) {
+        return; // MsgDone
+      }
+      announced = ids.txIds();
+    }
+  }
+
+  /**
+   * Await the answer to a blocking {@code MsgRequestTxIds}: the polled, idle-policed wait ({@link
+   * #awaitPeer} — the peer may legitimately hold it open forever), then the N2N-5 over-window and
+   * BEAN-ADR-20260817-04 empty-blocking-reply checks, both peer faults that must be caught before
+   * the reply is treated as ingest. Returns {@code null} on {@code MsgDone}.
+   */
+  private TxSubmission2Message.ReplyTxIds awaitOffer(TxIngestActivity.Session session) {
+    TxSubmission2Message reply = awaitPeer(session, "MsgReplyTxIds");
+    if (reply instanceof TxSubmission2Message.Done) {
+      return null;
+    }
+    if (!(reply instanceof TxSubmission2Message.ReplyTxIds ids)) {
+      throw new ProtocolException(
+          "expected TxSubmission2 MsgReplyTxIds, got " + reply.getClass().getSimpleName());
+    }
+    checkOfferedTxIds(BLOCKING_REQUESTS, ids.txIds().size());
+    // The peer offered us something: this session is alive. Recorded before any consumer work, so
+    // the gauge and the cross-session discriminator measure the PEER's silence, never our own
+    // processing. An EMPTY offer is deliberately not recorded — see checkOfferedTxIds.
+    if (!ids.txIds().isEmpty()) {
+      session.noteOffer(ids.txIds().size());
+    }
+    return ids;
+  }
+
+  /** The announced entries the consumer does not already hold — the ones worth fetching. */
+  private List<TxSubmission2Message.TxIdAndSize> unknownIds(
+      List<TxSubmission2Message.TxIdAndSize> announced) {
+    List<TxSubmission2Message.TxIdAndSize> toRequest = new ArrayList<>();
+    for (TxSubmission2Message.TxIdAndSize e : announced) {
+      if (!owner(() -> consumer.hasTx(e.txId()))) {
+        toRequest.add(e);
+      }
+    }
+    return toRequest;
+  }
+
+  /**
+   * Await the {@code MsgReplyTxs} for {@code toRequest}, verify it, and deliver it — the leg both
+   * loops share.
+   *
+   * <p>Unlike a txid request, this reply is NOT legitimately open-ended: the peer has just told us
+   * it holds these transactions, so it owes them now. Upstream bounds this state too
+   * (ouroboros-network ProtocolTimeLimits: shortWait). A breach ends the session.
+   */
+  private void awaitAndDeliverBodies(List<TxSubmission2Message.TxIdAndSize> toRequest) {
+    TxSubmission2Message txsReply;
+    try {
+      txsReply = channel.receive(TxSubmission2::decode, policy.responseNanos());
+    } catch (MuxException noBodies) {
+      if (!channel.isOpen()) {
+        throw noBodies;
+      }
+      throw new IngestWedged(
+          "peer advertised "
+              + toRequest.size()
+              + " txid(s) then sent no MsgReplyTxs within "
+              + policy.responseNanos() / 1_000_000_000L
+              + "s");
+    }
+    if (!(txsReply instanceof TxSubmission2Message.ReplyTxs txs)) {
+      throw new ProtocolException(
+          "expected TxSubmission2 MsgReplyTxs, got " + txsReply.getClass().getSimpleName());
+    }
+    // D1: a provider may legitimately return FEWER transactions than requested — a tx can be
+    // committed or evicted between announcing its id and the body being asked for. bean's OWN
+    // provider does exactly this: TxSubmission2Client.serve skips an entry it no longer holds
+    // ("a tx we no longer hold is simply omitted (allowed)") and stops early once the reply
+    // exceeds its byte budget ("the consumer can re-request the remainder"). Treating a short
+    // reply as a protocol violation therefore convicted honest peers — including other bean
+    // nodes — and, because the responder is not restarted for the connection, ended tx ingest
+    // from that peer for good (46 teardowns and the "pulled 532 then stopped" stall measured on
+    // magic-164, 2026-08-29). An omitted id is simply not delivered this round; the peer may
+    // re-announce it later. MORE bodies than requested is still a fault: the peer owes us a
+    // subset, never a superset.
+    if (txs.txs().size() > toRequest.size()) {
+      throw new ProtocolException(
+          "provider returned " + txs.txs().size() + " txs for " + toRequest.size() + " requested");
+    }
+    // FAD-13/N2N-5: enforce the returned-tx anti-spoof binding for consumers that want it (the
+    // mempool). A CAPTURE consumer opts out (enforceReturnedTxBinding()=false) so it can RECORD
+    // adversarial / malformed / spoofed-txid bodies — its whole purpose — instead of the binding
+    // ending the responder before those bodies ever reach receive().
+    //
+    // D1: the binding is matched by the body's RECOMPUTED txid against a FORWARD-ONLY cursor
+    // over the ids we asked for — i.e. the reply must be a SUBSEQUENCE of the request.
+    //
+    // Omission is tolerated because providers legitimately omit (above). Re-ORDERING is NOT:
+    // nothing observed requires it, and bean's own provider preserves request order (serve()
+    // walks a LinkedHashSet built from the request). Relaxing order too would have been an
+    // unforced loss of an existing guarantee, so the cursor only ever moves forward: a body
+    // whose id sits BEHIND the cursor was either already delivered or is out of order, and is
+    // a peer fault exactly as before. Positional indexing could not express this — with a hole
+    // anywhere but the tail it checked every later body against the wrong id.
+    // The whole reply is verified BEFORE any of it is delivered, so a faulty batch still admits
+    // nothing — the atomicity the up-front count check used to provide. Delivering as we verify
+    // would hand the consumer the good prefix of a batch we are about to reject.
+    boolean enforceBinding = owner(consumer::enforceReturnedTxBinding);
+    if (enforceBinding) {
+      int cursor = 0;
+      for (byte[] tx : txs.txs()) {
+        byte[] returnedId = txIdOf(tx);
+        int found = -1;
+        for (int i = cursor; i < toRequest.size(); i++) {
+          if (Arrays.equals(toRequest.get(i).txId(), returnedId)) {
+            found = i;
+            break;
+          }
+        }
+        if (found < 0) {
+          throw new ProtocolException(
+              "provider returned a tx body we did not request, already sent, or sent out of"
+                  + " order");
+        }
+        verifyReturnedTx(toRequest.get(found), tx);
+        cursor = found + 1; // forward-only: ids at or before this are spent
+      }
+    }
+    for (byte[] tx : txs.txs()) {
+      owner(() -> consumer.receive(tx));
     }
   }
 
