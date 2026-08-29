@@ -316,7 +316,15 @@ final class TxSubmission2LoopbackTest {
 
   @Test
   @Timeout(20)
-  void returnedTxCountMustMatchTheRequestCount() throws Exception {
+  void aShortReturnedTxCountIsToleratedAndTheSessionSurvives() throws Exception {
+    // D1 (2026-08-29): this used to assert that a short MsgReplyTxs ends the responder. It does
+    // not, and must not: a provider may legitimately omit a requested tx (it can be committed or
+    // evicted between announcing the id and the body being asked for), and bean's OWN provider
+    // does exactly that — TxSubmission2Client.serve skips an entry it no longer holds and stops
+    // early on its byte budget. Under the old rule two bean nodes tore each other down under load;
+    // 46 such teardowns and a "pulled 532 then stopped" ingest stall were measured on magic-164.
+    // The reply must now be a SUBSEQUENCE of the request: omission tolerated, reordering and
+    // unsolicited bodies still faults (returnedTxOrderMustMatchTheRequestedOrder still holds).
     ManualSession s = startManualSession();
     byte[] tx1 = tx(11);
     byte[] tx2 = tx(12);
@@ -326,9 +334,14 @@ final class TxSubmission2LoopbackTest {
 
     s.provider().send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(List.of(tx1))));
 
-    s.serverThread().join(2_000);
-    assertFalse(s.serverThread().isAlive(), "wrong tx count ends the responder");
-    assertTrue(s.received().isEmpty(), "a short tx reply admits nothing");
+    // The delivered body arrives, and the consumer asks for the next window instead of dying.
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxIds.class,
+        s.provider().receive(TxSubmission2::decode),
+        "after a short reply the consumer continues the protocol");
+    assertTrue(s.serverThread().isAlive(), "a legal omission must not end the responder");
+    assertEquals(1, s.received().size(), "the tx the peer did send is admitted");
+    assertArrayEquals(tx1, s.received().get(0));
   }
 
   @Test

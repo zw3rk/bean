@@ -528,8 +528,18 @@ public final class TxSubmission2Server {
           throw new ProtocolException(
               "expected TxSubmission2 MsgReplyTxs, got " + txsReply.getClass().getSimpleName());
         }
-        // N2N-5/FAD-13: the provider must return exactly the transactions we requested, in order.
-        if (txs.txs().size() != toRequest.size()) {
+        // D1: a provider may legitimately return FEWER transactions than requested — a tx can be
+        // committed or evicted between announcing its id and the body being asked for. bean's OWN
+        // provider does exactly this: TxSubmission2Client.serve skips an entry it no longer holds
+        // ("a tx we no longer hold is simply omitted (allowed)") and stops early once the reply
+        // exceeds its byte budget ("the consumer can re-request the remainder"). Treating a short
+        // reply as a protocol violation therefore convicted honest peers — including other bean
+        // nodes — and, because the responder is not restarted for the connection, ended tx ingest
+        // from that peer for good (46 teardowns and the "pulled 532 then stopped" stall measured on
+        // magic-164, 2026-08-29). An omitted id is simply not delivered this round; the peer may
+        // re-announce it later. MORE bodies than requested is still a fault: the peer owes us a
+        // subset, never a superset.
+        if (txs.txs().size() > toRequest.size()) {
           throw new ProtocolException(
               "provider returned "
                   + txs.txs().size()
@@ -542,12 +552,42 @@ public final class TxSubmission2Server {
         // adversarial / malformed / spoofed-txid bodies — its whole purpose — instead of the
         // binding
         // ending the responder before those bodies ever reach receive().
+        //
+        // D1: the binding is matched by the body's RECOMPUTED txid against a FORWARD-ONLY cursor
+        // over the ids we asked for — i.e. the reply must be a SUBSEQUENCE of the request.
+        //
+        // Omission is tolerated because providers legitimately omit (above). Re-ORDERING is NOT:
+        // nothing observed requires it, and bean's own provider preserves request order (serve()
+        // walks a LinkedHashSet built from the request). Relaxing order too would have been an
+        // unforced loss of an existing guarantee, so the cursor only ever moves forward: a body
+        // whose id sits BEHIND the cursor was either already delivered or is out of order, and is
+        // a peer fault exactly as before. Positional indexing could not express this — with a hole
+        // anywhere but the tail it checked every later body against the wrong id.
+        // The whole reply is verified BEFORE any of it is delivered, so a faulty batch still admits
+        // nothing — the atomicity the up-front count check used to provide. Delivering as we verify
+        // would hand the consumer the good prefix of a batch we are about to reject.
         boolean enforceBinding = owner(consumer::enforceReturnedTxBinding);
-        for (int i = 0; i < txs.txs().size(); i++) {
-          byte[] tx = txs.txs().get(i);
-          if (enforceBinding) {
-            verifyReturnedTx(toRequest.get(i), tx);
+        if (enforceBinding) {
+          int cursor = 0;
+          for (byte[] tx : txs.txs()) {
+            byte[] returnedId = txIdOf(tx);
+            int found = -1;
+            for (int i = cursor; i < toRequest.size(); i++) {
+              if (Arrays.equals(toRequest.get(i).txId(), returnedId)) {
+                found = i;
+                break;
+              }
+            }
+            if (found < 0) {
+              throw new ProtocolException(
+                  "provider returned a tx body we did not request, already sent, or sent out of"
+                      + " order");
+            }
+            verifyReturnedTx(toRequest.get(found), tx);
+            cursor = found + 1; // forward-only: ids at or before this are spent
           }
+        }
+        for (byte[] tx : txs.txs()) {
           owner(() -> consumer.receive(tx));
         }
       }
