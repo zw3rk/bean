@@ -3911,6 +3911,26 @@ public final class FullNodeMain {
     // with no way back (measured wedged at kept=10000 dropped=0 on magic-164, 2026-08-29). This
     // gives such a pool a way to drain without a restart; a zero-behaviour-change default.
     mempool.setMaxAgeSlots(FullNodeMain.overriddenMempoolMaxAgeSlots());
+    // D2 coherence: the INBOUND ingest cap and the mempool's own tx-count cap are separate knobs,
+    // and if the ingest cap is the lower of the two then every transaction admitted above it must
+    // be local by construction — relayed ingest has already stopped. That is how the 2026-08-29
+    // wedge was built: ingest.cap 4096 (default) under txcount 10000 (set), so the pool filled the
+    // top 6000 entries with local-origin txs, which the shed policy will never evict. Neither knob
+    // is wrong alone; the combination is. Say so at startup rather than leaving it to be found in
+    // a flood.
+    long txCountCap = FullNodeMain.overriddenMempoolTxCount();
+    int ingestCap = com.zw3rk.bean.node.relay.MempoolTxConsumer.configuredCap();
+    if (txCountCap > 0 && ingestCap > 0 && ingestCap < txCountCap) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚠️  mempool cap mismatch: relayed ingest stops at %d (-Dcardano.bean.mempool.ingest"
+                  + ".cap) but the pool holds up to %d (-D%s). Every tx above %d can only be"
+                  + " LOCAL-origin, and local txs are never shed to make room — an all-local pool"
+                  + " at the cap rejects everything, relayed traffic included. Raise the ingest cap"
+                  + " to at least the tx-count cap, or lower the tx-count cap.",
+              ingestCap, txCountCap, MEMPOOL_TXCOUNT_PROP, ingestCap));
+    }
     // #120 (indexer): on a chain past the Conway→Dijkstra fork, normalize a submitted Conway
     // 4-element tx to the native Dijkstra 3-element shape at admission, so N2N diffusion, the N2C
     // tx-monitor and the forge all serve/embed the shape the network accepts. Track the live tip

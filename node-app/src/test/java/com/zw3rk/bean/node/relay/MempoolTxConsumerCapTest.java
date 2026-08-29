@@ -68,6 +68,26 @@ final class MempoolTxConsumerCapTest {
   }
 
   @Test
+  void aDroppedRelayedTxIsCounted_soTheGateIsNotInvisible() {
+    // D2 (2026-08-29): the drop was a bare `return` — no log, no counter. During a live flood the
+    // node showed "INSERT-relayed 0" and there was no way to tell "peers sent nothing" from "we
+    // silently binned everything they sent". A gate that can stop all inbound traffic must say so.
+    byte[] txA = standaloneTx(filled(32, 0x0A), 5_000);
+    byte[] txB = standaloneTx(filled(32, 0x0B), 5_000);
+    Mempool mempool = fullValidationMempoolWith(txA, txB);
+    MempoolTxConsumer consumer = new MempoolTxConsumer(mempool, /* cap= */ 1);
+
+    assertEquals(0, consumer.droppedAtCap(), "nothing dropped before the cap is reached");
+    consumer.receive(txA);
+    assertEquals(0, consumer.droppedAtCap(), "an admitted tx is not a drop");
+
+    consumer.receive(txB);
+    assertEquals(1, consumer.droppedAtCap(), "the shed relayed tx is counted");
+    consumer.receive(txB);
+    assertEquals(2, consumer.droppedAtCap(), "every shed relayed tx is counted");
+  }
+
+  @Test
   void defaultCapIsGenerous_soHonestTrafficIsNeverThrottled() {
     // The default is far above a healthy mempool's depth, so normal operation never hits it.
     assertTrue(

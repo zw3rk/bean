@@ -52,10 +52,25 @@ public final class MempoolTxConsumer implements TxConsumer {
     return Integer.getInteger("cardano.bean.mempool.ingest.cap", DEFAULT_INGEST_CAP);
   }
 
+  /**
+   * The ingest cap this process will apply, for callers that need to reason about it alongside the
+   * mempool's own tx-count cap — see the startup coherence check in {@code FullNodeMain}. Reads the
+   * same property and default {@link #defaultCap()} uses.
+   */
+  public static int configuredCap() {
+    return defaultCap();
+  }
+
+  private static final System.Logger LOG = System.getLogger(MempoolTxConsumer.class.getName());
+
   private final Mempool mempool;
 
   /** Max mempool tx count above which inbound relayed txs are dropped; {@code ≤ 0} disables it. */
   private final int cap;
+
+  /** D2: relayed transactions shed at {@link #cap}, so the gate is never silent. */
+  private final java.util.concurrent.atomic.AtomicLong droppedAtCap =
+      new java.util.concurrent.atomic.AtomicLong();
 
   public MempoolTxConsumer(Mempool mempool) {
     this(mempool, defaultCap());
@@ -79,11 +94,42 @@ public final class MempoolTxConsumer implements TxConsumer {
   public void receive(byte[] tx) {
     // #23 ingest cap: shed a relayed tx before any decode/validate work once the mempool is already
     // at the cap, so a flood cannot grow the mempool (and thus the diffusion load) without bound.
-    // Read-only size() check; a dropped forward is at worst a re-submit (bean is not the authority
-    // for a relayed tx). size() == cap already means "full", so drop at >= cap.
-    if (cap > 0 && mempool.size() >= cap) {
+    // A dropped forward is at worst a re-submit (bean is not the authority for a relayed tx).
+    // size() == cap already means "full", so drop at >= cap.
+    //
+    // D2 (2026-08-29): the depth is read LOCK-FREE. size() is synchronized on the mempool monitor,
+    // which under load is held for seconds at a time by the O(mempool) revalidate — so the gate
+    // that is meant to be the cheap pre-decode check queued behind exactly the work it exists to
+    // avoid. sizeLockFree() reads the published snapshot instead; it can be one committed mutation
+    // stale, which for a shed threshold is immaterial.
+    if (cap > 0 && mempool.sizeLockFree() >= cap) {
+      // D2: and the drop is COUNTED and reported. It used to be a bare `return` — no log, no
+      // counter — so a node dropping every inbound tx looked exactly like a node whose peers had
+      // gone quiet. During the 2026-08-29 flood that ambiguity cost real diagnosis time: the log
+      // showed no relayed inserts and nothing said why. Logged on the first drop and then once per
+      // power of two, so a sustained shed is visible without becoming the flood itself.
+      long n = droppedAtCap.incrementAndGet();
+      if ((n & (n - 1)) == 0) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "🚱 [tx-ingest] mempool at the ingest cap ("
+                + cap
+                + "): dropped "
+                + n
+                + " relayed tx(s) before decode. Inbound diffusion is throttled while this holds;"
+                + " raise -Dcardano.bean.mempool.ingest.cap (or 0 to disable) if this is not"
+                + " intended.");
+      }
       return;
     }
     mempool.admit(tx); // validated + de-duplicated by the mempool; a rejected tx is simply dropped
+  }
+
+  /**
+   * How many peer-relayed transactions this consumer has shed at the ingest cap. Exposed so the
+   * gate is observable rather than silent — see {@link #receive}.
+   */
+  public long droppedAtCap() {
+    return droppedAtCap.get();
   }
 }
