@@ -289,6 +289,9 @@ public final class TxSubmission2Client {
           break; // bound the reply; the consumer can re-request the remainder
         }
         txs.add(e.tx());
+        // I1: the body is on its way to the peer — the network has it. Marked here, not at
+        // announcement, because an announced-but-never-requested id was never diffused.
+        provider.markServed(e.txId());
       }
     }
     // Debug: the peer requested the full transaction bytes — the definitive diffusion hand-off.

@@ -49,6 +49,18 @@ public interface TxProvider {
   List<Entry> entriesFrom(int fromIndex, int max);
 
   /**
+   * I1: note that {@code txId}'s BODY has actually been handed to a peer, so the source may treat it
+   * as diffused. Called by the provider loop on each served transaction, once the network has taken
+   * it — announcing an id is not diffusion, delivering the body is.
+   *
+   * <p>The shed policy uses this to prefer evicting a local transaction the network already has
+   * over one it has never seen: dropping the former costs a re-request, dropping the latter can
+   * lose the transaction. Default no-op, so a static/test provider needs no diffusion ledger, and
+   * an implementation MUST NOT block — this runs on the serve path.
+   */
+  default void markServed(byte[] txId) {}
+
+  /**
    * A monotone version bumped whenever the underlying mempool gains a transaction. Capture it
    * before an {@link #entriesFrom} check, then pass it to {@link #awaitChange}. The default (for a
    * static/test provider with no change signal) is a constant, so {@link #awaitChange} simply waits

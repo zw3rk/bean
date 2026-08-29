@@ -151,6 +151,18 @@ public final class MempoolTxProvider implements TxProvider {
     }
   }
 
+  /**
+   * I1: record that a peer actually took this transaction's body, so the mempool's shed policy can
+   * prefer evicting an already-diffused local transaction over one the network has never seen.
+   * Lock-free by contract ({@code Mempool.markDiffused} is a concurrent-set add) — the serve path
+   * must never queue on the mempool monitor, which under load is held for seconds by the O(mempool)
+   * revalidate.
+   */
+  @Override
+  public void markServed(byte[] txId) {
+    mempool.markDiffused(txId);
+  }
+
   @Override
   public List<Entry> entriesFrom(int fromIndex, int max) {
     // #23 liveness shed: while the follow loop is shedding best-effort load (a self-inflicted
