@@ -96,6 +96,15 @@ hours, which is why bean disagrees only occasionally and not on every EB).
 
 ## 4. Why the network certified an invalid tx (upstream mechanism, pinned)
 
+> **Provenance check, 2026-08-29.** The local `ouroboros-consensus-leios` checkout is
+> `6dc84b8` (2026-08-09) in detached HEAD, and is **NOT an ancestor** of
+> `origin/leios-prototype` (tip `6a9999d`, 2026-08-28) — that lineage diverged or was
+> force-pushed, and one commit since (`63a1969`) touches a cited file. Both claims below
+> were therefore re-verified against the CURRENT remote tip and are unchanged there;
+> `Forker.hs` today is even more explicit ("without validation … so we trust it here").
+> The mechanism spans both revisions, hence the window these disagreements fall in.
+> **Still not established:** which revision the magic-164 nodes actually run.
+
 - Voting: upstream votes once the closure is *acquired* — `AcquiredEbTxs` →
   pending → vote when tip == announcing RB, in window
   (`LeiosVoting.hs:139` in the local `ouroboros-consensus-leios` checkout;
