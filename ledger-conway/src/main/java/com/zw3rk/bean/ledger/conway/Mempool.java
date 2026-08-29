@@ -588,6 +588,30 @@ public final class Mempool {
       Boolean.getBoolean("cardano.bean.mempool.atCapShedOldest");
 
   /**
+   * I8 ({@code -Dcardano.bean.mempool.atCapShedLeafFallback}, default off): when the armed I6
+   * at-cap shed cannot shed the OLDEST root within its bounds — its dependent closure exceeds
+   * {@link #MAX_EVICTIONS} or is coupled to pass state — fall back to evicting the newest
+   * shed-eligible <b>leaf</b> instead of rejecting the candidate: a held transaction none of whose
+   * outputs is read by another held transaction, i.e. a dependent closure of exactly one, undone
+   * with the same journal mechanics in O(1).
+   *
+   * <p><b>Why.</b> The 2026-08-29 magic-164 flood wove the whole pool into one dependency closure
+   * (each 45 s wave chains onto the previous; braid transactions merge the per-wallet chains), so
+   * the oldest root's closure spanned most of the 10,000-tx pool. The I6 shed then found "no
+   * victim sheddable within its bounds" for EVERY admission — 262,144+ live refusals at ~600/s
+   * while armed — which severed the flood generator's tx chains ("input not found in UTxO"
+   * refusals for every descendant of a refused parent) and stalled the whole run. In a woven pool
+   * the only bounded victims are leaves; the newest-first scan finds one in O(1) probes because
+   * the most recently admitted transaction is a leaf until something chains onto it.
+   *
+   * <p><b>Semantics.</b> Freshest-wins stays intact: the candidate is fresher than the newest
+   * leaf, so the leaf loses. Steady state (exactly one missing slot) only — a runtime cap decrease
+   * keeps the I6 bounded closure-only decision. Off keeps the I6 bounded reject byte for byte.
+   */
+  private volatile boolean atCapShedLeafFallback =
+      Boolean.getBoolean("cardano.bean.mempool.atCapShedLeafFallback");
+
+  /**
    * I1 diffusion ledger: tx-id hexes served at least once to at least one peer over TxSubmission2 —
    * the tier-2 signal (a diffused local tx can be re-requested from the peer that pulled it, so
    * shedding it does not lose it to the network). A concurrent set because the provider marks
@@ -2024,6 +2048,16 @@ public final class Mempool {
     // 1. Decide the removal set — read-only; null means no shed within bounds => the I5-style
     //    O(1) reject with the pool bit-for-bit unchanged.
     LinkedHashSet<String> removal = selectShedRoots(true);
+    boolean leafFallback = false;
+    if (removal == null && atCapShedLeafFallback) {
+      // I8: the oldest root could not be shed within the I6 bounds (a woven pool: its closure
+      // exceeds MAX_EVICTIONS, or is pass-state-coupled). Shed the newest shed-eligible LEAF
+      // instead — a closure of exactly one, sound under the identical journal/undo below because a
+      // leaf has no held readers (condition (a) trivially) and touchesPassState members are never
+      // selected (condition (b)). See atCapShedLeafFallback.
+      removal = selectShedLeafVictim();
+      leafFallback = removal != null;
+    }
     if (removal == null) {
       return observed(rawTx, txId, countCapRejected(), TxObserver.Verdict.RESOURCE);
     }
@@ -2090,10 +2124,77 @@ public final class Mempool {
       bytes -= evicted.size();
     }
     if (TRACE) {
-      trace("EVICT(at-cap-oldest) evicted=" + removal.size() + " size→" + accepted.size());
+      trace(
+          "EVICT("
+              + (leafFallback ? "at-cap-leaf" : "at-cap-oldest")
+              + ") evicted="
+              + removal.size()
+              + " size→"
+              + accepted.size());
     }
     store(tx, txId, localOrigin);
     return observed(rawTx, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
+  }
+
+  /**
+   * I8: how many newest-first entries {@link #selectShedLeafVictim} may probe before giving up to
+   * the bounded reject. In practice the first probe hits (the most recently admitted transaction
+   * is a leaf until something chains onto it); the budget only bounds the degenerate pool where
+   * every recent transaction already has a held reader or is pass-state/reserve-protected.
+   */
+  private static final int LEAF_PROBE_BUDGET = 512;
+
+  /**
+   * I8 leaf victim selection — read-only. The newest held transaction that (i) has no held reader
+   * of any of its outputs (so its removal set is exactly itself — the closure walk the I6 soundness
+   * argument requires collapses to a singleton), (ii) does not touch pass state, and (iii) is not
+   * reserve-protected local — as a singleton removal set for the caller's journal/undo, or {@code
+   * null} (caller must reject, nothing mutated) when none is found within {@link
+   * #LEAF_PROBE_BUDGET} probes, no victim exists at all, or more than one slot is missing (a
+   * runtime cap decrease keeps the I6 closure-only decision).
+   */
+  private LinkedHashSet<String> selectShedLeafVictim() {
+    if (accepted.size() + 1 - maxTxCount != 1) {
+      return null; // not the steady-state single-slot admission
+    }
+    if (!hasSheddableVictim()) {
+      return null; // provably nothing eligible — the O(1) reject stands
+    }
+    boolean localsEligible = localShedReserve > 0 && localOriginIds.size() > localShedReserve;
+    int probes = LEAF_PROBE_BUDGET;
+    for (Map.Entry<String, Tx> entry : accepted.reversed().entrySet()) {
+      if (probes-- <= 0) {
+        return null;
+      }
+      String idHex = entry.getKey();
+      if (localOriginIds.contains(idHex) && !localsEligible) {
+        continue; // protected local (I1 reserve floor; or the reserve is disarmed)
+      }
+      Transaction t = entry.getValue().transaction();
+      if (touchesPassState(t)) {
+        continue; // never a victim: its removal could flip verdicts the indices cannot see
+      }
+      if (hasHeldReader(t)) {
+        continue; // not a leaf — evicting it would need its dependent closure
+      }
+      LinkedHashSet<String> removal = new LinkedHashSet<>(2);
+      removal.add(idHex);
+      return removal;
+    }
+    return null;
+  }
+
+  /** I8: whether any held transaction reads one of {@code t}'s outputs (t is then not a leaf). */
+  private boolean hasHeldReader(Transaction t) {
+    byte[] id = t.txId();
+    int outs = t.outputs().size();
+    for (int i = 0; i < outs; i++) {
+      Set<String> readers = watchedInputRefs.get(new Transaction.Input(id, i));
+      if (readers != null && !readers.isEmpty()) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -2363,6 +2464,17 @@ public final class Mempool {
    */
   public synchronized void setAtCapShedOldest(boolean shed) {
     this.atCapShedOldest = shed;
+  }
+
+  /**
+   * Arm (or disarm) the I8 leaf fallback for the I6 at-cap shed — see {@link
+   * #atCapShedLeafFallback}. Armed, an at-cap admission whose oldest-root closure is out of bounds
+   * (past {@link #MAX_EVICTIONS}, or pass-state-coupled) evicts the newest shed-eligible leaf
+   * instead of rejecting. Only meaningful together with {@link #setAtCapShedOldest}. Disarmed (the
+   * default) keeps the I6 bounded reject byte-for-byte.
+   */
+  public synchronized void setAtCapShedLeafFallback(boolean enabled) {
+    this.atCapShedLeafFallback = enabled;
   }
 
   /**
