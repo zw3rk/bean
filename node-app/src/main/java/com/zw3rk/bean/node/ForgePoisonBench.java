@@ -244,8 +244,15 @@ public final class ForgePoisonBench {
   }
 
   private void onAdopted(Manifest m) {
-    consecutiveNonEmptyOrphans = 0;
-    nextAlarmAt = ALARM_RUN_START;
+    // Only a NON-EMPTY adoption is a body verdict: an adopted empty block proves propagation, not
+    // body acceptance, and the incident interleaved exactly such empty adoptions between refused
+    // bodies (83808/83874/83937) — resetting on them would let a poison regime alternating
+    // empty-adopted / retry-orphaned mask the alarm forever. Empty verdicts are neutral either way
+    // (an empty orphan never increments the run, see onOrphaned).
+    if (!m.riders.isEmpty()) {
+      consecutiveNonEmptyOrphans = 0;
+      nextAlarmAt = ALARM_RUN_START;
+    }
     // Every rider is mined (or, on a revision, provably acceptable): its strikes are void.
     for (String txId : m.riders) {
       strikes.remove(txId);

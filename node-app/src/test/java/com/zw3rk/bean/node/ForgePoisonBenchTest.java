@@ -229,6 +229,39 @@ final class ForgePoisonBenchTest {
   }
 
   @Test
+  void adoptedEmptyBlocks_dontMaskAnOngoingBodyRefusalRun() {
+    Fixture f = new Fixture();
+    byte[] t1 = txId(1);
+    // The incident shape: non-empty forges refused while interleaved EMPTY forges are adopted
+    // (12:31–16:47Z: 83808/83874/83937 empty-adopted between the refused bodies). An adopted
+    // empty body says nothing about body acceptance — the run must keep counting, or a poison
+    // regime alternating empty-adopted / retry-orphaned never re-alarms.
+    int blockNo = 100;
+    long slot = 1000;
+    for (int i = 0; i < 3; i++) {
+      f.bench.onForged(blockNo, slot, blockHash(blockNo), List.of(t1));
+      f.orphaned(blockNo, slot, blockHash(blockNo), slot + 30);
+      blockNo++;
+      slot += 40;
+      f.bench.onForged(blockNo, slot, blockHash(blockNo), List.of());
+      f.adopted(blockNo, slot, blockHash(blockNo));
+      blockNo++;
+      slot += 40;
+    }
+    assertEquals(
+        3,
+        f.bench.consecutiveNonEmptyOrphans(),
+        "the run counts BODY verdicts only — adopted empties are neutral");
+    assertTrue(
+        f.lines.stream().anyMatch(l -> l.contains("3 consecutive")),
+        "the alarm still fires through interleaved empty adoptions: " + f.lines);
+    // A non-empty ADOPTED body IS a body verdict: it breaks the run.
+    f.bench.onForged(blockNo, slot, blockHash(blockNo), List.of(t1));
+    f.adopted(blockNo, slot, blockHash(blockNo));
+    assertEquals(0, f.bench.consecutiveNonEmptyOrphans(), "an accepted body resets the run");
+  }
+
+  @Test
   void duplicateVerdictTransition_strikesOnce() {
     Fixture f = new Fixture();
     byte[] t1 = txId(1);
