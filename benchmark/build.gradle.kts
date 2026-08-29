@@ -59,6 +59,19 @@ tasks.register<JavaExec>("mempoolScalabilityProfile") {
     project.findProperty("mempoolJfr")?.toString()?.let { args("--jfr=$it") }
 }
 
+tasks.register<JavaExec>("mempoolAtCapConvoy") {
+    group = "benchmark"
+    description = "At-cap admission convoy: reconcile (forge-readiness) wall time below-cap vs at-cap-shed vs at-cap-reject."
+    mainClass.set("com.zw3rk.bean.benchmark.MempoolAtCapConvoyMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED", "-Xmx6g", "-Dcardano.bean.mempool.trace=false")
+    project.findProperty("mempoolSize")?.toString()?.let { args("--size=$it") }
+    project.findProperty("mempoolSpare")?.toString()?.let { args("--spare=$it") }
+    project.findProperty("mempoolAdmitThreads")?.toString()?.let { args("--admit-threads=$it") }
+    project.findProperty("mempoolPhaseMillis")?.toString()?.let { args("--phase-millis=$it") }
+    project.findProperty("mempoolReconcileEveryMillis")?.toString()?.let { args("--reconcile-every-millis=$it") }
+}
+
 tasks.register<JavaExec>("mempoolContentionProfile") {
     group = "benchmark"
     description = "Mempool monitor-contention: ingest admit latency under an adopt revalidate storm (N=100k)."

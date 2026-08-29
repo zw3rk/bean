@@ -477,3 +477,54 @@ Leios EB overflow path carrying bulk when bean is elected.
 - `OverlayUtxoMap`'s tombstone-over-missing-base-entry behaviour (needed by R2's
   incremental maintenance) — flagged in §3/R2 as a precondition to verify, not
   assumed.
+
+## 7. 2026-08-29 live RCA addendum — the at-cap admission convoy (I5)
+
+With `-Dcardano.bean.mempool.txcount=10000` armed and the pool pinned at the cap,
+the `[forge-readiness]` unreconciled windows grew from ~2.2 s (the documented
+baseline at the same ~10 k depth, below the cap) to 25–60 s (observed 51041 /
+54718 / 51290 / 60593 ms). They fell back to 2–4 s the moment the depth dropped
+below the cap (TTL age-outs from ~12:08Z) — same build, same flags.
+
+**Root cause (proven from the live log + offline measurement).** At the count
+cap every *accepted* admission takes `admitWithEviction`: an O(pool) scratch
+replay (each held input re-resolved through the live off-heap base), an O(pool)
+accounts-pass scan, and an O(pool) commit rebuild. Measured at 10 k depth on an
+idle dev box: **60 ms per at-cap admission vs 0.15 ms below the cap (410×), 89 MB
+allocated per admission — the same cost as the whole reconciliation pass**
+(`:benchmark:mempoolScalabilityProfile`, `admit-at-cap` vs `admit-fits` vs
+`revalidate-incremental`). On the loaded producer, where the solo pass is
+2.2–7.5 s, each such admission holds the monitor for seconds. The monitor is an
+unfair `synchronized`, so these admissions *barge* ahead of the adopt-path
+`pruneConfirmed`; the readiness window becomes `k × admission + pass` instead of
+`pass`. The live log shows the barging directly: inside a 53.5 s window
+(12:07:06→12:07:59Z) three eviction-admissions completed at 12:07:29, 12:07:40
+and 12:07:59 — 11–19 s apart — while the reconcile only got the monitor last.
+On the chained stress pool a single such admission also cascade-evicted **1,993
+held txs in one commit** (`INSERT(evict) kept=8007`), emitting one WARNING line
+per victim under the lock (61,861 EVICT lines in the log tail).
+
+Ruled out: `localShedReserve` (windows persist with it disarmed — relayed
+victims keep the shed path live), `reval.shadow` (fires only on no-op verdicts;
+none at this depth), and R1's index maintenance (A/B bench of `b7d632a84` vs its
+parent: within run-to-run noise, ≤ ~25 % on ops that were already O(pool)).
+
+**Repro:** `nix develop -c gradle :benchmark:mempoolAtCapConvoy` — three phases
+over one fixture. At 10 k on an idle box: below-cap reconcile p50 18 ms (≈ the
+22 ms solo pass); at-cap-shed reconcile p50 456 ms / max 1.52 s (28–90× the
+pass, purely queueing — and ingest throughput collapses 2583→608 admits, exactly
+the live "ingest freezes during windows"); at-cap-reject p50 32 ms.
+
+### I5 — at-cap reject policy (`-D` gated; landed with this addendum)
+
+`-Dcardano.bean.mempool.atCapReject` / `Mempool.setAtCapReject`: at the tx-count
+cap (byte budget fitting) reject the new transaction in O(candidate) — stock
+cardano-node semantics (a full mempool hard-rejects) — instead of paying O(pool)
+to shed the oldest for it. Scope mirrors the I3 exit: byte-budget pressure still
+takes the eviction path (the #135 anti-wedge), duplicates stay idempotent, below
+the cap nothing changes. Default OFF — today's shed-oldest behaviour
+byte-for-byte. Regression: `Regression_at_cap_reject_policy_bounds_admission_cost`.
+
+Residual after arming I5: the reconcile pass itself (~2–4 s live at 10 k) still
+withdraws readiness once per adopted chunk — that is the pre-existing baseline,
+and R1 (when its no-op verdict applies) / R2 (§3 D3) remain the levers for it.

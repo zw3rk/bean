@@ -148,6 +148,41 @@ class BenchSmokeTest {
     }
 
     /**
+     * I5 smoke: the at-cap convoy driver runs end-to-end at toy size and prints all three phase
+     * rows (below-cap, at-cap-shed, at-cap-reject) — and the reject phase really rejects (its
+     * accepted count is 0 while the pool sits at the cap).
+     */
+    @Test
+    void mempoolAtCapConvoyMainPrintsAllThreePhaseRows() throws Exception {
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        PrintStream originalOut = System.out;
+        System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+        try {
+            MempoolAtCapConvoyMain.main(
+                    new String[] {
+                        "--size=8",
+                        "--spare=5000",
+                        "--admit-threads=2",
+                        "--phase-millis=10",
+                        "--reconcile-every-millis=1",
+                        "--below-cap-rate=50"
+                    });
+        } finally {
+            System.setOut(originalOut);
+        }
+        String out = captured.toString(StandardCharsets.UTF_8);
+        assertTrue(out.contains("below-cap\t"), "must print the below-cap row:\n" + out);
+        assertTrue(out.contains("at-cap-shed\t"), "must print the at-cap-shed row:\n" + out);
+        assertTrue(out.contains("at-cap-reject\t"), "must print the at-cap-reject row:\n" + out);
+        for (String line : out.split("\n")) {
+            if (line.startsWith("at-cap-reject\t")) {
+                String[] cols = line.trim().split("\t");
+                assertEquals("0", cols[7], "the reject phase must accept nothing at the cap: " + line);
+            }
+        }
+    }
+
+    /**
      * Regression test for the defect where {@link MempoolContentionMain} printed a bogus all-zero
      * "0 ops" row for a phase silently truncated by spare-tx-pool exhaustion, and only threw
      * afterwards. This drives {@code run()} directly (package-visible for exactly this purpose)

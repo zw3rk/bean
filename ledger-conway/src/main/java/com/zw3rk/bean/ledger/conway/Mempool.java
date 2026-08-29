@@ -522,6 +522,30 @@ public final class Mempool {
   private long localShedReserve = Long.getLong("cardano.bean.mempool.localShedReserve", 0L);
 
   /**
+   * I5 (the at-cap admission convoy; magic-164 stress producer, 2026-08-29): when armed, a NEW
+   * transaction arriving while the pool sits at the tx-count cap (and the byte budget would fit)
+   * is <b>rejected in O(candidate)</b> instead of shedding held transactions for it — stock
+   * cardano-node semantics (a full mempool hard-rejects).
+   *
+   * <p>Why: at the cap every <em>accepted</em> admission takes {@link #admitWithEviction} — an
+   * O(pool) scratch replay (each held input re-resolved through the live base), an O(pool)
+   * accounts-pass scan, and an O(pool) commit rebuild. Measured at 10&nbsp;k depth: 60&nbsp;ms per
+   * admission on an idle dev box (410&times; the 0.15&nbsp;ms below-cap cost, 89&nbsp;MB
+   * allocated), the same cost as the whole reconciliation pass — and seconds each on the loaded
+   * producer, where such admissions hold this monitor and barge ahead of the adopt-path
+   * reconcile, stretching forge-readiness windows from ~2.2&nbsp;s (the pass alone) to
+   * 51&ndash;55&nbsp;s. On a chained pool one admission also cascade-evicted 1,993 held
+   * transactions in a single commit.
+   *
+   * <p>Scope: governs only the pure count-cap case, exactly like the I3 O(1) no-victim exit — a
+   * candidate that does not fit the BYTE budget still takes the eviction path (the #135
+   * anti-wedge is untouched), a duplicate of a held tx is still accepted idempotently, and below
+   * the cap nothing changes. Default OFF (today's shed-oldest behaviour byte-for-byte); arm with
+   * {@code -Dcardano.bean.mempool.atCapReject} or {@link #setAtCapReject}.
+   */
+  private boolean atCapReject = Boolean.getBoolean("cardano.bean.mempool.atCapReject");
+
+  /**
    * I1 diffusion ledger: tx-id hexes served at least once to at least one peer over TxSubmission2
    * — the tier-2 signal (a diffused local tx can be re-requested from the peer that pulled it, so
    * shedding it does not lose it to the network). A concurrent set because the provider marks
@@ -1599,7 +1623,15 @@ public final class Mempool {
       // byte eviction can change what survives the count shed. With the I1 reserve armed the
       // no-victim predicate widens the same way selectVictims does, so the exit still fires only
       // when the slow path would reject.
-      if (overCountCap && bytes + tx.size() <= maxBytes && !hasSheddableVictim()) {
+      // I5: with the at-cap reject policy armed, the pure count-cap case is decided here in
+      // O(candidate) — like the I3 no-victim exit, BEFORE admitWithEviction copies the pool,
+      // replays every held tx against the live base, and rebuilds the commit. At the cap each
+      // such accepted admission costs a full reconciliation pass and holds this monitor for it
+      // (the 2026-08-29 forge-readiness convoy); the policy trades shed-oldest for stock
+      // cardano-node hard-reject semantics. Byte-budget pressure still takes the eviction path.
+      if (overCountCap
+          && bytes + tx.size() <= maxBytes
+          && (atCapReject || !hasSheddableVictim())) {
         return observed(standaloneTxCbor, txId, countCapRejected(), TxObserver.Verdict.RESOURCE);
       }
       return admitWithEviction(tx, txId, localOrigin, standaloneTxCbor);
@@ -1617,6 +1649,12 @@ public final class Mempool {
           txId,
           new Rejected("mempool byte budget exceeded (" + maxBytes + ")"),
           TxObserver.Verdict.RESOURCE);
+    }
+    // I5: the at-cap reject policy's relaxed-mode twin — the pure count-cap case rejects in
+    // O(candidate), before validation and before any victim selection (mirrors the full-mode exit
+    // above). Byte-budget pressure still validates and evicts below.
+    if (overCountCap && bytes + tx.size() <= maxBytes && atCapReject) {
+      return observed(standaloneTxCbor, txId, countCapRejected(), TxObserver.Verdict.RESOURCE);
     }
     Optional<Result> rejected = rejectionOf(tx, txId, standaloneTxCbor);
     if (rejected.isPresent()) {
@@ -1976,6 +2014,16 @@ public final class Mempool {
    */
   public synchronized void setLocalShedReserve(long reserve) {
     this.localShedReserve = Math.max(0, reserve);
+  }
+
+  /**
+   * Arm (or disarm) the I5 at-cap reject policy — see {@link #atCapReject}. Armed, a new
+   * transaction at the tx-count cap is rejected in O(candidate) instead of paying the O(pool)
+   * shed; disarmed (the default) keeps today's shed-oldest behaviour byte-for-byte. Takes effect
+   * on the next {@link #admit} (mirrors {@link #setMaxTxCount}).
+   */
+  public synchronized void setAtCapReject(boolean reject) {
+    this.atCapReject = reject;
   }
 
   /**
@@ -3256,6 +3304,14 @@ public final class Mempool {
    * ("non-local" would be a lie — locals beyond the reserve ARE sheddable then).
    */
   private Rejected countCapRejected() {
+    if (atCapReject) {
+      // I5: the policy reason names its own switch, so an operator reading the reject knows both
+      // why the tx was refused and which -D to disarm to restore the shed behaviour.
+      return new Rejected(
+          "mempool tx-count budget exceeded ("
+              + maxTxCount
+              + "); at-cap reject policy armed (-Dcardano.bean.mempool.atCapReject)");
+    }
     if (localShedReserve > 0) {
       return new Rejected(
           "mempool tx-count budget exceeded ("
