@@ -602,3 +602,26 @@ outbound announcement is continuous instead of TTL-sawtoothed, and admission
 never holds the monitor for more than O(closure). Arm it INSTEAD of (or on top
 of — I6 wins) `atCapReject`; `maxAgeSlots` can then be relaxed back to a pure
 backstop (e.g. 3600) since the shed, not the TTL, is what makes room.
+
+## §9 — Live finding: consumer pipelining REGRESSES ingest under many sessions (2026-08-29)
+
+`-Dcardano.bean.txsub2.ingest.pipeline` (commit `90eec9933`) benchmarked as a ~2x per-session win
+— one round-trip per 10-txid window instead of two — and was armed live at 11:48Z.
+
+Under real load against 24 concurrent provider sessions it does the opposite. Single-variable test
+on the live producer, same generator, same offered rate (~330 tx/s), comparable log windows:
+
+| pipelining | `[mempool] INSERT` in window | peak distinct ingest |
+|---|---|---|
+| on  |  4,137 |  ~81 tx/s |
+| off | 16,415 | ~94.7 tx/s |
+
+~4x more transactions ingested with the flag OFF. `REJECTED` was 0 in the pipelined window, so bean
+was not refusing anything — it was not pulling. Disarmed live at 17:15Z.
+
+Not yet root-caused. The isolated benchmark exercised one session; the regression appears only with
+many concurrent sessions, which points at contention or at the in-flight window accounting rather
+than at the round-trip saving itself. The flag stays default-off in code, so nothing ships broken.
+
+Open question for whoever picks this up: whether the pipelined path serialises somewhere shared
+across sessions, or whether issuing the ack-request early makes providers withhold the next batch.
