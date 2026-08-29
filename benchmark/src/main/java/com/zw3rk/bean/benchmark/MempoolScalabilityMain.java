@@ -122,7 +122,7 @@ public final class MempoolScalabilityMain {
 
       int capCount = WARMUP + 200;
       int fitsCount = WARMUP + 1_024;
-      int requiredSpare = capCount + fitsCount;
+      int requiredSpare = 2 * capCount + fitsCount; // legacy at-cap + I6 at-cap + fits
       if (spare < requiredSpare) {
         throw new IllegalArgumentException(
             "--spare=" + spare + " is below the required " + requiredSpare);
@@ -142,8 +142,9 @@ public final class MempoolScalabilityMain {
           m.emit(m.pruneNoDrain(fx, revalReps));
           m.emit(m.readmitDrained(fx, Math.min(drained, size)));
           m.emit(m.admitAtCap(fx, 0, capCount));
+          m.emit(m.admitAtCapShedOldest(fx, capCount, capCount));
           fx.mempool.setMaxTxCount(0);
-          m.emit(m.admitFits(fx, capCount, fitsCount));
+          m.emit(m.admitFits(fx, 2 * capCount, fitsCount));
         }
       }
     } finally {
@@ -212,6 +213,37 @@ public final class MempoolScalabilityMain {
     long bytes = alloc() - a0;
     require(mp.size() == size, "cap drifted: " + mp.size());
     return row("admit-at-cap", fx.loaded, ns, bytes, reps);
+  }
+
+  /**
+   * Tx-count cap engaged with the I6 incremental shed armed ({@code
+   * -Dcardano.bean.mempool.atCapShedOldest}): each admit evicts the single oldest via the
+   * watched-input closure undo instead of the O(pool) scratch replay, and stays at N.
+   */
+  private String admitAtCapShedOldest(MempoolBenchFixture.Fixture fx, int spareOffset, int count) {
+    Mempool mp = fx.mempool;
+    int size = mp.size();
+    int reps = count - WARMUP;
+    mp.setMaxTxCount(size);
+    mp.setAtCapShedOldest(true);
+    try {
+      byte[][] txs = prebuild(fx, spareOffset, count);
+      for (int i = 0; i < WARMUP; i++) {
+        require(mp.admit(txs[i]) instanceof Mempool.Accepted, "admit-cap-shed-oldest warmup");
+      }
+      require(mp.size() == size, "cap did not pin size: " + mp.size());
+      long a0 = alloc();
+      long t0 = System.nanoTime();
+      for (int i = WARMUP; i < count; i++) {
+        require(mp.admit(txs[i]) instanceof Mempool.Accepted, "admit-cap-shed-oldest");
+      }
+      long ns = System.nanoTime() - t0;
+      long bytes = alloc() - a0;
+      require(mp.size() == size, "cap drifted: " + mp.size());
+      return row("admit-at-cap-shed-oldest", fx.loaded, ns, bytes, reps);
+    } finally {
+      mp.setAtCapShedOldest(false);
+    }
   }
 
   private static byte[][] prebuild(MempoolBenchFixture.Fixture fx, int spareOffset, int count) {

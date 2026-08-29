@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -240,11 +241,11 @@ public final class Mempool {
      * body) stay valid — only the envelope arity changes. Diffusing a Conway-tagged 4-element tx to
      * a Dijkstra upstream gets value-transfers forward-translated and forged, but leaves cert /
      * pool-registration txs unforged; presenting the native Dijkstra shape, tagged with the
-     * Dijkstra era arm, is what lets a cert tx land (issue #120). A 4-element array is
-     * rejected outright by bean's own {@code DijkstraTx.decodeTransaction} (it requires exactly 3
-     * elements). (Re-wrapping is sound for a diffused standalone tx because a tx submitted for
-     * diffusion is always {@code is_valid = true}: phase-2 invalidity is a block-forge outcome,
-     * never carried by a standalone wire tx.)
+     * Dijkstra era arm, is what lets a cert tx land (issue #120). A 4-element array is rejected
+     * outright by bean's own {@code DijkstraTx.decodeTransaction} (it requires exactly 3 elements).
+     * (Re-wrapping is sound for a diffused standalone tx because a tx submitted for diffusion is
+     * always {@code is_valid = true}: phase-2 invalidity is a block-forge outcome, never carried by
+     * a standalone wire tx.)
      */
     public Optional<byte[]> standaloneCborDijkstra() {
       if (rawBody == null) {
@@ -499,9 +500,9 @@ public final class Mempool {
    * submission, {@link #localOriginIds}) is <b>never</b> shed to make room: if only local
    * transactions remain at the cap, a new non-local admit is rejected rather than evicting one —
    * unless the opt-in I1 total shed order is armed ({@link #localShedReserve}), which bounds that
-   * protection to a reserve so an all-local pool cannot wedge admission for the whole node. 0
-   * (the default, set via {@link #setMaxTxCount}) disables the cap — unbounded by count, the
-   * unchanged legacy behaviour, bounded only by {@link #maxBytes}.
+   * protection to a reserve so an all-local pool cannot wedge admission for the whole node. 0 (the
+   * default, set via {@link #setMaxTxCount}) disables the cap — unbounded by count, the unchanged
+   * legacy behaviour, bounded only by {@link #maxBytes}.
    */
   private long maxTxCount = 0;
 
@@ -509,12 +510,12 @@ public final class Mempool {
    * I1 (total shed order; {@code lode/plan/mempool-flood-ingest-and-diffusion.md} §3): the bounded
    * <b>local reserve</b> — how many local-origin transactions are unconditionally protected from
    * the count-cap shed. 0 (the default) keeps the absolute "never shed local" rule, byte-for-byte
-   * today's behaviour — under which an all-local pool at the cap has no victim and the node
-   * refuses everything, relayed traffic included (measured live 2026-08-29: 181,330 rejects, 0
-   * accepts). When positive, the binary rule becomes a strict priority order, oldest-first within
-   * each tier: (1) non-local (relayed) transactions — unchanged; (2) local transactions already
-   * served to at least one peer ({@link #markDiffused} — the network can re-request those); (3)
-   * local transactions beyond this reserve; (4) within the reserve a local transaction is truly
+   * today's behaviour — under which an all-local pool at the cap has no victim and the node refuses
+   * everything, relayed traffic included (measured live 2026-08-29: 181,330 rejects, 0 accepts).
+   * When positive, the binary rule becomes a strict priority order, oldest-first within each tier:
+   * (1) non-local (relayed) transactions — unchanged; (2) local transactions already served to at
+   * least one peer ({@link #markDiffused} — the network can re-request those); (3) local
+   * transactions beyond this reserve; (4) within the reserve a local transaction is truly
    * unsheddable and the candidate is rejected exactly as today. Above the reserve the wedge is
    * impossible by construction. Read from {@code -Dcardano.bean.mempool.localShedReserve} (the
    * {@code cardano.bean.mempool.txcount} naming style); {@link #setLocalShedReserve} overrides.
@@ -523,8 +524,8 @@ public final class Mempool {
 
   /**
    * I5 (the at-cap admission convoy; magic-164 stress producer, 2026-08-29): when armed, a NEW
-   * transaction arriving while the pool sits at the tx-count cap (and the byte budget would fit)
-   * is <b>rejected in O(candidate)</b> instead of shedding held transactions for it — stock
+   * transaction arriving while the pool sits at the tx-count cap (and the byte budget would fit) is
+   * <b>rejected in O(candidate)</b> instead of shedding held transactions for it — stock
    * cardano-node semantics (a full mempool hard-rejects).
    *
    * <p>Why: at the cap every <em>accepted</em> admission takes {@link #admitWithEviction} — an
@@ -532,22 +533,62 @@ public final class Mempool {
    * accounts-pass scan, and an O(pool) commit rebuild. Measured at 10&nbsp;k depth: 60&nbsp;ms per
    * admission on an idle dev box (410&times; the 0.15&nbsp;ms below-cap cost, 89&nbsp;MB
    * allocated), the same cost as the whole reconciliation pass — and seconds each on the loaded
-   * producer, where such admissions hold this monitor and barge ahead of the adopt-path
-   * reconcile, stretching forge-readiness windows from ~2.2&nbsp;s (the pass alone) to
-   * 51&ndash;55&nbsp;s. On a chained pool one admission also cascade-evicted 1,993 held
-   * transactions in a single commit.
+   * producer, where such admissions hold this monitor and barge ahead of the adopt-path reconcile,
+   * stretching forge-readiness windows from ~2.2&nbsp;s (the pass alone) to 51&ndash;55&nbsp;s. On
+   * a chained pool one admission also cascade-evicted 1,993 held transactions in a single commit.
    *
    * <p>Scope: governs only the pure count-cap case, exactly like the I3 O(1) no-victim exit — a
-   * candidate that does not fit the BYTE budget still takes the eviction path (the #135
-   * anti-wedge is untouched), a duplicate of a held tx is still accepted idempotently, and below
-   * the cap nothing changes. Default OFF (today's shed-oldest behaviour byte-for-byte); arm with
-   * {@code -Dcardano.bean.mempool.atCapReject} or {@link #setAtCapReject}.
+   * candidate that does not fit the BYTE budget still takes the eviction path (the #135 anti-wedge
+   * is untouched), a duplicate of a held tx is still accepted idempotently, and below the cap
+   * nothing changes. Default OFF (today's shed-oldest behaviour byte-for-byte); arm with {@code
+   * -Dcardano.bean.mempool.atCapReject} or {@link #setAtCapReject}.
    */
   private boolean atCapReject = Boolean.getBoolean("cardano.bean.mempool.atCapReject");
 
   /**
-   * I1 diffusion ledger: tx-id hexes served at least once to at least one peer over TxSubmission2
-   * — the tier-2 signal (a diffused local tx can be re-requested from the peer that pulled it, so
+   * I6 (the at-cap INCREMENTAL shed; magic-164 stress producer, 2026-08-30): when armed, a NEW
+   * transaction arriving while the pool sits at the tx-count cap (byte budget fitting) is admitted
+   * by evicting the <b>oldest</b> shed-eligible transaction — plus its dependent closure — in time
+   * bounded by that closure, not by the pool.
+   *
+   * <p>Why: I5's {@link #atCapReject} fixed the at-cap admission convoy but stops the pool churning
+   * entirely — on magic-164 confirmations run ~5&nbsp;tx/s, so a full pool never drains on its own,
+   * and the TTL backstop expires whole arrival cohorts at once (measured live at {@code
+   * maxAgeSlots=30}: {@code kept=2465} &rarr; {@code kept=0 dropped=2498} 62&nbsp;ms later), making
+   * outbound diffusion bursty by construction. Continuous oldest-first churn keeps a steady stream
+   * of fresh txids to announce — the quantity outbound diffusion is bounded by.
+   *
+   * <p>How it stays bounded AND sound: removing a held transaction can only invalidate its
+   * <em>dependents</em> — the held transactions that transitively read its outputs — because the
+   * working overlay layers exactly the held set's tombstones and outputs, and the account/cert/gov
+   * pass state is position-independent of any transaction that carries none of it. So the shed (i)
+   * picks the oldest root whose removal is policy-permitted AND pass-state-free ({@link
+   * #touchesPassState}), (ii) collects its dependent closure through the R1 watched-input index
+   * ({@link #watchedInputRefs} — set members are the readers), (iii) undoes exactly the closure's
+   * overlay contributions in place, journaling each touched key for a bit-for-bit restore if the
+   * candidate is then rejected (POOL-01 hazard i), and (iv) commits through the store funnels.
+   * Measured at 10&nbsp;k depth this replaces the legacy 60&nbsp;ms / 89&nbsp;MB O(pool) scratch
+   * replay per admission with O(closure) work.
+   *
+   * <p>Policy narrowings vs the legacy shed, deliberate and bounded: victims are strictly
+   * oldest-first among shed-eligible transactions (no diffused-local tiering — continuous arrival-
+   * order churn is the point); a transaction touching pass-replayed state (withdrawals,
+   * certificates, governance) is never a shed <em>root</em> (the walk skips it), and a closure that
+   * contains one aborts to the same O(1) reject I5 produces — never to the O(pool) legacy shed.
+   * Byte-budget pressure still takes the legacy eviction path (the #135 anti-wedge), a duplicate is
+   * still accepted idempotently, and below the cap nothing changes.
+   *
+   * <p><b>Composition: when both this and {@link #atCapReject} are armed, this policy wins</b> —
+   * the pure count-cap case sheds incrementally, and wherever it cannot (no eligible root, a
+   * pass-state-coupled closure, a closure past {@link #MAX_EVICTIONS}) it degrades to exactly the
+   * I5-style bounded reject. Default OFF ({@code -Dcardano.bean.mempool.atCapShedOldest} / {@link
+   * #setAtCapShedOldest}): today's behaviour byte-for-byte.
+   */
+  private boolean atCapShedOldest = Boolean.getBoolean("cardano.bean.mempool.atCapShedOldest");
+
+  /**
+   * I1 diffusion ledger: tx-id hexes served at least once to at least one peer over TxSubmission2 —
+   * the tier-2 signal (a diffused local tx can be re-requested from the peer that pulled it, so
    * shedding it does not lose it to the network). A concurrent set because the provider marks
    * <b>lock-free</b> from the serve path ({@link #markDiffused}), which must never queue behind
    * this monitor (PERF-13); all other access is under the monitor. Kept aligned with {@code
@@ -577,12 +618,16 @@ public final class Mempool {
   // work. Consulted only by pruneConfirmed(ids, spends, slot); default-off behaviour is unchanged.
 
   /**
-   * Every input a held tx reads ({@code spend ∪ reference}, {@link Transaction#readInputs}),
-   * refcounted — a reference input may be shared by several held txs (a spend is unique by the
-   * progressive-overlay admission, but the index deliberately does not rely on that). A block
-   * spend hitting this map means some held tx's input-resolution verdict may flip.
+   * Every input a held tx reads ({@code spend ∪ reference}, {@link Transaction#readInputs}), mapped
+   * to the tx-id hexes of its <b>readers</b> — a reference input may be shared by several held txs
+   * (a spend is unique by the progressive-overlay admission, but the index deliberately does not
+   * rely on that). A block spend hitting this map means some held tx's input-resolution verdict may
+   * flip (R1 consults only {@code containsKey}; the set size is the former refcount). The reader
+   * identities exist for I6 ({@link #atCapShedOldest}): the dependent closure of an eviction victim
+   * is exactly the transitive readers of its produced outputs, found here in O(closure) instead of
+   * an O(pool) scan.
    */
-  private final Map<Transaction.Input, Integer> watchedInputRefs = new HashMap<>();
+  private final Map<Transaction.Input, Set<String>> watchedInputRefs = new HashMap<>();
 
   /** Held finite {@code invalid_hereafter} bounds, bucketed (count per slot); min = firstKey. */
   private final java.util.TreeMap<Long, Integer> expiryBuckets = new java.util.TreeMap<>();
@@ -609,9 +654,9 @@ public final class Mempool {
   private boolean revalNoopDetector = Boolean.getBoolean("cardano.bean.mempool.reval.noop");
 
   /**
-   * R1 shadow verify: every Nth no-op verdict runs the full pass anyway and counts any
-   * disagreement ({@code -Dcardano.bean.mempool.reval.shadow=N}; {@link #setRevalShadowEvery}).
-   * 0 (default) disables shadowing; ship soaks with a low N.
+   * R1 shadow verify: every Nth no-op verdict runs the full pass anyway and counts any disagreement
+   * ({@code -Dcardano.bean.mempool.reval.shadow=N}; {@link #setRevalShadowEvery}). 0 (default)
+   * disables shadowing; ship soaks with a low N.
    */
   private long revalShadowEvery = Long.getLong("cardano.bean.mempool.reval.shadow", 0L);
 
@@ -1623,15 +1668,21 @@ public final class Mempool {
       // byte eviction can change what survives the count shed. With the I1 reserve armed the
       // no-victim predicate widens the same way selectVictims does, so the exit still fires only
       // when the slow path would reject.
+      // I6: with the incremental shed armed, the pure count-cap case is decided by
+      // admitAtCapShedOldest — evict the oldest shed-eligible tx plus its dependent closure in
+      // O(closure), or degrade to the I5-style bounded reject. It deliberately precedes (and so
+      // SUPERSEDES) the I5 exit below: when both policies are armed, shed-oldest governs, and it
+      // NEVER falls through to admitWithEviction's O(pool) shed for this case.
+      if (overCountCap && bytes + tx.size() <= maxBytes && atCapShedOldest) {
+        return admitAtCapShedOldest(tx, txId, localOrigin, standaloneTxCbor);
+      }
       // I5: with the at-cap reject policy armed, the pure count-cap case is decided here in
       // O(candidate) — like the I3 no-victim exit, BEFORE admitWithEviction copies the pool,
       // replays every held tx against the live base, and rebuilds the commit. At the cap each
       // such accepted admission costs a full reconciliation pass and holds this monitor for it
       // (the 2026-08-29 forge-readiness convoy); the policy trades shed-oldest for stock
       // cardano-node hard-reject semantics. Byte-budget pressure still takes the eviction path.
-      if (overCountCap
-          && bytes + tx.size() <= maxBytes
-          && (atCapReject || !hasSheddableVictim())) {
+      if (overCountCap && bytes + tx.size() <= maxBytes && (atCapReject || !hasSheddableVictim())) {
         return observed(standaloneTxCbor, txId, countCapRejected(), TxObserver.Verdict.RESOURCE);
       }
       return admitWithEviction(tx, txId, localOrigin, standaloneTxCbor);
@@ -1649,6 +1700,33 @@ public final class Mempool {
           txId,
           new Rejected("mempool byte budget exceeded (" + maxBytes + ")"),
           TxObserver.Verdict.RESOURCE);
+    }
+    // I6: the incremental shed's relaxed-mode twin — pick the oldest shed-eligible roots first
+    // (read-only; null means the bounded reject), validate the candidate (a rejection sheds
+    // nothing, POOL-01 hazard i), then drop the roots through the funnels and store. No UTxO
+    // overlay and no dependent cascade exist in relaxed mode — mirroring the legacy relaxed shed,
+    // which likewise removes victims without cascading. Precedes (supersedes) the I5 exit below.
+    if (overCountCap && bytes + tx.size() <= maxBytes && atCapShedOldest) {
+      LinkedHashSet<String> roots = selectShedRoots(false);
+      if (roots == null) {
+        return observed(standaloneTxCbor, txId, countCapRejected(), TxObserver.Verdict.RESOURCE);
+      }
+      Optional<Result> vetoed = rejectionOf(tx, txId, standaloneTxCbor);
+      if (vetoed.isPresent()) {
+        return vetoed.get();
+      }
+      for (String idHex : roots) {
+        Tx evicted = removeAccepted(idHex);
+        localOriginIds.remove(idHex);
+        diffusedIds.remove(idHex);
+        unstampAdmitted(idHex);
+        bytes -= evicted.size();
+      }
+      if (TRACE) {
+        trace("EVICT(at-cap-oldest) evicted=" + roots.size() + " size→" + accepted.size());
+      }
+      store(tx, txId, localOrigin);
+      return observed(standaloneTxCbor, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
     }
     // I5: the at-cap reject policy's relaxed-mode twin — the pure count-cap case rejects in
     // O(candidate), before validation and before any victim selection (mirrors the full-mode exit
@@ -1908,6 +1986,254 @@ public final class Mempool {
   }
 
   /**
+   * I6 full-validation admission at the pure tx-count cap ({@link #atCapShedOldest}): evict the
+   * oldest shed-eligible transaction(s) plus their dependent closures and admit the candidate, in
+   * time bounded by the closure — never an O(pool) replay or rebuild.
+   *
+   * <p><b>Soundness argument.</b> The working overlay layers exactly the held transactions'
+   * tombstones (their spends) and entries (their outputs) over the live base, so removing a set S
+   * of held transactions changes the correct overlay ({@code replay(held∖S over base)}) only at the
+   * keys S itself touched: its produced outputs (which must revert to base visibility) and its
+   * spent inputs (which must show the surviving producer's output again, or revert to base
+   * visibility). Both are undone in place via {@link OverlayUtxoMap#erase}/{@code put}. Every other
+   * held transaction's verdict is untouched <em>provided</em> (a) any held transaction reading an
+   * output of S is itself in S — guaranteed by taking S as the transitive-reader closure over
+   * {@link #watchedInputRefs}, the same {@code readInputs} predicate the legacy cascade uses — and
+   * (b) no member of S contributes account/cert/gov pass state — guaranteed by {@link
+   * #touchesPassState} (roots are skipped by the selection walk; a coupled closure aborts to the
+   * bounded reject). (b) also makes the candidate's own pass sound: {@code validate()} replays
+   * {@code accepted.values()} still including S, but S contributes nothing to pass state, so the
+   * pass judges identically to a replay without it (#204).
+   *
+   * <p><b>Decide-then-commit (POOL-01).</b> Selection and closure are read-only; the overlay undo
+   * journals each touched key's prior visible value (each key is touched exactly once — a spend
+   * within the closure is skipped as its producer's erased output, and no two held transactions
+   * spend the same key — so the restore is order-independent); a rejected candidate restores the
+   * overlay bit-for-bit and nothing else was mutated. A candidate depending on the victim fails
+   * input resolution against the reduced overlay and is hard-rejected with the pool intact — the
+   * legacy shed's prefer-reject-over-displacing-a-dependency semantics. Runs under the caller's
+   * monitor (invoked only from {@link #admit}).
+   */
+  private Result admitAtCapShedOldest(Tx tx, byte[] txId, boolean localOrigin, byte[] rawTx) {
+    if (!(working instanceof OverlayUtxoMap overlay)) {
+      // Cannot happen: every full-mode path installs an OverlayUtxoMap working view. If it ever
+      // did, correctness beats the bound — take the legacy decide-then-commit path.
+      return admitWithEviction(tx, txId, localOrigin, rawTx);
+    }
+    // 1. Decide the removal set — read-only; null means no shed within bounds => the I5-style
+    //    O(1) reject with the pool bit-for-bit unchanged.
+    LinkedHashSet<String> removal = selectShedRoots(true);
+    if (removal == null) {
+      return observed(rawTx, txId, countCapRejected(), TxObserver.Verdict.RESOURCE);
+    }
+    // 2. Undo exactly the removal set's overlay contributions, journaling each touched key's
+    //    prior visible value. O(closure inputs + outputs).
+    List<OverlayRestore> journal = new ArrayList<>();
+    Optional<Result> rejected;
+    try {
+      // 2a. The members' produced outputs vanish: revert each to base visibility.
+      for (String idHex : removal) {
+        Transaction t = accepted.get(idHex).transaction();
+        byte[] memberId = t.txId();
+        int outs = t.outputs().size();
+        for (int i = 0; i < outs; i++) {
+          Transaction.Input out = new Transaction.Input(memberId, i);
+          journal.add(new OverlayRestore(out, overlay.get(out)));
+          overlay.erase(out);
+        }
+      }
+      // 2b. The members' spends are released: a key produced by a SURVIVING held tx is re-put from
+      //     that producer's output (what a fresh replay would put — LedgerValidator.entryOf);
+      //     anything else reverts to base visibility (the base entry shows again, or stays gone
+      //     with the chain). A key produced within the removal set was already handled in 2a.
+      for (String idHex : removal) {
+        for (Transaction.Input in : accepted.get(idHex).transaction().inputs()) {
+          String producerHex = HEX.formatHex(in.txId());
+          if (removal.contains(producerHex)) {
+            continue; // an intra-closure spend — its producer's outputs were erased in 2a
+          }
+          journal.add(new OverlayRestore(in, overlay.get(in)));
+          Tx producer = accepted.get(producerHex);
+          if (producer != null) {
+            overlay.put(
+                in,
+                LedgerValidator.entryOf(producer.transaction().outputs().get((int) in.index())));
+          } else {
+            overlay.erase(in);
+          }
+        }
+      }
+      // 3. Judge the candidate against the reduced overlay (validate() applies its delta on
+      //    success, exactly like the fits path). rejectionOf already surfaces an internal
+      //    validation error as a Rejected; the catch below covers the undo itself.
+      rejected = rejectionOf(tx, txId, rawTx);
+    } catch (RuntimeException e) {
+      restoreOverlay(overlay, journal);
+      return observed(
+          rawTx,
+          txId,
+          new Rejected("internal validation error: " + e.getMessage()),
+          TxObserver.Verdict.INVALID);
+    }
+    if (rejected.isPresent()) {
+      restoreOverlay(overlay, journal); // nothing else was touched — bit-for-bit unchanged
+      return rejected.get();
+    }
+    // 4. Commit: drop the removal set through the store funnels (which keep every index exact)
+    //    and store the candidate. One summary trace line replaces the legacy per-victim spam.
+    for (String idHex : removal) {
+      Tx evicted = removeAccepted(idHex);
+      localOriginIds.remove(idHex);
+      diffusedIds.remove(idHex);
+      unstampAdmitted(idHex);
+      bytes -= evicted.size();
+    }
+    if (TRACE) {
+      trace("EVICT(at-cap-oldest) evicted=" + removal.size() + " size→" + accepted.size());
+    }
+    store(tx, txId, localOrigin);
+    return observed(rawTx, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
+  }
+
+  /**
+   * I6 victim selection — read-only. Walks the held set once in arrival order, choosing the oldest
+   * shed-<em>eligible</em> roots (non-local always; local only within the I1 reserve headroom; with
+   * {@code withDependentClosure}, never one that {@link #touchesPassState}) until the candidate
+   * fits the count cap, sweeping each root's dependent closure in via {@link
+   * #collectDependentClosure}. Returns the ids to remove, or {@code null} when no shed within
+   * bounds exists — the caller must then reject with nothing mutated.
+   *
+   * <p>Cost: O(1) when the head is eligible (the steady-state churn case — one root, empty or small
+   * closure); otherwise the walk skips the protected/coupled prefix with O(1) set lookups per
+   * entry, stopping at the first eligible root. The O(1) {@link #hasSheddableVictim} pre-check
+   * keeps the provably-hopeless case (nothing policy-eligible at all) from scanning.
+   */
+  private LinkedHashSet<String> selectShedRoots(boolean withDependentClosure) {
+    if (!hasSheddableVictim()) {
+      return null;
+    }
+    LinkedHashSet<String> removal = new LinkedHashSet<>();
+    int localRootBudget =
+        localShedReserve > 0 ? (int) Math.max(0, localOriginIds.size() - localShedReserve) : 0;
+    Iterator<Map.Entry<String, Tx>> arrival = accepted.entrySet().iterator();
+    // One root per missing slot: steady-state (size == cap) needs exactly one; a runtime cap
+    // decrease needs more, re-establishing the invariant in a single bounded decision.
+    while (accepted.size() - removal.size() + 1 > maxTxCount) {
+      String root = null;
+      while (arrival.hasNext()) {
+        Map.Entry<String, Tx> entry = arrival.next();
+        String idHex = entry.getKey();
+        if (removal.contains(idHex)) {
+          continue; // already swept in as a dependent of an earlier root
+        }
+        if (withDependentClosure && touchesPassState(entry.getValue().transaction())) {
+          continue; // never a shed root: its removal could flip verdicts the indices cannot see
+        }
+        if (localOriginIds.contains(idHex)) {
+          if (localRootBudget <= 0) {
+            continue; // protected local (I1 reserve floor; or the reserve is disarmed)
+          }
+          localRootBudget--;
+        }
+        root = idHex;
+        break;
+      }
+      if (root == null) {
+        return null; // ran out of eligible roots — reject with nothing mutated
+      }
+      if (withDependentClosure) {
+        if (!collectDependentClosure(root, removal)) {
+          return null; // closure pass-state-coupled or unbounded — reject with nothing mutated
+        }
+      } else {
+        removal.add(root); // relaxed mode: no overlay, no cascade (mirrors the legacy relaxed shed)
+      }
+    }
+    return removal;
+  }
+
+  /**
+   * I6: sweep {@code root} plus every held transaction that transitively reads one of its outputs
+   * into {@code into}, via the {@link #watchedInputRefs} reader sets — O(closure), not O(pool).
+   * Returns {@code false} (caller must reject, nothing mutated) when a member {@link
+   * #touchesPassState} — removing it could flip account/cert/gov verdicts of transactions OUTSIDE
+   * the closure, which the input graph cannot see — or when the closure exceeds {@link
+   * #MAX_EVICTIONS} (bounding the undo work under the lock, like the byte path's eviction cap).
+   * Dependents are swept regardless of origin, exactly like the legacy cascade (a dependent of an
+   * evicted ancestor can never resolve, so keeping it is not an option).
+   */
+  private boolean collectDependentClosure(String rootIdHex, LinkedHashSet<String> into) {
+    ArrayDeque<String> frontier = new ArrayDeque<>();
+    if (into.add(rootIdHex)) {
+      frontier.add(rootIdHex);
+    }
+    while (!frontier.isEmpty()) {
+      String idHex = frontier.poll();
+      Tx member = accepted.get(idHex);
+      if (member == null) {
+        return false; // index drift (cannot happen) — never shed on a broken premise
+      }
+      Transaction t = member.transaction();
+      if (touchesPassState(t)) {
+        return false;
+      }
+      if (into.size() > MAX_EVICTIONS) {
+        return false;
+      }
+      byte[] memberId = t.txId();
+      int outs = t.outputs().size();
+      for (int i = 0; i < outs; i++) {
+        Set<String> readers = watchedInputRefs.get(new Transaction.Input(memberId, i));
+        if (readers == null) {
+          continue;
+        }
+        for (String reader : readers) {
+          if (into.add(reader)) {
+            frontier.add(reader);
+          }
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
+   * I6: whether removing {@code t} could change the state a multi-transaction validation pass
+   * replays for OTHER transactions — a superset of {@link #isAccountRelevant} by design: {@link
+   * RewardAccountView.Overlay#applyValidated} folds withdrawals AND registration certificates,
+   * {@link #applyCertificates} folds every certificate, and the gov pass folds {@code
+   * governance()}. A transaction where all four are empty contributes nothing to any pass, so its
+   * removal can only invalidate its input-graph dependents — the closure.
+   */
+  private static boolean touchesPassState(Transaction t) {
+    return !t.withdrawalEntries().isEmpty()
+        || !t.certificates().isEmpty()
+        || !t.governanceProposals().isEmpty()
+        || !t.governance().isEmpty();
+  }
+
+  /**
+   * I6 undo journal entry: {@code key}'s visible value before the shed touched it (null=absent).
+   */
+  private record OverlayRestore(Transaction.Input key, UtxoEntry prior) {}
+
+  /**
+   * I6: restore every journaled key's prior visible value — {@code put} re-establishes a visible
+   * entry; {@code remove} re-hides one (a no-op where the key is already invisible). Each key was
+   * journaled exactly once, so the order does not matter and the overlay ends bit-for-bit at its
+   * pre-shed visibility.
+   */
+  private static void restoreOverlay(OverlayUtxoMap overlay, List<OverlayRestore> journal) {
+    for (OverlayRestore restore : journal) {
+      if (restore.prior() != null) {
+        overlay.put(restore.key(), restore.prior());
+      } else {
+        overlay.remove(restore.key());
+      }
+    }
+  }
+
+  /**
    * Notify the registered observer of an admission outcome, then return that outcome unchanged. A
    * no-op (and allocation-free) when no observer is registered. An observer that throws is ignored:
    * an observer sink must never break admission.
@@ -2018,12 +2344,24 @@ public final class Mempool {
 
   /**
    * Arm (or disarm) the I5 at-cap reject policy — see {@link #atCapReject}. Armed, a new
-   * transaction at the tx-count cap is rejected in O(candidate) instead of paying the O(pool)
-   * shed; disarmed (the default) keeps today's shed-oldest behaviour byte-for-byte. Takes effect
-   * on the next {@link #admit} (mirrors {@link #setMaxTxCount}).
+   * transaction at the tx-count cap is rejected in O(candidate) instead of paying the O(pool) shed;
+   * disarmed (the default) keeps today's shed-oldest behaviour byte-for-byte. Takes effect on the
+   * next {@link #admit} (mirrors {@link #setMaxTxCount}).
    */
   public synchronized void setAtCapReject(boolean reject) {
     this.atCapReject = reject;
+  }
+
+  /**
+   * Arm (or disarm) the I6 at-cap incremental shed — see {@link #atCapShedOldest}. Armed, a new
+   * transaction at the tx-count cap is admitted by evicting the oldest shed-eligible transaction
+   * plus its dependent closure in O(closure); it supersedes {@link #setAtCapReject} when both are
+   * armed and degrades to that policy's bounded reject wherever it cannot shed within its bounds.
+   * Disarmed (the default) keeps today's behaviour byte-for-byte. Takes effect on the next {@link
+   * #admit} (mirrors {@link #setMaxTxCount}).
+   */
+  public synchronized void setAtCapShedOldest(boolean shed) {
+    this.atCapShedOldest = shed;
   }
 
   /**
@@ -2572,8 +2910,8 @@ public final class Mempool {
    * §3 D3/R1): {@link #pruneConfirmed(Collection, long)} with the adopted block/chunk's <b>spent
    * inputs</b> alongside its confirmed ids, so a reconciliation that provably touches nothing held
    * can short-circuit to advancing the slot — no O(mempool) overlay rebuild, no per-tx re-checks,
-   * no forge-readiness blackout. Measured live, 377,908 re-validations across 40 passes produced
-   * 30 drops (0.01% useful work) at p50 3.4 s / max 7.5 s per pass.
+   * no forge-readiness blackout. Measured live, 377,908 re-validations across 40 passes produced 30
+   * drops (0.01% useful work) at p50 3.4 s / max 7.5 s per pass.
    *
    * <p><b>Caller contract.</b> {@code blockSpentInputs} must be the complete set of inputs the
    * adopted block/chunk spent from the ledger — the union over exactly the transactions whose ids
@@ -2590,11 +2928,11 @@ public final class Mempool {
    * validity bound or TTL trips at the new slot (exact min/max bucket checks — the identical
    * predicates {@code incrementalDropReason} applies), and nothing held is account-relevant, then
    * every drop reason evaluates to "keep" and {@code working == replay(held over base')} holds
-   * verbatim — the overlay layers only the held txs' tombstones and outputs, all untouched. The
-   * one tombstone subtlety (a held child's overlay-resolved spend gains a base entry only when its
-   * held parent lands on-chain) is covered by the confirmed-ids check: that parent is held, so the
-   * fast path falls back. Housekeeping the full path does per call ({@code evictSettledDrained})
-   * is deferred — every consumer of the drained buffer re-checks the horizon itself.
+   * verbatim — the overlay layers only the held txs' tombstones and outputs, all untouched. The one
+   * tombstone subtlety (a held child's overlay-resolved spend gains a base entry only when its held
+   * parent lands on-chain) is covered by the confirmed-ids check: that parent is held, so the fast
+   * path falls back. Housekeeping the full path does per call ({@code evictSettledDrained}) is
+   * deferred — every consumer of the drained buffer re-checks the horizon itself.
    *
    * <p>Gated by {@link #revalNoopDetector} (default OFF). The shadow verify ({@link
    * #revalShadowEvery}) runs the full pass on every Nth no-op verdict and counts disagreements
@@ -2623,10 +2961,10 @@ public final class Mempool {
   }
 
   /**
-   * R1: whether this reconciliation can touch NOTHING held — every check is the exact index twin
-   * of a drop reason in {@code incrementalDropReason}, evaluated at the slot the full pass would
-   * use. Any hit (or an unknown, e.g. a negative slot where interval checks are skipped) returns
-   * false and the caller takes the full pass. Read-only; O(|ids| + |spends| + log n).
+   * R1: whether this reconciliation can touch NOTHING held — every check is the exact index twin of
+   * a drop reason in {@code incrementalDropReason}, evaluated at the slot the full pass would use.
+   * Any hit (or an unknown, e.g. a negative slot where interval checks are skipped) returns false
+   * and the caller takes the full pass. Read-only; O(|ids| + |spends| + log n).
    */
   private boolean reconciliationIsNoOp(
       Collection<byte[]> ids, Collection<Transaction.Input> blockSpentInputs, long confirmingSlot) {
@@ -2848,13 +3186,17 @@ public final class Mempool {
     return cachedSnapshot; // single volatile read; immutable; no lock
   }
 
-  /** @see ForgeRetention#retainForgeable(List, List, RewardAccountView, ForgeValidationState) */
+  /**
+   * @see ForgeRetention#retainForgeable(List, List, RewardAccountView, ForgeValidationState)
+   */
   public static List<Tx> retainForgeable(
       List<Tx> heldSnapshot, List<Tx> packed, RewardAccountView accounts) {
     return retainForgeable(heldSnapshot, packed, accounts, null);
   }
 
-  /** @see ForgeRetention#retainForgeable(List, List, RewardAccountView, ForgeValidationState) */
+  /**
+   * @see ForgeRetention#retainForgeable(List, List, RewardAccountView, ForgeValidationState)
+   */
   public static List<Tx> retainForgeable(
       List<Tx> heldSnapshot,
       List<Tx> packed,
@@ -3250,17 +3592,23 @@ public final class Mempool {
     return Optional.empty();
   }
 
-  /** @see MempoolChangeSignal#version() */
+  /**
+   * @see MempoolChangeSignal#version()
+   */
   public long changeVersion() {
     return changeSignal.version();
   }
 
-  /** @see MempoolChangeSignal#bump() */
+  /**
+   * @see MempoolChangeSignal#bump()
+   */
   private void bumpChangeVersion() {
     changeSignal.bump();
   }
 
-  /** @see MempoolChangeSignal#awaitChange(long, java.time.Duration) */
+  /**
+   * @see MempoolChangeSignal#awaitChange(long, java.time.Duration)
+   */
   public void awaitChange(long lastSeenVersion, java.time.Duration timeout) {
     changeSignal.awaitChange(lastSeenVersion, timeout);
   }
@@ -3304,6 +3652,16 @@ public final class Mempool {
    * ("non-local" would be a lie — locals beyond the reserve ARE sheddable then).
    */
   private Rejected countCapRejected() {
+    if (atCapShedOldest) {
+      // I6 wins the reason too: it governs the at-cap case when armed (superseding I5), so the
+      // reject names the -D whose bounds could not be met — no eligible root under the shed
+      // policy, or a dependent closure coupled to pass state / past MAX_EVICTIONS.
+      return new Rejected(
+          "mempool tx-count budget exceeded ("
+              + maxTxCount
+              + "); at-cap shed-oldest policy armed (-Dcardano.bean.mempool.atCapShedOldest) but"
+              + " no victim is sheddable within its bounds");
+    }
     if (atCapReject) {
       // I5: the policy reason names its own switch, so an operator reading the reject knows both
       // why the tx was refused and which -D to disarm to restore the shed behaviour.
@@ -3340,13 +3698,12 @@ public final class Mempool {
   /**
    * I1: select up to {@code needed} victim tx-id hexes from {@code candidates} (oldest-first,
    * arrival order) under the total shed order — tier 1 non-local (exactly {@link
-   * #selectNonLocalVictims}, so the disarmed policy is byte-identical), then, only when the
-   * reserve is armed and relayed victims alone do not suffice, tier 2 (diffused locals,
-   * oldest-first) and tier 3 (undiffused locals, oldest-first), never selecting more locals than
-   * {@code localCount - reserve} — the reserve is a floor, and inside it a local transaction is
-   * unsheddable regardless of diffusion. Returns fewer than {@code needed} when infeasible; the
-   * caller must then reject the candidate with nothing evicted (decide-then-commit, POOL-01).
-   * Purely a read — no mutation.
+   * #selectNonLocalVictims}, so the disarmed policy is byte-identical), then, only when the reserve
+   * is armed and relayed victims alone do not suffice, tier 2 (diffused locals, oldest-first) and
+   * tier 3 (undiffused locals, oldest-first), never selecting more locals than {@code localCount -
+   * reserve} — the reserve is a floor, and inside it a local transaction is unsheddable regardless
+   * of diffusion. Returns fewer than {@code needed} when infeasible; the caller must then reject
+   * the candidate with nothing evicted (decide-then-commit, POOL-01). Purely a read — no mutation.
    */
   private List<String> selectVictims(List<Tx> candidates, int needed) {
     List<String> victims = selectNonLocalVictims(candidates, needed);
@@ -3460,12 +3817,12 @@ public final class Mempool {
     if (replaced != null) {
       // Callers dedup-check before storing, so this should not happen; if it ever does the buffer
       // is no longer a prefix of the held set and the next publish must rebuild rather than lie.
-      unindexHeld(replaced); // R1: keep the indices exact even on this defensive path
-      indexHeld(tx);
+      unindexHeld(idHex, replaced); // R1: keep the indices exact even on this defensive path
+      indexHeld(idHex, tx);
       publishAppendOnly = false;
       return;
     }
-    indexHeld(tx); // R1: the funnels are the ONLY writers of the no-op detector's indices
+    indexHeld(idHex, tx); // R1: the funnels are the ONLY writers of the no-op detector's indices
     if (publishAppendOnly) {
       appendToPublishBuf(tx);
     }
@@ -3473,11 +3830,11 @@ public final class Mempool {
 
   // ---- R1 index maintenance (see the field block by admittedAtSlot) ----------------------------
 
-  /** R1: register a newly-held tx with the no-op detector's indices. Funnel-only caller. */
-  private void indexHeld(Tx tx) {
+  /** R1/I6: register a newly-held tx with the detector/closure indices. Funnel-only caller. */
+  private void indexHeld(String idHex, Tx tx) {
     Transaction t = tx.transaction();
     for (Transaction.Input in : t.readInputs()) {
-      watchedInputRefs.merge(in, 1, Integer::sum);
+      watchedInputRefs.computeIfAbsent(in, k -> new HashSet<>(4)).add(idHex);
     }
     Transaction.ValidityInterval interval = t.validityInterval();
     if (interval.end().isPresent()) {
@@ -3491,11 +3848,14 @@ public final class Mempool {
     }
   }
 
-  /** R1: unregister a dropped/removed tx from the indices. Funnel-only caller. */
-  private void unindexHeld(Tx tx) {
+  /** R1/I6: unregister a dropped/removed tx from the indices. Funnel-only caller. */
+  private void unindexHeld(String idHex, Tx tx) {
     Transaction t = tx.transaction();
     for (Transaction.Input in : t.readInputs()) {
-      watchedInputRefs.compute(in, (k, n) -> n == null || n <= 1 ? null : n - 1);
+      Set<String> readers = watchedInputRefs.get(in);
+      if (readers != null && readers.remove(idHex) && readers.isEmpty()) {
+        watchedInputRefs.remove(in);
+      }
     }
     Transaction.ValidityInterval interval = t.validityInterval();
     if (interval.end().isPresent()) {
@@ -3531,8 +3891,8 @@ public final class Mempool {
   }
 
   /**
-   * R1: the sole mutators of {@link #admittedAtSlot}, keeping {@link #admittedBuckets} (the TTL
-   * min index) exact — including the re-stamp+restore dance in {@link #revalidate(Map)}.
+   * R1: the sole mutators of {@link #admittedAtSlot}, keeping {@link #admittedBuckets} (the TTL min
+   * index) exact — including the re-stamp+restore dance in {@link #revalidate(Map)}.
    */
   private void stampAdmitted(String idHex, long slot) {
     Long prior = admittedAtSlot.put(idHex, slot);
@@ -3569,7 +3929,7 @@ public final class Mempool {
   private Tx removeAccepted(String idHex) {
     Tx removed = accepted.remove(idHex); // O(1) keyed removal, was an O(n) list scan+shift
     if (removed != null) {
-      unindexHeld(removed); // R1: keep the no-op detector's indices in step with the held set
+      unindexHeld(idHex, removed); // R1: keep the detector/closure indices in step with the set
       contentVersion++;
       publishAppendOnly = false; // the buffer is no longer a prefix — rebuild on the next publish
     }

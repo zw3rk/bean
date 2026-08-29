@@ -528,3 +528,77 @@ byte-for-byte. Regression: `Regression_at_cap_reject_policy_bounds_admission_cos
 Residual after arming I5: the reconcile pass itself (~2–4 s live at 10 k) still
 withdraws readiness once per adopted chunk — that is the pre-existing baseline,
 and R1 (when its no-op verdict applies) / R2 (§3 D3) remain the levers for it.
+
+## 8. 2026-08-30 addendum — I6, the at-cap incremental shed (O(closure) eviction)
+
+I5 fixed the convoy but froze the pool: with `atCapReject` armed the ONLY drain
+on magic-164 (~5 confirmations/s) is the TTL, and the TTL expires whole arrival
+cohorts at once at ANY value (measured live at `maxAgeSlots=30`, ~337 tx/s
+offered: `kept=2465` → `kept=0 dropped=2498` 62 ms later; 11,677 age-outs in the
+window, at-cap rejects 0 — the pool never even reached the cap). Diffusion is
+then bursty by construction: thousands of fresh txids, then none. What outbound
+diffusion needs is continuous churn — at the cap, admit the new tx and evict the
+oldest, in bounded time.
+
+### I6 — at-cap shed-oldest (`-D` gated, default OFF)
+
+`-Dcardano.bean.mempool.atCapShedOldest` / `Mempool.setAtCapShedOldest`: at the
+pure tx-count cap (byte budget fitting) admit the candidate by evicting the
+oldest shed-eligible transaction plus its dependent closure, in O(closure) —
+never the legacy O(pool) scratch replay + commit rebuild.
+
+**Mechanism.** Removing a held tx can only invalidate its *dependents* — the
+held txs that transitively read its outputs — because the working overlay
+layers exactly the held set's tombstones and outputs, and pass-replayed
+account/cert/gov state is untouched by a tx that carries none of it. So the
+shed (1) picks the oldest root the policy permits (non-local always; local only
+within the I1 reserve headroom; never one that touches pass state), (2) sweeps
+its dependent closure through the R1 watched-input index — upgraded from
+refcounts to reader-id sets (`containsKey` semantics unchanged; set size = the
+old refcount), so no parallel index exists — and (3) undoes exactly the
+closure's overlay contributions in place via a new `OverlayUtxoMap.erase`
+(revert a key to base visibility), journaling each touched key's prior visible
+value so a rejected candidate restores the overlay bit-for-bit (POOL-01).
+Commit goes through the store funnels. Each journal key is touched exactly
+once (an intra-closure spend is its producer's erased output; no two held txs
+spend one key), so the restore is order-independent.
+
+**Bounds and degradation.** Wherever the shed cannot stay within its bounds —
+no policy-eligible root, a closure member touching pass state, a closure past
+MAX_EVICTIONS — it degrades to exactly the I5-style O(1) reject, NEVER to the
+O(pool) legacy shed. **When both I6 and I5 are armed, I6 wins** (explicit in
+`admitInternal`; the reject reason names `atCapShedOldest`). Byte-budget
+pressure still takes the legacy eviction path (#135); duplicates stay
+idempotent; below the cap nothing changes; default OFF is byte-for-byte
+today's behaviour. Policy narrowing vs the legacy shed, deliberate: victims
+are strictly oldest-first among shed-eligible (no diffused-local tiering), and
+a pass-state-coupled closure rejects where legacy would shed — rare by
+construction (flood traffic is plain payments), and the TTL remains the
+backstop for a pass-state-coupled head.
+
+**Measured (idle dev box, 10 k depth, off-heap LSM base).**
+`:benchmark:mempoolScalabilityProfile`: `admit-at-cap` (legacy shed) 18.09 ms /
+91.8 MB per admission → `admit-at-cap-shed-oldest` **0.161 ms / 94 KB** —
+112× faster, ~980× less allocation, within 2.9× of `admit-fits` (0.056 ms).
+`:benchmark:mempoolAtCapConvoy` (4 admit threads, reconcile each second, one
+fixture): unthrottled, accepted admissions per 15 s phase 584 (`at-cap-shed`,
+admit p50 27.5 ms, reconcile p50 362 ms / max 1.83 s) → **75,791**
+(`at-cap-shed-oldest`, admit p50 0.2 ms, reconcile p50 387 ms — graceful
+queueing under a ~5,000-accepts/s hammer, no longer per-op cost) with the pool
+pinned at 10 k and churning; the deployment-shaped `at-cap-shed-oldest-live`
+phase (200 tx/s, the live ingest ceiling) accepts every offered tx (2348/2348)
+with the reconcile window at **p50 23.8 ms / max 42.8 ms ≈ the below-cap
+baseline** (p50 38.7 / max 43.1) — versus the legacy at-cap p50 362 ms/max
+1.83 s. Regressions: `Regression_at_cap_shed_oldest_is_bounded_and_incremental`
+(six discriminators proven red against the legacy path) and the
+`MempoolAtCapShedOldestModelTest` reference-model equivalence (random chained
+admit/remove/revalidate sequences; held order + `working == replay(held)`
+asserted after every step).
+
+**Expected live effect.** At ~250–340 tx/s offered with `txcount=10000`, the
+pool holds at 10,000 and churns at the inflow rate: every accepted admission
+frees exactly as many slots as its closure and announces one fresh txid, so
+outbound announcement is continuous instead of TTL-sawtoothed, and admission
+never holds the monitor for more than O(closure). Arm it INSTEAD of (or on top
+of — I6 wins) `atCapReject`; `maxAgeSlots` can then be relaxed back to a pure
+backstop (e.g. 3600) since the shed, not the TTL, is what makes room.

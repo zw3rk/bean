@@ -88,6 +88,25 @@ public final class OverlayUtxoMap extends AbstractMap<Transaction.Input, UtxoEnt
     return prior;
   }
 
+  /**
+   * I6 (the at-cap incremental shed): revert {@code key} to <b>base visibility</b> — forget any
+   * overlay write <em>and</em> any tombstone for it, so reads fall through to the base again. This
+   * is the undo primitive {@code Mempool.admitAtCapShedOldest} needs and {@link #remove} cannot
+   * express: removing an evicted transaction's produced output must make the key <em>absent</em>
+   * (not tombstoned over a base entry that may have appeared meanwhile), and releasing its spend of
+   * a base entry must lift the tombstone without copying the base value into the overlay. The
+   * {@code delta} bookkeeping stays exact against the current base, mirroring put/remove.
+   */
+  void erase(Transaction.Input key) {
+    boolean wasVisible = get(key) != null;
+    overlay.remove(key);
+    tombstones.remove(key);
+    boolean nowVisible = base.get(key) != null;
+    if (wasVisible != nowVisible) {
+      delta += nowVisible ? 1 : -1;
+    }
+  }
+
   @Override
   public int size() {
     return base.size() + delta;

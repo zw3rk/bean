@@ -42,8 +42,12 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   <li><b>below-cap</b> — cap disarmed, admissions throttled to the live ingest rate: the
  *       reconcile wall time is the pass alone (the ~2.2&nbsp;s-baseline regime, scaled to this
  *       box);
- *   <li><b>at-cap-shed</b> — cap armed (today's default policy): admit threads hammer the shed
- *       path and the reconcile queues behind them — the regression;
+ *   <li><b>at-cap-shed</b> — cap armed (today's default policy): admit threads hammer the shed path
+ *       and the reconcile queues behind them — the regression;
+ *   <li><b>at-cap-shed-oldest</b> — cap armed plus {@code setAtCapShedOldest(true)} (the I6
+ *       incremental shed): each accepted admission evicts the oldest via the watched-input closure
+ *       undo in O(closure), so the pool keeps churning at the inflow rate while the reconcile stays
+ *       at the pass;
  *   <li><b>at-cap-reject</b> — cap armed plus {@code setAtCapReject(true)} (the I5 policy):
  *       admissions reject in O(candidate) and the reconcile collapses back to the pass.
  * </ol>
@@ -59,7 +63,9 @@ public final class MempoolAtCapConvoyMain {
 
   public static void main(String[] args) throws Exception {
     int size = 10_000;
-    int spare = 16_000;
+    // Enough fresh txs for the I6 phase, whose unthrottled ACCEPTED admissions churn the pool at
+    // thousands/s (the other phases either throttle, or shed/reject slowly enough not to matter).
+    int spare = 120_000;
     int admitThreads = 4;
     long phaseMillis = 15_000;
     long reconcileEveryMillis = 1_000;
@@ -99,7 +105,14 @@ public final class MempoolAtCapConvoyMain {
       mp.setMaxTxCount(0);
       mp.setAtCapReject(false);
       System.out.println(
-          run("below-cap", mp, txs, cursor, admitThreads, phaseMillis, reconcileEveryMillis,
+          run(
+              "below-cap",
+              mp,
+              txs,
+              cursor,
+              admitThreads,
+              phaseMillis,
+              reconcileEveryMillis,
               belowCapRatePerSec));
 
       // Phase 2 — at the cap, today's shed policy: each accepted admission is O(pool) and barges
@@ -108,22 +121,58 @@ public final class MempoolAtCapConvoyMain {
       System.out.println(
           run("at-cap-shed", mp, txs, cursor, admitThreads, phaseMillis, reconcileEveryMillis, 0));
 
-      // Phase 3 — at the cap with the I5 reject policy: admissions are O(candidate) again.
+      // Phase 3 — at the cap with the I6 incremental shed: each accepted admission evicts the
+      // oldest in O(closure); the pool churns at the inflow rate and the reconcile stays at the
+      // pass.
+      mp.setAtCapShedOldest(true);
+      System.out.println(
+          run(
+              "at-cap-shed-oldest",
+              mp,
+              txs,
+              cursor,
+              admitThreads,
+              phaseMillis,
+              reconcileEveryMillis,
+              0));
+
+      // Phase 3b — the same policy at the LIVE ingest rate: the deployment-shaped comparison
+      // against phase 1 (same rate, below the cap). The unthrottled phase above measures graceful
+      // degradation under a hammer; this one measures what the producer will actually see.
+      System.out.println(
+          run(
+              "at-cap-shed-oldest-live",
+              mp,
+              txs,
+              cursor,
+              admitThreads,
+              phaseMillis,
+              reconcileEveryMillis,
+              belowCapRatePerSec));
+      mp.setAtCapShedOldest(false);
+
+      // Phase 4 — at the cap with the I5 reject policy: admissions are O(candidate) again.
       mp.setAtCapReject(true);
       System.out.println(
           run(
-              "at-cap-reject", mp, txs, cursor, admitThreads, phaseMillis, reconcileEveryMillis,
+              "at-cap-reject",
+              mp,
+              txs,
+              cursor,
+              admitThreads,
+              phaseMillis,
+              reconcileEveryMillis,
               0));
     }
   }
 
   /**
-   * One phase: {@code admitThreads} platform threads admit fresh distinct txs (throttled to
-   * {@code ratePerSec} total when positive, unthrottled when 0) while this thread plays the adopt
-   * path — every {@code reconcileEveryMillis} it calls {@code pruneConfirmed} with foreign ids
-   * (always a full O(pool) pass) and records the call's wall time, the offline analogue of the
-   * {@code [forge-readiness]} unreconciled window. Reports the solo pass time first so the
-   * queue-wait share of each window is visible by subtraction.
+   * One phase: {@code admitThreads} platform threads admit fresh distinct txs (throttled to {@code
+   * ratePerSec} total when positive, unthrottled when 0) while this thread plays the adopt path —
+   * every {@code reconcileEveryMillis} it calls {@code pruneConfirmed} with foreign ids (always a
+   * full O(pool) pass) and records the call's wall time, the offline analogue of the {@code
+   * [forge-readiness]} unreconciled window. Reports the solo pass time first so the queue-wait
+   * share of each window is visible by subtraction.
    */
   static String run(
       String phase,
@@ -156,8 +205,7 @@ public final class MempoolAtCapConvoyMain {
     long[] admitSamples = new long[1 << 18];
     AtomicInteger admitCount = new AtomicInteger();
     CountDownLatch started = new CountDownLatch(admitThreads);
-    long perThreadDelayNanos =
-        ratePerSec > 0 ? (1_000_000_000L * admitThreads) / ratePerSec : 0;
+    long perThreadDelayNanos = ratePerSec > 0 ? (1_000_000_000L * admitThreads) / ratePerSec : 0;
     Thread[] workers = new Thread[admitThreads];
     for (int t = 0; t < admitThreads; t++) {
       workers[t] =
