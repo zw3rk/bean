@@ -497,11 +497,41 @@ public final class Mempool {
    * ordering, so no new ordering structure is introduced — to stay within this cap before storing a
    * new one. A <b>local-origin</b> transaction (the operator's own N2C {@code cardano-cli}
    * submission, {@link #localOriginIds}) is <b>never</b> shed to make room: if only local
-   * transactions remain at the cap, a new non-local admit is rejected rather than evicting one. 0
+   * transactions remain at the cap, a new non-local admit is rejected rather than evicting one —
+   * unless the opt-in I1 total shed order is armed ({@link #localShedReserve}), which bounds that
+   * protection to a reserve so an all-local pool cannot wedge admission for the whole node. 0
    * (the default, set via {@link #setMaxTxCount}) disables the cap — unbounded by count, the
    * unchanged legacy behaviour, bounded only by {@link #maxBytes}.
    */
   private long maxTxCount = 0;
+
+  /**
+   * I1 (total shed order; {@code lode/plan/mempool-flood-ingest-and-diffusion.md} §3): the bounded
+   * <b>local reserve</b> — how many local-origin transactions are unconditionally protected from
+   * the count-cap shed. 0 (the default) keeps the absolute "never shed local" rule, byte-for-byte
+   * today's behaviour — under which an all-local pool at the cap has no victim and the node
+   * refuses everything, relayed traffic included (measured live 2026-08-29: 181,330 rejects, 0
+   * accepts). When positive, the binary rule becomes a strict priority order, oldest-first within
+   * each tier: (1) non-local (relayed) transactions — unchanged; (2) local transactions already
+   * served to at least one peer ({@link #markDiffused} — the network can re-request those); (3)
+   * local transactions beyond this reserve; (4) within the reserve a local transaction is truly
+   * unsheddable and the candidate is rejected exactly as today. Above the reserve the wedge is
+   * impossible by construction. Read from {@code -Dcardano.bean.mempool.localShedReserve} (the
+   * {@code cardano.bean.mempool.txcount} naming style); {@link #setLocalShedReserve} overrides.
+   */
+  private long localShedReserve = Long.getLong("cardano.bean.mempool.localShedReserve", 0L);
+
+  /**
+   * I1 diffusion ledger: tx-id hexes served at least once to at least one peer over TxSubmission2
+   * — the tier-2 signal (a diffused local tx can be re-requested from the peer that pulled it, so
+   * shedding it does not lose it to the network). A concurrent set because the provider marks
+   * <b>lock-free</b> from the serve path ({@link #markDiffused}), which must never queue behind
+   * this monitor (PERF-13); all other access is under the monitor. Kept aligned with {@code
+   * accepted} at every removal/clear site (a full rebuild conservatively resets diffusion status —
+   * that only moves a local tx from tier 2 to tier 3, never makes it unsheddable), and re-tightened
+   * against stray marks by the retain in {@link #revalidateIncremental}.
+   */
+  private final Set<String> diffusedIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
   // TTL/age backstop (0 => disabled, the default). Age is measured in slots from FIRST admission.
   private long maxAgeSlots = 0;
@@ -883,6 +913,7 @@ public final class Mempool {
     Set<String> priorLocal = Set.copyOf(localOriginIds); // LF-7 (#186): survive the upgrade
     clearAccepted();
     localOriginIds.clear();
+    diffusedIds.clear(); // conservative: a rebuild resets diffusion status (tier 2 -> tier 3 only)
     admittedAtSlot.clear();
     bytes = 0;
     rebuilding = true;
@@ -1508,8 +1539,10 @@ public final class Mempool {
       // all-local pool provably has none, so it rejects with exactly this reason — before any
       // validation, so skipping validation cannot flip an outcome. The rare byte-and-count case
       // (candidate does not fit the byte budget) still takes the full path, whose origin-blind
-      // byte eviction can change what survives the count shed.
-      if (overCountCap && bytes + tx.size() <= maxBytes && !hasSheddableNonLocal()) {
+      // byte eviction can change what survives the count shed. With the I1 reserve armed the
+      // no-victim predicate widens the same way selectVictims does, so the exit still fires only
+      // when the slow path would reject.
+      if (overCountCap && bytes + tx.size() <= maxBytes && !hasSheddableVictim()) {
         return observed(standaloneTxCbor, txId, countCapRejected(), TxObserver.Verdict.RESOURCE);
       }
       return admitWithEviction(tx, txId, localOrigin, standaloneTxCbor);
@@ -1542,16 +1575,18 @@ public final class Mempool {
       // PERF-15: no non-local entry exists ⇒ no victim can be found ⇒ reject WITHOUT copying and
       // scanning the whole pool. Under the all-local flood this cap exists for, that copy was pure
       // waste on the hot rejection path.
-      if (!hasSheddableNonLocal()) {
+      if (!hasSheddableVictim()) {
         return observed(standaloneTxCbor, txId, countCapRejected(), TxObserver.Verdict.RESOURCE);
       }
       List<Tx> ordered = new ArrayList<>(accepted.values()); // oldest-first; O(mempool), shed-only
-      List<String> victims = selectNonLocalVictims(ordered, needed);
+      List<String> victims = selectVictims(ordered, needed);
       if (victims.size() < needed) {
         return observed(standaloneTxCbor, txId, countCapRejected(), TxObserver.Verdict.RESOURCE);
       }
       for (String victimId : victims) {
         Tx evicted = removeAccepted(victimId);
+        localOriginIds.remove(victimId); // I1: a beyond-reserve local victim clears its origin mark
+        diffusedIds.remove(victimId);
         admittedAtSlot.remove(victimId);
         bytes -= evicted.size();
         if (TRACE) {
@@ -1627,15 +1662,16 @@ public final class Mempool {
     List<Tx> byteSurvivors = held.subList(firstSurvivor, held.size()); // oldest-first, byte-fit
 
     // 1b. Fix 2 (tx-count shed-cap): if the byte-fit survivor count (plus the candidate) still
-    //     exceeds maxTxCount, shed further — but ONLY non-local (relayed) transactions; a
-    //     local-origin tx is NEVER evicted to make room (RCA §6 Fix 2 shed policy). Computed over
-    //     locals — nothing is mutated yet; the actual removal happens implicitly in step 2 below by
-    //     excluding these ids from the replay, and commitEvictionAdmit (step 4) prunes their
-    //     metadata alongside any byte-evicted / cascade-dropped survivor.
+    //     exceeds maxTxCount, shed further — under the shed policy: non-local (relayed)
+    //     transactions only by default; with the I1 local-shed reserve armed, also local
+    //     transactions beyond the reserve, diffused-first then oldest-first (selectVictims).
+    //     Computed over locals — nothing is mutated yet; the actual removal happens implicitly in
+    //     step 2 below by excluding these ids from the replay, and commitEvictionAdmit (step 4)
+    //     prunes their metadata alongside any byte-evicted / cascade-dropped survivor.
     Set<String> countVictimIds = Set.of();
     if (maxTxCount > 0 && byteSurvivors.size() + 1 > maxTxCount) {
       int needed = (int) (byteSurvivors.size() + 1L - maxTxCount);
-      List<String> victims = selectNonLocalVictims(byteSurvivors, needed);
+      List<String> victims = selectVictims(byteSurvivors, needed);
       if (victims.size() < needed) {
         // Not enough non-local survivors to shed — evicting a local tx is never allowed, so the
         // candidate is rejected outright. Nothing has been mutated: `held`/`byteSurvivors` are
@@ -1654,7 +1690,7 @@ public final class Mempool {
     List<Tx> kept = new ArrayList<>(byteSurvivors.size());
     for (Tx survivor : byteSurvivors) {
       if (countVictimIds.contains(HEX.formatHex(survivor.transaction().txId()))) {
-        continue; // shed for the tx-count cap (never a local-origin tx — see step 1b)
+        continue; // shed for the tx-count cap (a local one only beyond the I1 reserve — step 1b)
       }
       if (resolves(survivor.transaction(), scratch)) {
         applyDeltaTo(scratch, survivor.transaction());
@@ -1738,6 +1774,7 @@ public final class Mempool {
     for (String heldId : List.copyOf(accepted.keySet())) {
       if (!keptIds.contains(heldId)) {
         localOriginIds.remove(heldId);
+        diffusedIds.remove(heldId);
         admittedAtSlot.remove(heldId);
         if (TRACE) {
           trace("EVICT txid=" + shortId(heldId) + " (capacity pressure, post-validation)");
@@ -1876,6 +1913,27 @@ public final class Mempool {
   }
 
   /**
+   * Arm (or, with 0, disarm) the I1 total shed order by setting the local reserve — see {@link
+   * #localShedReserve}. 0 or negative (the default) keeps today's absolute never-shed-local rule.
+   * Takes effect on the next {@link #admit} (mirrors {@link #setMaxTxCount}).
+   */
+  public synchronized void setLocalShedReserve(long reserve) {
+    this.localShedReserve = Math.max(0, reserve);
+  }
+
+  /**
+   * I1 diffusion ledger: record that the transaction with this id has been served to at least one
+   * peer over TxSubmission2, making it a tier-2 shed candidate (see {@link #localShedReserve}).
+   * Called by the N2N provider on the first serve of a tx to a peer. <b>Lock-free</b> — the serve
+   * path must never queue behind this monitor (PERF-13); a mark racing a concurrent removal leaves
+   * at worst one stray entry, swept by {@link #revalidateIncremental}'s retain. Marking an unheld
+   * id is harmless for the same reason.
+   */
+  public void markDiffused(byte[] txId) {
+    diffusedIds.add(HEX.formatHex(txId));
+  }
+
+  /**
    * Wire a wall-clock slot source for validity-interval admission (TX-4). Pass a supplier of the
    * current slot derived from the wall clock; admission then judges validity intervals against
    * {@code max(tipSlot, wallClock)}, matching cardano-node's mempool. Pass {@code null} to fall
@@ -1956,6 +2014,7 @@ public final class Mempool {
     } else {
       clearAccepted();
       localOriginIds.clear();
+      diffusedIds.clear(); // conservative: a rebuild resets diffusion status (tier 2 -> tier 3)
       admittedAtSlot.clear();
       bytes = 0;
     }
@@ -2154,10 +2213,14 @@ public final class Mempool {
       Tx removed = removeAccepted(idHex);
       if (removed != null) {
         localOriginIds.remove(idHex);
+        diffusedIds.remove(idHex);
         admittedAtSlot.remove(idHex);
         bytes -= removed.size();
       }
     }
+    // I1: sweep any diffusion mark whose tx is no longer held (a lock-free markDiffused can race a
+    // concurrent removal by one entry). Bounded by the ledger's own size; once per adopted block.
+    diffusedIds.retainAll(accepted.keySet());
     if (TRACE && (kept > 0 || !toDrop.isEmpty())) {
       trace(
           "REVALIDATE(incremental) kept="
@@ -2323,6 +2386,7 @@ public final class Mempool {
       Tx tx = removeAccepted(idHex);
       if (tx != null) {
         localOriginIds.remove(idHex);
+        diffusedIds.remove(idHex);
         admittedAtSlot.remove(idHex);
         bytes -= tx.size();
         removed++;
@@ -2381,6 +2445,7 @@ public final class Mempool {
         Tx tx = removeAccepted(idHex);
         if (tx != null) {
           localOriginIds.remove(idHex);
+          diffusedIds.remove(idHex);
           admittedAtSlot.remove(idHex);
           bytes -= tx.size();
           // Buffer the drained tx so a rollback of its confirming block can bring it back; keep
@@ -2987,13 +3052,76 @@ public final class Mempool {
   /**
    * The count-cap infeasible-shed rejection — ONE construction site so every reject path (the
    * relaxed branch, {@link #admitWithEviction} step 1b, and the I3 O(1) full-path exit) emits the
-   * byte-identical reason string.
+   * byte-identical reason string. With the I1 reserve armed the reason names the reserve instead
+   * ("non-local" would be a lie — locals beyond the reserve ARE sheddable then).
    */
   private Rejected countCapRejected() {
+    if (localShedReserve > 0) {
+      return new Rejected(
+          "mempool tx-count budget exceeded ("
+              + maxTxCount
+              + "); no sheddable transaction (local-shed reserve "
+              + localShedReserve
+              + ")");
+    }
     return new Rejected(
         "mempool tx-count budget exceeded ("
             + maxTxCount
             + "); no non-local transaction available to shed");
+  }
+
+  /**
+   * I1: is ANY held transaction shed-eligible under the current policy? With the reserve disarmed
+   * this is exactly {@link #hasSheddableNonLocal} (today's behaviour); armed, a local transaction
+   * beyond the reserve is also a victim, so an all-local pool above the reserve always has one. As
+   * O(1) as its PERF-15 ancestor — two size reads.
+   */
+  private boolean hasSheddableVictim() {
+    return hasSheddableNonLocal()
+        || (localShedReserve > 0 && localOriginIds.size() > localShedReserve);
+  }
+
+  /**
+   * I1: select up to {@code needed} victim tx-id hexes from {@code candidates} (oldest-first,
+   * arrival order) under the total shed order — tier 1 non-local (exactly {@link
+   * #selectNonLocalVictims}, so the disarmed policy is byte-identical), then, only when the
+   * reserve is armed and relayed victims alone do not suffice, tier 2 (diffused locals,
+   * oldest-first) and tier 3 (undiffused locals, oldest-first), never selecting more locals than
+   * {@code localCount - reserve} — the reserve is a floor, and inside it a local transaction is
+   * unsheddable regardless of diffusion. Returns fewer than {@code needed} when infeasible; the
+   * caller must then reject the candidate with nothing evicted (decide-then-commit, POOL-01).
+   * Purely a read — no mutation.
+   */
+  private List<String> selectVictims(List<Tx> candidates, int needed) {
+    List<String> victims = selectNonLocalVictims(candidates, needed);
+    if (localShedReserve <= 0 || victims.size() >= needed) {
+      return victims; // policy disarmed (unchanged behaviour), or relayed victims suffice
+    }
+    victims = new ArrayList<>(victims);
+    List<String> diffusedLocal = new ArrayList<>();
+    List<String> undiffusedLocal = new ArrayList<>();
+    for (Tx candidate : candidates) {
+      String idHex = HEX.formatHex(candidate.transaction().txId());
+      if (localOriginIds.contains(idHex)) {
+        (diffusedIds.contains(idHex) ? diffusedLocal : undiffusedLocal).add(idHex);
+      }
+    }
+    long localBudget = (long) diffusedLocal.size() + undiffusedLocal.size() - localShedReserve;
+    for (String idHex : diffusedLocal) {
+      if (victims.size() >= needed || localBudget <= 0) {
+        break;
+      }
+      victims.add(idHex);
+      localBudget--;
+    }
+    for (String idHex : undiffusedLocal) {
+      if (victims.size() >= needed || localBudget <= 0) {
+        break;
+      }
+      victims.add(idHex);
+      localBudget--;
+    }
+    return victims;
   }
 
   private List<String> selectNonLocalVictims(List<Tx> candidates, int needed) {
@@ -3039,6 +3167,7 @@ public final class Mempool {
       String idHex = accepted.keySet().iterator().next();
       Tx oldest = removeAccepted(idHex);
       localOriginIds.remove(idHex);
+      diffusedIds.remove(idHex);
       admittedAtSlot.remove(idHex);
       bytes -= oldest.size();
       evicted++;
@@ -3200,6 +3329,7 @@ public final class Mempool {
     int before = this.accepted.size();
     clearAccepted();
     this.localOriginIds.clear();
+    this.diffusedIds.clear(); // conservative reset with the held set (tier 2 -> tier 3 only)
     this.admittedAtSlot.clear();
     this.bytes = 0;
     if (TRACE && before > 0) {
