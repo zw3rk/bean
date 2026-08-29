@@ -1499,6 +1499,19 @@ public final class Mempool {
     // overlay and commits only once the candidate has passed (failure modes i and ii); the whole
     // decision — including the count-cap shed — is in admitWithEviction.
     if (fullValidation && validationBase != null) {
+      // I3 (PERF-15's full-mode twin; lode/plan/mempool-flood-ingest-and-diffusion.md §2.2): at
+      // the tx-count cap with no sheddable victim the rejection is decidable in O(1), BEFORE
+      // admitWithEviction copies the pool and hex-scans every held txid under this monitor
+      // (~420/s during the 2026-08-29 all-local flood — the lock convoy against the revalidate
+      // holds). Byte-identical to the slow path: when the candidate fits the byte budget the byte
+      // step evicts nothing (byteSurvivors == held), step 1b then needs >= 1 count-victim and an
+      // all-local pool provably has none, so it rejects with exactly this reason — before any
+      // validation, so skipping validation cannot flip an outcome. The rare byte-and-count case
+      // (candidate does not fit the byte budget) still takes the full path, whose origin-blind
+      // byte eviction can change what survives the count shed.
+      if (overCountCap && bytes + tx.size() <= maxBytes && !hasSheddableNonLocal()) {
+        return observed(standaloneTxCbor, txId, countCapRejected(), TxObserver.Verdict.RESOURCE);
+      }
       return admitWithEviction(tx, txId, localOrigin, standaloneTxCbor);
     }
     // Relaxed (witness-only) mode has no UTxO overlay, so a simple validate-then-evict is correct
@@ -1530,26 +1543,12 @@ public final class Mempool {
       // scanning the whole pool. Under the all-local flood this cap exists for, that copy was pure
       // waste on the hot rejection path.
       if (!hasSheddableNonLocal()) {
-        return observed(
-            standaloneTxCbor,
-            txId,
-            new Rejected(
-                "mempool tx-count budget exceeded ("
-                    + maxTxCount
-                    + "); no non-local transaction available to shed"),
-            TxObserver.Verdict.RESOURCE);
+        return observed(standaloneTxCbor, txId, countCapRejected(), TxObserver.Verdict.RESOURCE);
       }
       List<Tx> ordered = new ArrayList<>(accepted.values()); // oldest-first; O(mempool), shed-only
       List<String> victims = selectNonLocalVictims(ordered, needed);
       if (victims.size() < needed) {
-        return observed(
-            standaloneTxCbor,
-            txId,
-            new Rejected(
-                "mempool tx-count budget exceeded ("
-                    + maxTxCount
-                    + "); no non-local transaction available to shed"),
-            TxObserver.Verdict.RESOURCE);
+        return observed(standaloneTxCbor, txId, countCapRejected(), TxObserver.Verdict.RESOURCE);
       }
       for (String victimId : victims) {
         Tx evicted = removeAccepted(victimId);
@@ -1641,14 +1640,7 @@ public final class Mempool {
         // Not enough non-local survivors to shed — evicting a local tx is never allowed, so the
         // candidate is rejected outright. Nothing has been mutated: `held`/`byteSurvivors` are
         // local copies, so the mempool is left bit-for-bit unchanged (POOL-01 hazard i).
-        return observed(
-            rawTx,
-            txId,
-            new Rejected(
-                "mempool tx-count budget exceeded ("
-                    + maxTxCount
-                    + "); no non-local transaction available to shed"),
-            TxObserver.Verdict.RESOURCE);
+        return observed(rawTx, txId, countCapRejected(), TxObserver.Verdict.RESOURCE);
       }
       countVictimIds = Set.copyOf(victims);
     }
@@ -2990,6 +2982,18 @@ public final class Mempool {
    */
   synchronized boolean rejectedForCountCap() {
     return maxTxCount > 0 && accepted.size() >= maxTxCount && !hasSheddableNonLocal();
+  }
+
+  /**
+   * The count-cap infeasible-shed rejection — ONE construction site so every reject path (the
+   * relaxed branch, {@link #admitWithEviction} step 1b, and the I3 O(1) full-path exit) emits the
+   * byte-identical reason string.
+   */
+  private Rejected countCapRejected() {
+    return new Rejected(
+        "mempool tx-count budget exceeded ("
+            + maxTxCount
+            + "); no non-local transaction available to shed");
   }
 
   private List<String> selectNonLocalVictims(List<Tx> candidates, int needed) {
