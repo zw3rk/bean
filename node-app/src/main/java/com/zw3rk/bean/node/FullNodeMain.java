@@ -737,9 +737,23 @@ public final class FullNodeMain {
     // N2C query surface a cardano-cli talks to over the socket. See N2cWiring; the
     // NodeToClientServer
     // socket lifecycle stays below in the try-with-resources.
+    // N2C GetSystemStart: SlotTime's magic table names only preprod/mainnet/preview and falls back
+    // to preview for anything else, so magic-164 (leios "musashi") used to report preview's
+    // 2022-10-25 while the node's own slot clock ran on the genesis instant. Hand the genesis
+    // systemStart to the dispatcher for exactly the magics that table does NOT name.
+    //
+    // Do NOT reuse networkSystemStart(magic, genesis) here: for the named networks it returns a
+    // VIRTUAL anchor back-dated by the Byron prefix for the 1s linear slot clock (mainnet
+    // 2020-06-07, not the true 2017-09-23 genesis). Correct for slot arithmetic, wrong for this
+    // reply, which must carry the real genesis instant a cardano-cli builds syncProgress from.
+    Long n2cSystemStartMs =
+        switch ((int) target.magic()) {
+          case 1, 2, 764_824_073 -> null;
+          default -> shelleyGenesis.map(g -> g.systemStartInstant().toEpochMilli()).orElse(null);
+        };
     N2cWiring.QueryDispatch n2c =
         N2cWiring.buildQueryDispatch(
-            snapshotStateBytes, snapshotUtxo, reader, target.magic(), chainDb);
+            snapshotStateBytes, snapshotUtxo, reader, target.magic(), chainDb, n2cSystemStartMs);
     SnapshotNodeQueryState snapshotQueryState = n2c.snapshotQueryState();
     ChainNodeQueryState chainQueryState = n2c.chainQueryState();
     LocalStateQueryDispatcher queries = n2c.queries();

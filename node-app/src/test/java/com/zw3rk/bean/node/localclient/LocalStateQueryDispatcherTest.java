@@ -82,6 +82,35 @@ final class LocalStateQueryDispatcherTest {
   }
 
   @Test
+  void systemStartUsesTheGenesisInstantWhenTheMagicTableDoesNotKnowTheNetwork() {
+    // magic 164 (the Leios "musashi" testnet) is absent from SlotTime's magic table, so
+    // EpochSchedule.networkName falls back to "preview" and this reply used to carry preview's
+    // 2022-10-25 -- four years adrift from the instant the REST of the node runs on. The node's
+    // own slot clock never used that table: FullNodeMain.networkSystemStart(164) is empty and
+    // falls through to the loaded shelley-genesis. So N2C alone disagreed with the node, and a
+    // cardano-cli computing syncProgress or slot->time against this reply got nonsense.
+    //
+    // The fix threads the SAME genesis-derived instant in. A literal would not do: musashi respins
+    // roughly every two weeks (SlotTime's own "leios" constant is already 37 days stale), so only
+    // the loaded genesis stays correct across a respin.
+    // [year, dayOfYear, picosOfDay] = [2026, 219, 0] for 2026-08-07T00:00:00Z.
+    LocalStateQueryDispatcher leios =
+        new LocalStateQueryDispatcher(
+            164L,
+            NodeQueryState.GENESIS,
+            () -> Era.CONWAY,
+            java.time.Instant.parse("2026-08-07T00:00:00Z").toEpochMilli());
+    assertArrayEquals(hex("83 19 07 ea 18 db 00"), leios.answer(hex("81 01")));
+  }
+
+  @Test
+  void systemStartFallsBackToTheMagicTableWhenNoGenesisInstantIsGiven() {
+    // Behaviour-preservation pin: every existing construction path (no explicit instant) must keep
+    // answering exactly as before, so this change cannot move preview/preprod/mainnet.
+    assertArrayEquals(hex("83 19 07 e6 19 01 2a 00"), preview.answer(hex("81 01")));
+  }
+
+  @Test
   void chainPointAndBlockNoAreOrigin() {
     assertArrayEquals(hex("80"), preview.answer(hex("81 03"))); // GetChainPoint = GenesisPoint []
     assertArrayEquals(hex("81 00"), preview.answer(hex("81 02"))); // GetChainBlockNo = Origin [0]

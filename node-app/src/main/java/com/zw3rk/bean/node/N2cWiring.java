@@ -58,12 +58,26 @@ final class N2cWiring {
    * tip/era chain-derived. The served era follows the chain tip (Dijkstra after the Conway→Dijkstra
    * fork) so a cardano-cli builds its tx in the current era the post-fork ledger accepts.
    */
+  /**
+   * As below, resolving {@code GetSystemStart} from the {@code SlotTime} magic table — correct for
+   * the named public networks, and the historical behaviour for every other magic.
+   */
   static QueryDispatch buildQueryDispatch(
       byte[] snapshotStateBytes,
       LiveUtxo snapshotUtxo,
       ChainDbChainReader reader,
       long magic,
       ChainDb chainDb) {
+    return buildQueryDispatch(snapshotStateBytes, snapshotUtxo, reader, magic, chainDb, null);
+  }
+
+  static QueryDispatch buildQueryDispatch(
+      byte[] snapshotStateBytes,
+      LiveUtxo snapshotUtxo,
+      ChainDbChainReader reader,
+      long magic,
+      ChainDb chainDb,
+      Long systemStartMs) {
     SnapshotNodeQueryState snapshotQueryState =
         snapshotStateBytes != null
             ? new SnapshotNodeQueryState(snapshotStateBytes, snapshotUtxo, reader)
@@ -89,7 +103,10 @@ final class N2cWiring {
                 chainDb
                     .tip()
                     .flatMap(b -> BlockHeader.decode(b.header()).era())
-                    .orElse(Era.CONWAY));
+                    .orElse(Era.CONWAY),
+            // The genesis systemStart for a magic SlotTime's table does not name (magic-164
+            // leios); null for the named public networks, where that table is authoritative.
+            systemStartMs);
     return new QueryDispatch(snapshotQueryState, chainQueryState, queries);
   }
 }

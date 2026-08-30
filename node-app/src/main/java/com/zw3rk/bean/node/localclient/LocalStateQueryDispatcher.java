@@ -74,6 +74,25 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    */
   private final Supplier<Era> currentEra;
 
+  /**
+   * The genesis {@code systemStart} in epoch-millis, when the caller knows it — {@code null} to
+   * resolve it from {@link SlotTime#forNetwork} via {@link EpochSchedule#networkName}.
+   *
+   * <p>The magic table only knows preprod/mainnet/preview and falls back to preview for everything
+   * else, so a magic it does not name (the Leios magic-164 "musashi" testnet) used to be answered
+   * with preview's 2022-10-25. That disagreed with the rest of the node: {@code
+   * FullNodeMain.networkSystemStart(164)} is deliberately empty and falls through to the loaded
+   * {@code shelley-genesis.json}, so the slot clock, the forge and the leadership schedule all ran
+   * on the real instant while only this N2C reply did not — and a {@code cardano-cli} derives
+   * {@code syncProgress} and slot→time from this reply.
+   *
+   * <p>Re-pinning a literal would not hold: musashi respins roughly every two weeks. The genesis is
+   * the only source that stays correct across a respin. For the named public networks the table
+   * remains authoritative and callers pass {@code null} — a real mainnet/preprod genesis carries
+   * the Byron-era systemStart, which must NOT override the Shelley-anchored table value.
+   */
+  private final Long systemStartMs;
+
   /** A stub node (genesis tip, empty UTxO, default pparams). */
   public LocalStateQueryDispatcher(long networkMagic) {
     this(networkMagic, NodeQueryState.GENESIS);
@@ -94,9 +113,20 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    */
   public LocalStateQueryDispatcher(
       long networkMagic, NodeQueryState state, Supplier<Era> currentEra) {
+    this(networkMagic, state, currentEra, null);
+  }
+
+  /**
+   * As above, with an explicit genesis {@code systemStart} (epoch-millis) for a network the
+   * {@link SlotTime#forNetwork} magic table does not name — see {@link #systemStartMs}. Pass
+   * {@code null} for the named public networks, where the table is authoritative.
+   */
+  public LocalStateQueryDispatcher(
+      long networkMagic, NodeQueryState state, Supplier<Era> currentEra, Long systemStartMs) {
     this.networkMagic = networkMagic;
     this.state = state;
     this.currentEra = currentEra;
+    this.systemStartMs = systemStartMs;
   }
 
   @Override
@@ -633,7 +663,9 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   private byte[] systemStart() {
     ZonedDateTime start =
         Instant.ofEpochMilli(
-                SlotTime.forNetwork(EpochSchedule.networkName(networkMagic)).systemStartMs())
+                systemStartMs != null
+                    ? systemStartMs
+                    : SlotTime.forNetwork(EpochSchedule.networkName(networkMagic)).systemStartMs())
             .atZone(ZoneOffset.UTC);
     // picosecondsOfDay: exact for a millisecond-precision instant (ns are a multiple of 1e6, so the
     // ns→ps multiply below never loses precision).
