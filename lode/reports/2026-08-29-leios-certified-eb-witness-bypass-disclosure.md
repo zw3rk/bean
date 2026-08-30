@@ -20,6 +20,68 @@ that it is *valid*, and CertRB application folds the closure with `ValidateNone`
 phase-1 gate in the pipeline is mempool admission on whichever node first accepted the tx; a tx
 that bypasses or predates that gate is never re-checked.
 
+## Update — 2026-08-30 (prototype-2026w35)
+
+w35 shipped the day after this disclosure. Per the compatibility assessment
+(`lode/reports/2026-08-30-leios-prototype-2026w35-compat-assessment.md`, read against the exact
+pinned `ouroboros-consensus` revision `1820edf5e`), it addresses **one** of the two recommended
+gates below and leaves the other open:
+
+- **Recommendation 1 (vote-time validation) — implemented, verbatim in spirit.** New
+  `validateEbClosure` (`ouroboros-consensus/src/ouroboros-consensus/LeiosVoting.hs`, at the pinned
+  revision) loads the closure from LeiosDb, resolves its input UTxO, ticks the announcing RB's
+  ledger state to the EB's slot, and applies **every tx with full validation** before signing a
+  vote; any failure yields `EbTxsInvalid` and no vote. This is consensus#2235, closing
+  [leios#1016]. It closes the vote-path gap this disclosure describes: an *upstream, w35* voter
+  can no longer certify a closure it has not itself phase-1-validated.
+- **Recommendation 2 (apply-time validation) — NOT implemented, anywhere, still.**
+  `applyLeiosClosure` (`ouroboros-consensus-cardano/.../Shelley/Ledger/Leios.hs`) still folds a
+  certified closure with `STS.ValidateNone` at the w35 pin — the exact code this disclosure's
+  "Mechanism" section quotes is unchanged. The comment upstream now reads "TODO: Ask ledger for an
+  'applyTxNoValidation'" — acknowledged, not closed. **A certified-but-invalid EB is still applied
+  unvalidated by every node, w35 included.** w35 makes it harder to *certify* one (recommendation
+  1); it does not make it safe to *apply* one if it is certified anyway. The residual trust anchor
+  described below ("the network's own quorum") is now the *only* gate, not a belt-and-suspenders
+  one.
+
+**New live evidence (today, magic-164 producer, a chain rebuilt from genesis) materially
+strengthens this disclosure** — the phase-1-invalid-closure class recurs, is not rare, and is not
+limited to missing witnesses:
+
+```
+LEIOS GATE-B DISAGREEMENT (#1): cert block 5cca1806fb8c (slot 1798479) / EB fb2ba66ee36d —
+  Gate B rejected it [certified EB carries a tx that fails phase-1: missing required vkey
+  witness(es) 3182…]
+cert block cd59d107c9f7 (slot 1128543) / EB 2f71f279d96c — … IncompleteWithdrawals: declared
+  7427210964 …
+```
+
+233 such `DISAGREEMENT` log lines total. bean's own Gate B (`LeiosEbValidatingGate`, wired into
+`EbFoldingBlockSink`) is in **MONITOR** mode (`-Dcardano.bean.leios.eb.enforce=false`) on this
+producer, so it logs each rejection and applies the EB anyway — the same `ValidateNone` posture as
+every other node on the chain, by deliberate posture choice, not a bean-side bug (the enforce-flip
+precondition for turning MONITOR into a hard reject is written up separately; see
+`lode/reports/2026-08-30-leios-eb-gateb-enforce-precondition.md`).
+
+**bean's own votes are part of the problem, not just an observer of it.** Read from
+`vote-ledger-leios.csv`: of bean's 216 most recent cast votes, **165 (76%) carry
+`closure_path=NONE`** — i.e. bean voted for an EB's certification **without holding its closure at
+all**, let alone validating it. bean does not (yet) run anything resembling upstream's
+`validateEbClosure` on its own vote path (that gap is tracked separately — Part C action 1 of the
+compat assessment — and is **explicitly out of scope for the change that produced this update**;
+another workstream owns `LeiosProducerService`). Until it does, bean's stake is presently
+*helping certify* the exact class of closure this disclosure is about, on both sides of the w35
+line: pre-w35 by construction (no vote-time check existed anywhere), and post-w35 because bean's
+vote path never adopted the norm w35 just established upstream.
+
+**Bottom line after w35:** the vote-time gap this disclosure led with is closed **upstream**
+(not in bean); the apply-time gap (recommendation 2) is open **everywhere**, bean included; and
+bean's own non-validating votes remain a live contribution to the risk regardless of what upstream
+ships. The guarantee the network relies on today is exactly what the original "Impact" section
+below says: quorum certifies availability, not validity, and nothing revalidates before applying.
+
+[leios#1016]: https://github.com/input-output-hk/ouroboros-leios/issues/1016
+
 ## Evidence — one worked transaction
 
 Transaction `beba64bbec6daeab97b7c6bad00b3cdf8ca1e95688e24b95176646b2cde87caf`, certified in EB
@@ -92,11 +154,17 @@ Candidate points, in increasing cost:
 
 1. **Vote-time validation** — a voter validates the acquired closure against the ledger state it
    would extend before voting. Closes the gap at the quorum, where trust is actually conferred.
+   **STATUS (2026-08-30): implemented upstream in prototype-2026w35** (`validateEbClosure`, pin
+   `1820edf5e`, closes [leios#1016]) — see the Update section above. Not yet mirrored in bean's own
+   vote path.
 2. **Apply-time validation** — replace `ValidateNone` on the CertRB fold with real validation,
    failing closed on an invalid closure. Safest, most expensive; also changes the "certificate
    wins" contract and needs a defined behaviour when a *certified* closure is invalid.
+   **STATUS (2026-08-30): still open upstream** (`applyLeiosClosure` unchanged at the w35 pin) —
+   this remains the live gap; see the Update section above.
 3. **Insertion-time hardening** — ensure every path that inserts a tx into the LeiosDb (not only
    mempool admission) runs phase-1, so the existing `ValidateNone` assumption actually holds.
+   **STATUS (2026-08-30): not addressed by w35** (out of scope for the consensus#2235 change).
 
 cardano-bean already performs phase-1 on the closure (Gate B) and detects these; it runs in
 MONITOR on magic-164 so it follows the chain rather than parking. We are happy to supply the raw
