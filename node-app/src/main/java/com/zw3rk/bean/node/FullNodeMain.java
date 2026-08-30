@@ -80,6 +80,7 @@ import com.zw3rk.bean.node.leios.LeiosPoolCredentials;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
 import com.zw3rk.bean.node.leios.LeiosSharedClosureBudget;
 import com.zw3rk.bean.node.leios.LeiosSidecarClosures;
+import com.zw3rk.bean.node.leios.LeiosVoteClosureCheck;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LedgerReadGate;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
@@ -285,6 +286,38 @@ public final class FullNodeMain {
             "🧪 mempool age backstop enabled: %d slots via -D%s",
             v, MEMPOOL_MAX_AGE_SLOTS_PROP));
     return v;
+  }
+
+  /** {@code -Dcardano.bean.leios.vote.validate}: selects the vote-time closure check's mode. */
+  static final String VOTE_VALIDATE_PROP = "cardano.bean.leios.vote.validate";
+
+  /**
+   * Parse {@link #VOTE_VALIDATE_PROP}: {@code off} disables the vote-time closure check entirely
+   * ({@code null}); {@code enforce} selects the owner-gated {@link
+   * LeiosVoteClosureCheck.Mode#ENFORCE}; anything else — unset, blank, or a typo — falls back
+   * to {@link LeiosVoteClosureCheck.Mode#MONITOR}, the shipped default that can never reduce
+   * participation (see {@link LeiosVoteClosureCheck}'s class doc). A mis-set flag must never
+   * fail startup, so an unrecognized non-blank value is logged rather than rejected.
+   */
+  static LeiosVoteClosureCheck.Mode voteValidateMode(String prop) {
+    if (prop == null || prop.isBlank()) {
+      return LeiosVoteClosureCheck.Mode.MONITOR;
+    }
+    String trimmed = prop.trim();
+    if ("off".equalsIgnoreCase(trimmed)) {
+      return null;
+    }
+    if ("enforce".equalsIgnoreCase(trimmed)) {
+      return LeiosVoteClosureCheck.Mode.ENFORCE;
+    }
+    if (!"monitor".equalsIgnoreCase(trimmed)) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "🗳 unrecognized -D%s=%s — falling back to monitor (never fails startup)",
+              VOTE_VALIDATE_PROP, prop));
+    }
+    return LeiosVoteClosureCheck.Mode.MONITOR;
   }
 
   /** Origin point for a snapshot-less (from-genesis) net — the follow + UTxO start at slot 0. */
@@ -2112,6 +2145,10 @@ public final class FullNodeMain {
       // one-shot stderr banner let 2,120 dropped closures run for 32 epochs unnoticed; the counters
       // and the latched first occurrence are what make that impossible to miss again.
       final LeiosClosureDivergence closureDivergence = new LeiosClosureDivergence();
+      // Hoisted out of the leios-wire block below (which only names the interface type) so the
+      // vote-time closure-validate wiring further down can reach the concrete Gate B instance and
+      // call its memo-free validateForVote(...). Stays null off the Leios wire.
+      LeiosEbValidatingGate concreteEbGate = null;
       if (cfg.leiosWire() != NodeConfig.LeiosWire.NONE) {
         // M9.2 P2 (§6.3): Gate B — phase-1-validate a certified EB's tx closure BEFORE it folds
         // into
@@ -2158,22 +2195,24 @@ public final class FullNodeMain {
           // H-09 / #204: ledger-bearing CIP construction. Every live dependency is wired before
           // missing-state/undecodable paths fail the closure. MONITOR remains default.
           ebGate =
-              new LeiosEbValidatingGate(
-                  liveForkSink != null ? liveForkSink::selectedHandle : () -> null,
-                  ebMode,
-                  liveEbProtocolParams,
-                  networkId,
-                  ledgerStateTracker,
-                  ledgerStateTracker::certStateForValidation,
-                  governanceTracker != null ? governanceTracker::govState : () -> null);
+              concreteEbGate =
+                  new LeiosEbValidatingGate(
+                      liveForkSink != null ? liveForkSink::selectedHandle : () -> null,
+                      ebMode,
+                      liveEbProtocolParams,
+                      networkId,
+                      ledgerStateTracker,
+                      ledgerStateTracker::certStateForValidation,
+                      governanceTracker != null ? governanceTracker::govState : () -> null);
         } else {
           // The DEMO wire carries synthetic load entries that are not standalone transactions.
           // Name that capability explicitly; it retains #204 reward wiring for any decodable tx.
           ebGate =
-              new LeiosEbValidatingGate(
-                  liveForkSink != null ? liveForkSink::selectedHandle : () -> null,
-                  ebMode,
-                  ledgerStateTracker);
+              concreteEbGate =
+                  new LeiosEbValidatingGate(
+                      liveForkSink != null ? liveForkSink::selectedHandle : () -> null,
+                      ebMode,
+                      ledgerStateTracker);
         }
         LOG.log(
             System.Logger.Level.INFO,
@@ -2551,6 +2590,44 @@ public final class FullNodeMain {
         leiosProducer.setVoteAccounting(voteLedger);
         LOG.log(
             System.Logger.Level.INFO, "🗳 vote-ledger: per-announced-EB vote accounting ENABLED");
+      }
+      // Vote-time closure validation (prototype-2026w35: validate before voting). Default
+      // MONITOR — measures what ENFORCE would have refused, strictly AFTER the vote has already
+      // left (LeiosVoteClosureCheck's class doc carries the participation guarantee); ENFORCE is
+      // owner-gated via -Dcardano.bean.leios.vote.validate=enforce; "off" leaves the producer
+      // entirely unwired. Reuses Gate B's OWN phase-1 rules through its memo-free entry point
+      // (validateForVote never touches foldMemo — see that method's javadoc), so this is never a
+      // second, differently-tuned validator. Requires both a live producer and the concrete Gate
+      // B instance — i.e. a Leios wire — never the gate itself is handed to the producer.
+      LeiosVoteClosureCheck.Mode resolvedVoteValidateMode =
+          voteValidateMode(System.getProperty(VOTE_VALIDATE_PROP));
+      if (leiosProducer != null && concreteEbGate != null && resolvedVoteValidateMode != null) {
+        final LeiosEbValidatingGate voteGate = concreteEbGate;
+        final LeiosVoteClosureCheck.Mode mode = resolvedVoteValidateMode;
+        leiosProducer.setVoteClosureCheck(
+            new LeiosVoteClosureCheck() {
+              @Override
+              public Mode mode() {
+                return mode;
+              }
+
+              @Override
+              public Outcome check(long announceSlot, byte[] ebHash, List<byte[]> closure) {
+                EbFoldingBlockSink.Verdict verdict =
+                    voteGate.validateForVote(announceSlot, ebHash, closure);
+                return verdict.decision() == EbFoldingBlockSink.Verdict.Decision.FOLD
+                    ? Outcome.VALID_OUTCOME
+                    : Outcome.invalid(verdict.reason());
+              }
+            });
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "🗳 vote-validate: vote-time EB closure check %s",
+                mode == LeiosVoteClosureCheck.Mode.ENFORCE
+                    ? "ENFORCE — withholds a vote on an invalid closure (owner-gated, post-soak)"
+                    : "MONITOR — measures what ENFORCE would refuse (default; never gates a"
+                        + " vote)"));
       }
       // #116 committee freeze fix: refresh the Leios committee from the LIVE tracker as the follow
       // catches up across epochs. A from-genesis node boots at epoch 0 (committee = the bootstrap
