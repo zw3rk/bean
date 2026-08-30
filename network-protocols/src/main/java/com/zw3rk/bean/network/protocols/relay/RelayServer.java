@@ -71,6 +71,28 @@ import java.util.function.IntFunction;
  * <p>Each connection is its own mux, so a peer that purely initiates and a relay that purely
  * responds route correctly by mini-protocol id; full bidirectional (M-bit) operation on a single
  * connection is a later refinement.
+ *
+ * <h2>Multi-network dispatch (Plan B)</h2>
+ *
+ * <p>A listener can also answer a second network magic on the SAME port: {@link #addNetwork}
+ * binds a {@link NetworkBinding} to a magic, and {@code serve()} dispatches each inbound
+ * connection to whichever bound magic its handshake proposal actually offers (see {@code
+ * dispatchMagic}), not to whichever port it happened to dial. bean already refuses a foreign magic
+ * with {@code MsgRefuse(VersionMismatch)}; this adds TOLERANCE for a peer that lands on the "wrong"
+ * port, and the option of one shared port later — it is not a misrouting fix, and a peer naming
+ * neither the primary nor a bound secondary is refused exactly as a single-network listener
+ * refuses today.
+ *
+ * <p><b>This is deliberately DARK:</b> {@code addNetwork} is never called from {@code
+ * FullNodeMain}, {@code NodeConfig}, or any CLI flag. One listener per network stays the default,
+ * for one honest reason: the PRE-handshake accept surface — the global {@link #connectionSlots}
+ * semaphore, the per-IP cap, and the handshake deadline — is necessarily spent before a
+ * connection's proposal reveals which magic it wants, so on a shared port that surface is shared
+ * across every network the listener answers. A connection flood against one network then degrades
+ * every sibling network's ability to even START a handshake, no matter how tightly {@link
+ * NetworkBinding#maxServing} sub-budgets what happens AFTER a magic is known. Collapsing to one
+ * shared port is therefore an explicit operator decision with a real cost, never a default and
+ * never something inferred from config.
  */
 public final class RelayServer implements AutoCloseable, LoadSheddable {
 
