@@ -296,6 +296,30 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
   }
 
   /**
+   * Vote-time entry point: phase-1-validate a closure the Leios producer is about to vote on,
+   * against the announcing RB's live UTxO base.
+   *
+   * <p><b>Deliberately bypasses {@link #foldMemo} in both directions</b> — it neither reads nor
+   * writes it:
+   *
+   * <ul>
+   *   <li>reading it would serve a verdict computed for the fold-sink pairing's own reason (the σ
+   *       sink must not re-validate against a base its sibling UTxO fold already advanced) to a
+   *       caller with an entirely different base and timing, which is simply the wrong answer;
+   *   <li>writing it would put a vote-time verdict into fold-routing state that {@link
+   *       #rollbackTo} governs for the certified-fold cascade (BEAN-AR-20260818-18) and that a
+   *       stale entry can bypass a park under {@link Mode#ENFORCE} (BEAN-AR-20260818-32) — a hazard
+   *       this new caller has no business introducing.
+   * </ul>
+   *
+   * <p>So this always recomputes, via {@link #computeVerdict}, same as a memo miss would.
+   */
+  public EbFoldingBlockSink.Verdict validateForVote(
+      long announceSlot, byte[] ebHash, List<byte[]> closure) {
+    return computeVerdict(announceSlot, ebHash, closure);
+  }
+
+  /**
    * Fork the live base and phase-1-validate the closure in EB order (the {@code applyEb} sequential
    * apply). A decodable tx that fails a ledger rule is the M9.2 threat → a non-FOLD verdict. An
    * undecodable entry is skipped only in the explicit synthetic profile; it fails a ledger-bearing

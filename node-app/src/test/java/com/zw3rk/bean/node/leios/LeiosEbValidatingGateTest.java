@@ -35,6 +35,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -253,6 +254,53 @@ final class LeiosEbValidatingGateTest {
           EbFoldingBlockSink.Verdict.Decision.FOLD,
           second.decision(),
           "the σ sink reads the cached verdict, not a re-validation against the advanced base");
+    }
+  }
+
+  // ---- validateForVote: the vote-time entry point never touches the memo ----
+
+  @Test
+  void validateForVoteFoldsAValidClosureAndLeavesTheMemoEmpty(@TempDir Path dir) throws Exception {
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    byte[] inAddr = enterprise(Blake2b.hash224(vkey));
+    byte[] seedInput = filled(32, 0xAB);
+    byte[] tx = spend(vkey, seedInput, 0, inAddr, 1_000_000, 170_000);
+
+    try (LsmUtxoStore store = settledWith(dir, seedInput, inAddr, 1_170_000)) {
+      LedgerHandle base = LedgerHandle.base(store);
+      LeiosEbValidatingGate gate =
+          new LeiosEbValidatingGate(() -> base, LeiosEbValidatingGate.Mode.MONITOR);
+
+      EbFoldingBlockSink.Verdict v = gate.validateForVote(EB_SLOT, EB_HASH, List.of(tx));
+      assertEquals(EbFoldingBlockSink.Verdict.Decision.FOLD, v.decision(), "valid closure folds");
+      assertEquals(
+          0,
+          gate.memoSizeForTest(),
+          "validateForVote is fold-routing state's competitor, not its writer: it must never"
+              + " populate the memo");
+    }
+  }
+
+  @Test
+  void validateForVoteRecomputesRatherThanTrustingAStaleMemoEntry(@TempDir Path dir)
+      throws Exception {
+    try (LsmUtxoStore store = settledWith(dir, filled(32, 0xAB), filled(29, 0x22), 9)) {
+      LedgerHandle base = LedgerHandle.base(store);
+      LeiosEbValidatingGate gate =
+          new LeiosEbValidatingGate(() -> base, LeiosEbValidatingGate.Mode.MONITOR);
+
+      // Plant a FOLD verdict for this exact EB hash, as the sibling sigma sink's consultation
+      // would. validateForVote must not consult the fold-routing memo for ANY reason (AR-18's
+      // rollback window, AR-32's park-bypass) — it recomputes fresh every time.
+      gate.memoiseForTest(HexFormat.of().formatHex(EB_HASH), EB_SLOT);
+
+      EbFoldingBlockSink.Verdict v =
+          gate.validateForVote(EB_SLOT, EB_HASH, List.of(doubleSpendTx()));
+      assertEquals(
+          EbFoldingBlockSink.Verdict.Decision.BODY_ONLY,
+          v.decision(),
+          "an invalid closure recomputes to BODY_ONLY even with a memoised FOLD present for the"
+              + " same EB hash");
     }
   }
 
