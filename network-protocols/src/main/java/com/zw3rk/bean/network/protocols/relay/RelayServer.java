@@ -216,6 +216,12 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   // a test). Volatile-immutable reference, not mutable global state.
   private volatile ProtocolViolationLog violations = ProtocolViolationLog.shared();
 
+  // The tx-ingest registry each served TxSubmission2Server responder registers its session with
+  // (A2.2 of the de-static plan). Defaults to the process-wide registry; a caller can swap it (e.g.
+  // to share one registry across several co-resident servers, or a private one in a test).
+  // Volatile-immutable reference, not mutable global state — mirrors `violations` above.
+  private volatile TxIngestActivity ingest = TxIngestActivity.shared();
+
   /**
    * #131: advertise PeerSharing + serve the responder, sharing up to {@code n} of {@code
    * peerSource}'s peers. The caller is responsible for the PS-1 public-only filter on what it
@@ -232,6 +238,15 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
    */
   public void violationLog(ProtocolViolationLog violations) {
     this.violations = violations;
+  }
+
+  /**
+   * Route each served TxSubmission2 session through {@code ingest} instead of {@link
+   * TxIngestActivity#shared()}. The default is {@code shared()}; the node passes its own registry
+   * so tx-ingest liveness aggregates across every server.
+   */
+  public void ingestActivity(TxIngestActivity ingest) {
+    this.ingest = ingest;
   }
 
   /** Shorten the handshake read timeout (ms) — package-private, for tests. */
@@ -797,6 +812,9 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         // this
         // peer through the same sink (the owner directive: adversary actions attributable).
         final ProtocolViolationLog vlog = this.violations;
+        // Captured once per connection so the served TxSubmission2 responder registers its session
+        // with the same registry every scrape reads (A2.2 of the de-static plan).
+        final TxIngestActivity ingest = this.ingest;
         Thread chainSync =
             startResponder(
                 liveMux,
@@ -834,6 +852,8 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                             txConsumer,
                             peer,
                             vlog,
+                            ingest,
+                            TxSubmission2Server.IdlePolicy.defaults(),
                             // BEAN-AR-20260818-17: the class documents onDead as the owner's
                             // decision point, and this site left it unwired — so a conviction
                             // removed an ingest source with no trace but a stderr line. This is an
@@ -841,7 +861,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                             // restart anything (restarting a session judged dead is how a
                             // conviction loop starts). We record it, so the loss is attributable
                             // instead of looking like ordinary churn.
-                            TxIngestActivity.shared()::recordConviction)
+                            ingest::recordConviction)
                         ::run);
         // #131: honour the PeerSharingEnabled advertisement — serve the responder so a peer can
         // query our public peers (and we stay a valid peer-sharing source, not a dead protocol).
