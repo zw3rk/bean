@@ -72,6 +72,11 @@ final class HttpSignerAggregatorClient implements SignerAggregatorClient {
   }
 
   @Override
+  public RegistrationRound registeredSigners(long epoch) throws IOException {
+    return RegistrationRound.parse(getJson("/signers/registered/" + epoch));
+  }
+
+  @Override
   public void registerSigner(String jsonBody) throws IOException {
     HttpResponse<String> r = post("/register-signer", jsonBody);
     if (r.statusCode() != 201) {

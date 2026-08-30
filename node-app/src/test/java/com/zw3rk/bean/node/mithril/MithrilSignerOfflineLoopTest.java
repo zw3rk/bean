@@ -134,6 +134,15 @@ final class MithrilSignerOfflineLoopTest {
       this.signaturesBody = jsonBody;
       return SignatureOutcome.ACCEPTED;
     }
+
+    @Override
+    public RegistrationRound registeredSigners(long epoch) {
+      // Never consulted here: this gate drives the loop with a hand-shaped SignerContext (not
+      // LiveSignerContext), so registeredSignerSet is supplied directly by the test, not sourced
+      // from the aggregator.
+      throw new UnsupportedOperationException(
+          "the offline closed-loop gate never calls registeredSigners");
+    }
   }
 
   @Test

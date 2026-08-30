@@ -148,6 +148,21 @@ final class MithrilSignerLiveWiringTest {
       }
       return Optional.ofNullable(certMessage);
     }
+
+    // Wired up in the Step 2 retrieval-epoch fix (aggregatorFor sets this for the tests that reach
+    // signing); the tests that only exercise registration never populate or consult it.
+    RegistrationRound registeredRound;
+
+    @Override
+    public RegistrationRound registeredSigners(long epoch) throws IOException {
+      if (fail) {
+        throw new IOException("aggregator down");
+      }
+      if (registeredRound == null || registeredRound.registeredAt() != epoch) {
+        throw new IOException("no registered round recorded for epoch " + epoch);
+      }
+      return registeredRound;
+    }
   }
 
   /** A pool's forge material (the same block-production keys the signer reuses). */

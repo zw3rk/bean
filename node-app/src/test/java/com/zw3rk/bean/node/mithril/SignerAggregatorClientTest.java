@@ -21,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -93,5 +95,39 @@ final class SignerAggregatorClientTest {
     assertTrue(f.signs("CardanoDatabase"), "CardanoDatabase is advertised");
     assertTrue(f.signs("MithrilStakeDistribution"));
     assertFalse(f.signs("CardanoStakeDistribution"), "not advertised here");
+  }
+
+  /**
+   * {@code GET /signers/registered/{epoch}} — a real mainnet round, captured live 2026-08-30
+   * ({@code lode/plan} Mithril-signing repair, Step 0: {@code
+   * node-app/src/test/resources/mithril/live-652/reg651.json}). Round 651's {@code registered_at}/
+   * {@code signing_at} come straight off the wire (the aggregator states the two-epoch warm-up
+   * itself — {@code signing_at == registered_at + 2}), and its {@code registrations} carry {@code
+   * party_id}+{@code stake} only (no verification key — that lives in {@code /epoch-settings}).
+   */
+  @Test
+  void registeredSigners_parsesRoundFixture() throws IOException {
+    SignerAggregatorClient.RegistrationRound round =
+        SignerAggregatorClient.RegistrationRound.parse(
+            DiagnosticsJson.parse(new String(resource("live-652/reg651.json"), StandardCharsets.UTF_8)));
+    assertEquals(651L, round.registeredAt());
+    assertEquals(653L, round.signingAt());
+    assertEquals(239, round.registrations().size());
+    long ourStake =
+        round.registrations().stream()
+            .filter(r -> r.partyId().equals("pool1utqhj9g53a5cwg7tyd8neky7jvjlgzuf470adc0e69cp5uuquzx"))
+            .mapToLong(SignerAggregatorClient.Registration::stake)
+            .findFirst()
+            .orElseThrow();
+    assertEquals(1832884479677L, ourStake);
+  }
+
+  private static byte[] resource(String name) throws IOException {
+    try (var in = SignerAggregatorClientTest.class.getResourceAsStream("/mithril/" + name)) {
+      if (in == null) {
+        throw new IOException("missing test resource: /mithril/" + name);
+      }
+      return in.readAllBytes();
+    }
   }
 }
