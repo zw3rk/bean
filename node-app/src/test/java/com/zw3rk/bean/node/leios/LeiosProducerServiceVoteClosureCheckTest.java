@@ -232,4 +232,78 @@ final class LeiosProducerServiceVoteClosureCheckTest {
     assertTrue(status.contains("unavailable=0"), status);
     assertTrue(status.contains("avg-ms="), status);
   }
+
+  /** Records every {@code onMissClassified} reason, so ENFORCE's sweep label is checkable. */
+  private static final class RecordingAccounting implements LeiosVoteAccounting {
+    final List<String> missReasons = new CopyOnWriteArrayList<>();
+
+    @Override
+    public void onMissClassified(byte[] rbHash, String serviceReason) {
+      missReasons.add(serviceReason);
+    }
+  }
+
+  // ---- ENFORCE: the mode that actually withholds a vote ----------------------
+
+  @Test
+  void enforceInvalidCastsNoVoteChecksOnceAndSweepClassifiesClosureInvalid() {
+    Harness h = new Harness();
+    RecordingAccounting recorder = new RecordingAccounting();
+    h.svc.setVoteAccounting(recorder);
+    FixedCheck check =
+        new FixedCheck(
+            LeiosVoteClosureCheck.Mode.ENFORCE,
+            LeiosVoteClosureCheck.Outcome.invalid("bad-witness"));
+    h.svc.setVoteClosureCheck(check);
+    byte[] rbHash = rb(6);
+    h.announceWithClosure(rbHash, 6000);
+    h.tip = Optional.of(rbHash);
+
+    h.svc.onVoteTick(6003); // inside the window — ENFORCE refuses before the seat gate
+    assertEquals(0, h.diffused.size(), "ENFORCE withholds the vote on an INVALID outcome");
+    assertEquals(1, check.calls.get(), "checked exactly once");
+
+    h.svc.onVoteTick(6005); // re-tick inside the window must not re-check or vote
+    assertEquals(0, h.diffused.size());
+    assertEquals(1, check.calls.get(), "cached — never re-run");
+
+    h.svc.onVoteTick(6008); // the window closes (deadline = 6007)
+    assertEquals(0, h.diffused.size(), "still no vote after the window closed");
+    assertTrue(
+        recorder.missReasons.contains("closure-invalid"),
+        "the sweep must name the real gate: " + recorder.missReasons);
+  }
+
+  @Test
+  void enforceValidVotesNormally() {
+    Harness h = new Harness();
+    FixedCheck check =
+        new FixedCheck(
+            LeiosVoteClosureCheck.Mode.ENFORCE, LeiosVoteClosureCheck.Outcome.VALID_OUTCOME);
+    h.svc.setVoteClosureCheck(check);
+    byte[] rbHash = rb(7);
+    h.announceWithClosure(rbHash, 7000);
+    h.tip = Optional.of(rbHash);
+
+    h.svc.onForgeTick(7003);
+    assertEquals(1, h.diffused.size(), "ENFORCE + VALID casts the vote normally");
+    assertEquals(1, check.calls.get());
+  }
+
+  @Test
+  void enforceUnavailableFailsClosed() {
+    Harness h = new Harness();
+    FixedCheck check =
+        new FixedCheck(
+            LeiosVoteClosureCheck.Mode.ENFORCE,
+            LeiosVoteClosureCheck.Outcome.unavailable("no bytes"));
+    h.svc.setVoteClosureCheck(check);
+    byte[] rbHash = rb(8);
+    h.announceWithClosure(rbHash, 8000);
+    h.tip = Optional.of(rbHash);
+
+    h.svc.onForgeTick(8003);
+    assertEquals(0, h.diffused.size(), "ENFORCE + UNAVAILABLE fails closed — no vote");
+    assertEquals(1, check.calls.get());
+  }
 }

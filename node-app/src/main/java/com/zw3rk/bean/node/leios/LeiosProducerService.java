@@ -2296,6 +2296,10 @@ public final class LeiosProducerService {
                   // counters (which they drowned live) and off the first-3 diagnostics budget.
                   skipExpiredBacklog.incrementAndGet();
                   voteAccounting.onMissClassified(ctx.rbHash, "expired-backlog");
+                } else if (ctx.closureInvalidObserved) {
+                  // ENFORCE refused this window before the seat gate ever ran — name that gate,
+                  // never mislabel it as no-local-seat.
+                  voteAccounting.onMissClassified(ctx.rbHash, "closure-invalid");
                 } else if (ctx.noLocalSeatObserved) {
                   // WP8: every earlier gate passed — name the REAL gate, never mislabel it as a
                   // tip miss.
@@ -2689,6 +2693,22 @@ public final class LeiosProducerService {
       return; // the announced EB's txs are not all here yet (AcquiredEbTxs pending)
     }
     ctx.sawClosureInWindow = true; // WP5: the closure gate passed in-window too
+    // Owner-gated ENFORCE: the closure is in hand (we just confirmed it above), so this is the
+    // earliest point the check CAN run, and it must run before the seat gate below — a window
+    // this refuses must never be mislabelled no-local-seat by the sweep.
+    LeiosVoteClosureCheck enforceCheck = voteClosureCheck;
+    if (enforceCheck != null && enforceCheck.mode() == LeiosVoteClosureCheck.Mode.ENFORCE) {
+      LeiosVoteClosureCheck.Outcome outcome = closureCheckOnce(ctx);
+      if (outcome == null) {
+        return; // another thread's check is in flight — decide again next tick
+      }
+      if (outcome.status() != LeiosVoteClosureCheck.Status.VALID) {
+        // Fail closed: not casting is recoverable (another honest seat still votes), helping
+        // certify an invalid EB is not.
+        ctx.closureInvalidObserved = true;
+        return;
+      }
+    }
     // Classification only — an unlocked read is enough to say "bean holds no seat anywhere", and
     // the authoritative seat lookup happens per pool under the lock below.
     CommitteeState observed = committeeState;
