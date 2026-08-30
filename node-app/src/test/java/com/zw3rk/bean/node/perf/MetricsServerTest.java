@@ -63,7 +63,8 @@ final class MetricsServerTest {
           text.contains("bean_txsub2_ingest_offers_total{peer=\"in/20.0.0.11:3000\"} 0"), text);
       wedged.noteOffer(4);
       String fed = MetricsServer.renderPrometheus(sample());
-      assertTrue(fed.contains("bean_txsub2_ingest_offers_total{peer=\"in/20.0.0.11:3000\"} 1"), fed);
+      assertTrue(
+          fed.contains("bean_txsub2_ingest_offers_total{peer=\"in/20.0.0.11:3000\"} 1"), fed);
       assertTrue(fed.contains("bean_txsub2_ingest_txids_total{peer=\"in/20.0.0.11:3000\"} 4"), fed);
     }
     // A closed session leaves no stale series behind.
@@ -73,9 +74,10 @@ final class MetricsServerTest {
   /**
    * BEAN-ADR-20260817-09 (negative). A dead ingest subsystem must report a value, not disappear.
    * {@code TxSubmission2Server.run} deregisters its session on EVERY exit path, including the two
-   * silent ones, so with the family rendered only when the registry is non-empty, total ingest death
-   * produced no series at all — {@code max(bean_txsub2_ingest_idle_seconds)} is then "no data", the
-   * dashboard reads clean, and no alert can fire. Absence must never be the encoding of failure.
+   * silent ones, so with the family rendered only when the registry is non-empty, total ingest
+   * death produced no series at all — {@code max(bean_txsub2_ingest_idle_seconds)} is then "no
+   * data", the dashboard reads clean, and no alert can fire. Absence must never be the encoding of
+   * failure.
    */
   @Test
   void deadIngestReportsZeroSessionsRatherThanVanishingFromTheExposition() {
@@ -91,10 +93,10 @@ final class MetricsServerTest {
   }
 
   /**
-   * BEAN-ADR-20260817-22 (negative). Once sessions are labelled by something stable across a redial,
-   * two connections from one peer share a label — and one line per session would then put a
-   * DUPLICATE label set in a single scrape, which Prometheus rejects outright. They must aggregate to
-   * one series carrying the worst idle age and the summed counters.
+   * BEAN-ADR-20260817-22 (negative). Once sessions are labelled by something stable across a
+   * redial, two connections from one peer share a label — and one line per session would then put a
+   * DUPLICATE label set in a single scrape, which Prometheus rejects outright. They must aggregate
+   * to one series carrying the worst idle age and the summed counters.
    */
   @Test
   void severalSessionsSharingALabelCollapseIntoOneSeries() {
@@ -116,13 +118,14 @@ final class MetricsServerTest {
 
   /**
    * BEAN-ADR-20260817-09, over a private registry so the values are exact. The state after a wedge
-   * has been recovered by collapsing the bearer — no live session, but work and a termination in the
-   * past — must render as numbers an alert can evaluate, not as an empty query result.
+   * has been recovered by collapsing the bearer — no live session, but work and a termination in
+   * the past — must render as numbers an alert can evaluate, not as an empty query result.
    */
   @Test
   void aRecoveredWedgeRendersAsNumbersNotAsAnAbsentFamily() {
     TxIngestActivity ingest = new TxIngestActivity(System::nanoTime);
-    TxIngestActivity.Session session = ingest.open("inbound:/20.0.0.11:51234", "inbound:/20.0.0.11");
+    TxIngestActivity.Session session =
+        ingest.open("inbound:/20.0.0.11:51234", "inbound:/20.0.0.11");
     session.noteOffer(4);
     session.close();
 
@@ -259,6 +262,37 @@ final class MetricsServerTest {
       assertTrue(
           server.boundAddress().getAddress().isLoopbackAddress(),
           "a blank bind host is 'unset', not 'all interfaces': " + server.boundAddress());
+    }
+  }
+
+  @Test
+  void servesFromAnExplicitTxIngestRegistryNotShared() throws Exception {
+    // A2.1 of the de-static plan: the canonical constructor gains an explicit TxIngestActivity
+    // parameter, so a caller (this test, or in production a future multi-registry composition
+    // root) can wire a private registry instead of always reading TxIngestActivity.shared(). A
+    // session opened only on the PRIVATE registry must appear; a session opened only on shared()
+    // must not leak into a server wired to the private one.
+    TxIngestActivity privateRegistry = new TxIngestActivity(System::nanoTime);
+    try (TxIngestActivity.Session privateSession = privateRegistry.open("private-peer-a2-1");
+        TxIngestActivity.Session sharedSession =
+            TxIngestActivity.shared().open("shared-peer-a2-1");
+        MetricsServer server =
+            new MetricsServer(0, null, MetricsServerTest::sample, privateRegistry);
+        HttpClient client = HttpClient.newHttpClient()) {
+      server.start();
+      HttpResponse<String> resp =
+          client.send(
+              HttpRequest.newBuilder(URI.create("http://localhost:" + server.port() + "/metrics"))
+                  .build(),
+              HttpResponse.BodyHandlers.ofString());
+      assertEquals(200, resp.statusCode());
+      assertTrue(
+          resp.body().contains("bean_txsub2_ingest_idle_seconds{peer=\"private-peer-a2-1\"}"),
+          resp.body());
+      assertFalse(
+          resp.body().contains("shared-peer-a2-1"),
+          "a server wired to a private registry must not render shared()'s sessions: "
+              + resp.body());
     }
   }
 

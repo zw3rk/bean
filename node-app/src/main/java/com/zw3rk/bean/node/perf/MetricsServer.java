@@ -17,8 +17,8 @@
 package com.zw3rk.bean.node.perf;
 
 import com.sun.net.httpserver.HttpServer;
-import com.zw3rk.bean.node.perf.LiveMetrics.Snapshot;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
+import com.zw3rk.bean.node.perf.LiveMetrics.Snapshot;
 import com.zw3rk.bean.observability.Cdf;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -45,6 +45,9 @@ public final class MetricsServer implements AutoCloseable {
 
   private final HttpServer server;
 
+  /** The tx-ingest registry this server's {@code /metrics} handler renders from. */
+  private final TxIngestActivity ingest;
+
   /**
    * Bind {@code /metrics} on <b>loopback only</b> — the safe default (A-MED-19). This endpoint is
    * unauthenticated telemetry (tip, adoption/propagation CDFs, per-peer ingest liveness), and it
@@ -59,7 +62,10 @@ public final class MetricsServer implements AutoCloseable {
   }
 
   /**
-   * As {@link #MetricsServer(int, Supplier)}, with an explicit bind interface.
+   * As {@link #MetricsServer(int, Supplier)}, with an explicit bind interface. Renders from {@link
+   * TxIngestActivity#shared()} — use {@link #MetricsServer(int, String, Supplier,
+   * TxIngestActivity)} to wire a private registry (the test seam; every production call site wants
+   * {@code shared()}).
    *
    * @param bindHost the interface to bind — null/blank ⇒ loopback only (the default); otherwise the
    *     operator's explicit off-box opt-in (e.g. a private-vSwitch address, or {@code 0.0.0.0} for
@@ -67,6 +73,18 @@ public final class MetricsServer implements AutoCloseable {
    *     #endpoint()}) rather than a hardcoded {@code localhost}.
    */
   public MetricsServer(int port, String bindHost, Supplier<Snapshot> snapshot) throws IOException {
+    this(port, bindHost, snapshot, TxIngestActivity.shared());
+  }
+
+  /**
+   * As {@link #MetricsServer(int, String, Supplier)}, with an explicit tx-ingest registry (A2.1 of
+   * the de-static plan) — so a caller wiring several co-resident registries (or a test) is not
+   * forced through the process-wide {@link TxIngestActivity#shared()} singleton.
+   */
+  public MetricsServer(
+      int port, String bindHost, Supplier<Snapshot> snapshot, TxIngestActivity ingest)
+      throws IOException {
+    this.ingest = ingest;
     server =
         HttpServer.create(
             bindHost == null || bindHost.isBlank()
@@ -80,7 +98,7 @@ public final class MetricsServer implements AutoCloseable {
           // (best-effort) rather than abandoning the connection open — else a scraper blocks until
           // its own timeout on every scrape.
           try {
-            byte[] body = renderPrometheus(snapshot.get()).getBytes(StandardCharsets.UTF_8);
+            byte[] body = renderPrometheus(snapshot.get(), ingest).getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "text/plain; version=0.0.4");
             exchange.sendResponseHeaders(200, body.length);
             try (OutputStream os = exchange.getResponseBody()) {
@@ -168,29 +186,29 @@ public final class MetricsServer implements AutoCloseable {
   /**
    * TxSubmission2 <b>ingest</b> ({@code tx.r}) liveness. This is the early warning the 2026-08-05
    * incident asked for: the producer took ZERO transactions for 50.5 h because every peer's ingest
-   * responder was parked, and nothing on the node said so. An idle age climbing without bound on one
-   * peer while the others stay near zero IS the wedge; alert on {@code
+   * responder was parked, and nothing on the node said so. An idle age climbing without bound on
+   * one peer while the others stay near zero IS the wedge; alert on {@code
    * max(bean_txsub2_ingest_idle_seconds)}.
    *
    * <p><b>Every family here is emitted unconditionally</b>, including with no session live at all
    * (BEAN-ADR-20260817-09). A registry-derived metric that is only rendered when the registry is
    * non-empty disappears at exactly the moment the subsystem it watches dies: a responder that dies
    * deregisters itself on every exit path of {@code TxSubmission2Server.run}, including the silent
-   * ones, so total ingest death used to produce no series at all. {@code max(...)} over no series is
-   * <em>no data</em>, not a high value — the dashboard reads clean and no alert can fire. The
+   * ones, so total ingest death used to produce no series at all. {@code max(...)} over no series
+   * is <em>no data</em>, not a high value — the dashboard reads clean and no alert can fire. The
    * alertable statements are therefore {@code bean_txsub2_ingest_sessions == 0} (ingest is gone),
    * {@code rate(bean_txsub2_ingest_sessions_closed_total) > 0} with a flat session count (ingest is
-   * churning — each redial presents a fresh session whose own counters restart at zero, which is why
-   * no per-session series can show this), and {@code rate(bean_txsub2_ingest_offers_all_total) == 0}
-   * (ingest is delivering nothing, stated positively rather than as an empty query).
+   * churning — each redial presents a fresh session whose own counters restart at zero, which is
+   * why no per-session series can show this), and {@code rate(bean_txsub2_ingest_offers_all_total)
+   * == 0} (ingest is delivering nothing, stated positively rather than as an empty query).
    *
    * <p>The per-peer families are labelled by the session's bounded-cardinality {@link
    * TxIngestActivity.Sample#label()}, not by its full connection identity, and several sessions
    * sharing a label are AGGREGATED into one series — worst (largest) idle age, summed counters.
-   * Emitting one line per session would put duplicate label sets in a single scrape, which is a hard
-   * parse error, and per-connection labels would grow without bound (BEAN-ADR-20260817-22). The full
-   * per-connection detail stays in {@link TxIngestActivity#describe()}, which the operator log
-   * prints.
+   * Emitting one line per session would put duplicate label sets in a single scrape, which is a
+   * hard parse error, and per-connection labels would grow without bound (BEAN-ADR-20260817-22).
+   * The full per-connection detail stays in {@link TxIngestActivity#describe()}, which the operator
+   * log prints.
    */
   private static void txIngest(StringBuilder b, TxIngestActivity ingest) {
     TxIngestActivity.Totals totals = ingest.totals();
@@ -266,7 +284,12 @@ public final class MetricsServer implements AutoCloseable {
   }
 
   private static void labelled(StringBuilder b, String name, String peer, long v) {
-    b.append(name).append("{peer=\"").append(escapeLabel(peer)).append("\"} ").append(v).append('\n');
+    b.append(name)
+        .append("{peer=\"")
+        .append(escapeLabel(peer))
+        .append("\"} ")
+        .append(v)
+        .append('\n');
   }
 
   /** Prometheus label values escape backslash, double quote and newline — and nothing else. */
