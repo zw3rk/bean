@@ -382,8 +382,14 @@ public final class MultiForkUtxoSink implements BlockSink {
     return found;
   }
 
-  /** The selected fork's current handle (the live view this sink publishes). */
-  public LedgerHandle selectedHandle() {
+  /**
+   * The selected fork's current handle (the live view this sink publishes).
+   *
+   * <p>Synchronized because the Leios vote pulse now reads this off the follow thread (alongside
+   * Gate B, its original caller); {@link MultiForkUtxo} is single-writer with no internal
+   * synchronization of its own, so every reader crossing threads must go through this monitor.
+   */
+  public synchronized LedgerHandle selectedHandle() {
     return forks.selected();
   }
 
