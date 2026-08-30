@@ -614,6 +614,12 @@ public final class LeiosVoteLedger
     } else if (row.closureHeld && row.closureAtSlot != UNSET && row.closureAtSlot > deadline) {
       reason = MissReason.TOO_LATE_CLOSURE;
       votable = true;
+    } else if (!row.closureHeld && isChainMovedPast(row.svcReason)) {
+      // The tip never announced (or moved past before closure+tip aligned) AND the closure never
+      // showed up — the moved-past spec-exclusion takes priority over the closure-missing
+      // classification below: this window was never actionable regardless of the closure's fate.
+      reason = MissReason.CHAIN_MOVED_PAST;
+      votable = false;
     } else if (!row.closureHeld && row.ladderExhausted) {
       reason = MissReason.NO_CLOSURE_LADDER_EXHAUSTED;
       votable = true;

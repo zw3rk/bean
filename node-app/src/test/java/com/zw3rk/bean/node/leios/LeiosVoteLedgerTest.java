@@ -282,6 +282,30 @@ final class LeiosVoteLedgerTest {
   }
 
   @Test
+  void noClosureWithTipNeverAnnouncer_classifiesChainMovedPast() {
+    // A window whose tip NEVER matched the announcer is spec-excluded (ChainTipDoesNotAnnounce),
+    // regardless of whether a closure ever showed up — classification order must test the
+    // moved-past gate BEFORE the closure-missing branches, or a legitimate non-vote is
+    // misclassified as an actionable NO_CLOSURE_TIMEOUT.
+    Harness h = new Harness();
+    byte[] rbHash = rb(32);
+    h.ledger.onSlot(100);
+    h.ledger.onAnnouncement(rbHash, eb(32), 100);
+    h.ledger.onMissClassified(rbHash, "tip-not-announcer");
+    // The closure never arrives — an unresolved no-closure row is held for the full salvage
+    // grace (same as the NO_CLOSURE_TIMEOUT case) before it finalizes.
+    long lastHeld = 100 + 8 + LeiosVoteLedger.LATE_CLOSURE_GRACE_SLOTS - 1;
+    h.ledger.onSlot(lastHeld);
+    assertEquals(List.of(), h.rows, "still inside the salvage grace — held");
+    h.ledger.onSlot(lastHeld + 1);
+
+    String[] row = h.onlyRowFor(rbHash);
+    assertEquals("CHAIN_MOVED_PAST", row[MISS_REASON]);
+    assertEquals("false", row[VOTABLE], "a spec-prescribed non-vote never dilutes the metric");
+    assertTrue(row[DETAIL].contains("tip-not-announcer"), row[DETAIL]);
+  }
+
+  @Test
   void unknownRbSightingSurvivingTheGraceWritesOneRowPerRb() {
     // A peer vote can RACE bean's own announcement observation by seconds (5/11 audited
     // UNKNOWN_RB rows were such phantoms) — a sighting is buffered for a short grace and only a
