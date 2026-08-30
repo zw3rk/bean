@@ -110,8 +110,11 @@ public final class LeiosClosurePuller implements AutoCloseable {
    * engages. The budget: the offer arrives ≈ the announce slot {@code aw}; the vote window is
    * {@code [aw+3, aw+7]} (1 s slots), so a 2 s defer still leaves the first three ladder rungs
    * (+0/+1/+2 s ⇒ dials at ≈ aw+2/aw+3/aw+4) inside the window with ≥1.5 s margin each.
+   *
+   * <p>Operator-tunable: {@code LeiosEbFollower} reads {@code
+   * -Dcardano.bean.leios.closure.deferMillis} for the production puller, falling back to this
+   * default on a missing/malformed value (see {@code LeiosEbFollower#resolveDeferMillis}).
    */
-  // CLAUDE: tune
   static final long DEFER_MILLIS = 2_000;
 
   /**
@@ -119,6 +122,11 @@ public final class LeiosClosurePuller implements AutoCloseable {
    * three can still make the vote window (see {@link #DEFER_MILLIS}); +5 s is marginal (≈ aw+7, the
    * deadline slot itself); +15/+30 s salvage certify-at-child (the cert gap is &gt;10 slots) + fold
    * + serve. After the last rung the puller gives up — never unbounded.
+   *
+   * <p>Operator-tunable: {@code LeiosEbFollower} reads {@code
+   * -Dcardano.bean.leios.closure.rungsMillis} (a comma list) for the production puller, falling
+   * back to this default on a missing/malformed value (see {@code
+   * LeiosEbFollower#resolveRungOffsetsMillis}).
    */
   static final long[] RUNG_OFFSETS_MILLIS = {0, 1_000, 2_000, 5_000, 15_000, 30_000};
 

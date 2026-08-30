@@ -71,6 +71,25 @@ public final class LeiosEbFollower {
   private static final long RECONNECT_BACKOFF_MILLIS = 5_000;
 
   /**
+   * Operator override for the closure ladder's defer-then-pull wait ({@link
+   * LeiosClosurePuller#DEFER_MILLIS}). Follows the {@code -Dcardano.bean.leios.*} convention (see
+   * {@code LeiosClosureSourceResolver}); parsed leniently by {@link #resolveDeferMillis(String)} —
+   * a missing or malformed value keeps the documented default, never throws.
+   */
+  public static final String CLOSURE_DEFER_MILLIS_PROPERTY =
+      "cardano.bean.leios.closure.deferMillis";
+
+  /**
+   * Operator override for the closure ladder's rung offsets ({@link
+   * LeiosClosurePuller#RUNG_OFFSETS_MILLIS}): a comma-separated list of millisecond offsets,
+   * parsed leniently by {@link #resolveRungOffsetsMillis(String)} — each entry independently, a
+   * malformed entry is skipped (mirrors {@code LeiosClosureSourceResolver#parse}), and an
+   * empty/entirely-invalid list keeps the documented default.
+   */
+  public static final String CLOSURE_RUNGS_MILLIS_PROPERTY =
+      "cardano.bean.leios.closure.rungsMillis";
+
+  /**
    * Application-level inactivity deadline for the standing notify stream. The keepalive detects a
    * DEAD connection (probe fails → {@code mux.close()}), but the failure measured live on musashi
    * (2026-08-22, thread {@code leios-eb-fetch} parked forever in {@code MuxChannel.receiveItem})
@@ -223,7 +242,10 @@ public final class LeiosEbFollower {
                         replyTimeoutNanos),
                 attemptObserver),
             store,
-            running)) {
+            running,
+            resolveDeferMillis(),
+            resolveRungOffsetsMillis(),
+            LeiosClosurePuller.MAX_CONCURRENT_PULLS)) {
       puller.setListener(listener);
       pullerReady.accept(puller);
       while (running.getAsBoolean()) {
@@ -308,6 +330,71 @@ public final class LeiosEbFollower {
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
     }
+  }
+
+  /** Resolve the production puller's defer wait from the live system property. */
+  static long resolveDeferMillis() {
+    return resolveDeferMillis(System.getProperty(CLOSURE_DEFER_MILLIS_PROPERTY));
+  }
+
+  /**
+   * The testable form: a missing value, a non-numeric value, or a negative value all keep {@link
+   * LeiosClosurePuller#DEFER_MILLIS} — this feeds the production puller's construction, so a typo
+   * in an operator flag must cost the override, never the node. Zero IS a legitimate override
+   * (skip the defer entirely, matching {@link LeiosClosurePuller#escalate}'s own no-defer path).
+   */
+  static long resolveDeferMillis(String propertyValue) {
+    if (propertyValue != null) {
+      try {
+        long parsed = Long.parseLong(propertyValue.trim());
+        if (parsed >= 0) {
+          return parsed;
+        }
+      } catch (NumberFormatException malformed) {
+        // fall through to the default below
+      }
+    }
+    return LeiosClosurePuller.DEFER_MILLIS;
+  }
+
+  /** Resolve the production puller's rung ladder from the live system property. */
+  static long[] resolveRungOffsetsMillis() {
+    return resolveRungOffsetsMillis(System.getProperty(CLOSURE_RUNGS_MILLIS_PROPERTY));
+  }
+
+  /**
+   * The testable form: each comma-separated entry is parsed independently — a malformed or
+   * negative entry is SKIPPED (mirrors {@code LeiosClosureSourceResolver#parse}'s per-item
+   * leniency), so one typo costs one rung, never the override or the node. A missing property, or
+   * a value with no valid entries at all, keeps {@link LeiosClosurePuller#RUNG_OFFSETS_MILLIS}.
+   */
+  static long[] resolveRungOffsetsMillis(String propertyValue) {
+    if (propertyValue == null) {
+      return LeiosClosurePuller.RUNG_OFFSETS_MILLIS.clone();
+    }
+    java.util.List<Long> parsed = new java.util.ArrayList<>();
+    for (String part : propertyValue.split(",")) {
+      String trimmed = part.trim();
+      if (trimmed.isEmpty()) {
+        continue;
+      }
+      try {
+        long v = Long.parseLong(trimmed);
+        if (v >= 0) {
+          parsed.add(v);
+        }
+      } catch (NumberFormatException malformed) {
+        // skip this one rung — never let one typo cost the whole override
+      }
+    }
+    if (parsed.isEmpty()) {
+      return LeiosClosurePuller.RUNG_OFFSETS_MILLIS.clone();
+    }
+    long[] result = new long[parsed.size()];
+    for (int i = 0; i < result.length; i++) {
+      result[i] = parsed.get(i);
+    }
+    return result;
   }
 
   /**
