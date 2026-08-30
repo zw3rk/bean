@@ -23,8 +23,10 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.LongAdder;
 
 /**
  * The one canonical serializer + {@code block_body_hash} for a CIP-176 <b>non-segregated</b>
@@ -45,10 +47,9 @@ import java.util.Optional;
  *
  * <ul>
  *   <li><b>{@link Framing#DEFINITE}</b> — a definite-length array ({@code 0x99 <hi> <lo>} for 330
- *       txs). For magic-164 block 67555 (330 transactions) this yields a
- *       <b>66007</b>-byte preimage hashing to {@code 18246303…c47} — the value that block's header
- *       actually commits, and the framing the <b>progressing</b> chain (top block 67776, built on
- *       67555) accepts.
+ *       txs). For magic-164 block 67555 (330 transactions) this yields a <b>66007</b>-byte preimage
+ *       hashing to {@code 18246303…c47} — the value that block's header actually commits, and the
+ *       framing the <b>progressing</b> chain (top block 67776, built on 67555) accepts.
  *   <li><b>{@link Framing#ENCODE_SEQ}</b> — cardano-ledger's {@code encodeSeq} ({@code
  *       variableListLenEncoding}, {@code lengthThreshold = 23}): a <em>definite</em> array for ≤ 23
  *       transactions, else an <em>indefinite</em> array ({@code 0x9f … 0xff}). For 330 txs this is
@@ -59,14 +60,14 @@ import java.util.Optional;
  * {@code 0x9f} + break {@code 0xff} (2 bytes), for a &gt;23-tx block.
  *
  * <p><b>The convention is genuinely MIXED on the live chain — so VERIFY is ACCEPT-EITHER.</b> The
- * magic-164 chain carries <em>both</em> conventions at once: bean forges
- * <b>definite</b>-committed blocks, while the Haskell node forges <b>indefinite</b>-committed ones
- * (its {@code encodeSeq}/verbatim {@code MemoBytes} rule — {@code Dijkstra/BlockBody/Internal.hs}).
- * A single fixed framing therefore <em>cannot</em> verify the whole chain: canonicalising every
- * wire body to definite accepts bean's blocks (and definite-committed blocks reframed indefinite on
- * the wire, e.g. block 67555 → {@code 18246303…}) but rejects an indefinite-committed block whose
- * header commits the verbatim hash (e.g. block 66035 → {@code 510373…}), which definite
- * canonicalisation can never reproduce.
+ * magic-164 chain carries <em>both</em> conventions at once: bean forges <b>definite</b>-committed
+ * blocks, while the Haskell node forges <b>indefinite</b>-committed ones (its {@code
+ * encodeSeq}/verbatim {@code MemoBytes} rule — {@code Dijkstra/BlockBody/Internal.hs}). A single
+ * fixed framing therefore <em>cannot</em> verify the whole chain: canonicalising every wire body to
+ * definite accepts bean's blocks (and definite-committed blocks reframed indefinite on the wire,
+ * e.g. block 67555 → {@code 18246303…}) but rejects an indefinite-committed block whose header
+ * commits the verbatim hash (e.g. block 66035 → {@code 510373…}), which definite canonicalisation
+ * can never reproduce.
  *
  * <p>{@link #bodyHashMatches} is the DEFAULT verify: the committed header hash is valid iff it
  * equals {@code Blake2b256} of EITHER the <b>verbatim</b> received body OR the
@@ -95,11 +96,58 @@ import java.util.Optional;
  * ‖ Blake2b256(segmentᵢ) )} over separate witness segments — a different construction ({@link
  * BlockView#computedBodyHash()} branches on the shape).
  *
+ * <p><b>Heal telemetry (w35-readiness action 3).</b> prototype-2026w35 removed the on-arrival
+ * repair this heal mirrors upstream ({@code ouroboros-consensus} {@code 37ebad8}, "Undo the
+ * LeiosWibble"), so bean is now more lenient than the network it talks to. Both call sites that
+ * accept/emit the healed (definite-rewrite) framing — {@link #bodyHashMatches} (ingress) and {@link
+ * #bodyMatchingCommitment} (egress, via {@link BlockView#canonicalBareBlock}) — tick {@link
+ * #healFiredCount()} and log one INFO line through {@link #recordHeal} whenever the heal actually
+ * fires, so an operator can tell whether the class is still live post-rollout. Telemetry only: it
+ * never changes which bodies are accepted, rejected, or served.
+ *
  * <p>Reference: {@code lode/research/dijkstra/nonsegregated-bodyhash.md}.
  */
 public final class DijkstraNonSegregatedBody {
 
   private DijkstraNonSegregatedBody() {}
+
+  private static final System.Logger LOG =
+      System.getLogger(DijkstraNonSegregatedBody.class.getName());
+
+  /**
+   * How many times the definite-rewrite heal has fired (process-wide) — i.e. a received body did
+   * NOT hash to its committed framing verbatim, but the {@link Framing#DEFINITE} rewrite did. See
+   * {@link #recordHeal}. w35-readiness action 3: upstream removed the on-arrival "LeiosWibble"
+   * repair this heal mirrors ({@code ouroboros-consensus} {@code 37ebad8}, "Undo the LeiosWibble"),
+   * so bean is now more lenient than the network — this counter is how an operator learns whether
+   * the heal ever fires post-rollout. Telemetry only: never consulted by {@link #bodyHashMatches}
+   * or {@link #bodyMatchingCommitment} to decide anything.
+   */
+  private static final LongAdder HEAL_FIRED = new LongAdder();
+
+  /** Process-wide count of {@link #recordHeal} firings so far. Exposed for tests/telemetry. */
+  public static long healFiredCount() {
+    return HEAL_FIRED.sum();
+  }
+
+  /**
+   * Record one heal firing: {@code site} names the call site ({@code "verify"} for the ingress
+   * accept-either check in {@link #bodyHashMatches}, {@code "serve"} for the egress rewrite in
+   * {@link #bodyMatchingCommitment}), {@code committedHash} is the header's {@code block_body_hash}
+   * the healed body now matches. One counter tick, one INFO line — never a WARNING/ERROR, since the
+   * heal is (by design) a successful, expected accept, not a fault.
+   */
+  private static void recordHeal(String site, byte[] committedHash) {
+    HEAL_FIRED.increment();
+    LOG.log(
+        System.Logger.Level.INFO,
+        "LEIOS NONSEG BODY HEAL ("
+            + site
+            + "): a received body did not hash to its committed framing verbatim; the"
+            + " definite-tx-array rewrite matched block_body_hash="
+            + HexFormat.of().formatHex(committedHash)
+            + " (see DijkstraNonSegregatedBody javadoc — the w34/w35 mixed-convention class)");
+  }
 
   /** The number of top-level fields in a Dijkstra non-segregated {@code block_body} array. */
   public static final int BODY_FIELDS = 4;
@@ -270,8 +318,14 @@ public final class DijkstraNonSegregatedBody {
     byte[] definite = canonicalize(Framing.DEFINITE, wireBody);
     // Only meaningful if canonicalisation actually changed the framing; a byte-identical result is
     // already covered by the verbatim check above (and an unrecognised shape returns the input).
-    return !Arrays.equals(definite, wireBody)
-        && Arrays.equals(Blake2b.hash256(definite), committedHash); // (b) definite-rewrite
+    boolean healed =
+        !Arrays.equals(definite, wireBody)
+            && Arrays.equals(Blake2b.hash256(definite), committedHash); // (b) definite-rewrite
+    if (healed) {
+      // Telemetry only (w35-readiness action 3) — does not change the accept verdict above.
+      recordHeal("verify", committedHash);
+    }
+    return healed;
   }
 
   /**
@@ -294,11 +348,13 @@ public final class DijkstraNonSegregatedBody {
   public static byte[] bodyMatchingCommitment(byte[] wireBody, byte[] committedHash) {
     if (Arrays.equals(Blake2b.hash256(wireBody), committedHash)) {
       return wireBody; // verbatim already matches — preserve it (round-trip fidelity, 66035's
-                       // class)
+      // class)
     }
     byte[] definite = canonicalize(Framing.DEFINITE, wireBody);
     if (!Arrays.equals(definite, wireBody)
         && Arrays.equals(Blake2b.hash256(definite), committedHash)) {
+      // Telemetry only (w35-readiness action 3) — does not change which bytes are returned below.
+      recordHeal("serve", committedHash);
       return definite; // healed: the definite framing is what the header committed (67555's class)
     }
     return wireBody; // neither reconciles — leave untouched, fail closed
