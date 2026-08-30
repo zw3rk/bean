@@ -117,6 +117,46 @@ final class HandshakeServerTest {
     assertInstanceOf(HandshakeResult.Accepted.class, serverResult.get());
   }
 
+  /**
+   * PLAN B / step B1: {@code respond} is a two-line composition of {@code receiveProposal} then
+   * {@code decide}. Driving the two phases explicitly — as a future dispatching caller must, to
+   * inspect the proposal's magic before deciding which network binding answers it — must still
+   * produce the same accept as calling {@code respond} directly.
+   */
+  @Test
+  @Timeout(15)
+  void receiveProposalThenDecideComposesToAnAccept() throws IOException, InterruptedException {
+    connect();
+    AtomicReference<HandshakeResult> serverResult = new AtomicReference<>();
+    Thread server =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  var handshakeChannel = serverMux.responderChannel(MiniProtocolId.HANDSHAKE);
+                  var proposal =
+                      HandshakeServer.receiveProposal(
+                          handshakeChannel, HandshakeServer.DEFAULT_PROPOSAL_TIMEOUT_NANOS);
+                  serverResult.set(
+                      HandshakeServer.decide(
+                          handshakeChannel,
+                          proposal,
+                          MAGIC,
+                          Handshake.MIN_VERSION,
+                          HandshakeClient.MAX_VERSION,
+                          Handshake.PEER_SHARING_DISABLED));
+                });
+
+    HandshakeResult clientResult =
+        HandshakeClient.negotiate(clientMux.channel(MiniProtocolId.HANDSHAKE), MAGIC);
+    server.join();
+
+    HandshakeResult.Accepted accepted =
+        assertInstanceOf(HandshakeResult.Accepted.class, clientResult);
+    assertEquals(HandshakeClient.MAX_VERSION, accepted.version(), "highest common version");
+    assertEquals(MAGIC, accepted.data().networkMagic());
+    assertInstanceOf(HandshakeResult.Accepted.class, serverResult.get());
+  }
+
   @Test
   @Timeout(15)
   void refusesAMismatchedNetworkMagic() throws IOException, InterruptedException {

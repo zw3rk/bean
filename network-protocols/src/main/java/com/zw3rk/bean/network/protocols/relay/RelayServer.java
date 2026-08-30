@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.relay;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.ProtocolViolation;
@@ -27,8 +28,11 @@ import com.zw3rk.bean.network.protocols.Responders;
 import com.zw3rk.bean.network.protocols.Suppressing;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
+import com.zw3rk.bean.network.protocols.handshake.Handshake;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
+import com.zw3rk.bean.network.protocols.handshake.VersionData;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetchServer;
@@ -46,7 +50,9 @@ import java.io.PushbackInputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.NavigableMap;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
@@ -65,6 +71,28 @@ import java.util.function.IntFunction;
  * <p>Each connection is its own mux, so a peer that purely initiates and a relay that purely
  * responds route correctly by mini-protocol id; full bidirectional (M-bit) operation on a single
  * connection is a later refinement.
+ *
+ * <h2>Multi-network dispatch (Plan B)</h2>
+ *
+ * <p>A listener can also answer a second network magic on the SAME port: {@link #addNetwork}
+ * binds a {@link NetworkBinding} to a magic, and {@code serve()} dispatches each inbound
+ * connection to whichever bound magic its handshake proposal actually offers (see {@code
+ * dispatchMagic}), not to whichever port it happened to dial. bean already refuses a foreign magic
+ * with {@code MsgRefuse(VersionMismatch)}; this adds TOLERANCE for a peer that lands on the "wrong"
+ * port, and the option of one shared port later — it is not a misrouting fix, and a peer naming
+ * neither the primary nor a bound secondary is refused exactly as a single-network listener
+ * refuses today.
+ *
+ * <p><b>This is deliberately DARK:</b> {@code addNetwork} is never called from {@code
+ * FullNodeMain}, {@code NodeConfig}, or any CLI flag. One listener per network stays the default,
+ * for one honest reason: the PRE-handshake accept surface — the global {@link #connectionSlots}
+ * semaphore, the per-IP cap, and the handshake deadline — is necessarily spent before a
+ * connection's proposal reveals which magic it wants, so on a shared port that surface is shared
+ * across every network the listener answers. A connection flood against one network then degrades
+ * every sibling network's ability to even START a handshake, no matter how tightly {@link
+ * NetworkBinding#maxServing} sub-budgets what happens AFTER a magic is known. Collapsing to one
+ * shared port is therefore an explicit operator decision with a real cost, never a default and
+ * never something inferred from config.
  */
 public final class RelayServer implements AutoCloseable, LoadSheddable {
 
@@ -221,6 +249,95 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   // to share one registry across several co-resident servers, or a private one in a test).
   // Volatile-immutable reference, not mutable global state — mirrors `violations` above.
   private volatile TxIngestActivity ingest = TxIngestActivity.shared();
+
+  // Plan B (dispatch): every network this listener can answer, keyed by magic. The canonical
+  // constructor seeds this with a single entry for `networkMagic`; a DARK `addNetwork` (not yet
+  // exposed through any production wiring) is how a second magic would be added. Reads always go
+  // through effectiveBinding(magic), never this map directly, because the primary entry's
+  // violations/leiosStore/peerSource must stay live-mutable (see effectiveBinding's javadoc).
+  private final ConcurrentHashMap<Long, NetworkBinding> bindings = new ConcurrentHashMap<>();
+
+  // Plan B step B4: per-network POST-handshake serving sub-budget, keyed by magic and lazily built
+  // (most listeners only ever look up the primary). Nests strictly INSIDE connectionSlots/the
+  // per-IP cap — see serve()'s use for why it must be acquired before decide(), not after.
+  private final ConcurrentHashMap<Long, Semaphore> servingSlots = new ConcurrentHashMap<>();
+
+  /**
+   * The {@link NetworkBinding} that answers {@code magic} for this connection. For the PRIMARY
+   * network ({@code magic == this.networkMagic}) this builds a FRESH record on every call,
+   * overlaying the current {@link #violations}, {@link #leiosStore}, and {@link #peerSource}
+   * volatiles — so a live {@link #violationLog}/{@link #leiosRelay}/{@link #servePeerSharing} swap
+   * keeps taking effect exactly as it did before {@link NetworkBinding} existed, when {@code
+   * serve()} read those fields directly. A secondary network (added via a future {@code
+   * addNetwork}) has no such setters, so its stored immutable record is returned as-is.
+   */
+  NetworkBinding effectiveBinding(long magic) {
+    if (magic == this.networkMagic) {
+      return new NetworkBinding(
+          this.networkMagic,
+          this.reader,
+          this.txConsumer,
+          this.perPeerReader,
+          this.onPeerConnected,
+          this.onPeerDisconnected,
+          this.violations,
+          this.ingest,
+          this.leiosStore,
+          this.peerSource,
+          this.maxConnections); // B4: the primary's serving budget is the global cap — a no-op
+    }
+    return bindings.get(magic);
+  }
+
+  /**
+   * Plan B / B3 — DARK dispatch API: not called from {@code FullNodeMain}, {@code NodeConfig}, or
+   * any CLI flag, and ships that way. Let this listener also answer {@code binding.magic()} on the
+   * SAME port, served under {@code binding}'s own reader/consumer/callbacks/violations/leiosStore/
+   * peerSource. A peer whose proposal names an owned secondary magic is served under it (see {@link
+   * #dispatchMagic}); a peer naming neither the primary nor any bound secondary is refused exactly
+   * as a single-network listener refuses today — {@code addNetwork} adds tolerance for a peer that
+   * lands on the "wrong" port, it does not change what a truly foreign magic gets.
+   *
+   * <p>The one real cost of sharing a port this way: the PRE-handshake accept/DoS budget
+   * (connection slots, per-IP caps, the handshake deadline) is spent before the peer's proposal
+   * reveals which magic it wants, so it is necessarily shared across every network this listener
+   * answers. That is why one-listener-per-network stays the default and this method is never
+   * called in production — see the class javadoc's "Multi-network dispatch" section.
+   *
+   * @throws IllegalArgumentException if {@code binding.magic()} is this listener's primary
+   *     network, or a magic already bound (including re-adding the same secondary)
+   */
+  public void addNetwork(NetworkBinding binding) {
+    long magic = binding.magic();
+    if (magic == this.networkMagic) {
+      throw new IllegalArgumentException(
+          "network magic " + magic + " is already this listener's primary network");
+    }
+    if (bindings.putIfAbsent(magic, binding) != null) {
+      throw new IllegalArgumentException("network magic " + magic + " is already bound");
+    }
+  }
+
+  /**
+   * Plan B / B3 — which network's rules should decide an already-received proposal. Scans
+   * highest-to-lowest version (mirroring {@link HandshakeServer#decide}'s own preference order) and
+   * returns the first offered magic this listener owns, primary or a magic added via {@link
+   * #addNetwork}. DO NOT turn this into a set intersection: the descending scan is what lets the
+   * primary win when the proposal names it at a HIGHER version than a secondary it also offers —
+   * losing that order would silently prefer the wrong network on a dual-stack peer. A proposal
+   * naming no owned magic falls back to the primary, so the ensuing {@code decide} call refuses
+   * EXACTLY as a single-network listener refuses today — no new refusal path, no new wire bytes
+   * (MsgRefuse carries only the mutually-unsupported version numbers, never a magic).
+   */
+  private long dispatchMagic(NavigableMap<Integer, VersionData> proposal) {
+    for (var e : proposal.descendingMap().entrySet()) {
+      long m = e.getValue().networkMagic();
+      if (m == networkMagic || bindings.containsKey(m)) {
+        return m;
+      }
+    }
+    return networkMagic; // no match: refuse EXACTLY as today
+  }
 
   /**
    * #131: advertise PeerSharing + serve the responder, sharing up to {@code n} of {@code
@@ -469,6 +586,24 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
     this.connectionSlots = new Semaphore(this.maxConnections);
     this.effectiveMaxConnections =
         this.maxConnections; // no shedding until the governor drives it down
+    // Plan B (dispatch): register the primary network so `bindings` always names every magic this
+    // listener owns. Reads still go through effectiveBinding(networkMagic), which rebuilds this
+    // entry fresh (overlaying the live volatiles) rather than returning this stored copy — see its
+    // javadoc.
+    this.bindings.put(
+        networkMagic,
+        new NetworkBinding(
+            networkMagic,
+            reader,
+            txConsumer,
+            perPeerReader,
+            onPeerConnected,
+            onPeerDisconnected,
+            this.violations,
+            this.ingest,
+            this.leiosStore,
+            this.peerSource,
+            this.maxConnections)); // B4: no-op budget for the primary — see effectiveBinding
   }
 
   /** The bound port (useful when constructed with port 0 for an ephemeral port). */
@@ -705,6 +840,10 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
     // serving (set below). Paired with onPeerDisconnected in the finally so it fires exactly once.
     boolean connected = false;
     Mux mux = null;
+    // Plan B (dispatch): the binding this connection was served under, so the finally below can
+    // call the RIGHT network's onPeerDisconnected. Assigned before the accepted branch can ever
+    // set connected=true, so connected==true implies b!=null.
+    NetworkBinding b = null;
     try {
       socket.setTcpNoDelay(true);
       socket.setKeepAlive(true); // OS-level dead-peer detection (MUX-3, partial)
@@ -765,184 +904,234 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       mux.peerLabel("in " + socket.getRemoteSocketAddress());
       mux.start();
       // We are the responder (server) on every mini-protocol: send M=1, receive the peer's M=0.
-      // #131: advertise our PeerSharing willingness (1 when a peerSource is configured, else 0) —
-      // captured once here so the advertise and the responder agree for this connection.
-      final IntFunction<List<PeerAddress>> sharing = this.peerSource;
       // BEAN-AR-20260818-03: bound the handshake by a TOTAL deadline, not only the per-read
       // SO_TIMEOUT set above — a peer that dribbles one byte per read window restarts that timeout
       // forever and parks a global + per-IP slot for hours. See handshakeDeadlineMillis. The
       // handshake gets what the PROXY header above did not already spend of the connection budget
       // (BEAN-AR2-20260818-16); at least one nanosecond, so an exhausted budget fails the handshake
       // immediately rather than silently reverting it to "no deadline".
-      HandshakeResult handshake =
-          HandshakeServer.respond(
-              mux.responderChannel(MiniProtocolId.HANDSHAKE),
-              networkMagic,
-              sharing != null ? 1 : 0,
-              connectBudgetNanos <= 0
-                  ? 0L
-                  : Math.max(1L, connectBudgetNanos - (System.nanoTime() - connectStartNanos)));
-      if (handshake instanceof HandshakeResult.Accepted accepted) {
-        // HS-2: bound how long a now-silent peer may hold this slot (was 0 = infinite). A
-        // protocol-compliant peer sends periodic KeepAlives, so a healthy idle peer is not torn
-        // down; only one that goes wholly silent is reaped. See steadyStateReadTimeoutMillis.
-        socket.setSoTimeout(steadyStateReadTimeoutMillis);
+      MuxChannel handshakeChannel = mux.responderChannel(MiniProtocolId.HANDSHAKE);
+      long proposalTimeoutNanos =
+          connectBudgetNanos <= 0
+              ? 0L
+              : Math.max(1L, connectBudgetNanos - (System.nanoTime() - connectStartNanos));
+      // Plan B (dispatch): receive the proposal FIRST — the magic it names is only knowable now —
+      // then resolve which network answers it. DO NOT dispatch on the port or reorder acceptLoop:
+      // the pre-proposal per-connection/per-IP budgets (MUX-7, HS-3) above already applied before
+      // this read, exactly as for a single-network listener; only the DECIDE step below differs.
+      NavigableMap<Integer, VersionData> proposal =
+          HandshakeServer.receiveProposal(handshakeChannel, proposalTimeoutNanos);
+      long dispatchMagic = dispatchMagic(proposal);
+      b = effectiveBinding(dispatchMagic);
+      // B4: the per-network POST-handshake serving sub-budget. The global connectionSlots
+      // semaphore and per-IP cap (already spent above, before the magic was even known) are the
+      // memory-safety bound for the WHOLE listener and stay the outer gate; this nests strictly
+      // inside them and bounds only how many of THIS network's peers we serve concurrently, so an
+      // overloaded/misbehaving network on a shared listener cannot starve a sibling's own capacity.
+      // Acquired BEFORE decide() — acquiring only after an Accepted would let a peer complete a
+      // real handshake for a network we then have no room to serve.
+      final int maxServing = b.maxServing(); // local copy: b is reassigned, not lambda-capturable
+      Semaphore serving = servingSlots.computeIfAbsent(b.magic(), m -> new Semaphore(maxServing));
+      if (!serving.tryAcquire()) {
         LOG.log(
-            System.Logger.Level.INFO,
-            String.format("🤝 [diffuse] %s handshake OK (v%d) — serving our chain", peer, accepted.version()));
-        // Per-peer reader decorator (default identity): lets a caller wrap the served reader per
-        // connection — node-app logs/times diffusion here; a passive observer passes identity.
-        ChainReader peerReader = perPeerReader.apply(reader, peer);
-        // #48: now a tracked chain consumer (handshake done, about to serve). Keyed by the peer
-        // label (the connection/session id) — never the IP, which is 127.0.0.1 for every tunnelled
-        // peer. Best-effort: a callback fault must never break serving.
-        connected = true;
-        try {
-          onPeerConnected.accept(peer);
-        } catch (RuntimeException ignored) {
-          // observability callback misbehaved — ignore, never break diffusion
+            System.Logger.Level.WARNING,
+            "relay: network magic "
+                + b.magic()
+                + " is at its serving cap ("
+                + b.maxServing()
+                + "), refusing peer "
+                + peer);
+        // A bare socket close would leave the peer to guess why; refusing with VersionMismatch is
+        // protocol-imperfect for "merely full" (a future MsgRefuse(Refused) variant could say so
+        // precisely) but it is the only refuse this codec encodes, and a deterministic answer beats
+        // silence. This is NOT a peer-attributable violation (it is our own capacity), so unlike
+        // the Refused branch below it is only logged, never recorded against the peer.
+        List<Integer> supported = new ArrayList<>();
+        for (int v = Handshake.MIN_VERSION; v <= HandshakeClient.MAX_VERSION; v++) {
+          supported.add(v);
         }
-        // MUX-W2: each responder runs on a virtual thread that closes the mux on ANY exit, so a
-        // single responder ending (clean disconnect, a peer protocol violation that ends its loop,
-        // or the egress write watchdog closing the bearer) tears the whole connection down and
-        // unblocks every sibling parked in receive() — rather than leaving a half-alive connection
-        // with the serving thread stuck in an unbounded join() and the slot held.
-        final Mux liveMux = mux;
-        // Captured once per connection so every served responder attributes a peer violation to
-        // this
-        // peer through the same sink (the owner directive: adversary actions attributable).
-        final ProtocolViolationLog vlog = this.violations;
-        // Captured once per connection so the served TxSubmission2 responder registers its session
-        // with the same registry every scrape reads (A2.2 of the de-static plan).
-        final TxIngestActivity ingest = this.ingest;
-        Thread chainSync =
-            startResponder(
-                liveMux,
-                new ChainSyncServer(
-                        liveMux.responderChannel(MiniProtocolId.CHAIN_SYNC), peerReader, peer, vlog)
-                    ::run);
-        Thread blockFetch =
-            startResponder(
-                liveMux,
-                new BlockFetchServer(
-                        liveMux.responderChannel(MiniProtocolId.BLOCK_FETCH),
-                        peerReader,
-                        peer,
-                        vlog)
-                    ::run);
-        // Always answer KeepAlive so peers' liveness probes are echoed and they do not drop us.
-        Thread keepAlive =
-            startResponder(
-                liveMux,
-                new KeepAliveServer(liveMux.responderChannel(MiniProtocolId.KEEP_ALIVE), peer, vlog)
-                    ::run);
-        // When a tx sink is configured, also run the TxSubmission2 consumer (responder): pull the
-        // peer's mempool transactions into it. The peer's provider (initiator) drives the supply.
-        // NON-FATAL (startNonFatalResponder): tx-submission2 is additive — a bad tx from a peer (or
-        // a genuine tx-sub protocol violation) must drop only this mini-protocol, never the block
-        // diffusion (ChainSync/BlockFetch) multiplexed on the same bearer. Contrast the essential
-        // responders above, which collapse the whole connection on exit (MUX-W2).
-        Thread txSubmission =
-            txConsumer == null
-                ? null
-                : startNonFatalResponder(
-                    liveMux,
-                    new TxSubmission2Server(
-                            liveMux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
-                            txConsumer,
-                            peer,
-                            vlog,
-                            ingest,
-                            TxSubmission2Server.IdlePolicy.defaults(),
-                            // BEAN-AR-20260818-17: the class documents onDead as the owner's
-                            // decision point, and this site left it unwired — so a conviction
-                            // removed an ingest source with no trace but a stderr line. This is an
-                            // INBOUND link: the peer owns the redial, so we deliberately do not
-                            // restart anything (restarting a session judged dead is how a
-                            // conviction loop starts). We record it, so the loss is attributable
-                            // instead of looking like ordinary churn.
-                            ingest::recordConviction)
-                        ::run);
-        // #131: honour the PeerSharingEnabled advertisement — serve the responder so a peer can
-        // query our public peers (and we stay a valid peer-sharing source, not a dead protocol).
-        Thread peerSharing =
-            sharing == null
-                ? null
-                : startResponder(
-                    liveMux,
-                    new PeerSharingServer(
-                            liveMux.responderChannel(MiniProtocolId.PEER_SHARING),
-                            sharing,
-                            peer,
-                            vlog)
-                        ::run);
-        // Leios relay (participation Level 1): when a store is configured, also serve the EB layer —
-        // LeiosNotify (offers/votes) + LeiosFetch (EB bodies + txs) — so this peer can pull what we
-        // followed.
-        // NON-FATAL (startNonFatalResponder), for the same reason as tx-submission2 above: the Leios
-        // layer is best-effort and is multiplexed onto the bearer that carries block diffusion. Its
-        // demo codecs refuse ANY unknown key (DemoLeios{Fetch,Notify}.decode) and the servers refuse
-        // a server-only message, so with the MUX-W2 supervisor a SINGLE malformed Leios message from
-        // an untrusted peer collapsed the whole connection — dropping the consensus-critical
-        // ChainSync/BlockFetch on the same bearer. A Leios violation must cost us at most the Leios
-        // mini-protocols on this connection. The servers attribute the violation to the peer
-        // (Responders.endOnViolation) and return, so the drop is logged + counted, not silent. The
-        // bearer still collapses as a unit when an ESSENTIAL responder or the peer ends it.
-        LeiosRelayStore relayStore = this.leiosStore;
-        DemoLeiosFetchServer leiosFetchSrv =
-            relayStore == null
-                ? null
-                : new DemoLeiosFetchServer(
-                    liveMux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID),
-                    relayStore,
-                    peer,
-                    vlog);
-        DemoLeiosNotifyServer leiosNotifySrv =
-            relayStore == null
-                ? null
-                : new DemoLeiosNotifyServer(
-                    liveMux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
-                    relayStore.notificationSource(),
-                    peer,
-                    vlog);
-        Thread leiosFetch =
-            leiosFetchSrv == null
-                ? null
-                : startNonFatalResponder(liveMux, () -> leiosFetchSrv.serve(() -> true));
-        Thread leiosNotify =
-            leiosNotifySrv == null
-                ? null
-                : startNonFatalResponder(liveMux, () -> leiosNotifySrv.serve(() -> true));
-        chainSync.join(); // all return once any responder closes the mux (MUX-W2)
-        blockFetch.join();
-        keepAlive.join();
-        if (txSubmission != null) {
-          txSubmission.join();
+        handshakeChannel.send(Handshake.refuseVersionMismatch(supported));
+        return; // the finally below still releases the global + per-IP slots, as today
+      }
+      try {
+        // #131: advertise our PeerSharing willingness (1 when a peerSource is configured, else
+        // 0) — captured once here so the advertise and the responder agree for this connection.
+        final IntFunction<List<PeerAddress>> sharing = b.peerSource();
+        HandshakeResult handshake =
+            HandshakeServer.decide(
+                handshakeChannel,
+                proposal,
+                b.magic(),
+                Handshake.MIN_VERSION,
+                HandshakeClient.MAX_VERSION,
+                sharing != null ? 1 : 0);
+        if (handshake instanceof HandshakeResult.Accepted accepted) {
+          // HS-2: bound how long a now-silent peer may hold this slot (was 0 = infinite). A
+          // protocol-compliant peer sends periodic KeepAlives, so a healthy idle peer is not torn
+          // down; only one that goes wholly silent is reaped. See steadyStateReadTimeoutMillis.
+          socket.setSoTimeout(steadyStateReadTimeoutMillis);
+          LOG.log(
+              System.Logger.Level.INFO,
+              String.format(
+                  "🤝 [diffuse] %s handshake OK (v%d, magic %d) — serving our chain",
+                  peer, accepted.version(), b.magic()));
+          // Per-peer reader decorator (default identity): lets a caller wrap the served reader per
+          // connection — node-app logs/times diffusion here; a passive observer passes identity.
+          ChainReader peerReader = b.perPeerReader().apply(b.reader(), peer);
+          // #48: now a tracked chain consumer (handshake done, about to serve). Keyed by the peer
+          // label (the connection/session id) — never the IP, which is 127.0.0.1 for every tunnelled
+          // peer. Best-effort: a callback fault must never break serving.
+          connected = true;
+          try {
+            b.onPeerConnected().accept(peer);
+          } catch (RuntimeException ignored) {
+            // observability callback misbehaved — ignore, never break diffusion
+          }
+          // MUX-W2: each responder runs on a virtual thread that closes the mux on ANY exit, so a
+          // single responder ending (clean disconnect, a peer protocol violation that ends its loop,
+          // or the egress write watchdog closing the bearer) tears the whole connection down and
+          // unblocks every sibling parked in receive() — rather than leaving a half-alive connection
+          // with the serving thread stuck in an unbounded join() and the slot held.
+          final Mux liveMux = mux;
+          // Captured once per connection so every served responder attributes a peer violation to
+          // this
+          // peer through the same sink (the owner directive: adversary actions attributable).
+          final ProtocolViolationLog vlog = b.violations();
+          Thread chainSync =
+              startResponder(
+                  liveMux,
+                  new ChainSyncServer(
+                          liveMux.responderChannel(MiniProtocolId.CHAIN_SYNC), peerReader, peer, vlog)
+                      ::run);
+          Thread blockFetch =
+              startResponder(
+                  liveMux,
+                  new BlockFetchServer(
+                          liveMux.responderChannel(MiniProtocolId.BLOCK_FETCH),
+                          peerReader,
+                          peer,
+                          vlog)
+                      ::run);
+          // Always answer KeepAlive so peers' liveness probes are echoed and they do not drop us.
+          Thread keepAlive =
+              startResponder(
+                  liveMux,
+                  new KeepAliveServer(liveMux.responderChannel(MiniProtocolId.KEEP_ALIVE), peer, vlog)
+                      ::run);
+          // When a tx sink is configured, also run the TxSubmission2 consumer (responder): pull the
+          // peer's mempool transactions into it. The peer's provider (initiator) drives the supply.
+          // NON-FATAL (startNonFatalResponder): tx-submission2 is additive — a bad tx from a peer (or
+          // a genuine tx-sub protocol violation) must drop only this mini-protocol, never the block
+          // diffusion (ChainSync/BlockFetch) multiplexed on the same bearer. Contrast the essential
+          // responders above, which collapse the whole connection on exit (MUX-W2).
+          Thread txSubmission =
+              b.txConsumer() == null
+                  ? null
+                  : startNonFatalResponder(
+                      liveMux,
+                      new TxSubmission2Server(
+                              liveMux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
+                              b.txConsumer(),
+                              peer,
+                              vlog,
+                              b.ingest(),
+                              TxSubmission2Server.IdlePolicy.defaults(),
+                              // BEAN-AR-20260818-17: the class documents onDead as the owner's
+                              // decision point, and this site left it unwired — so a conviction
+                              // removed an ingest source with no trace but a stderr line. This is an
+                              // INBOUND link: the peer owns the redial, so we deliberately do not
+                              // restart anything (restarting a session judged dead is how a
+                              // conviction loop starts). We record it, so the loss is attributable
+                              // instead of looking like ordinary churn.
+                              b.ingest()::recordConviction)
+                          ::run);
+          // #131: honour the PeerSharingEnabled advertisement — serve the responder so a peer can
+          // query our public peers (and we stay a valid peer-sharing source, not a dead protocol).
+          Thread peerSharing =
+              sharing == null
+                  ? null
+                  : startResponder(
+                      liveMux,
+                      new PeerSharingServer(
+                              liveMux.responderChannel(MiniProtocolId.PEER_SHARING),
+                              sharing,
+                              peer,
+                              vlog)
+                          ::run);
+          // Leios relay (participation Level 1): when a store is configured, also serve the EB layer —
+          // LeiosNotify (offers/votes) + LeiosFetch (EB bodies + txs) — so this peer can pull what we
+          // followed.
+          // NON-FATAL (startNonFatalResponder), for the same reason as tx-submission2 above: the Leios
+          // layer is best-effort and is multiplexed onto the bearer that carries block diffusion. Its
+          // demo codecs refuse ANY unknown key (DemoLeios{Fetch,Notify}.decode) and the servers refuse
+          // a server-only message, so with the MUX-W2 supervisor a SINGLE malformed Leios message from
+          // an untrusted peer collapsed the whole connection — dropping the consensus-critical
+          // ChainSync/BlockFetch on the same bearer. A Leios violation must cost us at most the Leios
+          // mini-protocols on this connection. The servers attribute the violation to the peer
+          // (Responders.endOnViolation) and return, so the drop is logged + counted, not silent. The
+          // bearer still collapses as a unit when an ESSENTIAL responder or the peer ends it.
+          LeiosRelayStore relayStore = b.leiosStore();
+          DemoLeiosFetchServer leiosFetchSrv =
+              relayStore == null
+                  ? null
+                  : new DemoLeiosFetchServer(
+                      liveMux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID),
+                      relayStore,
+                      peer,
+                      vlog);
+          DemoLeiosNotifyServer leiosNotifySrv =
+              relayStore == null
+                  ? null
+                  : new DemoLeiosNotifyServer(
+                      liveMux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
+                      relayStore.notificationSource(),
+                      peer,
+                      vlog);
+          Thread leiosFetch =
+              leiosFetchSrv == null
+                  ? null
+                  : startNonFatalResponder(liveMux, () -> leiosFetchSrv.serve(() -> true));
+          Thread leiosNotify =
+              leiosNotifySrv == null
+                  ? null
+                  : startNonFatalResponder(liveMux, () -> leiosNotifySrv.serve(() -> true));
+          chainSync.join(); // all return once any responder closes the mux (MUX-W2)
+          blockFetch.join();
+          keepAlive.join();
+          if (txSubmission != null) {
+            txSubmission.join();
+          }
+          if (peerSharing != null) {
+            peerSharing.join();
+          }
+          if (leiosFetch != null) {
+            leiosFetch.join(); // parked in channel.receiveItem() — mux.close() already released it
+          }
+          if (leiosNotify != null) {
+            // Task #26: the notify responder can be parked in Source.next() (LeiosRelayStore's
+            // queue.take()) — OFF the mux channel entirely — so mux.close() does NOT unblock it.
+            // Interrupt before joining: DemoLeiosNotifyServer.serve() catches InterruptedException
+            // and closes its subscription in a finally, so this is a clean exit. Without this, an
+            // empty-store relay (every peer parks here) would leak a connection slot on EVERY
+            // disconnect-mid-await and exhaust MAX_CONNECTIONS under ordinary churn.
+            leiosNotify.interrupt();
+            leiosNotify.join();
+          }
+          LOG.log(
+              System.Logger.Level.INFO,
+              String.format("📥 %s disconnected (was syncing magic %d)", peer, b.magic()));
+        } else if (handshake instanceof HandshakeResult.Refused refused) {
+          // The peer's handshake was refused (wrong network magic / no common version / a probe).
+          // Attribute it to the peer so it is logged + counted (HE — adversary attributable). B5:
+          // magic attribution already flows through here unchanged — decide()'s Refused.reason()
+          // names the magic it was asked to match (b.magic(), i.e. the dispatched network, or the
+          // primary when dispatchMagic found no owned match) alongside what the peer offered; no
+          // separate dispatch-aware refusal path was added.
+          this.violations.record(
+              new ProtocolViolation(peer, ProtocolViolationType.HANDSHAKE_REFUSED, refused.reason()));
         }
-        if (peerSharing != null) {
-          peerSharing.join();
-        }
-        if (leiosFetch != null) {
-          leiosFetch.join(); // parked in channel.receiveItem() — mux.close() already released it
-        }
-        if (leiosNotify != null) {
-          // Task #26: the notify responder can be parked in Source.next() (LeiosRelayStore's
-          // queue.take()) — OFF the mux channel entirely — so mux.close() does NOT unblock it.
-          // Interrupt before joining: DemoLeiosNotifyServer.serve() catches InterruptedException
-          // and closes its subscription in a finally, so this is a clean exit. Without this, an
-          // empty-store relay (every peer parks here) would leak a connection slot on EVERY
-          // disconnect-mid-await and exhaust MAX_CONNECTIONS under ordinary churn.
-          leiosNotify.interrupt();
-          leiosNotify.join();
-        }
-        LOG.log(
-            System.Logger.Level.INFO,
-            String.format("📥 %s disconnected (was syncing our chain)", peer));
-      } else if (handshake instanceof HandshakeResult.Refused refused) {
-        // The peer's handshake was refused (wrong network magic / no common version / a probe).
-        // Attribute it to the peer so it is logged + counted (HE — adversary attributable).
-        this.violations.record(
-            new ProtocolViolation(peer, ProtocolViolationType.HANDSHAKE_REFUSED, refused.reason()));
+      } finally {
+        serving.release();
       }
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt(); // shutdown signal: preserve the interrupt status
@@ -980,7 +1169,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       // the connect above so it fires exactly once. Best-effort, before the slot release.
       if (connected) {
         try {
-          onPeerDisconnected.accept(peer);
+          b.onPeerDisconnected().accept(peer);
         } catch (RuntimeException ignored) {
           // observability callback misbehaved — ignore, never break teardown
         }
