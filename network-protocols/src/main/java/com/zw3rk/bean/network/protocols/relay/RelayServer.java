@@ -216,6 +216,39 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   // a test). Volatile-immutable reference, not mutable global state.
   private volatile ProtocolViolationLog violations = ProtocolViolationLog.shared();
 
+  // Plan B (dispatch): every network this listener can answer, keyed by magic. The canonical
+  // constructor seeds this with a single entry for `networkMagic`; a DARK `addNetwork` (not yet
+  // exposed through any production wiring) is how a second magic would be added. Reads always go
+  // through effectiveBinding(magic), never this map directly, because the primary entry's
+  // violations/leiosStore/peerSource must stay live-mutable (see effectiveBinding's javadoc).
+  private final ConcurrentHashMap<Long, NetworkBinding> bindings = new ConcurrentHashMap<>();
+
+  /**
+   * The {@link NetworkBinding} that answers {@code magic} for this connection. For the PRIMARY
+   * network ({@code magic == this.networkMagic}) this builds a FRESH record on every call,
+   * overlaying the current {@link #violations}, {@link #leiosStore}, and {@link #peerSource}
+   * volatiles — so a live {@link #violationLog}/{@link #leiosRelay}/{@link #servePeerSharing} swap
+   * keeps taking effect exactly as it did before {@link NetworkBinding} existed, when {@code
+   * serve()} read those fields directly. A secondary network (added via a future {@code
+   * addNetwork}) has no such setters, so its stored immutable record is returned as-is.
+   */
+  NetworkBinding effectiveBinding(long magic) {
+    if (magic == this.networkMagic) {
+      return new NetworkBinding(
+          this.networkMagic,
+          this.reader,
+          this.txConsumer,
+          this.perPeerReader,
+          this.onPeerConnected,
+          this.onPeerDisconnected,
+          this.violations,
+          TxIngestActivity.shared()::recordConviction,
+          this.leiosStore,
+          this.peerSource);
+    }
+    return bindings.get(magic);
+  }
+
   /**
    * #131: advertise PeerSharing + serve the responder, sharing up to {@code n} of {@code
    * peerSource}'s peers. The caller is responsible for the PS-1 public-only filter on what it
@@ -454,6 +487,23 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
     this.connectionSlots = new Semaphore(this.maxConnections);
     this.effectiveMaxConnections =
         this.maxConnections; // no shedding until the governor drives it down
+    // Plan B (dispatch): register the primary network so `bindings` always names every magic this
+    // listener owns. Reads still go through effectiveBinding(networkMagic), which rebuilds this
+    // entry fresh (overlaying the live volatiles) rather than returning this stored copy — see its
+    // javadoc.
+    this.bindings.put(
+        networkMagic,
+        new NetworkBinding(
+            networkMagic,
+            reader,
+            txConsumer,
+            perPeerReader,
+            onPeerConnected,
+            onPeerDisconnected,
+            this.violations,
+            TxIngestActivity.shared()::recordConviction,
+            this.leiosStore,
+            this.peerSource));
   }
 
   /** The bound port (useful when constructed with port 0 for an ephemeral port). */
@@ -690,6 +740,10 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
     // serving (set below). Paired with onPeerDisconnected in the finally so it fires exactly once.
     boolean connected = false;
     Mux mux = null;
+    // Plan B (dispatch): the binding this connection was served under, so the finally below can
+    // call the RIGHT network's onPeerDisconnected. Assigned before the accepted branch can ever
+    // set connected=true, so connected==true implies b!=null.
+    NetworkBinding b = null;
     try {
       socket.setTcpNoDelay(true);
       socket.setKeepAlive(true); // OS-level dead-peer detection (MUX-3, partial)
@@ -749,10 +803,15 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       }
       mux.peerLabel("in " + socket.getRemoteSocketAddress());
       mux.start();
+      // Plan B (dispatch): resolve the network this connection will be served under. In THIS step
+      // it is always the constructor's single networkMagic (no proposal-based dispatch yet — see
+      // dispatchMagic in a later step), so behaviour below is identical to reading the instance
+      // fields directly; b just names the ten per-connection reads as one value.
+      b = effectiveBinding(networkMagic);
       // We are the responder (server) on every mini-protocol: send M=1, receive the peer's M=0.
       // #131: advertise our PeerSharing willingness (1 when a peerSource is configured, else 0) —
       // captured once here so the advertise and the responder agree for this connection.
-      final IntFunction<List<PeerAddress>> sharing = this.peerSource;
+      final IntFunction<List<PeerAddress>> sharing = b.peerSource();
       // BEAN-AR-20260818-03: bound the handshake by a TOTAL deadline, not only the per-read
       // SO_TIMEOUT set above — a peer that dribbles one byte per read window restarts that timeout
       // forever and parks a global + per-IP slot for hours. See handshakeDeadlineMillis. The
@@ -762,7 +821,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       HandshakeResult handshake =
           HandshakeServer.respond(
               mux.responderChannel(MiniProtocolId.HANDSHAKE),
-              networkMagic,
+              b.magic(),
               sharing != null ? 1 : 0,
               connectBudgetNanos <= 0
                   ? 0L
@@ -777,13 +836,13 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
             String.format("🤝 [diffuse] %s handshake OK (v%d) — serving our chain", peer, accepted.version()));
         // Per-peer reader decorator (default identity): lets a caller wrap the served reader per
         // connection — node-app logs/times diffusion here; a passive observer passes identity.
-        ChainReader peerReader = perPeerReader.apply(reader, peer);
+        ChainReader peerReader = b.perPeerReader().apply(b.reader(), peer);
         // #48: now a tracked chain consumer (handshake done, about to serve). Keyed by the peer
         // label (the connection/session id) — never the IP, which is 127.0.0.1 for every tunnelled
         // peer. Best-effort: a callback fault must never break serving.
         connected = true;
         try {
-          onPeerConnected.accept(peer);
+          b.onPeerConnected().accept(peer);
         } catch (RuntimeException ignored) {
           // observability callback misbehaved — ignore, never break diffusion
         }
@@ -796,7 +855,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         // Captured once per connection so every served responder attributes a peer violation to
         // this
         // peer through the same sink (the owner directive: adversary actions attributable).
-        final ProtocolViolationLog vlog = this.violations;
+        final ProtocolViolationLog vlog = b.violations();
         Thread chainSync =
             startResponder(
                 liveMux,
@@ -825,13 +884,13 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         // diffusion (ChainSync/BlockFetch) multiplexed on the same bearer. Contrast the essential
         // responders above, which collapse the whole connection on exit (MUX-W2).
         Thread txSubmission =
-            txConsumer == null
+            b.txConsumer() == null
                 ? null
                 : startNonFatalResponder(
                     liveMux,
                     new TxSubmission2Server(
                             liveMux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
-                            txConsumer,
+                            b.txConsumer(),
                             peer,
                             vlog,
                             // BEAN-AR-20260818-17: the class documents onDead as the owner's
@@ -841,7 +900,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                             // restart anything (restarting a session judged dead is how a
                             // conviction loop starts). We record it, so the loss is attributable
                             // instead of looking like ordinary churn.
-                            TxIngestActivity.shared()::recordConviction)
+                            b.ingest())
                         ::run);
         // #131: honour the PeerSharingEnabled advertisement — serve the responder so a peer can
         // query our public peers (and we stay a valid peer-sharing source, not a dead protocol).
@@ -868,7 +927,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         // mini-protocols on this connection. The servers attribute the violation to the peer
         // (Responders.endOnViolation) and return, so the drop is logged + counted, not silent. The
         // bearer still collapses as a unit when an ESSENTIAL responder or the peer ends it.
-        LeiosRelayStore relayStore = this.leiosStore;
+        LeiosRelayStore relayStore = b.leiosStore();
         DemoLeiosFetchServer leiosFetchSrv =
             relayStore == null
                 ? null
@@ -960,7 +1019,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       // the connect above so it fires exactly once. Best-effort, before the slot release.
       if (connected) {
         try {
-          onPeerDisconnected.accept(peer);
+          b.onPeerDisconnected().accept(peer);
         } catch (RuntimeException ignored) {
           // observability callback misbehaved — ignore, never break teardown
         }
