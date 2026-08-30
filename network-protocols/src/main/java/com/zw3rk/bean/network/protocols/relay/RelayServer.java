@@ -935,7 +935,9 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
           socket.setSoTimeout(steadyStateReadTimeoutMillis);
           LOG.log(
               System.Logger.Level.INFO,
-              String.format("🤝 [diffuse] %s handshake OK (v%d) — serving our chain", peer, accepted.version()));
+              String.format(
+                  "🤝 [diffuse] %s handshake OK (v%d, magic %d) — serving our chain",
+                  peer, accepted.version(), b.magic()));
           // Per-peer reader decorator (default identity): lets a caller wrap the served reader per
           // connection — node-app logs/times diffusion here; a passive observer passes identity.
           ChainReader peerReader = b.perPeerReader().apply(b.reader(), peer);
@@ -1078,10 +1080,14 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
           }
           LOG.log(
               System.Logger.Level.INFO,
-              String.format("📥 %s disconnected (was syncing our chain)", peer));
+              String.format("📥 %s disconnected (was syncing magic %d)", peer, b.magic()));
         } else if (handshake instanceof HandshakeResult.Refused refused) {
           // The peer's handshake was refused (wrong network magic / no common version / a probe).
-          // Attribute it to the peer so it is logged + counted (HE — adversary attributable).
+          // Attribute it to the peer so it is logged + counted (HE — adversary attributable). B5:
+          // magic attribution already flows through here unchanged — decide()'s Refused.reason()
+          // names the magic it was asked to match (b.magic(), i.e. the dispatched network, or the
+          // primary when dispatchMagic found no owned match) alongside what the peer offered; no
+          // separate dispatch-aware refusal path was added.
           this.violations.record(
               new ProtocolViolation(peer, ProtocolViolationType.HANDSHAKE_REFUSED, refused.reason()));
         }
