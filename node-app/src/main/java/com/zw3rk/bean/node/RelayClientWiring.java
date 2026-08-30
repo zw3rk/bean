@@ -37,13 +37,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * fan-out over the AUTHENTICATED relay-egress link (serving our chain + draining forged-block
  * pushes), and — for a producer that fronts an owned relay — the startup health gate that waits for
  * the relay fan-out to carry the producer tip before block production is allowed. Extracted
- * verbatim
- * from the composition root to keep {@code main()} small (REUSE-3, 2026-07-13 deep review); the
- * boot order, threads, fail-open behaviour, and objects are exactly as they were inline.
+ * verbatim from the composition root to keep {@code main()} small (REUSE-3, 2026-07-13 deep
+ * review); the boot order, threads, fail-open behaviour, and objects are exactly as they were
+ * inline.
  */
 final class RelayClientWiring {
-  private static final System.Logger LOG =
-      System.getLogger(RelayClientWiring.class.getName());
+  private static final System.Logger LOG = System.getLogger(RelayClientWiring.class.getName());
 
   private RelayClientWiring() {}
 
@@ -146,8 +145,23 @@ final class RelayClientWiring {
     }
   }
 
+  /**
+   * Back-compat 4-arg overload: the FAIL path terminates the process, exactly as before this seam
+   * was made injectable (see the 5-arg overload). {@link FullNodeMain}'s call site is untouched.
+   */
   static AtomicBoolean startRelayProducerHealthGate(
       NodeConfig cfg, NetworkTarget target, ChainDbChainReader reader, AtomicBoolean running) {
+    return startRelayProducerHealthGate(cfg, target, reader, running, () -> System.exit(1));
+  }
+
+  static AtomicBoolean startRelayProducerHealthGate(
+      NodeConfig cfg,
+      NetworkTarget target,
+      ChainDbChainReader reader,
+      AtomicBoolean running,
+      // Injectable FAIL-path action, so a test can observe the FAIL path instead of it killing the
+      // test JVM. Production always passes () -> System.exit(1) via the 4-arg overload above.
+      Runnable onFatal) {
     AtomicBoolean ready = new AtomicBoolean(!cfg.producerMode() || cfg.relayHealth().isEmpty());
     if (!cfg.producerMode() || cfg.relayHealth().isEmpty()) {
       return ready;
@@ -183,7 +197,7 @@ final class RelayClientWiring {
               }
               running.set(false);
               LOG.log(System.Logger.Level.WARNING, "🩺 [relay-gate] FAIL: " + verdict.detail());
-              System.exit(1);
+              onFatal.run();
             });
     return ready;
   }

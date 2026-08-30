@@ -20,15 +20,23 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.node.relay.ChainDbChainReader;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb;
+import java.nio.file.Path;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Wiring test for {@link RelayClientWiring} — the relay-egress client wiring promoted out of {@link
  * FullNodeMain#main} (REUSE-3). Exercises the deterministic early-return seams that decide whether
  * any egress/health thread is wired at all; the network-serving and health-probe branches spawn
  * virtual threads (and the gate FAIL path calls {@code System.exit}), so they are covered live, not
- * here.
+ * here — except the FAIL path itself, which is injectable (see {@link
+ * #healthGateFailInvokesOnFatalAndStopsRunning}).
  */
 final class RelayClientWiringTest {
 
@@ -86,5 +94,38 @@ final class RelayClientWiringTest {
 
     assertTrue(ready.get(), "non-producer short-circuits the OR ⇒ ready without probing");
     assertTrue(running.get(), "no gate thread, so `running` stays set");
+  }
+
+  @Test
+  void healthGateFailInvokesOnFatalAndStopsRunning(@TempDir Path dir) throws Exception {
+    // A producer with a relay-health endpoint that never carries its tip must eventually FAIL the
+    // gate. The FAIL path used to be a hardwired System.exit(1) (untestable — kills the test JVM);
+    // it is now an injected onFatal callback, so we can observe it instead of dying with it. A
+    // fresh, empty ChainDb reports an ORIGIN tip, which RelayProducerHealthGate.check() treats as
+    // "producer tip is origin/unknown" — unhealthy on every poll, without ever needing the
+    // configured endpoint (localhost:1) to actually answer.
+    NodeConfig cfg =
+        NodeConfig.parse(
+            new String[] {
+              "--producer", "--relay-health", "localhost:1", "--relay-health-timeout-seconds", "1"
+            });
+    assertTrue(cfg.producerMode(), "producer mode is on");
+    assertFalse(cfg.relayHealth().isEmpty(), "relay-health is configured");
+    AtomicBoolean running = new AtomicBoolean(true);
+    CountDownLatch onFatalCalled = new CountDownLatch(1);
+
+    try (ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160)) {
+      ChainDbChainReader reader = new ChainDbChainReader(chainDb);
+
+      AtomicBoolean ready =
+          RelayClientWiring.startRelayProducerHealthGate(
+              cfg, PREVIEW, reader, running, onFatalCalled::countDown);
+
+      assertFalse(ready.get(), "a producer gate starts not-ready until the probe passes");
+      assertTrue(
+          onFatalCalled.await(10, TimeUnit.SECONDS),
+          "the FAIL path must invoke onFatal instead of killing the JVM");
+      assertFalse(running.get(), "the FAIL path must still stop the node before calling onFatal");
+    }
   }
 }
