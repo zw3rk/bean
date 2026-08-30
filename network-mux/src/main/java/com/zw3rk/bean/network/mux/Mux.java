@@ -226,7 +226,8 @@ public final class Mux implements AutoCloseable {
    * per connection, and a watchdog only ever <em>fires</em> on a genuinely stalled write (rare).
    * {@code removeOnCancelPolicy} keeps the queue from accumulating the cancelled timeouts of the
    * overwhelming majority of writes that complete in microseconds. The reference is final and the
-   * service holds no per-connection state — each write closes over its own bearer.
+   * service holds no per-connection state — each write closes over its own bearer. Safe to share
+   * across co-resident networks: holds no per-network state; sizing is process-wide by design.
    */
   private static final ScheduledThreadPoolExecutor WRITE_WATCHDOG = newWriteWatchdog();
 

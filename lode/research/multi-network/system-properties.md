@@ -339,3 +339,46 @@ value is honoured without a class reload — impossible with the old `static fin
   sets it at runtime) but structurally the same class of bug Fix 1 makes loud for
   the `--dns-*` case. Not fixed here (out of the plan's explicit A4 scope: only
   the `--dns-*` `NodeConfig` wart and the one `CatchupCadence` de-freeze).
+
+## Shared infrastructure — verified safe (A6 of the de-static plan)
+
+Three process-wide static executors were audited and found deliberately,
+justifiably shared — not "hidden global state" in the sense the rest of this
+plan is fixing, but shared *infrastructure* whose cost model genuinely wants one
+instance per process rather than one per network. Each now carries the sentence
+*"Safe to share across co-resident networks: holds no per-network state; sizing
+is process-wide by design."* appended to its existing javadoc. No behaviour
+change, no tests (document-only step).
+
+- **`Mux.WRITE_WATCHDOG`**
+  (`network-mux/src/main/java/com/zw3rk/bean/network/mux/Mux.java`) — the
+  one shared daemon `ScheduledThreadPoolExecutor` that arms every egress
+  write-timeout (MUX-W1). Its own pre-existing javadoc already documents why
+  sharing is deliberate: "shared state is allowed only with a documented
+  performance rationale, and this is it" — a per-connection or per-message
+  watchdog thread is exactly the cost this design avoids. Holds no
+  per-connection (hence no per-network) state; each scheduled task closes over
+  its own bearer.
+- **`LedgerPeerDiscovery.RESOLVE_POOL`**
+  (`network-protocols/src/main/java/com/zw3rk/bean/network/protocols/peerselection/LedgerPeerDiscovery.java`)
+  — the dedicated fixed platform-thread pool (size `RESOLVER_THREADS`, tunable
+  via `-Dbean.dns.resolver.threads`; see the property table above) that isolates
+  blocking, uninterruptible native DNS resolution from the shared virtual-thread
+  carriers (TP-2, the #104 carrier-explosion fix). A per-network copy would
+  multiply platform threads for no benefit — DNS resolution has no per-network
+  semantics to begin with (a hostname is a hostname regardless of which chain a
+  peer serves).
+- **`MultiPeerFollower.REORG_FETCH_POOL`**
+  (`node-app/src/main/java/com/zw3rk/bean/node/MultiPeerFollower.java`) —
+  the shared virtual-thread-per-task executor reorg body-fetches run on, so a
+  budget timeout can abandon a hung read without blocking `selectionMonitor`.
+  Virtual threads are cheap enough that "sizing is process-wide by design" here
+  means "no fixed pool size to multiply" rather than a literal thread-count
+  knob — the design point is the same: one shared unbounded-supply executor,
+  not one per network.
+
+**Explicit non-goal**: do NOT convert any of these three to per-instance
+executors "for symmetry" with the rest of this plan's de-static work. A
+per-network `RESOLVE_POOL` multiplies platform threads for a resource (DNS)
+that has no per-network identity; a per-mux write watchdog thread is precisely
+what the shared timer's whole design exists to avoid re-introducing.

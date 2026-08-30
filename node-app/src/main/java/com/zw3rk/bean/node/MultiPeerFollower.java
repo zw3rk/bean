@@ -405,7 +405,9 @@ public final class MultiPeerFollower {
   /**
    * Reorg body fetches run on virtual threads so a budget timeout can abandon a hung read: the
    * abandoned read finishes (or hits the 60 s mux timeout) on its own unmounted vthread and is
-   * discarded, while {@link #withinBudget} returns to release {@code selectionMonitor}.
+   * discarded, while {@link #withinBudget} returns to release {@code selectionMonitor}. Safe to
+   * share across co-resident networks: holds no per-network state; sizing is process-wide by
+   * design.
    */
   private static final java.util.concurrent.ExecutorService REORG_FETCH_POOL =
       java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();

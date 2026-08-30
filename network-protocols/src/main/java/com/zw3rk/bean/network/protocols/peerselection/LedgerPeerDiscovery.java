@@ -86,7 +86,8 @@ public final class LedgerPeerDiscovery {
    * threads (the #104 carrier explosion). A dedicated platform pool makes that blocking physically
    * unable to touch the carriers. Never closed (process-lifetime): an abandoned lookup finishes on
    * its pool thread in the background and is discarded — closing the pool would block on those
-   * stragglers (TP-4 eliminates the straggler entirely).
+   * stragglers (TP-4 eliminates the straggler entirely). Safe to share across co-resident
+   * networks: holds no per-network state; sizing is process-wide by design.
    */
   static final ExecutorService RESOLVE_POOL =
       Executors.newFixedThreadPool(RESOLVER_THREADS, RESOLVER_THREAD_FACTORY);
