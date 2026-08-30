@@ -209,6 +209,40 @@ final class LeiosClosurePullerTest {
 
   @Test
   @Timeout(30)
+  void everyRungIsToldWhichRungItIsSoSourcesCanRotate() throws Exception {
+    // The multi-source fix (LeiosClosureSources.rotatingDialer) picks its peer by rung index. If
+    // the puller kept calling the 2-arg Dialer, every rung would silently dial the SAME source
+    // and adding peers would buy nothing — the exact single-source fault of 2026-08-25.
+    DemoPoint p = point(9);
+    LeiosRelayStore store = storeWithBody(p, List.of(new byte[] {9}));
+    List<Integer> rungs = new java.util.concurrent.CopyOnWriteArrayList<>();
+    try (LeiosClosurePuller puller =
+        new LeiosClosurePuller(
+            new LeiosClosurePuller.Dialer() {
+              @Override
+              public boolean pull(DemoPoint pt, long t) {
+                throw new AssertionError("the puller must call the rung-aware overload");
+              }
+
+              @Override
+              public boolean pull(DemoPoint pt, long t, int attempt) {
+                rungs.add(attempt);
+                return false;
+              }
+            },
+            store,
+            () -> true,
+            50,
+            new long[] {0, 80, 160},
+            2)) {
+      puller.ebOffered(p);
+      poll(() -> puller.pendingCount() == 0);
+      assertEquals(List.of(0, 1, 2), List.copyOf(rungs), "rung index, in order, one per rung");
+    }
+  }
+
+  @Test
+  @Timeout(30)
   void ladderStopsWhenTheClosureLandsElsewhere() throws Exception {
     DemoPoint p = point(5);
     List<byte[]> bodies = List.of(new byte[] {5});

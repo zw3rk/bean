@@ -198,6 +198,44 @@ final class LeiosSharedClosureBudgetTest {
   }
 
   @Test
+  void fetchUnbudgetedBypassesTheSpentBudgetAndDialsAgain() {
+    CountingDial dial = new CountingDial();
+    LeiosSharedClosureBudget budget = new LeiosSharedClosureBudget(dial);
+
+    for (int attempt = 0; attempt < LeiosSharedClosureBudget.ROUNDS_PER_CLOSURE; attempt++) {
+      budget.fetch(100L, EB_A, CERT_1);
+    }
+    int afterBudget = dial.dials.get();
+    dial.succeedFrom = afterBudget + 1;
+
+    assertTrue(
+        budget.fetchUnbudgeted(100L, EB_A, CERT_1),
+        "the stall path must dial through the delegate, not read the cached miss");
+    assertEquals(afterBudget + 1, dial.dials.get());
+  }
+
+  @Test
+  void fetchUnbudgetedDoesNotLetTheSecondSinkStartANewBudgetedCampaign() {
+    CountingDial dial = new CountingDial();
+    LeiosSharedClosureBudget budget = new LeiosSharedClosureBudget(dial);
+
+    for (int attempt = 0; attempt < LeiosSharedClosureBudget.ROUNDS_PER_CLOSURE; attempt++) {
+      budget.fetch(100L, EB_A, CERT_1);
+    }
+    int afterBudget = dial.dials.get();
+
+    // The stalling sink dials outside the budget — that is the whole point of the seam.
+    budget.fetchUnbudgeted(100L, EB_A, CERT_1);
+    int afterStall = dial.dials.get();
+    assertEquals(afterBudget + 1, afterStall, "the stall dial must reach the delegate");
+
+    // ...but it must not REFRESH the budget: the sibling sink still gets the standing verdict,
+    // or the stall would silently hand the second fold a brand-new campaign.
+    assertFalse(budget.fetch(100L, EB_A, CERT_1), "budgeted fetch still returns the cached verdict");
+    assertEquals(afterStall, dial.dials.get(), "and dials nothing further");
+  }
+
+  @Test
   void aDialThatBreaksItsNeverThrowContractIsAMissNotAnEscape() {
     // EbFoldingBlockSink handles a miss by continuing body-only; an exception escaping into the
     // fold would wedge chain adoption, which is the failure WP9 exists to remove.

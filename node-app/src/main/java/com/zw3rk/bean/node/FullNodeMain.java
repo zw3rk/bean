@@ -23,7 +23,6 @@ import com.zw3rk.bean.consensus.TPraosVrf;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStakeLoader;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
-import com.zw3rk.bean.consensus.leios.PoolStake;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
@@ -72,9 +71,9 @@ import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.forge.ProducerService;
 import com.zw3rk.bean.node.genesis.GenesisStakeDistribution;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
 import com.zw3rk.bean.node.leios.LeiosCommitteeRefresher;
 import com.zw3rk.bean.node.leios.LeiosEbValidatingGate;
-import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
 import com.zw3rk.bean.node.leios.LeiosParkFallbackTracker;
 import com.zw3rk.bean.node.leios.LeiosPoolCredentials;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
@@ -135,6 +134,23 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class FullNodeMain {
 
+  /**
+   * Default live stall before conceding an EB closure ({@code -Dcardano.bean.leios.closure
+   * .stallMillis}). 45 s — chosen against {@code
+   * MultiPeerFollower.STALL_PEER_AHEAD_RECOVERY_MILLIS}, and long enough to outlast the transient
+   * upstream miss that cost 2026-08-25 (the closure was servable again well inside a minute). 0
+   * disables the stall.
+   *
+   * <p><b>This bounds the STALL PHASE only, not the fold.</b> The fold also spends the ordinary
+   * fetch budget before it stalls — {@code CLOSURE_FETCH_ATTEMPTS} rounds of (multi-source sweep +
+   * bounded await), each source serial at {@code LeiosEbFollower.TARGETED_REPLY_TIMEOUT_NANOS} —
+   * and the σ half then runs its own await rounds afterwards. A worst-case hold on a slow
+   * multi-source sweep therefore still exceeds both {@code STALL_PEER_AHEAD_RECOVERY_MILLIS} and
+   * {@code ADOPT_STUCK_WINDOW_MILLIS}, and can trip a force-reconnect. That is the accepted trade:
+   * a reconnect is recoverable, a body-only fold is not.
+   */
+  private static final long DEFAULT_CLOSURE_STALL_MILLIS = 45_000L;
+
   private static final System.Logger LOG = System.getLogger(FullNodeMain.class.getName());
 
   private FullNodeMain() {}
@@ -186,8 +202,10 @@ public final class FullNodeMain {
       throw new IllegalArgumentException(MEMPOOL_BYTES_PROP + " must be positive, got " + v);
     }
     if (v != pinned) {
-      LOG.log(System.Logger.Level.INFO, String.format(
-          "🧪 mempool byte budget overridden %d → %d via -D%s", pinned, v, MEMPOOL_BYTES_PROP));
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🧪 mempool byte budget overridden %d → %d via -D%s", pinned, v, MEMPOOL_BYTES_PROP));
     }
     return v;
   }
@@ -217,8 +235,10 @@ public final class FullNodeMain {
     if (v <= 0) {
       throw new IllegalArgumentException(MEMPOOL_TXCOUNT_PROP + " must be positive, got " + v);
     }
-    LOG.log(System.Logger.Level.INFO, String.format(
-        "🧪 mempool tx-count shed-cap enabled: %d via -D%s", v, MEMPOOL_TXCOUNT_PROP));
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "🧪 mempool tx-count shed-cap enabled: %d via -D%s", v, MEMPOOL_TXCOUNT_PROP));
     return v;
   }
 
@@ -312,9 +332,13 @@ public final class FullNodeMain {
     java.util.HexFormat hex = java.util.HexFormat.of();
     return obs -> {
       if (obs.verdict() != TxObserver.Verdict.ACCEPTED) {
-        LOG.log(System.Logger.Level.WARNING, String.format(
-            "[observer] %-9s %s — %s",
-            obs.verdict(), obs.txId().map(hex::formatHex).orElse("<undecodable>"), obs.reason()));
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[observer] %-9s %s — %s",
+                obs.verdict(),
+                obs.txId().map(hex::formatHex).orElse("<undecodable>"),
+                obs.reason()));
       }
     };
   }
@@ -437,9 +461,12 @@ public final class FullNodeMain {
     int ledgerPeerTarget =
         (warmPool && hotTarget > 0) ? MultiPeerFollower.warmTarget(hotTarget) : hotTarget;
     if (warmPool && hotTarget > 0) {
-      LOG.log(System.Logger.Level.INFO, String.format(
-          "🌡️ warm/hot split ON (--warm-pool): oversampling to %d warm peer(s), %d hot ceiling",
-          ledgerPeerTarget, hotTarget));
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🌡️ warm/hot split ON (--warm-pool): oversampling to %d warm peer(s), %d hot"
+                  + " ceiling",
+              ledgerPeerTarget, hotTarget));
     }
     boolean insecureSnapshot = cfg.insecureSnapshot();
     Path ancillaryVkey = cfg.ancillaryVkey();
@@ -682,7 +709,7 @@ public final class FullNodeMain {
     // with onChain wired to a chain-store membership lookup (slot + hash match a stored block).
     // (A never-flushed fresh overlay never enters this branch — overlayResumed is false.)
     if (snapshotUtxo != null && basePoint == null && overlayResumed) {
-      reconcileFromGenesisOverlay(snapshotUtxo, chainDb);
+      reconcileFromGenesisOverlay(snapshotUtxo, chainDb, dbDir);
     }
 
     // #75 — startup health check for the no-gap invariant: the UTxO overlay point must never exceed
@@ -822,7 +849,9 @@ public final class FullNodeMain {
                   } catch (RuntimeException e) {
                     // Defensive: a transient flush failure must never kill the follow — log + retry
                     // on the next tick. The shutdown hook persists again on exit as a backstop.
-                    LOG.log(System.Logger.Level.WARNING, "periodic UTxO-overlay checkpoint failed: " + e);
+                    LOG.log(
+                        System.Logger.Level.WARNING,
+                        "periodic UTxO-overlay checkpoint failed: " + e);
                   }
                 }
               });
@@ -883,10 +912,12 @@ public final class FullNodeMain {
       localClient.start();
       if (relay != null) {
         relay.start();
-        LOG.log(System.Logger.Level.INFO, String.format(
-            "📡 N2N relay listening on port %d — inbound peers sync our chain (forged blocks"
-                + " diffuse to whoever dials us)",
-            relay.port()));
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "📡 N2N relay listening on port %d — inbound peers sync our chain (forged blocks"
+                    + " diffuse to whoever dials us)",
+                relay.port()));
       }
       // Live performance metrics surface (opt-in via --metrics-port; lode/plan/live-performance-
       // framework.md §4 C8). LiveMetrics opens its own RecordingStream over the bean.block events
@@ -907,14 +938,18 @@ public final class FullNodeMain {
         liveMetrics.start();
         metricsServer.start();
         NodeBootstrap.startSummaryLoop(liveMetrics, running::get);
-        LOG.log(System.Logger.Level.INFO, String.format(
-            "📈 live metrics on http://%s/metrics (one-line summary every 10s)",
-            metricsServer.endpoint()));
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "📈 live metrics on http://%s/metrics (one-line summary every 10s)",
+                metricsServer.endpoint()));
         if (metricsServer.exposedOffBox()) {
-          LOG.log(System.Logger.Level.WARNING, String.format(
-              "⚠ metrics endpoint %s is UNAUTHENTICATED and reachable off-box (--metrics-bind) —"
-                  + " firewall it to the scraper",
-              metricsServer.endpoint()));
+          LOG.log(
+              System.Logger.Level.WARNING,
+              String.format(
+                  "⚠ metrics endpoint %s is UNAUTHENTICATED and reachable off-box (--metrics-bind)"
+                      + " — firewall it to the scraper",
+                  metricsServer.endpoint()));
         }
       }
       Path servedSocket = socket;
@@ -1010,15 +1045,19 @@ public final class FullNodeMain {
                             new ShutdownStep("close chain db", chainDb::close)));
                   },
                   "node-shutdown"));
-      LOG.log(System.Logger.Level.INFO, String.format(
-          "🫘 cardano-bean full node: following %s (%s:%d)%s, diffusing the mempool over N2N, "
-              + "serving N2C on %s — point `cardano-cli ... --socket-path %s` here",
-          network,
-          target.host(),
-          target.port(),
-          snapshotPoint != null ? " from snapshot slot " + snapshotPoint.slotNo() : " from genesis",
-          servedSocket.toAbsolutePath(),
-          servedSocket));
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🫘 cardano-bean full node: following %s (%s:%d)%s, diffusing the mempool over N2N, "
+                  + "serving N2C on %s — point `cardano-cli ... --socket-path %s` here",
+              network,
+              target.host(),
+              target.port(),
+              snapshotPoint != null
+                  ? " from snapshot slot " + snapshotPoint.slotNo()
+                  : " from genesis",
+              servedSocket.toAbsolutePath(),
+              servedSocket));
 
       GovernanceWiring govWiring =
           buildGovernance(
@@ -1140,13 +1179,17 @@ public final class FullNodeMain {
           if (settledSigma != null && settledSeedPoint != null) {
             ledgerCheckpointerRef.set(
                 new SettledLedgerCheckpointer(settledSigma, settledGov, dbDir, settledSeedPoint));
-            LOG.log(System.Logger.Level.INFO, String.format(
-                "↻ #157 %s: settled σ+gov checkpointer armed (seeded at slot %d) — writes the"
-                    + " LedgerCheckpoint at the settled tip on the 60s cadence + shutdown",
-                ledgerCheckpointMode, settledSeedPoint.slot()));
+            LOG.log(
+                System.Logger.Level.INFO,
+                String.format(
+                    "↻ #157 %s: settled σ+gov checkpointer armed (seeded at slot %d) — writes the"
+                        + " LedgerCheckpoint at the settled tip on the 60s cadence + shutdown",
+                    ledgerCheckpointMode, settledSeedPoint.slot()));
           }
         } catch (RuntimeException e) {
-          LOG.log(System.Logger.Level.WARNING, "↻ #157 settled checkpointer disabled (writes off this run): " + e);
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "↻ #157 settled checkpointer disabled (writes off this run): " + e);
         }
       }
 
@@ -1166,7 +1209,7 @@ public final class FullNodeMain {
       // from-genesis path only — a snapshot-bootstrapped tracker is seeded near the tip already.
       if (snapshotStateBytes == null && shelleyGenesis.isPresent() && ledgerStateTracker != null) {
         rebuildFromGenesisCertState(
-            chainDb, ledgerStateTracker, ebTxStore, cfg.leiosWire(), target);
+            chainDb, ledgerStateTracker, ebTxStore, cfg.leiosWire(), target, configuredRoots);
       }
 
       // #119 from-genesis network epoch nonce η. Without a snapshot there is no HeaderMonitor, so a
@@ -1195,13 +1238,15 @@ public final class FullNodeMain {
                 sg.securityParam(),
                 sg.activeSlotsCoeff(),
                 () -> chainDb.tip().map(b -> b.slotNo()).orElse(-1L));
-        LOG.log(System.Logger.Level.INFO, String.format(
-            "🎲 from-genesis: deriving the network epoch nonce η from the local chain (η₀=%s…,"
-                + " k=%d, f=%s) — the producer + leadership schedule forge with the real Praos"
-                + " nonce, not the genesis neutral seed (#119)",
-            HexFormat.of().formatHex(eta0).substring(0, 16),
-            sg.securityParam(),
-            sg.activeSlotsCoeff()));
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "🎲 from-genesis: deriving the network epoch nonce η from the local chain (η₀=%s…,"
+                    + " k=%d, f=%s) — the producer + leadership schedule forge with the real Praos"
+                    + " nonce, not the genesis neutral seed (#119)",
+                HexFormat.of().formatHex(eta0).substring(0, 16),
+                sg.securityParam(),
+                sg.activeSlotsCoeff()));
         fromGenesisEpochNonce.rebuild(chainDb);
       }
 
@@ -1283,10 +1328,12 @@ public final class FullNodeMain {
                               utxoForCheck, lstForCheck.incrementalStakeByCredential());
                       long epoch = lstForCheck.currentEpoch();
                       if (result.exact()) {
-                        LOG.log(System.Logger.Level.INFO, String.format(
-                            "[stake-check] epoch %d: σ UTxO-stake EXACT (incremental == UTxO"
-                                + " re-scan)",
-                            epoch));
+                        LOG.log(
+                            System.Logger.Level.INFO,
+                            String.format(
+                                "[stake-check] epoch %d: σ UTxO-stake EXACT (incremental == UTxO"
+                                    + " re-scan)",
+                                epoch));
                       } else {
                         String top =
                             result.divergences().stream()
@@ -1296,14 +1343,16 @@ public final class FullNodeMain {
                                 .limit(8)
                                 .map(d -> d.credential() + " Δ=" + d.delta())
                                 .collect(java.util.stream.Collectors.joining(", "));
-                        LOG.log(System.Logger.Level.INFO, String.format(
-                            "[stake-check] epoch %d: σ UTxO-stake DRIFT netDelta=%d absDelta=%d"
-                                + " over %d credential(s); top: %s",
-                            epoch,
-                            result.netDelta(),
-                            result.absDelta(),
-                            result.divergences().size(),
-                            top));
+                        LOG.log(
+                            System.Logger.Level.INFO,
+                            String.format(
+                                "[stake-check] epoch %d: σ UTxO-stake DRIFT netDelta=%d absDelta=%d"
+                                    + " over %d credential(s); top: %s",
+                                epoch,
+                                result.netDelta(),
+                                result.absDelta(),
+                                result.divergences().size(),
+                                top));
                       }
                       // #166: when a credential is watched, diff its incremental-tracked outRefs
                       // against the off-heap UTxO's. off-heap-only = a missing produce (σ under);
@@ -1348,24 +1397,35 @@ public final class FullNodeMain {
                             inc.entrySet().stream()
                                 .filter(e -> !off.containsKey(e.getKey()))
                                 .toList();
-                        LOG.log(System.Logger.Level.INFO, String.format(
-                            "[outref-diff] epoch %d cred %s: offheap=%d incr=%d MISSING=%d"
-                                + " EXTRA=%d",
-                            epoch, watch, off.size(), inc.size(), missing.size(), extra.size()));
+                        LOG.log(
+                            System.Logger.Level.INFO,
+                            String.format(
+                                "[outref-diff] epoch %d cred %s: offheap=%d incr=%d MISSING=%d"
+                                    + " EXTRA=%d",
+                                epoch,
+                                watch,
+                                off.size(),
+                                inc.size(),
+                                missing.size(),
+                                extra.size()));
                         missing.stream()
                             .limit(12)
                             .forEach(
                                 e ->
-                                    LOG.log(System.Logger.Level.INFO, String.format(
-                                        "[outref-diff]   MISSING %s coin=%d",
-                                        e.getKey(), e.getValue())));
+                                    LOG.log(
+                                        System.Logger.Level.INFO,
+                                        String.format(
+                                            "[outref-diff]   MISSING %s coin=%d",
+                                            e.getKey(), e.getValue())));
                         extra.stream()
                             .limit(12)
                             .forEach(
                                 e ->
-                                    LOG.log(System.Logger.Level.INFO, String.format(
-                                        "[outref-diff]   EXTRA %s coin=%d",
-                                        e.getKey(), e.getValue())));
+                                    LOG.log(
+                                        System.Logger.Level.INFO,
+                                        String.format(
+                                            "[outref-diff]   EXTRA %s coin=%d",
+                                            e.getKey(), e.getValue())));
                       }
                     } catch (InterruptedException e) {
                       Thread.currentThread().interrupt();
@@ -1374,7 +1434,8 @@ public final class FullNodeMain {
                     }
                   }
                 });
-        LOG.log(System.Logger.Level.INFO, 
+        LOG.log(
+            System.Logger.Level.INFO,
             "🔬 σ-exactness check armed (-Dcardano.bean.stake.check): incremental stake vs UTxO"
                 + " re-scan every 60s");
       }
@@ -1475,27 +1536,31 @@ public final class FullNodeMain {
               long dnsUnb =
                   com.zw3rk.bean.network.protocols.peerselection.DnsResolveStats
                       .UNBOUNDED_MILLIS;
-              LOG.log(System.Logger.Level.INFO, String.format(
-                  "[dns] p50=%s p99=%s p999=%s | n=%d ok=%d empty=%d | cache=%.0f%% (%d hit/%d"
-                      + " miss)",
-                  dnsSnap.p50Millis() == dnsUnb ? ">10s" : dnsSnap.p50Millis() + "ms",
-                  dnsSnap.p99Millis() == dnsUnb ? ">10s" : dnsSnap.p99Millis() + "ms",
-                  dnsSnap.p999Millis() == dnsUnb ? ">10s" : dnsSnap.p999Millis() + "ms",
-                  dnsSnap.total(),
-                  dnsSnap.resolved(),
-                  dnsSnap.empty(),
-                  dnsCache.hitRate() * 100,
-                  dnsCache.hits(),
-                  dnsCache.misses()));
+              LOG.log(
+                  System.Logger.Level.INFO,
+                  String.format(
+                      "[dns] p50=%s p99=%s p999=%s | n=%d ok=%d empty=%d | cache=%.0f%% (%d hit/%d"
+                          + " miss)",
+                      dnsSnap.p50Millis() == dnsUnb ? ">10s" : dnsSnap.p50Millis() + "ms",
+                      dnsSnap.p99Millis() == dnsUnb ? ">10s" : dnsSnap.p99Millis() + "ms",
+                      dnsSnap.p999Millis() == dnsUnb ? ">10s" : dnsSnap.p999Millis() + "ms",
+                      dnsSnap.total(),
+                      dnsSnap.resolved(),
+                      dnsSnap.empty(),
+                      dnsCache.hitRate() * 100,
+                      dnsCache.hits(),
+                      dnsCache.misses()));
               return gp.all();
             };
         peers = ledgerPeerSupplier.get(); // seed the initial follow set (also sizes the registry)
-        LOG.log(System.Logger.Level.INFO, String.format(
-            "🌐 governor peer set: %d peers (config roots + ledger pools + ~%d big-ledger"
-                + " backbone%s), live churn ON",
-            peers.size(),
-            bigLedgerTarget,
-            ownPoolIds.isEmpty() ? "" : ", excluding " + ownPoolIds.size() + " own pool(s)"));
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "🌐 governor peer set: %d peers (config roots + ledger pools + ~%d big-ledger"
+                    + " backbone%s), live churn ON",
+                peers.size(),
+                bigLedgerTarget,
+                ownPoolIds.isEmpty() ? "" : ", excluding " + ownPoolIds.size() + " own pool(s)"));
       }
       // Sticky follow set (#61): keep ~75% of peers across reconciles so they stay hot and our
       // forged blocks have peers to diffuse to the instant we forge (the orphan cause #60 was a
@@ -1555,9 +1620,11 @@ public final class FullNodeMain {
         ledgerStickyPeers =
             com.zw3rk.bean.node.p2p.StickyPeers.wrap(
                 ledgerPeerSupplier, ledgerPeerTarget, 0.25, peerServedAt, stickyHotWindowMillis);
-        LOG.log(System.Logger.Level.INFO, String.format(
-            "🌀 follow-set churn: LEGACY 25%%-per-reconcile fast churn (--churn-interval-seconds"
-                + " 0)"));
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "🌀 follow-set churn: LEGACY 25%%-per-reconcile fast churn"
+                    + " (--churn-interval-seconds 0)"));
       } else {
         var churnCadence =
             com.zw3rk.bean.network.protocols.peerselection.ChurnCadence.forInterval(
@@ -1571,10 +1638,12 @@ public final class FullNodeMain {
                 peerServedAt,
                 stickyHotWindowMillis,
                 System::currentTimeMillis);
-        LOG.log(System.Logger.Level.INFO, String.format(
-            "🌀 follow-set churn: slow cadence ~%ds (+jitter), tip-delivery-keyed, DEAD-fast-evict"
-                + " (#144)",
-            churnIntervalSeconds));
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "🌀 follow-set churn: slow cadence ~%ds (+jitter), tip-delivery-keyed,"
+                    + " DEAD-fast-evict (#144)",
+                churnIntervalSeconds));
       }
 
       // #100: live PeerSharing client discovery (opt-in, --peer-sharing-discovery). Ask the peers
@@ -1625,7 +1694,9 @@ public final class FullNodeMain {
                   } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                   } catch (RuntimeException e) {
-                    LOG.log(System.Logger.Level.WARNING, "[peer-sharing] discovery loop ended: " + e.getMessage());
+                    LOG.log(
+                        System.Logger.Level.WARNING,
+                        "[peer-sharing] discovery loop ended: " + e.getMessage());
                   }
                 });
         // Blend: reserve up to a quarter of the target as audition slots for discovered newcomers,
@@ -1639,10 +1710,12 @@ public final class FullNodeMain {
                     discovery.poolSupplier().get(),
                     ledgerPeerTarget,
                     maxShared);
-        LOG.log(System.Logger.Level.INFO, String.format(
-            "🔭 PeerSharing discovery ON: asking followed peers for more, blending up to %d"
-                + " auditioned newcomers into the %d-peer follow set",
-            maxShared, ledgerPeerTarget));
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "🔭 PeerSharing discovery ON: asking followed peers for more, blending up to %d"
+                    + " auditioned newcomers into the %d-peer follow set",
+                maxShared, ledgerPeerTarget));
       }
       final java.util.function.Supplier<List<String>> dynamicPeersFinal = dynamicPeers;
 
@@ -1690,7 +1763,9 @@ public final class FullNodeMain {
         blockValidator.setGovStateSource(governanceTracker::govState);
         mempool.requireGovState();
         blockValidator.requireGovState();
-        LOG.log(System.Logger.Level.WARNING, "✓ GOV vote validation wired (DisallowedVoters, monitor mode)");
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "✓ GOV vote validation wired (DisallowedVoters, monitor mode)");
       }
 
       // HE-B1: the recurring-RATIFY MONITOR — run RATIFY each epoch boundary on the LIVE
@@ -1722,7 +1797,8 @@ public final class FullNodeMain {
         // follow path (the served govActionDeposit now tracks the network — carve-out removed).
         if (blockValidatorForEnact != null) {
           blockValidatorForEnact.setRatifyEnact(ratifyEnact);
-          // BEAN-AR-20260818-41: cost phase-2 scripts under the ENACTED protocol version rather than
+          // BEAN-AR-20260818-41: cost phase-2 scripts under the ENACTED protocol version rather
+          // than
           // the compiled-in PV11 constant. The served pparams array carries it at index 12 and
           // Enact.applyHardFork maintains it through enactment, so this reads what the chain has
           // actually enacted — not the block header's protocolMajor, which is the SIGNALLED version
@@ -1805,7 +1881,8 @@ public final class FullNodeMain {
           final RatifyMonitor rm = ratifyMonitor;
           lst.setEnactedIdsForEpoch(rm::enactedIdsForEpoch);
         }
-        LOG.log(System.Logger.Level.WARNING, 
+        LOG.log(
+            System.Logger.Level.WARNING,
             ratifyEnact
                 ? "⚖️  recurring-RATIFY ENACT armed (HE-B1, -Dcardano.bean.ratify.enact) — APPLYING"
                     + " candidate pparams each boundary"
@@ -1929,6 +2006,12 @@ public final class FullNodeMain {
       // at the standard populate point (demo store → #193 persist → the closure resolver).
       // Never throws; a genuine miss falls back to the loud body-only continue (never a wedge).
       final NetworkTarget fetchTarget = target;
+      // MULTI-SOURCE (2026-08-26): the backstop sweeps EVERY closure source, not just --target.
+      // It runs after the vote window is already lost, so there is no schedule left to protect and
+      // breadth beats timing (the ladder, which IS in-window, rotates one source per rung instead).
+      final com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources closureSources =
+          com.zw3rk.bean.node.leios.LeiosClosureSourceResolver.resolve(
+              fetchTarget, configuredRoots);
       EbFoldingBlockSink.ClosureFetcher targetDial =
           (announceSlot, ebHash) -> {
             var store = demoLeiosStoreRef.get();
@@ -1936,29 +2019,60 @@ public final class FullNodeMain {
               return false;
             }
             try {
-              return com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower.fetchClosure(
-                  fetchTarget.host(),
-                  fetchTarget.port(),
-                  fetchTarget.magic(),
+              return closureSources.sweep(
                   new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(
                       announceSlot, ebHash),
-                  store);
+                  com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
+                      .TARGETED_REPLY_TIMEOUT_NANOS,
+                  (source, point, replyTimeoutNanos) ->
+                      com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower.fetchClosure(
+                          source.host(),
+                          source.port(),
+                          source.magic(),
+                          point,
+                          store,
+                          replyTimeoutNanos));
             } catch (RuntimeException never) {
-              // ClosureFetcher contract: NEVER throws. fetchClosure already swallows connection/protocol
+              // ClosureFetcher contract: NEVER throws. fetchClosure already swallows
+              // connection/protocol
               // failures internally (returns false); this backstop keeps any future fetchClosure
-              // regression from escaping into the fold sink and wedging the follow — a miss is handled
+              // regression from escaping into the fold sink and wedging the follow — a miss is
+              // handled
               // loudly by the body-only continue + the shared per-EB closure budget. (DEF-5: KEEP.)
               return false;
             }
           };
-      // ONE budget per certified EB, spent across BOTH fold sinks. The UTxO and σ folds are separate
+      // ONE budget per certified EB, spent across BOTH fold sinks. The UTxO and σ folds are
+      // separate
       // EbFoldingBlockSink instances that each ran their own 3-round obtain loop, so a certified EB
       // was asked for twice and the two halves could reach DIFFERENT verdicts — measured live: the
-      // UTxO sink gave up and folded body-only while σ obtained the same closure moments later, so σ
+      // UTxO sink gave up and folded body-only while σ obtained the same closure moments later, so
+      // σ
       // folded transactions the UTxO half never saw. The dial itself is unchanged (the same single
       // --target connection above); only the redundant SECOND campaign is suppressed, and the first
       // sink keeps all of its own retries.
       EbFoldingBlockSink.ClosureFetcher closureFetcher = new LeiosSharedClosureBudget(targetDial);
+      // REPAIR (2026-08-26): a conceded closure is no longer terminal. targetDial (NOT the shared
+      // budget) is used here on purpose — the budget exists to stop the two fold sinks dialing
+      // twice for ONE application, and the repair loop runs long after that application is over.
+      final com.zw3rk.bean.node.leios.LeiosClosureRepair closureRepair =
+          new com.zw3rk.bean.node.leios.LeiosClosureRepair(
+              targetDial,
+              (announceSlot, ebHash, certifyingPoint) ->
+                  com.zw3rk.bean.node.leios.LeiosRefoldMarker.request(
+                      dbDir,
+                      "EB "
+                          + java.util.HexFormat.of()
+                              .formatHex(ebHash)
+                              .substring(0, Math.min(12, ebHash.length * 2))
+                          + " (announce slot "
+                          + announceSlot
+                          + ") became obtainable again after a body-only fold"));
+      closureRepair.start(running::get);
+      // How long a live fold holds rather than conceding a closure. Following latency is
+      // recoverable in seconds; a body-only fold is not recoverable without a rebuild.
+      final long liveClosureStallMillis =
+          Long.getLong("cardano.bean.leios.closure.stallMillis", DEFAULT_CLOSURE_STALL_MILLIS);
       BlockSink foldedLedgerStateSink = ledgerStateTracker;
       // The ONE certified-EB closure fault record, shared by BOTH fold sinks (UTxO + σ) so a
       // certified RB both of them see counts once, and read by the periodic Leios status line. A
@@ -2028,26 +2142,34 @@ public final class FullNodeMain {
                   ebMode,
                   ledgerStateTracker);
         }
-        LOG.log(System.Logger.Level.INFO, String.format(
-            "🔐 Leios EB Gate B (phase-1 EB-tx validation, M9.2 P2): %s, profile=%s",
-            ebMode == LeiosEbValidatingGate.Mode.ENFORCE
-                ? "ENFORCE — parks a CertRB carrying an invalid EB tx (owner-gated, post-soak)"
-                : "monitor — records a divergent EB; the certified closure folds anyway"
-                    + " (default; never wedges)",
-            cfg.leiosWire() == NodeConfig.LeiosWire.DEMO ? "synthetic-demo" : "ledger-bearing"));
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "🔐 Leios EB Gate B (phase-1 EB-tx validation, M9.2 P2): %s, profile=%s",
+                ebMode == LeiosEbValidatingGate.Mode.ENFORCE
+                    ? "ENFORCE — parks a CertRB carrying an invalid EB tx (owner-gated, post-soak)"
+                    : "monitor — records a divergent EB; the certified closure folds anyway"
+                        + " (default; never wedges)",
+                cfg.leiosWire() == NodeConfig.LeiosWire.DEMO
+                    ? "synthetic-demo"
+                    : "ledger-bearing"));
         // P3: the #131 durable settled frontier decides whether Gate B runs at all for a given
         // CertRB. It was invisible during the park-cascade RCA; name it at wiring time (and on
         // the skip path itself, in EbFoldingBlockSink) so "did Gate B run here?" is answerable.
-        LOG.log(System.Logger.Level.INFO, String.format(
-            "🧊 Leios Gate B durable settled frontier at wiring: %d (a certified EB at or below"
-                + " it folds UNVALIDATED — #131 realign)",
-            durableSettledFrontier.getAsLong()));
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "🧊 Leios Gate B durable settled frontier at wiring: %d (a certified EB at or below"
+                    + " it folds UNVALIDATED — #131 realign)",
+                durableSettledFrontier.getAsLong()));
         if (ebMode == LeiosEbValidatingGate.Mode.ENFORCE) {
-          LOG.log(System.Logger.Level.INFO, String.format(
-              "🛟 Leios EB park→monitor auto-fallback: a CertRB persistently parking past %d ms"
-                  + " converges onto the certificate fold (never a permanent wedge; survives"
-                  + " reconnects)",
-              parkFallback.windowMillis()));
+          LOG.log(
+              System.Logger.Level.INFO,
+              String.format(
+                  "🛟 Leios EB park→monitor auto-fallback: a CertRB persistently parking past %d ms"
+                      + " converges onto the certificate fold (never a permanent wedge; survives"
+                      + " reconnects)",
+                  parkFallback.windowMillis()));
         }
         // #131 — both fold sinks share ONE frontier (the UTxO sink's durable settled runs). Safe as
         // a
@@ -2069,6 +2191,8 @@ public final class FullNodeMain {
                 durableSettledFrontier,
                 parkFallback);
         utxoFoldSink.setClosureDivergence(closureDivergence);
+        utxoFoldSink.setClosureStallMillis(liveClosureStallMillis);
+        utxoFoldSink.setClosureRepairQueue(closureRepair);
         foldedUtxoSink = utxoFoldSink;
         if (ledgerStateTracker != null) {
           EbFoldingBlockSink sigmaFoldSink =
@@ -2083,6 +2207,12 @@ public final class FullNodeMain {
                   parkFallback); // SAME instance as the UTxO sink — shared, reconnect-surviving
           // state
           sigmaFoldSink.setClosureDivergence(closureDivergence); // and the SAME fault record
+          // Stall ONLY on the UTxO fold. Both sinks share the budget VERDICT but read heldClosure()
+          // straight from the store, which the budget cannot intercept. A 120s stall on BOTH let
+          // LeiosClosureRepair's background sweep deposit the closure while the UTxO sink conceded
+          // body-only, so σ then folded WITH it — the split LeiosSharedClosureBudget exists to
+          // prevent. σ stays at 0: it reads the closure once the UTxO stall lands it.
+          sigmaFoldSink.setClosureRepairQueue(closureRepair);
           foldedLedgerStateSink = sigmaFoldSink;
         }
       }
@@ -2254,12 +2384,14 @@ public final class FullNodeMain {
       // default (no flag means no discovery and no traffic).
       if (cfg.tipSinkApiKey() != null && !cfg.tipSinkApiKey().isBlank()) {
         if (!producerMode) {
-          LOG.log(System.Logger.Level.WARNING, 
+          LOG.log(
+              System.Logger.Level.WARNING,
               "--tip-sink-api-key ignored: requires --producer (no pool id to report)");
         } else {
           java.util.Set<String> poolIds = NodeBootstrap.ownPoolIds(poolKeysDirs, network);
           if (poolIds.isEmpty()) {
-            LOG.log(System.Logger.Level.WARNING, 
+            LOG.log(
+                System.Logger.Level.WARNING,
                 "--tip-sink-api-key: no loadable pool id found — reporting disabled");
           } else {
             TipEventSinkContextV1 context =
@@ -2276,11 +2408,15 @@ public final class FullNodeMain {
             List<TipEventSinkV1> sinks = loadTipEventSinks("tip-sink", context);
             TipEventSinkWiring.start(tipEvents, sinks, running::get);
             if (sinks.isEmpty()) {
-              LOG.log(System.Logger.Level.WARNING, 
+              LOG.log(
+                  System.Logger.Level.WARNING,
                   "--tip-sink-api-key: no tip-event sink provider found — reporting disabled");
             } else {
-              LOG.log(System.Logger.Level.INFO, String.format(
-                  "📡 tip-sink: reporting tip health through %d external sink(s)", sinks.size()));
+              LOG.log(
+                  System.Logger.Level.INFO,
+                  String.format(
+                      "📡 tip-sink: reporting tip health through %d external sink(s)",
+                      sinks.size()));
             }
           }
         }
@@ -2353,11 +2489,13 @@ public final class FullNodeMain {
         // The certified-EB closure fault counters ride the periodic 🌿 status line, so a divergence
         // or a data-availability gap is visible every cycle instead of once, in a banner.
         leiosProducer.setClosureDivergence(closureDivergence);
+        leiosProducer.setClosureRepair(closureRepair);
         // magic-164 respin vote gate: bean votes only when its currently SELECTED TIP is the
         // announcing RB — wire the ChainDb tip hash as the selected-tip source.
         leiosProducer.setSelectedTipSupplier(
             () -> chainDb.tip().map(com.zw3rk.bean.storage.ImmutableDb.StoredBlock::hash));
-        LOG.log(System.Logger.Level.INFO, 
+        LOG.log(
+            System.Logger.Level.INFO,
             "🌿 --leios-produce: live Leios EB/vote/cert production ENABLED — "
                 + leiosProducer.status());
       }
@@ -2373,7 +2511,8 @@ public final class FullNodeMain {
               : null;
       if (voteLedger != null) {
         leiosProducer.setVoteAccounting(voteLedger);
-        LOG.log(System.Logger.Level.INFO, "🗳 vote-ledger: per-announced-EB vote accounting ENABLED");
+        LOG.log(
+            System.Logger.Level.INFO, "🗳 vote-ledger: per-announced-EB vote accounting ENABLED");
       }
       // #116 committee freeze fix: refresh the Leios committee from the LIVE tracker as the follow
       // catches up across epochs. A from-genesis node boots at epoch 0 (committee = the bootstrap
@@ -2424,7 +2563,8 @@ public final class FullNodeMain {
                     ebTxStore.put(slot, ebHash, txs);
                   }
                 } catch (RuntimeException persistFailed) {
-                  LOG.log(System.Logger.Level.WARNING, 
+                  LOG.log(
+                      System.Logger.Level.WARNING,
                       "⚠️ #193 EB tx-body persist failed at slot " + slot + ": " + persistFailed);
                 }
               };
@@ -2440,7 +2580,8 @@ public final class FullNodeMain {
                 try {
                   voteLedger.onClosureLanded(slot);
                 } catch (RuntimeException accountingFailed) {
-                  LOG.log(System.Logger.Level.WARNING, 
+                  LOG.log(
+                      System.Logger.Level.WARNING,
                       "🗳 vote-ledger closure tap failed at slot "
                           + slot
                           + ": "
@@ -2467,7 +2608,8 @@ public final class FullNodeMain {
         }
       }
       if (demoLeiosStore != null) {
-        LOG.log(System.Logger.Level.INFO, 
+        LOG.log(
+            System.Logger.Level.INFO,
             "🌿 --leios-wire demo: diffusing forged EBs over the demo wire (mux 18/19)");
         // EB1 (#131): fetch the live EB layer on a DEDICATED connection to the target relay — the
         // relay withholds LeiosNotify on the chain-syncing link (testnet-wire.md), so the EB layer
@@ -2482,6 +2624,10 @@ public final class FullNodeMain {
                         target.host(),
                         target.port(),
                         target.magic(),
+                        // The standing notify link stays on --target; only the throwaway closure
+                        // ladder fans out (one source per rung — see LeiosClosureSources).
+                        com.zw3rk.bean.node.leios.LeiosClosureSourceResolver.resolve(
+                            target, configuredRoots),
                         demoLeiosStore,
                         running::get,
                         // Vote-ledger path attribution: OFFER / LADDER_n / ladder give-up per EB
@@ -2490,7 +2636,8 @@ public final class FullNodeMain {
                             ? voteLedger
                             : com.zw3rk.bean.network.protocols.leios.demo.LeiosClosurePuller
                                 .AcquisitionListener.NONE));
-        LOG.log(System.Logger.Level.INFO, 
+        LOG.log(
+            System.Logger.Level.INFO,
             "🌿 --leios-wire demo: fetching the EB layer on a dedicated connection to "
                 + target.host()
                 + ":"
@@ -2502,7 +2649,8 @@ public final class FullNodeMain {
         // is volatile (read live per connection), so attaching it after relay.start() is safe.
         if (relay != null) {
           relay.leiosRelay(demoLeiosStore);
-          LOG.log(System.Logger.Level.INFO, 
+          LOG.log(
+              System.Logger.Level.INFO,
               "🌿 --leios-wire demo: serving the EB layer to inbound peers on :" + listenPort);
         }
       }
@@ -2668,7 +2816,8 @@ public final class FullNodeMain {
       if (leadershipIcal != null && producerMode && nonceView != null) {
         Optional<Instant> sysStart = networkSystemStart(target.magic(), shelleyGenesis);
         if (sysStart.isEmpty()) {
-          LOG.log(System.Logger.Level.WARNING, 
+          LOG.log(
+              System.Logger.Level.WARNING,
               "--leadership-ical disabled: no system start configured for " + network);
         } else {
           final Path icalOut = leadershipIcal;
@@ -2724,14 +2873,17 @@ public final class FullNodeMain {
                           && tracker.poolDistributionForEpoch(cur).isPresent()) {
                         // Report the exact inputs so the schedule can be diffed against an
                         // independent computation (cross-check): η, f, the epoch's slot range, tip.
-                        LOG.log(System.Logger.Level.INFO, String.format(
-                            "📅 epoch %d leadership inputs: η=%s f=%s slots [%d,%d) liveSlot=%d",
-                            cur,
-                            curEta.length == 0 ? "neutral" : HexFormat.of().formatHex(curEta),
-                            asc,
-                            scheduleEpochs.firstSlotOf(cur),
-                            scheduleEpochs.firstSlotOf(cur + 1),
-                            liveSlot));
+                        LOG.log(
+                            System.Logger.Level.INFO,
+                            String.format(
+                                "📅 epoch %d leadership inputs: η=%s f=%s slots [%d,%d)"
+                                    + " liveSlot=%d",
+                                cur,
+                                curEta.length == 0 ? "neutral" : HexFormat.of().formatHex(curEta),
+                                asc,
+                                scheduleEpochs.firstSlotOf(cur),
+                                scheduleEpochs.firstSlotOf(cur + 1),
+                                liveSlot));
                         try {
                           LeadershipScheduleEmitter.emit(
                               icalOut.resolveSibling("leadership-" + cur + ".ics"),
@@ -2746,7 +2898,9 @@ public final class FullNodeMain {
                               stabilityWindow);
                           emittedCur = cur;
                         } catch (Exception e) {
-                          LOG.log(System.Logger.Level.WARNING, "⚠ leadership-ical emit failed: " + e.getMessage());
+                          LOG.log(
+                              System.Logger.Level.WARNING,
+                              "⚠ leadership-ical emit failed: " + e.getMessage());
                         }
                       }
                       if (cur != Long.MIN_VALUE
@@ -2771,17 +2925,21 @@ public final class FullNodeMain {
                           } else if (cur != withheldNext) {
                             withheldNext =
                                 cur; // log the withholding once per epoch, not every poll
-                            LOG.log(System.Logger.Level.INFO, String.format(
-                                "📅 next-epoch (%d) leadership schedule withheld: η not yet stable"
-                                    + " (live slot %d < freeze slot %d) — will emit once frozen"
-                                    + " (#110/#111)",
-                                cur + 1,
-                                liveSlot,
-                                LeadershipScheduleEmitter.epochNonceStableFrom(
-                                    scheduleEpochs.firstSlotOf(cur + 1), stabilityWindow)));
+                            LOG.log(
+                                System.Logger.Level.INFO,
+                                String.format(
+                                    "📅 next-epoch (%d) leadership schedule withheld: η not yet"
+                                        + " stable (live slot %d < freeze slot %d) — will emit once"
+                                        + " frozen (#110/#111)",
+                                    cur + 1,
+                                    liveSlot,
+                                    LeadershipScheduleEmitter.epochNonceStableFrom(
+                                        scheduleEpochs.firstSlotOf(cur + 1), stabilityWindow)));
                           }
                         } catch (Exception e) {
-                          LOG.log(System.Logger.Level.WARNING, "⚠ leadership-ical emit failed: " + e.getMessage());
+                          LOG.log(
+                              System.Logger.Level.WARNING,
+                              "⚠ leadership-ical emit failed: " + e.getMessage());
                         }
                       }
                       try {
@@ -2793,10 +2951,12 @@ public final class FullNodeMain {
                     }
                   })
               .start();
-          LOG.log(System.Logger.Level.INFO, String.format(
-              "📅 --leadership-ical: emitting one schedule per epoch to %s/leadership-<epoch>.ics"
-                  + " (current + next, once caught up)",
-              icalOut.toAbsolutePath().getParent()));
+          LOG.log(
+              System.Logger.Level.INFO,
+              String.format(
+                  "📅 --leadership-ical: emitting one schedule per epoch to"
+                      + " %s/leadership-<epoch>.ics (current + next, once caught up)",
+                  icalOut.toAbsolutePath().getParent()));
         }
       }
 
@@ -2842,13 +3002,16 @@ public final class FullNodeMain {
                         }
                         List<Relay> relays = selfCheckTracker.relaysOf(poolId);
                         if (relays.isEmpty()) {
-                          LOG.log(System.Logger.Level.INFO, String.format(
-                              "🩺 [relay] %s — no registered relay known yet (id %s…)",
-                              pool, poolId.substring(0, 12)));
+                          LOG.log(
+                              System.Logger.Level.INFO,
+                              String.format(
+                                  "🩺 [relay] %s — no registered relay known yet (id %s…)",
+                                  pool, poolId.substring(0, 12)));
                           continue;
                         }
                         for (Relay poolRelay : relays) {
-                          LOG.log(System.Logger.Level.INFO, 
+                          LOG.log(
+                              System.Logger.Level.INFO,
                               RelayHealthCheck.probe(
                                       pool,
                                       poolId,
@@ -2883,25 +3046,29 @@ public final class FullNodeMain {
               enforceValidation, System.getProperty("cardano.bean.phase2.enforce")),
           headerMonitor != null,
           blockValidator != null);
-      LOG.log(System.Logger.Level.INFO, 
+      LOG.log(
+          System.Logger.Level.INFO,
           " raw-wire: "
               + (StrictWireValidation.enforcementConfigured()
                   ? "ENFORCE (owner-gated Conway admission/follow checks)"
                   : "OFF (set -D"
                       + StrictWireValidation.ENFORCE_PROPERTY
                       + "=true only after reject-differential clearance)"));
-      LOG.log(System.Logger.Level.INFO, 
+      LOG.log(
+          System.Logger.Level.INFO,
           " bootstrap-witness: "
               + (enforceBootstrapWitnesses
                   ? "ENFORCE (global + owner-gated Byron input authorization)"
                   : "OFF (requires global enforce and"
                       + " -Dcardano.bean.bootstrap-witness.enforce=true)"));
-      LOG.log(System.Logger.Level.INFO, 
+      LOG.log(
+          System.Logger.Level.INFO,
           " chain-extension: "
               + (enforceExactChainExtensions
                   ? "ENFORCE (owner-gated exact parent/slot/block-number succession)"
                   : "OFF (set -Dcardano.bean.chain-extension.enforce=true under enforce mode)"));
-      LOG.log(System.Logger.Level.INFO, 
+      LOG.log(
+          System.Logger.Level.INFO,
           " script-plan: "
               + (ScriptPurposePlan.enforcementConfigured()
                   ? "ENFORCE (owner-gated script/reference/redeemer/datum checks)"
@@ -3149,7 +3316,9 @@ public final class FullNodeMain {
     }
   }
 
-  /** The OverlayResumePolicy outcome: the possibly-advanced snapshotPoint + the #157 σ-resume flag. */
+  /**
+   * The OverlayResumePolicy outcome: the possibly-advanced snapshotPoint + the #157 σ-resume flag.
+   */
   private record OverlayResume(Point snapshotPoint, boolean sigmaResume) {}
 
   /**
@@ -3180,10 +3349,12 @@ public final class FullNodeMain {
         // local chain beyond the settled point is folded forward, so σ + UTxO advance in lockstep.
         snapshotPoint = Point.at(resume.slot(), resume.hash());
         sigmaResumeEngaged = true;
-        LOG.log(System.Logger.Level.INFO, String.format(
-            "↻ #157 TRUST resume: keeping the live UTxO overlay at the validated checkpoint slot %d"
-                + " — σ+gov+η resume here; folding only (checkpoint, tip] locally",
-            resume.slot()));
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "↻ #157 TRUST resume: keeping the live UTxO overlay at the validated checkpoint"
+                    + " slot %d — σ+gov+η resume here; folding only (checkpoint, tip] locally",
+                resume.slot()));
       } else {
         switch (start) {
           case RESUME_FROM_CHECKPOINT -> {
@@ -3194,8 +3365,10 @@ public final class FullNodeMain {
                     || chainDb.rollbackTo(resume.hash());
             if (aligned) {
               snapshotPoint = Point.at(resume.slot(), resume.hash());
-              LOG.log(System.Logger.Level.INFO, String.format(
-                  "↻ resuming the live UTxO from slot %d (checkpoint)", resume.slot()));
+              LOG.log(
+                  System.Logger.Level.INFO,
+                  String.format(
+                      "↻ resuming the live UTxO from slot %d (checkpoint)", resume.slot()));
             } else {
               snapshotUtxo.reset(
                   basePoint); // ChainDb lacks the checkpoint's block → rebuild from snapshot
@@ -3208,10 +3381,12 @@ public final class FullNodeMain {
             // snapshot.
             if (resume.slot() > basePoint.slot() && !resume.equals(basePoint)) {
               snapshotUtxo.reset(basePoint);
-              LOG.log(System.Logger.Level.INFO, String.format(
-                  "↻ ledger tracker active — fresh-folding the live UTxO from snapshot slot %d"
-                      + " (overlay resume would desync σ, #157)",
-                  basePoint.slot()));
+              LOG.log(
+                  System.Logger.Level.INFO,
+                  String.format(
+                      "↻ ledger tracker active — fresh-folding the live UTxO from snapshot slot %d"
+                          + " (overlay resume would desync σ, #157)",
+                      basePoint.slot()));
             }
           }
         }
@@ -3226,151 +3401,185 @@ public final class FullNodeMain {
    * the same chain, resume on benign checkpoint-lag. Extracted verbatim from the boot sequence
    * (GOD-2); behaviour-identical. Verified by the double-boot from-genesis harness scenario.
    */
-  private static void reconcileFromGenesisOverlay(LiveUtxo snapshotUtxo, ChainDb chainDb) {
-      LedgerPoint resume = snapshotUtxo.currentPoint();
-      Optional<LedgerPoint> tip = chainDb.tip().map(b -> new LedgerPoint(b.slotNo(), b.hash()));
-      // A point is on the chain store's chain iff the store holds a block at its hash whose slot
-      // matches — spanning the volatile + immutable stores (ChainDb.get). A pure read; no mutation.
-      java.util.function.Predicate<LedgerPoint> onChain =
-          p -> chainDb.get(p.hash()).filter(b -> b.slotNo() == p.slot()).isPresent();
-      switch (GenesisOverlayResume.decide(Optional.ofNullable(resume), tip, onChain)) {
-        case RESET_TO_GENESIS -> {
-          // A genuine divergence (a fork, or an ahead checkpoint over an empty/wiped store): the
-          // checkpoint is on a chain the local store does not hold and there is no tip to realign
-          // onto. Reset to genesis so the overlay rebuilds cleanly from slot 0 (avoids serving a
-          // stale, off-chain UTxO set — magic-164 2026-06-25).
-          LOG.log(System.Logger.Level.WARNING, String.format(
-              "↻ from-genesis: reopened durable UTxO overlay (checkpoint slot %d) diverges from the"
-                  + " chain store (%s) — its checkpoint is not on the chain we hold; resetting the"
-                  + " overlay to genesis so it rebuilds cleanly from slot 0 (avoids serving a"
-                  + " stale, off-chain UTxO set — magic-164 2026-06-25)",
-              resume == null ? -1 : resume.slot(),
-              tip.map(t -> "tip slot " + t.slot()).orElse("empty")));
-          snapshotUtxo.reset(GENESIS_POINT);
-        }
-        case REALIGN_TO_TIP -> {
-          // #84 — the benign volatile-lost restart: the overlay checkpoint #83's periodic persist
-          // wrote at the live tip is AHEAD of the chain store's durable tip (a non-clean restart
-          // dropped the store's <k blocks), but both sit on the SAME chain. Realign the overlay
-          // DOWN to the chain-store tip (the #74 rewind primitive) — discarding only the ahead part
-          // (tip, checkpoint] (which the follow re-fetches forward) and PRESERVING the runs ≤ tip —
-          // instead of resetting to genesis (which forced a never-finishing from-genesis rebuild on
-          // every restart; live: checkpoint slot 2391390 vs chain-store tip 2343292, magic-164
-          // 2026-06-26). tip is necessarily present here (REALIGN_TO_TIP requires a non-empty tip).
-          LedgerPoint to = tip.orElseThrow();
-          boolean rewound = snapshotUtxo.realignTo(to);
-          LOG.log(System.Logger.Level.INFO, String.format(
-              "↻ from-genesis: reopened durable UTxO overlay (checkpoint slot %d) is ahead of the"
-                  + " chain store (tip slot %d) but on the same chain — %s to the tip and"
-                  + " re-following the (tip, checkpoint] window forward (no from-genesis"
-                  + " rebuild)",
-              resume == null ? -1 : resume.slot(),
-              to.slot(),
-              rewound ? "realigned the overlay" : "the overlay was already at/behind the tip"));
-        }
-        case RESUME -> {
-          if (resume != null
-              && resume.slot() != 0
-              && tip.map(t -> t.slot() > resume.slot()).orElse(false)) {
-            // A benign lag (checkpoint below the tip, on-chain): log that we resume over the
-            // existing runs (no rebuild) so an operator can tell this apart from the realign/reset
-            // paths in the logs.
-            LOG.log(System.Logger.Level.INFO, String.format(
-                "↻ from-genesis: reopened durable UTxO overlay (checkpoint slot %d) lags the chain"
-                    + " store (tip slot %d) but is on-chain — resuming over the existing runs and"
-                    + " re-applying the lag-gap from local storage (no from-genesis rebuild)",
-                resume.slot(), tip.get().slot()));
-          }
+  private static void reconcileFromGenesisOverlay(
+      LiveUtxo snapshotUtxo, ChainDb chainDb, Path dbDir) {
+    // A recovered closure asked for a re-fold. A diverged overlay looks IDENTICAL to a healthy
+    // one by its points, so only this marker can turn the restart into a repair.
+    boolean refoldRequired = com.zw3rk.bean.node.leios.LeiosRefoldMarker.present(dbDir);
+    if (refoldRequired) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🌿 Leios REFOLD PENDING — rebuilding the UTxO overlay from genesis over the local"
+              + " chain store, then clearing "
+              + com.zw3rk.bean.node.leios.LeiosRefoldMarker.path(dbDir));
+    }
+    LedgerPoint resume = snapshotUtxo.currentPoint();
+    Optional<LedgerPoint> tip = chainDb.tip().map(b -> new LedgerPoint(b.slotNo(), b.hash()));
+    // A point is on the chain store's chain iff the store holds a block at its hash whose slot
+    // matches — spanning the volatile + immutable stores (ChainDb.get). A pure read; no mutation.
+    java.util.function.Predicate<LedgerPoint> onChain =
+        p -> chainDb.get(p.hash()).filter(b -> b.slotNo() == p.slot()).isPresent();
+    switch (GenesisOverlayResume.decide(
+        Optional.ofNullable(resume), tip, onChain, refoldRequired)) {
+      case RESET_TO_GENESIS -> {
+        // A genuine divergence (a fork, or an ahead checkpoint over an empty/wiped store): the
+        // checkpoint is on a chain the local store does not hold and there is no tip to realign
+        // onto. Reset to genesis so the overlay rebuilds cleanly from slot 0 (avoids serving a
+        // stale, off-chain UTxO set — magic-164 2026-06-25).
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "↻ from-genesis: reopened durable UTxO overlay (checkpoint slot %d) diverges from"
+                    + " the chain store (%s) — its checkpoint is not on the chain we hold;"
+                    + " resetting the overlay to genesis so it rebuilds cleanly from slot 0 (avoids"
+                    + " serving a stale, off-chain UTxO set — magic-164 2026-06-25)",
+                resume == null ? -1 : resume.slot(),
+                tip.map(t -> "tip slot " + t.slot()).orElse("empty")));
+        snapshotUtxo.reset(GENESIS_POINT);
+        // The rebuild this marker asked for is now under way — clear it, or EVERY boot rebuilds.
+        com.zw3rk.bean.node.leios.LeiosRefoldMarker.clear(dbDir);
+      }
+      case REALIGN_TO_TIP -> {
+        // #84 — the benign volatile-lost restart: the overlay checkpoint #83's periodic persist
+        // wrote at the live tip is AHEAD of the chain store's durable tip (a non-clean restart
+        // dropped the store's <k blocks), but both sit on the SAME chain. Realign the overlay
+        // DOWN to the chain-store tip (the #74 rewind primitive) — discarding only the ahead part
+        // (tip, checkpoint] (which the follow re-fetches forward) and PRESERVING the runs ≤ tip —
+        // instead of resetting to genesis (which forced a never-finishing from-genesis rebuild on
+        // every restart; live: checkpoint slot 2391390 vs chain-store tip 2343292, magic-164
+        // 2026-06-26). tip is necessarily present here (REALIGN_TO_TIP requires a non-empty tip).
+        LedgerPoint to = tip.orElseThrow();
+        boolean rewound = snapshotUtxo.realignTo(to);
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "↻ from-genesis: reopened durable UTxO overlay (checkpoint slot %d) is ahead of the"
+                    + " chain store (tip slot %d) but on the same chain — %s to the tip and"
+                    + " re-following the (tip, checkpoint] window forward (no from-genesis"
+                    + " rebuild)",
+                resume == null ? -1 : resume.slot(),
+                to.slot(),
+                rewound ? "realigned the overlay" : "the overlay was already at/behind the tip"));
+      }
+      case RESUME -> {
+        if (resume != null
+            && resume.slot() != 0
+            && tip.map(t -> t.slot() > resume.slot()).orElse(false)) {
+          // A benign lag (checkpoint below the tip, on-chain): log that we resume over the
+          // existing runs (no rebuild) so an operator can tell this apart from the realign/reset
+          // paths in the logs.
+          LOG.log(
+              System.Logger.Level.INFO,
+              String.format(
+                  "↻ from-genesis: reopened durable UTxO overlay (checkpoint slot %d) lags the"
+                      + " chain store (tip slot %d) but is on-chain — resuming over the existing"
+                      + " runs and re-applying the lag-gap from local storage (no from-genesis"
+                      + " rebuild)",
+                  resume.slot(), tip.get().slot()));
         }
       }
+    }
   }
 
   /**
    * #117/#193/WP9 from-genesis CertState rebuild: replay the local durable chain (genesis→tip)
    * through the tracker before the follow starts — including EB-carried certs resolved
-   * sidecar-first (with the legacy slot-only fallback) and a never-throwing targeted closure
-   * fetch that persists through to the sidecar. Extracted verbatim from the boot sequence
-   * (GOD-2); behaviour-identical. The from-genesis guard stays at the call site.
+   * sidecar-first (with the legacy slot-only fallback) and a never-throwing targeted closure fetch
+   * that persists through to the sidecar. Extracted verbatim from the boot sequence (GOD-2);
+   * behaviour-identical. The from-genesis guard stays at the call site.
    */
   private static void rebuildFromGenesisCertState(
       ChainDb chainDb,
       LedgerStateTracker ledgerStateTracker,
       EbTxStore ebTxStore,
       NodeConfig.LeiosWire wire,
-      NetworkTarget target) {
-        // #193: fold EB-carried certs the RB-only replay would miss, resolved from the durable
-        // sidecar (populated by the live persist-through below on prior runs). Empty on a cold boot
-        // or a non-Leios net (ebTxStore == null) ⇒ behaviour-identical to the historical RB-only
-        // 2-arg rebuild. This is the boot-path seam FromGenesisCertStateReplay documents.
-        // WP9: the boot replay's targeted closure fetch deposits into its own relay store (the
-        // live demo store is built later), persisting through to the sidecar (#193) so the fetch
-        // is durable; the resolver unions sidecar + fetch deposits.
-        final com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore bootFetchStore =
-            wire != NodeConfig.LeiosWire.NONE
-                ? new com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore()
-                : null;
-        if (bootFetchStore != null && ebTxStore != null) {
-          bootFetchStore.setEbTxObserver(
-              (slot, ebHash, txs) -> {
-                try {
-                  if (!txs.isEmpty() && !ebTxStore.contains(slot, ebHash)) {
-                    ebTxStore.put(slot, ebHash, txs);
-                  }
-                } catch (RuntimeException persistFailed) {
-                  LOG.log(System.Logger.Level.WARNING, 
-                      "⚠️ boot closure-fetch persist failed at slot "
-                          + slot
-                          + ": "
-                          + persistFailed);
-                }
-              });
-        }
-        EbFoldingBlockSink.ClosureResolver bootEbTxs =
-            (slot, ebHash) -> {
-              if (ebTxStore != null) {
-                Optional<List<byte[]>> sidecar = ebTxStore.get(slot, ebHash);
-                if (sidecar.isPresent() && !sidecar.get().isEmpty()) {
-                  return sidecar;
-                }
-                // P1: a store written by a pre-(slot, EB hash) bean holds slot-only records. Serve
-                // them so an in-place upgrade keeps its EB history, but say so loudly — a slot-only
-                // resolution cannot tell two EBs announced at the same slot apart.
-                Optional<List<byte[]>> legacy = ebTxStore.getLegacyBySlot(slot);
-                if (legacy.isPresent() && !legacy.get().isEmpty()) {
-                  LOG.log(System.Logger.Level.WARNING, String.format(
+      NetworkTarget target,
+      List<String> peerRoots) {
+    // #193: fold EB-carried certs the RB-only replay would miss, resolved from the durable
+    // sidecar (populated by the live persist-through below on prior runs). Empty on a cold boot
+    // or a non-Leios net (ebTxStore == null) ⇒ behaviour-identical to the historical RB-only
+    // 2-arg rebuild. This is the boot-path seam FromGenesisCertStateReplay documents.
+    // WP9: the boot replay's targeted closure fetch deposits into its own relay store (the
+    // live demo store is built later), persisting through to the sidecar (#193) so the fetch
+    // is durable; the resolver unions sidecar + fetch deposits.
+    final com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore bootFetchStore =
+        wire != NodeConfig.LeiosWire.NONE
+            ? new com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore()
+            : null;
+    if (bootFetchStore != null && ebTxStore != null) {
+      bootFetchStore.setEbTxObserver(
+          (slot, ebHash, txs) -> {
+            try {
+              if (!txs.isEmpty() && !ebTxStore.contains(slot, ebHash)) {
+                ebTxStore.put(slot, ebHash, txs);
+              }
+            } catch (RuntimeException persistFailed) {
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  "⚠️ boot closure-fetch persist failed at slot " + slot + ": " + persistFailed);
+            }
+          });
+    }
+    EbFoldingBlockSink.ClosureResolver bootEbTxs =
+        (slot, ebHash) -> {
+          if (ebTxStore != null) {
+            Optional<List<byte[]>> sidecar = ebTxStore.get(slot, ebHash);
+            if (sidecar.isPresent() && !sidecar.get().isEmpty()) {
+              return sidecar;
+            }
+            // P1: a store written by a pre-(slot, EB hash) bean holds slot-only records. Serve
+            // them so an in-place upgrade keeps its EB history, but say so loudly — a slot-only
+            // resolution cannot tell two EBs announced at the same slot apart.
+            Optional<List<byte[]>> legacy = ebTxStore.getLegacyBySlot(slot);
+            if (legacy.isPresent() && !legacy.get().isEmpty()) {
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  String.format(
                       "⚠️ LEIOS legacy EB closure: slot %d resolved WITHOUT an EB-hash binding"
                           + " (pre-P1 sidecar record) — it may not be the certified EB's closure."
                           + " Refold with a rebuilt sidecar to converge.",
                       slot));
-                  return legacy;
-                }
+              return legacy;
+            }
+          }
+          return bootFetchStore != null ? bootFetchStore.txsFor(slot, ebHash) : Optional.empty();
+        };
+    final com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources bootClosureSources =
+        com.zw3rk.bean.node.leios.LeiosClosureSourceResolver.resolve(target, peerRoots);
+    EbFoldingBlockSink.ClosureFetcher bootFetcher =
+        bootFetchStore == null
+            ? EbFoldingBlockSink.ClosureFetcher.NONE
+            : (announceSlot, ebHash) -> {
+              try {
+                // MULTI-SOURCE (2026-08-26): the boot replay sweeps every closure source too.
+                // This is the path that re-folds a diverged ledger, so it is the LAST place
+                // that should be able to miss a closure one other peer would have served.
+                return bootClosureSources.sweep(
+                    new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(
+                        announceSlot, ebHash),
+                    com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
+                        .TARGETED_REPLY_TIMEOUT_NANOS,
+                    (source, point, replyTimeoutNanos) ->
+                        com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
+                            .fetchClosure(
+                                source.host(),
+                                source.port(),
+                                source.magic(),
+                                point,
+                                bootFetchStore,
+                                replyTimeoutNanos));
+              } catch (RuntimeException never) {
+                // ClosureFetcher contract: NEVER throws. fetchClosure already swallows
+                // connection/protocol
+                // failures internally (returns false); this backstop keeps any future fetchClosure
+                // regression from escaping into the fold sink and wedging the follow — a miss is
+                // handled
+                // loudly by the body-only continue + the shared per-EB closure budget. (DEF-5:
+                // KEEP.)
+                return false;
               }
-              return bootFetchStore != null
-                  ? bootFetchStore.txsFor(slot, ebHash)
-                  : Optional.empty();
             };
-        EbFoldingBlockSink.ClosureFetcher bootFetcher =
-            bootFetchStore == null
-                ? EbFoldingBlockSink.ClosureFetcher.NONE
-                : (announceSlot, ebHash) -> {
-                  try {
-                    return com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
-                        .fetchClosure(
-                            target.host(),
-                            target.port(),
-                            target.magic(),
-                            new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(
-                                announceSlot, ebHash),
-                            bootFetchStore);
-                  } catch (RuntimeException never) {
-                    // ClosureFetcher contract: NEVER throws. fetchClosure already swallows connection/protocol
-                    // failures internally (returns false); this backstop keeps any future fetchClosure
-                    // regression from escaping into the fold sink and wedging the follow — a miss is handled
-                    // loudly by the body-only continue + the shared per-EB closure budget. (DEF-5: KEEP.)
-                    return false;
-                  }
-                };
-        FromGenesisCertStateReplay.rebuild(chainDb, ledgerStateTracker, bootEbTxs, bootFetcher);
+    FromGenesisCertStateReplay.rebuild(chainDb, ledgerStateTracker, bootEbTxs, bootFetcher);
   }
 
   /** The governance wiring a boot assembles: seed, tracker, enactors, schedule and seeds. */
@@ -3384,8 +3593,8 @@ public final class FullNodeMain {
       VoteDelegationState seedVoteDelegation) {}
 
   /**
-   * Assemble the governance wiring: decode the snapshot's governance seed, build the epoch
-   * schedule + live govActionLifetime supplier, seed the vote-delegation state, construct the
+   * Assemble the governance wiring: decode the snapshot's governance seed, build the epoch schedule
+   * + live govActionLifetime supplier, seed the vote-delegation state, construct the
    * GovernanceTracker (TRUST-resume / snapshot-seeded / bare), the ProtocolVersionEnactor, and the
    * one-shot GovernanceEnactor whose enact consumer fans into the served state + BlockValidator +
    * Mempool. Extracted verbatim from the boot sequence (GOD-2); behaviour-identical (the enact
@@ -3402,150 +3611,154 @@ public final class FullNodeMain {
       Optional<LedgerCheckpointResume.Validated> ledgerResume,
       BlockValidator blockValidator,
       Mempool mempool) {
-      // Decode the snapshot's governance seed (tabled proposals + votes, committee, prev-action
-      // roots, and the pulser's pre-computed DRep/SPO stake distributions). Defensive: a decode
-      // failure disables governance enactment but never stops the node following.
-      SnapshotLedgerStateFactory.GovernanceSeed govSeed =
-          snapshotStateBytes != null && snapshotQueryState != null
-              ? NodeBootstrap.decodeGovernanceSeed(
-                  snapshotStateBytes, snapshotQueryState, network, basePoint)
-              : null;
+    // Decode the snapshot's governance seed (tabled proposals + votes, committee, prev-action
+    // roots, and the pulser's pre-computed DRep/SPO stake distributions). Defensive: a decode
+    // failure disables governance enactment but never stops the node following.
+    SnapshotLedgerStateFactory.GovernanceSeed govSeed =
+        snapshotStateBytes != null && snapshotQueryState != null
+            ? NodeBootstrap.decodeGovernanceSeed(
+                snapshotStateBytes, snapshotQueryState, network, basePoint)
+            : null;
 
-      // Keep the on-chain governance state current with the followed chain — the live inputs for
-      // the RATIFY/ENACT engine (increment 6a). Seeded from the snapshot's ConwayGovState so the
-      // proposals + votes that predate the bootstrap are present (the DRep-vote-delegation state is
-      // not needed here — the DRep stake distribution comes from the pulser snapshot, not from
-      // re-deriving delegations). The follow path folds later votes on top. Defensive (never throws
-      // out, so it cannot stall the follow loop); no precise rollback undo yet — see its Javadoc.
-      // Capture the byte-exact GovActionState meta (gasProposedIn = the block's epoch;
-      // gasExpiresAfter = gasProposedIn + govActionLifetime) for proposals tabled by FOLLOWED
-      // blocks, so GetProposals (31) can serve a post-snapshot proposal byte-exactly (residual 2).
-      // govActionLifetime is itself governance-updatable: a ParameterChange enacted between the
-      // snapshot point and a later-tabled proposal makes the snapshot value stale. So read the
-      // CURRENTLY-ENACTED lifetime each fold from the SAME authoritative served PParams CBOR the
-      // enactment engine writes through — the GovernanceEnactor's `enact` consumer updates
-      // snapshotQueryState, and protocolParametersCbor() returns the live effective pparams (not a
-      // frozen snapshot value, and not a parallel pparams source). cardano-ledger Gov.addAction:
-      // gasExpiresAfter = currentEpoch + (pp ^. ppGovActionLifetimeL), where pp is the CURRENT
-      // enacted params at the action.
-      final EpochSchedule govEpochs = EpochSchedule.forNetwork(network);
-      final java.util.function.LongSupplier liveGovActionLifetime =
-          snapshotQueryState != null
-              ? () ->
-                  SnapshotLoader.loadGovActionLifetime(snapshotQueryState.protocolParametersCbor())
-              : () -> -1L;
-      // Seed the vote-delegation state from the snapshot DState (staker → DRep) so
-      // GetFilteredVoteDelegatees (28) reflects delegations made BEFORE the snapshot point, not
-      // just
-      // the ones the live fold accumulates — matching what a stock node serves from accountsMap.
-      VoteDelegationState seedVoteDelegation = VoteDelegationState.EMPTY;
-      if (snapshotStateBytes != null) {
-        try {
-          seedVoteDelegation =
-              VoteDelegationState.ofDelegations(
-                  SnapshotLoader.loadVoteDelegations(snapshotStateBytes));
-        } catch (RuntimeException e) {
-          LOG.log(System.Logger.Level.WARNING, 
-              "snapshot vote-delegations unavailable (GetFilteredVoteDelegatees seeds empty): "
-                  + e);
-        }
+    // Keep the on-chain governance state current with the followed chain — the live inputs for
+    // the RATIFY/ENACT engine (increment 6a). Seeded from the snapshot's ConwayGovState so the
+    // proposals + votes that predate the bootstrap are present (the DRep-vote-delegation state is
+    // not needed here — the DRep stake distribution comes from the pulser snapshot, not from
+    // re-deriving delegations). The follow path folds later votes on top. Defensive (never throws
+    // out, so it cannot stall the follow loop); no precise rollback undo yet — see its Javadoc.
+    // Capture the byte-exact GovActionState meta (gasProposedIn = the block's epoch;
+    // gasExpiresAfter = gasProposedIn + govActionLifetime) for proposals tabled by FOLLOWED
+    // blocks, so GetProposals (31) can serve a post-snapshot proposal byte-exactly (residual 2).
+    // govActionLifetime is itself governance-updatable: a ParameterChange enacted between the
+    // snapshot point and a later-tabled proposal makes the snapshot value stale. So read the
+    // CURRENTLY-ENACTED lifetime each fold from the SAME authoritative served PParams CBOR the
+    // enactment engine writes through — the GovernanceEnactor's `enact` consumer updates
+    // snapshotQueryState, and protocolParametersCbor() returns the live effective pparams (not a
+    // frozen snapshot value, and not a parallel pparams source). cardano-ledger Gov.addAction:
+    // gasExpiresAfter = currentEpoch + (pp ^. ppGovActionLifetimeL), where pp is the CURRENT
+    // enacted params at the action.
+    final EpochSchedule govEpochs = EpochSchedule.forNetwork(network);
+    final java.util.function.LongSupplier liveGovActionLifetime =
+        snapshotQueryState != null
+            ? () ->
+                SnapshotLoader.loadGovActionLifetime(snapshotQueryState.protocolParametersCbor())
+            : () -> -1L;
+    // Seed the vote-delegation state from the snapshot DState (staker → DRep) so
+    // GetFilteredVoteDelegatees (28) reflects delegations made BEFORE the snapshot point, not
+    // just
+    // the ones the live fold accumulates — matching what a stock node serves from accountsMap.
+    VoteDelegationState seedVoteDelegation = VoteDelegationState.EMPTY;
+    if (snapshotStateBytes != null) {
+      try {
+        seedVoteDelegation =
+            VoteDelegationState.ofDelegations(
+                SnapshotLoader.loadVoteDelegations(snapshotStateBytes));
+      } catch (RuntimeException e) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "snapshot vote-delegations unavailable (GetFilteredVoteDelegatees seeds empty): " + e);
       }
-      // #157 WP-C: on a TRUST resume seed the live governance tracker from the checkpoint's decoded
-      // GovState + VoteDelegationState (at settledPoint) instead of the snapshot seed, so gov
-      // resumes
-      // in lockstep with σ/UTxO/η and the follow folds only (settledPoint, tip] on top. Same slot→
-      // epoch + live-lifetime meta-capture wiring as the snapshot path. Otherwise: the snapshot
-      // seed.
-      GovernanceTracker governanceTracker;
-      if (sigmaResume && snapshotUtxo != null) {
-        var gc = LedgerCheckpointResume.restoreGovernance(ledgerResume.get());
-        governanceTracker =
-            new GovernanceTracker(
-                gc.gov(), gc.voteDelegation(), govEpochs::epochOf, liveGovActionLifetime);
-        LOG.log(System.Logger.Level.INFO, String.format(
-            "↻ #157 TRUST resume: governance state restored from the checkpoint (%d tabled"
-                + " proposals, %d vote-delegations)",
-            gc.gov().tabledProposals().size(), gc.voteDelegation().delegations().size()));
-      } else {
-        governanceTracker =
-            snapshotUtxo != null
-                ? (govSeed != null
-                    ? new GovernanceTracker(
-                        govSeed.seed().govState(),
-                        seedVoteDelegation,
-                        govEpochs::epochOf,
-                        liveGovActionLifetime)
-                    : new GovernanceTracker())
-                : null;
-      }
-
-      // Keep the served pparams' protocol version current with the followed chain (increment 6
-      // step 3): when a followed Conway header's protocol version differs from the served one,
-      // enact
-      // the bump into the served pparams — exact, no vote tally. Only with a served snapshot state.
-      ProtocolVersionEnactor pvEnactor =
-          snapshotQueryState != null
-              ? new ProtocolVersionEnactor(snapshotQueryState::protocolParametersCbor)
+    }
+    // #157 WP-C: on a TRUST resume seed the live governance tracker from the checkpoint's decoded
+    // GovState + VoteDelegationState (at settledPoint) instead of the snapshot seed, so gov
+    // resumes
+    // in lockstep with σ/UTxO/η and the follow folds only (settledPoint, tip] on top. Same slot→
+    // epoch + live-lifetime meta-capture wiring as the snapshot path. Otherwise: the snapshot
+    // seed.
+    GovernanceTracker governanceTracker;
+    if (sigmaResume && snapshotUtxo != null) {
+      var gc = LedgerCheckpointResume.restoreGovernance(ledgerResume.get());
+      governanceTracker =
+          new GovernanceTracker(
+              gc.gov(), gc.voteDelegation(), govEpochs::epochOf, liveGovActionLifetime);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "↻ #157 TRUST resume: governance state restored from the checkpoint (%d tabled"
+                  + " proposals, %d vote-delegations)",
+              gc.gov().tabledProposals().size(), gc.voteDelegation().delegations().size()));
+    } else {
+      governanceTracker =
+          snapshotUtxo != null
+              ? (govSeed != null
+                  ? new GovernanceTracker(
+                      govSeed.seed().govState(),
+                      seedVoteDelegation,
+                      govEpochs::epochOf,
+                      liveGovActionLifetime)
+                  : new GovernanceTracker())
               : null;
+    }
 
-      // Drive RATIFY/ENACT at the first epoch boundary (increment 6 step 5/the epoch trigger): run
-      // the full vote tally over the live gov-state + the snapshot's distributions and write any
-      // enacted pparams (incl. a ratified ParameterChange's cost model) to the served state.
-      // Engaged
-      // only when the per-network epoch schedule self-checks against the snapshot; composes with
-      // the
-      // header-driven pvEnactor (both write the served pparams). See GovernanceEnactor.
-      // Apply an enacted ParameterChange to ALL pparams consumers, not just the N2C-served copy:
-      // the block validator and the mempool would otherwise keep validating against the snapshot's
-      // frozen pparams (e.g. a govActionDeposit the network has since changed via governance →
-      // ProposalDepositIncorrect false-reject → an enforce-mode follower halts). The params are
-      // effectively final here, so the enact consumer captures them directly; either may be null
-      // when no snapshot/validation is wired.
-      GovernanceEnactor govEnactor =
-          govSeed != null && governanceTracker != null
-              ? GovernanceEnactor.pointAware(
-                  govSeed.epochs(),
-                  govSeed.bootstrapEpoch(),
-                  govSeed.seed(),
-                  govSeed.committeeHotAuthorizations(),
-                  govSeed.committeeMinSize(),
-                  governanceTracker::govState,
-                  snapshotQueryState::protocolParametersCbor,
-                  (effectiveEpoch, pp) -> {
-                    snapshotQueryState.enact(pp); // N2C-served pparams (GetCurrentPParams)
-                    ProtocolParams enacted = SnapshotLoader.protocolParamsFromArray(pp);
-                    if (blockValidator != null) {
-                      blockValidator.refreshProtocolParams(
-                          effectiveEpoch, enacted); // phase-1 validation + fork history
-                    }
-                    if (mempool != null) {
-                      mempool.setProtocolParams(enacted); // mempool admission
-                    }
-                  })
-              : null;
-      if (govSeed != null) {
-        LOG.log(System.Logger.Level.INFO, String.format(
-            "⚖️  governance enactment armed for the epoch %d boundary (committee %d members,"
-                + " %d DReps, %d pools in the ratification distributions)",
-            govSeed.bootstrapEpoch() + 1,
-            govSeed.seed().committeeMembers().size(),
-            govSeed.seed().dRepDistribution().perDRep().size(),
-            govSeed.seed().poolStakes().size()));
-      }
-      return new GovernanceWiring(
-          govSeed,
-          governanceTracker,
-          pvEnactor,
-          govEnactor,
-          govEpochs,
-          liveGovActionLifetime,
-          seedVoteDelegation);
+    // Keep the served pparams' protocol version current with the followed chain (increment 6
+    // step 3): when a followed Conway header's protocol version differs from the served one,
+    // enact
+    // the bump into the served pparams — exact, no vote tally. Only with a served snapshot state.
+    ProtocolVersionEnactor pvEnactor =
+        snapshotQueryState != null
+            ? new ProtocolVersionEnactor(snapshotQueryState::protocolParametersCbor)
+            : null;
+
+    // Drive RATIFY/ENACT at the first epoch boundary (increment 6 step 5/the epoch trigger): run
+    // the full vote tally over the live gov-state + the snapshot's distributions and write any
+    // enacted pparams (incl. a ratified ParameterChange's cost model) to the served state.
+    // Engaged
+    // only when the per-network epoch schedule self-checks against the snapshot; composes with
+    // the
+    // header-driven pvEnactor (both write the served pparams). See GovernanceEnactor.
+    // Apply an enacted ParameterChange to ALL pparams consumers, not just the N2C-served copy:
+    // the block validator and the mempool would otherwise keep validating against the snapshot's
+    // frozen pparams (e.g. a govActionDeposit the network has since changed via governance →
+    // ProposalDepositIncorrect false-reject → an enforce-mode follower halts). The params are
+    // effectively final here, so the enact consumer captures them directly; either may be null
+    // when no snapshot/validation is wired.
+    GovernanceEnactor govEnactor =
+        govSeed != null && governanceTracker != null
+            ? GovernanceEnactor.pointAware(
+                govSeed.epochs(),
+                govSeed.bootstrapEpoch(),
+                govSeed.seed(),
+                govSeed.committeeHotAuthorizations(),
+                govSeed.committeeMinSize(),
+                governanceTracker::govState,
+                snapshotQueryState::protocolParametersCbor,
+                (effectiveEpoch, pp) -> {
+                  snapshotQueryState.enact(pp); // N2C-served pparams (GetCurrentPParams)
+                  ProtocolParams enacted = SnapshotLoader.protocolParamsFromArray(pp);
+                  if (blockValidator != null) {
+                    blockValidator.refreshProtocolParams(
+                        effectiveEpoch, enacted); // phase-1 validation + fork history
+                  }
+                  if (mempool != null) {
+                    mempool.setProtocolParams(enacted); // mempool admission
+                  }
+                })
+            : null;
+    if (govSeed != null) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "⚖️  governance enactment armed for the epoch %d boundary (committee %d members,"
+                  + " %d DReps, %d pools in the ratification distributions)",
+              govSeed.bootstrapEpoch() + 1,
+              govSeed.seed().committeeMembers().size(),
+              govSeed.seed().dRepDistribution().perDRep().size(),
+              govSeed.seed().poolStakes().size()));
+    }
+    return new GovernanceWiring(
+        govSeed,
+        governanceTracker,
+        pvEnactor,
+        govEnactor,
+        govEpochs,
+        liveGovActionLifetime,
+        seedVoteDelegation);
   }
 
   /**
    * Bind the live ledger + governance state into the N2C query states: the serialized
-   * LedgerReadGate over the staking tracker (network id + MAX_LOVELACE_SUPPLY set BEFORE the
-   * bind), then the vote-delegation (tag 28) and snapshot-proposals (tag 31) binds from the
+   * LedgerReadGate over the staking tracker (network id + MAX_LOVELACE_SUPPLY set BEFORE the bind),
+   * then the vote-delegation (tag 28) and snapshot-proposals (tag 31) binds from the
    * GovernanceTracker. Extracted verbatim from the boot sequence (GOD-2); behaviour-identical —
    * statement order preserved.
    */
@@ -3556,80 +3769,81 @@ public final class FullNodeMain {
       GovernanceTracker governanceTracker,
       int networkId,
       byte[] snapshotStateBytes) {
-      // Wire the live staking ledger into the N2C query state so GetStakePools /
-      // Delegations+Rewards
-      // / StakeDelegDeposits (`query stake-pools`, `query stake-address-info`, the `transaction
-      // build` deposit-sizing path) read the real pool/delegation/reward state.
-      //
-      // Bind the SERIALIZED gate, not a bare supplier. `ledgerState()` synchronizes only the
-      // reference fetch, so a bare supplier left the whole projection running unlocked against a
-      // LedgerState and StakeSnapshots that both document themselves as not thread-safe: a query
-      // straddling a fold could return a torn mark/set/go triple as authoritative stake, throw
-      // ConcurrentModificationException mid-scan, or report a registered credential as
-      // unregistered during a map resize. LedgerReadGate.over runs each projection inside one hold
-      // of the monitor the fold holds (every LedgerStateTracker mutator is a synchronized instance
-      // method, so the tracker instance IS that monitor, and the hold is re-entrant with
-      // ledgerState()). Until the tracker exists (or on a node without one) the queries answer
-      // empty.
-      //
-      // Set the network id and supply BEFORE the bind: both are read by staking projections, and
-      // publishing the gate first left a boot-race window in which `query pool-params` could emit a
-      // testnet-flagged 0xE0 reward-account header on mainnet.
-      if (snapshotQueryState != null && ledgerStateTracker != null) {
-        final LedgerStateTracker lstForQueries = ledgerStateTracker;
-        // The network id fixes the reward-account header in the GetStakePoolParams/GetPoolState
-        // staking replies (0 testnet / 1 mainnet) — same value used for the UTxO bootstrap above.
-        snapshotQueryState.setNetworkId(networkId);
-        // maxLovelaceSupply is the basis of the GetStakeDistribution2 circulation denominator
-        // (maxLovelaceSupply − reserves); 45e15 across Cardano networks.
-        snapshotQueryState.setMaxLovelaceSupply(MAX_LOVELACE_SUPPLY);
-        snapshotQueryState.bindLedgerState(
-            LedgerReadGate.over(lstForQueries, lstForQueries::ledgerState));
-      } else if (chainQueryState != null && ledgerStateTracker != null) {
-        // P1-a: the snapshot-less (from-genesis / magic-164) path. The SAME tracker folds
-        // the reward / delegation / pool state here too (FullNodeMain.buildLedgerStateTracker seeds
-        // it from shelley-genesis and ticks each boundary), but ChainNodeQueryState was never wired
-        // to read it — so `query stake-address-info` (tag 10) read unregistered/0 on magic-164 even
-        // though the tracker held the true balance. Bind the same synchronized read handle the
-        // snapshot path uses, enabling tags 10/16/17. (Deposit/distribution/pool-state queries need
-        // served pparams/maxLovelaceSupply not available snapshot-less, so they stay empty here.)
-        final LedgerStateTracker lstForQueries = ledgerStateTracker;
-        chainQueryState.setNetworkId(networkId);
-        chainQueryState.bindLedgerState(
-            LedgerReadGate.over(lstForQueries, lstForQueries::ledgerState));
-      }
-      // Wire the live vote-delegation state (the GovernanceTracker's VoteDelegationState) into
-      // GetFilteredVoteDelegatees (28) — the 3rd query `cardano-cli query stake-address-info`
-      // fires.
-      // The tracker already folds every Conway vote-delegation cert (staker → DRep); this exposes
-      // that map on the query path. Until now tag 28 always answered empty.
-      if (snapshotQueryState != null && governanceTracker != null) {
-        final GovernanceTracker gtForQueries = governanceTracker;
-        snapshotQueryState.bindVoteDelegation(gtForQueries::delegationState);
-        // Wire GetProposals (31), the 4th query `query stake-address-info` fires (gov-deposit
-        // column). Serve the snapshot's verbatim GovActionState CBOR (byte-exact, incl. the
-        // gasProposedIn/gasExpiresAfter fields), filtered to the proposals still live-tabled by the
-        // followed chain, THEN append proposals tabled by followed blocks AFTER the snapshot —
-        // re-serialised byte-exactly from the meta the live fold now records (gasProposedIn /
-        // gasExpiresAfter + the verbatim procedure; residual 2 closed). Best-effort: a decode
-        // hiccup
-        // leaves tag 31 answering the snapshot subset, never stalls the node.
-        if (snapshotStateBytes != null) {
-          try {
-            java.util.Map<com.zw3rk.bean.ledger.conway.Governance.GovActionId, byte[]>
-                snapshotProposals =
-                    SnapshotGovStateLoader.loadProposalGovActionStatesRaw(
-                        SnapshotLoader.rawConwayGovState(snapshotStateBytes));
-            snapshotQueryState.bindProposals(
-                snapshotProposals,
-                () -> gtForQueries.govState().tabledProposals().keySet(),
-                gtForQueries
-                    ::govState); // also serve post-snapshot proposals byte-exact (residual 2)
-          } catch (RuntimeException e) {
-            LOG.log(System.Logger.Level.WARNING, "snapshot proposals unavailable (GetProposals serves empty): " + e);
-          }
+    // Wire the live staking ledger into the N2C query state so GetStakePools /
+    // Delegations+Rewards
+    // / StakeDelegDeposits (`query stake-pools`, `query stake-address-info`, the `transaction
+    // build` deposit-sizing path) read the real pool/delegation/reward state.
+    //
+    // Bind the SERIALIZED gate, not a bare supplier. `ledgerState()` synchronizes only the
+    // reference fetch, so a bare supplier left the whole projection running unlocked against a
+    // LedgerState and StakeSnapshots that both document themselves as not thread-safe: a query
+    // straddling a fold could return a torn mark/set/go triple as authoritative stake, throw
+    // ConcurrentModificationException mid-scan, or report a registered credential as
+    // unregistered during a map resize. LedgerReadGate.over runs each projection inside one hold
+    // of the monitor the fold holds (every LedgerStateTracker mutator is a synchronized instance
+    // method, so the tracker instance IS that monitor, and the hold is re-entrant with
+    // ledgerState()). Until the tracker exists (or on a node without one) the queries answer
+    // empty.
+    //
+    // Set the network id and supply BEFORE the bind: both are read by staking projections, and
+    // publishing the gate first left a boot-race window in which `query pool-params` could emit a
+    // testnet-flagged 0xE0 reward-account header on mainnet.
+    if (snapshotQueryState != null && ledgerStateTracker != null) {
+      final LedgerStateTracker lstForQueries = ledgerStateTracker;
+      // The network id fixes the reward-account header in the GetStakePoolParams/GetPoolState
+      // staking replies (0 testnet / 1 mainnet) — same value used for the UTxO bootstrap above.
+      snapshotQueryState.setNetworkId(networkId);
+      // maxLovelaceSupply is the basis of the GetStakeDistribution2 circulation denominator
+      // (maxLovelaceSupply − reserves); 45e15 across Cardano networks.
+      snapshotQueryState.setMaxLovelaceSupply(MAX_LOVELACE_SUPPLY);
+      snapshotQueryState.bindLedgerState(
+          LedgerReadGate.over(lstForQueries, lstForQueries::ledgerState));
+    } else if (chainQueryState != null && ledgerStateTracker != null) {
+      // P1-a: the snapshot-less (from-genesis / magic-164) path. The SAME tracker folds
+      // the reward / delegation / pool state here too (FullNodeMain.buildLedgerStateTracker seeds
+      // it from shelley-genesis and ticks each boundary), but ChainNodeQueryState was never wired
+      // to read it — so `query stake-address-info` (tag 10) read unregistered/0 on magic-164 even
+      // though the tracker held the true balance. Bind the same synchronized read handle the
+      // snapshot path uses, enabling tags 10/16/17. (Deposit/distribution/pool-state queries need
+      // served pparams/maxLovelaceSupply not available snapshot-less, so they stay empty here.)
+      final LedgerStateTracker lstForQueries = ledgerStateTracker;
+      chainQueryState.setNetworkId(networkId);
+      chainQueryState.bindLedgerState(
+          LedgerReadGate.over(lstForQueries, lstForQueries::ledgerState));
+    }
+    // Wire the live vote-delegation state (the GovernanceTracker's VoteDelegationState) into
+    // GetFilteredVoteDelegatees (28) — the 3rd query `cardano-cli query stake-address-info`
+    // fires.
+    // The tracker already folds every Conway vote-delegation cert (staker → DRep); this exposes
+    // that map on the query path. Until now tag 28 always answered empty.
+    if (snapshotQueryState != null && governanceTracker != null) {
+      final GovernanceTracker gtForQueries = governanceTracker;
+      snapshotQueryState.bindVoteDelegation(gtForQueries::delegationState);
+      // Wire GetProposals (31), the 4th query `query stake-address-info` fires (gov-deposit
+      // column). Serve the snapshot's verbatim GovActionState CBOR (byte-exact, incl. the
+      // gasProposedIn/gasExpiresAfter fields), filtered to the proposals still live-tabled by the
+      // followed chain, THEN append proposals tabled by followed blocks AFTER the snapshot —
+      // re-serialised byte-exactly from the meta the live fold now records (gasProposedIn /
+      // gasExpiresAfter + the verbatim procedure; residual 2 closed). Best-effort: a decode
+      // hiccup
+      // leaves tag 31 answering the snapshot subset, never stalls the node.
+      if (snapshotStateBytes != null) {
+        try {
+          java.util.Map<com.zw3rk.bean.ledger.conway.Governance.GovActionId, byte[]>
+              snapshotProposals =
+                  SnapshotGovStateLoader.loadProposalGovActionStatesRaw(
+                      SnapshotLoader.rawConwayGovState(snapshotStateBytes));
+          snapshotQueryState.bindProposals(
+              snapshotProposals,
+              () -> gtForQueries.govState().tabledProposals().keySet(),
+              gtForQueries::govState); // also serve post-snapshot proposals byte-exact (residual 2)
+        } catch (RuntimeException e) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "snapshot proposals unavailable (GetProposals serves empty): " + e);
         }
       }
+    }
   }
 
   /**
@@ -3652,13 +3866,16 @@ public final class FullNodeMain {
           if (root instanceof java.util.Map<?, ?> m
               && m.get("govActionLifetime") instanceof Number n) {
             genesisGovActionLifetime = java.util.OptionalLong.of(n.longValue());
-            LOG.log(System.Logger.Level.WARNING, String.format(
-                "🏛️  conway-genesis: govActionLifetime=%d seeded from %s (proposal-deposit"
-                    + " tracking armed from genesis)",
-                n.longValue(), conwayGenesisFile));
+            LOG.log(
+                System.Logger.Level.WARNING,
+                String.format(
+                    "🏛️  conway-genesis: govActionLifetime=%d seeded from %s (proposal-deposit"
+                        + " tracking armed from genesis)",
+                    n.longValue(), conwayGenesisFile));
           }
         } catch (RuntimeException e) {
-          LOG.log(System.Logger.Level.WARNING, 
+          LOG.log(
+              System.Logger.Level.WARNING,
               "🏛️  conway-genesis unparsable (" + e + ") — proposal-deposit tracking stays off");
         }
       }
@@ -3690,109 +3907,114 @@ public final class FullNodeMain {
       LedgerPoint basePoint,
       NetworkTarget target) {
     HeaderMonitor headerMonitor = null;
-      ProtocolParams pparams = SnapshotLoader.loadProtocolParams(snapshotStateBytes);
-      // Wire the network SlotTime so the mempool's phase-2 builds validRange in POSIX (the ledger's
-      // unit), not raw slots — else a time-locked tx falsely fails phase-2 and is wrongly rejected.
-      mempool.setFullValidation(
-          snapshotUtxo.liveView(), pparams, networkId, SlotTime.forNetwork(network));
-      BlockValidator blockValidator =
-          new BlockValidator(snapshotUtxo.liveView(), pparams, networkId, enforceValidation);
-      blockValidator.setBootstrapWitnessEnforce(enforceBootstrapWitnesses);
-      // Phase-2: convert validity-interval slots → POSIX time in the ScriptContext (the ledger's
-      // unit) so time-checking validators agree with the network.
-      blockValidator.setSlotTime(SlotTime.forNetwork(network));
-      // HE-C6 flip (2026-06-27): phase-2 block-path enforce now FOLLOWS the enforce posture by
-      // default (alongside header + phase-1). HE-C5 is discharged — per-epoch deployed cost models
-      // (EpochCostModelTable) + enacted PV (EnactedProtocolVersion) made the from-genesis is_valid
-      // aggregate a TRUE oracle, byte-exact across all eras (safeDirection=0/dangerous=0 over 5.7M
-      // redeemers). Override this layer alone with -Dcardano.bean.phase2.enforce=true|false; the
-      // mempool enforces phase-2 independently (admission cannot fork).
-      blockValidator.setPhase2Enforce(
-          EnforcementPosture.resolvePhase2Enforce(
-              enforceValidation, System.getProperty("cardano.bean.phase2.enforce")));
-      LOG.log(System.Logger.Level.WARNING, 
-          enforceValidation
-              ? "⚠ phase-1 block validation: ENFORCE mode — bean will REJECT blocks failing"
-                  + " phase-1 (only safe after a divergence-clean soak)"
-              : "phase-1 block validation: monitor mode (logs divergences, never rejects)");
-      if (basePoint != null) {
-        mempool.setCurrentSlot(
-            basePoint.slot()); // seed validity-interval admission at the snapshot
+    ProtocolParams pparams = SnapshotLoader.loadProtocolParams(snapshotStateBytes);
+    // Wire the network SlotTime so the mempool's phase-2 builds validRange in POSIX (the ledger's
+    // unit), not raw slots — else a time-locked tx falsely fails phase-2 and is wrongly rejected.
+    mempool.setFullValidation(
+        snapshotUtxo.liveView(), pparams, networkId, SlotTime.forNetwork(network));
+    BlockValidator blockValidator =
+        new BlockValidator(snapshotUtxo.liveView(), pparams, networkId, enforceValidation);
+    blockValidator.setBootstrapWitnessEnforce(enforceBootstrapWitnesses);
+    // Phase-2: convert validity-interval slots → POSIX time in the ScriptContext (the ledger's
+    // unit) so time-checking validators agree with the network.
+    blockValidator.setSlotTime(SlotTime.forNetwork(network));
+    // HE-C6 flip (2026-06-27): phase-2 block-path enforce now FOLLOWS the enforce posture by
+    // default (alongside header + phase-1). HE-C5 is discharged — per-epoch deployed cost models
+    // (EpochCostModelTable) + enacted PV (EnactedProtocolVersion) made the from-genesis is_valid
+    // aggregate a TRUE oracle, byte-exact across all eras (safeDirection=0/dangerous=0 over 5.7M
+    // redeemers). Override this layer alone with -Dcardano.bean.phase2.enforce=true|false; the
+    // mempool enforces phase-2 independently (admission cannot fork).
+    blockValidator.setPhase2Enforce(
+        EnforcementPosture.resolvePhase2Enforce(
+            enforceValidation, System.getProperty("cardano.bean.phase2.enforce")));
+    LOG.log(
+        System.Logger.Level.WARNING,
+        enforceValidation
+            ? "⚠ phase-1 block validation: ENFORCE mode — bean will REJECT blocks failing"
+                + " phase-1 (only safe after a divergence-clean soak)"
+            : "phase-1 block validation: monitor mode (logs divergences, never rejects)");
+    if (basePoint != null) {
+      mempool.setCurrentSlot(basePoint.slot()); // seed validity-interval admission at the snapshot
+    }
+    // TX-4: judge validity intervals against the wall-clock slot (as cardano-node's mempool
+    // does),
+    // not just the chain tip — a lagging follower must still reject txs already expired in real
+    // time and admit ones whose start slot has passed. networkSystemStart yields a 1s SlotClock
+    // reporting the absolute slot for Preview (Shelley-from-genesis) and Preprod (its 86,400-slot
+    // Byron prefix folded into the anchor); mainnet's 208 Byron epochs are too large to fold, so
+    // there we leave the tip-slot fallback (setWallClockSlot not called).
+    Optional<Instant> systemStart = networkSystemStart(target.magic());
+    if (systemStart.isPresent()) {
+      SlotClock slotClock = new SlotClock(systemStart.get(), Duration.ofSeconds(1));
+      mempool.setWallClockSlot(() -> slotClock.currentSlot(Clock.systemUTC()));
+    }
+    // CONS-1 (first increment): Praos header validation in MONITOR mode — validate each followed
+    // header's operational cert, KES signature, VRF certificate and (where the issuer's stake is
+    // known) the leader-stake threshold, logging any divergence without ever rejecting. The
+    // monitor maintains the snapshot's PraosState nonce, evolving it per header and across epoch
+    // boundaries, so validation extends past the snapshot epoch (the leadership threshold is
+    // deferred there until the per-epoch stake distribution is maintained — see HeaderMonitor).
+    // Gated to Preview/Preprod (where f = 1/20 and the linear epoch schedule hold). Defensive:
+    // any
+    // decode failure disables the monitor, never the node.
+    if (systemStart.isPresent()) {
+      try {
+        headerMonitor =
+            new HeaderMonitor(
+                SnapshotLoader.loadNonces(snapshotStateBytes),
+                SnapshotLoader.loadEpoch(snapshotStateBytes),
+                EpochSchedule.forNetwork(network),
+                SnapshotLoader.loadPoolDistr(snapshotStateBytes),
+                SnapshotLoader.loadOcertCounters(snapshotStateBytes),
+                HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
+                HeaderMonitor.randomnessStabilisationWindow(
+                    HeaderMonitor.securityParam(target.magic())),
+                HeaderMonitor.SLOTS_PER_KES_PERIOD,
+                HeaderMonitor.MAX_KES_EVOLUTIONS);
+        // HE-A1: in enforce mode the single-peer follow halts on a header bean rejects (a failed
+        // Praos verify or an opcert-counter violation), rather than only logging the divergence.
+        headerMonitor.setEnforce(enforceValidation);
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "🔎 Praos header monitor armed for epoch %d (%s)",
+                SnapshotLoader.loadEpoch(snapshotStateBytes),
+                enforceValidation ? "enforce — rejects diverging headers" : "monitor"));
+      } catch (RuntimeException e) {
+        // A-HIGH-14: under the enforce posture a monitor that cannot be built is FATAL.
+        // Swallowing it to null left the node with no header validation, no tip-divergence forge
+        // gate, and no follow-η source (resolveFollowEpochNonce(null, …) ⇒ the producer
+        // self-maintains η from the snapshot seed, so every block it forges carries a wrong η and
+        // is rejected) — all while the banner read "enforce (halts)". Monitor mode may still
+        // degrade, but the banner then says so.
+        EnforcementPosture.requireWiredUnderEnforce(
+            enforceValidation, "Praos header validation (HeaderMonitor)", false, e);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "Praos header monitor disabled (MONITOR mode — the follow path will NOT validate"
+                + " headers): "
+                + e);
       }
-      // TX-4: judge validity intervals against the wall-clock slot (as cardano-node's mempool
-      // does),
-      // not just the chain tip — a lagging follower must still reject txs already expired in real
-      // time and admit ones whose start slot has passed. networkSystemStart yields a 1s SlotClock
-      // reporting the absolute slot for Preview (Shelley-from-genesis) and Preprod (its 86,400-slot
-      // Byron prefix folded into the anchor); mainnet's 208 Byron epochs are too large to fold, so
-      // there we leave the tip-slot fallback (setWallClockSlot not called).
-      Optional<Instant> systemStart = networkSystemStart(target.magic());
-      if (systemStart.isPresent()) {
-        SlotClock slotClock = new SlotClock(systemStart.get(), Duration.ofSeconds(1));
-        mempool.setWallClockSlot(() -> slotClock.currentSlot(Clock.systemUTC()));
-      }
-      // CONS-1 (first increment): Praos header validation in MONITOR mode — validate each followed
-      // header's operational cert, KES signature, VRF certificate and (where the issuer's stake is
-      // known) the leader-stake threshold, logging any divergence without ever rejecting. The
-      // monitor maintains the snapshot's PraosState nonce, evolving it per header and across epoch
-      // boundaries, so validation extends past the snapshot epoch (the leadership threshold is
-      // deferred there until the per-epoch stake distribution is maintained — see HeaderMonitor).
-      // Gated to Preview/Preprod (where f = 1/20 and the linear epoch schedule hold). Defensive:
-      // any
-      // decode failure disables the monitor, never the node.
-      if (systemStart.isPresent()) {
-        try {
-          headerMonitor =
-              new HeaderMonitor(
-                  SnapshotLoader.loadNonces(snapshotStateBytes),
-                  SnapshotLoader.loadEpoch(snapshotStateBytes),
-                  EpochSchedule.forNetwork(network),
-                  SnapshotLoader.loadPoolDistr(snapshotStateBytes),
-                  SnapshotLoader.loadOcertCounters(snapshotStateBytes),
-                  HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
-                  HeaderMonitor.randomnessStabilisationWindow(
-                      HeaderMonitor.securityParam(target.magic())),
-                  HeaderMonitor.SLOTS_PER_KES_PERIOD,
-                  HeaderMonitor.MAX_KES_EVOLUTIONS);
-          // HE-A1: in enforce mode the single-peer follow halts on a header bean rejects (a failed
-          // Praos verify or an opcert-counter violation), rather than only logging the divergence.
-          headerMonitor.setEnforce(enforceValidation);
-          LOG.log(System.Logger.Level.INFO, String.format(
-              "🔎 Praos header monitor armed for epoch %d (%s)",
-              SnapshotLoader.loadEpoch(snapshotStateBytes),
-              enforceValidation ? "enforce — rejects diverging headers" : "monitor"));
-        } catch (RuntimeException e) {
-          // A-HIGH-14: under the enforce posture a monitor that cannot be built is FATAL.
-          // Swallowing it to null left the node with no header validation, no tip-divergence forge
-          // gate, and no follow-η source (resolveFollowEpochNonce(null, …) ⇒ the producer
-          // self-maintains η from the snapshot seed, so every block it forges carries a wrong η and
-          // is rejected) — all while the banner read "enforce (halts)". Monitor mode may still
-          // degrade, but the banner then says so.
-          EnforcementPosture.requireWiredUnderEnforce(
-              enforceValidation, "Praos header validation (HeaderMonitor)", false, e);
-          LOG.log(System.Logger.Level.WARNING, 
-              "Praos header monitor disabled (MONITOR mode — the follow path will NOT validate"
-                  + " headers): "
-                  + e);
-        }
-      } else {
-        // No wall-clock system start for this network magic ⇒ no HeaderMonitor at all. Not fatal
-        // (the devnet/Leios magics legitimately run without one), but it must never be silent: the
-        // banner reports the layer UNWIRED, and this line names it at the point of the decision.
-        LOG.log(System.Logger.Level.WARNING, String.format(
-            "⚠ no Praos header monitor for network magic %d (no known system start) — the follow"
-                + " path does NOT validate headers on this network",
-            target.magic()));
-      }
+    } else {
+      // No wall-clock system start for this network magic ⇒ no HeaderMonitor at all. Not fatal
+      // (the devnet/Leios magics legitimately run without one), but it must never be silent: the
+      // banner reports the layer UNWIRED, and this line names it at the point of the decision.
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚠ no Praos header monitor for network magic %d (no known system start) — the follow"
+                  + " path does NOT validate headers on this network",
+              target.magic()));
+    }
     return new Validators(blockValidator, headerMonitor);
   }
 
   /**
    * Wire the live ledger-state tracker into the mempool and (if present) the block validator: the
    * σ-dependent readiness gate and the #204 reward/registration + cert state that the withdrawal
-   * drain rule checks. A null tracker is reported loudly (withdrawal-bearing txs are then refused at
-   * admission). Extracted verbatim from the boot sequence (GOD-2); behaviour-identical. Inputs are
-   * distinct types, so the extraction introduces no argument transposition.
+   * drain rule checks. A null tracker is reported loudly (withdrawal-bearing txs are then refused
+   * at admission). Extracted verbatim from the boot sequence (GOD-2); behaviour-identical. Inputs
+   * are distinct types, so the extraction introduces no argument transposition.
    */
   private static void wireLedgerStateIntoMempool(
       LedgerStateTracker ledgerStateTracker, Mempool mempool, BlockValidator blockValidator) {
@@ -3829,9 +4051,9 @@ public final class FullNodeMain {
 
   /**
    * Resolve the snapshot verification policy and load the verified snapshot bundle. Extracted
-   * verbatim from the boot sequence (GOD-2); behaviour-identical. Parameters are in the same order as
-   * the single call site, and each is used in its original position, so the extraction introduces no
-   * argument transposition.
+   * verbatim from the boot sequence (GOD-2); behaviour-identical. Parameters are in the same order
+   * as the single call site, and each is used in its original position, so the extraction
+   * introduces no argument transposition.
    */
   private static SnapshotBundleLoader.Bundle loadVerifiedSnapshot(
       boolean producerMode,
@@ -3856,10 +4078,10 @@ public final class FullNodeMain {
   }
 
   /**
-   * Fail-loud boot guards installed before any config is parsed: a default uncaught-exception handler
-   * (F1 — no thread dies silently) and the libsodium Ed25519 requirement (CRY-1/POOLCRY-1 — refuse to
-   * run on the BouncyCastle accept set). Extracted verbatim from the boot sequence (GOD-2);
-   * behaviour-identical.
+   * Fail-loud boot guards installed before any config is parsed: a default uncaught-exception
+   * handler (F1 — no thread dies silently) and the libsodium Ed25519 requirement (CRY-1/POOLCRY-1 —
+   * refuse to run on the BouncyCastle accept set). Extracted verbatim from the boot sequence
+   * (GOD-2); behaviour-identical.
    */
   private static void installBootGuards() {
     // F1 backstop: no thread should die silently. Per-protocol responders end cleanly on their own
@@ -3890,7 +4112,8 @@ public final class FullNodeMain {
       boolean enforceBootstrapWitnesses,
       AdmissionMode admissionMode,
       ChainDb chainDb) {
-    // M9.2 P3 (§7): on a Leios net size the mempool to the prototype's leiosMempoolSize (≈24 MiB) so
+    // M9.2 P3 (§7): on a Leios net size the mempool to the prototype's leiosMempoolSize (≈24 MiB)
+    // so
     // a producer can hold a Ranking Block's AND its Endorser Block's txs in flight (CIP-0164 §9);
     // off-Leios keeps the 4 MiB cardano-node default, unchanged. maxBytes is fixed at construction,
     // so this one selection governs the budget through the later setFullValidation upgrade too.
@@ -4124,12 +4347,13 @@ public final class FullNodeMain {
    * <p>It is fixed here by <b>failing closed</b>, not by flipping this branch onto {@code
    * forNetwork}. A from-genesis boot has no Byron-prefix representation <em>anywhere</em>: {@code
    * FromGenesisEpochNonce}, the leadership emitter's {@code scheduleEpochs}, and {@code
-   * ProducerWiring}'s {@code forgeEpochs} all derive {@code fromGenesis(epochLength)} under the same
-   * guard. Sending only the follow path to the per-magic table would put the follow validators on a
-   * different schedule from the chain the producer forges — reinstating exactly the follow/forge skew
-   * {@code 8a19231de} removed. Refusing the boot keeps the two in agreement and turns an unelectable
-   * node into a startup error. An <b>unrecognised</b> network name is unaffected: it has no named
-   * anchor to contradict the genesis, and this seam must not introduce a new crash for it.
+   * ProducerWiring}'s {@code forgeEpochs} all derive {@code fromGenesis(epochLength)} under the
+   * same guard. Sending only the follow path to the per-magic table would put the follow validators
+   * on a different schedule from the chain the producer forges — reinstating exactly the
+   * follow/forge skew {@code 8a19231de} removed. Refusing the boot keeps the two in agreement and
+   * turns an unelectable node into a startup error. An <b>unrecognised</b> network name is
+   * unaffected: it has no named anchor to contradict the genesis, and this seam must not introduce
+   * a new crash for it.
    */
   static EpochSchedule followEpochSchedule(
       boolean fromGenesisSeedPresent, Optional<ShelleyGenesis> shelleyGenesis, String network) {
@@ -4284,15 +4508,17 @@ public final class FullNodeMain {
         // filter-miss
         // (which re-arms the #78 re-derivation wedge) is diagnosable rather than silent.
         PraosNonceCheckpoint c = onDiskCk.get();
-        LOG.log(System.Logger.Level.WARNING, String.format(
-            "↻ #78 resume: nonce checkpoint at slot %d (epoch %d) NOT honoured — tip slot %s,"
-                + " settled slot %s, get()=%b. Falling back to the snapshot seed (a multi-epoch η"
-                + " re-derivation may follow).",
-            c.slot(),
-            c.epoch(),
-            chainDb.tip().map(t -> Long.toString(t.slotNo())).orElse("<empty>"),
-            chainDb.settledTip().map(t -> Long.toString(t.slotNo())).orElse("<empty>"),
-            chainDb.get(c.hash()).isPresent()));
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "↻ #78 resume: nonce checkpoint at slot %d (epoch %d) NOT honoured — tip slot %s,"
+                    + " settled slot %s, get()=%b. Falling back to the snapshot seed (a multi-epoch"
+                    + " η re-derivation may follow).",
+                c.slot(),
+                c.epoch(),
+                chainDb.tip().map(t -> Long.toString(t.slotNo())).orElse("<empty>"),
+                chainDb.settledTip().map(t -> Long.toString(t.slotNo())).orElse("<empty>"),
+                chainDb.get(c.hash()).isPresent()));
       }
       seedNonces = resumeCk.map(PraosNonceCheckpoint::nonces).orElse(snapNonces);
       seedEpoch = resumeCk.map(PraosNonceCheckpoint::epoch).orElse(snapshotEpoch);
@@ -4303,10 +4529,12 @@ public final class FullNodeMain {
       seedBlockNo =
           resumeCk.flatMap(c -> chainDb.get(c.hash())).map(b -> b.blockNo()).orElse(Long.MIN_VALUE);
       if (resumeCk.isPresent()) {
-        LOG.log(System.Logger.Level.INFO, String.format(
-            "↻ #78 resume: seeding per-peer Praos validators from the nonce checkpoint at slot %d"
-                + " (epoch %d) — no snapshot re-derivation",
-            resumeCk.get().slot(), resumeCk.get().epoch()));
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "↻ #78 resume: seeding per-peer Praos validators from the nonce checkpoint at slot"
+                    + " %d (epoch %d) — no snapshot re-derivation",
+                resumeCk.get().slot(), resumeCk.get().epoch()));
       }
       // #78 write side: fold the settled chain forward and rewrite the checkpoint at the settled
       // tip, so the NEXT resume can seed from it. Best-effort background task; a missing checkpoint
@@ -4354,11 +4582,14 @@ public final class FullNodeMain {
           onChainCk.filter(c -> checkpointStateMatchesPoint(epochs, c));
       if (onChainCk.isPresent() && settledCk.isEmpty()) {
         PraosNonceCheckpoint c = onChainCk.get();
-        LOG.log(System.Logger.Level.WARNING, String.format(
-            "⚠️ from-genesis multi-peer: DISCARDING the settled checkpoint at slot %d — it records"
-                + " epoch %d but that slot is in epoch %d, so its state does not correspond to its"
-                + " point (a checkpoint from a bundle that skipped a header era).",
-            c.slot(), c.epoch(), epochs.epochOf(c.slot())));
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "⚠️ from-genesis multi-peer: DISCARDING the settled checkpoint at slot %d — it"
+                    + " records epoch %d but that slot is in epoch %d, so its state does not"
+                    + " correspond to its point (a checkpoint from a bundle that skipped a header"
+                    + " era).",
+                c.slot(), c.epoch(), epochs.epochOf(c.slot())));
       }
       if (settledCk.isPresent()) {
         PraosNonceCheckpoint c = settledCk.get();
@@ -4367,11 +4598,13 @@ public final class FullNodeMain {
         seedOcert = new HashMap<>(c.opcertCounters());
         seedPoint = Point.at(c.slot(), c.hash());
         seedBlockNo = chainDb.get(c.hash()).map(b -> b.blockNo()).orElse(Long.MIN_VALUE);
-        LOG.log(System.Logger.Level.INFO, String.format(
-            "🌐 from-genesis multi-peer: seeding per-peer Praos validators from the SETTLED"
-                + " checkpoint at slot %d (epoch %d, %d op-cert counters) — state and point are one"
-                + " object, so a ≤k fork never lands below the seed (P4a)",
-            c.slot(), c.epoch(), c.opcertCounters().size()));
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "🌐 from-genesis multi-peer: seeding per-peer Praos validators from the SETTLED"
+                    + " checkpoint at slot %d (epoch %d, %d op-cert counters) — state and point are"
+                    + " one object, so a ≤k fork never lands below the seed (P4a)",
+                c.slot(), c.epoch(), c.opcertCounters().size()));
       } else {
         // No settled chain yet (a cold from-genesis boot) or the checkpoint could not be honoured.
         // Fall back to the pre-P4a pairing, loudly: it is the volatile tip, so a below-seed
@@ -4382,11 +4615,14 @@ public final class FullNodeMain {
         Optional<ImmutableDb.StoredBlock> tip = chainDb.tip();
         seedPoint = tip.map(t -> Point.at(t.slotNo(), t.hash())).orElse(null);
         seedBlockNo = tip.map(ImmutableDb.StoredBlock::blockNo).orElse(Long.MIN_VALUE);
-        LOG.log(System.Logger.Level.WARNING, String.format(
-            "⚠️ from-genesis multi-peer: NO settled Praos checkpoint (settled tip %s) — falling"
-                + " back to the volatile-tip seed at epoch %d. A peer intersecting below it is"
-                + " refused until the chain settles (P4a).",
-            chainDb.settledTip().map(t -> Long.toString(t.slotNo())).orElse("<none>"), seedEpoch));
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "⚠️ from-genesis multi-peer: NO settled Praos checkpoint (settled tip %s) — falling"
+                    + " back to the volatile-tip seed at epoch %d. A peer intersecting below it is"
+                    + " refused until the chain settles (P4a).",
+                chainDb.settledTip().map(t -> Long.toString(t.slotNo())).orElse("<none>"),
+                seedEpoch));
       }
       leadershipGateEpoch = seedEpoch; // leadership σ tracks the live distribution from this epoch
       poolDistr =
@@ -4396,9 +4632,11 @@ public final class FullNodeMain {
       // Keep the checkpointer live: the periodic task below advances it as the chain settles, so
       // the NEXT boot resumes from a current settled checkpoint rather than re-folding from η₀.
       nonceCheckpointer = genesisCheckpointer;
-      LOG.log(System.Logger.Level.INFO, String.format(
-          "🌐 from-genesis multi-peer: k=%d, %d pools in the leadership distribution",
-          sg.securityParam(), poolDistr.pools().size()));
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🌐 from-genesis multi-peer: k=%d, %d pools in the leadership distribution",
+              sg.securityParam(), poolDistr.pools().size()));
     } else {
       throw new IllegalStateException(
           "--peers requires either --snapshot (the per-peer header validators are seeded from the"
@@ -4520,14 +4758,16 @@ public final class FullNodeMain {
         MultiPeerSelection.StaleForkReanchorMode.parse(
             System.getProperty("cardano.bean.follow.staleForkReanchor"));
     if (staleForkReanchorMode != MultiPeerSelection.StaleForkReanchorMode.OFF) {
-      LOG.log(System.Logger.Level.INFO, String.format(
-          "🛡 stale-fork-reanchor (adopt-side fork-lock escape): mode=%s — a strictly-higher stale"
-              + " own-fork (far behind wall-clock + sustained drought + a fresher network"
-              + " candidate) %s",
-          staleForkReanchorMode.name().toLowerCase(java.util.Locale.ROOT),
-          staleForkReanchorMode == MultiPeerSelection.StaleForkReanchorMode.ENFORCE
-              ? "is actively re-anchored onto the fresher network candidate"
-              : "logs a would-re-anchor line (monitor)"));
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🛡 stale-fork-reanchor (adopt-side fork-lock escape): mode=%s — a strictly-higher"
+                  + " stale own-fork (far behind wall-clock + sustained drought + a fresher network"
+                  + " candidate) %s",
+              staleForkReanchorMode.name().toLowerCase(java.util.Locale.ROOT),
+              staleForkReanchorMode == MultiPeerSelection.StaleForkReanchorMode.ENFORCE
+                  ? "is actively re-anchored onto the fresher network candidate"
+                  : "logs a would-re-anchor line (monitor)"));
     }
     MultiPeerConfig followConfig =
         MultiPeerConfig.builder()
@@ -4683,21 +4923,25 @@ public final class FullNodeMain {
     // head is legitimately far behind wall-clock every inter-block gap) and reconnect-thrashed.
     if (dynamicPeers != null) {
       long reconcileMillis = 60_000L;
-      LOG.log(System.Logger.Level.INFO, String.format(
-          "⛓⛓ multi-peer follow with bean's own Praos fork choice + LIVE ledger-peer churn "
-              + "(re-selecting every %ds; experimental --ledger-peers) + N2N diffusion: "
-              + "%d initial peer(s): %s",
-          reconcileMillis / 1000, peers.size(), peers));
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "⛓⛓ multi-peer follow with bean's own Praos fork choice + LIVE ledger-peer churn "
+                  + "(re-selecting every %ds; experimental --ledger-peers) + N2N diffusion: "
+                  + "%d initial peer(s): %s",
+              reconcileMillis / 1000, peers.size(), peers));
       follower.follow(dynamicPeers, running, reconcileMillis);
     } else {
       // FOLLOW-9 (2026-07-13 review §A): the static --peers overload now routes through the same
       // dynamic reconcile loop as --ledger-peers (a constant supplier), so it carries the full
       // stall-
       // watchdog + health-tick + reconnect recovery machinery — no longer the watchdog-less join.
-      LOG.log(System.Logger.Level.INFO, String.format(
-          "⛓⛓ multi-peer follow over %d peer(s) with bean's own Praos fork choice "
-              + "+ N2N block/mempool diffusion + stall-watchdog/health recovery (--peers): %s",
-          peers.size(), peers));
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "⛓⛓ multi-peer follow over %d peer(s) with bean's own Praos fork choice "
+                  + "+ N2N block/mempool diffusion + stall-watchdog/health recovery (--peers): %s",
+              peers.size(), peers));
       follower.follow(peers, running);
     }
   }
@@ -4802,10 +5046,12 @@ public final class FullNodeMain {
         pparams,
         networkId,
         SlotTime.of(genesis.systemStartInstant().toEpochMilli(), 0));
-    LOG.log(System.Logger.Level.INFO, String.format(
-        "🌿 from-genesis mempool ARMED: full phase-1 validation with genesis pparams (minFee %d/%d,"
-            + " maxTxSize %d, maxBlockBodySize %d) over the live UTxO view",
-        pparams.minFeeA(), pparams.minFeeB(), pparams.maxTxSize(), pparams.maxBlockBodySize()));
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "🌿 from-genesis mempool ARMED: full phase-1 validation with genesis pparams (minFee"
+                + " %d/%d, maxTxSize %d, maxBlockBodySize %d) over the live UTxO view",
+            pparams.minFeeA(), pparams.minFeeB(), pparams.maxTxSize(), pparams.maxBlockBodySize()));
     // BEAN-AR-20260818-23: these parameters are FROZEN at genesis for the life of the process. The
     // only live-refresh sinks are snapshot-governance-gated and do not run on this path, and
     // PreConwayUpdateState has no production caller — so if this network ever enacts a parameter
@@ -4816,7 +5062,8 @@ public final class FullNodeMain {
     // This is a WARNING, not a fix. Refreshing properly means giving this path the enacted
     // parameters, which is the same missing plumbing as -41; detecting it means observing enactment
     // from here, which this call site has no hook for. Deliberately not faked with a heuristic.
-    LOG.log(System.Logger.Level.INFO, 
+    LOG.log(
+        System.Logger.Level.INFO,
         "⚠️  from-genesis mempool pparams are frozen at GENESIS and never refresh. Valid only while"
             + " this network has enacted no protocol-parameter update; after one, bean will admit"
             + " and forge against stale scalars (BEAN-AR-20260818-23)");
@@ -4864,7 +5111,8 @@ public final class FullNodeMain {
         startupReadinessSeed(tipPoint, tracker != null, trackerPoint, utxoPresent, utxoPoint);
     if (seed != null) {
       mempool.publishRevalidatedAt(seed);
-      LOG.log(System.Logger.Level.INFO, 
+      LOG.log(
+          System.Logger.Level.INFO,
           "🌿 mempool readiness seeded at "
               + (Mempool.ORIGIN.equals(seed) ? "ORIGIN (empty chain)" : seed)
               + " — verified startup reconciliation (ledger="
@@ -4873,7 +5121,8 @@ public final class FullNodeMain {
               + (utxoPresent ? String.valueOf(utxoPoint) : "absent")
               + ")");
     } else {
-      LOG.log(System.Logger.Level.WARNING, 
+      LOG.log(
+          System.Logger.Level.WARNING,
           "⚠ mempool readiness NOT seeded: chain tip "
               + (tipPoint == null ? "EMPTY" : tipPoint)
               + " but derived state at ledger="
@@ -4959,7 +5208,8 @@ public final class FullNodeMain {
       Mempool mempool,
       EpochSchedule epochs) {
     if (tracker == null) {
-      LOG.log(System.Logger.Level.WARNING, 
+      LOG.log(
+          System.Logger.Level.WARNING,
           "🌿 --leios-produce: no ledger-state tracker (no stake distribution) — Leios production"
               + " disabled");
       return null;
@@ -4968,9 +5218,11 @@ public final class FullNodeMain {
       long epoch = tracker.ledgerState().currentEpoch();
       Optional<PoolDistribution> pd = tracker.poolDistributionForEpoch(epoch);
       if (pd.isEmpty() || pd.get().pools().isEmpty()) {
-        LOG.log(System.Logger.Level.WARNING, String.format(
-            "🌿 --leios-produce: no active pool stake at epoch %d — Leios production disabled",
-            epoch));
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "🌿 --leios-produce: no active pool stake at epoch %d — Leios production disabled",
+                epoch));
         return null;
       }
       // This bean's own pool ids — the cold-key Blake2b-224 hashes of each --pool-keys dir.
@@ -4988,7 +5240,8 @@ public final class FullNodeMain {
                 dir -> Blake2b.hash224(PoolKeys.loadFrom(dir).coldVerificationKey()),
                 System.err::println);
       } catch (java.io.IOException badLeiosKey) {
-        LOG.log(System.Logger.Level.WARNING, 
+        LOG.log(
+            System.Logger.Level.WARNING,
             "🌿 --leios-produce: Leios production disabled — " + badLeiosKey.getMessage());
         return null;
       }
@@ -4996,7 +5249,8 @@ public final class FullNodeMain {
       // vote under (BEAN-ADR-20260817-10). Fail closed.
       Optional<LeiosBlsStakeDistribution> w32Input = leiosW32Distribution(tracker, pd.get());
       if (w32Input.isEmpty()) {
-        LOG.log(System.Logger.Level.WARNING, 
+        LOG.log(
+            System.Logger.Level.WARNING,
             "🌿 --leios-produce: Leios production disabled — the leios_key join failed, so the"
                 + " committee cannot be keyed and this node must not vote");
         return null;
@@ -5017,7 +5271,9 @@ public final class FullNodeMain {
               new LeiosProducerStore())
           .orElse(null);
     } catch (RuntimeException e) {
-      LOG.log(System.Logger.Level.WARNING, "🌿 --leios-produce: Leios production disabled (build failed): " + e);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🌿 --leios-produce: Leios production disabled (build failed): " + e);
       return null;
     }
   }
@@ -5056,13 +5312,12 @@ public final class FullNodeMain {
       LedgerState ledger = tracker.ledgerState();
       return Optional.of(LeiosBlsStakeLoader.join(pd, ledger::currentPoolParametersOf));
     } catch (RuntimeException e) {
-      LOG.log(System.Logger.Level.WARNING, 
+      LOG.log(
+          System.Logger.Level.WARNING,
           "🌿 Leios w32: could not join leios_key with the stake distribution: " + e);
       return Optional.empty();
     }
   }
-
-
 
   /**
    * #116 committee freeze fix: a virtual thread that keeps the {@link LeiosProducerService}'s
