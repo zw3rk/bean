@@ -135,6 +135,40 @@ yet — see "What this report deliberately does not do"). **The correct action r
 MONITOR** — which, per the section above, is not a compromise; it is bean matching the network's
 own `ValidateNone` apply-path contract while the real gate remains unmet.
 
+## Sibling gate — the vote-time closure check (`-Dcardano.bean.leios.vote.validate`)
+
+Landed 2026-08-30 (commits `449fe2dc6`..`f5b7640f2`), **MONITOR by default**, `off|monitor|enforce`.
+MONITOR validates *after* the vote has already been cast, from `sweepMissedWindows`, so it is
+structurally incapable of delaying or suppressing a vote; it exists to measure what ENFORCE would
+refuse. Its ENFORCE flip is gated here for a reason that only emerged from the participation
+diagnostic, and which is easy to get backwards:
+
+**Do NOT flip vote-validate to ENFORCE before the closure-acquisition work lands.**
+
+Closure possession *already* gates voting (the upstream rule, mirrored at
+`LeiosProducerService.tryVoteRespin`'s closure gate), so acquisition is *already* the participation
+ceiling — 12–16% of votable windows fail it today (`NO_CLOSURE_TIMEOUT` + `TOO_LATE_CLOSURE` +
+`LADDER_EXHAUSTED`). Measured on the live producer, when acquisition succeeds the closure lands at
+announce+1 (p50) / +4 (p90) against a +7 deadline, so vote-time *validation* has 3–6 s of slack in
+the common case and will convert almost no additional misses on its own.
+
+The consequence: enforcing validation first converts today's ~16% acquisition misses into a **hard**
+participation ceiling and adds a new too-late class (validation overrun) on large EBs, while buying
+close to nothing — because the closure was already required. Land the acquisition improvements
+(this branch's multisource closure fetch + repair, and the follow-under-load fix) **before or with**
+the enforce flip, not after.
+
+Preconditions for the vote-validate ENFORCE flip, in addition to the Gate B ones above:
+
+1. >= 7 days of MONITOR data on darwin-2 (`vote-validate:` status block + the `closure-check=` notes
+   in `vote-ledger-leios.csv`'s detail column).
+2. Every `would-refuse` row cross-checked against Gate B's certify-time verdict for the same EB — a
+   would-refuse that Gate B later folded as FOLD is a vote-time false positive and must be
+   root-caused before any flip.
+3. p99 check duration < 1000 ms (else a validated-tx cache comes first).
+4. Closure-acquisition misses materially reduced from the 12–16%-of-votable baseline; otherwise the
+   flip trades correctness for a participation cliff.
+
 ## What this report deliberately does not do
 
 - It does not flip anything. `-Dcardano.bean.leios.eb.enforce` stays `false`.
