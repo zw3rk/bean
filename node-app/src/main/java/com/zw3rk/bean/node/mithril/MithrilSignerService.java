@@ -108,6 +108,20 @@ public final class MithrilSignerService {
               + " key, so pool keys are required; NOT starting the signer");
       return Optional.empty();
     }
+    // ImmutableChunkInfo.forNetwork only has a verified chunk size for mainnet/preprod/preview —
+    // but EpochSchedule.networkName maps EVERY OTHER magic (e.g. 164, the Leios proto-devnet) to
+    // "preview" (many non-mithril callers rely on that fallback), so without this guard bean would
+    // silently ADOPT preview's chunk geometry for a network that is not preview at all, corrupting
+    // every CardanoDatabase digest it signs. Refuse before that mapping is ever consulted.
+    if (networkMagic != 764_824_073L && networkMagic != 1L && networkMagic != 2L) {
+      LOG.log(
+          Level.ERROR,
+          () ->
+              "mithril: no verified ImmutableDB chunk geometry for network magic "
+                  + networkMagic
+                  + " — NOT starting the signer (it would silently adopt preview's geometry)");
+      return Optional.empty();
+    }
 
     Optional<String> expectedPoolIdHex = PoolIdBech32.toPoolIdHex(partyId);
     if (expectedPoolIdHex.isEmpty()) {

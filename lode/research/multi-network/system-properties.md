@@ -209,21 +209,30 @@ column records this audit's call, not an unappealable ruling.
 
 ## node-app: Mithril bootstrap (dynamic-key helpers)
 
-Both helpers below are `private static long longProp(String key, long fallback)` reading
-the literal key **at each call site**, invoked from `MithrilAggregatorClient`'s
-constructor-time field initializers and `MithrilArchive.ExtractLimits.defaults()`
-respectively — i.e. one read per `MithrilAggregatorClient`/snapshot-extract call,
-not class-load-frozen, but not a hot path either (Mithril bootstrap runs once per
-`make snapshot`/startup, not per block).
+The five `cardano.bean.mithril.http.*` timeouts/caps are `private static final` FIELDS on
+`MithrilAggregatorClient`, each initialized via `longProp(...)` in the class's static
+initializer — read exactly **once, at class-load** (a JVM-lifetime event), never per client
+construction and never per request. (Corrected 2026-08-30: an earlier revision of this row
+described them as "LIVE (once, per client construction)"/"constructor-time field
+initializers", but the actual declarations are static fields, not instance fields set from a
+constructor — `private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(longProp(...))`
+and the four siblings beside it.)
+
+The five `cardano.bean.mithril.extract.*` limits are genuinely different: `private static long
+longProp(String key, long fallback)` there is invoked fresh from
+`MithrilArchive.ExtractLimits.defaults()` — a plain static **method**, re-evaluated on every
+call — so each is read once per `MithrilArchive` extraction (`make snapshot`/startup), not
+class-load-frozen. Neither group is a hot path (Mithril bootstrap runs once per `make
+snapshot`/startup, not per block).
 
 | Property | Freeze | Cat |
 |---|---|---|
-| `cardano.bean.mithril.http.connectTimeoutSeconds` | LIVE (once, per client construction) | (i) |
+| `cardano.bean.mithril.http.connectTimeoutSeconds` | FROZEN (class-load, static field) | (i) |
 | `cardano.bean.mithril.http.metaTimeoutSeconds` | " | (i) |
 | `cardano.bean.mithril.http.archiveResponseTimeoutSeconds` | " | (i) |
 | `cardano.bean.mithril.http.metaMaxBytes` | " | (i) |
 | `cardano.bean.mithril.http.maxRedirects` | " | (i) |
-| `cardano.bean.mithril.extract.maxTotalBytes` | " | (i) |
+| `cardano.bean.mithril.extract.maxTotalBytes` | LIVE (once, per extract call) | (i) |
 | `cardano.bean.mithril.extract.maxEntryBytes` | " | (i) |
 | `cardano.bean.mithril.extract.maxEntries` | " | (i) |
 | `cardano.bean.mithril.extract.maxRatio` | " | (i) |
