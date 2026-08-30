@@ -75,6 +75,47 @@ interface SignerAggregatorClient {
     return java.util.Optional.empty();
   }
 
+  /**
+   * {@code GET /signers/registered/{epoch}} — the stakes an already-closed registration round
+   * recorded, keyed by party id (no verification key here; that lives in {@code /epoch-settings}).
+   * This is the authoritative stake source for a certificate's AVK: the aggregator computes the
+   * AVK from whatever this round recorded, never from a signer's own locally-observed σ (bean's
+   * own σ can differ at the ppm level — B2, {@code lode/plan/bean-native-mithril.md} §6.6).
+   */
+  RegistrationRound registeredSigners(long epoch) throws IOException;
+
+  /** One party's stake as a closed registration round recorded it. */
+  record Registration(String partyId, long stake) {}
+
+  /**
+   * A closed registration round: the epoch it was recorded under ({@code registeredAt}), the epoch
+   * it becomes authoritative for signing ({@code signingAt} — the aggregator states this directly;
+   * empirically {@code signingAt == registeredAt + 2}, mithril's two-epoch signer warm-up), and the
+   * per-party stakes it recorded.
+   */
+  record RegistrationRound(long registeredAt, long signingAt, List<Registration> registrations) {
+
+    static RegistrationRound parse(Object json) {
+      if (!(json instanceof Map<?, ?> obj)) {
+        throw new IllegalArgumentException("registered-signers round is not a JSON object");
+      }
+      long registeredAt = asLong(obj.get("registered_at"), "registered_at");
+      long signingAt = asLong(obj.get("signing_at"), "signing_at");
+      List<Registration> registrations = new ArrayList<>();
+      if (obj.get("registrations") instanceof List<?> list) {
+        for (Object o : list) {
+          if (o instanceof Map<?, ?> r
+              && r.get("party_id") instanceof String partyId
+              && r.get("stake") != null) {
+            // Stakes exceed exact-double range in aggregate — never parse as double.
+            registrations.add(new Registration(partyId, asLong(r.get("stake"), "stake")));
+          }
+        }
+      }
+      return new RegistrationRound(registeredAt, signingAt, List.copyOf(registrations));
+    }
+  }
+
   /** The two success dispositions of a signature registration (HTTP 201 vs 202). */
   enum SignatureOutcome {
     /** 201 — accepted into an open message immediately. */

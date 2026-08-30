@@ -21,6 +21,7 @@ import com.zw3rk.bean.crypto.Sum6Kes;
 import com.zw3rk.bean.crypto.sodium.Bls12381;
 import java.security.SecureRandom;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongFunction;
 
@@ -171,6 +172,38 @@ final class MithrilSignerKeyCustody {
   /** The per-epoch 96-byte concatenation verification key (for the AVK / signer-index lookup). */
   byte[] verificationKey(long epoch) {
     return MithrilBls.verificationKey(blsSecretKey(epoch));
+  }
+
+  /**
+   * <b>Load-only</b> counterpart to {@link #verificationKey(long)}: the vk for {@code epoch} iff a
+   * key already exists (the in-process cache, or the durable {@link MithrilSignerKeyStore} if one
+   * is configured) — never generates or persists a new one. {@code empty} means bean has never
+   * actually registered under {@code epoch}.
+   *
+   * <p>This is the signer loop's <b>eligibility</b> lookup (never registration): "is my key at the
+   * retrieval epoch in the epoch's signer set" is a question about a <em>past</em> round bean may
+   * or may not have actually registered under. {@link #verificationKey(long)}/{@link
+   * #blsSecretKey(long)} would answer a miss by minting — and durably persisting — a throwaway key
+   * for that epoch, only to then (correctly) find it absent from the signer set moments later: a
+   * spurious {@code bls-epoch-<N>.key} file for an epoch bean never registered, for no benefit.
+   */
+  Optional<byte[]> loadedVerificationKey(long epoch) {
+    byte[] cached = blsByEpoch.get(epoch);
+    if (cached != null) {
+      return Optional.of(MithrilBls.verificationKey(cached));
+    }
+    if (keyStore == null) {
+      return Optional.empty();
+    }
+    Optional<byte[]> persisted = keyStore.load(epoch);
+    if (persisted.isEmpty()) {
+      return Optional.empty();
+    }
+    // Found on disk: cache it too, exactly as blsSecretKey would, so a subsequent real lookup for
+    // this epoch (e.g. the signature build right after this eligibility check passes) never
+    // re-reads the store.
+    byte[] sk = blsByEpoch.computeIfAbsent(epoch, e -> persisted.get());
+    return Optional.of(MithrilBls.verificationKey(sk));
   }
 
   /**

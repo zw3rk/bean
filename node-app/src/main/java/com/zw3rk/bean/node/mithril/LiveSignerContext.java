@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.System.Logger.Level;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -141,20 +142,64 @@ final class LiveSignerContext implements MithrilSignerLoop.SignerContext {
     return new MithrilBeacon(observed.network(), observed.epoch(), sealed);
   }
 
+  /**
+   * Builds the epoch's AVK parties by joining {@code /epoch-settings.current_signers} (the vkeys)
+   * with the STAKES a closed registration round actually recorded (never bean's own locally
+   * observed σ, which can differ from the aggregator's recorded stakes at the ppm level — B2,
+   * {@code lode/plan/bean-native-mithril.md} §6.6, proven live: the epoch-652 certificate's own AVK
+   * — {@code nr_leaves 237}, {@code total_stake 4201704774311371} — is byte-for-byte {@code
+   * /signers/registered/650}'s party set + stakes, not bean's σ). The round retrieved is the SAME
+   * one {@link MithrilSignerLoop#SIGNER_RETRIEVAL_OFFSET} keys bean's own custody lookup off — its
+   * javadoc has the byte-exact proof this is the round {@code current_signers} itself reflects.
+   *
+   * <p>{@code registeredSigners} is asserted to actually {@code signingAt() == epoch}: a mismatch
+   * (an aggregator time-point drift, or a wrong round retrieved) must never silently sign the wrong
+   * epoch's AVK. A current signer with no entry in that round is likewise never defaulted to a
+   * silent stake of {@code 0} — either would build an AVK that diverges from every other signer's,
+   * so both are a loud {@link IllegalStateException}, retried next tick.
+   */
   @Override
   public List<MithrilAvk.Party> registeredSignerSet(long epoch) {
     SignerAggregatorClient.EpochSettings settings = epochSettings();
-    Map<String, Long> sigma = observer.stakeDistribution(epoch);
+    long retrievalEpoch = epoch - MithrilSignerLoop.SIGNER_RETRIEVAL_OFFSET;
+    SignerAggregatorClient.RegistrationRound round = registeredRound(retrievalEpoch);
+    if (round.signingAt() != epoch) {
+      throw new IllegalStateException(
+          "mithril: recorded round "
+              + retrievalEpoch
+              + " signs at epoch "
+              + round.signingAt()
+              + ", not the requested signing epoch "
+              + epoch
+              + " — refusing to build a divergent AVK");
+    }
+    Map<String, Long> stakeByParty = new HashMap<>();
+    for (SignerAggregatorClient.Registration r : round.registrations()) {
+      stakeByParty.put(r.partyId(), r.stake());
+    }
     List<MithrilAvk.Party> parties = new ArrayList<>();
     for (SignerAggregatorClient.SignerEntry entry : settings.currentSigners()) {
       byte[] vk96 = MithrilSignerWire.verificationKeyFromHex(entry.verificationKeyHex())[0];
-      long stake =
-          PoolIdBech32.toPoolIdHex(entry.partyId())
-              .map(id -> sigma.getOrDefault(id, 0L))
-              .orElse(0L);
+      Long stake = stakeByParty.get(entry.partyId());
+      if (stake == null) {
+        throw new IllegalStateException(
+            "mithril: current signer "
+                + entry.partyId()
+                + " is missing from the recorded round "
+                + retrievalEpoch
+                + " — refusing to build a divergent AVK");
+      }
       parties.add(new MithrilAvk.Party(vk96, stake));
     }
     return parties;
+  }
+
+  private SignerAggregatorClient.RegistrationRound registeredRound(long epoch) {
+    try {
+      return aggregator.registeredSigners(epoch);
+    } catch (IOException e) {
+      throw new UncheckedIOException("mithril: fetching the recorded round for epoch " + epoch, e);
+    }
   }
 
   @Override
@@ -174,10 +219,18 @@ final class LiveSignerContext implements MithrilSignerLoop.SignerContext {
   }
 
   /**
-   * The epoch's seed parts, read verbatim from the aggregator's newest certificate for {@code
-   * epoch} — the one source guaranteed to carry the exact {@code next_aggregate_verification_key} +
-   * {@code next_protocol_parameters} every signer's message must include (recomputing them risks a
-   * mismatch that signs the wrong {@link ProtocolMessage}). Absent ⇒ nothing to sign this cycle.
+   * The epoch's seed parts. <b>Primary source</b>: read verbatim from the aggregator's newest
+   * certificate for {@code epoch} — the one source guaranteed to carry the exact {@code
+   * next_aggregate_verification_key} + {@code next_protocol_parameters} every signer's message must
+   * include (recomputing them risks a mismatch that signs the wrong {@link ProtocolMessage}).
+   *
+   * <p><b>Fallback</b> (B3, {@code lode/plan/bean-native-mithril.md} §6.6): when no certificate for
+   * {@code epoch} exists yet — the epoch's first certificate is not sealed until roughly two
+   * minutes after the epoch opens, a window the aggregator-round tick interval almost always misses
+   * — {@link #computeSeedParts} builds the same two parts locally, byte-exact against a real
+   * certificate (see {@link MithrilSeedParts}). Never recomputed once a certificate exists (the
+   * primary source stays authoritative), and never cached across epochs (each tick re-derives it,
+   * cheaply, from state already fetched this cycle).
    */
   private Optional<MithrilSignerLoop.SeedParts> openSeedParts(long epoch) {
     Optional<ProtocolMessage> message;
@@ -186,16 +239,65 @@ final class LiveSignerContext implements MithrilSignerLoop.SignerContext {
     } catch (IOException e) {
       throw new UncheckedIOException("mithril: fetching the epoch's certificate seed parts", e);
     }
-    if (message.isEmpty()) {
+    if (message.isPresent()) {
+      ProtocolMessage m = message.get();
+      Optional<String> nextAvk = m.part(ProtocolMessage.PartKey.NEXT_AGGREGATE_VERIFICATION_KEY);
+      Optional<String> nextParams = m.part(ProtocolMessage.PartKey.NEXT_PROTOCOL_PARAMETERS);
+      if (nextAvk.isPresent() && nextParams.isPresent()) {
+        return Optional.of(new MithrilSignerLoop.SeedParts(nextAvk.get(), nextParams.get()));
+      }
+    }
+    return computeSeedParts(epoch);
+  }
+
+  /**
+   * Computes {@code epoch}'s seed parts locally from {@code /epoch-settings.next_signers} joined
+   * with the stakes the round that will sign {@code epoch + 1} recorded ({@code epoch + 1 -
+   * SIGNER_RETRIEVAL_OFFSET = epoch - 1}) and {@code (k, m, phi_f)} from {@code
+   * /epoch-settings.signer_registration_protocol}. Any join gap (a {@code next_signers} party
+   * absent from that round, or the round not actually signing {@code epoch + 1}) fails safe to
+   * {@link Optional#empty()} — this cycle simply has nothing to sign, retried next tick — rather
+   * than risk a mismatched {@link ProtocolMessage}.
+   */
+  private Optional<MithrilSignerLoop.SeedParts> computeSeedParts(long epoch) {
+    SignerAggregatorClient.EpochSettings settings = epochSettings();
+    long nextRoundEpoch = epoch - MithrilSignerLoop.SIGNER_RETRIEVAL_OFFSET + 1;
+    SignerAggregatorClient.RegistrationRound round;
+    try {
+      round = aggregator.registeredSigners(nextRoundEpoch);
+    } catch (IOException notYetRecorded) {
       return Optional.empty();
     }
-    ProtocolMessage m = message.get();
-    Optional<String> nextAvk = m.part(ProtocolMessage.PartKey.NEXT_AGGREGATE_VERIFICATION_KEY);
-    Optional<String> nextParams = m.part(ProtocolMessage.PartKey.NEXT_PROTOCOL_PARAMETERS);
-    if (nextAvk.isEmpty() || nextParams.isEmpty()) {
+    if (round.signingAt() != epoch + 1) {
       return Optional.empty();
     }
-    return Optional.of(new MithrilSignerLoop.SeedParts(nextAvk.get(), nextParams.get()));
+    Map<String, Long> stakeByParty = new HashMap<>();
+    for (SignerAggregatorClient.Registration r : round.registrations()) {
+      stakeByParty.put(r.partyId(), r.stake());
+    }
+    List<MithrilAvk.Party> parties = new ArrayList<>();
+    for (SignerAggregatorClient.SignerEntry entry : settings.nextSigners()) {
+      byte[] vk96 = MithrilSignerWire.verificationKeyFromHex(entry.verificationKeyHex())[0];
+      Long stake = stakeByParty.get(entry.partyId());
+      if (stake == null) {
+        return Optional.empty(); // join gap — fail-safe skip, never a silent stake 0
+      }
+      parties.add(new MithrilAvk.Party(vk96, stake));
+    }
+    if (parties.isEmpty()) {
+      return Optional.empty();
+    }
+    String nextAvkHex = MithrilSeedParts.nextAggregateVerificationKeyHex(parties);
+    SignerAggregatorClient.ProtocolParams params = settings.params();
+    String nextParamsHex =
+        MithrilSeedParts.protocolParametersHashHex(params.k(), params.m(), params.phiF());
+    LOG.log(
+        Level.INFO,
+        () ->
+            "mithril: computed epoch "
+                + epoch
+                + "'s seed parts locally (no certificate sealed yet)");
+    return Optional.of(new MithrilSignerLoop.SeedParts(nextAvkHex, nextParamsHex));
   }
 
   @Override

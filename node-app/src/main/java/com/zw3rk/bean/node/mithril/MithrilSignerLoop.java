@@ -81,15 +81,13 @@ import java.util.Optional;
  * for. The per-epoch BLS key is keyed by the registration epoch, so a restart within the round reuses
  * the identical registered key ({@link MithrilSignerKeyStore}).
  *
- * <p><b>Signing (live residual).</b> Mithril's two-epoch warm-up ({@code SIGNER_SIGNING_OFFSET = 2}:
- * register in {@code e} ⇒ sign from {@code e+2}) means that when the signer signs at current epoch
- * {@code C} it uses the key + stake retrieved from {@code C.offset_to_signer_retrieval_epoch()} =
- * {@code C−1} ({@code SIGNER_RETRIEVAL_OFFSET = −1}) — the round it recorded two epochs earlier. This
- * loop signs for bean's own current (signing) epoch <em>without</em> that −1 retrieval offset on the
- * key/σ/signer-set lookup; that is correct only when the register-epoch and sign-epoch coincide (the
- * offline gate's single coherent epoch). Applying the retrieval offset so bean matches the
- * aggregator's current-signer set is the documented live residual, to confirm against a real preprod
- * certificate before the signature step ({@code lode/plan/bean-native-mithril.md} §6.6).
+ * <p><b>Signing.</b> Mithril's two-epoch signer warm-up means that when the signer signs at current
+ * epoch {@code C} it uses the key + stakes recorded {@link #SIGNER_RETRIEVAL_OFFSET two epochs
+ * earlier} ({@code C−2}) — never {@code C} itself, which is never a registered round. This was
+ * verified live against a real mainnet round 2026-08-30 (see {@link #SIGNER_RETRIEVAL_OFFSET}'s
+ * javadoc for the byte-exact proof) after this loop was found to apply <em>no</em> retrieval offset
+ * at all: it looked its own key up at {@code C} directly, so the membership check failed every
+ * tick and every epoch's registration silently went un-signed for 18 days straight.
  */
 public final class MithrilSignerLoop {
 
@@ -112,6 +110,31 @@ public final class MithrilSignerLoop {
    * /epoch-settings.epoch} = 644, round = 644 + 1 = 645).
    */
   private static final long SIGNER_RECORDING_OFFSET = 1;
+
+  /**
+   * Mithril's fixed <b>signer/stake retrieval offset</b> — the round a signer signing at epoch
+   * {@code C} must key off is {@code C - SIGNER_RETRIEVAL_OFFSET}, <b>not</b> {@code C} itself
+   * (the pre-fix bug: this loop looked bean's own key up at {@code C}, so the membership check
+   * failed every tick and every epoch's registration silently went un-signed).
+   *
+   * <p>Verified live against a real mainnet round 2026-08-30 (package-private for {@link
+   * LiveSignerContext}, which must key the SAME round for the AVK's stakes — see its {@code
+   * registeredSignerSet}): {@code GET /signers/registered/650} reports {@code registered_at: 650,
+   * signing_at: 652} and its 237 parties/stakes are byte-for-byte the epoch-652
+   * certificate's OWN {@code aggregate_verification_key} ({@code nr_leaves: 237, total_stake:
+   * 4201704774311371}); the SAME round's party-id set is also byte-for-byte {@code
+   * epoch-settings-652.json}'s {@code current_signers} (never round 651's, which instead matches
+   * {@code next_signers} — the set that will sign epoch 653). So at signing epoch 652 the round in
+   * use is 650 = 652 − 2: {@code registered_at + 2 == signing_at} is a field the aggregator states
+   * outright, and it is also the round number a signer itself posted at registration (recording
+   * offset {@code +1}), so a key registered under round {@code R} first becomes signable once the
+   * network reaches epoch {@code R + 2}. This corrects a same-class javadoc inconsistency: an
+   * earlier revision described this same lookup as both "{@code C-1}" and, two sentences later,
+   * "the round it recorded two epochs earlier" ({@code C-2}) — those disagreed with each other; the
+   * live cross-check above settles it at {@code C-2} (offset {@code 2}), matching mithril-common's
+   * {@code entities/epoch.rs} two-epoch signer warm-up ({@code SIGNER_SIGNING_OFFSET = 2}).
+   */
+  static final long SIGNER_RETRIEVAL_OFFSET = 2;
 
   /**
    * The node-shutdown bound for {@link #stopAndJoin(Duration)}: long enough for an interrupted tick
@@ -251,6 +274,13 @@ public final class MithrilSignerLoop {
   private long lastSignedMsdEpoch = -1;
   private volatile Thread thread;
 
+  // The last tick's outcome (+ the epoch it happened at), so tick() logs at INFO only on a STATE
+  // TRANSITION rather than every 30s (2880 lines/day) — the observability gap that let 18 days of
+  // NOT_ELIGIBLE ticks (B1) go unnoticed: nothing at INFO level ever announced the loop was stuck,
+  // and nobody greps WARNING/DEBUG-only signer output as a matter of course.
+  private TickOutcome lastLoggedOutcome;
+  private long lastTickEpoch = -1;
+
   public MithrilSignerLoop(
       MithrilChainObserver observer,
       SignerAggregatorClient aggregator,
@@ -349,10 +379,30 @@ public final class MithrilSignerLoop {
    * Run one cycle of the state machine. Fully self-contained: any exception is caught, logged, and
    * reported as {@link TickOutcome#ERROR} so neither the loop nor a test caller ever sees a throw —
    * the signer must never destabilise the node.
+   *
+   * <p>Logs at INFO <b>only when the outcome changes</b> from the previous tick (never per tick —
+   * 2880/day at the default 30s interval would drown any other signal): {@code "mithril: state
+   * <OLD> -> <NEW> (epoch <E>)"}. This is the fix for why B1 (18 days of {@code NOT_ELIGIBLE})
+   * went unnoticed: the loop never announced it was stuck at any level anyone would routinely
+   * watch.
    */
   public TickOutcome tick() {
+    TickOutcome outcome = tickInner();
+    if (outcome != lastLoggedOutcome) {
+      TickOutcome previous = lastLoggedOutcome;
+      lastLoggedOutcome = outcome;
+      long epoch = lastTickEpoch;
+      LOG.log(
+          Level.INFO,
+          () -> "mithril: state " + previous + " -> " + outcome + " (epoch " + epoch + ")");
+    }
+    return outcome;
+  }
+
+  private TickOutcome tickInner() {
     try {
       long signingEpoch = observer.currentEpoch();
+      lastTickEpoch = signingEpoch;
       if (signingEpoch < 0) {
         return TickOutcome.INIT;
       }
@@ -423,8 +473,26 @@ public final class MithrilSignerLoop {
     // key the durable keystore by it, so a restart within the round reuses the identical registered
     // key. The KES period is the current-slot evolution (independent of the Mithril epoch); it
     // authorizes the registration-epoch BLS vk under the forge opcert.
-    aggregator.registerSigner(
-        custody.registerSignerBody(registrationEpoch, context.currentKesPeriod()));
+    try {
+      aggregator.registerSigner(
+          custody.registerSignerBody(registrationEpoch, context.currentKesPeriod()));
+    } catch (AggregatorHttpException e) {
+      // 409 Conflict is the standard REST signal for "this exact resource already exists" — the
+      // durable keystore (MithrilSignerKeyStore) means a restart mid-round re-POSTs the IDENTICAL
+      // registration it already submitted, and that must not be loud. Deliberately narrow: every
+      // OTHER 4xx (and every 5xx) stays loud and propagates — that is how the 2026-07-20 wrong-epoch
+      // bug (aggregator: "unexpected signer registration round epoch") was caught, and a broader
+      // "any 4xx means already-registered" rule would have silently swallowed it.
+      if (e.statusCode() != 409) {
+        throw e;
+      }
+      LOG.log(
+          Level.INFO,
+          () ->
+              "mithril: registration for epoch "
+                  + registrationEpoch
+                  + " already recorded (HTTP 409) — treating as registered");
+    }
     registeredEpoch = registrationEpoch;
     lastSignedImmutableFile = -1;
     lastSignedMsdEpoch = -1;
@@ -452,8 +520,17 @@ public final class MithrilSignerLoop {
     if (epoch == lastSignedMsdEpoch) {
       return TickOutcome.ALREADY_SIGNED;
     }
+    // The key + signer set bean signs WITH is the one recorded SIGNER_RETRIEVAL_OFFSET epochs ago
+    // (see its javadoc) — never the signing epoch's own label, which is never a registered round.
+    // Load-only: a past epoch bean never actually registered under must never mint (and persist) a
+    // throwaway key just to fail this membership check a moment later.
+    long retrievalEpoch = epoch - SIGNER_RETRIEVAL_OFFSET;
+    Optional<byte[]> ownVkOpt = custody.loadedVerificationKey(retrievalEpoch);
+    if (ownVkOpt.isEmpty()) {
+      return TickOutcome.NOT_ELIGIBLE; // never registered under the retrieval epoch — no key exists
+    }
+    byte[] ownVk = ownVkOpt.get();
     List<MithrilAvk.Party> signerSet = context.registeredSignerSet(epoch);
-    byte[] ownVk = custody.verificationKey(epoch);
     if (signerSet.stream().noneMatch(p -> Arrays.equals(p.vk96(), ownVk))) {
       return TickOutcome.NOT_ELIGIBLE; // warm-up not elapsed; our key is not in this epoch's set
     }
@@ -470,24 +547,17 @@ public final class MithrilSignerLoop {
             message,
             signerSet,
             ownVk,
-            custody.blsSecretKey(epoch),
+            custody.blsSecretKey(retrievalEpoch),
             params,
             custody.partyId());
     if (body.isEmpty()) {
       return TickOutcome.LOTTERY_LOST;
     }
 
-    SignerAggregatorClient.SignatureOutcome outcome = aggregator.registerSignatures(body.get());
-    lastSignedMsdEpoch = epoch;
-    LOG.log(
-        Level.INFO,
-        () ->
-            "mithril: submitted single signature for MithrilStakeDistribution beacon epoch="
-                + epoch
-                + " ("
-                + outcome
-                + ")");
-    return TickOutcome.SIGNED;
+    return submitSignature(
+        body.get(),
+        "MithrilStakeDistribution beacon epoch=" + epoch,
+        () -> lastSignedMsdEpoch = epoch);
   }
 
   /**
@@ -515,8 +585,17 @@ public final class MithrilSignerLoop {
       return TickOutcome.ALREADY_SIGNED;
     }
 
+    // The key + signer set bean signs WITH is the one recorded SIGNER_RETRIEVAL_OFFSET epochs ago
+    // (see its javadoc) — never the signing epoch's own label, which is never a registered round.
+    // Load-only: a past epoch bean never actually registered under must never mint (and persist) a
+    // throwaway key just to fail this membership check a moment later.
+    long retrievalEpoch = epoch - SIGNER_RETRIEVAL_OFFSET;
+    Optional<byte[]> ownVkOpt = custody.loadedVerificationKey(retrievalEpoch);
+    if (ownVkOpt.isEmpty()) {
+      return TickOutcome.NOT_ELIGIBLE; // never registered under the retrieval epoch — no key exists
+    }
+    byte[] ownVk = ownVkOpt.get();
     List<MithrilAvk.Party> signerSet = context.registeredSignerSet(epoch);
-    byte[] ownVk = custody.verificationKey(epoch);
     if (signerSet.stream().noneMatch(p -> Arrays.equals(p.vk96(), ownVk))) {
       return TickOutcome.NOT_ELIGIBLE; // warm-up not elapsed; our key is not in this epoch's set
     }
@@ -553,25 +632,58 @@ public final class MithrilSignerLoop {
             message,
             signerSet,
             ownVk,
-            custody.blsSecretKey(epoch),
+            custody.blsSecretKey(retrievalEpoch),
             params,
             custody.partyId());
     if (body.isEmpty()) {
       return TickOutcome.LOTTERY_LOST;
     }
 
-    SignerAggregatorClient.SignatureOutcome outcome = aggregator.registerSignatures(body.get());
-    lastSignedImmutableFile = beacon.immutableFileNumber();
+    return submitSignature(
+        body.get(),
+        "CardanoDatabase beacon epoch="
+            + beacon.epoch()
+            + " immutable="
+            + beacon.immutableFileNumber(),
+        () -> lastSignedImmutableFile = beacon.immutableFileNumber());
+  }
+
+  /**
+   * Submit a won single-signature body, classifying the aggregator's response (B4, {@code
+   * lode/plan/bean-native-mithril.md} §6.6): success and a <b>terminal</b> {@code 4xx} both mark
+   * the dedupe (via {@code markSubmitted}) and never re-POST an identical body — a {@code 4xx}
+   * means the aggregator has definitively rejected this submission (the message is closed, or this
+   * is a superseded duplicate), never something an identical retry could fix. A {@code 5xx} or
+   * network failure is unclassified and propagates unchanged, so {@link #tick()}'s existing
+   * catch-log-and-retry still applies. Before this method existed the dedupe marker was only set
+   * on success, so a {@code 4xx} rejection re-POSTed the same doomed body every tick (every 30s)
+   * for the rest of the epoch.
+   */
+  private TickOutcome submitSignature(String body, String entityDescription, Runnable markSubmitted)
+      throws java.io.IOException {
+    SignerAggregatorClient.SignatureOutcome outcome;
+    try {
+      outcome = aggregator.registerSignatures(body);
+    } catch (AggregatorHttpException e) {
+      if (!e.isClientError()) {
+        throw e; // 5xx / network — unchanged: tick() logs and retries next cycle
+      }
+      markSubmitted.run();
+      LOG.log(
+          Level.INFO,
+          () ->
+              "mithril: "
+                  + entityDescription
+                  + " rejected by the aggregator (HTTP "
+                  + e.statusCode()
+                  + ") — treating the message as closed, not retrying");
+      return TickOutcome.ALREADY_SIGNED;
+    }
+    markSubmitted.run();
     LOG.log(
         Level.INFO,
         () ->
-            "mithril: submitted single signature for CardanoDatabase beacon epoch="
-                + beacon.epoch()
-                + " immutable="
-                + beacon.immutableFileNumber()
-                + " ("
-                + outcome
-                + ")");
+            "mithril: submitted single signature for " + entityDescription + " (" + outcome + ")");
     return TickOutcome.SIGNED;
   }
 

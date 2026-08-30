@@ -613,6 +613,46 @@ signing epoch; if not, apply the −1 retrieval offset to the signing-side key/�
 Registration succeeding (this fix) is the prerequisite and is independently verifiable via
 `/epoch-settings` next-signers.
 
+### 6.6.2 Registered but never signed (2026-08-30) — B1+B2+B3, now fixed; corrects the `C − 1` claim above
+
+**Live status when this section was written:** the ZW3RK mainnet producer had registered as a
+Mithril signer every epoch **649 through 653** (18 days) and had **never signed once**. Three
+independently fatal defects stacked on top of the residual §6.6.1 flagged:
+
+- **B1 — no retrieval offset was ever applied.** `MithrilSignerLoop` looked its own key and the
+  AVK up at the signing epoch's own label `C` directly — not `C` minus any offset. Verified live
+  against a real mainnet round: the epoch-652 certificate's own AVK (`nr_leaves 237`, `total_stake
+  4201704774311371`) is byte-for-byte `/signers/registered/650`'s party set + stakes, and that same
+  round's party-id set is byte-for-byte `epoch-settings-652.json`'s `current_signers` (never round
+  651's, which instead matches `next_signers` — the round that will sign epoch 653). **The correct
+  offset is `C − 2`, not `C − 1`** — this corrects the residual paragraph immediately above, which
+  said `SIGNER_RETRIEVAL_OFFSET = −1`/`C − 1`; that number was never cross-checked against a live
+  certificate, and the live data settles it at `2`. (`registered_at + 2 == signing_at` is a field
+  the aggregator states outright, e.g. round 651 → `signing_at: 653`.) With no offset applied at
+  all, the membership check found nothing and every tick returned `NOT_ELIGIBLE`, silently.
+- **B2 — the AVK was built from bean's own σ, not the aggregator's recorded stakes.**
+  `LiveSignerContext.registeredSignerSet` joined the aggregator's vkeys with bean's own
+  observed stake distribution. The certificate AVK is built from whatever the aggregator's closed
+  registration round recorded — proven by the same round-650 byte-for-byte match above. Bean's own
+  σ differs from the recorded stakes at the ppm level, so every signature bean built was over the
+  wrong AVK root and would have been discarded even had B1 not blocked it first.
+- **B3 — seed parts were read from a certificate that usually doesn't exist yet.** The epoch's
+  first certificate is not sealed until roughly two minutes after the epoch opens; a
+  certificate-only `openSeedParts` misses that window almost every epoch, reporting
+  `NO_OPEN_MESSAGE` for most of it.
+
+**Fixed** (`MithrilSignerLoop.SIGNER_RETRIEVAL_OFFSET = 2`, `LiveSignerContext.registeredSignerSet`
+sourcing stakes from `SignerAggregatorClient.registeredSigners(epoch − 2)`, and
+`LiveSignerContext.openSeedParts` falling back to a local computation —
+`MithrilSeedParts` — when no certificate exists yet). Every construction is pinned byte-for-byte
+against a real epoch-652 mainnet certificate captured live 2026-08-30
+(`node-app/src/test/resources/mithril/live-652/`), including `MithrilAvk.build`'s Merkle root
+itself (previously unchecked against a live certificate — it needed no change; the one real gap
+the fixture caught was the AVK wire encoder missing the certificate's trailing `"hasher":null`
+field inside `mt_commitment`). The live deploy + confirmation that a submitted signature is
+accepted into a real certificate (epoch 653, eligible from 2026-09-01 21:44:51 UTC) remains
+operator-gated.
+
 ---
 
 ## 7. Recommendation (summary)
