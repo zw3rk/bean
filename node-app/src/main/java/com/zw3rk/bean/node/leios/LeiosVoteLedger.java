@@ -131,6 +131,12 @@ public final class LeiosVoteLedger
   /** Bound on the unknown-RB grace buffer; overflow finalizes the eldest sighting immediately. */
   static final int MAX_UNKNOWN_PENDING = 256;
 
+  /**
+   * Bound on the finalized-RB memory ({@link #finalizedRb}) — same evict-oldest idiom as {@link
+   * #unknownRbSeen}.
+   */
+  static final int MAX_FINALIZED_RB = 4096;
+
   /** Slot-valued "not known" sentinel (slots are non-negative on every live net). */
   private static final long UNSET = Long.MIN_VALUE;
 
@@ -203,6 +209,17 @@ public final class LeiosVoteLedger
    * cancelled if the announcement (or our own cast) lands inside the grace (the phantom race).
    */
   private final LinkedHashMap<String, Long> pendingUnknownRb = new LinkedHashMap<>();
+
+  /**
+   * rbHex of every RB whose row has already finalized (bounded, evict-oldest). A peer vote sighted
+   * for one of these after the fact is a re-delivery over a different wire, not a follow gap — 28
+   * of 35 audited {@code UNKNOWN_RB} rows in a live session were exactly this: bean had already
+   * voted the RB minutes earlier.
+   */
+  private final LinkedHashSet<String> finalizedRb = new LinkedHashSet<>();
+
+  /** Late votes for an already-finalized RB, suppressed rather than ledgered as a follow gap. */
+  private long lateVotesForFinalizedRb;
 
   private long lastKnownSlot = UNSET;
 
@@ -296,6 +313,12 @@ public final class LeiosVoteLedger
       String rbHex = HEX.formatHex(rbHash);
       if (unknownRbSeen.contains(rbHex) || pendingByRb.containsKey(rbHex)) {
         return; // already ledgered, or the announcement IS known here — not a follow gap
+      }
+      if (finalizedRb.contains(rbHex)) {
+        // The RB already got its final row (voted, or a classified miss) — a peer vote arriving
+        // now is a late/re-delivered wire event, not evidence bean never saw the RB announce.
+        lateVotesForFinalizedRb++;
+        return;
       }
       // Buffer, don't write: the announcement this vote raced may land within the grace (the
       // phantom-race fix — 5/11 audited UNKNOWN_RB rows had bean voting the same RB seconds
@@ -456,6 +479,7 @@ public final class LeiosVoteLedger
           // Stopped mid-window: the row never had its full chance — accounted, but NOT votable
           // (a truncated window must not count against the 100% goal as a vote-path failure).
           bump(MissReason.SHUTDOWN);
+          rememberFinalized(row.rbHex);
           writeRow(rowCsv(row, deadline, false, MissReason.SHUTDOWN, "shutdown-mid-window"));
         }
       }
@@ -510,6 +534,9 @@ public final class LeiosVoteLedger
             .append(closureChecksRecorded)
             .append(" would-refuse=")
             .append(closureChecksWouldRefuse);
+      }
+      if (lateVotesForFinalizedRb > 0) {
+        sb.append(" | late-votes-finalized=").append(lateVotesForFinalizedRb);
       }
       return sb.toString();
     }
@@ -623,6 +650,7 @@ public final class LeiosVoteLedger
     if (reason != null) {
       bump(reason);
     }
+    rememberFinalized(row.rbHex);
     writeRow(rowCsv(row, deadline, votable, reason, extraDetail));
   }
 
@@ -640,6 +668,7 @@ public final class LeiosVoteLedger
       // Window still open at eviction: accounted (every EB keeps its row) but not votable —
       // the ledger, not the vote path, gave up on it.
       bump(MissReason.OTHER);
+      rememberFinalized(row.rbHex);
       writeRow(rowCsv(row, deadline, false, MissReason.OTHER, "evicted-pending-overflow"));
     }
   }
@@ -777,6 +806,20 @@ public final class LeiosVoteLedger
 
   private void bump(MissReason reason) {
     missCounts.merge(reason, 1L, Long::sum);
+  }
+
+  /**
+   * Remember that {@code rbHex}'s row has finalized (bounded, evict-oldest) so a later peer-vote
+   * sighting for it is recognized as a re-delivery, not ledgered as a phantom {@code UNKNOWN_RB}
+   * follow gap. Callers hold {@code lock}.
+   */
+  private void rememberFinalized(String rbHex) {
+    finalizedRb.add(rbHex);
+    while (finalizedRb.size() > MAX_FINALIZED_RB) {
+      Iterator<String> it = finalizedRb.iterator();
+      it.next();
+      it.remove();
+    }
   }
 
   private long count(MissReason reason) {
