@@ -601,6 +601,18 @@ public final class LeiosProducerService {
    */
   private volatile LeiosVoteClosureCheck voteClosureCheck;
 
+  /**
+   * Announcement-triggered closure acquisition (the no-offer hole fix — a 2026-08 live-producer
+   * vote audit's largest recoverable bucket: ~13 rows per 2.5h where the network voted and bean
+   * missed because NO acquisition ever started). {@code null} (the default) leaves acquisition
+   * entirely offer/CertRB-backstop-driven, exactly as before this field existed. When set, a
+   * fresh announcement whose closure the store does not yet hold escalates the puller's
+   * throwaway ladder immediately from {@link #onRbAnnouncement} — see there for the freshness
+   * gate that keeps a catch-up replay from dialing thousands of dead ladders. Volatile: set once
+   * at wiring, read by the announcement-intake path.
+   */
+  private volatile java.util.function.Consumer<DemoPoint> announcedClosureAcquirer;
+
   /** How many vote-time closure checks have run (across all RBs, all outcomes). */
   private final AtomicLong voteChecksRun = new AtomicLong();
 
@@ -2106,6 +2118,15 @@ public final class LeiosProducerService {
   }
 
   /**
+   * Attach the announcement-triggered closure acquirer ({@code null} restores the unwired
+   * default — acquisition stays entirely offer/CertRB-backstop-driven). Call once at wiring; see
+   * {@link #announcedClosureAcquirer}'s javadoc for what this closes.
+   */
+  public void setAnnouncedClosureAcquirer(java.util.function.Consumer<DemoPoint> acquirer) {
+    this.announcedClosureAcquirer = acquirer;
+  }
+
+  /**
    * An adopted 12-field Dijkstra header carried an EB announcement: register the announcing RB's
    * respin voting context (at most once per RB hash) under the committee currently in force, and
    * remember the EB's announce slot for the closure-retention path. Called from the adoption path
@@ -2128,6 +2149,21 @@ public final class LeiosProducerService {
             // Vote-ledger intake: exactly once per announcing RB (this lambda runs only on the
             // first observation), so every announced EB opens its accounting row.
             voteAccounting.onAnnouncement(rbHash, announcedEbHash, rbSlot);
+            // Announcement-triggered closure acquisition (the no-offer hole fix): nothing else
+            // starts acquisition from the announcement itself — a demo-wire offer or the CertRB
+            // fold backstop are the only other triggers, and when the standing EB link misses the
+            // offer, no in-window acquisition ever runs. Gated on FRESHNESS via lastSweptSlot
+            // (never the wall clock): a catch-up replay announces the whole chain in minutes, so
+            // an ungated trigger would dial thousands of dead ladders for windows long closed.
+            // lastSweptSlot at MIN_VALUE (no vote pulse has ever run) must mean NO trigger.
+            java.util.function.Consumer<DemoPoint> acquirer = announcedClosureAcquirer;
+            long sweptSlot = lastSweptSlot.get();
+            if (acquirer != null
+                && sweptSlot != Long.MIN_VALUE
+                && sweptSlot <= params.voteDeadlineSlot(rbSlot)
+                && !closureHeldFor(rbSlot, announcedEbHash)) {
+              acquirer.accept(new DemoPoint(rbSlot, announcedEbHash.clone()));
+            }
             return new RbContext(
                 rbSlot,
                 rbHash.clone(),
@@ -2901,11 +2937,19 @@ public final class LeiosProducerService {
    * votes/certifies after {@code AcquiredEbTxs}.
    */
   private boolean closureHeld(RbContext ctx) {
-    if (ebTxsByHash.containsKey(java.util.HexFormat.of().formatHex(ctx.ebHash))) {
+    return closureHeldFor(ctx.announceSlot, ctx.ebHash);
+  }
+
+  /**
+   * The store check {@link #closureHeld} performs, factored out so the announcement-intake path
+   * ({@link #onRbAnnouncement}) can ask the SAME question before an {@link RbContext} exists.
+   */
+  private boolean closureHeldFor(long announceSlot, byte[] ebHash) {
+    if (ebTxsByHash.containsKey(java.util.HexFormat.of().formatHex(ebHash))) {
       return true;
     }
     LeiosRelayStore ds = this.demoStore;
-    return ds != null && ds.txsFor(ctx.announceSlot, ctx.ebHash).isPresent();
+    return ds != null && ds.txsFor(announceSlot, ebHash).isPresent();
   }
 
   /**

@@ -185,6 +185,27 @@ public final class LeiosEbFollower {
       BooleanSupplier running,
       LeiosClosurePuller.AcquisitionListener listener,
       LeiosClosureSources.AttemptObserver attemptObserver) {
+    follow(host, port, magic, sources, store, running, listener, attemptObserver, puller -> {});
+  }
+
+  /**
+   * As above, additionally handing the constructed {@link LeiosClosurePuller} to {@code
+   * pullerReady} exactly once — right after its listener is attached, before the reconnect loop
+   * — so a caller can escalate acquisition onto THIS puller from outside the follow loop. Wired
+   * by {@code FullNodeMain} to {@code LeiosProducerService.setAnnouncedClosureAcquirer}: the
+   * announcement-triggered acquisition fix needs a handle to {@link LeiosClosurePuller#escalate}
+   * a fresh announcement's closure, and the puller otherwise never leaves this method.
+   */
+  public static void follow(
+      String host,
+      int port,
+      long magic,
+      LeiosClosureSources sources,
+      LeiosRelayStore store,
+      BooleanSupplier running,
+      LeiosClosurePuller.AcquisitionListener listener,
+      LeiosClosureSources.AttemptObserver attemptObserver,
+      java.util.function.Consumer<LeiosClosurePuller> pullerReady) {
     // 2026-07-17 RCA: closure pulls for bare BlockOffers are ISOLATED from this standing
     // connection — the puller dials on short-lived throwaway connections (defer-then-pull, then
     // the front-loaded ladder; see LeiosClosurePuller). Constructed OUTSIDE the reconnect loop so
@@ -204,6 +225,7 @@ public final class LeiosEbFollower {
             store,
             running)) {
       puller.setListener(listener);
+      pullerReady.accept(puller);
       while (running.getAsBoolean()) {
         try (Mux mux = Mux.connectTcp(host, port, CONNECT_TIMEOUT_MILLIS)) {
           HandshakeResult hs =

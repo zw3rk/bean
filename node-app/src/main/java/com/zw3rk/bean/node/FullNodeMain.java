@@ -2726,6 +2726,24 @@ public final class FullNodeMain {
         LOG.log(
             System.Logger.Level.INFO,
             "🌿 --leios-wire demo: diffusing forged EBs over the demo wire (mux 18/19)");
+        // ANNOUNCEMENT-TRIGGERED ACQUISITION (the no-offer hole fix): the dedicated EB-fetch
+        // thread owns its LeiosClosurePuller for its whole lifetime and never returns it — so a
+        // handle is captured here, published once the follow loop constructs it (pullerReady),
+        // and read (never written) from the announcement-intake path below. A reconnect rebuilds
+        // the puller with the SAME sources/store/running, so a stale reference here would only
+        // ever point at an equally-valid puller — never null after the first publish.
+        final java.util.concurrent.atomic.AtomicReference<
+                com.zw3rk.bean.network.protocols.leios.demo.LeiosClosurePuller>
+            closurePullerRef = new java.util.concurrent.atomic.AtomicReference<>();
+        if (leiosProducer != null) {
+          leiosProducer.setAnnouncedClosureAcquirer(
+              point -> {
+                var puller = closurePullerRef.get();
+                if (puller != null) {
+                  puller.escalate(point);
+                }
+              });
+        }
         // EB1 (#131): fetch the live EB layer on a DEDICATED connection to the target relay — the
         // relay withholds LeiosNotify on the chain-syncing link (testnet-wire.md), so the EB layer
         // must dial its own. Populates demoLeiosStore ⇒ EbFoldingBlockSink folds each RB's EB tx
@@ -2754,7 +2772,8 @@ public final class FullNodeMain {
                         // SELF-DIAGNOSING FETCH: the same journal the targeted CertRB backstop
                         // sweep reports into (above) — now the in-window ladder's dials are ALSO
                         // forensic (source, outcome, elapsed) instead of only the backstop's.
-                        closureFetchJournal));
+                        closureFetchJournal,
+                        closurePullerRef::set));
         LOG.log(
             System.Logger.Level.INFO,
             "🌿 --leios-wire demo: fetching the EB layer on a dedicated connection to "
