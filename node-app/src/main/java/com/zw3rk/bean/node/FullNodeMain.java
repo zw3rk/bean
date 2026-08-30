@@ -67,6 +67,7 @@ import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
 import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.forge.ProducerService;
 import com.zw3rk.bean.node.genesis.GenesisStakeDistribution;
@@ -897,6 +898,11 @@ public final class FullNodeMain {
     // Periodic consumer summary (~30s): consumers=N parked=P fetched-last-window=F median
     // RequestNext interval=… — observability only, throttled, no behaviour change.
     ConsumerSummaryLogger.start(consumers, running::get);
+    // A2.4 of the de-static plan: the process-wide tx-ingest registry, passed explicitly to every
+    // owner that used to hardwire TxIngestActivity.shared() internally (RelayServer, MetricsServer)
+    // — always shared() here, so behaviour is byte-identical; a fresh instance would split the
+    // registry TxSubmission2Server's own defaults still report to, silently blinding /metrics.
+    final TxIngestActivity ingest = TxIngestActivity.shared();
     try (NodeToClientServer localClient =
             new NodeToClientServer(socket, target.magic(), mempool, queries, reader);
         // Stage 3 inbound: when --listen is set, accept inbound N2N peers and serve each our chain
@@ -925,6 +931,10 @@ public final class FullNodeMain {
                 : null) {
       localClient.start();
       if (relay != null) {
+        // Wired BEFORE start(): accepting connections before the registry is set would race one
+        // connection onto the default (harmless here, since both resolve to shared(), but the
+        // ordering is the one that matters once a caller ever wires a non-default registry).
+        relay.ingestActivity(ingest);
         relay.start();
         LOG.log(
             System.Logger.Level.INFO,
@@ -946,7 +956,7 @@ public final class FullNodeMain {
       // this line advertised `localhost`, inviting the operator to skip the firewall rule.
       final MetricsServer metricsServer =
           liveMetrics != null
-              ? new MetricsServer(metricsPort, cfg.metricsBind(), liveMetrics::snapshot)
+              ? new MetricsServer(metricsPort, cfg.metricsBind(), liveMetrics::snapshot, ingest)
               : null;
       if (liveMetrics != null) {
         liveMetrics.start();
@@ -4909,6 +4919,10 @@ public final class FullNodeMain {
             // snapshot base — so a resume never re-derives η across a stale-db gap
             5_000,
             followConfig);
+    // A2.4 of the de-static plan: follower.ingestActivity(...) is deliberately left unwired
+    // here — its default is already TxIngestActivity.shared(), byte-identical to today, and
+    // threading a registry through this method's already-large parameter list for a value that
+    // resolves to the same object was not worth it.
     // #76: publish the follower so the sticky wrapper (built before the follower existed) can read
     // per-peer tip-delivery recency through followerRef. Null when --peers is static (no wrapper).
     if (followerRef != null) {
