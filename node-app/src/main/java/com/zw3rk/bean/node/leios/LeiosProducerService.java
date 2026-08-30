@@ -588,6 +588,31 @@ public final class LeiosProducerService {
    */
   private volatile LeiosVoteAccounting voteAccounting = LeiosVoteAccounting.NONE;
 
+  /**
+   * The vote-time closure check ({@link LeiosVoteClosureCheck}), or {@code null} when unwired
+   * (the default — voting is then entirely unaffected by this class's existence). Volatile: set
+   * once at wiring, read by the vote-pulse/forge threads.
+   *
+   * <p><b>MONITOR must be provably unable to reduce participation.</b> Every caller of this field
+   * that can affect casting lives in {@link #closureCheckOnce} and its callers; see {@link
+   * #sweepMissedWindows} for where MONITOR is invoked — strictly after {@code ctx.votedLocally} is
+   * already {@code true}, i.e. after the vote has left. ENFORCE is invoked earlier, in {@link
+   * #tryVoteRespin}, and is owner-gated.
+   */
+  private volatile LeiosVoteClosureCheck voteClosureCheck;
+
+  /** How many vote-time closure checks have run (across all RBs, all outcomes). */
+  private final AtomicLong voteChecksRun = new AtomicLong();
+
+  /** How many vote-time closure checks found the closure INVALID. */
+  private final AtomicLong voteChecksInvalid = new AtomicLong();
+
+  /** How many vote-time closure checks could not obtain the closure to check at all. */
+  private final AtomicLong voteChecksUnavailable = new AtomicLong();
+
+  /** Total microseconds spent in vote-time closure checks (for the status line's average). */
+  private final AtomicLong voteCheckMicrosTotal = new AtomicLong();
+
   /** The vote-pulse sweep's last swept slot (sweep once per slot, not per poll). */
   private final AtomicLong lastSweptSlot = new AtomicLong(Long.MIN_VALUE);
 
@@ -871,6 +896,17 @@ public final class LeiosProducerService {
     volatile boolean votedLocally;
     final java.util.concurrent.atomic.AtomicBoolean classified =
         new java.util.concurrent.atomic.AtomicBoolean();
+
+    // Vote-time closure check state (also window-observational, not generation-scoped — same
+    // reasoning as the block above). closureCheckStarted CAS-guards closureCheckOnce so the check
+    // runs at most once per RB even though both the vote pulse and the forge thread can reach it;
+    // closureCheckOutcome is published only once, by whichever thread wins that CAS.
+    // closureInvalidObserved is the ENFORCE-path signal the sweep classifies "closure-invalid"
+    // from; MONITOR never sets it.
+    final java.util.concurrent.atomic.AtomicBoolean closureCheckStarted =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    volatile LeiosVoteClosureCheck.Outcome closureCheckOutcome;
+    volatile boolean closureInvalidObserved;
 
     RbContext(
         long announceSlot,
@@ -2061,6 +2097,15 @@ public final class LeiosProducerService {
   }
 
   /**
+   * Attach the vote-time closure check ({@code null} restores the default — unwired, no effect on
+   * voting at all). Call once at wiring. See {@link #voteClosureCheck}'s javadoc for the MONITOR
+   * participation guarantee.
+   */
+  public void setVoteClosureCheck(LeiosVoteClosureCheck check) {
+    this.voteClosureCheck = check;
+  }
+
+  /**
    * An adopted 12-field Dijkstra header carried an EB announcement: register the announcing RB's
    * respin voting context (at most once per RB hash) under the committee currently in force, and
    * remember the EB's announce slot for the closure-retention path. Called from the adoption path
@@ -2232,6 +2277,16 @@ public final class LeiosProducerService {
         .forEach(
             ctx -> {
               long deadline = params.voteDeadlineSlot(ctx.announceSlot);
+              // MONITOR ONLY, and only once the window has already closed on a vote WE cast: this
+              // measures what ENFORCE would have refused, strictly after the vote has left, so it
+              // can never delay or suppress it. ENFORCE runs earlier, inside tryVoteRespin.
+              LeiosVoteClosureCheck check = voteClosureCheck;
+              if (check != null
+                  && check.mode() == LeiosVoteClosureCheck.Mode.MONITOR
+                  && now > deadline
+                  && ctx.votedLocally) {
+                closureCheckOnce(ctx);
+              }
               if (now > deadline
                   && !ctx.votedLocally
                   && ctx.classified.compareAndSet(false, true)) {
@@ -2834,6 +2889,114 @@ public final class LeiosProducerService {
   }
 
   /**
+   * The announced EB's transaction closure, if held — the SAME two sources {@link #closureHeld}
+   * consults, in the same order, but returning the bytes rather than a boolean: the vote-time
+   * closure check needs the closure itself to validate. {@code null} when neither source has it
+   * (a possible-but-rare eviction between the cast and the window-close check, since {@link
+   * #closureHeld} was already {@code true} at cast time).
+   */
+  private List<byte[]> heldClosureBytes(RbContext ctx) {
+    List<byte[]> viaCip = ebTxsByHash.get(java.util.HexFormat.of().formatHex(ctx.ebHash));
+    if (viaCip != null) {
+      return viaCip;
+    }
+    LeiosRelayStore ds = this.demoStore;
+    return ds == null ? null : ds.txsFor(ctx.announceSlot, ctx.ebHash).orElse(null);
+  }
+
+  /**
+   * Run the wired {@link #voteClosureCheck} for {@code ctx}, at most once per RB even though both
+   * the vote pulse and the forge thread ({@code onForgeTick -> onVoteTick}) can reach here.
+   *
+   * <p>Returns the outcome; {@code null} means either nothing is wired (the caller should not have
+   * called this) or another thread's check is currently in flight — the caller decides again next
+   * tick, it never blocks. A missing closure or a checker that throws is {@code UNAVAILABLE} rather
+   * than propagating: this runs off threads that must never die, and the checker is not code this
+   * class owns.
+   */
+  private LeiosVoteClosureCheck.Outcome closureCheckOnce(RbContext ctx) {
+    LeiosVoteClosureCheck.Outcome existing = ctx.closureCheckOutcome;
+    if (existing != null) {
+      return existing; // already computed and published — never re-run, never re-log, never
+      // re-fire the accounting event
+    }
+    LeiosVoteClosureCheck check = this.voteClosureCheck;
+    if (check == null) {
+      return null; // unwired; callers already guard on this, but stay defensive
+    }
+    if (!ctx.closureCheckStarted.compareAndSet(false, true)) {
+      return null; // another thread's check is in flight; try again next tick
+    }
+    long startNanos = System.nanoTime();
+    List<byte[]> closure = heldClosureBytes(ctx);
+    LeiosVoteClosureCheck.Outcome outcome;
+    if (closure == null) {
+      outcome = LeiosVoteClosureCheck.Outcome.unavailable("closure not held at check time");
+    } else {
+      try {
+        outcome = check.check(ctx.announceSlot, ctx.ebHash, closure);
+      } catch (RuntimeException e) {
+        outcome = LeiosVoteClosureCheck.Outcome.unavailable("closure check threw: " + e);
+      }
+    }
+    long micros = (System.nanoTime() - startNanos) / 1_000;
+    voteChecksRun.incrementAndGet();
+    voteCheckMicrosTotal.addAndGet(micros);
+    boolean enforced = check.mode() == LeiosVoteClosureCheck.Mode.ENFORCE;
+    switch (outcome.status()) {
+      case INVALID -> {
+        voteChecksInvalid.incrementAndGet();
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "🗳 vote-time closure check %s eb=%s rb=%s announceSlot=%d micros=%d status=%s"
+                    + " reason=%s",
+                enforced ? "REFUSED" : "WOULD REFUSE",
+                shortHex(ctx.ebHash),
+                shortHex(ctx.rbHash),
+                ctx.announceSlot,
+                micros,
+                outcome.status(),
+                outcome.reason()));
+      }
+      case UNAVAILABLE -> {
+        voteChecksUnavailable.incrementAndGet();
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "🗳 vote-time closure check %s eb=%s rb=%s announceSlot=%d micros=%d status=%s"
+                    + " reason=%s",
+                enforced ? "REFUSED" : "WOULD REFUSE",
+                shortHex(ctx.ebHash),
+                shortHex(ctx.rbHash),
+                ctx.announceSlot,
+                micros,
+                outcome.status(),
+                outcome.reason()));
+      }
+      case VALID -> {
+        // Nothing to warn about.
+      }
+    }
+    voteAccounting.onClosureCheck(ctx.rbHash, outcome.status(), enforced, outcome.reason(), micros);
+    ctx.closureCheckOutcome = outcome; // published last: a racing reader sees a fully-formed one
+    return outcome;
+  }
+
+  /** WP-vote-validate: the vote-time closure check summary for the periodic status line. */
+  private String voteValidateStatusFragment() {
+    LeiosVoteClosureCheck check = this.voteClosureCheck;
+    if (check == null) {
+      return "";
+    }
+    long run = voteChecksRun.get();
+    double avgMs = run == 0 ? 0.0 : (voteCheckMicrosTotal.get() / 1_000.0) / run;
+    return String.format(
+        " | vote-validate: mode=%s checked=%d invalid=%d unavailable=%d avg-ms=%.2f",
+        check.mode(), run, voteChecksInvalid.get(), voteChecksUnavailable.get(), avgMs);
+  }
+
+  /**
    * Mirror a just-forged EB into the demo-wire store (if enabled), keyed by the demo {@link
    * DemoPoint} = {@code [slot, demoEbHash]}. The demo EB hash differs from the CIP {@link
    * EndorserBlock#id()} — the prototype encodes tx sizes as a fixed 4-byte word32 (non-canonical),
@@ -2952,7 +3115,7 @@ public final class LeiosProducerService {
             + " recovered=%d dropped-unrecoverable=%d invalid=%d |"
             + " certify: decisions=%d embeds=%d last-skip=%s |"
             + " vote-skips: tip-not-announcer=%d no-closure=%d window-missed=%d no-local-seat=%d"
-            + " expired-backlog=%d | pulse-age=%dms%s%s%s",
+            + " expired-backlog=%d | pulse-age=%dms%s%s%s%s",
         ebsForged.get(),
         ebsReceived.get(),
         rbAnnounced.get(),
@@ -2983,7 +3146,8 @@ public final class LeiosProducerService {
         // observability channel with the very text it was built to surface.
         closures == null ? "" : " | " + closures.statusLine(),
         suspended == null ? "" : " | voting=SUSPENDED(" + suspended + ")",
-        repair == null ? "" : repair.statusLine());
+        repair == null ? "" : repair.statusLine(),
+        voteValidateStatusFragment());
   }
 
   /**
