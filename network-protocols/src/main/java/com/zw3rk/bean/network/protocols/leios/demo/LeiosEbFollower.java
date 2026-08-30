@@ -294,27 +294,63 @@ public final class LeiosEbFollower {
       DemoPoint point,
       LeiosRelayStore store,
       long replyTimeoutNanos) {
+    return fetchClosureOutcome(host, port, magic, point, store, replyTimeoutNanos).held();
+  }
+
+  /**
+   * As {@link #fetchClosure(String, int, long, DemoPoint, LeiosRelayStore, long)} but reporting
+   * <b>which way</b> the fetch went ({@link ClosureFetchOutcome}) instead of a bare boolean —
+   * behaviour-identical otherwise (the boolean form delegates here). The 2026-08-30 body-only
+   * concession could not be root-caused because every failure mode collapsed into {@code false};
+   * the per-phase outcome is what lets the concession log separate transient connectivity, a timing
+   * squeeze, and a fetch-path defect. Never throws.
+   */
+  public static ClosureFetchOutcome fetchClosureOutcome(
+      String host,
+      int port,
+      long magic,
+      DemoPoint point,
+      LeiosRelayStore store,
+      long replyTimeoutNanos) {
     if (store.hasTxs(point)) {
-      return true; // already complete — never re-fetch
+      return ClosureFetchOutcome.ALREADY_HELD; // already complete — never re-fetch
     }
-    try (Mux mux = Mux.connectTcp(host, port, CONNECT_TIMEOUT_MILLIS)) {
-      HandshakeResult hs = HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), magic);
+    Mux mux;
+    try {
+      mux = Mux.connectTcp(host, port, CONNECT_TIMEOUT_MILLIS);
+    } catch (RuntimeException connectFailed) {
+      return ClosureFetchOutcome.CONNECT_FAILED;
+    }
+    try (mux) {
+      HandshakeResult hs;
+      try {
+        hs = HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), magic);
+      } catch (RuntimeException handshakeFailed) {
+        return ClosureFetchOutcome.HANDSHAKE_REJECTED;
+      }
       if (!(hs instanceof HandshakeResult.Accepted)) {
-        return false;
+        return ClosureFetchOutcome.HANDSHAKE_REJECTED;
       }
       MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
       DemoLeiosFetch.Block eb =
           store.block(point).orElseGet(() -> fetchBlockOrNull(fetch, point, replyTimeoutNanos));
-      if (eb == null || !Arrays.equals(eb.computeEbHash(), point.ebHash())) {
-        return false; // not served / corrupt — the caller decides what to do
+      if (eb == null) {
+        // #126 skip semantics: a peer missing the body sends NOTHING — indistinguishable on the
+        // wire from an unresponsive peer, so the outcome says both.
+        return ClosureFetchOutcome.NO_EB_REPLY;
+      }
+      if (!Arrays.equals(eb.computeEbHash(), point.ebHash())) {
+        return ClosureFetchOutcome.EB_MISMATCH; // corrupt/mispaired — the caller decides
       }
       if (store.block(point).isEmpty()) {
         store.putEb(point, eb);
       }
       pullClosure(fetch, point, eb, store, replyTimeoutNanos);
-      return store.hasTxs(point);
+      return store.hasTxs(point)
+          ? ClosureFetchOutcome.SERVED
+          : ClosureFetchOutcome.CLOSURE_INCOMPLETE;
     } catch (RuntimeException failed) {
-      return false; // connection/protocol failure — never wedge the caller
+      return ClosureFetchOutcome.FETCH_FAILED; // protocol failure mid-fetch — never wedge
     }
   }
 

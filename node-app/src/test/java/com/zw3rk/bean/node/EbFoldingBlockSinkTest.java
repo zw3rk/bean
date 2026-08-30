@@ -17,8 +17,8 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
@@ -90,14 +90,18 @@ final class EbFoldingBlockSinkTest {
 
     SyntheticLeiosBlocks.Built announcer =
         SyntheticLeiosBlocks.v2Block(
-            1, 100, filled(32, 1), SyntheticLeiosBlocks.announcement(filled(32, 0x0E), 1082),
-            false, null, List.of());
+            1,
+            100,
+            filled(32, 1),
+            SyntheticLeiosBlocks.announcement(filled(32, 0x0E), 1082),
+            false,
+            null,
+            List.of());
     sink.applyBlock(at(100, announcer.headerHash()), announcer.block());
 
     // A plain (non-certifying) successor at a later slot — still nothing folds.
     SyntheticLeiosBlocks.Built plain =
-        SyntheticLeiosBlocks.v2Block(
-            2, 120, announcer.headerHash(), null, false, null, List.of());
+        SyntheticLeiosBlocks.v2Block(2, 120, announcer.headerHash(), null, false, null, List.of());
     sink.applyBlock(at(120, plain.headerHash()), plain.block());
 
     assertEquals(2, rec.calls2, "both blocks applied BODY-ONLY");
@@ -114,8 +118,13 @@ final class EbFoldingBlockSinkTest {
 
     SyntheticLeiosBlocks.Built announcer =
         SyntheticLeiosBlocks.v2Block(
-            1, 100, filled(32, 1), SyntheticLeiosBlocks.announcement(filled(32, 0x0E), 1082),
-            false, null, List.of());
+            1,
+            100,
+            filled(32, 1),
+            SyntheticLeiosBlocks.announcement(filled(32, 0x0E), 1082),
+            false,
+            null,
+            List.of());
     sink.applyBlock(at(100, announcer.headerHash()), announcer.block());
     assertEquals(1, rec.calls2, "the announcing RB itself applies body-only");
     assertEquals(0, rec.calls3);
@@ -157,8 +166,13 @@ final class EbFoldingBlockSinkTest {
 
     SyntheticLeiosBlocks.Built announcer =
         SyntheticLeiosBlocks.v2Block(
-            1, 100, filled(32, 1), SyntheticLeiosBlocks.announcement(announcedEb, 1082),
-            false, null, List.of());
+            1,
+            100,
+            filled(32, 1),
+            SyntheticLeiosBlocks.announcement(announcedEb, 1082),
+            false,
+            null,
+            List.of());
     sink.applyBlock(at(100, announcer.headerHash()), announcer.block());
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
@@ -195,8 +209,13 @@ final class EbFoldingBlockSinkTest {
 
     SyntheticLeiosBlocks.Built announcer =
         SyntheticLeiosBlocks.v2Block(
-            1, 100, filled(32, 1), SyntheticLeiosBlocks.announcement(filled(32, 0x0E), 1082),
-            false, null, List.of());
+            1,
+            100,
+            filled(32, 1),
+            SyntheticLeiosBlocks.announcement(filled(32, 0x0E), 1082),
+            false,
+            null,
+            List.of());
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
             2, 111, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
@@ -212,6 +231,130 @@ final class EbFoldingBlockSinkTest {
     assertTrue(fetches.get() >= 1 && fetches.get() <= 3, "bounded fetch attempts: " + fetches);
     assertEquals(0, rec.calls3, "nothing folded for the unobtainable closure");
     assertEquals(3, rec.calls2, "announcer + BODY-ONLY cert block + the NEXT block all applied");
+  }
+
+  @Test
+  void concessionBannerCarriesThePerAttemptSummaryWhenWired() {
+    // 2026-08-30T00:28Z: the bare count ("after 3 targeted fetch attempts") could not separate
+    // transient connectivity, a timing squeeze, and a fetch-path defect. With an attempt summary
+    // wired (the live LeiosClosureFetchJournal), the concession must carry the campaign's
+    // per-source outcomes instead of the count.
+    Recording rec = new Recording();
+    byte[] announcedEb = filled(32, 0x0E);
+    EbFoldingBlockSink sink =
+        new EbFoldingBlockSink(
+            rec, (slot, ebHash) -> Optional.empty(), null, 0, (announceSlot, ebHash) -> false);
+    sink.setClosureAttemptSummary(
+        (announceSlot, ebHash) ->
+            announceSlot == 100 && java.util.Arrays.equals(ebHash, announcedEb)
+                ? "6 dial(s) across 2 source(s), 30066 ms in-dial:"
+                    + " a.example:3001:164 → NO_EB_REPLY ×3 (last 10002 ms);"
+                    + " b.example:3001:164 → CONNECT_FAILED ×3 (last 22 ms)"
+                : "");
+
+    SyntheticLeiosBlocks.Built announcer =
+        SyntheticLeiosBlocks.v2Block(
+            1,
+            100,
+            filled(32, 1),
+            SyntheticLeiosBlocks.announcement(announcedEb, 1082),
+            false,
+            null,
+            List.of());
+    SyntheticLeiosBlocks.Built certRb =
+        SyntheticLeiosBlocks.v2Block(
+            2, 111, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+    sink.applyBlock(at(100, announcer.headerHash()), announcer.block());
+    sink.applyBlock(at(111, certRb.headerHash()), certRb.block());
+
+    String reason =
+        sink.closureDivergence()
+            .first(com.zw3rk.bean.node.leios.LeiosClosureDivergence.Kind.UNOBTAINABLE)
+            .orElseThrow()
+            .reason();
+    assertTrue(
+        reason.contains("a.example:3001:164 → NO_EB_REPLY ×3"),
+        "the concession names each source's outcome: " + reason);
+    assertTrue(
+        reason.contains("b.example:3001:164 → CONNECT_FAILED ×3"),
+        "…for every source dialled: " + reason);
+    assertTrue(reason.contains("6 dial(s)"), "…and the campaign size: " + reason);
+    assertFalse(
+        reason.contains("targeted fetch attempts"),
+        "the bare count is REPLACED by the summary, not appended to: " + reason);
+  }
+
+  @Test
+  void concessionBannerKeepsTheBareCountWithoutASummary() {
+    // Back-compat pin: every composition without a journal (tests, boot replay) keeps the
+    // historical bare-count wording.
+    Recording rec = new Recording();
+    EbFoldingBlockSink sink =
+        new EbFoldingBlockSink(
+            rec, (slot, ebHash) -> Optional.empty(), null, 0, (announceSlot, ebHash) -> false);
+
+    SyntheticLeiosBlocks.Built announcer =
+        SyntheticLeiosBlocks.v2Block(
+            1,
+            100,
+            filled(32, 1),
+            SyntheticLeiosBlocks.announcement(filled(32, 0x0E), 1082),
+            false,
+            null,
+            List.of());
+    SyntheticLeiosBlocks.Built certRb =
+        SyntheticLeiosBlocks.v2Block(
+            2, 111, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+    sink.applyBlock(at(100, announcer.headerHash()), announcer.block());
+    sink.applyBlock(at(111, certRb.headerHash()), certRb.block());
+
+    String reason =
+        sink.closureDivergence()
+            .first(com.zw3rk.bean.node.leios.LeiosClosureDivergence.Kind.UNOBTAINABLE)
+            .orElseThrow()
+            .reason();
+    assertTrue(
+        reason.contains(
+            "after " + EbFoldingBlockSink.CLOSURE_FETCH_ATTEMPTS + " targeted fetch attempts"),
+        reason);
+  }
+
+  @Test
+  void aThrowingSummaryNeverCostsTheFold() {
+    // The summary is diagnostics on the FOLD PATH: a bug in it must degrade to the bare count,
+    // never throw out of applyBlock (the wedge this whole class exists to prevent).
+    Recording rec = new Recording();
+    EbFoldingBlockSink sink =
+        new EbFoldingBlockSink(
+            rec, (slot, ebHash) -> Optional.empty(), null, 0, (announceSlot, ebHash) -> false);
+    sink.setClosureAttemptSummary(
+        (announceSlot, ebHash) -> {
+          throw new IllegalStateException("journal bug");
+        });
+
+    SyntheticLeiosBlocks.Built announcer =
+        SyntheticLeiosBlocks.v2Block(
+            1,
+            100,
+            filled(32, 1),
+            SyntheticLeiosBlocks.announcement(filled(32, 0x0E), 1082),
+            false,
+            null,
+            List.of());
+    SyntheticLeiosBlocks.Built certRb =
+        SyntheticLeiosBlocks.v2Block(
+            2, 111, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+    sink.applyBlock(at(100, announcer.headerHash()), announcer.block());
+    org.junit.jupiter.api.Assertions.assertDoesNotThrow(
+        () -> sink.applyBlock(at(111, certRb.headerHash()), certRb.block()));
+
+    String reason =
+        sink.closureDivergence()
+            .first(com.zw3rk.bean.node.leios.LeiosClosureDivergence.Kind.UNOBTAINABLE)
+            .orElseThrow()
+            .reason();
+    assertTrue(reason.contains("targeted fetch attempts"), "degraded to the bare count: " + reason);
+    assertEquals(2, rec.calls2, "announcer + BODY-ONLY cert block still applied");
   }
 
   @Test
@@ -237,8 +380,8 @@ final class EbFoldingBlockSinkTest {
             EbFoldingBlockSink.ClosureFetcher.NONE);
 
     SyntheticLeiosBlocks.Built certRb =
-        SyntheticLeiosBlocks.v2Block(2, 111, announcerHash, null, true, filled(50, 0x77),
-            List.of());
+        SyntheticLeiosBlocks.v2Block(
+            2, 111, announcerHash, null, true, filled(50, 0x77), List.of());
     sink.applyBlock(at(111, certRb.headerHash()), certRb.block());
     assertEquals(1, rec.calls3, "the fallback-resolved closure folds at the cert block");
   }

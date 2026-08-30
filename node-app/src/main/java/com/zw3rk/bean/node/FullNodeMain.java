@@ -2012,6 +2012,13 @@ public final class FullNodeMain {
       final com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources closureSources =
           com.zw3rk.bean.node.leios.LeiosClosureSourceResolver.resolve(
               fetchTarget, configuredRoots);
+      // SELF-DIAGNOSING FETCH (2026-08-30): every dial is journaled — source, outcome, elapsed —
+      // and the concession banner summarizes the campaign instead of a bare attempt count. The
+      // 00:28Z body-only loss could not be root-caused because connectivity, timing and fetch-path
+      // failures all collapsed into "after 3 targeted fetch attempts". Observability only: same
+      // sweep, same order, same timeouts; log volume and memory are bounded per EB (journal doc).
+      final com.zw3rk.bean.node.leios.LeiosClosureFetchJournal closureFetchJournal =
+          new com.zw3rk.bean.node.leios.LeiosClosureFetchJournal();
       EbFoldingBlockSink.ClosureFetcher targetDial =
           (announceSlot, ebHash) -> {
             var store = demoLeiosStoreRef.get();
@@ -2025,13 +2032,15 @@ public final class FullNodeMain {
                   com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
                       .TARGETED_REPLY_TIMEOUT_NANOS,
                   (source, point, replyTimeoutNanos) ->
-                      com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower.fetchClosure(
-                          source.host(),
-                          source.port(),
-                          source.magic(),
-                          point,
-                          store,
-                          replyTimeoutNanos));
+                      com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
+                          .fetchClosureOutcome(
+                              source.host(),
+                              source.port(),
+                              source.magic(),
+                              point,
+                              store,
+                              replyTimeoutNanos),
+                  closureFetchJournal);
             } catch (RuntimeException never) {
               // ClosureFetcher contract: NEVER throws. fetchClosure already swallows
               // connection/protocol
@@ -2193,6 +2202,9 @@ public final class FullNodeMain {
         utxoFoldSink.setClosureDivergence(closureDivergence);
         utxoFoldSink.setClosureStallMillis(liveClosureStallMillis);
         utxoFoldSink.setClosureRepairQueue(closureRepair);
+        // The concession banner reports the journaled campaign (per-source outcomes + elapsed)
+        // instead of a bare attempt count — the 2026-08-30 forensic requirement.
+        utxoFoldSink.setClosureAttemptSummary(closureFetchJournal::summarize);
         foldedUtxoSink = utxoFoldSink;
         if (ledgerStateTracker != null) {
           EbFoldingBlockSink sigmaFoldSink =
@@ -2213,6 +2225,8 @@ public final class FullNodeMain {
           // body-only, so σ then folded WITH it — the split LeiosSharedClosureBudget exists to
           // prevent. σ stays at 0: it reads the closure once the UTxO stall lands it.
           sigmaFoldSink.setClosureRepairQueue(closureRepair);
+          // SAME journal: σ concedes the same shared campaign, so it reports the same forensics.
+          sigmaFoldSink.setClosureAttemptSummary(closureFetchJournal::summarize);
           foldedLedgerStateSink = sigmaFoldSink;
         }
       }

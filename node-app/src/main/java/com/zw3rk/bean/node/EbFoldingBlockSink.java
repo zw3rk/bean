@@ -103,10 +103,10 @@ public final class EbFoldingBlockSink implements BlockSink {
 
     /**
      * On-demand fetch for the stall-before-concede phase: dial every closure source without
-     * spending the shared per-EB budget ({@link com.zw3rk.bean.node.leios.LeiosSharedClosureBudget}).
-     * The ordinary {@link #fetch(long, byte[], LedgerPoint)} rounds run first; once they are spent,
-     * only this path may dial again. Defaults to {@code fetch(...)} so every fetcher that shares
-     * nothing stays byte-identical.
+     * spending the shared per-EB budget ({@link
+     * com.zw3rk.bean.node.leios.LeiosSharedClosureBudget}). The ordinary {@link #fetch(long,
+     * byte[], LedgerPoint)} rounds run first; once they are spent, only this path may dial again.
+     * Defaults to {@code fetch(...)} so every fetcher that shares nothing stays byte-identical.
      */
     default boolean fetchUnbudgeted(long announceSlot, byte[] ebHash, LedgerPoint certifyingPoint) {
       return fetch(announceSlot, ebHash, certifyingPoint);
@@ -319,6 +319,7 @@ public final class EbFoldingBlockSink implements BlockSink {
   // Stall-before-concede (2026-08-26). Default 0 = the historical behaviour; the live folds set it.
   private volatile long closureStallMillis;
   private volatile ClosureRepairQueue repairQueue = ClosureRepairQueue.NONE;
+  private volatile ClosureAttemptSummary closureAttemptSummary = ClosureAttemptSummary.NONE;
   private final ClosureFetcher closureFetcher;
   private final ClosureValidator closureValidator; // Gate B (M9.2 P2) — ACCEPT_ALL ⇒ pre-M9.2 fold
 
@@ -536,6 +537,28 @@ public final class EbFoldingBlockSink implements BlockSink {
     }
   }
 
+  /**
+   * Renders the recorded fetch attempts for one EB — source, outcome, elapsed per dial — so the
+   * concession banner can say WHAT happened instead of a bare attempt count (the 2026-08-30
+   * forensic gap). {@link #NONE} returns {@code ""}, which keeps the historical wording. Must not
+   * throw; a violation is contained and degrades to the bare count.
+   */
+  @FunctionalInterface
+  public interface ClosureAttemptSummary {
+    String summarize(long announceSlot, byte[] ebHash);
+
+    ClosureAttemptSummary NONE = (announceSlot, ebHash) -> "";
+  }
+
+  /**
+   * The live folds wire {@code LeiosClosureFetchJournal::summarize}; default keeps the bare count.
+   */
+  public void setClosureAttemptSummary(ClosureAttemptSummary summary) {
+    if (summary != null) {
+      this.closureAttemptSummary = summary;
+    }
+  }
+
   /** The sticky closure-fault record this sink writes (counters + latched first occurrence). */
   public LeiosClosureDivergence closureDivergence() {
     return divergence;
@@ -575,9 +598,8 @@ public final class EbFoldingBlockSink implements BlockSink {
                 + shortHex(parent.ebHash())
                 + " (announce slot "
                 + parent.announceSlot()
-                + ") could not be obtained after "
-                + CLOSURE_FETCH_ATTEMPTS
-                + " targeted fetch attempts");
+                + ") could not be obtained"
+                + describeFetchCampaign(parent));
         return;
       }
       // #131 — the realign settled-frontier skip. On a non-clean restart the durable UTxO overlay's
@@ -920,6 +942,25 @@ public final class EbFoldingBlockSink implements BlockSink {
                 + " — conceding body-only and queuing it for repair.",
             stallMillis, rounds, shortHex(parent.ebHash())));
     return null;
+  }
+
+  /**
+   * The per-attempt forensic trail for the concession banner: the wired {@link
+   * ClosureAttemptSummary}'s campaign summary when it has one, else the historical bare count. The
+   * summary is diagnostics on the FOLD PATH — a throwing or empty summary degrades to the count,
+   * never out of the fold (the 2026-08-30 review's requirement was a self-diagnosing line, not a
+   * new wedge).
+   */
+  private String describeFetchCampaign(Announced parent) {
+    String summary;
+    try {
+      summary = closureAttemptSummary.summarize(parent.announceSlot(), parent.ebHash());
+    } catch (RuntimeException summaryBug) {
+      summary = null;
+    }
+    return summary == null || summary.isEmpty()
+        ? " after " + CLOSURE_FETCH_ATTEMPTS + " targeted fetch attempts"
+        : " — " + summary;
   }
 
   /**

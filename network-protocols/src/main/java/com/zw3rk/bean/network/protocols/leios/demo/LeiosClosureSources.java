@@ -105,12 +105,77 @@ public final class LeiosClosureSources {
   }
 
   /**
+   * As {@link SourceFetcher} but reporting the per-source {@link ClosureFetchOutcome} instead of a
+   * bare held/missed. Same never-throw contract; a throw (or a null outcome) is contained as {@link
+   * ClosureFetchOutcome#FETCH_FAILED}.
+   */
+  @FunctionalInterface
+  public interface OutcomeSourceFetcher {
+    ClosureFetchOutcome fetch(LeiosClosureSource source, DemoPoint point, long replyTimeoutNanos);
+  }
+
+  /**
+   * Told about every source an outcome sweep dialled: which source, for which point, how it went,
+   * and the wall-clock ms the dial took. Diagnostics only — a throwing observer is contained and
+   * never costs the sweep its remaining sources. This is the seam the 2026-08-30 incident review
+   * asked for: per-attempt forensics instead of a bare attempt count at concession time.
+   */
+  @FunctionalInterface
+  public interface AttemptObserver {
+    void attempted(
+        LeiosClosureSource source,
+        DemoPoint point,
+        ClosureFetchOutcome outcome,
+        long elapsedMillis);
+
+    AttemptObserver NONE = (source, point, outcome, elapsedMillis) -> {};
+  }
+
+  /**
    * Try every source in order, stopping at the first that reports the closure held. Returns {@code
    * false} only when all of them missed. Never throws.
    */
   public boolean sweep(DemoPoint point, long replyTimeoutNanos, SourceFetcher fetcher) {
+    return sweep(
+        point,
+        replyTimeoutNanos,
+        (source, p, timeout) ->
+            fetcher.fetch(source, p, timeout)
+                ? ClosureFetchOutcome.SERVED
+                : ClosureFetchOutcome.FETCH_FAILED,
+        AttemptObserver.NONE);
+  }
+
+  /**
+   * As {@link #sweep(DemoPoint, long, SourceFetcher)} — same order, same stop-at-first-held, same
+   * containment — but the fetcher reports a per-source {@link ClosureFetchOutcome} and every dial
+   * is reported to {@code observer} with its elapsed wall-clock ms.
+   */
+  public boolean sweep(
+      DemoPoint point,
+      long replyTimeoutNanos,
+      OutcomeSourceFetcher fetcher,
+      AttemptObserver observer) {
     for (LeiosClosureSource source : sources) {
-      if (attempt(source, point, replyTimeoutNanos, fetcher)) {
+      long startNanos = System.nanoTime();
+      ClosureFetchOutcome outcome;
+      try {
+        outcome = fetcher.fetch(source, point, replyTimeoutNanos);
+        if (outcome == null) {
+          outcome = ClosureFetchOutcome.FETCH_FAILED; // contract violation, contained
+        }
+      } catch (RuntimeException contractViolation) {
+        // The fetcher contract is never-throw. Containing it here is the whole point: the fault
+        // this class exists to fix was one bad source ending the acquisition entirely.
+        outcome = ClosureFetchOutcome.FETCH_FAILED;
+      }
+      long elapsedMillis = (System.nanoTime() - startNanos) / 1_000_000L;
+      try {
+        observer.attempted(source, point, outcome, elapsedMillis);
+      } catch (RuntimeException observerBug) {
+        // Observability must never cost the fetch its remaining sources.
+      }
+      if (outcome.held()) {
         return true;
       }
     }

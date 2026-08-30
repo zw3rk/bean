@@ -162,4 +162,124 @@ final class LeiosClosureSourcesTest {
   void nullPrimaryIsRejected() {
     assertThrows(NullPointerException.class, () -> LeiosClosureSources.of(null, List.of(A)));
   }
+
+  // ---------------------------------------------------------------------------------------------
+  // 2026-08-30 self-diagnosing fetch: the outcome sweep reports WHO was dialled and HOW it went
+  // ---------------------------------------------------------------------------------------------
+
+  /** One observed attempt, flattened for assertion. */
+  private record Seen(String host, ClosureFetchOutcome outcome, long elapsedMillis) {}
+
+  private static LeiosClosureSources.AttemptObserver observing(List<Seen> into) {
+    return (source, point, outcome, elapsedMillis) ->
+        into.add(new Seen(source.host(), outcome, elapsedMillis));
+  }
+
+  @Test
+  @DisplayName("(+) the outcome sweep tells the observer every dial: source, outcome, elapsed")
+  void outcomeSweepReportsEveryDial() {
+    List<Seen> seen = new ArrayList<>();
+    LeiosClosureSources sources = LeiosClosureSources.of(A, List.of(B, C));
+
+    boolean held =
+        sources.sweep(
+            POINT,
+            1_000,
+            (source, point, timeout) ->
+                source.equals(B) ? ClosureFetchOutcome.SERVED : ClosureFetchOutcome.CONNECT_FAILED,
+            observing(seen));
+
+    assertTrue(held, "the sweep still stops at the first source that answers");
+    assertEquals(2, seen.size(), "one record per dial, and NO dial after the success");
+    assertEquals("a.example", seen.get(0).host());
+    assertEquals(ClosureFetchOutcome.CONNECT_FAILED, seen.get(0).outcome());
+    assertEquals("b.example", seen.get(1).host());
+    assertEquals(ClosureFetchOutcome.SERVED, seen.get(1).outcome());
+    assertTrue(seen.stream().allMatch(s -> s.elapsedMillis() >= 0), "elapsed is measured");
+  }
+
+  @Test
+  @DisplayName("(-) every source failing differently is still a miss — with every failure named")
+  void outcomeSweepNamesEachFailureMode() {
+    List<Seen> seen = new ArrayList<>();
+    LeiosClosureSources sources = LeiosClosureSources.of(A, List.of(B, C));
+
+    boolean held =
+        sources.sweep(
+            POINT,
+            1_000,
+            (source, point, timeout) -> {
+              if (source.equals(A)) {
+                return ClosureFetchOutcome.CONNECT_FAILED;
+              }
+              if (source.equals(B)) {
+                return ClosureFetchOutcome.NO_EB_REPLY;
+              }
+              return ClosureFetchOutcome.CLOSURE_INCOMPLETE;
+            },
+            observing(seen));
+
+    assertFalse(held);
+    assertEquals(
+        List.of(
+            ClosureFetchOutcome.CONNECT_FAILED,
+            ClosureFetchOutcome.NO_EB_REPLY,
+            ClosureFetchOutcome.CLOSURE_INCOMPLETE),
+        seen.stream().map(Seen::outcome).toList(),
+        "the three competing incident explanations stay distinguishable per source");
+  }
+
+  @Test
+  @DisplayName("(-) an outcome fetcher that throws (or returns null) is FETCH_FAILED, not an abort")
+  void outcomeSweepContainsContractViolations() {
+    List<Seen> seen = new ArrayList<>();
+    LeiosClosureSources sources = LeiosClosureSources.of(A, List.of(B, C));
+
+    boolean held =
+        sources.sweep(
+            POINT,
+            1_000,
+            (source, point, timeout) -> {
+              if (source.equals(A)) {
+                throw new IllegalStateException("upstream error-kill");
+              }
+              if (source.equals(B)) {
+                return null; // contract violation — must be contained too
+              }
+              return ClosureFetchOutcome.SERVED;
+            },
+            observing(seen));
+
+    assertTrue(held, "the throwing/null sources must not cost C its turn");
+    assertEquals(
+        List.of(
+            ClosureFetchOutcome.FETCH_FAILED,
+            ClosureFetchOutcome.FETCH_FAILED,
+            ClosureFetchOutcome.SERVED),
+        seen.stream().map(Seen::outcome).toList());
+  }
+
+  @Test
+  @DisplayName("(-) a throwing observer never costs the fetch its remaining sources")
+  void throwingObserverIsContained() {
+    List<String> dialed = new ArrayList<>();
+    LeiosClosureSources sources = LeiosClosureSources.of(A, List.of(B));
+
+    boolean held =
+        sources.sweep(
+            POINT,
+            1_000,
+            (source, point, timeout) -> {
+              dialed.add(source.host());
+              return source.equals(B)
+                  ? ClosureFetchOutcome.SERVED
+                  : ClosureFetchOutcome.CONNECT_FAILED;
+            },
+            (source, point, outcome, elapsedMillis) -> {
+              throw new IllegalStateException("observability must never cost the fold");
+            });
+
+    assertTrue(held, "the observer is diagnostics, not control flow");
+    assertEquals(List.of("a.example", "b.example"), dialed);
+  }
 }
