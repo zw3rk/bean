@@ -596,6 +596,19 @@ public final class MultiPeerFollower {
    */
   private static final long TX_INGEST_NOTICE_MILLIS = 120_000;
 
+  // A2.3 of the de-static plan: the tx-ingest registry warnOnStalledTxIngest reads. Defaults to
+  // the process-wide registry, so every existing caller (which never wires it) is unchanged; a
+  // caller (or a test) can swap it — mirrors RelayServer's `ingest` field.
+  private volatile TxIngestActivity ingest = TxIngestActivity.shared();
+
+  /**
+   * Wire the tx-ingest registry {@link #warnOnStalledTxIngest} reads. Package-private: no public
+   * caller needs it yet.
+   */
+  void ingestActivity(TxIngestActivity ingest) {
+    this.ingest = ingest;
+  }
+
   /**
    * The tx-ingest early warning (2026-08-05 mainnet incident). The producer took ZERO transactions
    * for 50.5 h because every peer's {@code tx.r} responder was parked in an unbounded receive, and
@@ -607,15 +620,27 @@ public final class MultiPeerFollower {
    * {@link #TX_INGEST_NOTICE_MILLIS}. The full gauge (every session, always) is on the Prometheus
    * endpoint as {@code bean_txsub2_ingest_idle_seconds}.
    */
-  private static void warnOnStalledTxIngest() {
-    List<TxIngestActivity.Sample> samples = TxIngestActivity.shared().samples();
-    if (samples.isEmpty() || samples.get(0).idleMillis() < TX_INGEST_NOTICE_MILLIS) {
-      return; // samples are most-idle first, so one comparison settles it
+  private void warnOnStalledTxIngest() {
+    String line = describeStalledIngest(ingest, TX_INGEST_NOTICE_MILLIS);
+    if (line != null) {
+      LOG.log(System.Logger.Level.WARNING, line);
     }
-    long stalled = samples.stream().filter(s -> s.idleMillis() >= TX_INGEST_NOTICE_MILLIS).count();
-    LOG.log(System.Logger.Level.WARNING, String.format(
+  }
+
+  /**
+   * The pure decision behind {@link #warnOnStalledTxIngest}: the warning line, or {@code null} on
+   * a healthy registry (no session silent past {@code noticeMillis}). Extracted so the logic is
+   * unit-testable over a virtual clock without wiring a live TxSubmission2 session.
+   */
+  static String describeStalledIngest(TxIngestActivity ingest, long noticeMillis) {
+    List<TxIngestActivity.Sample> samples = ingest.samples();
+    if (samples.isEmpty() || samples.get(0).idleMillis() < noticeMillis) {
+      return null; // samples are most-idle first, so one comparison settles it
+    }
+    long stalled = samples.stream().filter(s -> s.idleMillis() >= noticeMillis).count();
+    return String.format(
         "⚠️ [tx-ingest] %d of %d peer(s) have answered no tx request recently — %s",
-        stalled, samples.size(), TxIngestActivity.shared().describe()));
+        stalled, samples.size(), ingest.describe());
   }
 
   /**
