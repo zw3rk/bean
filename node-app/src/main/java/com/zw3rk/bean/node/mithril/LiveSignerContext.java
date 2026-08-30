@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.System.Logger.Level;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -141,20 +142,64 @@ final class LiveSignerContext implements MithrilSignerLoop.SignerContext {
     return new MithrilBeacon(observed.network(), observed.epoch(), sealed);
   }
 
+  /**
+   * Builds the epoch's AVK parties by joining {@code /epoch-settings.current_signers} (the vkeys)
+   * with the STAKES a closed registration round actually recorded (never bean's own locally
+   * observed σ, which can differ from the aggregator's recorded stakes at the ppm level — B2,
+   * {@code lode/plan/bean-native-mithril.md} §6.6, proven live: the epoch-652 certificate's own AVK
+   * — {@code nr_leaves 237}, {@code total_stake 4201704774311371} — is byte-for-byte {@code
+   * /signers/registered/650}'s party set + stakes, not bean's σ). The round retrieved is the SAME
+   * one {@link MithrilSignerLoop#SIGNER_RETRIEVAL_OFFSET} keys bean's own custody lookup off — its
+   * javadoc has the byte-exact proof this is the round {@code current_signers} itself reflects.
+   *
+   * <p>{@code registeredSigners} is asserted to actually {@code signingAt() == epoch}: a mismatch
+   * (an aggregator time-point drift, or a wrong round retrieved) must never silently sign the wrong
+   * epoch's AVK. A current signer with no entry in that round is likewise never defaulted to a
+   * silent stake of {@code 0} — either would build an AVK that diverges from every other signer's,
+   * so both are a loud {@link IllegalStateException}, retried next tick.
+   */
   @Override
   public List<MithrilAvk.Party> registeredSignerSet(long epoch) {
     SignerAggregatorClient.EpochSettings settings = epochSettings();
-    Map<String, Long> sigma = observer.stakeDistribution(epoch);
+    long retrievalEpoch = epoch - MithrilSignerLoop.SIGNER_RETRIEVAL_OFFSET;
+    SignerAggregatorClient.RegistrationRound round = registeredRound(retrievalEpoch);
+    if (round.signingAt() != epoch) {
+      throw new IllegalStateException(
+          "mithril: recorded round "
+              + retrievalEpoch
+              + " signs at epoch "
+              + round.signingAt()
+              + ", not the requested signing epoch "
+              + epoch
+              + " — refusing to build a divergent AVK");
+    }
+    Map<String, Long> stakeByParty = new HashMap<>();
+    for (SignerAggregatorClient.Registration r : round.registrations()) {
+      stakeByParty.put(r.partyId(), r.stake());
+    }
     List<MithrilAvk.Party> parties = new ArrayList<>();
     for (SignerAggregatorClient.SignerEntry entry : settings.currentSigners()) {
       byte[] vk96 = MithrilSignerWire.verificationKeyFromHex(entry.verificationKeyHex())[0];
-      long stake =
-          PoolIdBech32.toPoolIdHex(entry.partyId())
-              .map(id -> sigma.getOrDefault(id, 0L))
-              .orElse(0L);
+      Long stake = stakeByParty.get(entry.partyId());
+      if (stake == null) {
+        throw new IllegalStateException(
+            "mithril: current signer "
+                + entry.partyId()
+                + " is missing from the recorded round "
+                + retrievalEpoch
+                + " — refusing to build a divergent AVK");
+      }
       parties.add(new MithrilAvk.Party(vk96, stake));
     }
     return parties;
+  }
+
+  private SignerAggregatorClient.RegistrationRound registeredRound(long epoch) {
+    try {
+      return aggregator.registeredSigners(epoch);
+    } catch (IOException e) {
+      throw new UncheckedIOException("mithril: fetching the recorded round for epoch " + epoch, e);
+    }
   }
 
   @Override

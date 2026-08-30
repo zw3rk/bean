@@ -149,8 +149,9 @@ final class MithrilSignerLiveWiringTest {
       return Optional.ofNullable(certMessage);
     }
 
-    // Wired up in the Step 2 retrieval-epoch fix (aggregatorFor sets this for the tests that reach
-    // signing); the tests that only exercise registration never populate or consult it.
+    // The closed registration round LiveSignerContext.registeredSignerSet retrieves for the AVK's
+    // stakes (aggregatorFor populates this); a registration-only test never reaches the call that
+    // consults it.
     RegistrationRound registeredRound;
 
     @Override
@@ -222,10 +223,20 @@ final class MithrilSignerLiveWiringTest {
     return new LedgerStateTracker(ledger);
   }
 
+  /**
+   * @param stake the stake the recorded round attributes to {@code pool} — only consulted by tests
+   *     that reach signing (registration-only tests never touch {@link
+   *     RecordingAggregator#registeredRound}, so any value is safe there).
+   */
   private static RecordingAggregator aggregatorFor(
-      Pool pool, MithrilSignerKeyCustody custody, long epoch) {
-    byte[] vk = custody.verificationKey(epoch);
-    byte[] pop = MithrilBls.proofOfPossession(custody.blsSecretKey(epoch));
+      Pool pool, MithrilSignerKeyCustody custody, long epoch, long stake) {
+    // The signer/stake retrieval offset (MithrilSignerLoop.SIGNER_RETRIEVAL_OFFSET = 2): the round
+    // in force at signing epoch `epoch` is the one recorded at `epoch - 2`, both for bean's OWN key
+    // (current_signers here) and for the stakes (registeredRound below) — see that constant's
+    // javadoc for the live mainnet proof.
+    long retrievalEpoch = epoch - 2;
+    byte[] vk = custody.verificationKey(retrievalEpoch);
+    byte[] pop = MithrilBls.proofOfPossession(custody.blsSecretKey(retrievalEpoch));
     RecordingAggregator agg = new RecordingAggregator();
     agg.epochSettings =
         new SignerAggregatorClient.EpochSettings(
@@ -243,13 +254,18 @@ final class MithrilSignerLiveWiringTest {
     seedParts.put(ProtocolMessage.PartKey.NEXT_AGGREGATE_VERIFICATION_KEY, NEXT_AVK_HEX);
     seedParts.put(ProtocolMessage.PartKey.NEXT_PROTOCOL_PARAMETERS, NEXT_PARAMS_JSON);
     agg.certMessage = new ProtocolMessage(seedParts);
+    agg.registeredRound =
+        new SignerAggregatorClient.RegistrationRound(
+            retrievalEpoch,
+            epoch,
+            List.of(new SignerAggregatorClient.Registration(pool.partyId(), stake)));
     return agg;
   }
 
   /** As {@link #aggregatorFor} but advertising an explicit set of signed-entity types. */
   private static RecordingAggregator aggregatorAdvertising(
-      Pool pool, MithrilSignerKeyCustody custody, long epoch, List<String> entityTypes) {
-    RecordingAggregator agg = aggregatorFor(pool, custody, epoch);
+      Pool pool, MithrilSignerKeyCustody custody, long epoch, long stake, List<String> entityTypes) {
+    RecordingAggregator agg = aggregatorFor(pool, custody, epoch, stake);
     agg.features =
         new SignerAggregatorClient.AggregatorFeatures("0.1.61", entityTypes, "Concatenation");
     return agg;
@@ -281,7 +297,7 @@ final class MithrilSignerLiveWiringTest {
       LedgerStateTracker tracker = trackerCrediting(pool.poolId(), 700L, epoch);
       MithrilSignerKeyStore keyStore = new MithrilSignerKeyStore(tempDir.resolve("keys"));
       MithrilSignerKeyCustody custody = custody(pool, keyStore);
-      RecordingAggregator agg = aggregatorFor(pool, custody, epoch);
+      RecordingAggregator agg = aggregatorFor(pool, custody, epoch, 700L);
       BeanMithrilChainObserver observer =
           new BeanMithrilChainObserver(tracker, db, MAINNET, () -> Era.CONWAY, Optional::empty);
       LiveSignerContext context = liveContext(observer, agg, db, pool, kesSlot);
@@ -343,7 +359,8 @@ final class MithrilSignerLiveWiringTest {
       assertEquals(
           1L, ((Long) cdb.get("immutable_file_number")).longValue(), "signed the sealed chunk");
 
-      byte[] beanVk = custody.verificationKey(epoch);
+      // The loop signed WITH the retrieval epoch's key (epoch - 2), never epoch itself.
+      byte[] beanVk = custody.verificationKey(epoch - 2);
       ProtocolMessage message =
           MithrilSingleSignature.cardanoDatabaseMessage(
               epoch, rootFromContext, NEXT_AVK_HEX, NEXT_PARAMS_JSON);
@@ -384,7 +401,8 @@ final class MithrilSignerLiveWiringTest {
       MithrilSignerKeyCustody custody =
           custody(pool, new MithrilSignerKeyStore(tempDir.resolve("k")));
       // The aggregator advertises its CURRENT epoch (644); bean's observer is a epoch behind (643).
-      RecordingAggregator agg = aggregatorFor(pool, custody, aggregatorEpoch);
+      // This test only exercises registration, never signing, so the recorded stake is unconsulted.
+      RecordingAggregator agg = aggregatorFor(pool, custody, aggregatorEpoch, 700L);
       BeanMithrilChainObserver observer =
           new BeanMithrilChainObserver(tracker, db, MAINNET, () -> Era.CONWAY, Optional::empty);
       LiveSignerContext context =
@@ -430,7 +448,7 @@ final class MithrilSignerLiveWiringTest {
 
       // --- process 1: register ---
       MithrilSignerKeyCustody custody1 = custody(pool, new MithrilSignerKeyStore(keysDir));
-      RecordingAggregator agg1 = aggregatorFor(pool, custody1, epoch);
+      RecordingAggregator agg1 = aggregatorFor(pool, custody1, epoch, 500L);
       BeanMithrilChainObserver observer1 =
           new BeanMithrilChainObserver(tracker, db, MAINNET, () -> Era.CONWAY, Optional::empty);
       MithrilSignerLoop loop1 =
@@ -446,7 +464,7 @@ final class MithrilSignerLiveWiringTest {
 
       // --- process 2: a fresh keystore + custody over the SAME dir (a restart) ---
       MithrilSignerKeyCustody custody2 = custody(pool, new MithrilSignerKeyStore(keysDir));
-      RecordingAggregator agg2 = aggregatorFor(pool, custody2, epoch);
+      RecordingAggregator agg2 = aggregatorFor(pool, custody2, epoch, 500L);
       BeanMithrilChainObserver observer2 =
           new BeanMithrilChainObserver(tracker, db, MAINNET, () -> Era.CONWAY, Optional::empty);
       MithrilSignerLoop loop2 =
@@ -483,7 +501,7 @@ final class MithrilSignerLiveWiringTest {
       LedgerStateTracker tracker = trackerCrediting(pool.poolId(), 500L, epoch);
       MithrilSignerKeyCustody custody =
           custody(pool, new MithrilSignerKeyStore(tempDir.resolve("k")));
-      RecordingAggregator agg = aggregatorFor(pool, custody, epoch);
+      RecordingAggregator agg = aggregatorFor(pool, custody, epoch, 500L);
       agg.fail = true; // the aggregator is unreachable
       BeanMithrilChainObserver observer =
           new BeanMithrilChainObserver(tracker, db, MAINNET, () -> Era.CONWAY, Optional::empty);
@@ -514,7 +532,9 @@ final class MithrilSignerLiveWiringTest {
       LedgerStateTracker tracker = trackerCrediting(filled(28, 0xEE), 1_000L, epoch);
       MithrilSignerKeyCustody custody =
           custody(pool, new MithrilSignerKeyStore(tempDir.resolve("k")));
-      RecordingAggregator agg = aggregatorFor(pool, custody, epoch);
+      // Registration is blocked by the σ gate before signing is ever reached — the recorded round's
+      // stake is unconsulted; bean has no σ for this pool either way.
+      RecordingAggregator agg = aggregatorFor(pool, custody, epoch, 0L);
       BeanMithrilChainObserver observer =
           new BeanMithrilChainObserver(tracker, db, MAINNET, () -> Era.CONWAY, Optional::empty);
       LiveSignerContext context =
@@ -552,7 +572,7 @@ final class MithrilSignerLiveWiringTest {
           custody(pool, new MithrilSignerKeyStore(tempDir.resolve("k")));
       // Advertise ONLY MithrilStakeDistribution — the snapshot-friendly entity in isolation.
       RecordingAggregator agg =
-          aggregatorAdvertising(pool, custody, epoch, List.of("MithrilStakeDistribution"));
+          aggregatorAdvertising(pool, custody, epoch, 700L, List.of("MithrilStakeDistribution"));
       BeanMithrilChainObserver observer =
           new BeanMithrilChainObserver(tracker, db, MAINNET, () -> Era.CONWAY, Optional::empty);
       LiveSignerContext context = liveContext(observer, agg, db, pool, kesSlot);
@@ -587,7 +607,8 @@ final class MithrilSignerLiveWiringTest {
               .longValue(),
           "the MSD entity_type carries the epoch as a bare integer");
 
-      byte[] beanVk = custody.verificationKey(epoch);
+      // The loop signed WITH the retrieval epoch's key (epoch - 2), never epoch itself.
+      byte[] beanVk = custody.verificationKey(epoch - 2);
       ProtocolMessage message =
           MithrilSingleSignature.mithrilStakeDistributionMessage(
               epoch, NEXT_AVK_HEX, NEXT_PARAMS_JSON);
@@ -621,7 +642,7 @@ final class MithrilSignerLiveWiringTest {
       // The aggregator advertises BOTH entities — the node itself decides what it can sign.
       RecordingAggregator agg =
           aggregatorAdvertising(
-              pool, custody, epoch, List.of("MithrilStakeDistribution", "CardanoDatabase"));
+              pool, custody, epoch, 700L, List.of("MithrilStakeDistribution", "CardanoDatabase"));
       BeanMithrilChainObserver observer =
           new BeanMithrilChainObserver(tracker, db, MAINNET, () -> Era.CONWAY, Optional::empty);
       LiveSignerContext context = liveContext(observer, agg, db, pool, kesSlot);
@@ -662,7 +683,8 @@ final class MithrilSignerLiveWiringTest {
 
       // The snapshot node's MSD signature still verifies at the exact preimage.
       Map<?, ?> sigMsg = (Map<?, ?>) DiagnosticsJson.parse(agg.mithrilStakeDistributionSignatureBody);
-      byte[] beanVk = custody.verificationKey(epoch);
+      // The loop signed WITH the retrieval epoch's key (epoch - 2), never epoch itself.
+      byte[] beanVk = custody.verificationKey(epoch - 2);
       ProtocolMessage message =
           MithrilSingleSignature.mithrilStakeDistributionMessage(
               epoch, NEXT_AVK_HEX, NEXT_PARAMS_JSON);
@@ -688,8 +710,9 @@ final class MithrilSignerLiveWiringTest {
       LedgerStateTracker tracker = trackerCrediting(filled(28, 0xEE), 1_000L, epoch);
       MithrilSignerKeyCustody custody =
           custody(pool, new MithrilSignerKeyStore(tempDir.resolve("k")));
+      // Registration is blocked by the σ gate before signing is ever reached.
       RecordingAggregator agg =
-          aggregatorAdvertising(pool, custody, epoch, List.of("MithrilStakeDistribution"));
+          aggregatorAdvertising(pool, custody, epoch, 0L, List.of("MithrilStakeDistribution"));
       BeanMithrilChainObserver observer =
           new BeanMithrilChainObserver(tracker, db, MAINNET, () -> Era.CONWAY, Optional::empty);
       LiveSignerContext context =

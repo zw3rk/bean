@@ -81,15 +81,13 @@ import java.util.Optional;
  * for. The per-epoch BLS key is keyed by the registration epoch, so a restart within the round reuses
  * the identical registered key ({@link MithrilSignerKeyStore}).
  *
- * <p><b>Signing (live residual).</b> Mithril's two-epoch warm-up ({@code SIGNER_SIGNING_OFFSET = 2}:
- * register in {@code e} ⇒ sign from {@code e+2}) means that when the signer signs at current epoch
- * {@code C} it uses the key + stake retrieved from {@code C.offset_to_signer_retrieval_epoch()} =
- * {@code C−1} ({@code SIGNER_RETRIEVAL_OFFSET = −1}) — the round it recorded two epochs earlier. This
- * loop signs for bean's own current (signing) epoch <em>without</em> that −1 retrieval offset on the
- * key/σ/signer-set lookup; that is correct only when the register-epoch and sign-epoch coincide (the
- * offline gate's single coherent epoch). Applying the retrieval offset so bean matches the
- * aggregator's current-signer set is the documented live residual, to confirm against a real preprod
- * certificate before the signature step ({@code lode/plan/bean-native-mithril.md} §6.6).
+ * <p><b>Signing.</b> Mithril's two-epoch signer warm-up means that when the signer signs at current
+ * epoch {@code C} it uses the key + stakes recorded {@link #SIGNER_RETRIEVAL_OFFSET two epochs
+ * earlier} ({@code C−2}) — never {@code C} itself, which is never a registered round. This was
+ * verified live against a real mainnet round 2026-08-30 (see {@link #SIGNER_RETRIEVAL_OFFSET}'s
+ * javadoc for the byte-exact proof) after this loop was found to apply <em>no</em> retrieval offset
+ * at all: it looked its own key up at {@code C} directly, so the membership check failed every
+ * tick and every epoch's registration silently went un-signed for 18 days straight.
  */
 public final class MithrilSignerLoop {
 
@@ -112,6 +110,31 @@ public final class MithrilSignerLoop {
    * /epoch-settings.epoch} = 644, round = 644 + 1 = 645).
    */
   private static final long SIGNER_RECORDING_OFFSET = 1;
+
+  /**
+   * Mithril's fixed <b>signer/stake retrieval offset</b> — the round a signer signing at epoch
+   * {@code C} must key off is {@code C - SIGNER_RETRIEVAL_OFFSET}, <b>not</b> {@code C} itself
+   * (the pre-fix bug: this loop looked bean's own key up at {@code C}, so the membership check
+   * failed every tick and every epoch's registration silently went un-signed).
+   *
+   * <p>Verified live against a real mainnet round 2026-08-30 (package-private for {@link
+   * LiveSignerContext}, which must key the SAME round for the AVK's stakes — see its {@code
+   * registeredSignerSet}): {@code GET /signers/registered/650} reports {@code registered_at: 650,
+   * signing_at: 652} and its 237 parties/stakes are byte-for-byte the epoch-652
+   * certificate's OWN {@code aggregate_verification_key} ({@code nr_leaves: 237, total_stake:
+   * 4201704774311371}); the SAME round's party-id set is also byte-for-byte {@code
+   * epoch-settings-652.json}'s {@code current_signers} (never round 651's, which instead matches
+   * {@code next_signers} — the set that will sign epoch 653). So at signing epoch 652 the round in
+   * use is 650 = 652 − 2: {@code registered_at + 2 == signing_at} is a field the aggregator states
+   * outright, and it is also the round number a signer itself posted at registration (recording
+   * offset {@code +1}), so a key registered under round {@code R} first becomes signable once the
+   * network reaches epoch {@code R + 2}. This corrects a same-class javadoc inconsistency: an
+   * earlier revision described this same lookup as both "{@code C-1}" and, two sentences later,
+   * "the round it recorded two epochs earlier" ({@code C-2}) — those disagreed with each other; the
+   * live cross-check above settles it at {@code C-2} (offset {@code 2}), matching mithril-common's
+   * {@code entities/epoch.rs} two-epoch signer warm-up ({@code SIGNER_SIGNING_OFFSET = 2}).
+   */
+  static final long SIGNER_RETRIEVAL_OFFSET = 2;
 
   /**
    * The node-shutdown bound for {@link #stopAndJoin(Duration)}: long enough for an interrupted tick
@@ -452,8 +475,11 @@ public final class MithrilSignerLoop {
     if (epoch == lastSignedMsdEpoch) {
       return TickOutcome.ALREADY_SIGNED;
     }
+    // The key + signer set bean signs WITH is the one recorded SIGNER_RETRIEVAL_OFFSET epochs ago
+    // (see its javadoc) — never the signing epoch's own label, which is never a registered round.
+    long retrievalEpoch = epoch - SIGNER_RETRIEVAL_OFFSET;
     List<MithrilAvk.Party> signerSet = context.registeredSignerSet(epoch);
-    byte[] ownVk = custody.verificationKey(epoch);
+    byte[] ownVk = custody.verificationKey(retrievalEpoch);
     if (signerSet.stream().noneMatch(p -> Arrays.equals(p.vk96(), ownVk))) {
       return TickOutcome.NOT_ELIGIBLE; // warm-up not elapsed; our key is not in this epoch's set
     }
@@ -470,7 +496,7 @@ public final class MithrilSignerLoop {
             message,
             signerSet,
             ownVk,
-            custody.blsSecretKey(epoch),
+            custody.blsSecretKey(retrievalEpoch),
             params,
             custody.partyId());
     if (body.isEmpty()) {
@@ -515,8 +541,11 @@ public final class MithrilSignerLoop {
       return TickOutcome.ALREADY_SIGNED;
     }
 
+    // The key + signer set bean signs WITH is the one recorded SIGNER_RETRIEVAL_OFFSET epochs ago
+    // (see its javadoc) — never the signing epoch's own label, which is never a registered round.
+    long retrievalEpoch = epoch - SIGNER_RETRIEVAL_OFFSET;
     List<MithrilAvk.Party> signerSet = context.registeredSignerSet(epoch);
-    byte[] ownVk = custody.verificationKey(epoch);
+    byte[] ownVk = custody.verificationKey(retrievalEpoch);
     if (signerSet.stream().noneMatch(p -> Arrays.equals(p.vk96(), ownVk))) {
       return TickOutcome.NOT_ELIGIBLE; // warm-up not elapsed; our key is not in this epoch's set
     }
@@ -553,7 +582,7 @@ public final class MithrilSignerLoop {
             message,
             signerSet,
             ownVk,
-            custody.blsSecretKey(epoch),
+            custody.blsSecretKey(retrievalEpoch),
             params,
             custody.partyId());
     if (body.isEmpty()) {

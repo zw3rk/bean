@@ -192,7 +192,9 @@ final class MithrilSignerOfflineLoopTest {
       assertEquals(700L, ownStake, "bean's own signing stake is sourced from S3's σ, not invented");
 
       // ---- the epoch's registered signer set: self (σ stake) + two modeled peers -------------
-      byte[] beanVk = custody.verificationKey(epoch); // 96-byte Mithril BLS vk
+      // The loop signs WITH the retrieval epoch's key (epoch - SIGNER_RETRIEVAL_OFFSET = epoch -
+      // 2), never the signing epoch's own label — that offset is what B1's fix applies.
+      byte[] beanVk = custody.verificationKey(epoch - 2); // 96-byte Mithril BLS vk
       byte[] peer1Vk = MithrilBls.verificationKey(Bls12381.blstKeygen(filled(32, 0x21)));
       byte[] peer2Vk = MithrilBls.verificationKey(Bls12381.blstKeygen(filled(32, 0x22)));
       List<MithrilAvk.Party> signerSet =
@@ -286,7 +288,8 @@ final class MithrilSignerOfflineLoopTest {
       byte[] vk96 = vkPop[0];
       byte[] pop96 = vkPop[1];
       // The registered key is keyed by the REGISTRATION epoch (so a restart within the round reuses
-      // it), which differs from the signing-side key (`beanVk`, keyed by the current epoch).
+      // it), which differs from the signing-side key (`beanVk`, keyed by the RETRIEVAL epoch,
+      // epoch - 2 — see SIGNER_RETRIEVAL_OFFSET).
       assertArrayEquals(
           custody.verificationKey(registrationEpoch),
           vk96,
@@ -406,7 +409,9 @@ final class MithrilSignerOfflineLoopTest {
           new BeanMithrilChainObserver(
               tracker, db, 764_824_073L, () -> Era.CONWAY, Optional::empty);
 
-      byte[] beanVk = custody.verificationKey(epoch);
+      // The loop signs WITH the retrieval epoch's key (epoch - SIGNER_RETRIEVAL_OFFSET = epoch -
+      // 2), never the signing epoch's own label.
+      byte[] beanVk = custody.verificationKey(epoch - 2);
       // bean holds 1 lovelace out of a billion → essentially certain to win nothing, at tiny phi_f.
       List<MithrilAvk.Party> signerSet =
           new ArrayList<>(
