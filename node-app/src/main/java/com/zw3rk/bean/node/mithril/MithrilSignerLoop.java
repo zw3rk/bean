@@ -274,6 +274,13 @@ public final class MithrilSignerLoop {
   private long lastSignedMsdEpoch = -1;
   private volatile Thread thread;
 
+  // The last tick's outcome (+ the epoch it happened at), so tick() logs at INFO only on a STATE
+  // TRANSITION rather than every 30s (2880 lines/day) — the observability gap that let 18 days of
+  // NOT_ELIGIBLE ticks (B1) go unnoticed: nothing at INFO level ever announced the loop was stuck,
+  // and nobody greps WARNING/DEBUG-only signer output as a matter of course.
+  private TickOutcome lastLoggedOutcome;
+  private long lastTickEpoch = -1;
+
   public MithrilSignerLoop(
       MithrilChainObserver observer,
       SignerAggregatorClient aggregator,
@@ -372,10 +379,30 @@ public final class MithrilSignerLoop {
    * Run one cycle of the state machine. Fully self-contained: any exception is caught, logged, and
    * reported as {@link TickOutcome#ERROR} so neither the loop nor a test caller ever sees a throw —
    * the signer must never destabilise the node.
+   *
+   * <p>Logs at INFO <b>only when the outcome changes</b> from the previous tick (never per tick —
+   * 2880/day at the default 30s interval would drown any other signal): {@code "mithril: state
+   * <OLD> -> <NEW> (epoch <E>)"}. This is the fix for why B1 (18 days of {@code NOT_ELIGIBLE})
+   * went unnoticed: the loop never announced it was stuck at any level anyone would routinely
+   * watch.
    */
   public TickOutcome tick() {
+    TickOutcome outcome = tickInner();
+    if (outcome != lastLoggedOutcome) {
+      TickOutcome previous = lastLoggedOutcome;
+      lastLoggedOutcome = outcome;
+      long epoch = lastTickEpoch;
+      LOG.log(
+          Level.INFO,
+          () -> "mithril: state " + previous + " -> " + outcome + " (epoch " + epoch + ")");
+    }
+    return outcome;
+  }
+
+  private TickOutcome tickInner() {
     try {
       long signingEpoch = observer.currentEpoch();
+      lastTickEpoch = signingEpoch;
       if (signingEpoch < 0) {
         return TickOutcome.INIT;
       }
@@ -446,8 +473,26 @@ public final class MithrilSignerLoop {
     // key the durable keystore by it, so a restart within the round reuses the identical registered
     // key. The KES period is the current-slot evolution (independent of the Mithril epoch); it
     // authorizes the registration-epoch BLS vk under the forge opcert.
-    aggregator.registerSigner(
-        custody.registerSignerBody(registrationEpoch, context.currentKesPeriod()));
+    try {
+      aggregator.registerSigner(
+          custody.registerSignerBody(registrationEpoch, context.currentKesPeriod()));
+    } catch (AggregatorHttpException e) {
+      // 409 Conflict is the standard REST signal for "this exact resource already exists" — the
+      // durable keystore (MithrilSignerKeyStore) means a restart mid-round re-POSTs the IDENTICAL
+      // registration it already submitted, and that must not be loud. Deliberately narrow: every
+      // OTHER 4xx (and every 5xx) stays loud and propagates — that is how the 2026-07-20 wrong-epoch
+      // bug (aggregator: "unexpected signer registration round epoch") was caught, and a broader
+      // "any 4xx means already-registered" rule would have silently swallowed it.
+      if (e.statusCode() != 409) {
+        throw e;
+      }
+      LOG.log(
+          Level.INFO,
+          () ->
+              "mithril: registration for epoch "
+                  + registrationEpoch
+                  + " already recorded (HTTP 409) — treating as registered");
+    }
     registeredEpoch = registrationEpoch;
     lastSignedImmutableFile = -1;
     lastSignedMsdEpoch = -1;
@@ -503,17 +548,10 @@ public final class MithrilSignerLoop {
       return TickOutcome.LOTTERY_LOST;
     }
 
-    SignerAggregatorClient.SignatureOutcome outcome = aggregator.registerSignatures(body.get());
-    lastSignedMsdEpoch = epoch;
-    LOG.log(
-        Level.INFO,
-        () ->
-            "mithril: submitted single signature for MithrilStakeDistribution beacon epoch="
-                + epoch
-                + " ("
-                + outcome
-                + ")");
-    return TickOutcome.SIGNED;
+    return submitSignature(
+        body.get(),
+        "MithrilStakeDistribution beacon epoch=" + epoch,
+        () -> lastSignedMsdEpoch = epoch);
   }
 
   /**
@@ -589,18 +627,51 @@ public final class MithrilSignerLoop {
       return TickOutcome.LOTTERY_LOST;
     }
 
-    SignerAggregatorClient.SignatureOutcome outcome = aggregator.registerSignatures(body.get());
-    lastSignedImmutableFile = beacon.immutableFileNumber();
+    return submitSignature(
+        body.get(),
+        "CardanoDatabase beacon epoch="
+            + beacon.epoch()
+            + " immutable="
+            + beacon.immutableFileNumber(),
+        () -> lastSignedImmutableFile = beacon.immutableFileNumber());
+  }
+
+  /**
+   * Submit a won single-signature body, classifying the aggregator's response (B4, {@code
+   * lode/plan/bean-native-mithril.md} §6.6): success and a <b>terminal</b> {@code 4xx} both mark
+   * the dedupe (via {@code markSubmitted}) and never re-POST an identical body — a {@code 4xx}
+   * means the aggregator has definitively rejected this submission (the message is closed, or this
+   * is a superseded duplicate), never something an identical retry could fix. A {@code 5xx} or
+   * network failure is unclassified and propagates unchanged, so {@link #tick()}'s existing
+   * catch-log-and-retry still applies. Before this method existed the dedupe marker was only set
+   * on success, so a {@code 4xx} rejection re-POSTed the same doomed body every tick (every 30s)
+   * for the rest of the epoch.
+   */
+  private TickOutcome submitSignature(String body, String entityDescription, Runnable markSubmitted)
+      throws java.io.IOException {
+    SignerAggregatorClient.SignatureOutcome outcome;
+    try {
+      outcome = aggregator.registerSignatures(body);
+    } catch (AggregatorHttpException e) {
+      if (!e.isClientError()) {
+        throw e; // 5xx / network — unchanged: tick() logs and retries next cycle
+      }
+      markSubmitted.run();
+      LOG.log(
+          Level.INFO,
+          () ->
+              "mithril: "
+                  + entityDescription
+                  + " rejected by the aggregator (HTTP "
+                  + e.statusCode()
+                  + ") — treating the message as closed, not retrying");
+      return TickOutcome.ALREADY_SIGNED;
+    }
+    markSubmitted.run();
     LOG.log(
         Level.INFO,
         () ->
-            "mithril: submitted single signature for CardanoDatabase beacon epoch="
-                + beacon.epoch()
-                + " immutable="
-                + beacon.immutableFileNumber()
-                + " ("
-                + outcome
-                + ")");
+            "mithril: submitted single signature for " + entityDescription + " (" + outcome + ")");
     return TickOutcome.SIGNED;
   }
 
