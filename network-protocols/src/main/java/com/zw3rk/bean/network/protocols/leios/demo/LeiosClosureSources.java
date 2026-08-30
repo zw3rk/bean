@@ -188,6 +188,22 @@ public final class LeiosClosureSources {
    * routes to the primary, preserving the original contract for callers that have no rung index.
    */
   public LeiosClosurePuller.Dialer rotatingDialer(SourceFetcher fetcher) {
+    return rotatingDialer(
+        (source, point, replyTimeoutNanos) ->
+            fetcher.fetch(source, point, replyTimeoutNanos)
+                ? ClosureFetchOutcome.SERVED
+                : ClosureFetchOutcome.FETCH_FAILED,
+        AttemptObserver.NONE);
+  }
+
+  /**
+   * As {@link #rotatingDialer(SourceFetcher)} but reporting the per-rung {@link
+   * ClosureFetchOutcome} to {@code observer} — the seam the 2026-08-30 incident review asked for:
+   * per-attempt forensics for the ladder itself, not just the backstop {@link #sweep}. Same
+   * never-throw containment for both the fetcher and the observer.
+   */
+  public LeiosClosurePuller.Dialer rotatingDialer(
+      OutcomeSourceFetcher fetcher, AttemptObserver observer) {
     return new LeiosClosurePuller.Dialer() {
       @Override
       public boolean pull(DemoPoint point, long replyTimeoutNanos) {
@@ -197,19 +213,35 @@ public final class LeiosClosureSources {
       @Override
       public boolean pull(DemoPoint point, long replyTimeoutNanos, int attempt) {
         LeiosClosureSource source = sources.get(Math.floorMod(attempt, sources.size()));
-        return LeiosClosureSources.this.attempt(source, point, replyTimeoutNanos, fetcher);
+        return LeiosClosureSources.this.attempt(source, point, replyTimeoutNanos, fetcher, observer);
       }
     };
   }
 
   private boolean attempt(
-      LeiosClosureSource source, DemoPoint point, long replyTimeoutNanos, SourceFetcher fetcher) {
+      LeiosClosureSource source,
+      DemoPoint point,
+      long replyTimeoutNanos,
+      OutcomeSourceFetcher fetcher,
+      AttemptObserver observer) {
+    long startNanos = System.nanoTime();
+    ClosureFetchOutcome outcome;
     try {
-      return fetcher.fetch(source, point, replyTimeoutNanos);
+      outcome = fetcher.fetch(source, point, replyTimeoutNanos);
+      if (outcome == null) {
+        outcome = ClosureFetchOutcome.FETCH_FAILED; // contract violation, contained
+      }
     } catch (RuntimeException contractViolation) {
-      // The SourceFetcher contract is never-throw. Containing it here is the whole point: the
-      // fault this class exists to fix was one bad source ending the acquisition entirely.
-      return false;
+      // The fetcher contract is never-throw. Containing it here is the whole point: the fault
+      // this class exists to fix was one bad source ending the acquisition entirely.
+      outcome = ClosureFetchOutcome.FETCH_FAILED;
     }
+    long elapsedMillis = (System.nanoTime() - startNanos) / 1_000_000L;
+    try {
+      observer.attempted(source, point, outcome, elapsedMillis);
+    } catch (RuntimeException observerBug) {
+      // Observability must never cost the ladder its rung.
+    }
+    return outcome.held();
   }
 }

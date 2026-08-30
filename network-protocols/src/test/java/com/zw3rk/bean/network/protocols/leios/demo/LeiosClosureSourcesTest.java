@@ -260,6 +260,42 @@ final class LeiosClosureSourcesTest {
   }
 
   @Test
+  @DisplayName("(+) the rotating dialer reports each rung's outcome to the observer")
+  void rotatingDialerReportsOutcomePerAttempt() {
+    List<Seen> seen = new ArrayList<>();
+    LeiosClosureSources sources = LeiosClosureSources.of(A, List.of(B, C));
+    LeiosClosurePuller.Dialer dialer =
+        sources.rotatingDialer(
+            (source, point, timeout) ->
+                source.equals(A) ? ClosureFetchOutcome.CONNECT_FAILED : ClosureFetchOutcome.SERVED,
+            observing(seen));
+
+    assertFalse(dialer.pull(POINT, 1_000, 0), "rung 0 dials A, which misses");
+    assertTrue(dialer.pull(POINT, 1_000, 1), "rung 1 dials B, which serves");
+
+    assertEquals(2, seen.size(), "one record per rung dial");
+    assertEquals("a.example", seen.get(0).host());
+    assertEquals(ClosureFetchOutcome.CONNECT_FAILED, seen.get(0).outcome());
+    assertEquals("b.example", seen.get(1).host());
+    assertEquals(ClosureFetchOutcome.SERVED, seen.get(1).outcome());
+    assertTrue(seen.stream().allMatch(s -> s.elapsedMillis() >= 0), "elapsed is measured");
+  }
+
+  @Test
+  @DisplayName("(-) an observer that throws must not break the rotating dialer's dial")
+  void rotatingDialerContainsAThrowingObserver() {
+    LeiosClosureSources sources = LeiosClosureSources.of(A, List.of(B));
+    LeiosClosurePuller.Dialer dialer =
+        sources.rotatingDialer(
+            (source, point, timeout) -> ClosureFetchOutcome.SERVED,
+            (source, point, outcome, elapsedMillis) -> {
+              throw new IllegalStateException("observability must never cost the dial");
+            });
+
+    assertTrue(dialer.pull(POINT, 1_000, 0), "the observer is diagnostics, not control flow");
+  }
+
+  @Test
   @DisplayName("(-) a throwing observer never costs the fetch its remaining sources")
   void throwingObserverIsContained() {
     List<String> dialed = new ArrayList<>();

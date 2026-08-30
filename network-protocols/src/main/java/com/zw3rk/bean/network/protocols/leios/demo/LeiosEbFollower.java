@@ -164,6 +164,27 @@ public final class LeiosEbFollower {
       LeiosRelayStore store,
       BooleanSupplier running,
       LeiosClosurePuller.AcquisitionListener listener) {
+    follow(
+        host, port, magic, sources, store, running, listener,
+        LeiosClosureSources.AttemptObserver.NONE);
+  }
+
+  /**
+   * As above, additionally journaling every ladder dial's {@link ClosureFetchOutcome} to {@code
+   * attemptObserver} — the same per-attempt forensics seam the targeted CertRB backstop sweep
+   * already reports into ({@code LeiosClosureFetchJournal}), now covering the in-window ladder
+   * too. Observability only: the dial itself is unchanged ({@link #fetchClosureOutcome}, whose
+   * {@code held()} matches the old boolean {@link #fetchClosure} exactly).
+   */
+  public static void follow(
+      String host,
+      int port,
+      long magic,
+      LeiosClosureSources sources,
+      LeiosRelayStore store,
+      BooleanSupplier running,
+      LeiosClosurePuller.AcquisitionListener listener,
+      LeiosClosureSources.AttemptObserver attemptObserver) {
     // 2026-07-17 RCA: closure pulls for bare BlockOffers are ISOLATED from this standing
     // connection — the puller dials on short-lived throwaway connections (defer-then-pull, then
     // the front-loaded ladder; see LeiosClosurePuller). Constructed OUTSIDE the reconnect loop so
@@ -172,13 +193,14 @@ public final class LeiosEbFollower {
         new LeiosClosurePuller(
             sources.rotatingDialer(
                 (source, point, replyTimeoutNanos) ->
-                    fetchClosure(
+                    fetchClosureOutcome(
                         source.host(),
                         source.port(),
                         source.magic(),
                         point,
                         store,
-                        replyTimeoutNanos)),
+                        replyTimeoutNanos),
+                attemptObserver),
             store,
             running)) {
       puller.setListener(listener);

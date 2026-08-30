@@ -2750,7 +2750,11 @@ public final class FullNodeMain {
                         voteLedger != null
                             ? voteLedger
                             : com.zw3rk.bean.network.protocols.leios.demo.LeiosClosurePuller
-                                .AcquisitionListener.NONE));
+                                .AcquisitionListener.NONE,
+                        // SELF-DIAGNOSING FETCH: the same journal the targeted CertRB backstop
+                        // sweep reports into (above) — now the in-window ladder's dials are ALSO
+                        // forensic (source, outcome, elapsed) instead of only the backstop's.
+                        closureFetchJournal));
         LOG.log(
             System.Logger.Level.INFO,
             "🌿 --leios-wire demo: fetching the EB layer on a dedicated connection to "
