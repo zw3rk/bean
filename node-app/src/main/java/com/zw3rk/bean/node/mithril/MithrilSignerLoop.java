@@ -522,9 +522,15 @@ public final class MithrilSignerLoop {
     }
     // The key + signer set bean signs WITH is the one recorded SIGNER_RETRIEVAL_OFFSET epochs ago
     // (see its javadoc) — never the signing epoch's own label, which is never a registered round.
+    // Load-only: a past epoch bean never actually registered under must never mint (and persist) a
+    // throwaway key just to fail this membership check a moment later.
     long retrievalEpoch = epoch - SIGNER_RETRIEVAL_OFFSET;
+    Optional<byte[]> ownVkOpt = custody.loadedVerificationKey(retrievalEpoch);
+    if (ownVkOpt.isEmpty()) {
+      return TickOutcome.NOT_ELIGIBLE; // never registered under the retrieval epoch — no key exists
+    }
+    byte[] ownVk = ownVkOpt.get();
     List<MithrilAvk.Party> signerSet = context.registeredSignerSet(epoch);
-    byte[] ownVk = custody.verificationKey(retrievalEpoch);
     if (signerSet.stream().noneMatch(p -> Arrays.equals(p.vk96(), ownVk))) {
       return TickOutcome.NOT_ELIGIBLE; // warm-up not elapsed; our key is not in this epoch's set
     }
@@ -581,9 +587,15 @@ public final class MithrilSignerLoop {
 
     // The key + signer set bean signs WITH is the one recorded SIGNER_RETRIEVAL_OFFSET epochs ago
     // (see its javadoc) — never the signing epoch's own label, which is never a registered round.
+    // Load-only: a past epoch bean never actually registered under must never mint (and persist) a
+    // throwaway key just to fail this membership check a moment later.
     long retrievalEpoch = epoch - SIGNER_RETRIEVAL_OFFSET;
+    Optional<byte[]> ownVkOpt = custody.loadedVerificationKey(retrievalEpoch);
+    if (ownVkOpt.isEmpty()) {
+      return TickOutcome.NOT_ELIGIBLE; // never registered under the retrieval epoch — no key exists
+    }
+    byte[] ownVk = ownVkOpt.get();
     List<MithrilAvk.Party> signerSet = context.registeredSignerSet(epoch);
-    byte[] ownVk = custody.verificationKey(retrievalEpoch);
     if (signerSet.stream().noneMatch(p -> Arrays.equals(p.vk96(), ownVk))) {
       return TickOutcome.NOT_ELIGIBLE; // warm-up not elapsed; our key is not in this epoch's set
     }
