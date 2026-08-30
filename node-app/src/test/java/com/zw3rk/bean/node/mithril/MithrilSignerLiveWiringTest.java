@@ -149,20 +149,26 @@ final class MithrilSignerLiveWiringTest {
       return Optional.ofNullable(certMessage);
     }
 
-    // The closed registration round LiveSignerContext.registeredSignerSet retrieves for the AVK's
-    // stakes (aggregatorFor populates this); a registration-only test never reaches the call that
-    // consults it.
-    RegistrationRound registeredRound;
+    // The closed registration round(s) LiveSignerContext.registeredSignerSet (the current epoch's
+    // stakes) and computeSeedParts (the NEXT epoch's, for the seed-parts fallback) retrieve, keyed
+    // by registeredAt (aggregatorFor populates the current-epoch entry; a registration-only test
+    // never reaches the call that consults either).
+    Map<Long, RegistrationRound> registeredRounds = new java.util.HashMap<>();
+
+    void putRegisteredRound(RegistrationRound round) {
+      registeredRounds.put(round.registeredAt(), round);
+    }
 
     @Override
     public RegistrationRound registeredSigners(long epoch) throws IOException {
       if (fail) {
         throw new IOException("aggregator down");
       }
-      if (registeredRound == null || registeredRound.registeredAt() != epoch) {
+      RegistrationRound round = registeredRounds.get(epoch);
+      if (round == null) {
         throw new IOException("no registered round recorded for epoch " + epoch);
       }
-      return registeredRound;
+      return round;
     }
   }
 
@@ -226,7 +232,7 @@ final class MithrilSignerLiveWiringTest {
   /**
    * @param stake the stake the recorded round attributes to {@code pool} — only consulted by tests
    *     that reach signing (registration-only tests never touch {@link
-   *     RecordingAggregator#registeredRound}, so any value is safe there).
+   *     RecordingAggregator#registeredRounds}, so any value is safe there).
    */
   private static RecordingAggregator aggregatorFor(
       Pool pool, MithrilSignerKeyCustody custody, long epoch, long stake) {
@@ -254,11 +260,11 @@ final class MithrilSignerLiveWiringTest {
     seedParts.put(ProtocolMessage.PartKey.NEXT_AGGREGATE_VERIFICATION_KEY, NEXT_AVK_HEX);
     seedParts.put(ProtocolMessage.PartKey.NEXT_PROTOCOL_PARAMETERS, NEXT_PARAMS_JSON);
     agg.certMessage = new ProtocolMessage(seedParts);
-    agg.registeredRound =
+    agg.putRegisteredRound(
         new SignerAggregatorClient.RegistrationRound(
             retrievalEpoch,
             epoch,
-            List.of(new SignerAggregatorClient.Registration(pool.partyId(), stake)));
+            List.of(new SignerAggregatorClient.Registration(pool.partyId(), stake))));
     return agg;
   }
 
@@ -731,6 +737,95 @@ final class MithrilSignerLiveWiringTest {
           "the σ gate refuses registration even when only MithrilStakeDistribution is targeted");
       assertNull(agg.registerBody, "nothing was registered");
       assertNull(agg.mithrilStakeDistributionSignatureBody, "and nothing was signed");
+    }
+  }
+
+  @Test
+  void computesSeedPartsLocallyWhenNoCertificateExistsYetForTheEpoch() {
+    // B3: the epoch's FIRST certificate is not sealed until ~2 minutes after the epoch opens, a
+    // window the tick interval almost always misses. When openSeedParts finds no certificate for
+    // the signing epoch, LiveSignerContext must compute the seed parts locally instead of skipping
+    // the whole epoch's signature.
+    long epoch = 1000L;
+    long kesSlot = 3L * HeaderMonitor.SLOTS_PER_KES_PERIOD;
+    Pool pool = pool(0x71, 0x72);
+
+    try (ImmutableDb db = new ImmutableDb(tempDir.resolve("imm"))) {
+      seedThreeChunks(db);
+      LedgerStateTracker tracker = trackerCrediting(pool.poolId(), 700L, epoch);
+      MithrilSignerKeyCustody custody =
+          custody(pool, new MithrilSignerKeyStore(tempDir.resolve("k")));
+
+      // The round in force for THIS epoch's own signing (epoch - SIGNER_RETRIEVAL_OFFSET = 998).
+      byte[] currentVk = custody.verificationKey(epoch - 2);
+      byte[] currentPop = MithrilBls.proofOfPossession(custody.blsSecretKey(epoch - 2));
+      // The round that will sign epoch+1 (epoch - SIGNER_RETRIEVAL_OFFSET + 1 = 999) — the source
+      // computeSeedParts joins for the NEXT epoch's AVK part.
+      byte[] nextVk = custody.verificationKey(epoch - 1);
+      byte[] nextPop = MithrilBls.proofOfPossession(custody.blsSecretKey(epoch - 1));
+
+      SignerAggregatorClient.ProtocolParams params =
+          new SignerAggregatorClient.ProtocolParams(1, 8, 0.9);
+      RecordingAggregator agg = new RecordingAggregator();
+      agg.epochSettings =
+          new SignerAggregatorClient.EpochSettings(
+              epoch,
+              params,
+              List.of(
+                  new SignerAggregatorClient.SignerEntry(
+                      pool.partyId(), MithrilSignerWire.verificationKeyHex(currentVk, currentPop))),
+              List.of(
+                  new SignerAggregatorClient.SignerEntry(
+                      pool.partyId(), MithrilSignerWire.verificationKeyHex(nextVk, nextPop))));
+      agg.features =
+          new SignerAggregatorClient.AggregatorFeatures(
+              "0.1.61", List.of("MithrilStakeDistribution"), "Concatenation");
+      agg.certMessage = null; // no certificate sealed yet for this epoch
+      // The round in force for THIS epoch's own signing (registeredSignerSet's join).
+      agg.putRegisteredRound(
+          new SignerAggregatorClient.RegistrationRound(
+              epoch - 2, epoch, List.of(new SignerAggregatorClient.Registration(pool.partyId(), 700L))));
+      // The round that will sign epoch+1 (computeSeedParts's join for the NEXT epoch's AVK part).
+      agg.putRegisteredRound(
+          new SignerAggregatorClient.RegistrationRound(
+              epoch - 1,
+              epoch + 1,
+              List.of(new SignerAggregatorClient.Registration(pool.partyId(), 700L))));
+
+      BeanMithrilChainObserver observer =
+          new BeanMithrilChainObserver(tracker, db, MAINNET, () -> Era.CONWAY, Optional::empty);
+      LiveSignerContext context = liveContext(observer, agg, db, pool, kesSlot);
+      MithrilSignerLoop loop =
+          new MithrilSignerLoop(
+              observer,
+              agg,
+              custody,
+              context,
+              new MithrilSignerLoop.Config(Duration.ofSeconds(1), true));
+
+      assertEquals(MithrilSignerLoop.TickOutcome.REGISTERED, loop.tick());
+      assertEquals(
+          MithrilSignerLoop.TickOutcome.SIGNED,
+          loop.tick(),
+          "no certificate exists yet, so the loop must compute the seed parts locally rather than"
+              + " report NO_OPEN_MESSAGE");
+
+      // The signed message's seed parts are exactly what a bystander would independently compute
+      // from next_signers (999's round: epoch - 1) joined with THAT round's stakes (700L).
+      List<MithrilAvk.Party> nextParties = List.of(new MithrilAvk.Party(nextVk, 700L));
+      String expectedNextAvkHex = MithrilSeedParts.nextAggregateVerificationKeyHex(nextParties);
+      String expectedParamsHash =
+          MithrilSeedParts.protocolParametersHashHex(params.k(), params.m(), params.phiF());
+
+      ProtocolMessage expectedMessage =
+          MithrilSingleSignature.mithrilStakeDistributionMessage(
+              epoch, expectedNextAvkHex, expectedParamsHash);
+      Map<?, ?> sigMsg = (Map<?, ?>) DiagnosticsJson.parse(agg.mithrilStakeDistributionSignatureBody);
+      assertEquals(
+          expectedMessage.computeHash(),
+          sigMsg.get("signed_message"),
+          "the locally-computed seed parts feed the exact same ProtocolMessage a real certificate's"
+              + " parts would");
     }
   }
 
