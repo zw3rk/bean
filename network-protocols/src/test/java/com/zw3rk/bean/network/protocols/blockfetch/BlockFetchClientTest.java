@@ -24,6 +24,9 @@ import com.zw3rk.bean.network.protocols.ProtocolException;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -95,5 +98,90 @@ final class BlockFetchClientTest {
     assertEquals(
         List.of(),
         BlockFetchClient.collectBatch(source(List.of(new BlockFetchMessage.NoBlocks())), 1));
+  }
+
+  /**
+   * AR4-09a, made testable (A3 of the de-static plan): the process-wide budget used to be two
+   * private statics, unreachable from a test. Over a PRIVATE {@link FetchInflightBudget} instead: a
+   * batch that holds a 60-byte reservation open blocks a concurrent second batch's own 60-byte
+   * reservation from fitting a 100-byte budget (60+60 > 100) — the second must throw with the EXACT
+   * message a log-grep may key on. Once the first batch finishes (releasing its 60 bytes), a THIRD
+   * sequential 60-byte batch must succeed — proving a batch that throws still releases.
+   */
+  @Test
+  @org.junit.jupiter.api.Timeout(15)
+  void concurrentBatchesShareOneBudgetAndAThrownBatchStillReleases() throws InterruptedException {
+    FetchInflightBudget budget = new FetchInflightBudget(100);
+    CountDownLatch firstReserved = new CountDownLatch(1);
+    CountDownLatch releaseFirst = new CountDownLatch(1);
+
+    // A source that hands over a 60-byte block, then — once collectBatch asks for the NEXT
+    // message (i.e. only after the block above is already reserved) — signals firstReserved and
+    // parks until told to finish, holding its 60-byte reservation open the whole time.
+    Supplier<BlockFetchMessage> heldOpen =
+        new Supplier<>() {
+          private int step;
+
+          @Override
+          public BlockFetchMessage get() {
+            return switch (step++) {
+              case 0 -> new BlockFetchMessage.StartBatch();
+              case 1 -> new BlockFetchMessage.Block(new byte[60]);
+              case 2 -> {
+                firstReserved.countDown();
+                try {
+                  if (!releaseFirst.await(10, TimeUnit.SECONDS)) {
+                    throw new AssertionError("releaseFirst never signalled");
+                  }
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  throw new AssertionError(e);
+                }
+                yield new BlockFetchMessage.BatchDone();
+              }
+              default -> throw new AssertionError("collectBatch read past the supplied messages");
+            };
+          }
+        };
+    Thread first =
+        new Thread(() -> BlockFetchClient.collectBatch(heldOpen, 10, budget), "held-open-batch");
+    first.start();
+    try {
+      assertEquals(
+          true, firstReserved.await(10, TimeUnit.SECONDS), "the first batch never reserved");
+
+      // (-) A second, concurrent 60-byte batch cannot fit alongside the first's still-open 60-byte
+      // reservation (60 + 60 > 100) and must be rejected with the exact message a log-grep keys on.
+      ProtocolException ex =
+          assertThrows(
+              ProtocolException.class,
+              () ->
+                  BlockFetchClient.collectBatch(
+                      source(
+                          List.of(
+                              new BlockFetchMessage.StartBatch(),
+                              new BlockFetchMessage.Block(new byte[60]))),
+                      10,
+                      budget));
+      assertEquals(
+          "block-fetch batches exceed the global in-flight byte budget across peers",
+          ex.getMessage());
+    } finally {
+      releaseFirst.countDown();
+      first.join(10_000);
+    }
+
+    // (+) The first batch's release freed its 60 bytes, and the second batch's own rejected
+    // reservation must have rolled itself back too — a THIRD sequential 60-byte batch now fits.
+    List<byte[]> third =
+        BlockFetchClient.collectBatch(
+            source(
+                List.of(
+                    new BlockFetchMessage.StartBatch(),
+                    new BlockFetchMessage.Block(new byte[60]),
+                    new BlockFetchMessage.BatchDone())),
+            10,
+            budget);
+    assertEquals(1, third.size());
   }
 }

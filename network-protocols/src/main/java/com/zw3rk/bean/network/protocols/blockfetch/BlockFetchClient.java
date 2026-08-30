@@ -41,20 +41,6 @@ public final class BlockFetchClient {
   private static final long MAX_BATCH_BYTES = 256L * 1024 * 1024;
 
   /**
-   * AR4-09a: MAX_BATCH_BYTES bounds ONE batch, but N concurrent followers each accumulating a batch
-   * could transiently buffer N × 256 MiB with no cross-session sum — against a documented -Xmx3g box
-   * that is an OOM. This global budget bounds the SIMULTANEOUS batch accumulation across every
-   * concurrent collectBatch: each reserves the bytes it buffers and releases them when it returns
-   * (a fetch batch is drained promptly by its caller — this class's contract). 768 MiB admits three
-   * full concurrent batches; a burst beyond it is rejected (ProtocolException) rather than allowed
-   * to grow the heap.
-   */
-  private static final long MAX_GLOBAL_INFLIGHT_BYTES = 768L * 1024 * 1024;
-
-  private static final java.util.concurrent.atomic.AtomicLong GLOBAL_INFLIGHT =
-      new java.util.concurrent.atomic.AtomicLong();
-
-  /**
    * BEAN-AR-20260818-16 — how long the server may take to send a message it already owes.
    *
    * <p>Unlike chain-sync, every message in a fetch batch is owed promptly: after {@code
@@ -71,6 +57,7 @@ public final class BlockFetchClient {
 
   private final MuxChannel channel;
   private final long messageTimeoutNanos;
+  private final FetchInflightBudget budget;
 
   public BlockFetchClient(MuxChannel channel) {
     this(channel, DEFAULT_MESSAGE_TIMEOUT_NANOS);
@@ -78,8 +65,19 @@ public final class BlockFetchClient {
 
   /** As above, with an explicit per-message deadline (tests, and callers with tighter budgets). */
   public BlockFetchClient(MuxChannel channel, long messageTimeoutNanos) {
+    this(channel, messageTimeoutNanos, FetchInflightBudget.GLOBAL);
+  }
+
+  /**
+   * As above, with an explicit cross-session in-flight budget (A3 of the de-static plan — the
+   * test seam; every current production call site wants the shared {@link
+   * FetchInflightBudget#GLOBAL}). DO NOT give each client its own default budget: see {@link
+   * FetchInflightBudget#GLOBAL}'s javadoc.
+   */
+  BlockFetchClient(MuxChannel channel, long messageTimeoutNanos, FetchInflightBudget budget) {
     this.channel = channel;
     this.messageTimeoutNanos = messageTimeoutNanos;
+    this.budget = budget;
   }
 
   /**
@@ -89,7 +87,9 @@ public final class BlockFetchClient {
   public List<byte[]> fetchRange(Point from, Point to) {
     channel.send(BlockFetch.requestRange(from, to));
     return collectBatch(
-        () -> channel.receive(BlockFetch::decode, messageTimeoutNanos), maxBlocksFor(from, to));
+        () -> channel.receive(BlockFetch::decode, messageTimeoutNanos),
+        maxBlocksFor(from, to),
+        budget);
   }
 
   /**
@@ -101,7 +101,8 @@ public final class BlockFetchClient {
    */
   public List<byte[]> fetchRange(Point from, Point to, long maxBlocks) {
     channel.send(BlockFetch.requestRange(from, to));
-    return collectBatch(() -> channel.receive(BlockFetch::decode, messageTimeoutNanos), maxBlocks);
+    return collectBatch(
+        () -> channel.receive(BlockFetch::decode, messageTimeoutNanos), maxBlocks, budget);
   }
 
   /**
@@ -119,11 +120,20 @@ public final class BlockFetchClient {
   }
 
   /**
+   * As below, against the shared {@link FetchInflightBudget#GLOBAL} — kept so existing tests of
+   * the block/byte-count bound need not be wired to a budget they are not exercising.
+   */
+  static List<byte[]> collectBatch(Supplier<BlockFetchMessage> source, long maxBlocks) {
+    return collectBatch(source, maxBlocks, FetchInflightBudget.GLOBAL);
+  }
+
+  /**
    * Collect a BlockFetch batch from {@code source}, refusing more than {@code maxBlocks} blocks or
    * {@code MAX_BATCH_BYTES} bytes — so a peer cannot grow our heap without bound by streaming an
    * endless batch after {@code StartBatch}. Package-private for unit testing the bound.
    */
-  static List<byte[]> collectBatch(Supplier<BlockFetchMessage> source, long maxBlocks) {
+  static List<byte[]> collectBatch(
+      Supplier<BlockFetchMessage> source, long maxBlocks, FetchInflightBudget budget) {
     BlockFetchMessage first = source.get();
     if (first instanceof BlockFetchMessage.NoBlocks) {
       return List.of();
@@ -148,12 +158,14 @@ public final class BlockFetchClient {
             if (bytes > MAX_BATCH_BYTES) {
               throw new ProtocolException("block-fetch batch exceeds the byte budget");
             }
-            // AR4-09a: reserve against the cross-session budget before buffering.
-            reserved += len;
-            if (GLOBAL_INFLIGHT.addAndGet(len) > MAX_GLOBAL_INFLIGHT_BYTES) {
+            // AR4-09a: reserve against the cross-session budget before buffering. A rejected
+            // reservation is rolled back inside tryReserve itself, so `reserved` only ever
+            // accumulates bytes this call actually holds — exactly what the finally must release.
+            if (!budget.tryReserve(len)) {
               throw new ProtocolException(
                   "block-fetch batches exceed the global in-flight byte budget across peers");
             }
+            reserved += len;
             blocks.add(block.raw());
           }
           case BlockFetchMessage.BatchDone done -> {
@@ -166,9 +178,7 @@ public final class BlockFetchClient {
       // Release this session's accumulation reservation. The returned blocks are drained promptly
       // by the caller (fetch has no waiting protocol state), so accounting the transient
       // accumulation window is what bounds the concurrent spike.
-      if (reserved != 0) {
-        GLOBAL_INFLIGHT.addAndGet(-reserved);
-      }
+      budget.release(reserved);
     }
   }
 }
