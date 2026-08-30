@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -36,6 +37,15 @@ import org.junit.jupiter.api.Test;
  * never move the tip, so this can never busy-spin on a failing tick.
  */
 final class CatchupCadenceTest {
+
+  private static final String FAST_PATH_PROPERTY = "cardano.bean.follow.catchupFastPath";
+
+  @AfterEach
+  void clearFastPathProperty() {
+    // A4 of the de-static plan: the flag is no longer class-load-frozen, so a value one test sets
+    // must not leak into the next.
+    System.clearProperty(FAST_PATH_PROPERTY);
+  }
 
   @Test
   @DisplayName("skips the sleep on genuine progress with more backlog remaining")
@@ -88,5 +98,26 @@ final class CatchupCadenceTest {
     assertTrue(
         CatchupCadence.shouldSkipSleep(100, 116, 200, 0, true),
         "the flag enabled (the default) allows the fast path on genuine progress");
+  }
+
+  @Test
+  @DisplayName(
+      "A4 de-static: the PRODUCTION entry point honours the property set AFTER this class loaded")
+  void productionEntryPointReadsThePropertyPerCallNotFrozenAtClassLoad() {
+    // Before A4 this property was cached into a `static final` at class-load — a value set here,
+    // in a test running in a JVM where CatchupCadence has necessarily already classloaded (the
+    // tests above just called it), could never take effect; that was exactly the class-load-order
+    // hazard CatchupCadence's own javadoc names. This exercises the 4-arg PRODUCTION overload
+    // (not the 5-arg injected-flag test seam above) to prove the de-freeze actually works.
+    System.setProperty(FAST_PATH_PROPERTY, "false");
+    assertFalse(
+        CatchupCadence.shouldSkipSleep(100, 116, 200, 0),
+        "false, set after class-load, must restore the unconditional sleep — impossible before"
+            + " A4");
+
+    System.setProperty(FAST_PATH_PROPERTY, "true");
+    assertTrue(
+        CatchupCadence.shouldSkipSleep(100, 116, 200, 0),
+        "flipping back to true must also take effect without a class reload");
   }
 }

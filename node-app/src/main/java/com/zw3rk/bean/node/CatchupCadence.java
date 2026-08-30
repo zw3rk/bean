@@ -27,8 +27,7 @@ package com.zw3rk.bean.node;
  * the new logic out of an already-oversized file, and (b) makes the exact cadence rule unit-
  * testable in complete isolation, with no live chain — the same "drive the real decision directly,
  * skip the live harness" instinct behind Piece A/B's synthetic {@code
- * Regression_leios_adopt_throughput_under_load} (synthesize the soak; never default to
- * wall-clock).
+ * Regression_leios_adopt_throughput_under_load} (synthesize the soak; never default to wall-clock).
  *
  * <p><b>The rule.</b> Skip the idle sleep — re-run the tick immediately — only on GENUINE forward
  * progress (our chain tip's block number strictly advanced across the tick: the observable proxy
@@ -53,15 +52,19 @@ final class CatchupCadence {
 
   /**
    * Revert flag: {@code -Dcardano.bean.follow.catchupFastPath=false} restores the unconditional
-   * pre-Piece-D sleep. Cached at class-load, matching every other {@code -Dcardano.bean.*} runtime
-   * flag in this codebase (e.g. {@code MultiPeerFollower#FAIL_OPEN_ENABLED}, {@code
-   * MempoolTxProvider#TRACE}) — set once at JVM launch, never mutated at runtime.
+   * pre-Piece-D sleep. Read PER CALL (A4 of the de-static plan) rather than cached at class-load —
+   * this file's own prior javadoc named the class-load-order hazard that pattern shares with every
+   * other {@code -Dcardano.bean.*} runtime flag in this codebase (most of which are left frozen;
+   * see {@code lode/research/multi-network/system-properties.md}). A per-call read costs one {@code
+   * System.getProperty} lookup per tick, negligible next to the tick's own chain-selection work.
    */
-  private static final boolean FAST_PATH_ENABLED =
-      !"false".equalsIgnoreCase(System.getProperty("cardano.bean.follow.catchupFastPath", "true"));
+  private static boolean fastPathEnabled() {
+    return !"false"
+        .equalsIgnoreCase(System.getProperty("cardano.bean.follow.catchupFastPath", "true"));
+  }
 
   /**
-   * Production entry point — gated by the {@link #FAST_PATH_ENABLED} flag captured at class-load.
+   * Production entry point — gated by {@link #fastPathEnabled()}, read fresh on every call.
    *
    * @param tipBlockNoBeforeTick our chain tip's block number immediately before the tick
    * @param tipBlockNoAfterTick our chain tip's block number immediately after the tick
@@ -80,7 +83,7 @@ final class CatchupCadence {
         tipBlockNoAfterTick,
         bestCandidateBlockNo,
         consecutiveSkipsSoFar,
-        FAST_PATH_ENABLED);
+        fastPathEnabled());
   }
 
   /**

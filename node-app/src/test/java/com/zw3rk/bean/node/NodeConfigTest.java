@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -24,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
 import java.util.List;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
@@ -421,6 +423,49 @@ final class NodeConfigTest {
     }
   }
 
+  // --- A4 (de-static plan): a conflicting second --dns-* value must fail loudly, not silently
+  // no-op. parse()'s System.setProperty only takes effect because it happens to run before
+  // LedgerPeerDiscovery/SystemDnsResolver classload and freeze the same keys — an undocumented
+  // load-order dependency a second parse() (a test harness, or a future multi-network composition
+  // root) used to hit silently. ---
+
+  @AfterEach
+  void clearDnsPropertiesSoTestsCannotLeakIntoEachOther() {
+    System.clearProperty("bean.dns.resolver.threads");
+    System.clearProperty("bean.dns.lookup.timeout.ms");
+    System.clearProperty("bean.dns.nonblocking");
+  }
+
+  @Test
+  void secondParseWithADifferentDnsResolverThreadsValueThrowsNamingBoth() {
+    NodeConfig.parse(new String[] {"--dns-resolver-threads", "4"});
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> NodeConfig.parse(new String[] {"--dns-resolver-threads", "8"}));
+    assertTrue(ex.getMessage().contains("4"), ex.getMessage());
+    assertTrue(ex.getMessage().contains("8"), ex.getMessage());
+  }
+
+  @Test
+  void secondParseWithTheSameDnsResolverThreadsValueDoesNotThrow() {
+    // Re-parsing with the IDENTICAL value (e.g. a config-reload path re-running parse() with an
+    // unchanged argv) must stay silent — only a genuinely DIFFERENT value is a misconfiguration.
+    NodeConfig.parse(new String[] {"--dns-resolver-threads", "4"});
+    assertDoesNotThrow(() -> NodeConfig.parse(new String[] {"--dns-resolver-threads", "4"}));
+  }
+
+  @Test
+  void secondParseWithADifferentDnsTimeoutValueThrowsNamingBoth() {
+    NodeConfig.parse(new String[] {"--dns-timeout-ms", "250"});
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> NodeConfig.parse(new String[] {"--dns-timeout-ms", "500"}));
+    assertTrue(ex.getMessage().contains("250"), ex.getMessage());
+    assertTrue(ex.getMessage().contains("500"), ex.getMessage());
+  }
+
   private static void restoreProp(String key, String saved) {
     if (saved == null) {
       System.clearProperty(key);
@@ -645,8 +690,7 @@ final class NodeConfigTest {
   void realPortFlagsStillParse() {
     // (+) the deployed invocation (node-1: --listen 3000 --metrics-port 12798) is unchanged, and an
     // absent flag still means "off" (0).
-    NodeConfig c =
-        NodeConfig.parse(new String[] {"--listen", "3000", "--metrics-port", "12798"});
+    NodeConfig c = NodeConfig.parse(new String[] {"--listen", "3000", "--metrics-port", "12798"});
     assertEquals(3000, c.listenPort());
     assertEquals(12798, c.metricsPort());
     NodeConfig off = NodeConfig.parse(new String[] {"--network", "preview"});

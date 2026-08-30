@@ -1,0 +1,341 @@
+# System-property audit (A4 of the de-static plan)
+
+Verified against work/plan-a-destatic, base 666e3bfc0, 2026-08-30.
+
+## Methodology
+
+Every `-D` **system property** read in production `src/main` (across all 18 Gradle
+subprojects that have one) whose key starts with `cardano.bean.` or `bean.`. This
+audit does **not** cover:
+
+- `BEAN_*` **environment variables** (`NodeConfig.parseIntEnv`, `isEnvTrue`, and
+  several ad-hoc `System.getenv` reads elsewhere) — a separate mechanism, out of
+  scope for this step.
+- CLI flags parsed by `NodeConfig` into the `NodeConfig` record — those are already
+  an explicit, versioned config surface, not the "hidden global" problem this audit
+  is about.
+
+Exact commands used (adjust the module glob as needed to re-run):
+
+```sh
+# every literal-string property read
+grep -rnE '(System\.getProperty|Boolean\.getBoolean|Long\.getLong|Integer\.getInteger)\(' \
+    --include="*.java" */src/main | grep -E '"(cardano\.bean|bean)\.'
+
+# reads that pass a named String constant instead of an inline literal (must be
+# traced back to the constant's declaration by hand)
+grep -rnE '\.(getProperty|getBoolean|getLong|getInteger)\(\s*[A-Za-z_][A-Za-z0-9_]*\s*[,)]' \
+    --include="*.java" */src/main | grep -v '".*"'
+
+# the config-parser wart this step fixes
+grep -n "System.setProperty" node-app/src/main/java/com/zw3rk/bean/node/NodeConfig.java
+```
+
+**Result: 96 distinct property keys**, at 102 read call sites (75 inline-literal +
+27 read via a named constant, several constants read from more than one call site).
+This is well above the plan's own "~58 + ~14" estimate — that estimate under-counted;
+do not carry either number forward without re-grepping.
+
+### Classification columns
+
+- **Freeze** — when the `-D` is actually consulted:
+  - `FROZEN` — a `private/public static final` field, read exactly once at class
+    load. Setting the property after the owning class has loaded (including via
+    `System.setProperty` at runtime) has **no effect**.
+  - `INSTANCE` — read in a constructor (or an instance-field initializer), so it is
+    fixed for the lifetime of one object but a **new** object picks up a changed
+    property. In a long-lived single-instance object (most of these) this behaves
+    like FROZEN in practice; the distinction matters mainly for tests, which
+    routinely construct a fresh instance per case.
+  - `LIVE` — read fresh on every call via `System.getProperty`/`Boolean.getBoolean`/
+    etc., no caching. A `LIVE (boot-time)` note means the call site happens to run
+    exactly once per process today (inside `FullNodeMain.main()`'s linear
+    composition-root code, or a batch tool's `main()`), so it is *functionally*
+    one-shot despite having no structural reason it must stay that way.
+- **Category** — what the property's correct value is a property OF:
+  - **(i) process-global** — infra/perf/ops knobs whose correct value does not
+    depend on which chain bean is following (thread-pool sizes, HTTP timeouts,
+    output-path overrides, native-library paths).
+  - **(ii) per-network** — the value's *correct* setting is a property of the
+    network (enforcement rollout posture, Leios-only knobs, slot-length-relative
+    windows, mempool sizing relative to a network's real tx volume). These are the
+    rows a real multi-network composition root (A7, not started) would need to key
+    by network rather than read once process-wide.
+  - **(iii) diagnostic/test-only** — RCA dumps, trace toggles, capture/replay tool
+    switches, dev-only verification harnesses. Off by default everywhere; never a
+    live-producer behavioural difference.
+
+Several rows are genuinely arguable between (i) and (ii) (see per-row notes); the
+column records this audit's call, not an unappealable ruling.
+
+---
+
+## consensus
+
+| Property | Site | Freeze | Cat | Note |
+|---|---|---|---|---|
+| `bean.forge.log.decisions` | `ForgeLoop.java:449` (`LOG_DECISIONS_DEFAULT`) | FROZEN | (iii) | default for a `volatile` instance field (`logDecisions`) a caller can flip later; the *default's* source is frozen |
+| `cardano.bean.header.diag` | `HeaderValidator.java:64` (`DIAG`) | FROZEN | (iii) | same key also frozen independently in `PeerHeaderValidator` and `LedgerState` (3 separate FROZEN copies, see below) |
+| `cardano.bean.leios.seat.order` | `LeiosCommittee.java:157` (`SEAT_ORDER`) | FROZEN | (ii) | Leios-only; "resolved once at class load" per its own javadoc |
+| `cardano.bean.leios.recovery.log` | `LeiosVoteTally.java:116` (`LOG_RECOVERY`) | FROZEN | (iii) | "loud by default; off in tests" |
+| `cardano.bean.leios.invalidLogBudget` | `LeiosVoteTally.java:382` (`INVALID_LOG_BUDGET`) | FROZEN | (iii) | log-volume ceiling, pinned by a regression per its own comment |
+| `cardano.bean.sigma.fold.enforce` | `LedgerStateTracker.java:116` (`foldFailureEnforce`) | INSTANCE | (ii) | σ-fold-failure enforcement posture — the textbook "differs by network rollout stage" case |
+| `cardano.bean.tracker.resumediag` | `LedgerStateTracker.java:179` (`RESUME_DIAG`) | FROZEN | (iii) | |
+
+## crypto-ffi-sodium
+
+| Property | Site | Freeze | Cat | Note |
+|---|---|---|---|---|
+| `cardano.bean.libsodium.path` | `SodiumLibrary.java:56` | FROZEN-in-effect | (i) | must resolve before the native library loads; **explicit non-goal**, never touch |
+| `cardano.bean.libblst.path` | `Bls12381.java:119` | FROZEN-in-effect | (i) | same reason |
+| `cardano.bean.libsecp256k1.path` | `NodeDistributionNativeSmokeMain.java:37` (via `requiredLibrary`) | LIVE (tool, once) | (iii) | the distribution-bundle self-check tool, not the live node's own path — no other reader of this key exists |
+
+## ledger-conway
+
+| Property | Site | Freeze | Cat | Note |
+|---|---|---|---|---|
+| `cardano.bean.phase2.capture` | `Phase2Validator.java:461` | LIVE | (iii) | dev capture-directory dump |
+| `cardano.bean.mempool.trace` | `Mempool.java:95`, `MempoolTxMonitor.java:45`, `MempoolTxProvider.java:66` (3 independent FROZEN copies) | FROZEN ×3 | (iii) | on by default (`"true"`); worth noting 3 copies of one flag exist rather than a shared constant |
+| `cardano.bean.mempool.localShedReserve` | `Mempool.java:523` (`localShedReserve`) | INSTANCE | (ii) | mempool sizing, scales with a network's real tx volume/pressure |
+| `cardano.bean.mempool.atCapReject` | `Mempool.java:546` (`atCapReject`) | INSTANCE | (ii) | at-cap admission policy |
+| `cardano.bean.mempool.atCapShedOldest` | `Mempool.java:587` (`atCapShedOldest`) | INSTANCE | (ii) | I6, default off |
+| `cardano.bean.mempool.atCapShedLeafFallback` | `Mempool.java:611` (`atCapShedLeafFallback`) | INSTANCE | (ii) | I8, default off |
+| `cardano.bean.mempool.reval.noop` | `Mempool.java:679` (`revalNoopDetector`) | INSTANCE | (iii) | a "noop detector" — dev diagnostic |
+| `cardano.bean.mempool.reval.shadow` | `Mempool.java:686` (`revalShadowEvery`) | INSTANCE | (iii) | shadow-revalidation sampling, diagnostic |
+| `cardano.bean.phase2.enforce` | `Mempool.java:3495` (`phase2Enforce`, has a `setPhase2Enforce` mutator too) | INSTANCE (mutable) | (ii) | see also the 3 independent `FullNodeMain` reads of the same key below — 4 total readers of one key |
+| `cardano.bean.stake.watchcred` | `LedgerState.java:681` (`WATCH_CRED`, FROZEN) **and** `FullNodeMain.java:1384` (live re-read, same default `""`) | FROZEN + LIVE (2 readers) | (iii) | the LIVE re-read cannot see a value set after `LedgerState` classloads it — dormant inconsistency (nothing calls `setProperty` for this key today, so it is latent, not active) |
+| `cardano.bean.freeze.perpool` | `LedgerState.java:2073` (`PERPOOL_DIAG`) | FROZEN | (iii) | |
+| `cardano.bean.ru.diag` | `LedgerState.java:2081` (`RU_DIAG`) | FROZEN | (iii) | |
+| `cardano.bean.pool.watch` | `LedgerState.java:2088` (`POOL_WATCH`) | FROZEN | (iii) | |
+| `cardano.bean.strict-wire.enforce` | `StrictWireValidation.java` (`ENFORCE_PROPERTY`) | LIVE | (ii) | enforcement rollout posture |
+| `cardano.bean.script-plan.enforce` | `ScriptPurposePlan.java` (`ENFORCE_PROPERTY`) | LIVE | (ii) | enforcement rollout posture |
+
+## network-protocols
+
+| Property | Site | Freeze | Cat | Note |
+|---|---|---|---|---|
+| `cardano.bean.txsub2.ingest.pipeline` | `TxSubmission2Server.java:81` (`PIPELINE_DEFAULT`) | FROZEN | (i) | opt-in perf path, process-wide default |
+| `cardano.bean.txsub2.ingest.response.seconds` | `TxSubmission2Server.java:191` (`IdlePolicy.seconds("response",…)`) | LIVE | (ii) | re-read on **every** `IdlePolicy.defaults()` call, i.e. every inbound connection without an explicit policy — anti-wedge timing tuned to a network's tx-flood profile |
+| `cardano.bean.txsub2.ingest.peerIdle.seconds` | same, `seconds("peerIdle",…)` | LIVE | (ii) | " |
+| `cardano.bean.txsub2.ingest.hardIdle.seconds` | same, `seconds("hardIdle",…)` | LIVE | (ii) | " |
+| `cardano.bean.txsub2.ingest.poll.seconds` | same, `seconds("poll",…)` | LIVE | (ii) | " |
+| `cardano.bean.txsub.trace` | `TxSubmission2Client.java:62` (`TXSUB_TRACE`) | FROZEN | (iii) | on by default |
+| `cardano.bean.txdiffuse.hex` | `TxSubmission2Client.java:72` (`DIFFUSE_HEX`) | FROZEN | (iii) | off by default, verbose hex dump |
+| `bean.dns.resolver.threads` | `LedgerPeerDiscovery.java:52` (`RESOLVER_THREADS`) | FROZEN | (i) | sizes the shared `RESOLVE_POOL` (A6: verified safe, process-wide by design) |
+| `bean.dns.lookup.timeout.ms` | `LedgerPeerDiscovery.java:63` (`PER_LOOKUP_TIMEOUT_MILLIS`), `SystemDnsResolver.java:50` (`DNS_TIMEOUT_MILLIS`), `FullNodeMain.java:1507` (LIVE, boot-time) | FROZEN ×2 + LIVE (boot) | (i) | **this is exactly the NodeConfig `System.setProperty` wart** — `--dns-timeout-ms` writes this key, and only works because `parse()` happens to run before `LedgerPeerDiscovery`/`SystemDnsResolver` classload; see the fix below |
+| `bean.dns.round.timeout.ms` | `LedgerPeerDiscovery.java:67` (`DEFAULT_OVERALL_BUDGET_MILLIS`) | FROZEN | (i) | same wart family (not itself set by `--dns-*`, but frozen the same way) |
+| `bean.dns.nonblocking` | `FullNodeMain.java:1505` (LIVE, boot-time) | LIVE (boot) | (i) | set by `--dns-nonblocking`; read once at composition time so no freeze hazard here |
+
+## node-app
+
+| Property | Site | Freeze | Cat | Note |
+|---|---|---|---|---|
+| `cardano.bean.follow.catchupFastPath` | `CatchupCadence.java:60` (`FAST_PATH_ENABLED`) | **FROZEN (de-frozen in this step)** | (i) | see "Fix 2" below — its own javadoc names the class-load hazard by name |
+| `cardano.bean.header.diag` | `PeerHeaderValidator.java:107` (`DIAG`) | FROZEN | (iii) | independent copy of the consensus-module flag above |
+| `cardano.bean.peer.leadership` | `PeerHeaderValidator.java:167` (`LEADERSHIP_MODE`) | FROZEN | (ii) | leader-stake threshold rollout mode (off/monitor/enforce) |
+| `cardano.bean.peer.leadership.off` | `PeerHeaderValidator.java:169` (same `LEADERSHIP_MODE`) | FROZEN | (ii) | legacy kill-switch, folded into the same resolution |
+| `cardano.bean.chain-extension.enforce` | `FullNodeMain.java:438` | LIVE (boot) | (ii) | enforcement posture override |
+| `cardano.bean.snapshot-roots.enforce` | `FullNodeMain.java:441` | LIVE (boot) | (ii) | " |
+| `cardano.bean.bootstrap-witness.enforce` | `FullNodeMain.java:444` | LIVE (boot) | (ii) | " |
+| `cardano.bean.stake.check` | `FullNodeMain.java:1336` | LIVE (boot) | (iii) | #159 σ-exactness diagnostic, off by default |
+| `bean.dns.nonblocking`, `bean.dns.lookup.timeout.ms` | `FullNodeMain.java:1505,1507` | see network-protocols rows | | |
+| `cardano.bean.ratify.enact` | `FullNodeMain.java:1819` | LIVE (boot) | (ii) | HE-B1 rollout flip, gated on a soak per its own comment |
+| `cardano.bean.leios.closure.stallMillis` | `FullNodeMain.java:2107` (`liveClosureStallMillis`) | LIVE (boot) | (ii) | Leios-only, current active work area (leios-closure-multisource-repair) |
+| `cardano.bean.leios.eb.enforce` | `FullNodeMain.java:2140` | LIVE (boot) | (ii) | Leios-only EB validation gate mode |
+| `cardano.bean.phase2.enforce` | `FullNodeMain.java:3084, 3966` (2 independent LIVE reads, both boot-time, feeding `EnforcementPosture.resolvePhase2Enforce`) | LIVE (boot) ×2 | (ii) | plus the `Mempool` INSTANCE reader above — **4 total readers of this one key** across the codebase; all consistent (same key, same semantics) but worth knowing before touching it |
+| `cardano.bean.replay.parallel` | `FullNodeMain.java:3142` | LIVE (boot) | (i) | serial-vs-parallel from-genesis replay driver, a perf escape hatch |
+| `cardano.bean.follow.staleForkReanchor` | `FullNodeMain.java:4796` | LIVE (boot) | (ii) | Fix 1 rollout mode, gated on the no-relay multi-peer producer path |
+| `cardano.bean.forge.readiness.warnMillis` | `MempoolPruneBlockSink.java:428` (`READINESS_WARN_MILLIS`) | FROZEN | (iii) | an observability warn-threshold, not behaviour-changing |
+| `cardano.bean.follow.stall.millis` | `NodeFollower.java:149` (`followStallMillis()`) | LIVE | (ii) | single-peer follow stall window; slot-time-relative, so network-dependent in principle |
+| `cardano.bean.liveness.window.millis` | `MultiPeerFollower.java:550` (`LIVENESS_STALL_WINDOW_MILLIS`) | FROZEN | (ii) | **one of the "four frozen windows" — explicit non-goal, LEFT ALONE** (see below) |
+| `cardano.bean.delivery.drought.window.millis` | `MultiPeerFollower.java:569` (`STALL_DELIVERY_DROUGHT_MILLIS`) | FROZEN | (ii) | same non-goal group |
+| `cardano.bean.follow.failopen.off` | `MultiPeerFollower.java:675` (`FAIL_OPEN_ENABLED`) | FROZEN | (ii) | same non-goal group |
+| `cardano.bean.forge.partitionVetoConfirmFires` | `MultiPeerFollower.java` (`PARTITION_CONFIRM_FIRES_PROP` → `partitionConfirmFires`) | INSTANCE (resolved once at construction, immutable thereafter per its own javadoc) | (ii) | same non-goal group (the 4th "window" — actually INSTANCE-frozen, not class-load FROZEN; see note under "Left alone" below) |
+| `cardano.bean.mempool.trace` | `MempoolTxMonitor.java:45` | FROZEN | (iii) | independent copy, see ledger-conway |
+| `cardano.bean.nonce.verify.statefile` | `HeaderMonitor.java:292` | INSTANCE | (iii) | the gated nonce-verify diagnostic (memory: "verification oracle") |
+| `cardano.bean.nonce.verify.slot` | `HeaderMonitor.java:293` | INSTANCE | (iii) | " |
+| `cardano.bean.phase2.parallel` | `GenesisReplayMain.java:239` | LIVE (tool) | (iii) | batch replay tool config |
+| `cardano.bean.replay.offheap` | `GenesisReplayMain.java:317` | LIVE (tool) | (iii) | " |
+| `cardano.bean.ratify.explain` | `GenesisStakingReplay.java:92` (`RATIFY_EXPLAIN`) | FROZEN | (iii) | |
+| `cardano.bean.sync.fetch.deadline.millis` | `FromGenesisSync.java:154` | LIVE | (i) | from-genesis catch-up safety timeout |
+| `cardano.bean.sync.header.deadline.millis` | `FromGenesisSync.java:158` | LIVE | (i) | " |
+| `cardano.bean.mempool.trace` | `MempoolTxProvider.java:66` | FROZEN | (iii) | 3rd independent copy |
+| `cardano.bean.mempool.ingest.cap` | `MempoolTxConsumer.java:52` (`defaultCap()`, cached into the constructed instance's field; also independently re-readable via public `configuredCap()` for a coherence check) | INSTANCE (+ LIVE via `configuredCap()`) | (ii) | ingest-flood ceiling, network-tx-volume-dependent |
+| `cardano.bean.mempool.ingest.shedThrough` | `MempoolTxConsumer.java:73` (same dual pattern via `configuredShedThrough()`) | INSTANCE (+ LIVE) | (ii) | " |
+| `cardano.bean.forge.partitionVeto` | `ProducerWiring.java` (`PARTITION_VETO_PROP`) | LIVE | (ii) | producer partition-veto mode |
+| `cardano.bean.mempool.bytes` | `FullNodeMain.java` (`MEMPOOL_BYTES_PROP`) | LIVE (boot) | (ii) | mempool byte-cap override |
+| `cardano.bean.mempool.txcount` | `FullNodeMain.java` (`MEMPOOL_TXCOUNT_PROP`) | LIVE (boot) | (ii) | mempool tx-count-cap override |
+| `cardano.bean.mempool.maxAgeSlots` | `FullNodeMain.java` (`MEMPOOL_MAX_AGE_SLOTS_PROP`) | LIVE (boot) | (ii) | slot-based aging — definitionally network-slot-length-dependent |
+| `cardano.bean.leios.closure.peers` | `LeiosClosureSourceResolver.java` (`CLOSURE_PEERS_PROPERTY`) | LIVE | (ii) | Leios-only |
+| `cardano.bean.leios.eb.park.fallback.millis` | `LeiosParkFallbackTracker.java` (`FALLBACK_WINDOW_PROPERTY`) | LIVE | (ii) | Leios-only |
+| `cardano.bean.forge.protocol-major` | `ForgeServeMain.java` (`FORGE_PROTOCOL_MAJOR_PROP`) | LIVE | (ii) | **must equal the network's enacted protocol major** (see its own javadoc) — the clearest (ii) in the whole audit. Superseded for the real node by `NodeConfig`'s `--producer-protocol-major` CLI arg; this raw `-D` remains the standalone `forge-serve` dev-tool's own path |
+| `cardano.bean.forge.scheduleBuildThreads` | `LeadershipSchedule.java` (`THREADS_PROP`) | LIVE | (i) | thread-pool sizing, a machine property not a chain property |
+
+## node-diagnostics
+
+| Property | Site | Freeze | Cat | Note |
+|---|---|---|---|---|
+| `cardano.bean.ledger.checkpoint` | `LedgerCheckpointResume.java:100` (`mode()`) | LIVE | (iii) | diagnostics-package feature, opt-in |
+| `cardano.bean.ledger.checkpoint.trust` | same, `mode()` | LIVE | (iii) | " |
+
+## node-diffusion
+
+| Property | Site | Freeze | Cat | Note |
+|---|---|---|---|---|
+| `bean.relayAuth.minCounter` | `RelayAuth.java:114` (`configuredMinCounter()`; also has a `BEAN_RELAY_AUTH_MIN_COUNTER` env fallback) | LIVE | (ii) | relay-auth cert policy, plausibly network-scoped (different networks, different trusted certs) |
+| `bean.relayAuth.revokedAuthVKeys` | `RelayAuth.java:122` (`configuredRevokedAuthVKeys()`; env fallback `BEAN_RELAY_AUTH_REVOKED_VKEYS`) | LIVE | (ii) | " |
+| `bean.relay.blockPush` | `RelayBlockPush.java:156` (`enabled()`; env fallback `BEAN_RELAY_BLOCK_PUSH`) | LIVE | (i) | SW-2 rollout flag, lockstep-deploy discipline, not network-specific in intent |
+| `bean.diffusion.csv` | `DiffusionTracker.java` (`DIFFUSION_CSV_PROPERTY`) | LIVE (once, at `DiffusionTracker` construction) | (i) | path override; `MetricsCsvPath` already auto-scopes the *default* path by network, so the override itself is a pure ops escape hatch |
+
+## node-observability-api
+
+| Property | Site | Freeze | Cat | Note |
+|---|---|---|---|---|
+| `cardano.bean.log.debug` | `BeanConsoleLogger.java:45` (`DEBUG`) | FROZEN | (iii) | |
+
+## plutus-uplc
+
+| Property | Site | Freeze | Cat | Note |
+|---|---|---|---|---|
+| `cardano.bean.rca.bsdump` | `BuiltinCostModel.java:126` | LIVE | (iii) | **hot-path re-read** — checked on every `EQUALS_BYTESTRING`/`LESS_THAN_EQUALS_BYTESTRING` builtin call in the CEK evaluator, not just at startup; harmless (off by default, RCA-only) but worth knowing before assuming "diagnostic ⇒ free" |
+| `cardano.bean.cek.tally` | `CostModel.java:107` (tally map field init) | INSTANCE | (iii) | per-category CEK budget diagnostic |
+| `cardano.bean.cek.trace` | `CekMachine.java:635` (`TRACE`) | FROZEN | (iii) | |
+
+## storage
+
+| Property | Site | Freeze | Cat | Note |
+|---|---|---|---|---|
+| `cardano.bean.utxorun.skipSortCheck` | `UtxoRun.java:97` (`SKIP_SORT_CHECK`) | FROZEN | (i) | off by default; only meaningful on the huge from-genesis analytics index, a deployment-shape choice not a network one |
+
+## node-app: Mithril bootstrap (dynamic-key helpers)
+
+Both helpers below are `private static long longProp(String key, long fallback)` reading
+the literal key **at each call site**, invoked from `MithrilAggregatorClient`'s
+constructor-time field initializers and `MithrilArchive.ExtractLimits.defaults()`
+respectively — i.e. one read per `MithrilAggregatorClient`/snapshot-extract call,
+not class-load-frozen, but not a hot path either (Mithril bootstrap runs once per
+`make snapshot`/startup, not per block).
+
+| Property | Freeze | Cat |
+|---|---|---|
+| `cardano.bean.mithril.http.connectTimeoutSeconds` | LIVE (once, per client construction) | (i) |
+| `cardano.bean.mithril.http.metaTimeoutSeconds` | " | (i) |
+| `cardano.bean.mithril.http.archiveResponseTimeoutSeconds` | " | (i) |
+| `cardano.bean.mithril.http.metaMaxBytes` | " | (i) |
+| `cardano.bean.mithril.http.maxRedirects` | " | (i) |
+| `cardano.bean.mithril.extract.maxTotalBytes` | " | (i) |
+| `cardano.bean.mithril.extract.maxEntryBytes` | " | (i) |
+| `cardano.bean.mithril.extract.maxEntries` | " | (i) |
+| `cardano.bean.mithril.extract.maxRatio` | " | (i) |
+| `cardano.bean.mithril.extract.ratioFloorBytes` | " | (i) |
+
+All ten are zip-bomb/timeout safety ceilings for the Mithril snapshot download —
+generic ops safety knobs, not chain-content-dependent, hence (i).
+
+## node-app: forge/telemetry CSV path overrides
+
+All resolved through `MetricsCsvPath.fromProperty(key, network, baseFilename)`,
+which already **auto-scopes the default path by network** (`forge-metrics.csv` →
+`forge-metrics-preview.csv`) — the property itself is only the *override*, read
+once per call site (each a one-shot path-resolution, not a hot path).
+
+| Property | Owner | Freeze | Cat |
+|---|---|---|---|
+| `bean.forge.csv` | `ProducerService.FORGE_CSV_PROPERTY` | LIVE (once) | (i) |
+| `bean.ledslot.csv` | `ProducerService.LED_SLOT_CSV_PROPERTY` | LIVE (once) | (i) |
+| `bean.diffusion.csv` | `DiffusionTracker.DIFFUSION_CSV_PROPERTY` | LIVE (once) | (i) |
+| `bean.forge.adoption.ledger.csv` | `ForgeAdoptionLedger.ADOPTION_LEDGER_CSV_PROPERTY` | LIVE (once) | (i) |
+| `bean.leios.vote.ledger.csv` | `LeiosVoteLedger.VOTE_LEDGER_CSV_PROPERTY` | LIVE (once) | (i) |
+
+(`bean.diffusion.csv` listed once here and once under node-diffusion — same key,
+consolidated.)
+
+---
+
+## Fix 1: the config-parser-mutates-globals wart (`NodeConfig` `--dns-*`)
+
+`NodeConfig.parse()` (`node-app/src/main/java/com/zw3rk/bean/node/NodeConfig.java`)
+has three cases that call `System.setProperty` directly:
+
+```java
+case "--dns-resolver-threads" -> System.setProperty("bean.dns.resolver.threads", args[++i]);
+case "--dns-timeout-ms" -> System.setProperty("bean.dns.lookup.timeout.ms", args[++i]);
+case "--dns-nonblocking" -> System.setProperty("bean.dns.nonblocking", "true");
+```
+
+This only works because `parse()` happens to run, in every real invocation, before
+`LedgerPeerDiscovery`/`SystemDnsResolver` classload and freeze `bean.dns.resolver.threads`/
+`bean.dns.lookup.timeout.ms` into `static final` fields — an **undocumented load-order
+dependency**. A second `parse()` call in the same JVM (which nothing in production does
+today, but which a test harness or a future multi-network composition root plausibly
+would) silently no-ops: the classes are already loaded, the statics are already frozen,
+and the new `--dns-*` value is accepted by `parse()` without error yet has zero effect.
+
+**Fix**: before each `setProperty`, if the key is already set to a **different**
+value, throw `IllegalArgumentException` naming both values — turning a silent
+misconfiguration into a loud startup error, without changing behaviour for every
+call site that (as today) only ever calls `parse()` once. See
+`node-app/src/main/java/com/zw3rk/bean/node/NodeConfig.java` and
+`NodeConfigTest` for the TDD test (`@AfterEach` clears the three keys so test order
+cannot leak a value across cases).
+
+## Fix 2: de-freezing `CatchupCadence.FAST_PATH_ENABLED`
+
+`node-app/src/main/java/com/zw3rk/bean/node/CatchupCadence.java`'s own javadoc
+already names the hazard: *"Cached at class-load, matching every other
+`-Dcardano.bean.*` runtime flag in this codebase … set once at JVM launch, never
+mutated at runtime."* Converted the `private static final boolean FAST_PATH_ENABLED`
+to a `private static boolean fastPathEnabled()` method reading the property on every
+call — the one flag this step de-freezes, per the plan's explicit scope. See
+`CatchupCadenceTest` for the TDD test (set the property mid-test, assert the new
+value is honoured without a class reload — impossible with the old `static final`).
+
+---
+
+## Left alone (explicit non-goals — do NOT touch in a later step without re-reading this doc)
+
+- **Crypto library paths** (`cardano.bean.libsodium.path`, `cardano.bean.libblst.path`):
+  must freeze before the native library loads. De-freezing either is not just
+  unnecessary, it is actively wrong — the native handle cannot be swapped once
+  `System.load` has run.
+- **Every (iii) diagnostic/test-only row above**: RCA dumps, trace flags, capture
+  tools, the nonce-verify harness, the ledger-checkpoint diagnostics feature. None
+  of these are on a live-producer path in their default (off) state, and none
+  benefit from being made instance-scoped for a hypothetical future multi-network
+  process — a diagnostic you turn on, you turn on for the whole process.
+- **`MultiPeerFollower`'s four tuning knobs** (`LIVENESS_STALL_WINDOW_MILLIS`,
+  `STALL_DELIVERY_DROUGHT_MILLIS`, `FAIL_OPEN_ENABLED`, and
+  `partitionConfirmFires`/`PARTITION_CONFIRM_FIRES_PROP`): touching the
+  conviction/fail-open windows on a live producer is a liveness risk for zero
+  present value (single-network JVM, no caller needs per-instance values today).
+  Note for whoever eventually revisits this: the first three are true `static
+  final` class-load FROZEN; `partitionConfirmFires` is actually resolved once
+  **per `MultiPeerFollower` instance** at construction (`INSTANCE`, not
+  class-load `FROZEN`) — its own javadoc already says so ("resolved once … at
+  construction (immutable thereafter)"). The plan's "four frozen windows" phrase
+  is accurate in spirit (all four are effectively fixed for the process's one
+  long-lived follower instance) but not literally uniform in mechanism; don't
+  assume a class-load freeze exists for `partitionConfirmFires` if a later step
+  ever needs to reason about it precisely.
+- **(ii)-class properties are NOT migrated into `NodeConfig`** in this step. That
+  is a real ops-interface change (a new CLI surface, changed deployment scripts)
+  and explicitly out of scope for A4.
+- **No property key is renamed or removed.** Live deployment scripts set several
+  of these (`bean.forge.csv`, `bean.dns.*`, the `*.enforce` family, etc.) by name.
+
+## Open questions this audit surfaces (not resolved here)
+
+- `cardano.bean.phase2.enforce` has **4 independent readers** (`Mempool` instance
+  field + 2 `FullNodeMain` boot-time reads + this doc's own cross-reference) that
+  all happen to agree today. A future refactor consolidating them should verify
+  all 4 call sites first — that is exactly the kind of silent-drift risk this
+  audit exists to name.
+- `cardano.bean.mempool.trace` and `cardano.bean.header.diag` are each frozen
+  **independently in 3 (resp. 2–3) separate classes** rather than through one
+  shared constant. Harmless today (same default, same semantics) but a future
+  edit to one copy's default would silently diverge from its siblings.
+- `cardano.bean.stake.watchcred` has one `FROZEN` reader (`LedgerState`) and one
+  `LIVE` reader (`FullNodeMain`) of the *same key* — currently dormant (nothing
+  sets it at runtime) but structurally the same class of bug Fix 1 makes loud for
+  the `--dns-*` case. Not fixed here (out of the plan's explicit A4 scope: only
+  the `--dns-*` `NodeConfig` wart and the one `CatchupCadence` de-freeze).

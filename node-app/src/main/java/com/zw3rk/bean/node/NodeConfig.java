@@ -552,9 +552,9 @@ public record NodeConfig(
         // while
         // parsing argv, so they take effect before those classes load (equivalent to -D on the
         // JVM).
-        case "--dns-resolver-threads" -> System.setProperty("bean.dns.resolver.threads", args[++i]);
-        case "--dns-timeout-ms" -> System.setProperty("bean.dns.lookup.timeout.ms", args[++i]);
-        case "--dns-nonblocking" -> System.setProperty("bean.dns.nonblocking", "true");
+        case "--dns-resolver-threads" -> setPropertyOnce("bean.dns.resolver.threads", args[++i]);
+        case "--dns-timeout-ms" -> setPropertyOnce("bean.dns.lookup.timeout.ms", args[++i]);
+        case "--dns-nonblocking" -> setPropertyOnce("bean.dns.nonblocking", "true");
         case "--db-dir" -> dbDir = Path.of(args[++i]);
         case "--leios-produce" -> leiosProduce = true;
         case "--leios-wire" -> leiosWire = LeiosWire.valueOf(args[++i].trim().toUpperCase());
@@ -673,6 +673,32 @@ public record NodeConfig(
   }
 
   /**
+   * A4 (de-static plan): the {@code --dns-*} cases below write a system property so
+   * LedgerPeerDiscovery/SystemDnsResolver — which read it into a {@code static final} at class load
+   * — pick it up. That only works because {@code parse()} happens to run first; an undocumented
+   * load-order dependency that used to silently no-op on a second {@code parse()} in the same JVM
+   * (a test harness, or a future multi-network composition root calling {@code parse()} more than
+   * once): the classes were already loaded, the statics already frozen, and the new value was
+   * accepted here yet had zero effect. A repeated call with the SAME value is a harmless idempotent
+   * re-parse; a DIFFERENT value is a genuine misconfiguration and must fail loudly instead of being
+   * silently ignored.
+   */
+  private static void setPropertyOnce(String key, String value) {
+    String existing = System.getProperty(key);
+    if (existing != null && !existing.equals(value)) {
+      throw new IllegalArgumentException(
+          "system property "
+              + key
+              + " is already set to \""
+              + existing
+              + "\" — cannot also set it to \""
+              + value
+              + "\" (parse() was called twice with conflicting --dns-* flags in this JVM)");
+    }
+    System.setProperty(key, value);
+  }
+
+  /**
    * Parse an integer env value, falling back to {@code dflt} when unset/blank. A <b>malformed</b>
    * value FAILS LOUDLY (A-MED-20) — it used to be swallowed to {@code dflt} with no log and no
    * throw, while the identical CLI flag threw from {@code Integer.parseInt}. That silence degraded
@@ -765,8 +791,7 @@ public record NodeConfig(
    */
   static int requireRange(String name, int value, int min, int max) {
     if (value < min || value > max) {
-      throw new IllegalArgumentException(
-          name + ": expected " + min + "…" + max + ", got " + value);
+      throw new IllegalArgumentException(name + ": expected " + min + "…" + max + ", got " + value);
     }
     return value;
   }
@@ -774,8 +799,7 @@ public record NodeConfig(
   /** {@link #requireRange(String, int, int, int)} for the {@code long}-valued knobs. */
   static long requireRange(String name, long value, long min, long max) {
     if (value < min || value > max) {
-      throw new IllegalArgumentException(
-          name + ": expected " + min + "…" + max + ", got " + value);
+      throw new IllegalArgumentException(name + ": expected " + min + "…" + max + ", got " + value);
     }
     return value;
   }
