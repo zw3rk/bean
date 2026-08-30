@@ -42,7 +42,11 @@ public final class LiveMetrics implements AutoCloseable {
 
   private static final int MAX_PENDING = 8192; // cap unmatched Noticed/Fetched (reorgs never adopt)
 
+  /** Accept every network — today's single-network behaviour, and the 1-arg ctor's default. */
+  private static final long ACCEPT_ALL_MAGIC = -1L;
+
   private final int window;
+  private final long magicFilter;
   private final Map<String, Instant> noticedAt = boundedMap();
   private final Map<String, Instant> fetchedAt = boundedMap();
   private final ArrayDeque<Long> noticedToAdoptedNs = new ArrayDeque<>();
@@ -53,7 +57,19 @@ public final class LiveMetrics implements AutoCloseable {
   private RecordingStream stream;
 
   public LiveMetrics(int window) {
+    this(window, ACCEPT_ALL_MAGIC);
+  }
+
+  /**
+   * A5 of the de-static plan: as above, but only aggregating {@code bean.block.*} events whose
+   * {@code networkMagic} field equals {@code magicFilter} — {@link #ACCEPT_ALL_MAGIC} accepts every
+   * network (the 1-arg ctor's behaviour, unchanged). Lets a caller run one JFR consumer per
+   * co-resident network without cross-attributing counts, without requiring the JFR recording
+   * itself to be network-scoped.
+   */
+  public LiveMetrics(int window, long magicFilter) {
     this.window = Math.max(1, window);
+    this.magicFilter = magicFilter;
   }
 
   private static Map<String, Instant> boundedMap() {
@@ -100,8 +116,25 @@ public final class LiveMetrics implements AutoCloseable {
     }
   }
 
+  /**
+   * The pure filter decision (A5 of the de-static plan): whether an event whose {@code
+   * networkMagic} field is {@code hasField} (present) and reads {@code eventMagic} should be
+   * aggregated under {@code magicFilter}. {@link #ACCEPT_ALL_MAGIC} always accepts. A MISSING field
+   * always accepts too (fail-open) — an older JFR recording, or an event family this feature never
+   * covers, must never be silently dropped by a filter it cannot possibly satisfy. Package-private
+   * and static so the truth table is unit-testable without any JFR plumbing.
+   */
+  static boolean accepts(long magicFilter, boolean hasField, long eventMagic) {
+    return magicFilter == ACCEPT_ALL_MAGIC || !hasField || eventMagic == magicFilter;
+  }
+
   /** Dispatch one recorded {@code bean.block.*} event into the aggregator. */
   public synchronized void accept(RecordedEvent e) {
+    boolean hasNetworkMagic = e.hasField("networkMagic");
+    long eventMagic = hasNetworkMagic ? e.getLong("networkMagic") : magicFilter;
+    if (!accepts(magicFilter, hasNetworkMagic, eventMagic)) {
+      return;
+    }
     String name = e.getEventType().getName();
     if (name.equals(BeanEventNames.BLOCK_NOTICED)) {
       onNoticed(e.getString("blockHash"), e.getStartTime());

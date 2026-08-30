@@ -718,6 +718,7 @@ public final class NodeFollower {
                       fetchActiveSince,
                       () ->
                           flushBatch(
+                              networkMagic,
                               chainDb,
                               blockFetch,
                               batch,
@@ -757,6 +758,7 @@ public final class NodeFollower {
                         fetchActiveSince,
                         () ->
                             flushBatch(
+                                networkMagic,
                                 chainDb,
                                 blockFetch,
                                 batch,
@@ -775,7 +777,9 @@ public final class NodeFollower {
               received = header.blockNo();
               batch.add(new BufferedHeader(rollForward, header));
               emitNoticed(
-                  header, rollForward.header().length); // bean.block.Noticed (live timeline)
+                  networkMagic,
+                  header,
+                  rollForward.header().length); // bean.block.Noticed (live timeline)
               // PERF-1: flush the moment this header reaches the peer's advertised tip, not on the
               // NEXT reply. At the live edge there is no batching benefit, and deferring the fetch
               // to
@@ -792,6 +796,7 @@ public final class NodeFollower {
                         fetchActiveSince,
                         () ->
                             flushBatch(
+                                networkMagic,
                                 chainDb,
                                 blockFetch,
                                 batch,
@@ -860,6 +865,7 @@ public final class NodeFollower {
                       fetchActiveSince,
                       () ->
                           flushBatch(
+                              networkMagic,
                               chainDb,
                               blockFetch,
                               batch,
@@ -1050,6 +1056,9 @@ public final class NodeFollower {
    * reconnects and re-fetches (cheap, post keep-alive + resume-from-live-point).
    */
   private static int flushBatch(
+      // A5 of the de-static plan: the dimension the JFR bean.block.* events emitted below are
+      // attributed to (see BlockEvents.networkMagic).
+      long networkMagic,
       ChainDb chainDb,
       BlockFetchClient blockFetch,
       List<BufferedHeader> batch,
@@ -1076,7 +1085,8 @@ public final class NodeFollower {
     Point from = batch.get(0).point();
     Point to = batch.get(batch.size() - 1).point();
     for (BufferedHeader bh : batch) {
-      emitRequested(bh.header()); // bean.block.Requested (one per block in the fetched run)
+      emitRequested(
+          networkMagic, bh.header()); // bean.block.Requested (one per block in the fetched run)
     }
     List<DecodedBlock> decoded = null;
     RuntimeException lastError = null;
@@ -1099,7 +1109,7 @@ public final class NodeFollower {
       for (int i = 0; i < batch.size() && clean; i++) {
         BufferedHeader bh = batch.get(i);
         try {
-          out.add(validateFetchedBlock(blocks.get(i), bh.header(), bh.point()));
+          out.add(validateFetchedBlock(networkMagic, blocks.get(i), bh.header(), bh.point()));
         } catch (RuntimeException corrupt) {
           lastError = corrupt; // a corrupt block in the run — re-fetch the whole range
           badPoint = bh.point();
@@ -1156,6 +1166,7 @@ public final class NodeFollower {
                 ? () -> {}
                 : () -> headerMonitor.check(hdr)); // CONS-1, after stateless context
         adoptDecodedBlock(
+            networkMagic,
             chainDb,
             ledger,
             mempool,
@@ -1187,7 +1198,7 @@ public final class NodeFollower {
             mempool.setCurrentSlot(hdr.slot());
             mempool.revalidate();
           }
-          emitAdopted(hdr);
+          emitAdopted(networkMagic, hdr);
           // #168 (LX2): the reorg made this network block canonical — observe its header format
           // too.
           // A-MED-14: it also rolled OUR blocks (the private fork this reorg escapes) off the
@@ -1319,8 +1330,31 @@ public final class NodeFollower {
    * ns8-wrapped chain-sync header on the live path (served downstream verbatim). Public so the
    * replay benchmark can drive adoption from a corpus with no network (the rule-0 measurement
    * harness, lode/plan/sync-measurement-harness.md).
+   *
+   * <p>A5 of the de-static plan: attributes the emitted JFR events to network magic {@code 0}
+   * (unattributed) — every existing caller of this overload (tests, and the pre-A5 shape of this
+   * method) has no network in scope. The live follow path uses the 8-arg overload below, which
+   * knows its own magic.
    */
   public static void adoptDecodedBlock(
+      ChainDb chainDb,
+      BlockSink ledger,
+      Mempool mempool,
+      BlockValidator blockValidator,
+      byte[] storedHeaderBytes,
+      DecodedBlock decoded,
+      StageTimer timer) {
+    adoptDecodedBlock(
+        0L, chainDb, ledger, mempool, blockValidator, storedHeaderBytes, decoded, timer);
+  }
+
+  /**
+   * As above, attributing the emitted {@code bean.block.Validated}/{@code bean.block.Adopted}
+   * events to {@code networkMagic} (A5 of the de-static plan; see {@link
+   * com.zw3rk.bean.node.perf.jfr.BlockEvents#networkMagic}).
+   */
+  public static void adoptDecodedBlock(
+      long networkMagic,
       ChainDb chainDb,
       BlockSink ledger,
       Mempool mempool,
@@ -1343,7 +1377,7 @@ public final class NodeFollower {
           () -> {
             blockValidator.check(slot, body);
           });
-      emitValidated(header); // bean.block.Validated (CONS-2 ran)
+      emitValidated(networkMagic, header); // bean.block.Validated (CONS-2 ran)
     }
     // Store the BARE cardanoBlock arm — view.raw() still carries BlockFetch's #6.24(...) wrapper,
     // and
@@ -1375,58 +1409,64 @@ public final class NodeFollower {
             mempool.revalidate();
           });
     }
-    emitAdopted(header); // bean.block.Adopted (adoption pipeline complete for this block)
+    // bean.block.Adopted (adoption pipeline complete for this block)
+    emitAdopted(networkMagic, header);
   }
 
   // --- bean.block.* JFR emission (live-performance framework A3). Each guards on
   // shouldCommit() so it is a cheap volatile read (no field writes, no String alloc) when no
   // recording is active — the §9 no-recording invariant. Announced (downstream serving) is wired
   // separately with the cluster work (D10), where the serving path's module placement is settled.
-  private static void emitNoticed(BlockHeader header, int headerBytes) {
+  private static void emitNoticed(long networkMagic, BlockHeader header, int headerBytes) {
     BlockEvents.Noticed ev = new BlockEvents.Noticed();
     if (ev.shouldCommit()) {
       ev.blockHash = java.util.HexFormat.of().formatHex(header.headerHash());
       ev.slot = header.slot();
       ev.blockNo = header.blockNo();
       ev.headerBytes = headerBytes;
+      ev.networkMagic = networkMagic;
       ev.commit();
     }
   }
 
-  private static void emitRequested(BlockHeader header) {
+  private static void emitRequested(long networkMagic, BlockHeader header) {
     BlockEvents.Requested ev = new BlockEvents.Requested();
     if (ev.shouldCommit()) {
       ev.blockHash = java.util.HexFormat.of().formatHex(header.headerHash());
       ev.slot = header.slot();
+      ev.networkMagic = networkMagic;
       ev.commit();
     }
   }
 
-  private static void emitFetched(BlockView view, int blockBytes) {
+  private static void emitFetched(long networkMagic, BlockView view, int blockBytes) {
     BlockEvents.Fetched ev = new BlockEvents.Fetched();
     if (ev.shouldCommit()) {
       ev.blockHash = java.util.HexFormat.of().formatHex(view.headerHash());
       ev.slot = view.header().slot();
       ev.blockBytes = blockBytes;
+      ev.networkMagic = networkMagic;
       ev.commit();
     }
   }
 
-  private static void emitValidated(BlockHeader header) {
+  private static void emitValidated(long networkMagic, BlockHeader header) {
     BlockEvents.Validated ev = new BlockEvents.Validated();
     if (ev.shouldCommit()) {
       ev.blockHash = java.util.HexFormat.of().formatHex(header.headerHash());
       ev.validateMode = "check";
+      ev.networkMagic = networkMagic;
       ev.commit();
     }
   }
 
-  private static void emitAdopted(BlockHeader header) {
+  private static void emitAdopted(long networkMagic, BlockHeader header) {
     BlockEvents.Adopted ev = new BlockEvents.Adopted();
     if (ev.shouldCommit()) {
       ev.blockHash = java.util.HexFormat.of().formatHex(header.headerHash());
       ev.slot = header.slot();
       ev.blockNo = header.blockNo();
+      ev.networkMagic = networkMagic;
       ev.commit();
     }
   }
@@ -1513,28 +1553,43 @@ public final class NodeFollower {
               + "\n"
               + view.bodyHashDiagnostics());
     }
-    return decodedVerifiedFetchedBlock(view, raw.length, strictWireEnforce);
+    // A5 of the de-static plan: 0 = unattributed. This overload is the test/config seam only (no
+    // production caller), so no network is ever meaningfully in scope here.
+    return decodedVerifiedFetchedBlock(0L, view, raw.length, strictWireEnforce);
   }
 
   static DecodedBlock validateFetchedBlock(byte[] raw, BlockHeader expectedHeader, Point point) {
-    FetchedBlockVerifier.VerifiedBlock verified =
-        FetchedBlockVerifier.verify(raw, expectedHeader, point);
-    return decodedVerifiedFetchedBlock(verified.view(), raw.length);
+    // A5 of the de-static plan: 0 = unattributed. Every existing caller of this overload (tests)
+    // has no network in scope; the live follow path (flushBatch) uses the 4-arg overload below.
+    return validateFetchedBlock(0L, raw, expectedHeader, point);
   }
 
-  private static DecodedBlock decodedVerifiedFetchedBlock(BlockView view, int fetchedBytes) {
-    return decodedVerifiedFetchedBlock(
-        view, fetchedBytes, StrictWireValidation.enforcementConfigured());
+  /**
+   * As above, attributing the {@code bean.block.Fetched} event to {@code networkMagic} (A5 of the
+   * de-static plan).
+   */
+  static DecodedBlock validateFetchedBlock(
+      long networkMagic, byte[] raw, BlockHeader expectedHeader, Point point) {
+    FetchedBlockVerifier.VerifiedBlock verified =
+        FetchedBlockVerifier.verify(raw, expectedHeader, point);
+    return decodedVerifiedFetchedBlock(networkMagic, verified.view(), raw.length);
   }
 
   private static DecodedBlock decodedVerifiedFetchedBlock(
-      BlockView view, int fetchedBytes, boolean strictWireEnforce) {
+      long networkMagic, BlockView view, int fetchedBytes) {
+    return decodedVerifiedFetchedBlock(
+        networkMagic, view, fetchedBytes, StrictWireValidation.enforcementConfigured());
+  }
+
+  private static DecodedBlock decodedVerifiedFetchedBlock(
+      long networkMagic, BlockView view, int fetchedBytes, boolean strictWireEnforce) {
     // Decode the transaction-bearing body — a Conway block, a legacy segregated Leios ranking block
     // (first four segwit segments), or a CIP-176 non-segregated Dijkstra body (a single block_body
     // element). ConwayShapedBody dispatches on the shape so a non-segregated body no longer throws
     // IndexOutOfBounds here (task #184).
     ConwayBlockBody body = ConwayShapedBody.of(view, strictWireEnforce);
-    emitFetched(view, fetchedBytes); // bean.block.Fetched (bytes received + integrity-checked)
+    // bean.block.Fetched (bytes received + integrity-checked)
+    emitFetched(networkMagic, view, fetchedBytes);
     return new DecodedBlock(view, body);
   }
 

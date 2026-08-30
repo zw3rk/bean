@@ -84,6 +84,81 @@ final class BlockLifecycleEventsTest {
         "Fetched is emitted before Adopted (timeline order)");
   }
 
+  /**
+   * A5 of the de-static plan: the magic-aware overloads — the ones the live follow path
+   * (NodeFollower.flushBatch) actually calls — must attribute their emitted events to the caller's
+   * network, not leave {@code networkMagic} at the Java default (indistinguishable from a
+   * deliberate "unattributed" 0).
+   */
+  @Test
+  void networkMagicPropagatesThroughTheMagicAwareOverloads(@TempDir Path dir) throws Exception {
+    byte[] header =
+        BlockFixtures.conwayHeader(7, 4, BlockFixtures.bodyHashOf(BlockFixtures.EMPTY_BODY));
+    byte[] raw = BlockFixtures.conwayBlock(header, BlockFixtures.EMPTY_BODY);
+    BlockView view = BlockView.decode(raw);
+    Point point = Point.at(view.header().slot(), view.headerHash());
+    long previewMagic = 2L;
+
+    Path jfr = Files.createTempFile("bean-a5", ".jfr");
+    List<RecordedEvent> evs;
+    try (Recording r = new Recording();
+        ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160)) {
+      r.enable(BeanEventNames.BLOCK_FETCHED);
+      r.enable(BeanEventNames.BLOCK_ADOPTED);
+      r.start();
+      NodeFollower.DecodedBlock decoded =
+          NodeFollower.validateFetchedBlock(previewMagic, raw, view.header(), point);
+      NodeFollower.adoptDecodedBlock(
+          previewMagic, chainDb, null, null, null, header, decoded, StageTimer.NOOP);
+      r.stop();
+      r.dump(jfr);
+      evs = RecordingFile.readAllEvents(jfr);
+    } finally {
+      Files.deleteIfExists(jfr);
+    }
+
+    RecordedEvent fetched = find(evs, BeanEventNames.BLOCK_FETCHED);
+    RecordedEvent adopted = find(evs, BeanEventNames.BLOCK_ADOPTED);
+    assertEquals(
+        previewMagic, fetched.getLong("networkMagic"), "Fetched carries the caller's magic");
+    assertEquals(
+        previewMagic, adopted.getLong("networkMagic"), "Adopted carries the caller's magic");
+  }
+
+  /**
+   * Negative: the pre-A5 overloads (every existing caller — tests, and the offline replay bench)
+   * must stay at 0 (unattributed), never silently pick up some other value.
+   */
+  @Test
+  void theNoMagicOverloadsStayUnattributed(@TempDir Path dir) throws Exception {
+    byte[] header =
+        BlockFixtures.conwayHeader(7, 4, BlockFixtures.bodyHashOf(BlockFixtures.EMPTY_BODY));
+    byte[] raw = BlockFixtures.conwayBlock(header, BlockFixtures.EMPTY_BODY);
+    BlockView view = BlockView.decode(raw);
+    byte[] expectedHash = view.headerHash();
+    Point point = Point.at(view.header().slot(), expectedHash);
+
+    Path jfr = Files.createTempFile("bean-a5-unattributed", ".jfr");
+    List<RecordedEvent> evs;
+    try (Recording r = new Recording();
+        ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160)) {
+      r.enable(BeanEventNames.BLOCK_FETCHED);
+      r.enable(BeanEventNames.BLOCK_ADOPTED);
+      r.start();
+      NodeFollower.DecodedBlock decoded =
+          NodeFollower.validateFetchedBlock(raw, expectedHash, point);
+      NodeFollower.adoptDecodedBlock(chainDb, null, null, null, header, decoded, StageTimer.NOOP);
+      r.stop();
+      r.dump(jfr);
+      evs = RecordingFile.readAllEvents(jfr);
+    } finally {
+      Files.deleteIfExists(jfr);
+    }
+
+    assertEquals(0L, find(evs, BeanEventNames.BLOCK_FETCHED).getLong("networkMagic"));
+    assertEquals(0L, find(evs, BeanEventNames.BLOCK_ADOPTED).getLong("networkMagic"));
+  }
+
   private static RecordedEvent find(List<RecordedEvent> evs, String name) {
     return evs.stream()
         .filter(e -> e.getEventType().getName().equals(name))

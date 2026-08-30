@@ -55,6 +55,9 @@ public final class BlockEvents {
 
     @Label("Header Bytes")
     public int headerBytes;
+
+    @Label("Network Magic")
+    public long networkMagic;
   }
 
   /** A block body was requested via BlockFetch. */
@@ -68,6 +71,9 @@ public final class BlockEvents {
 
     @Label("Slot")
     public long slot;
+
+    @Label("Network Magic")
+    public long networkMagic;
   }
 
   /** A block body's bytes arrived via BlockFetch. */
@@ -84,6 +90,9 @@ public final class BlockEvents {
 
     @Label("Block Bytes")
     public int blockBytes;
+
+    @Label("Network Magic")
+    public long networkMagic;
   }
 
   /** A block passed (or was monitored through) CONS-1 / phase-1 validation. */
@@ -106,6 +115,9 @@ public final class BlockEvents {
 
     @Label("Apply Nanos")
     public long applyNanos;
+
+    @Label("Network Magic")
+    public long networkMagic;
   }
 
   /** A block was persisted and applied — adopted onto our chain. */
@@ -125,6 +137,9 @@ public final class BlockEvents {
 
     @Label("Tip Delta Slots")
     public long tipDeltaSlots;
+
+    @Label("Network Magic")
+    public long networkMagic;
   }
 
   /** A block (its header) was announced to a downstream peer. */
@@ -138,5 +153,8 @@ public final class BlockEvents {
 
     @Label("Peer")
     public String peer;
+
+    @Label("Network Magic")
+    public long networkMagic;
   }
 }

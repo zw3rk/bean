@@ -195,6 +195,7 @@ public final class ReplayBenchmarkMain {
       // The replay stores the unwrapped Conway header as a stand-in for the ns8 header — it is
       // never served here, and addBlock links on hash/prev-hash, not on the header bytes.
       NodeFollower.adoptDecodedBlock(
+          0L, // 0 = unattributed (offline replay bench)
           chainDb,
           sink,
           mempool,
@@ -379,7 +380,8 @@ public final class ReplayBenchmarkMain {
 
       // Phase-2: wire the network SlotTime so the ScriptContext validity interval is built in POSIX
       // time (the ledger's unit) — mirroring the production follow path (FullNodeMain). Without it,
-      // the validator emits RAW SLOTS, and every time-locked validator (DEX deadline checks) reads a
+      // the validator emits RAW SLOTS, and every time-locked validator (DEX deadline checks) reads
+      // a
       // ~10^8 slot where the node sees a ~10^12 POSIX ms, diverging the script's branch and budget.
       // A benchmark replays the PRODUCTION code path. Unknown-network (synthetic) corpora keep the
       // legacy raw-slot path.
