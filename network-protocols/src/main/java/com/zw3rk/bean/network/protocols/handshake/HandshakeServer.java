@@ -107,7 +107,34 @@ public final class HandshakeServer {
       MuxChannel handshakeChannel, long networkMagic, int minVersion, int maxVersion,
       int peerSharing, long proposalTimeoutNanos) {
     NavigableMap<Integer, VersionData> proposal =
-        handshakeChannel.receive(Handshake::decodeProposal, proposalTimeoutNanos);
+        receiveProposal(handshakeChannel, proposalTimeoutNanos);
+    return decide(handshakeChannel, proposal, networkMagic, minVersion, maxVersion, peerSharing);
+  }
+
+  /**
+   * Receive-only phase of the responder handshake (BEAN-AR-20260818-03): block for the peer's
+   * proposal within {@code proposalTimeoutNanos}, decoded but not yet acted on. Split out from
+   * {@link #decide} so a caller that owns more than one network magic can inspect the proposal
+   * before choosing which network's rules — and which reply channel state — should answer it.
+   *
+   * @throws com.zw3rk.bean.network.mux.MuxException if the proposal is not complete within
+   *     the budget (the caller's teardown then frees the connection slot), or if the channel
+   *     closes first
+   */
+  public static NavigableMap<Integer, VersionData> receiveProposal(
+      MuxChannel handshakeChannel, long proposalTimeoutNanos) {
+    return handshakeChannel.receive(Handshake::decodeProposal, proposalTimeoutNanos);
+  }
+
+  /**
+   * Decide-only phase of the responder handshake: given an already-received {@code proposal},
+   * scan versions highest-to-lowest for one whose network magic matches {@code networkMagic},
+   * answer a query probe (N2N-11), accept, or refuse — verbatim the second half of the original
+   * combined {@code respond}, extracted so {@link #receiveProposal} can run first.
+   */
+  public static HandshakeResult decide(
+      MuxChannel handshakeChannel, NavigableMap<Integer, VersionData> proposal, long networkMagic,
+      int minVersion, int maxVersion, int peerSharing) {
     // Prefer the highest mutually-supported version with a matching network magic.
     for (int version = maxVersion; version >= minVersion; version--) {
       VersionData offered = proposal.get(version);
