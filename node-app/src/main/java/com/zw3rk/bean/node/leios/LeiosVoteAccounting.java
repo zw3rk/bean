@@ -51,6 +51,19 @@ public interface LeiosVoteAccounting {
    */
   default void onTallyAtDeadline(byte[] rbHash, double fraction, int signers) {}
 
+  /**
+   * A vote-time closure check ran for {@code rbHash} — see {@link LeiosVoteClosureCheck}.
+   * {@code enforced} is whether the wired check was in {@link LeiosVoteClosureCheck.Mode#ENFORCE}
+   * (so a non-VALID status actually withheld the vote) as opposed to {@code MONITOR} (measured
+   * only, after the vote had already left); {@code micros} is how long the check took.
+   */
+  default void onClosureCheck(
+      byte[] rbHash,
+      LeiosVoteClosureCheck.Status status,
+      boolean enforced,
+      String reason,
+      long micros) {}
+
   /** The vote pulse ticked at wall-clock slot {@code now} (drives window-close finalization). */
   default void onSlot(long now) {}
 
