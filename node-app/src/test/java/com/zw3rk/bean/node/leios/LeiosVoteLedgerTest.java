@@ -433,4 +433,74 @@ final class LeiosVoteLedgerTest {
     assertTrue(summary.contains("votable=2 voted=1"), summary);
     assertTrue(summary.contains("no-closure-exhausted=1"), summary);
   }
+
+  // ---- vote-time closure check evidence (onClosureCheck) ---------------------
+
+  @Test
+  void votedRowCarriesTheClosureCheckNoteWithCommaSanitization() {
+    // MONITOR only ever checks AFTER a vote has already left, so a voted row carrying an INVALID
+    // note is the realistic MONITOR shape — the note is a measurement, not a miss reason.
+    Harness h = new Harness();
+    byte[] rbHash = rb(60);
+    h.ledger.onSlot(100);
+    h.ledger.onAnnouncement(rbHash, eb(60), 100);
+    h.ledger.onSlot(103);
+    h.ledger.closureAcquired(new DemoPoint(100, eb(60)), "OFFER");
+    h.ledger.onVoteCast(rbHash, 1);
+    h.ledger.onClosureCheck(
+        rbHash, LeiosVoteClosureCheck.Status.INVALID, false, "bad, witness", 2_500);
+    h.ledger.onSlot(108);
+
+    String[] row = h.onlyRowFor(rbHash);
+    assertEquals(13, row.length, "a sanitized note must never introduce a stray CSV column");
+    assertEquals("true", row[VOTED]);
+    assertEquals("", row[MISS_REASON], "MONITOR never turns a cast vote into a miss");
+    assertTrue(
+        row[DETAIL].contains("closure-check=would-refuse(bad; witness)"),
+        "the comma is sanitized to a semicolon so it cannot shift a CSV column: " + row[DETAIL]);
+    assertTrue(row[DETAIL].contains("ms"), row[DETAIL]);
+  }
+
+  @Test
+  void closureInvalidClassifiesOutsideTheVotableDenominator() {
+    // ENFORCE refused the window before the seat gate ever ran (see LeiosProducerService); the
+    // ledger must classify it as a CORRECT refusal, not an actionable miss to chase.
+    Harness h = new Harness();
+    byte[] rbHash = rb(61);
+    h.ledger.onSlot(100);
+    h.ledger.onAnnouncement(rbHash, eb(61), 100);
+    h.ledger.onSlot(103);
+    h.ledger.closureAcquired(new DemoPoint(100, eb(61)), "OFFER");
+    h.ledger.onMissClassified(rbHash, "closure-invalid");
+    h.ledger.onSlot(108);
+
+    String[] row = h.onlyRowFor(rbHash);
+    assertEquals("CLOSURE_INVALID", row[MISS_REASON]);
+    assertEquals("false", row[VOTED]);
+    assertEquals(
+        "false", row[VOTABLE], "refusing to help certify an invalid EB is correct, not a miss");
+  }
+
+  @Test
+  void summaryLineCarriesTheClosureCheckBlock() {
+    Harness h = new Harness();
+    byte[] votedRb = rb(62);
+    h.ledger.onSlot(100);
+    h.ledger.onAnnouncement(votedRb, eb(62), 100);
+    h.ledger.onSlot(103);
+    h.ledger.closureAcquired(new DemoPoint(100, eb(62)), "OFFER");
+    h.ledger.onVoteCast(votedRb, 1);
+    h.ledger.onClosureCheck(votedRb, LeiosVoteClosureCheck.Status.VALID, false, "", 500);
+
+    byte[] refusedRb = rb(63);
+    h.ledger.onAnnouncement(refusedRb, eb(63), 101);
+    h.ledger.onSlot(104);
+    h.ledger.closureAcquired(new DemoPoint(101, eb(63)), "OFFER");
+    h.ledger.onMissClassified(refusedRb, "closure-invalid");
+    h.ledger.onClosureCheck(refusedRb, LeiosVoteClosureCheck.Status.INVALID, true, "bad", 800);
+    h.ledger.onSlot(110); // both windows closed (100→108, 101→109)
+
+    String summary = h.ledger.summaryLine();
+    assertTrue(summary.contains("closure-check: checked=2 would-refuse=1"), summary);
+  }
 }

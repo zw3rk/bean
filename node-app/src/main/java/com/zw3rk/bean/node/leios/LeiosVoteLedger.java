@@ -140,6 +140,8 @@ public final class LeiosVoteLedger
   enum MissReason {
     CATCHUP_EXPIRED,
     CHAIN_MOVED_PAST,
+    CLOSURE_INVALID, // ENFORCE refused the window before the seat gate ever ran (correct, not a
+    // miss)
     NO_CLOSURE_LADDER_EXHAUSTED,
     NO_CLOSURE_TIMEOUT,
     TOO_LATE_CLOSURE,
@@ -167,6 +169,7 @@ public final class LeiosVoteLedger
     String collisionNote; // another RB announced at the same slot (fork/equivocation signal)
     boolean votePrecededAnnounce; // a peer vote was sighted BEFORE this announcement (the race)
     String tallyNote; // the sweep's network tally at deadline passage (NO_CLOSURE detail)
+    String closureCheckNote; // the vote-time closure check's rendered outcome (onClosureCheck)
 
     Row(String tsIso, long announceSlot, String rbHex, String ebHex, long seenSlot) {
       this.tsIso = tsIso;
@@ -212,6 +215,13 @@ public final class LeiosVoteLedger
   private long unattributedVotes;
 
   private long unattributedClosures;
+
+  // Vote-time closure check evidence (onClosureCheck) — counts every check RECORDED against a
+  // row, independent of MissReason.CLOSURE_INVALID (which only appears when ENFORCE actually
+  // withheld a vote; MONITOR's checks land on otherwise normally-voted rows).
+  private long closureChecksRecorded;
+
+  private long closureChecksWouldRefuse;
 
   /** Production: append to the network-scoped {@code vote-ledger-<network>.csv}. */
   public LeiosVoteLedger(String network, LeiosParams params) {
@@ -360,6 +370,28 @@ public final class LeiosVoteLedger
   }
 
   @Override
+  public void onClosureCheck(
+      byte[] rbHash,
+      LeiosVoteClosureCheck.Status status,
+      boolean enforced,
+      String reason,
+      long micros) {
+    synchronized (lock) {
+      Row row = pendingByRb.get(HEX.formatHex(rbHash));
+      if (row == null || row.closureCheckNote != null) {
+        return; // no pending row (already finalized, or an as-yet-unseen announcement), or the
+        // check already recorded once — LeiosProducerService.closureCheckOnce fires this at most
+        // once per RB, but stay defensive rather than trust the caller.
+      }
+      row.closureCheckNote = closureCheckNote(status, enforced, reason, micros);
+      closureChecksRecorded++;
+      if (status != LeiosVoteClosureCheck.Status.VALID) {
+        closureChecksWouldRefuse++;
+      }
+    }
+  }
+
+  @Override
   public void onSlot(long now) {
     synchronized (lock) {
       if (lastKnownSlot == UNSET || now > lastKnownSlot) {
@@ -473,6 +505,12 @@ public final class LeiosVoteLedger
             .append(" closures=")
             .append(unattributedClosures);
       }
+      if (closureChecksRecorded > 0) {
+        sb.append(" | closure-check: checked=")
+            .append(closureChecksRecorded)
+            .append(" would-refuse=")
+            .append(closureChecksWouldRefuse);
+      }
       return sb.toString();
     }
   }
@@ -555,6 +593,13 @@ public final class LeiosVoteLedger
     } else if (!row.closureHeld) {
       reason = MissReason.NO_CLOSURE_TIMEOUT;
       votable = true;
+    } else if ("closure-invalid".equals(row.svcReason)) {
+      // ENFORCE refused this window before the seat gate ever ran (see
+      // LeiosProducerService#tryVoteRespin): this bean correctly declined to help certify an EB
+      // whose closure failed phase-1. Excluded from the votable denominator like the other
+      // protocol/gate-prescribed non-votes above — refusing was correct, not a miss to chase.
+      reason = MissReason.CLOSURE_INVALID;
+      votable = false;
     } else if (isChainMovedPast(row.svcReason)) {
       // Closure held in-window, no vote, and the service's gate label says the chain tip moved
       // past the announcer before the gates aligned. Tip-equality is the DELIBERATE upstream
@@ -626,6 +671,9 @@ public final class LeiosVoteLedger
       // ⇒ a network-wide diffusion failure, not a bean-local fetch failure.
       detail.add(row.tallyNote);
     }
+    if (row.closureCheckNote != null) {
+      detail.add(row.closureCheckNote);
+    }
     if (extraDetail != null) {
       detail.add(extraDetail);
     }
@@ -688,6 +736,38 @@ public final class LeiosVoteLedger
    */
   private static boolean isChainMovedPast(String svcReason) {
     return "tip-not-announcer".equals(svcReason) || "window-missed-tip-moved".equals(svcReason);
+  }
+
+  /**
+   * Render a vote-time closure-check outcome for the detail column: {@code
+   * closure-check=ok}, {@code closure-check=would-refuse(reason)|<ms>ms} (MONITOR, INVALID),
+   * {@code closure-check=refused(reason)|<ms>ms} (ENFORCE, INVALID), or {@code
+   * closure-check=unavailable(reason)|<ms>ms}. {@code reason} is sanitized first — see {@link
+   * #sanitizeFreeText} — since it can carry ledger-derived text (e.g. a Gate B {@code
+   * ValidationException} message) this class did not write.
+   */
+  private static String closureCheckNote(
+      LeiosVoteClosureCheck.Status status, boolean enforced, String reason, long micros) {
+    String head =
+        switch (status) {
+          case VALID -> "ok";
+          case INVALID ->
+              (enforced ? "refused(" : "would-refuse(") + sanitizeFreeText(reason) + ")";
+          case UNAVAILABLE -> "unavailable(" + sanitizeFreeText(reason) + ")";
+        };
+    return String.format(java.util.Locale.ROOT, "closure-check=%s|%.1fms", head, micros / 1_000.0);
+  }
+
+  /**
+   * Sanitize free text bound for a field of the (unescaped) CSV row: no commas — they would shift
+   * every later column — no newlines, and capped so one runaway message cannot dominate the row.
+   */
+  private static String sanitizeFreeText(String s) {
+    if (s == null || s.isEmpty()) {
+      return "";
+    }
+    String cleaned = s.replace(',', ';').replace('\n', ' ').replace('\r', ' ');
+    return cleaned.length() > 100 ? cleaned.substring(0, 100) : cleaned;
   }
 
   private Row rowForSlot(long announceSlot) {
