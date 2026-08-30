@@ -42,6 +42,15 @@ import java.util.function.IntFunction;
  * live {@code violationLog}/{@code leiosRelay}/{@code servePeerSharing} swap keeps taking effect —
  * a secondary network's binding (added via {@code addNetwork}) is a plain immutable value with no
  * such overlay.
+ *
+ * <p>{@code maxServing} (Plan B step B4) is a per-network POST-handshake serving sub-budget,
+ * nested strictly inside the listener's GLOBAL connection cap: it bounds how many of THIS
+ * network's peers are served concurrently, so one network on a shared listener cannot starve a
+ * sibling's serving capacity. It cannot widen admission — the global cap and per-IP cap still gate
+ * every connection before the magic is even known — only narrow one network's share of it. The
+ * primary network's binding always carries the listener's full {@code maxConnections} here (a
+ * no-op budget, since the global semaphore already bounds it at least as tightly), so a
+ * single-network listener can never observe the new code path.
  */
 public record NetworkBinding(
     long magic,
@@ -53,4 +62,5 @@ public record NetworkBinding(
     ProtocolViolationLog violations,
     Runnable ingest,
     LeiosRelayStore leiosStore,
-    IntFunction<List<PeerAddress>> peerSource) {}
+    IntFunction<List<PeerAddress>> peerSource,
+    int maxServing) {}

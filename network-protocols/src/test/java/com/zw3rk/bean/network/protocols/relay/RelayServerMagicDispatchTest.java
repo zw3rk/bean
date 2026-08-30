@@ -87,7 +87,8 @@ final class RelayServerMagicDispatchTest {
         ProtocolViolationLog.NOOP,
         () -> {},
         null,
-        null);
+        null,
+        Integer.MAX_VALUE); // B4's serving budget is out of scope for these dispatch-only tests
   }
 
   /**
