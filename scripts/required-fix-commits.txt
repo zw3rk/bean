@@ -1,0 +1,20 @@
+# Live-critical fix commits every staged node distribution MUST contain.
+#
+# Checked by scripts/check-required-fix-ancestry.sh from
+# scripts/stage-local-node-distribution.sh: each SHA must be an ancestor of the staged
+# --source-sha or the build FAILS. Bypass (deliberate historical builds only):
+# --allow-missing-live-fixes.
+#
+# Format: one '<40-hex-sha> <one-line reason>' per line. The reason is mandatory — it is printed
+# whenever the commit is missing, so every entry must justify itself. Add a line when a fix is
+# live-critical (its absence on a producer corrupts state or wedges the node); after a history
+# rewrite, replace the SHA with the rewritten one. Entries are permanent history: do not delete
+# them because they are old — an old bundle missing them is exactly what this list catches.
+#
+# Seed (2026-08-30 incident: a certified Leios EB closure fetch failed, the CertRB folded
+# BODY-ONLY, the ledger diverged and a from-genesis rebuild was needed — these four commits
+# existed but were absent from every deployed bundle for four days):
+ae7dc2661929961d7e1e26558251aac331674713 multi-source EB closure fetch: one transient miss against the sole --target no longer folds a CertRB body-only
+8821a8a97a0522295b5ab4011e18d4c0b5841dc0 stall before conceding a closure + repair queue: latency is spent instead of ledger correctness
+5475c0f04049924acac82d82630be6b7ea7453f4 closure stall can dial after the shared budget is spent: without it the stall was a silent no-op
+9b2d44a533d5854d146ae774417eb9f336fdf63a shared FOLD decision across UTxO and sigma sinks: prevents the split-verdict divergence between bean's two ledger halves

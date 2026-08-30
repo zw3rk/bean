@@ -61,6 +61,7 @@ boundary-check:
 	@scripts/test/integration-suite-wiring-test.sh
 	@scripts/check-integration-suite-wiring.sh $(INTEGRATION_PROJECTS)
 	@scripts/test/stale-junit-prune-test.sh
+	@scripts/test/required-fix-ancestry-test.sh
 
 # The darwin-2 producer launchers and their supervisor guards moved to the operations repository
 # (ops/darwin-2/ and scripts/test/leios-supervisor-guard-test.sh, deleted here 2026-08-18) — they are

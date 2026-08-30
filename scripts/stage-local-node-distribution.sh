@@ -25,11 +25,13 @@ fi
 SOURCE_SHA=
 OUTPUT=
 GRADLE=gradle
+ALLOW_MISSING_LIVE_FIXES=0
 
 usage() {
   printf '%s\n' \
     'usage: scripts/stage-local-node-distribution.sh --source-sha COMMIT' \
-    '       --output NEW_EXTERNAL_DIRECTORY [--gradle GRADLE_EXECUTABLE]'
+    '       --output NEW_EXTERNAL_DIRECTORY [--gradle GRADLE_EXECUTABLE]' \
+    '       [--allow-missing-live-fixes]'
 }
 
 while (($#)); do
@@ -45,6 +47,11 @@ while (($#)); do
     --gradle)
       shift
       GRADLE=${1-}
+      ;;
+    --allow-missing-live-fixes)
+      # Deliberate historical builds only (bisect, pre-fix benchmark). Loud, per-invocation, and
+      # never the default — see scripts/check-required-fix-ancestry.sh for the full argument.
+      ALLOW_MISSING_LIVE_FIXES=1
       ;;
     -h|--help)
       usage
@@ -102,6 +109,22 @@ HEAD=$(git -C "$ROOT" rev-parse --verify "HEAD^{commit}")
 [[ "$SOURCE_SHA" == "$HEAD" ]] || fail "source SHA does not equal checked-out HEAD"
 [[ -z "$(git -C "$ROOT" status --porcelain)" ]] \
   || fail "source repository must be clean before node distribution staging"
+
+# Required-fix ancestry guard (2026-08-30 incident): the closure fixes shipped absent for four
+# days across at least five bundles because nothing checked that --source-sha CONTAINED the
+# commits known to be live-critical. Fails the build, before any build work, naming each missing
+# commit; --allow-missing-live-fixes is the explicit, loud, per-invocation bypass for a
+# deliberate historical build.
+ANCESTRY_GUARD="$ROOT/scripts/check-required-fix-ancestry.sh"
+REQUIRED_FIX_LIST="$ROOT/scripts/required-fix-commits.txt"
+[[ -f "$ANCESTRY_GUARD" ]] || fail "missing required-fix ancestry guard: $ANCESTRY_GUARD"
+[[ -f "$REQUIRED_FIX_LIST" ]] || fail "missing required-fix commit list: $REQUIRED_FIX_LIST"
+ancestry_args=(--repo "$ROOT" --source-sha "$SOURCE_SHA" --list "$REQUIRED_FIX_LIST")
+if ((ALLOW_MISSING_LIVE_FIXES)); then
+  ancestry_args+=(--allow-missing)
+fi
+bash "$ANCESTRY_GUARD" "${ancestry_args[@]}" \
+  || fail "required live-fix commits are missing from $SOURCE_SHA — refusing to stage a distribution that would redeploy a known live incident (deliberate historical build: --allow-missing-live-fixes)"
 command -v "$GRADLE" >/dev/null 2>&1 || fail "Gradle is unavailable; run inside the Nix dev shell"
 [[ -n "${JAVA_HOME:-}" && -x "$JAVA_HOME/bin/java" ]] \
   || fail "JAVA_HOME is unavailable; run inside the Nix dev shell"
