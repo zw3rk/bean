@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.relay;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.ProtocolViolation;
@@ -27,8 +28,11 @@ import com.zw3rk.bean.network.protocols.Responders;
 import com.zw3rk.bean.network.protocols.Suppressing;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
+import com.zw3rk.bean.network.protocols.handshake.Handshake;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
+import com.zw3rk.bean.network.protocols.handshake.VersionData;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetchServer;
@@ -47,6 +51,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.List;
+import java.util.NavigableMap;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
@@ -247,6 +252,56 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
           this.peerSource);
     }
     return bindings.get(magic);
+  }
+
+  /**
+   * Plan B / B3 — DARK dispatch API: not called from {@code FullNodeMain}, {@code NodeConfig}, or
+   * any CLI flag, and ships that way. Let this listener also answer {@code binding.magic()} on the
+   * SAME port, served under {@code binding}'s own reader/consumer/callbacks/violations/leiosStore/
+   * peerSource. A peer whose proposal names an owned secondary magic is served under it (see {@link
+   * #dispatchMagic}); a peer naming neither the primary nor any bound secondary is refused exactly
+   * as a single-network listener refuses today — {@code addNetwork} adds tolerance for a peer that
+   * lands on the "wrong" port, it does not change what a truly foreign magic gets.
+   *
+   * <p>The one real cost of sharing a port this way: the PRE-handshake accept/DoS budget
+   * (connection slots, per-IP caps, the handshake deadline) is spent before the peer's proposal
+   * reveals which magic it wants, so it is necessarily shared across every network this listener
+   * answers. That is why one-listener-per-network stays the default and this method is never
+   * called in production — see the class javadoc's "Multi-network dispatch" section.
+   *
+   * @throws IllegalArgumentException if {@code binding.magic()} is this listener's primary
+   *     network, or a magic already bound (including re-adding the same secondary)
+   */
+  public void addNetwork(NetworkBinding binding) {
+    long magic = binding.magic();
+    if (magic == this.networkMagic) {
+      throw new IllegalArgumentException(
+          "network magic " + magic + " is already this listener's primary network");
+    }
+    if (bindings.putIfAbsent(magic, binding) != null) {
+      throw new IllegalArgumentException("network magic " + magic + " is already bound");
+    }
+  }
+
+  /**
+   * Plan B / B3 — which network's rules should decide an already-received proposal. Scans
+   * highest-to-lowest version (mirroring {@link HandshakeServer#decide}'s own preference order) and
+   * returns the first offered magic this listener owns, primary or a magic added via {@link
+   * #addNetwork}. DO NOT turn this into a set intersection: the descending scan is what lets the
+   * primary win when the proposal names it at a HIGHER version than a secondary it also offers —
+   * losing that order would silently prefer the wrong network on a dual-stack peer. A proposal
+   * naming no owned magic falls back to the primary, so the ensuing {@code decide} call refuses
+   * EXACTLY as a single-network listener refuses today — no new refusal path, no new wire bytes
+   * (MsgRefuse carries only the mutually-unsupported version numbers, never a magic).
+   */
+  private long dispatchMagic(NavigableMap<Integer, VersionData> proposal) {
+    for (var e : proposal.descendingMap().entrySet()) {
+      long m = e.getValue().networkMagic();
+      if (m == networkMagic || bindings.containsKey(m)) {
+        return m;
+      }
+    }
+    return networkMagic; // no match: refuse EXACTLY as today
   }
 
   /**
@@ -803,29 +858,37 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       }
       mux.peerLabel("in " + socket.getRemoteSocketAddress());
       mux.start();
-      // Plan B (dispatch): resolve the network this connection will be served under. In THIS step
-      // it is always the constructor's single networkMagic (no proposal-based dispatch yet — see
-      // dispatchMagic in a later step), so behaviour below is identical to reading the instance
-      // fields directly; b just names the ten per-connection reads as one value.
-      b = effectiveBinding(networkMagic);
       // We are the responder (server) on every mini-protocol: send M=1, receive the peer's M=0.
-      // #131: advertise our PeerSharing willingness (1 when a peerSource is configured, else 0) —
-      // captured once here so the advertise and the responder agree for this connection.
-      final IntFunction<List<PeerAddress>> sharing = b.peerSource();
       // BEAN-AR-20260818-03: bound the handshake by a TOTAL deadline, not only the per-read
       // SO_TIMEOUT set above — a peer that dribbles one byte per read window restarts that timeout
       // forever and parks a global + per-IP slot for hours. See handshakeDeadlineMillis. The
       // handshake gets what the PROXY header above did not already spend of the connection budget
       // (BEAN-AR2-20260818-16); at least one nanosecond, so an exhausted budget fails the handshake
       // immediately rather than silently reverting it to "no deadline".
+      MuxChannel handshakeChannel = mux.responderChannel(MiniProtocolId.HANDSHAKE);
+      long proposalTimeoutNanos =
+          connectBudgetNanos <= 0
+              ? 0L
+              : Math.max(1L, connectBudgetNanos - (System.nanoTime() - connectStartNanos));
+      // Plan B (dispatch): receive the proposal FIRST — the magic it names is only knowable now —
+      // then resolve which network answers it. DO NOT dispatch on the port or reorder acceptLoop:
+      // the pre-proposal per-connection/per-IP budgets (MUX-7, HS-3) above already applied before
+      // this read, exactly as for a single-network listener; only the DECIDE step below differs.
+      NavigableMap<Integer, VersionData> proposal =
+          HandshakeServer.receiveProposal(handshakeChannel, proposalTimeoutNanos);
+      long dispatchMagic = dispatchMagic(proposal);
+      b = effectiveBinding(dispatchMagic);
+      // #131: advertise our PeerSharing willingness (1 when a peerSource is configured, else 0) —
+      // captured once here so the advertise and the responder agree for this connection.
+      final IntFunction<List<PeerAddress>> sharing = b.peerSource();
       HandshakeResult handshake =
-          HandshakeServer.respond(
-              mux.responderChannel(MiniProtocolId.HANDSHAKE),
+          HandshakeServer.decide(
+              handshakeChannel,
+              proposal,
               b.magic(),
-              sharing != null ? 1 : 0,
-              connectBudgetNanos <= 0
-                  ? 0L
-                  : Math.max(1L, connectBudgetNanos - (System.nanoTime() - connectStartNanos)));
+              Handshake.MIN_VERSION,
+              HandshakeClient.MAX_VERSION,
+              sharing != null ? 1 : 0);
       if (handshake instanceof HandshakeResult.Accepted accepted) {
         // HS-2: bound how long a now-silent peer may hold this slot (was 0 = infinite). A
         // protocol-compliant peer sends periodic KeepAlives, so a healthy idle peer is not torn
