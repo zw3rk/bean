@@ -169,6 +169,7 @@ column records this audit's call, not an unappealable ruling.
 | `cardano.bean.mempool.maxAgeSlots` | `FullNodeMain.java` (`MEMPOOL_MAX_AGE_SLOTS_PROP`) | LIVE (boot) | (ii) | slot-based aging — definitionally network-slot-length-dependent |
 | `cardano.bean.leios.closure.peers` | `LeiosClosureSourceResolver.java` (`CLOSURE_PEERS_PROPERTY`) | LIVE | (ii) | Leios-only |
 | `cardano.bean.leios.eb.park.fallback.millis` | `LeiosParkFallbackTracker.java` (`FALLBACK_WINDOW_PROPERTY`) | LIVE | (ii) | Leios-only |
+| `cardano.bean.leios.eb.serveUpstream` | `LeiosEbFollower.java` (`SERVE_UPSTREAM_PROPERTY`) | LIVE | (ii) | Leios-only |
 | `cardano.bean.forge.protocol-major` | `ForgeServeMain.java` (`FORGE_PROTOCOL_MAJOR_PROP`) | LIVE | (ii) | **must equal the network's enacted protocol major** (see its own javadoc) — the clearest (ii) in the whole audit. Superseded for the real node by `NodeConfig`'s `--producer-protocol-major` CLI arg; this raw `-D` remains the standalone `forge-serve` dev-tool's own path |
 | `cardano.bean.forge.scheduleBuildThreads` | `LeadershipSchedule.java` (`THREADS_PROP`) | LIVE | (i) | thread-pool sizing, a machine property not a chain property |
 

@@ -22,6 +22,7 @@ import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.relay.DiffusionTimeouts;
@@ -125,6 +126,47 @@ public final class LeiosEbFollower {
    * rebuild, no state to clean (the ring position lives in memory only, on the follow thread).
    */
   public static final String NOTIFY_ROTATE_PROPERTY = "cardano.bean.leios.notify.rotate";
+
+  /**
+   * Operator override (default {@code false} = today's exact behaviour, bit-identical on the wire):
+   * serve bean's own Leios layer — cast votes, forged EBs, and everything followed off the wire,
+   * all held in the same {@link LeiosRelayStore} the standing connection already populates — back
+   * to the peer this dedicated link dials, over the SAME connection.
+   *
+   * <p><b>Why this is needed (magic-164 measured, 2026-08-27/28).</b> bean serves Leios only to
+   * peers that dial IN ({@code RelayServer}); every connection bean itself dials out — including
+   * this standing EB link — negotiates {@code initiatorOnly=true} (see {@link
+   * com.zw3rk.bean.network.protocols.handshake.Handshake#proposeVersions(long, int, int,
+   * boolean)}), which tells the peer bean never serves, so a conformant peer never pulls from it. A
+   * live thread-dump census showed the outbound producer's inbound subscriber count fall to ZERO
+   * while its outbound-parked (never-subscribing) peer count climbed to 37: 180 cast votes, reached
+   * nobody. There is no conformant PUSH on this wire (the LeiosNotify client role may send only
+   * {@code RequestNext}/{@code Done}), so the fix is duplex: advertise {@code initiatorOnly=false}
+   * on this link (below) AND run bean's own {@link DemoLeiosNotifyServer} (mux 18) / {@link
+   * DemoLeiosFetchServer} (mux 19) responders on it, seeded from a FRESH {@link
+   * LeiosRelayStore#notificationSource()} per connection (a subscription's cursor is
+   * single-threaded and must never be reused).
+   *
+   * <p><b>Why this does not re-create #165.</b> The chain-syncing follow bearer must never carry
+   * the demo Leios wire (the live relay withholds/resets {@code LeiosNotify} there — see {@code
+   * NodeFollower.followBearerOpensDemoLeios}, pinned by {@code Regression_165_*}); THIS connection
+   * is not that bearer — it already speaks nothing but handshake, keepalive, and mux 18/19 with
+   * this exact relay, so there is no chain-sync traffic to interact with. Its blast radius is the
+   * EB link only: a drop here is a routine, already-supervised reconnect (backoff + retry, or
+   * rotation), never a stuck chain follow.
+   *
+   * <p><b>The subscription-leak hazard.</b> A {@link DemoLeiosNotifyServer} parked past its first
+   * {@code RequestNext} is waiting in {@code Source.next()} — OFF the mux entirely — so {@code
+   * mux.close()} alone does NOT release it (task #26); an un-released subscription pins the
+   * store's notification log GC frontier forever. Every connection iteration therefore closes its
+   * {@link UpstreamServe} (interrupt + bounded join) BEFORE the reconnect/rotation decision below,
+   * so a leak can never accumulate across reconnects — see {@link UpstreamServe#close()}.
+   *
+   * <p>Rollback: unset the property (or set it to anything but {@code true}) and restart — the
+   * handshake reverts to today's {@code initiatorOnly=true} bytes, no responder channel is ever
+   * registered, and no serve thread is ever started. No rebuild, no state to clean.
+   */
+  public static final String SERVE_UPSTREAM_PROPERTY = "cardano.bean.leios.eb.serveUpstream";
 
   /** How many LeiosNotify notifications to drain per {@link #followInto} batch before re-arming. */
   private static final int NOTIFICATIONS_PER_BATCH = 256;
@@ -319,6 +361,12 @@ public final class LeiosEbFollower {
                   + ") — nothing to rotate onto. Name a second, independent peer.");
         }
       }
+      if (tuning.serveUpstream()) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            "🌿 LeiosNotify: serving our Leios layer (votes+EBs, mux 18/19) to the upstream we"
+                + " dial — duplex handshake armed");
+      }
 
       while (running.getAsBoolean()) {
         LeiosClosureSource dial =
@@ -328,8 +376,13 @@ public final class LeiosEbFollower {
         // Per-connection health: seeds the rotation decision below AND the inactivity watchdog.
         NotifyActivity activity = new NotifyActivity(dial.host() + ":" + dial.port());
         try (Mux mux = Mux.connectTcp(dial.host(), dial.port(), CONNECT_TIMEOUT_MILLIS)) {
+          // SERVE_UPSTREAM_PROPERTY rides the SAME handshake bit the diffusing followers use:
+          // initiatorOnly=false ("I also serve") is required before any peer will ever pull our
+          // votes/EBs back over this link (see the flag's Javadoc, §1.1 of the fix). Flag off
+          // keeps initiatorOnly=true — today's exact proposal, byte for byte.
           HandshakeResult hs =
-              HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), dial.magic());
+              HandshakeClient.negotiate(
+                  mux.channel(MiniProtocolId.HANDSHAKE), dial.magic(), !tuning.serveUpstream());
           if (hs instanceof HandshakeResult.Accepted) {
             KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
             keepAlive.probe(KEEP_ALIVE_COOKIE);
@@ -344,49 +397,65 @@ public final class LeiosEbFollower {
                             running,
                             mux::close));
 
-            MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
-            MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
-            // The half-quiet-upstream watchdog (see NOTIFY_INACTIVITY_MILLIS): closing the mux is
-            // the ONLY way out of receiveItem's untimed wait; the close surfaces there as a
-            // MuxException, which the outer catch turns into backoff + reconnect (+ rotation).
-            long watchdogSleepMillis =
-                Math.min(KEEP_ALIVE_PERIOD_MILLIS, tuning.notifyInactivityMillis());
-            Thread.ofVirtual()
-                .name("leios-eb-inactivity")
-                .start(
-                    () -> {
-                      long deadlineNanos = tuning.notifyInactivityMillis() * 1_000_000L;
-                      try {
-                        while (running.getAsBoolean()) {
-                          Thread.sleep(watchdogSleepMillis);
-                          if (System.nanoTime() - activity.lastNanos.get() > deadlineNanos) {
-                            LOG.log(
-                                System.Logger.Level.WARNING,
-                                String.format(
-                                    "🌿 LeiosNotify: no notification for %ds on the standing EB"
-                                        + " connection — the upstream is half-quiet (keepalive"
-                                        + " answered, stream silent). Reconnecting.",
-                                    tuning.notifyInactivityMillis() / 1000));
-                            activity.halfQuiet.set(true);
-                            mux.close();
-                            return;
+            // Flag off ⇒ null: no responder channel is ever registered, no thread is ever
+            // started — nothing beyond the handshake bit above differs from today.
+            UpstreamServe serve =
+                tuning.serveUpstream()
+                    ? UpstreamServe.start(mux, store, dial.host() + ":" + dial.port(), running)
+                    : null;
+            try {
+              MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
+              MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
+              // The half-quiet-upstream watchdog (see NOTIFY_INACTIVITY_MILLIS): closing the mux
+              // is the ONLY way out of receiveItem's untimed wait; the close surfaces there as a
+              // MuxException, which the outer catch turns into backoff + reconnect (+ rotation).
+              long watchdogSleepMillis =
+                  Math.min(KEEP_ALIVE_PERIOD_MILLIS, tuning.notifyInactivityMillis());
+              Thread.ofVirtual()
+                  .name("leios-eb-inactivity")
+                  .start(
+                      () -> {
+                        long deadlineNanos = tuning.notifyInactivityMillis() * 1_000_000L;
+                        try {
+                          while (running.getAsBoolean()) {
+                            Thread.sleep(watchdogSleepMillis);
+                            if (System.nanoTime() - activity.lastNanos.get() > deadlineNanos) {
+                              LOG.log(
+                                  System.Logger.Level.WARNING,
+                                  String.format(
+                                      "🌿 LeiosNotify: no notification for %ds on the standing EB"
+                                          + " connection — the upstream is half-quiet (keepalive"
+                                          + " answered, stream silent). Reconnecting.",
+                                      tuning.notifyInactivityMillis() / 1000));
+                              activity.halfQuiet.set(true);
+                              mux.close();
+                              return;
+                            }
                           }
+                        } catch (InterruptedException e) {
+                          Thread.currentThread().interrupt();
                         }
-                      } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                      }
-                    });
-            // followInto returns after a Done or the batch cap; loop it so a long-lived follow
-            // keeps draining the EB layer into the store.
-            while (running.getAsBoolean()) {
-              followInto(
-                  notify,
-                  fetch,
-                  store,
-                  NOTIFICATIONS_PER_BATCH,
-                  TARGETED_REPLY_TIMEOUT_NANOS,
-                  puller,
-                  activity);
+                      });
+              // followInto returns after a Done or the batch cap; loop it so a long-lived follow
+              // keeps draining the EB layer into the store.
+              while (running.getAsBoolean()) {
+                followInto(
+                    notify,
+                    fetch,
+                    store,
+                    NOTIFICATIONS_PER_BATCH,
+                    TARGETED_REPLY_TIMEOUT_NANOS,
+                    puller,
+                    activity);
+              }
+            } finally {
+              // The servers die with the connection: interrupt (task #26 — a notify server
+              // parked in Source.next() is OFF the mux, so mux.close() alone does not release
+              // it) + bounded join, BEFORE the rotation decision below runs, so no subscription
+              // ever outlives its connection (see SERVE_UPSTREAM_PROPERTY's leak-hazard note).
+              if (serve != null) {
+                serve.close();
+              }
             }
           }
           // Refused: fall through (no separate backoff+continue) — the shared rotation+backoff
@@ -427,18 +496,28 @@ public final class LeiosEbFollower {
   }
 
   /**
-   * The reconnect loop's tunable constants + the {@link #NOTIFY_ROTATE_PROPERTY} flag, bundled so
-   * a test can run sub-second deadlines without touching the live system property. {@link
-   * #production()} carries the exact deployed constants, so the flag off is bit-identical to the
-   * pre-rotation code.
+   * The reconnect loop's tunable constants + the {@link #NOTIFY_ROTATE_PROPERTY} / {@link
+   * #SERVE_UPSTREAM_PROPERTY} flags, bundled so a test can run sub-second deadlines and toggle
+   * either flag without touching a live system property. {@link #production()} carries the exact
+   * deployed constants, so both flags off is bit-identical to the pre-rotation, pre-serve code.
    */
   record Tuning(
-      long notifyInactivityMillis, long reconnectBackoffMillis, boolean rotateStanding) {
+      long notifyInactivityMillis,
+      long reconnectBackoffMillis,
+      boolean rotateStanding,
+      boolean serveUpstream) {
+    /** Pre-existing 3-arg shape: {@code serveUpstream=false} — every call site from before this
+     * flag existed keeps compiling, unchanged, against the pre-serve default. */
+    Tuning(long notifyInactivityMillis, long reconnectBackoffMillis, boolean rotateStanding) {
+      this(notifyInactivityMillis, reconnectBackoffMillis, rotateStanding, false);
+    }
+
     static Tuning production() {
       return new Tuning(
           NOTIFY_INACTIVITY_MILLIS,
           RECONNECT_BACKOFF_MILLIS,
-          Boolean.getBoolean(NOTIFY_ROTATE_PROPERTY));
+          Boolean.getBoolean(NOTIFY_ROTATE_PROPERTY),
+          Boolean.getBoolean(SERVE_UPSTREAM_PROPERTY));
     }
   }
 
@@ -460,6 +539,102 @@ public final class LeiosEbFollower {
 
     NotifyActivity(String peerLabel) {
       this.peerLabel = peerLabel;
+    }
+  }
+
+  /**
+   * The upstream-serve half of one dedicated-EB connection (see {@link #SERVE_UPSTREAM_PROPERTY}):
+   * bean's own {@link DemoLeiosNotifyServer} (mux 18) and {@link DemoLeiosFetchServer} (mux 19)
+   * responders, started on the SAME mux the standing consumption already uses, so a peer that
+   * pulls from a duplex-advertising dialer gets our votes/EBs back over this one connection.
+   * Registering a responder channel costs nothing on the wire (a local map insert, {@code
+   * Mux.channelFor}); with the flag off, this class is never constructed at all.
+   *
+   * <p>{@link #close()} is the load-bearing half, not decoration: a {@link DemoLeiosNotifyServer}
+   * parked past its first {@code RequestNext} is waiting in {@code Source.next()} — its
+   * subscription's log cursor, OFF the mux entirely — so {@code mux.close()} alone does NOT wake
+   * it (mirrors task #26 in {@code RelayServer}). Left unclosed, that subscription would pin the
+   * {@link LeiosRelayStore} notification log's GC frontier forever, and the dedicated link
+   * reconnects routinely (every ~125 s during a half-quiet episode) — one leaked subscription per
+   * reconnect is unbounded heap. {@code close()} therefore always interrupts BOTH server threads
+   * before joining, regardless of whether the mux already tore down (the fetch server, parked in
+   * {@code channel.receiveItem()}, is released by {@code mux.close()} alone — exactly like {@code
+   * RelayServer}'s inbound fetch responder — so its interrupt is a no-op there, harmless).
+   */
+  static final class UpstreamServe implements AutoCloseable {
+    /** Bounded so a stuck peer/thread can never hang a reconnect; see the class doc. */
+    private static final long JOIN_TIMEOUT_MILLIS = 1_000;
+
+    final Thread notify;
+    final Thread fetch;
+
+    private UpstreamServe(Thread notify, Thread fetch) {
+      this.notify = notify;
+      this.fetch = fetch;
+    }
+
+    /**
+     * Start both responders on fresh virtual threads. {@code source} is a FRESH {@link
+     * LeiosRelayStore#notificationSource()} for THIS connection — a subscription's cursor is
+     * single-threaded by contract and must never be reused across connections (a reused
+     * subscription would let two connections race the same cursor).
+     */
+    static UpstreamServe start(
+        Mux mux, LeiosRelayStore store, String peerLabel, BooleanSupplier running) {
+      DemoLeiosNotifyServer.Source source = store.notificationSource();
+      Thread notify =
+          Thread.ofVirtual()
+              .name("leios-eb-serve-notify")
+              .start(
+                  () ->
+                      new DemoLeiosNotifyServer(
+                              mux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
+                              source,
+                              peerLabel,
+                              ProtocolViolationLog.shared())
+                          .serve(running));
+      Thread fetch =
+          Thread.ofVirtual()
+              .name("leios-eb-serve-fetch")
+              .start(
+                  () ->
+                      new DemoLeiosFetchServer(
+                              mux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID),
+                              store,
+                              peerLabel,
+                              ProtocolViolationLog.shared())
+                          .serve(running));
+      return new UpstreamServe(notify, fetch);
+    }
+
+    /**
+     * Task #26: interrupt both threads, then join each with a bound — never throws, never blocks
+     * past {@link #JOIN_TIMEOUT_MILLIS} per thread. Safe to call however the connection ended: a
+     * thread already dead (mux torn down before this ran) joins immediately.
+     */
+    @Override
+    public void close() {
+      notify.interrupt();
+      fetch.interrupt();
+      join(notify);
+      join(fetch);
+    }
+
+    private static void join(Thread thread) {
+      try {
+        thread.join(JOIN_TIMEOUT_MILLIS);
+        if (thread.isAlive()) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "🌿 LeiosNotify: upstream-serve thread "
+                  + thread.getName()
+                  + " did not terminate within "
+                  + JOIN_TIMEOUT_MILLIS
+                  + " ms of close()");
+        }
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
     }
   }
 
