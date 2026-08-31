@@ -187,6 +187,7 @@ column records this audit's call, not an unappealable ruling.
 | `bean.relayAuth.minCounter` | `RelayAuth.java:114` (`configuredMinCounter()`; also has a `BEAN_RELAY_AUTH_MIN_COUNTER` env fallback) | LIVE | (ii) | relay-auth cert policy, plausibly network-scoped (different networks, different trusted certs) |
 | `bean.relayAuth.revokedAuthVKeys` | `RelayAuth.java:122` (`configuredRevokedAuthVKeys()`; env fallback `BEAN_RELAY_AUTH_REVOKED_VKEYS`) | LIVE | (ii) | " |
 | `bean.relay.blockPush` | `RelayBlockPush.java:156` (`enabled()`; env fallback `BEAN_RELAY_BLOCK_PUSH`) | LIVE | (i) | SW-2 rollout flag, lockstep-deploy discipline, not network-specific in intent |
+| `cardano.bean.leios.relay.serveVotes` | `RelayUpstreamClient.java` (`SERVE_LEIOS_VOTES_PROPERTY`; checked in `serve()` per (re)connection) | LIVE | (i) | PLAN-RELAY-leios-carriage.md §5: serve our cast votes (mux 18, votes-only) on the authenticated `--relay` backhaul. Default OFF; harmless when on for a non-Leios network (no layer supplied ⇒ no-op) |
 | `bean.diffusion.csv` | `DiffusionTracker.java` (`DIFFUSION_CSV_PROPERTY`) | LIVE (once, at `DiffusionTracker` construction) | (i) | path override; `MetricsCsvPath` already auto-scopes the *default* path by network, so the override itself is a pure ops escape hatch |
 
 ## node-observability-api

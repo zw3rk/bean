@@ -28,13 +28,14 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetchServer;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotifyServer;
-import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosServable;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Server;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntFunction;
 
 /**
@@ -85,6 +86,84 @@ public final class N2nResponders {
     }
   }
 
+  /**
+   * As {@link #start(Mux, ChainReader, TxConsumer, IntFunction)}, plus — when {@code leiosLayer} is
+   * non-null — the Leios relay responders ({@link #startLeios}) on the SAME mux
+   * (PLAN-RELAY-leios-carriage.md §2.1.C.ii: the relay's outbound bootstrap dial to the public
+   * magic-164 hubs). {@code null} keeps every existing caller of the 4-arg overload byte-for-byte.
+   *
+   * @return a handle whose {@code close()} tears the Leios responders down (interrupt + bounded
+   *     join); a no-op handle when {@code leiosLayer} is null.
+   */
+  public static AutoCloseable start(
+      Mux mux,
+      ChainReader reader,
+      TxConsumer txConsumer,
+      IntFunction<List<PeerAddress>> advertisedPeers,
+      LeiosServable leiosLayer) {
+    start(mux, reader, txConsumer, advertisedPeers);
+    return leiosLayer == null ? () -> {} : startLeios(mux, leiosLayer, () -> true);
+  }
+
+  /**
+   * Start ONLY the Leios relay responders — {@code DemoLeiosNotify} (mux 18) + {@code
+   * DemoLeiosFetch} (mux 19) — on {@code mux}, served from {@code layer}. Used where the rest of
+   * the responder bundle either already runs (the inbound accept path, {@link
+   * com.zw3rk.bean.network.protocols.relay.RelayServer}) or is deliberately not wanted on this
+   * link (the producer's authenticated backhaul, which serves votes only —
+   * PLAN-RELAY-leios-carriage.md §2.1.A).
+   *
+   * <p>Task #26: a notify responder can park in {@code Source.next()} <b>off the mux</b> (e.g. a
+   * {@code LeiosRelayStore} subscription blocked on its own log, or a {@code LeiosVoteBuffer}
+   * subscription blocked on its own monitor) — {@code mux.close()} alone does not release it. The
+   * returned handle's {@code close()} therefore interrupts BOTH responder threads before joining
+   * them (bounded 1 s each), mirroring {@code RelayServer}'s inbound MUX-W2 discipline. Interrupting
+   * the fetch responder too is harmless: it always blocks strictly on the mux channel, which
+   * {@code mux.close()} already releases.
+   */
+  public static AutoCloseable startLeios(Mux mux, LeiosServable layer, BooleanSupplier running) {
+    String peer = mux.peerLabel();
+    ProtocolViolationLog violations = ProtocolViolationLog.shared();
+    Thread fetch =
+        Thread.ofVirtual()
+            .name("serve-leios-fetch")
+            .start(
+                () ->
+                    new DemoLeiosFetchServer(
+                            mux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID),
+                            layer,
+                            peer,
+                            violations)
+                        .serve(running));
+    Thread notify =
+        Thread.ofVirtual()
+            .name("serve-leios-notify")
+            .start(
+                () ->
+                    new DemoLeiosNotifyServer(
+                            mux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
+                            layer.notificationSource(),
+                            peer,
+                            violations)
+                        .serve(running));
+    return () -> {
+      fetch.interrupt();
+      notify.interrupt();
+      joinQuietly(fetch);
+      joinQuietly(notify);
+    };
+  }
+
+  private static final long LEIOS_CLOSE_JOIN_MILLIS = 1_000;
+
+  private static void joinQuietly(Thread t) {
+    try {
+      t.join(LEIOS_CLOSE_JOIN_MILLIS);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
   /** Start only the KeepAlive responder on an already-negotiated duplex session. */
   public static void startKeepAlive(Mux mux) {
     Thread.ofVirtual()
@@ -132,12 +211,12 @@ public final class N2nResponders {
   /**
    * Start the responder bundle plus, when {@code leiosStore} is non-null, the <b>Leios relay</b>
    * responders — {@code DemoLeiosNotify} (mux 18, offers/votes) + {@code DemoLeiosFetch} (mux 19,
-   * EB bodies + txs) served from a {@link LeiosRelayStore} — so a downstream peer that dials us can
+   * EB bodies + txs) served from a {@link LeiosServable} — so a downstream peer that dials us can
    * fetch the Leios layer we followed (bean as a Leios relay; participation Level 1). Off (null)
    * for non-Leios links. Each responder runs on its own virtual thread and ends with the mux.
    */
   private static void start(
-      Mux mux, ChainReader reader, TxConsumer txConsumer, LeiosRelayStore leiosStore) {
+      Mux mux, ChainReader reader, TxConsumer txConsumer, LeiosServable leiosStore) {
     start(mux, reader, txConsumer, ProtocolViolationLog.shared(), leiosStore);
   }
 
@@ -152,7 +231,7 @@ public final class N2nResponders {
       ChainReader reader,
       TxConsumer txConsumer,
       ProtocolViolationLog violations,
-      LeiosRelayStore leiosStore) {
+      LeiosServable leiosStore) {
     String peer = mux.peerLabel();
     // AR4-07: the ESSENTIAL protocols (ChainSync/BlockFetch) must collapse the whole bearer when
     // their responder ends — one malformed message otherwise kills our service to this peer while

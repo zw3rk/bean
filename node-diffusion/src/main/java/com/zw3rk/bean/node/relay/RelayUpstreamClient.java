@@ -23,11 +23,13 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosServable;
 import com.zw3rk.bean.network.protocols.relay.DiffusionTimeouts;
 import com.zw3rk.bean.node.DiffusionObserver;
 import com.zw3rk.bean.node.DiffusionPath;
 import java.time.Duration;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
  * The <b>producer side</b> of topology (i) (M58, W1d): the NAT'd bean producer DIALS its relay's
@@ -82,6 +84,15 @@ public final class RelayUpstreamClient {
   // wired.
   private static final long EGRESS_HEARTBEAT_MILLIS = 30_000;
   private static final long EGRESS_DOWN_ALARM_MILLIS = 60_000;
+
+  /**
+   * PLAN-RELAY-leios-carriage.md §5: serve our cast votes (mux 18, votes-only source) on each
+   * authenticated {@code --relay} backhaul this producer dials. Default {@code false} — off, the
+   * backhaul allow-list still admits mux 18 (A5, harmless: zero wire bytes), but no responder is
+   * registered and no byte on the wire differs. Rollback: unset (or remove) the property and
+   * restart the producer; the relay-side drain loop simply blocks on {@code RequestNext} again.
+   */
+  public static final String SERVE_LEIOS_VOTES_PROPERTY = "cardano.bean.leios.relay.serveVotes";
 
   /**
    * Back-compat overload with no diffusion tracking (the egress serves through the bare reader, as
@@ -184,6 +195,7 @@ public final class RelayUpstreamClient {
             reconnectBackoffMillis,
             diffusion,
             status,
+            null,
             null));
   }
 
@@ -194,6 +206,13 @@ public final class RelayUpstreamClient {
    * record with their defaults and delegate here; {@code serve} destructures the components back
    * into identically-named locals at the top of the method, so its body is byte-for-byte
    * unchanged.
+   *
+   * @param leiosVotes PLAN-RELAY-leios-carriage.md §2.1.A/§A6: nullable supplier of the {@link
+   *     LeiosServable} votes-only layer to serve (mux 18) on this authenticated duplex once
+   *     connected. A {@link Supplier} (rather than the layer itself) because the producer's real
+   *     Leios store is built well after the relay clients start; the serve loop re-reads it on
+   *     every (re)connection. {@code null}, or a supplier returning {@code null}, or {@link
+   *     #SERVE_LEIOS_VOTES_PROPERTY} being off, all keep this link byte-for-byte as before.
    */
   public record ServeSpec(
       String relayHost,
@@ -207,7 +226,8 @@ public final class RelayUpstreamClient {
       long reconnectBackoffMillis,
       DiffusionObserver diffusion,
       RelayEgressStatus status,
-      RelayBlockPushClient.BlockSource pushSource) {}
+      RelayBlockPushClient.BlockSource pushSource,
+      Supplier<LeiosServable> leiosVotes) {}
 
   /**
    * As the egress-status overload above, plus the SW-2 (#172) trusted forge-time block PUSH: when
@@ -231,6 +251,7 @@ public final class RelayUpstreamClient {
     var diffusion = spec.diffusion();
     var status = spec.status();
     var pushSource = spec.pushSource();
+    var leiosVotes = spec.leiosVotes();
 
     // A2: wrap the served reader so the relay egress feeds RELAY_EGRESS announce/pull timings. NOOP
     // diffusion ⇒ the wrap is inert (no recording) but still transparent, so the legacy overload is
@@ -239,6 +260,7 @@ public final class RelayUpstreamClient {
     long lastBeatNanos = System.nanoTime();
     while (running.getAsBoolean()) {
       Mux mux = null;
+      AutoCloseable leios = null;
       try {
         mux =
             Mux.connectTcp(
@@ -259,6 +281,17 @@ public final class RelayUpstreamClient {
               networkMagic);
           // Serve our chain and neutral transaction endpoints so the relay follows and fans out.
           N2nDuplex.start(mux, served, transactions);
+          // PLAN-RELAY-leios-carriage.md §2.1.A/§A6: when a votes-only layer is wired AND the flag
+          // is on, also serve DemoLeiosNotify (mux 18) on this SAME authenticated duplex — votes
+          // only (mux 19 is not even in RelayUpstreamProtocols.PROTOCOLS, so a fetch responder here
+          // would be inert). Off by default: the property unset (or the supplier/layer null) keeps
+          // this link byte-for-byte, even though A5 already admits mux 18 on the wire.
+          if (leiosVotes != null && Boolean.getBoolean(SERVE_LEIOS_VOTES_PROPERTY)) {
+            LeiosServable layer = leiosVotes.get();
+            if (layer != null) {
+              leios = N2nResponders.startLeios(mux, layer, running);
+            }
+          }
           // #92: probe the relay ourselves so a silently black-holed backhaul (mode B — the edge
           // proxy still ACKs, so OS keepalive can't see it) is caught in ~1–2 s. On any miss/exit
           // the prober closes the mux, tripping the park loop below into a re-dial. This mirrors
@@ -306,6 +339,7 @@ public final class RelayUpstreamClient {
         // connect failed or the connection dropped — fall through to the backoff + reconnect
         markDown(status, dropped.toString());
       } finally {
+        closeLeiosQuietly(leios); // interrupt+join the Leios responders BEFORE the mux goes away
         closeQuietly(mux);
       }
       // The session ended (dropped, or the park loop exited): reflect DOWN and keep the heartbeat
@@ -419,6 +453,17 @@ public final class RelayUpstreamClient {
   private static void closeQuietly(Mux mux) {
     if (mux != null) {
       mux.close();
+    }
+  }
+
+  /** Best-effort {@link N2nResponders#startLeios} teardown — never lets a close failure escape. */
+  private static void closeLeiosQuietly(AutoCloseable leios) {
+    if (leios != null) {
+      try {
+        leios.close();
+      } catch (Exception ignored) {
+        // best-effort cleanup
+      }
     }
   }
 

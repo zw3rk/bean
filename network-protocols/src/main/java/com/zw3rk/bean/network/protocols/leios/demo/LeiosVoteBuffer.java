@@ -1,0 +1,310 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.leios.demo;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * A byte-bounded, drop-oldest ring of recent demo-wire {@link DemoLeiosNotify.Vote}s, servable to
+ * many peers at O(1) memory per subscriber (PLAN-RELAY-leios-carriage.md §2.2).
+ *
+ * <p>Unlike {@link LeiosRelayStore} (§1.6 of the plan), a stalled subscriber pins NOTHING: a
+ * subscriber's cursor is a plain {@code long} sequence number into a fixed-capacity circular
+ * array, not a reference into an append-only linked log. A cursor that falls behind the ring's
+ * retained window is fast-forwarded to the oldest still-held vote (counted as {@link
+ * #laggedOut()}), and a vote evicted to make room is simply overwritten in the array — nothing
+ * downstream can keep it reachable.
+ *
+ * <p>Carries <b>votes only</b>: {@link #block} and {@link #txs} are always the empty hold, exactly
+ * like an unserviced protocol (never a reply), so this layer can never be tricked into offering an
+ * EB body it does not have.
+ *
+ * <p>Three independent enforcement mechanisms keep this on a fixed heap budget regardless of what
+ * an authenticated producer or a public subscriber does (plan §3):
+ *
+ * <ol>
+ *   <li>{@link #put} truncates an oversized ingest batch to {@link #MAX_VOTES_PER_INGEST_BATCH}
+ *       and drops the oldest ring entries until the fixed-capacity array is respected;
+ *   <li>{@link #notificationSource} caps concurrent subscribers at {@link #MAX_SUBSCRIBERS}; past
+ *       that a fresh subscription is a legal empty hold (parks forever), never an error;
+ *   <li>{@link #reclaim()} drops the whole ring on demand — the memory governor's heap actuator.
+ * </ol>
+ */
+public final class LeiosVoteBuffer implements LeiosServable {
+
+  /** Default heap budget for the ring (PLAN-RELAY-leios-carriage.md §3). */
+  public static final long DEFAULT_MAX_BYTES = 512L * 1024;
+
+  /** Retained-heap budget per vote, with slack over the measured ~144 B (plan §1.9). */
+  public static final int VOTE_HEAP_BYTES = 160;
+
+  /** How many votes one {@code MsgLeiosVotes} reply may carry. */
+  public static final int MAX_VOTES_PER_REPLY = 64;
+
+  /** Hard cap on concurrently-held subscriptions; past this a new one is an empty hold. */
+  public static final int MAX_SUBSCRIBERS = 64;
+
+  /** Hard cap on votes admitted from one {@link #put} call, well under the 65 536 decode ceiling. */
+  public static final int MAX_VOTES_PER_INGEST_BATCH = 512;
+
+  private static final HexFormat HEX = HexFormat.of();
+
+  private final long maxBytes;
+  private final DemoLeiosNotify.Vote[] ring; // fixed ring slots = maxBytes / VOTE_HEAP_BYTES, >= 1
+  private final Set<String> dedup = new HashSet<>();
+  private final Object lock = new Object();
+
+  // Sequence numbers: ring[(i % capacity)] holds the vote at sequence i for headIndex <= i <
+  // nextIndex. The number currently held is (nextIndex - headIndex), always <= capacity.
+  private long headIndex;
+  private long nextIndex;
+
+  private final AtomicLong receivedCount = new AtomicLong();
+  private final AtomicLong admittedCount = new AtomicLong();
+  private final AtomicLong droppedCount = new AtomicLong();
+  private final AtomicLong servedCount = new AtomicLong();
+  private final AtomicLong laggedOutCount = new AtomicLong();
+  private final AtomicInteger subscriberCount = new AtomicInteger();
+
+  public LeiosVoteBuffer(long maxBytes) {
+    if (maxBytes < VOTE_HEAP_BYTES) {
+      throw new IllegalArgumentException(
+          "maxBytes must hold at least one vote (" + VOTE_HEAP_BYTES + " bytes), got " + maxBytes);
+    }
+    this.maxBytes = maxBytes;
+    int capacity = (int) Math.min(Integer.MAX_VALUE, maxBytes / VOTE_HEAP_BYTES);
+    this.ring = new DemoLeiosNotify.Vote[Math.max(1, capacity)];
+  }
+
+  /**
+   * Admit a batch from the AUTHENTICATED producer: shape-check each vote (32-byte hash, 48-byte
+   * signature — the decoder already guarantees these; this re-check makes a non-wire caller safe
+   * too), dedup on {@code (rbHash, voterId, signature)}, and drop-oldest to keep the ring inside
+   * its fixed capacity. A batch over {@link #MAX_VOTES_PER_INGEST_BATCH} is truncated first.
+   *
+   * @return how many votes were newly admitted (excludes shape-invalid/duplicate/truncated ones).
+   */
+  public int put(List<DemoLeiosNotify.Vote> votes) {
+    if (votes == null || votes.isEmpty()) {
+      return 0;
+    }
+    receivedCount.addAndGet(votes.size());
+    List<DemoLeiosNotify.Vote> batch =
+        votes.size() > MAX_VOTES_PER_INGEST_BATCH ? votes.subList(0, MAX_VOTES_PER_INGEST_BATCH)
+            : votes;
+    int admitted = 0;
+    synchronized (lock) {
+      for (DemoLeiosNotify.Vote vote : batch) {
+        if (!isShapeValid(vote)) {
+          continue;
+        }
+        String key = dedupKey(vote);
+        if (!dedup.add(key)) {
+          continue; // already held — a buggy/hostile producer cannot multiply one vote
+        }
+        if (nextIndex - headIndex == ring.length) {
+          DemoLeiosNotify.Vote evicted = ring[(int) (headIndex % ring.length)];
+          dedup.remove(dedupKey(evicted));
+          headIndex++;
+          droppedCount.incrementAndGet();
+        }
+        ring[(int) (nextIndex % ring.length)] = vote;
+        nextIndex++;
+        admitted++;
+      }
+      if (admitted > 0) {
+        lock.notifyAll(); // wake every parked subscriber's next()
+      }
+    }
+    admittedCount.addAndGet(admitted);
+    return admitted;
+  }
+
+  private static boolean isShapeValid(DemoLeiosNotify.Vote vote) {
+    return vote != null
+        && vote.rbHash() != null
+        && vote.rbHash().length == 32
+        && vote.signature() != null
+        && vote.signature().length == 48
+        && vote.voterId() >= 0;
+  }
+
+  private static String dedupKey(DemoLeiosNotify.Vote vote) {
+    return HEX.formatHex(vote.rbHash()) + ':' + vote.voterId() + ':' + HEX.formatHex(
+        vote.signature());
+  }
+
+  @Override
+  public DemoLeiosNotifyServer.Source notificationSource() {
+    if (subscriberCount.incrementAndGet() > MAX_SUBSCRIBERS) {
+      subscriberCount.decrementAndGet();
+      return exhaustedSource(); // a legal empty hold, not an error (A0.10)
+    }
+    long start;
+    synchronized (lock) {
+      start = headIndex; // a fresh subscriber sees everything currently retained
+    }
+    return new Subscription(start);
+  }
+
+  /** Past {@link #MAX_SUBSCRIBERS}: parks forever on its own private monitor. Never counted. */
+  private static DemoLeiosNotifyServer.Source exhaustedSource() {
+    Object park = new Object();
+    return () -> {
+      synchronized (park) {
+        park.wait();
+      }
+      throw new IllegalStateException("unreachable — exhausted source never wakes");
+    };
+  }
+
+  /** LeiosServable/DemoLeiosFetchServer.Store: this carrier holds no bodies — always empty. */
+  @Override
+  public Optional<DemoLeiosFetch.Block> block(DemoPoint point) {
+    return Optional.empty();
+  }
+
+  /** LeiosServable/DemoLeiosFetchServer.Store: this carrier holds no bodies — always empty. */
+  @Override
+  public List<byte[]> txs(DemoPoint point, List<DemoLeiosFetch.ChunkBitmap> bitmaps) {
+    return List.of();
+  }
+
+  /**
+   * Drop everything the ring holds (the memory governor's heap actuator under pressure — plan
+   * §3). A drained ring costs a few seconds of vote history and nothing else; a parked subscriber
+   * simply keeps waiting for the next vote, exactly as an idle ring behaves.
+   *
+   * @return the number of bytes released (an accounting estimate, {@link #VOTE_HEAP_BYTES} each).
+   */
+  public long reclaim() {
+    synchronized (lock) {
+      long freed = (nextIndex - headIndex) * VOTE_HEAP_BYTES;
+      java.util.Arrays.fill(ring, null); // let GC reclaim the dropped votes promptly
+      dedup.clear();
+      headIndex = nextIndex;
+      return freed;
+    }
+  }
+
+  // ---- observability (the heartbeat + tests) ----------------------------------------------------
+
+  /** The configured byte budget. */
+  public long maxBytes() {
+    return maxBytes;
+  }
+
+  /** Bytes currently retained (an accounting estimate: held-votes x {@link #VOTE_HEAP_BYTES}). */
+  public long bufferedBytes() {
+    synchronized (lock) {
+      return (nextIndex - headIndex) * VOTE_HEAP_BYTES;
+    }
+  }
+
+  /** Total votes ever offered to {@link #put}, admitted or not. */
+  public long received() {
+    return receivedCount.get();
+  }
+
+  /** Total votes newly admitted into the ring (post shape-check + dedup + truncation). */
+  public long admitted() {
+    return admittedCount.get();
+  }
+
+  /** Total votes evicted to keep the ring inside its byte budget. */
+  public long dropped() {
+    return droppedCount.get();
+  }
+
+  /** Total votes handed to a subscriber across every {@code Votes} reply ever sent. */
+  public long served() {
+    return servedCount.get();
+  }
+
+  /** Total times a subscriber's cursor was snapped forward past evicted history. */
+  public long laggedOut() {
+    return laggedOutCount.get();
+  }
+
+  /** Currently held subscriptions (never counts an exhausted past-cap hold). */
+  public int subscribers() {
+    return subscriberCount.get();
+  }
+
+  /**
+   * One downstream peer's cursor into the shared ring. Single-threaded by contract ({@link
+   * DemoLeiosNotifyServer} calls {@link #next} and {@link #close} from its one serving thread).
+   */
+  private final class Subscription implements DemoLeiosNotifyServer.Source, AutoCloseable {
+    private long cursor;
+    private volatile boolean closed;
+
+    private Subscription(long cursor) {
+      this.cursor = cursor;
+    }
+
+    @Override
+    public DemoLeiosNotify next() throws InterruptedException {
+      synchronized (lock) {
+        while (true) {
+          if (closed) {
+            throw new IllegalStateException("notification source used after close");
+          }
+          if (cursor < headIndex) {
+            laggedOutCount.incrementAndGet();
+            cursor = headIndex; // snap forward — never pin an evicted vote
+          }
+          if (cursor < nextIndex) {
+            List<DemoLeiosNotify.Vote> batch = sliceFrom(cursor);
+            cursor += batch.size();
+            servedCount.addAndGet(batch.size());
+            return new DemoLeiosNotify.Votes(batch);
+          }
+          lock.wait(); // released while waiting; interruptible (task #26's contract)
+        }
+      }
+    }
+
+    @Override
+    public void close() {
+      synchronized (lock) {
+        if (!closed) {
+          closed = true;
+          subscriberCount.decrementAndGet();
+          lock.notifyAll(); // release our own park promptly; harmless no-op for the rest
+        }
+      }
+    }
+  }
+
+  /** Called under {@code lock}: up to {@link #MAX_VOTES_PER_REPLY} votes starting at {@code from}. */
+  private List<DemoLeiosNotify.Vote> sliceFrom(long from) {
+    int n = (int) Math.min(nextIndex - from, MAX_VOTES_PER_REPLY);
+    List<DemoLeiosNotify.Vote> out = new ArrayList<>(n);
+    for (int i = 0; i < n; i++) {
+      out.add(ring[(int) ((from + i) % ring.length)]);
+    }
+    return out;
+  }
+}

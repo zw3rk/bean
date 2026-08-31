@@ -18,7 +18,7 @@ package com.zw3rk.bean.network.protocols.relay;
 
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
-import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosServable;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
@@ -62,6 +62,6 @@ public record NetworkBinding(
     Consumer<String> onPeerDisconnected,
     ProtocolViolationLog violations,
     TxIngestActivity ingest,
-    LeiosRelayStore leiosStore,
+    LeiosServable leiosStore,
     IntFunction<List<PeerAddress>> peerSource,
     int maxServing) {}

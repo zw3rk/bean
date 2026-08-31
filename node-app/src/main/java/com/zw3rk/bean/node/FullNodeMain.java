@@ -66,6 +66,7 @@ import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosServable;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
 import com.zw3rk.bean.node.forge.PoolKeys;
@@ -603,8 +604,16 @@ public final class FullNodeMain {
     // strict `reader` above stays the public-serving / N2C reader (ADR-0020). A2: the tracker
     // instruments the egress so the relay's announce/pull of our forged blocks lands in
     // forge-diffusion's relay_* columns.
+    // PLAN-RELAY-leios-carriage.md §2.1.A/§A8: a supplier over a reference set MUCH later (once
+    // the real demoLeiosStore is built, ~2000 lines below) — the relay clients above start well
+    // before that store exists, and each (re)connection re-reads the supplier, so it picks up the
+    // votes-only layer the moment it becomes available. null until then ⇒ every relay link is
+    // byte-for-byte unchanged (no responder registered) until both this AND the property are set.
+    final java.util.concurrent.atomic.AtomicReference<LeiosServable> leiosVoteLayerRef =
+        new java.util.concurrent.atomic.AtomicReference<>();
     RelayClientWiring.startRelayClients(
-        cfg, target, chainDb, mempool, diffusion, announceBuffer, blockPushFeed);
+        cfg, target, chainDb, mempool, diffusion, announceBuffer, blockPushFeed,
+        leiosVoteLayerRef::get);
     int networkId = target.magic() == 764824073L ? 1 : 0; // mainnet = 1, testnets = 0
     // Build (or reuse) the off-heap live UTxO once at boot — the sorted mmap base index (ADR-0010)
     // plus the durable LSM overlay (ADR-0022), so the heap stays bounded to the volatile window.
@@ -2650,6 +2659,12 @@ public final class FullNodeMain {
       // deposits
       // the relay's EBs into it, and EbFoldingBlockSink folds them (by slot) at RB adoption.
       demoLeiosStoreRef.set(demoLeiosStore);
+      // PLAN-RELAY-leios-carriage.md §A8: hand the relay-egress serve loop (started well before
+      // this store existed — see leiosVoteLayerRef above) a VOTES-ONLY view of it, so the producer
+      // can serve DemoLeiosNotify(18) on its authenticated --relay backhaul without also exposing
+      // the EB-offer seed or any body (votesOnlyLayer's block/txs are always empty). Off the demo
+      // wire, or with cardano.bean.leios.relay.serveVotes unset, this reference is simply unused.
+      leiosVoteLayerRef.set(demoLeiosStore == null ? null : demoLeiosStore.votesOnlyLayer());
       // magic-164 respin: tap every vote batch deposited into the demo store — votes received off
       // the wire (the dedicated EB-layer follow forwards them via putVotes) AND bean's own cast
       // votes (diffused through the same store) — into the producer's per-announcing-RB tally.

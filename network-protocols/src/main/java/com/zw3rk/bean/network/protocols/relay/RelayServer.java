@@ -38,7 +38,7 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetchServer;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotifyServer;
-import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosServable;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
@@ -201,7 +201,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   // unchanged; a present-but-malformed header is rejected. Off ⇒ the label is the socket address,
   // exactly as before (the WG/socat/test paths).
   private final boolean expectProxyHeader;
-  private volatile LeiosRelayStore leiosStore; // nullable: when set, also serve the Leios layer
+  private volatile LeiosServable leiosStore; // nullable: when set, also serve the Leios layer
   private final Semaphore connectionSlots;
   private final ConcurrentHashMap<InetAddress, Integer> connectionsPerIp =
       new ConcurrentHashMap<>();
@@ -386,7 +386,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
    * DemoLeiosFetch} mux 19) from {@code store} to each inbound peer — bean as a dial-able Leios
    * relay (participation Level 1). Returns {@code this} for chaining. Off until set.
    */
-  public RelayServer leiosRelay(LeiosRelayStore store) {
+  public RelayServer leiosRelay(LeiosServable store) {
     this.leiosStore = store;
     return this;
   }
@@ -1070,7 +1070,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
           // mini-protocols on this connection. The servers attribute the violation to the peer
           // (Responders.endOnViolation) and return, so the drop is logged + counted, not silent. The
           // bearer still collapses as a unit when an ESSENTIAL responder or the peer ends it.
-          LeiosRelayStore relayStore = b.leiosStore();
+          LeiosServable relayStore = b.leiosStore();
           DemoLeiosFetchServer leiosFetchSrv =
               relayStore == null
                   ? null

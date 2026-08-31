@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosServable;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.node.relay.MempoolTxConsumer;
 import com.zw3rk.bean.node.relay.MempoolTxProvider;
@@ -31,6 +32,7 @@ import com.zw3rk.bean.storage.ChainDb;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 /**
  * Relay-egress client wiring for {@link FullNodeMain}: dials each configured {@code --relay}
@@ -46,6 +48,23 @@ final class RelayClientWiring {
 
   private RelayClientWiring() {}
 
+  /**
+   * Back-compat 7-arg overload (no Leios vote layer): delegates with {@code leiosVotes = null},
+   * i.e. byte-for-byte the pre-A8 behaviour. Keeps {@link RelayClientWiringTest}'s direct calls
+   * source-compatible.
+   */
+  static void startRelayClients(
+      NodeConfig cfg,
+      NetworkTarget target,
+      ChainDb chainDb,
+      Mempool mempool,
+      DiffusionObserver diffusion,
+      PendingHeaderBuffer announceBuffer,
+      com.zw3rk.bean.node.relay.RelayBlockPushClient.BlockSource pushSource)
+      throws java.io.IOException {
+    startRelayClients(cfg, target, chainDb, mempool, diffusion, announceBuffer, pushSource, null);
+  }
+
   static void startRelayClients(
       NodeConfig cfg,
       NetworkTarget target,
@@ -60,7 +79,12 @@ final class RelayClientWiring {
       // over
       // the SAME authenticated duplex — pushing each forged block the instant it forges. Null (or
       // the bean.relay.blockPush flag off) ⇒ no push, the pure pull path byte-for-byte.
-      com.zw3rk.bean.node.relay.RelayBlockPushClient.BlockSource pushSource)
+      com.zw3rk.bean.node.relay.RelayBlockPushClient.BlockSource pushSource,
+      // PLAN-RELAY-leios-carriage.md §2.1.A/§A8: re-read per connection (the real Leios store is
+      // built ~2000 lines after this call, in FullNodeMain) — null, or a supplier returning null,
+      // or the cardano.bean.leios.relay.serveVotes flag off, all keep every relay link byte-for-
+      // byte unchanged.
+      Supplier<LeiosServable> leiosVotes)
       throws java.io.IOException {
     if (cfg.relays().isEmpty()) {
       return;
@@ -130,7 +154,9 @@ final class RelayClientWiring {
                             egressStatus,
                             // SW-2 (#172): push each forged block over this authenticated duplex
                             // (flag-gated).
-                            pushSource)));
+                            pushSource,
+                            // PLAN-RELAY-leios-carriage.md §A8: votes-only Leios layer (flag-gated).
+                            leiosVotes)));
         LOG.log(
             System.Logger.Level.INFO,
             String.format("📤 topology (i): dialing relay %s — serving our chain", relay));

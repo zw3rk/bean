@@ -68,7 +68,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * transactions (LSB-first within each chunk — the convention verified against the live relay).
  * Thread-safe: follower threads write while server threads read.
  */
-public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
+public final class LeiosRelayStore implements LeiosServable {
 
   private static final System.Logger LOG = System.getLogger(LeiosRelayStore.class.getName());
 
@@ -558,6 +558,79 @@ public final class LeiosRelayStore implements DemoLeiosFetchServer.Store {
       }
     }
     return new Subscription(seed, logTail.get());
+  }
+
+  /**
+   * A <b>votes-only</b> view of {@link #notificationSource()}: wraps a fresh subscription and skips
+   * every non-{@code Votes} notification INSIDE {@link DemoLeiosNotifyServer.Source#next()}, so a
+   * caller that only wants to carry votes (the authenticated producer→relay backhaul,
+   * PLAN-RELAY-leios-carriage.md §2.1.A) never sees this store's up-to-{@code 2 x MAX_RETAINED_EBS}
+   * EB-offer seed — it is consumed locally, at zero wire cost to the peer on the other end of that
+   * link. {@code close()} delegates to the wrapped subscription.
+   */
+  public DemoLeiosNotifyServer.Source voteNotificationSource() {
+    return new VotesOnlySource(notificationSource());
+  }
+
+  /**
+   * {@link #voteNotificationSource()}'s wrapper: filters {@link #notificationSource()} down to
+   * {@code Votes} only, and delegates {@link #close()} to the wrapped subscription so its retained
+   * log tail is released promptly (mirrors {@link Subscription#close()}).
+   */
+  private static final class VotesOnlySource
+      implements DemoLeiosNotifyServer.Source, AutoCloseable {
+    private final DemoLeiosNotifyServer.Source underlying;
+
+    private VotesOnlySource(DemoLeiosNotifyServer.Source underlying) {
+      this.underlying = underlying;
+    }
+
+    @Override
+    public DemoLeiosNotify next() throws InterruptedException {
+      DemoLeiosNotify notification = underlying.next();
+      while (!(notification instanceof DemoLeiosNotify.Votes)) {
+        notification = underlying.next();
+      }
+      return notification;
+    }
+
+    @Override
+    public void close() {
+      if (underlying instanceof AutoCloseable closeable) {
+        try {
+          closeable.close();
+        } catch (Exception ignored) {
+          // best-effort cleanup
+        }
+      }
+    }
+  }
+
+  /**
+   * A votes-only {@link LeiosServable} view of this store (PLAN-RELAY-leios-carriage.md §2.1.A):
+   * {@link LeiosServable#notificationSource()} is {@link #voteNotificationSource()}; {@link
+   * #block}/{@link #txs} are always the empty hold, so a caller wiring this onto a link that must
+   * carry no bodies (the authenticated backhaul, which does not even admit mux 19) structurally
+   * cannot leak one even if that ever changed.
+   */
+  public LeiosServable votesOnlyLayer() {
+    LeiosRelayStore self = this;
+    return new LeiosServable() {
+      @Override
+      public DemoLeiosNotifyServer.Source notificationSource() {
+        return self.voteNotificationSource();
+      }
+
+      @Override
+      public Optional<DemoLeiosFetch.Block> block(DemoPoint point) {
+        return Optional.empty();
+      }
+
+      @Override
+      public List<byte[]> txs(DemoPoint point, List<DemoLeiosFetch.ChunkBitmap> bitmaps) {
+        return List.of();
+      }
+    };
   }
 
   /**
