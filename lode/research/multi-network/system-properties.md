@@ -125,6 +125,7 @@ column records this audit's call, not an unappealable ruling.
 | `bean.dns.lookup.timeout.ms` | `LedgerPeerDiscovery.java:63` (`PER_LOOKUP_TIMEOUT_MILLIS`), `SystemDnsResolver.java:50` (`DNS_TIMEOUT_MILLIS`), `FullNodeMain.java:1507` (LIVE, boot-time) | FROZEN ×2 + LIVE (boot) | (i) | **this is exactly the NodeConfig `System.setProperty` wart** — `--dns-timeout-ms` writes this key, and only works because `parse()` happens to run before `LedgerPeerDiscovery`/`SystemDnsResolver` classload; see the fix below |
 | `bean.dns.round.timeout.ms` | `LedgerPeerDiscovery.java:67` (`DEFAULT_OVERALL_BUDGET_MILLIS`) | FROZEN | (i) | same wart family (not itself set by `--dns-*`, but frozen the same way) |
 | `bean.dns.nonblocking` | `FullNodeMain.java:1505` (LIVE, boot-time) | LIVE (boot) | (i) | set by `--dns-nonblocking`; read once at composition time so no freeze hazard here |
+| `cardano.bean.leios.notify.rotate` | `LeiosEbFollower.java` (`NOTIFY_ROTATE_PROPERTY`) | LIVE | (ii) | Leios-only |
 
 ## node-app
 

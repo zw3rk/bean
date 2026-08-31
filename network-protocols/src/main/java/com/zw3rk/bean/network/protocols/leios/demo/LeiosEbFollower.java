@@ -58,6 +58,13 @@ import java.util.function.BooleanSupplier;
  * front-loaded retry ladder on <em>throwaway connections</em>, so an upstream kill costs a
  * throwaway socket, never the standing link. The inline WP4 pull remains for puller-less callers
  * (loopback consumers / the chain-sync-bearer seam, where no dial-back target exists).
+ *
+ * <p><b>Standing-link rotation (2026-08-28 half-quiet episodes).</b> The pinned standing link can
+ * itself go half-quiet for extended periods (musashi: ~50 minutes) while every other subsystem
+ * stays healthy — the {@link #NOTIFY_INACTIVITY_MILLIS} watchdog reconnects, but by default always
+ * to the same peer, so a wedged upstream re-wins every reconnect. {@link #NOTIFY_ROTATE_PROPERTY}
+ * (default off) redials the NEXT source in the closure-source ring instead, never abandoning a
+ * peer that has proven itself by delivering at least one notification.
  */
 public final class LeiosEbFollower {
 
@@ -103,6 +110,21 @@ public final class LeiosEbFollower {
    * false-positive reconnect costs one dial.
    */
   private static final long NOTIFY_INACTIVITY_MILLIS = 120_000;
+
+  /**
+   * Operator override (default {@code false} = today's exact behaviour): when the standing EB
+   * notify connection ends half-quiet (the {@link #NOTIFY_INACTIVITY_MILLIS} watchdog fired) or
+   * without ever delivering a notification, redial the NEXT source in the closure-source ring
+   * (see {@link LeiosClosureSources}) instead of the same pinned peer. Musashi's magic-164
+   * producer measured ~50-minute half-quiet episodes where the watchdog reconnected to the SAME
+   * wedged upstream every ~125 s (120 s detection + 5 s backoff) for the whole episode, freezing
+   * all EB/vote intake; rotating onto an independent source — the same ring the closure ladder
+   * already dials — turns that into ~2–2.5 minutes of dark time. A connection that delivered at
+   * least one notification is always re-dialed first: rotation never abandons a healthy peer.
+   * Rollback: unset the property (or set it to anything but {@code true}) and restart — no
+   * rebuild, no state to clean (the ring position lives in memory only, on the follow thread).
+   */
+  public static final String NOTIFY_ROTATE_PROPERTY = "cardano.bean.leios.notify.rotate";
 
   /** How many LeiosNotify notifications to drain per {@link #followInto} batch before re-arming. */
   private static final int NOTIFICATIONS_PER_BATCH = 256;
@@ -169,11 +191,15 @@ public final class LeiosEbFollower {
   }
 
   /**
-   * As above, with an explicit set of closure sources. The <b>standing</b> notify link still rides
-   * {@code host:port} — that is the peer whose offers we are following — but the throwaway closure
-   * ladder rotates across {@code sources}, one per rung. Before 2026-08-26 the ladder could only
-   * ever dial the standing peer, so one transient miss there was terminal (EB {@code 9db9c96f625f},
-   * cert slot 1581015: body-only fold, diverged ledger, 59 orphaned forges).
+   * As above, with an explicit set of closure sources. The <b>standing</b> notify link rides
+   * {@code host:port} first — that is the peer whose offers we are following — while the
+   * throwaway closure ladder always rotates across {@code sources}, one per rung, regardless.
+   * Before 2026-08-26 the ladder could only ever dial the standing peer, so one transient miss
+   * there was terminal (EB {@code 9db9c96f625f}, cert slot 1581015: body-only fold, diverged
+   * ledger, 59 orphaned forges). Since {@link #NOTIFY_ROTATE_PROPERTY} (default off), the
+   * STANDING link can walk this same ring too: a reconnect that ends half-quiet or without ever
+   * delivering a notification dials the NEXT source instead of retrying {@code host:port} — see
+   * {@link #shouldRotate}.
    */
   public static void follow(
       String host,
@@ -225,6 +251,27 @@ public final class LeiosEbFollower {
       LeiosClosurePuller.AcquisitionListener listener,
       LeiosClosureSources.AttemptObserver attemptObserver,
       java.util.function.Consumer<LeiosClosurePuller> pullerReady) {
+    follow(
+        host, port, magic, sources, store, running, listener, attemptObserver, pullerReady,
+        Tuning.production());
+  }
+
+  /**
+   * As above with an explicit {@link Tuning} (test seam) — production always calls the 9-arg form
+   * above, which supplies {@link Tuning#production()}. See {@link #NOTIFY_ROTATE_PROPERTY} for
+   * what {@code tuning.rotateStanding()} changes.
+   */
+  static void follow(
+      String host,
+      int port,
+      long magic,
+      LeiosClosureSources sources,
+      LeiosRelayStore store,
+      BooleanSupplier running,
+      LeiosClosurePuller.AcquisitionListener listener,
+      LeiosClosureSources.AttemptObserver attemptObserver,
+      java.util.function.Consumer<LeiosClosurePuller> pullerReady,
+      Tuning tuning) {
     // 2026-07-17 RCA: closure pulls for bare BlockOffers are ISOLATED from this standing
     // connection — the puller dials on short-lived throwaway connections (defer-then-pull, then
     // the front-loaded ladder; see LeiosClosurePuller). Constructed OUTSIDE the reconnect loop so
@@ -248,88 +295,183 @@ public final class LeiosEbFollower {
             LeiosClosurePuller.MAX_CONCURRENT_PULLS)) {
       puller.setListener(listener);
       pullerReady.accept(puller);
-      while (running.getAsBoolean()) {
-        try (Mux mux = Mux.connectTcp(host, port, CONNECT_TIMEOUT_MILLIS)) {
-          HandshakeResult hs =
-              HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), magic);
-          if (!(hs instanceof HandshakeResult.Accepted)) {
-            // refused — back off and retry; the relay may not be up yet.
-            backoff(running);
-            continue;
-          }
-          KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
-          keepAlive.probe(KEEP_ALIVE_COOKIE);
-          Thread.ofVirtual()
-              .name("leios-eb-keepalive")
-              .start(
-                  () ->
-                      KeepAliveRunner.runPeriodic(
-                          keepAlive,
-                          KEEP_ALIVE_COOKIE,
-                          KEEP_ALIVE_PERIOD_MILLIS,
-                          running,
-                          mux::close));
 
-          MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
-          MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
-          // The half-quiet-upstream watchdog (see NOTIFY_INACTIVITY_MILLIS): closing the mux is
-          // the ONLY way out of receiveItem's untimed wait; the close surfaces there as a
-          // MuxException, which the outer catch turns into backoff + reconnect.
-          java.util.concurrent.atomic.AtomicLong lastNotifyNanos =
-              new java.util.concurrent.atomic.AtomicLong(System.nanoTime());
-          Thread.ofVirtual()
-              .name("leios-eb-inactivity")
-              .start(
-                  () -> {
-                    long deadlineNanos = NOTIFY_INACTIVITY_MILLIS * 1_000_000L;
-                    try {
-                      while (running.getAsBoolean()) {
-                        Thread.sleep(KEEP_ALIVE_PERIOD_MILLIS);
-                        if (System.nanoTime() - lastNotifyNanos.get() > deadlineNanos) {
-                          LOG.log(
-                              System.Logger.Level.WARNING,
-                              String.format(
-                                  "🌿 LeiosNotify: no notification for %ds on the standing EB"
-                                      + " connection — the upstream is half-quiet (keepalive"
-                                      + " answered, stream silent). Reconnecting.",
-                                  NOTIFY_INACTIVITY_MILLIS / 1000));
-                          mux.close();
-                          return;
+      // The standing-connection ring: primary ({@code host:port}) first, then whatever else
+      // `sources` names — the SAME ring the closure ladder already dials (LeiosClosureSources).
+      // With rotation off, this is read for its size only (the single-source warning below); the
+      // dial target stays the raw host/port/magic parameters every iteration, verbatim.
+      java.util.List<LeiosClosureSource> ring = sources.all();
+      int standingIdx = 0;
+      if (tuning.rotateStanding()) {
+        if (ring.size() > 1) {
+          LOG.log(
+              System.Logger.Level.INFO,
+              "🌿 LeiosNotify: standing-connection rotation armed across "
+                  + ring.size()
+                  + " sources: "
+                  + ring);
+        } else {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "🌿 LeiosNotify: standing-connection rotation is armed but there is only one"
+                  + " closure source ("
+                  + ring.getFirst()
+                  + ") — nothing to rotate onto. Name a second, independent peer.");
+        }
+      }
+
+      while (running.getAsBoolean()) {
+        LeiosClosureSource dial =
+            tuning.rotateStanding()
+                ? ring.get(standingIdx)
+                : new LeiosClosureSource(host, port, magic);
+        // Per-connection health: seeds the rotation decision below AND the inactivity watchdog.
+        NotifyActivity activity = new NotifyActivity(dial.host() + ":" + dial.port());
+        try (Mux mux = Mux.connectTcp(dial.host(), dial.port(), CONNECT_TIMEOUT_MILLIS)) {
+          HandshakeResult hs =
+              HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), dial.magic());
+          if (hs instanceof HandshakeResult.Accepted) {
+            KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
+            keepAlive.probe(KEEP_ALIVE_COOKIE);
+            Thread.ofVirtual()
+                .name("leios-eb-keepalive")
+                .start(
+                    () ->
+                        KeepAliveRunner.runPeriodic(
+                            keepAlive,
+                            KEEP_ALIVE_COOKIE,
+                            KEEP_ALIVE_PERIOD_MILLIS,
+                            running,
+                            mux::close));
+
+            MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
+            MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
+            // The half-quiet-upstream watchdog (see NOTIFY_INACTIVITY_MILLIS): closing the mux is
+            // the ONLY way out of receiveItem's untimed wait; the close surfaces there as a
+            // MuxException, which the outer catch turns into backoff + reconnect (+ rotation).
+            long watchdogSleepMillis =
+                Math.min(KEEP_ALIVE_PERIOD_MILLIS, tuning.notifyInactivityMillis());
+            Thread.ofVirtual()
+                .name("leios-eb-inactivity")
+                .start(
+                    () -> {
+                      long deadlineNanos = tuning.notifyInactivityMillis() * 1_000_000L;
+                      try {
+                        while (running.getAsBoolean()) {
+                          Thread.sleep(watchdogSleepMillis);
+                          if (System.nanoTime() - activity.lastNanos.get() > deadlineNanos) {
+                            LOG.log(
+                                System.Logger.Level.WARNING,
+                                String.format(
+                                    "🌿 LeiosNotify: no notification for %ds on the standing EB"
+                                        + " connection — the upstream is half-quiet (keepalive"
+                                        + " answered, stream silent). Reconnecting.",
+                                    tuning.notifyInactivityMillis() / 1000));
+                            activity.halfQuiet.set(true);
+                            mux.close();
+                            return;
+                          }
                         }
+                      } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
                       }
-                    } catch (InterruptedException e) {
-                      Thread.currentThread().interrupt();
-                    }
-                  });
-          // followInto returns after a Done or the batch cap; loop it so a long-lived follow
-          // keeps draining the EB layer into the store.
-          while (running.getAsBoolean()) {
-            followInto(
-                notify,
-                fetch,
-                store,
-                NOTIFICATIONS_PER_BATCH,
-                TARGETED_REPLY_TIMEOUT_NANOS,
-                puller,
-                lastNotifyNanos);
+                    });
+            // followInto returns after a Done or the batch cap; loop it so a long-lived follow
+            // keeps draining the EB layer into the store.
+            while (running.getAsBoolean()) {
+              followInto(
+                  notify,
+                  fetch,
+                  store,
+                  NOTIFICATIONS_PER_BATCH,
+                  TARGETED_REPLY_TIMEOUT_NANOS,
+                  puller,
+                  activity);
+            }
           }
+          // Refused: fall through (no separate backoff+continue) — the shared rotation+backoff
+          // below treats "refused, never notified" the same as any other connection that ended
+          // without ever delivering a notification.
         } catch (RuntimeException disconnected) {
           // connection ended (MuxException is a RuntimeException) — fall through to
           // backoff+reconnect.
         }
+        if (shouldRotate(tuning.rotateStanding(), activity.halfQuiet.get(), activity.seen.get())
+            && ring.size() > 1) {
+          int nextIdx = (standingIdx + 1) % ring.size();
+          LeiosClosureSource next = ring.get(nextIdx);
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "🌿 LeiosNotify: rotating the standing EB connection off "
+                  + dial
+                  + " → "
+                  + next
+                  + " ("
+                  + (activity.halfQuiet.get() ? "half-quiet" : "never notified")
+                  + ")");
+          standingIdx = nextIdx;
+        }
         if (running.getAsBoolean()) {
-          backoff(running);
+          backoff(running, tuning.reconnectBackoffMillis());
         }
       }
     }
   }
 
-  private static void backoff(BooleanSupplier running) {
+  private static void backoff(BooleanSupplier running, long backoffMillis) {
     try {
-      Thread.sleep(RECONNECT_BACKOFF_MILLIS);
+      Thread.sleep(backoffMillis);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
     }
+  }
+
+  /**
+   * The reconnect loop's tunable constants + the {@link #NOTIFY_ROTATE_PROPERTY} flag, bundled so
+   * a test can run sub-second deadlines without touching the live system property. {@link
+   * #production()} carries the exact deployed constants, so the flag off is bit-identical to the
+   * pre-rotation code.
+   */
+  record Tuning(
+      long notifyInactivityMillis, long reconnectBackoffMillis, boolean rotateStanding) {
+    static Tuning production() {
+      return new Tuning(
+          NOTIFY_INACTIVITY_MILLIS,
+          RECONNECT_BACKOFF_MILLIS,
+          Boolean.getBoolean(NOTIFY_ROTATE_PROPERTY));
+    }
+  }
+
+  /**
+   * Per-connection standing-notify health: {@code lastNanos} is the existing watchdog heartbeat
+   * (touched once per drained notification); {@code seen} flips true on this connection's FIRST
+   * notification, ever — the "never rotate off a healthy peer" guard reads it after the
+   * connection ends; {@code halfQuiet} is set by the watchdog just before it closes the mux, the
+   * only signal that distinguishes "the watchdog fired" from an ordinary remote reset.
+   */
+  static final class NotifyActivity {
+    final java.util.concurrent.atomic.AtomicLong lastNanos =
+        new java.util.concurrent.atomic.AtomicLong(System.nanoTime());
+    final java.util.concurrent.atomic.AtomicBoolean seen =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    final java.util.concurrent.atomic.AtomicBoolean halfQuiet =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    final String peerLabel;
+
+    NotifyActivity(String peerLabel) {
+      this.peerLabel = peerLabel;
+    }
+  }
+
+  /**
+   * The standing-connection rotation decision (see {@link #NOTIFY_ROTATE_PROPERTY}): rotate the
+   * ring forward iff rotation is armed AND the connection either went half-quiet or never
+   * delivered a single notification. A connection that served at least one notification and then
+   * ended some other way (an ordinary remote reset) is re-dialed as-is — never rotate off a
+   * healthy peer.
+   */
+  static boolean shouldRotate(boolean rotateEnabled, boolean halfQuiet, boolean sawNotification) {
+    return rotateEnabled && (halfQuiet || !sawNotification);
   }
 
   /** Resolve the production puller's defer wait from the live system property. */
@@ -560,7 +702,7 @@ public final class LeiosEbFollower {
     return followIntoImpl(notify, fetch, store, maxNotifications, replyTimeoutNanos, puller, null);
   }
 
-  /** As above, also touching {@code lastNotifyNanos} per drained notification (the watchdog). */
+  /** As above, also touching {@code activity} per drained notification (watchdog + rotation). */
   static Stats followInto(
       MuxChannel notify,
       MuxChannel fetch,
@@ -568,10 +710,10 @@ public final class LeiosEbFollower {
       int maxNotifications,
       long replyTimeoutNanos,
       LeiosClosurePuller puller,
-      java.util.concurrent.atomic.AtomicLong lastNotifyNanos) {
+      NotifyActivity activity) {
     java.util.Objects.requireNonNull(puller, "puller");
     return followIntoImpl(
-        notify, fetch, store, maxNotifications, replyTimeoutNanos, puller, lastNotifyNanos);
+        notify, fetch, store, maxNotifications, replyTimeoutNanos, puller, activity);
   }
 
   /** Shared drain loop; {@code puller} is nullable — null ⇒ the legacy inline WP4 pull. */
@@ -582,7 +724,7 @@ public final class LeiosEbFollower {
       int maxNotifications,
       long replyTimeoutNanos,
       LeiosClosurePuller puller,
-      java.util.concurrent.atomic.AtomicLong lastNotifyNanos) {
+      NotifyActivity activity) {
     int ebs = 0;
     int txBatches = 0;
     int votes = 0;
@@ -590,8 +732,15 @@ public final class LeiosEbFollower {
     for (int i = 0; i < maxNotifications; i++) {
       notify.send(new DemoLeiosNotify.RequestNext().encode());
       byte[] item = notify.receiveItem();
-      if (lastNotifyNanos != null) {
-        lastNotifyNanos.set(System.nanoTime()); // the inactivity watchdog's heartbeat
+      if (activity != null) {
+        activity.lastNanos.set(System.nanoTime()); // the inactivity watchdog's heartbeat
+        if (activity.seen.compareAndSet(false, true)) {
+          LOG.log(
+              System.Logger.Level.INFO,
+              "🌿 LeiosNotify: standing EB connection to "
+                  + activity.peerLabel
+                  + " delivered its first notification");
+        }
       }
       switch (DemoLeiosNotify.decode(item)) {
         case DemoLeiosNotify.BlockOffer offer -> {
