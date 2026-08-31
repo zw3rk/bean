@@ -33,6 +33,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 /**
@@ -93,6 +94,75 @@ public final class Mempool {
    */
   private static final boolean TRACE =
       !"false".equalsIgnoreCase(System.getProperty("cardano.bean.mempool.trace", "true"));
+
+  /**
+   * LF-7 throttle for a <em>per-transaction</em> trace class: log the first occurrence, then once
+   * per power of two, keeping a running total so the suppressed rate stays observable. This is the
+   * {@code MempoolTxConsumer.droppedAtCap}/{@code rejectedByMempool} idiom, factored — {@link
+   * Mempool} has ten such sites rather than two, and ten copies of the counter-plus-mask would be
+   * pure noise.
+   *
+   * <p>Why the mutation lines need it: LF-7's "mutations are infrequent — bounded by tx throughput,
+   * not a hot read path" holds below the cap and inverts at it. At the tx-count cap every admit
+   * forces an evict, so a sustained flood emits <em>two</em> lines per transaction (the EVICT and
+   * the INSERT). Measured on the 2026-08-29 magic-164 producer at ~600 tx/s: 9,953 of the last
+   * 20,000 lines were the single {@code EVICT(at-cap-oldest)} line and {@code node.log} grew at
+   * 493 MB/h, which nearly filled the disk. Throttling is deliberately preferred to silencing the
+   * class ({@code -Dcardano.bean.mempool.trace=false}), which would take the diagnostically
+   * valuable INSERT/DROP lines with it.
+   *
+   * <p>Counts only occurrences at a site that would otherwise have traced — with tracing off
+   * nothing is counted, since the operator has then opted out of the whole facility.
+   */
+  private static final class TraceThrottle {
+
+    private final AtomicLong count = new AtomicLong();
+
+    /** Record one occurrence; true when this one should be logged (first, then every 2^k). */
+    boolean due() {
+      long n = count.incrementAndGet();
+      return (n & (n - 1)) == 0;
+    }
+
+    long count() {
+      return count.get();
+    }
+  }
+
+  /**
+   * At-cap shed trace lines ({@code EVICT(at-cap-oldest)} / {@code EVICT(at-cap-leaf)}) — one per
+   * admit once the pool is pinned at the tx-count cap, so this is the flood line. Already a summary
+   * (it names no transaction), so it is throttled unconditionally.
+   */
+  private final TraceThrottle atCapEvictTraces = new TraceThrottle();
+
+  /**
+   * Single-victim capacity eviction trace lines (tx-count cap, byte-budget pressure). One per
+   * evicted transaction. A <em>local-origin</em> victim is never throttled — losing a submitted
+   * transaction is exactly what LF-7 exists to explain.
+   */
+  private final TraceThrottle capacityEvictTraces = new TraceThrottle();
+
+  /**
+   * Relayed {@code INSERT} trace lines. Local-origin inserts are never throttled: LF-7's stated
+   * purpose is to pin where a <em>submitted</em> transaction is lost, and N2C submissions are
+   * operator-driven and rare, whereas the relayed side is the flood.
+   */
+  private final TraceThrottle relayedInsertTraces = new TraceThrottle();
+
+  /**
+   * Relayed {@code DROP-ON-REVALIDATE} trace lines. Local-origin drops are never throttled, for the
+   * same reason as {@link #relayedInsertTraces}.
+   */
+  private final TraceThrottle relayedDropTraces = new TraceThrottle();
+
+  /** Total {@code [mempool]} lines actually emitted — see {@link #tracedLineCount()}. */
+  private final AtomicLong tracedLines = new AtomicLong();
+
+  /**
+   * How many held entries the I6 shed-root walk has probed — see {@link #shedRootProbeCount()}.
+   */
+  private final AtomicLong shedRootProbes = new AtomicLong();
 
   /**
    * A mempool transaction: the decoded body + witnesses (for validation), the raw CBOR of each part
@@ -610,6 +680,32 @@ public final class Mempool {
    */
   private volatile boolean atCapShedLeafFallback =
       Boolean.getBoolean("cardano.bean.mempool.atCapShedLeafFallback");
+
+  /**
+   * I9 ({@code -Dcardano.bean.mempool.shedRootProbeBudget}, default {@code 0} = unbounded =
+   * today's behaviour byte-for-byte): how many held entries the I6 root walk ({@link
+   * #selectShedRoots}) may probe before giving up to the bounded outcome.
+   *
+   * <p>Why: the walk is advertised as O(1) "when the head is eligible", but the entries it skips
+   * are the ones that are <em>permanently</em> ineligible as roots — a local-origin transaction
+   * (protected outright while {@link #localShedReserve} is 0, the default) and one that {@link
+   * #touchesPassState}. Neither is ever shed by this policy, so neither leaves the head of the
+   * arrival order on its own; only a confirming block or the TTL backstop removes it. Every
+   * subsequent at-cap admit therefore re-walks the whole protected prefix. The O(1) {@link
+   * #hasSheddableVictim} pre-check does not stop this: it is satisfied by any relayed entry
+   * anywhere in the pool. So a producer holding a few thousand unconfirmed local submissions pays
+   * O(prefix) per admit — at the cap, under the monitor, at the inflow rate — which is the
+   * O(pool)-per-admit cost the whole I5/I6 line of work exists to remove.
+   *
+   * <p>Armed, the walk gives up after the budget and returns "no shed within bounds", which is an
+   * outcome the caller already handles: with {@link #atCapShedLeafFallback} armed it sheds a fresh
+   * leaf instead (bounded by {@link #LEAF_PROBE_BUDGET} from the NEWEST end, so it never touches
+   * the prefix), otherwise it takes the I5-style O(1) reject. Both degrade the pool correctly — a
+   * pool whose head is entirely unsheddable SHOULD backpressure rather than rescan itself once per
+   * admit.
+   */
+  private volatile int shedRootProbeBudget =
+      Integer.getInteger("cardano.bean.mempool.shedRootProbeBudget", 0);
 
   /**
    * I1 diffusion ledger: tx-id hexes served at least once to at least one peer over TxSubmission2 —
@@ -1747,7 +1843,7 @@ public final class Mempool {
         unstampAdmitted(idHex);
         bytes -= evicted.size();
       }
-      if (TRACE) {
+      if (TRACE && atCapEvictTraces.due()) {
         trace("EVICT(at-cap-oldest) evicted=" + roots.size() + " size→" + accepted.size());
       }
       store(tx, txId, localOrigin);
@@ -1783,11 +1879,13 @@ public final class Mempool {
       }
       for (String victimId : victims) {
         Tx evicted = removeAccepted(victimId);
-        localOriginIds.remove(victimId); // I1: a beyond-reserve local victim clears its origin mark
+        // I1: a beyond-reserve local victim clears its origin mark. The removal doubles as the
+        // origin read for the trace throttle: a LOCAL victim always logs (LF-7's whole purpose).
+        boolean wasLocal = localOriginIds.remove(victimId);
         diffusedIds.remove(victimId);
         unstampAdmitted(victimId);
         bytes -= evicted.size();
-        if (TRACE) {
+        if (TRACE && (wasLocal || capacityEvictTraces.due())) {
           trace("EVICT txid=" + shortId(victimId) + " (tx-count cap) size→" + accepted.size());
         }
       }
@@ -1971,10 +2069,10 @@ public final class Mempool {
     // Prune metadata for every evicted (held-but-not-kept) transaction and trace it.
     for (String heldId : List.copyOf(accepted.keySet())) {
       if (!keptIds.contains(heldId)) {
-        localOriginIds.remove(heldId);
+        boolean wasLocal = localOriginIds.remove(heldId); // a local victim always logs
         diffusedIds.remove(heldId);
         unstampAdmitted(heldId);
-        if (TRACE) {
+        if (TRACE && (wasLocal || capacityEvictTraces.due())) {
           trace("EVICT txid=" + shortId(heldId) + " (capacity pressure, post-validation)");
         }
       }
@@ -1995,7 +2093,7 @@ public final class Mempool {
       localOriginIds.add(cId);
     }
     bumpChangeVersion();
-    if (TRACE && !rebuilding) {
+    if (TRACE && !rebuilding && (localOrigin || relayedInsertTraces.due())) {
       trace(
           "INSERT(evict) txid="
               + shortId(cId)
@@ -2123,7 +2221,7 @@ public final class Mempool {
       unstampAdmitted(idHex);
       bytes -= evicted.size();
     }
-    if (TRACE) {
+    if (TRACE && atCapEvictTraces.due()) {
       trace(
           "EVICT("
               + (leafFallback ? "at-cap-leaf" : "at-cap-oldest")
@@ -2209,6 +2307,11 @@ public final class Mempool {
    * closure); otherwise the walk skips the protected/coupled prefix with O(1) set lookups per
    * entry, stopping at the first eligible root. The O(1) {@link #hasSheddableVictim} pre-check
    * keeps the provably-hopeless case (nothing policy-eligible at all) from scanning.
+   *
+   * <p>That prefix is <em>permanently</em> ineligible, though — protected locals and pass-state
+   * transactions are never shed by this policy, so they never leave the head on their own and the
+   * skip is repeated on every at-cap admit. {@link #shedRootProbeBudget} (I9, default unbounded)
+   * bounds it; the probe tally is published for the regression that measures the cost.
    */
   private LinkedHashSet<String> selectShedRoots(boolean withDependentClosure) {
     if (!hasSheddableVictim()) {
@@ -2218,40 +2321,57 @@ public final class Mempool {
     int localRootBudget =
         localShedReserve > 0 ? (int) Math.max(0, localOriginIds.size() - localShedReserve) : 0;
     Iterator<Map.Entry<String, Tx>> arrival = accepted.entrySet().iterator();
-    // One root per missing slot: steady-state (size == cap) needs exactly one; a runtime cap
-    // decrease needs more, re-establishing the invariant in a single bounded decision.
-    while (accepted.size() - removal.size() + 1 > maxTxCount) {
-      String root = null;
-      while (arrival.hasNext()) {
-        Map.Entry<String, Tx> entry = arrival.next();
-        String idHex = entry.getKey();
-        if (removal.contains(idHex)) {
-          continue; // already swept in as a dependent of an earlier root
-        }
-        if (withDependentClosure && touchesPassState(entry.getValue().transaction())) {
-          continue; // never a shed root: its removal could flip verdicts the indices cannot see
-        }
-        if (localOriginIds.contains(idHex)) {
-          if (localRootBudget <= 0) {
-            continue; // protected local (I1 reserve floor; or the reserve is disarmed)
+    // I9: probes are tallied locally and published once, so the accounting costs one atomic add
+    // per call rather than one per entry. `probeBudget == 0` (the default) is unbounded — the walk
+    // then behaves exactly as it always has.
+    int probeBudget = shedRootProbeBudget;
+    int probes = 0;
+    try {
+      // One root per missing slot: steady-state (size == cap) needs exactly one; a runtime cap
+      // decrease needs more, re-establishing the invariant in a single bounded decision.
+      while (accepted.size() - removal.size() + 1 > maxTxCount) {
+        String root = null;
+        while (arrival.hasNext()) {
+          if (probeBudget > 0 && probes >= probeBudget) {
+            // I9: the prefix ahead is protected, and protected entries do not age out of the head
+            // on their own — so scanning further would only repeat itself on the next admit. Give
+            // up to the bounded outcome the caller already handles (I8 leaf shed, else the I5
+            // reject) instead of paying O(prefix) per admit under the monitor.
+            return null;
           }
-          localRootBudget--;
+          Map.Entry<String, Tx> entry = arrival.next();
+          probes++;
+          String idHex = entry.getKey();
+          if (removal.contains(idHex)) {
+            continue; // already swept in as a dependent of an earlier root
+          }
+          if (withDependentClosure && touchesPassState(entry.getValue().transaction())) {
+            continue; // never a shed root: its removal could flip verdicts the indices cannot see
+          }
+          if (localOriginIds.contains(idHex)) {
+            if (localRootBudget <= 0) {
+              continue; // protected local (I1 reserve floor; or the reserve is disarmed)
+            }
+            localRootBudget--;
+          }
+          root = idHex;
+          break;
         }
-        root = idHex;
-        break;
-      }
-      if (root == null) {
-        return null; // ran out of eligible roots — reject with nothing mutated
-      }
-      if (withDependentClosure) {
-        if (!collectDependentClosure(root, removal)) {
-          return null; // closure pass-state-coupled or unbounded — reject with nothing mutated
+        if (root == null) {
+          return null; // ran out of eligible roots — reject with nothing mutated
         }
-      } else {
-        removal.add(root); // relaxed mode: no overlay, no cascade (mirrors the legacy relaxed shed)
+        if (withDependentClosure) {
+          if (!collectDependentClosure(root, removal)) {
+            return null; // closure pass-state-coupled or unbounded — reject with nothing mutated
+          }
+        } else {
+          removal.add(root); // relaxed mode: no overlay/cascade (mirrors the legacy relaxed shed)
+        }
       }
+      return removal;
+    } finally {
+      shedRootProbes.addAndGet(probes);
     }
-    return removal;
   }
 
   /**
@@ -2478,6 +2598,13 @@ public final class Mempool {
   }
 
   /**
+   * Bound (or unbound, with {@code 0}) the I6 shed-root walk — see {@link #shedRootProbeBudget}.
+   */
+  public synchronized void setShedRootProbeBudget(int budget) {
+    this.shedRootProbeBudget = Math.max(0, budget);
+  }
+
+  /**
    * Whether the I6 at-cap incremental shed ({@link #setAtCapShedOldest}) is armed — a lock-free
    * {@code volatile} read, NOT a {@code synchronized} one, for the same reason as {@link
    * #sizeLockFree()}: the inbound ingest gate consults it per relayed tx while this monitor can be
@@ -2489,6 +2616,60 @@ public final class Mempool {
    */
   public boolean atCapShedOldestArmed() {
     return atCapShedOldest;
+  }
+
+  /**
+   * How many at-cap shed evictions have happened ({@code EVICT(at-cap-oldest)} /
+   * {@code EVICT(at-cap-leaf)}). The trace line for these is throttled to the first occurrence and
+   * then one per power of two, so this accessor — not the log — is the rate. See {@link
+   * TraceThrottle}.
+   */
+  public long atCapEvictCount() {
+    return atCapEvictTraces.count();
+  }
+
+  /**
+   * How many single-victim capacity evictions have happened (tx-count cap, byte-budget pressure)
+   * whose trace line went through the throttle. Local-origin victims are logged every time and are
+   * NOT counted here.
+   */
+  public long capacityEvictCount() {
+    return capacityEvictTraces.count();
+  }
+
+  /**
+   * How many <em>relayed</em> transactions have been traced-or-throttled at an {@code INSERT}.
+   * Local-origin inserts are logged every time and are NOT counted here — see {@link
+   * #relayedInsertTraces}.
+   */
+  public long relayedInsertCount() {
+    return relayedInsertTraces.count();
+  }
+
+  /**
+   * How many <em>relayed</em> transactions have been traced-or-throttled at a {@code
+   * DROP-ON-REVALIDATE}. Local-origin drops are logged every time and are NOT counted here.
+   */
+  public long relayedDropCount() {
+    return relayedDropTraces.count();
+  }
+
+  /**
+   * Total {@code [mempool]} trace lines this mempool has actually emitted. The throttle's effect is
+   * exactly the gap between this and the per-class counters above; visible so a regression can
+   * assert that a sustained at-cap run costs O(log n) lines rather than O(n).
+   */
+  public long tracedLineCount() {
+    return tracedLines.get();
+  }
+
+  /**
+   * How many held entries the I6 shed-root walk ({@link #selectShedRoots}) has probed in total. The
+   * walk skips entries that are permanently ineligible as roots, so this is the cost that grows
+   * with a protected prefix rather than with the closure — see {@link #shedRootProbeBudget}.
+   */
+  public long shedRootProbeCount() {
+    return shedRootProbes.get();
   }
 
   /**
@@ -2564,12 +2745,16 @@ public final class Mempool {
       } else {
         aged++;
         if (TRACE) {
-          trace(
-              "DROP-ON-REVALIDATE txid="
-                  + shortId(HEX.formatHex(tx.transaction().txId()))
-                  + " reason=stale (age > "
-                  + maxAgeSlots
-                  + " slots)");
+          // Nested so the hex-format stays inside the trace guard, as it was.
+          String agedId = HEX.formatHex(tx.transaction().txId());
+          if (priorLocal.contains(agedId) || relayedDropTraces.due()) {
+            trace(
+                "DROP-ON-REVALIDATE txid="
+                    + shortId(agedId)
+                    + " reason=stale (age > "
+                    + maxAgeSlots
+                    + " slots)");
+          }
         }
       }
     }
@@ -2639,14 +2824,14 @@ public final class Mempool {
       return false; // duplicate within the survivor set — not a loss, skip quietly
     }
     if (bytes + tx.size() > maxBytes) {
-      if (TRACE) {
+      if (TRACE && (localOrigin || relayedDropTraces.due())) {
         trace("DROP-ON-REVALIDATE txid=" + shortId(idHex) + " reason=mempool byte budget exceeded");
       }
       return false;
     }
     Optional<Reject> reject = validate(tx);
     if (reject.isPresent()) {
-      if (TRACE) {
+      if (TRACE && (localOrigin || relayedDropTraces.due())) {
         trace(
             "DROP-ON-REVALIDATE txid="
                 + shortId(idHex)
@@ -2771,7 +2956,7 @@ public final class Mempool {
           kept++;
         } else {
           toDrop.add(idHex);
-          if (TRACE) {
+          if (TRACE && (localOriginIds.contains(idHex) || relayedDropTraces.due())) {
             trace("DROP-ON-REVALIDATE txid=" + shortId(idHex) + " reason=" + dropReason);
           }
         }
@@ -3906,12 +4091,12 @@ public final class Mempool {
       // (O(1)).
       String idHex = accepted.keySet().iterator().next();
       Tx oldest = removeAccepted(idHex);
-      localOriginIds.remove(idHex);
+      boolean wasLocal = localOriginIds.remove(idHex); // a local victim always logs
       diffusedIds.remove(idHex);
       unstampAdmitted(idHex);
       bytes -= oldest.size();
       evicted++;
-      if (TRACE) {
+      if (TRACE && (wasLocal || capacityEvictTraces.due())) {
         trace("EVICT txid=" + shortId(idHex) + " (capacity pressure) size→" + accepted.size());
       }
     }
@@ -4094,7 +4279,10 @@ public final class Mempool {
     }
     bytes += tx.size();
     bumpChangeVersion(); // release awaitChange() waiters — a new tx is available to diffuse
-    if (TRACE && !rebuilding) { // during a rebuild a single summary line replaces per-survivor spam
+    // During a rebuild a single summary line replaces per-survivor spam; and under a sustained
+    // relayed flood the per-tx line is throttled (a LOCAL submission always logs — LF-7 exists to
+    // pin where a SUBMITTED tx went).
+    if (TRACE && !rebuilding && (localOrigin || relayedInsertTraces.due())) {
       trace(
           "INSERT txid="
               + shortId(idHex)
@@ -4132,6 +4320,7 @@ public final class Mempool {
   }
 
   private void trace(String message) {
+    tracedLines.incrementAndGet();
     LOG.log(System.Logger.Level.WARNING, "[mempool] " + message);
   }
 
