@@ -126,3 +126,176 @@ Two earlier readings of this same data were wrong, and both were confidently hel
 `scripts/leios-vote-table.py` now aborts if any certificate decodes below τ or if a padding bit is
 set past the committee size — either condition proves the decode wrong. Both earlier errors would
 have been caught by those two assertions.
+
+---
+
+## Validation: armed on the live producer 2026-09-01T03:55:57Z
+
+`-Dcardano.bean.leios.announce.fromHeader=true` on `cardano-bean-c1a21504ab6a-darwin-arm64`
+(c28c679fc + 85f0a036d only; hand-swapped `node-app` jar, because the verified dist path is
+fail-closed here — `BEAN_SPLIT_TOOL_*` unbound — so the running bundle carries **no
+distribution-closure evidence** and must be re-cut before it counts as a release artifact).
+
+**Announce→vote delay** (the pre-registered criterion — window is `[announce+3, announce+7]`):
+
+| | +3 | +4 | +5 | +6 | +7 |
+|---|---|---|---|---|---|
+| baseline (n=7613) | 1.1% | 19.7% | 43.2% | 25.0% | 11.0% |
+| armed (n=330, 55 RBs) | **81.8%** | 7.3% | 1.8% | 5.5% | **3.6%** |
+
+The distribution collapsed to the protocol floor. Median +5 → +3; the at-risk +7 bucket fell by
+two thirds. This is the mechanism, and it is not in doubt.
+
+**Vote ledger, normalised per votable RB** (load comparable: 95.2 vs 101.6 votable RBs/hour):
+
+| | pre-arm | post-arm | change |
+|---|---|---|---|
+| unknown-rb / votable | 52.9% | 7.4% | **−45.5 pts** |
+| catchup / votable | 30.8% | 7.4% | **−23.4 pts** |
+| too-late-closure / votable | 2.8% | 1.1% | −1.7 pts |
+| honest voted % (catchup in the denominator) | 73.8% | **91.2%** | +17.4 pts |
+
+`unknown-rb` collapsing from 52.9% to 7.4% is the direct confirmation: it was never a follow gap,
+it was our own ingestion lag, and removing the lag removed the counter.
+
+**Network-confirmed signing** — epoch 100 certificates split at the arming restart, same seat
+table, same committee:
+
+| pool | pre (n=24) | post (n=12) | Δ |
+|---|---|---|---|
+| BEAN1 | 83.3% | 91.7% | +8.3 |
+| BEAN2 | 66.7% | 91.7% | +25.0 |
+| BEAN3 | 41.7% | 83.3% | +41.7 |
+| BEAN4 | 37.5% | 50.0% | +12.5 |
+| BEAN5 | 29.2% | 41.7% | +12.5 |
+| BEAN0 | 16.7% | 33.3% | +16.7 |
+| **overall** | **45.8%** | **65.3%** | **+19.5** |
+
+**This last table is not yet significant and should not be quoted as settled.** Our six seats miss
+together (variance ratio 3.71×), so the unit of observation is the certificate, not the
+seat-observation: 2.75 → 3.92 of our seats per cert, n=24 vs 12, **z=1.65, p≈0.10**. The direction
+is consistent across all six pools and the mechanism is independently confirmed above, but the
+downstream effect needs more certificates before it is more than suggestive.
+
+## The next ceiling, once this is banked
+
+Certificates close at τ: mean stake signed is 75.85-75.87% against τ=75, with ~48-49 of 116 seats
+included. The aggregator stops as soon as quorum is met, so seats compete for a bounded number of
+places and 100% is not obviously reachable for a 1M-ADA pool. Post-arm, our two ~5.5M pools sit at
+91.7% while the four ~1.05M pools sit at 33-50% — consistent with stake influencing inclusion once
+timing is no longer the binding constraint. That is a different problem from this one and should be
+measured before anything is changed for it.
+
+---
+
+## Follow-on: why our pools are still only ~52% included (2026-09-01)
+
+Timing was one constraint. It is fixed. A second, independent one remains, and it is not stake.
+
+**Inclusion clusters strictly by OPERATOR, not by stake** (epoch 100, 36 certs, 116 seats):
+
+| family | pools | always | sometimes | never | mean inclusion |
+|---|---|---|---|---|---|
+| IOG | 3 | 3 | 0 | 0 | 100.0% |
+| OYSTR | 3 | 3 | 0 | 0 | **100.0%** |
+| PIR | 11 | 10 | 1 | 0 | 99.7% |
+| KIWI | 2 | 1 | 1 | 0 | 98.6% |
+| BIKES | 3 | 1 | 2 | 0 | 94.4% |
+| HYPER | 3 | 1 | 2 | 0 | 63.0% |
+| **BEAN** | **6** | **0** | **6** | **0** | **52.3%** |
+| GRCM | 3 | 0 | 3 | 0 | 15.7% |
+| NONSE, MRO | 6 | 0 | 0 | 6 | 0.0% |
+
+**OYSTR runs three ~1.07M-ADA pools at 100%**, and 13 small pools always sign. Small stake is
+categorically not the barrier — an earlier note in this report suggesting a tau-related ceiling for
+1M pools was wrong and is withdrawn. Every family is internally uniform, which is what a
+per-node/per-path property looks like; our six vote in the same millisecond, so nothing about the
+individual pools can differ.
+
+**Two things that are NOT the cause, each checked and rejected:**
+
+- *Quorum truncation.* If the aggregator stopped on crossing tau, every certificate would be
+  minimal. Removing any single signer drops it below tau in **0 of 36** certs; mean slack is 0.87
+  points against a smallest seat of 0.34%, i.e. 2-3 spare small signers per cert. Votes are not
+  discarded at quorum.
+- *Certifying forger.* IOG1/2/3 forge 40 of 71 certs across epochs 99-100 and include a
+  statistically indistinguishable 2.58-3.00 of our six. The wide cells are all n=1-2 noise.
+
+**What IS true: our vote egress is a single point.** `leios-supervisor.sh:1027` sets
+`--relay 149.248.207.219:4003` — one anycast address, so bean opens one authenticated backhaul
+session, it lands on one machine, and only that machine can pull our votes:
+
+| relay | external peers | leios votes |
+|---|---|---|
+| fra | 18 | in=42,105 out=393,535 |
+| iad | 6 | in=0 out=0 |
+| sjc | 2 | in=0 out=0 |
+| nrt | 1 | in=0 out=0 |
+| gru | 1 | in=0 out=0 |
+| sin | 1 | in=0 out=0 |
+
+Five of six relays carry zero votes, and the 11 external peers they hold between them never see a
+BEAN vote. The mirror image shows on the receive side: bean's own best-tally caps at 72.1-72.7%
+(44-45 signers) while the network's certs carry 47-55 signers at ~76% — bean sees fewer votes than
+the aggregators do, and falls just short of tau, which is why `certs ready=0`.
+
+**Verified vs inferred.** The counters, peer counts, single anycast target, operator clustering and
+the two rejected hypotheses are all measured. That single-path egress *causes* the 52% is
+**inferred** — plausible and consistent, but not proven: no measurement here times our vote's
+arrival at a peer, and with a 40-slot L_diff there is nominally ample time for one relay to serve
+everyone. Pull-versus-push may matter more than fan-out.
+
+**The measurement that would settle it:** timestamp a BEAN vote leaving the producer and observe
+when it arrives at an independent peer, or compare our vote's arrival at a certifying forger against
+an OYSTR vote for the same EB. Until then, do not treat relay fan-out as the confirmed fix.
+
+**Candidate remedy, if it is confirmed:** the relays already hold `int=5` sibling connections, so
+fanning votes from fra to its siblings is contained and needs no change to the anycast ingress. That
+is a `bean-ops` (`relay-runtime`) change, not a node change.
+
+---
+
+## The closure regression the fix caused, and the fix for it (2026-09-01)
+
+Header-time registration moved the first closure dial from ~announce+3.7s to ~+0.6s. That is before
+the announced EB exists at any peer, so the peer answered with a different one — `EB_MISMATCH`
+("EB body served but its hash does not match the announced point") — and the retries ate into the
+`announce+7` vote deadline. First-attempt SERVED collapsed **70.9% -> 8.7%**.
+
+**A wrong hypothesis, deployed and falsified.** A peer x offset table showed `--target` serving
+1-21% at announce+0..2s while `63.182.190.184` served 63-88%, so `targetLast` (22788dda5, fixed by
+e1bfa7eea) demoted `--target` off rung 1. Deployed and measured: **5.9% SERVED, indistinguishable
+from `--target`'s 8.7%**. The peer had only looked good because, as rung 2, it was dialled about a
+second later. Peer and offset were confounded; the confound was named when the table was built and
+then under-weighted. Reordering is inert and is NOT the fix.
+
+**What was actually true** is the offset, and it holds across every source:
+
+| first-dial offset | +0..1s | +1..2s | +2..3s | +3..4s | +4..5s |
+|---|---|---|---|---|---|
+| pre-arm SERVED | 12.8% | 64.3% | 76.0% | **88.9%** | 66.1% |
+| post-arm SERVED | 0.3% | 53.5% | 43.2% | 46.8% | 31.2% |
+
+**The fix** (7577c13ea) gives the announcement-triggered ladder its own defer —
+`-Dcardano.bean.leios.closure.announceDeferMillis`, armed at 2500. `escalate()` still fires
+immediately on the offer path, where the signal was already consumed and the EB is known to exist.
+Measured after arming:
+
+| | before | after |
+|---|---|---|
+| first-attempt SERVED | 8.7% | **15/15 (100%)** |
+| `EB_MISMATCH` | 86.2% | **0** |
+| `vote-skips: no-closure` | 27 | **0** |
+| `window-missed` | — | **0** |
+| votes at +7 (deadline edge) | 3.4-11% | **0** |
+
+n=15 is small. What is not small is 15/15 against a prior 86% failure rate, with two independent
+skip counters going to zero.
+
+**Two mutants survived and both were right to.** `Math.max(0, deferMillis)` was dead — 
+`runDeferThenLadder:306` already guards its wait on `> 0`. `extras.subList(1, size)` was dead —
+`LeiosClosureSources.of` de-duplicates. Both removed rather than defended with a new assertion.
+
+**Still open:** `unknown-rb` and `tip-not-announcer` are now the dominant miss categories, and
+network-confirmed signing (73-78%) has not yet been re-measured across a full epoch with both the
+relay vote gossip and this defer live.
