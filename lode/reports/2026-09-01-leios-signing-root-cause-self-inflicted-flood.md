@@ -329,3 +329,62 @@ rather than at another flag.
 - Post-drain sample n=2 at 16.7%, contaminated by the 21:18 load restore.
   Not evidence; recorded only so it is not mistaken for a clean window later.
 - Generator stopped; pool draining; canary 0/0 throughout.
+
+---
+
+## CORRECTION — the O(1) shed already exists and is already armed
+
+The previous section concluded that the fix is "an O(1) shed ... that points at
+code rather than at another flag." **That is wrong**, and it is wrong in the
+direction that wastes the next session's time.
+
+The O(1) shed **exists**, is **I6** (`-Dcardano.bean.mempool.atCapShedOldest`),
+has a regression suite
+(`Regression_at_cap_shed_oldest_is_bounded_and_incremental`), and is **already
+armed in production** — the running producer carries
+`-Dcardano.bean.mempool.atCapShedOldest=true`, and the log shows it working:
+
+```
+EVICT(at-cap-oldest) evicted=1 size->9999      (78 occurrences)
+```
+
+So at-cap **admission** is already bounded by the closure, not the pool. The
+supervisor note I quoted ("the real answer is an O(1) shed; until that exists,
+TTL is the throttle") predates I6 and is stale.
+
+### Where the O(pool) cost actually remains
+
+Not admission — **per-block reconciliation**:
+
+```
+REVALIDATE(incremental) kept=10000 dropped=0 (full=true)
+```
+
+`dropped=0` with `full=true` is the R1 pathology verbatim: rescan the whole pool
+to drop nothing. R1 measured it at p50 3.4 s / max 7.5 s and 17% of wall-clock
+forge-blind — which matches tonight's 2.8-4.5 s windows far better than
+admission cost does.
+
+R1's mitigation (`-Dcardano.bean.mempool.reval.noop`) **is armed** on the
+producer. Its fast path requires six conditions
+(`Mempool.pruneConfirmed:3256`); any miss takes the full pass. Both call sites
+(`MempoolPruneBlockSink:338,508`) do pass `blockSpentInputs`, so the likely
+discriminators are `fullValidation`, `validationBase`,
+`pparamsChangedSinceRebuild`, or `reconciliationIsNoOp` itself returning false.
+
+### The blocking gap: no observability
+
+`revalNoopVerdicts()` and `revalShadowDivergences()` exist as accessors, but
+**nothing logs them**. There is no way to tell from a running node whether the
+armed R1 mitigation ever engages. That makes the single most likely remaining
+explanation for the forge-blind windows **untestable in production**.
+
+Closing that gap — emitting both counters on the periodic status line — is the
+concrete next step, and it is a small, test-backed change rather than a guess.
+
+### Revised standing conclusion
+
+The signing ceiling is set by per-block reconciliation cost, not by at-cap
+admission. Whether R1 is failing to engage, or engaging and still leaving a
+3 s pass, is unknown and currently unmeasurable. Do not re-derive the O(1)
+shed: it is built, armed, and working.
