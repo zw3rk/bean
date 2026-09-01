@@ -160,3 +160,63 @@ hypothesis.
   check is `now <= announce+7` on integer slots, so these are legal locally, but
   they still have to diffuse before peers apply the same deadline. Worth
   measuring whether they are counted.
+
+---
+
+## FALSIFIED — prediction #1 failed (2026-09-01T19:41Z)
+
+The revert rule fired. Reporting it rather than reaching for the next hypothesis.
+
+**Predicted:** forge-blind windows >=2000 ms fall well below 1 per block within
+minutes of stopping inflow.
+
+**Measured, 21 minutes after the flood stopped:**
+
+| | before | after |
+|---|---|---|
+| windows per block | 378/354 = **1.07** | 36/~40 = **0.90** |
+| p50 duration | 4484 ms | 3215 ms |
+| max duration | 10107 ms | 3892 ms |
+| mempool depth | 10000 | **10000** |
+
+Durations improved and the variance collapsed, but **the rate did not move**,
+which is what was predicted. The prediction fails.
+
+### What this falsifies
+
+That the flood was *sustaining* the pinned mempool. Depth held at exactly 10000
+through 21 minutes of **zero inflow**. Inflow was therefore never what kept it
+full — the flood filled the pool originally, but stopping it does not drain it.
+I fixed the wrong end.
+
+### What survives as measurement
+
+- Forge-blind windows are 2.8-3.9 s against a 4.0 s vote window. The arithmetic
+  that explains the signing ceiling is unchanged.
+- The mempool is pinned at 10000.
+- Every vote-window skip is still `tip-not-announcer` (59 and accruing).
+
+The *mechanism* (deep pool -> slow reconcile -> blown vote window) stands. The
+*cause of the depth* was wrong.
+
+### Corrected reading
+
+The pool does not stay full because transactions keep arriving. It stays full
+because the transactions in it **can never leave**: they fail phase-1 with
+`input not found in UTxO`, no producer can mine them, and `maxAgeSlots=3600`
+means TTL is the only exit at a one-hour horizon.
+
+That is the open 2026-08-29 orphan-run RCA (`BadInputsUTxO`, bean's fold
+diverged from a network that is right). Earlier in this report I listed the
+`DISAGREEMENT since slot 2210919` as **independent** of the signing shortfall.
+That was wrong: it is upstream of it. The same undrainable tx set that produces
+the disagreement is what pins the mempool that blows the vote window.
+
+### Not done, deliberately
+
+No flag was toggled in response to this. Six producer restarts on 2026-09-01
+each cost signing, and three hypotheses have now been falsified in production
+(closure-ladder reorder, closure defer, and this one). The flood stays stopped —
+it was synthetic load with no reason to restore — but that is not a fix.
+
+The next step is the orphan-run RCA, not another producer flag.
