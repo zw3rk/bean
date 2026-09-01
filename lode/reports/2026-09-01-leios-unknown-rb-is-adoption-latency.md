@@ -299,3 +299,40 @@ skip counters going to zero.
 **Still open:** `unknown-rb` and `tip-not-announcer` are now the dominant miss categories, and
 network-confirmed signing (73-78%) has not yet been re-measured across a full epoch with both the
 relay vote gossip and this defer live.
+
+---
+
+## `RBs announced` is not a denominator (2026-09-01)
+
+Three wrong conclusions today came from ratios whose denominator moved. Recording the shape so it
+is not repeated.
+
+`EBs received / RBs announced` read 78% on one node and 12% on another, which looked like a 6x
+collapse in EB intake and prompted rolling back two live changes. Measured properly:
+
+| | EB/min | RB announced/min | ratio |
+|---|---|---|---|
+| control (`fromHeader` only) | 2.00 | 2.57 | 78% |
+| + defer | 1.42 | 7.85 | 18% |
+| defer reverted | 1.57 | **12.85** | 12% |
+
+**EB intake never moved.** The denominator quintupled. Ground truth from the explorer: the chain
+produces **2.38 blocks/min**, so a node registering 8.7-12.9 RB announcements/min is registering
+3.6-5.4x more RBs than exist.
+
+The cause is `fromHeader` interacting with peer count. Registration happens on every validated
+ChainSync header from every peer's fragment, and bean was following **40 consumers**. Fork headers
+that never get adopted each register an announcement. It is idempotent per RB hash and losing forks
+simply expire, so it is not a correctness problem — but it makes `RBs announced` a count of
+*observed fork headers*, not of chain blocks, and it scales with how many peers happen to be
+connected. In the same 10-minute window bean voted on **5 distinct RBs** while `RBs announced` grew
+by 87.
+
+**Consequences.** Any metric normalised by `RBs announced` is uninterpretable across nodes with
+different peer counts or ages. Use the chain's own block rate, or an absolute per-minute rate, or
+`votable` from the vote ledger. The `unknown-rb` percentage is inflated the same way: votes arrive
+for RBs across every fork, so the ratio rises with peer count even when nothing has degraded.
+
+**Cost of the error.** The defer was switched off for ~20 minutes and two extra restarts were spent,
+on the strength of a ratio nobody had validated — the same class of mistake as the confounded
+peer x offset table that produced the falsified ladder reorder, made again within the hour.
