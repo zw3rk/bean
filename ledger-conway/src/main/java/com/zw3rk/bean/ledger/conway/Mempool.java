@@ -789,6 +789,20 @@ public final class Mempool {
    * -Dcardano.bean.mempool.reval.confirmedSet}; {@link #setReconcileConfirmedSet}). Default OFF —
    * every reconciliation takes today's path, byte-for-byte.
    *
+   * <p><b>KNOWN UNSOUND — DO NOT ARM (2026-09-01T23:47Z).</b> Armed on the leios producer with
+   * {@code reval.shadow=20}, this path produced {@code shadowDiv=1}: the full pass disagreed with a
+   * bounded verdict on a shape the 40-round randomised matrix in
+   * {@code Regression_reconcile_by_the_confirmed_set_not_the_pool} never generated. The divergence
+   * is evidence, not damage (the shadow ends in the full pass's outcome), but the removal set was
+   * wrong at least once and the counterexample is NOT yet characterised. It was disarmed at
+   * 23:49Z. A green suite here does not mean correct.
+   *
+   * <p><b>It also did not help.</b> At matched depth 10 000 it measured 1.06 windows/block and p50
+   * 4729 ms against a pre-R7 1.07 and p50 4484 — no benefit, marginally worse. The apparent
+   * 30&nbsp;→&nbsp;8 window improvement in the first arm was STARTING DEPTH (empty pool vs ~9572),
+   * not this path. So removing the confirmed set is not where the O(pool) cost lives; the remaining
+   * overlay rebuild dominates, and the next attempt should target that instead.
+   *
    * <p>Why it exists: R1's no-op detector requires a block that confirms <b>nothing held</b> — its
    * regression calls that "a foreign block". Measured on the 2026-09-01 leios producer, R1 was
    * armed and sound ({@code shadowDiv=0}) yet {@code noopVerdicts} froze at 8 across 31 consecutive

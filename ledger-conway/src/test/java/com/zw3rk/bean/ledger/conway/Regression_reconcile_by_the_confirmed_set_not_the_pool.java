@@ -50,6 +50,18 @@ import org.junit.jupiter.api.Test;
  * below; the most important is that a <b>confirmed</b> parent's dependents stay VALID (its output
  * is on chain), which is the opposite of I6 eviction, where they must be swept.
  *
+ * <p><b>THIS SUITE PASSES AND THE PATH IS STILL UNSOUND.</b> Armed in production on 2026-09-01
+ * with {@code reval.shadow=20}, it produced {@code shadowDiv=1} — the full pass disagreed with a
+ * bounded verdict on a shape none of these tests, including the 40-round randomised matrix below,
+ * generates. It was disarmed at 23:49Z and must not be re-armed until that counterexample is
+ * found and covered here. It also showed no benefit at matched depth (1.06 windows/block, p50
+ * 4729 ms, versus 1.07 and 4484 ms without it).
+ *
+ * <p>The gap is a lesson about this suite, not just about the path: every case here is built from
+ * {@code standaloneTx}, so the matrix randomises COUNTS but never SHAPES — no multi-input, no
+ * multi-output, no intra-block parent/child, no repeated id. A counterexample hunt should start
+ * there.
+ *
  * <p>Default OFF: today's behaviour byte-for-byte.
  */
 final class Regression_reconcile_by_the_confirmed_set_not_the_pool {

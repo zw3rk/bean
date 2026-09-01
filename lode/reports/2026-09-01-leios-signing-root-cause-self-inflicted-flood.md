@@ -500,3 +500,63 @@ proportional to the *confirmed set*, not the pool. Either
 
 I6 did this for admission and it worked. Reconciliation is the remaining
 O(pool) surface.
+
+---
+
+## R7 FALSIFIED AND DISARMED (2026-09-01T23:49Z)
+
+Both pre-registered stop rules fired. Acted on the soundness one first.
+
+### 1. Unsound
+
+Armed at 22:24Z with `reval.shadow=20`; at 23:47Z the counter read **`shadowDiv=1`**.
+The full pass disagreed with a bounded verdict on a shape the 40-round
+randomised matrix never generates. The shadow ends in the full pass's outcome,
+so this is evidence and not damage — but the removal set was wrong at least
+once. Disarmed at 23:49Z: supervisor restored from
+`leios-supervisor.sh.bak-20260902-preR7`, bundle back to `489144bba`, verified
+absent from the running process args.
+
+### 2. No benefit at matched depth
+
+| at depth 10000 | pre-R7 | R7 |
+|---|---|---|
+| windows/block | 1.07 | **1.06** |
+| p50 | 4484 ms | **4729 ms** |
+| max | 10107 ms | 5635 ms |
+
+The earlier 30 → 8 window improvement was **starting depth** (empty pool vs
+~9572), exactly the confound flagged at the time and deliberately not claimed.
+At equal depth R7 does nothing, and is marginally worse on p50.
+
+### What this means
+
+Removing the confirmed set is **not** where the O(pool) cost lives. The removal
+loop was always O(|ids|); the cost is the overlay rebuild, and bounding *which
+transactions get removed* does not shrink it. The next attempt must make the
+rebuild itself proportional to the change, not the pool — or accept that the
+pool must stay shallow.
+
+### The test-suite lesson
+
+The suite passes and the path is unsound, which is worth more than the path was.
+Every case is built from `standaloneTx`: one input, one output. The randomised
+matrix varies **counts**, never **shapes** — no multi-input, no multi-output, no
+intra-block parent/child, no repeated id. Hand-tracing the obvious shapes shows
+refusal 1 covers them, so the counterexample is something less obvious and needs
+shape-diverse builders the suite does not have.
+
+`Transaction.Input` was checked and is content-equal (`Arrays.equals` /
+`Arrays.hashCode`), so the `watchedInputRefs` lookups are not the bug.
+
+Code and tests are retained, default-off, annotated **KNOWN UNSOUND — DO NOT
+ARM** at both sites so a green suite cannot be mistaken for correctness.
+
+### Session tally on this thread
+
+Eight hypotheses falsified: closure-ladder reorder, closure defer, flood as
+sustaining cause, reuse set, the prediction timescale, the load-rate middle
+ground, R1 as an active mitigation, and now R7. What survives is measurement:
+reconcile cost tracks pool depth, R1 cannot fire on a node that is the
+network's transaction source, and the vote window is lost whenever a pass
+exceeds 4000 ms.
