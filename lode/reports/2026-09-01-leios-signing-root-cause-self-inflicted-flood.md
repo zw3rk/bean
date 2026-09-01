@@ -388,3 +388,46 @@ The signing ceiling is set by per-block reconciliation cost, not by at-cap
 admission. Whether R1 is failing to engage, or engaging and still leaving a
 3 s pass, is unknown and currently unmeasurable. Do not re-derive the O(1)
 shed: it is built, armed, and working.
+
+---
+
+## Orphan-run RCA: the recorded suspect is eliminated
+
+The 2026-08-29 orphan-run RCA (`leios-orphan-run-poison-bench`) is recorded as
+open with "reuse-set suspect". **That suspect is eliminated.**
+
+`LeiosEbReuseSet`'s lifecycle is correct. `BODY_ONLY` — the divergent-EB route —
+folds on the certificate's authority via `foldOnCertificate` and **does** call
+`markFolded` (`EbFoldingBlockSink:1058,1087`). Only routes that fold *nothing*
+(an unobtainable closure, a park inside its window) leave the set untouched, and
+that is the correct behaviour: those transactions genuinely were not applied.
+
+Live state confirms no divergence:
+
+```
+DISAGREEMENT: one anchor (slot 2210919), never advances — a sticky first-marker
+eb-closure: folded-on-cert=54  unobtainable=0
+canary: UNOBTAINABLE=0  closure-gap=0
+tip: current, network 0
+```
+
+The 4,986 distinct `input not found in UTxO` lines are **Gate B monitor
+verdicts**, not fold failures. Bean folds the closure anyway, on the
+certificate's authority, and its chain stays current. Earlier in this report I
+called the DISAGREEMENT "upstream of the signing shortfall" — that was also
+wrong. It is a monitor verdict that costs nothing; the signing shortfall is the
+reconciliation cost, unrelated to it.
+
+`Leios reuse:` never fires (0 occurrences). Under a high-rate unique-dust flood,
+consecutive EB closures need not overlap, so this is consistent with correct
+behaviour and is **not** evidence of a defect. Recording it as an observation
+only — the next session should not chase it without first checking whether
+closures actually overlap under normal load.
+
+### Net effect on the RCA
+
+The mempool did not stay full because of a ledger bug. It stayed full because a
+600 tx/s generator filled it and nothing drained it fast enough — TTL emptied it
+completely at 20:27Z once inflow stopped, which a diverged ledger could not have
+done. The orphan-run RCA and tonight's signing shortfall are **separate
+problems**; conflating them cost part of this session.
