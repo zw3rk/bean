@@ -220,3 +220,52 @@ each cost signing, and three hypotheses have now been falsified in production
 it was synthetic load with no reason to restore — but that is not a fix.
 
 The next step is the orphan-run RCA, not another producer flag.
+
+---
+
+## CONFIRMED — the mechanism, by natural experiment (2026-09-01T20:40Z)
+
+The flood's last TTL cohort aged out at 20:27Z (`kept=0 dropped=7925`), giving
+a depth-zero regime on the **same build, same flags, no restart**. That is the
+controlled comparison neither hypothesis test could produce.
+
+| regime | depth | blocks | windows >=2000 ms | per block |
+|---|---|---|---|---|
+| at cap | 10000 | 354 | 378 | **1.07** |
+| post-drain | **0** | 49 | **0** | **0.00** |
+
+Zero forge-blind windows across 49 consecutive blocks.
+
+**The reconcile cost is O(pool depth), and the forge-blind window is entirely a
+function of it.** Deep pool -> multi-second window -> the 4000 ms Leios vote
+window is blown -> `tip-not-announcer` -> no vote, and any leader slot inside
+the window is lost.
+
+### What this does and does not vindicate
+
+The earlier prediction **failed as written** and that falsification stands: it
+said windows would collapse *within minutes* of stopping inflow. They did not,
+because stopping inflow does not drain a pool — TTL did, an hour later. The
+timescale was wrong.
+
+What is now confirmed is the mechanism underneath it. Stopping the flood was the
+correct action, argued from a correct mechanism, with an incorrect prediction
+about how fast it would show up.
+
+This is worth separating carefully: being right about a mechanism after being
+wrong about its prediction is not the same as having been right all along.
+
+### Forward signing
+
+One certificate has landed since the drain: 4 of our 6 seats signed (66.7%)
+against a 45.6% cumulative. **n=1 — that is not evidence.** Certificates arrive
+at ~5/hour; a usable sample is hours away. Recorded so the next session can
+extend it, not as a result.
+
+### The operational rule this yields
+
+Do not run a sustained tx flood against a Leios producer that is expected to
+vote. At the mempool cap the admission path costs 60 ms and 89 MB per accepted
+tx, and the resulting forge-blind window is wider than the entire vote window.
+The producer will miss votes and leader slots for reasons that look like network
+faults and are not.
