@@ -784,6 +784,26 @@ public final class Mempool {
   /** Monotone count of no-op verdicts (fast-pathed or shadow-verified). */
   private long revalNoopVerdicts;
 
+  /**
+   * R7 gate: reconcile by the CONFIRMED SET rather than the pool ({@code
+   * -Dcardano.bean.mempool.reval.confirmedSet}; {@link #setReconcileConfirmedSet}). Default OFF —
+   * every reconciliation takes today's path, byte-for-byte.
+   *
+   * <p>Why it exists: R1's no-op detector requires a block that confirms <b>nothing held</b> — its
+   * regression calls that "a foreign block". Measured on the 2026-09-01 leios producer, R1 was
+   * armed and sound ({@code shadowDiv=0}) yet {@code noopVerdicts} froze at 8 across 31 consecutive
+   * full passes: when this node is the network's transaction source, essentially every block
+   * confirms held transactions, so the predicate is false by construction and the O(pool) rebuild
+   * runs every block. At depth 10 000 that pass is 2.8–4.5 s — wider than the 4 s Leios vote window
+   * it has to fit inside, which is the measured cause of the signing ceiling (design:
+   * {@code lode/plan/mempool-reconcile-by-confirmed-set.md}).
+   */
+  private boolean reconcileConfirmedSet =
+      Boolean.getBoolean("cardano.bean.mempool.reval.confirmedSet");
+
+  /** Monotone count of bounded (confirmed-set) reconciliations. */
+  private long revalBoundedVerdicts;
+
   /** Shadow-verify disagreements — MUST stay 0; each is logged at ERROR, never a crash. */
   private long revalShadowDivergences;
 
@@ -2994,6 +3014,8 @@ public final class Mempool {
               + accepted.size()
               + " noopVerdicts="
               + revalNoopVerdicts
+              + " boundedVerdicts="
+              + revalBoundedVerdicts
               + " shadowDiv="
               + revalShadowDivergences);
     }
@@ -3279,7 +3301,198 @@ public final class Mempool {
       this.currentSlot = confirmingSlot;
       return;
     }
+    // R7: the block DID confirm something held — the case R1 must decline and, on a network where
+    // this node is the transaction source, the case that is always taken. Remove exactly the
+    // confirmed set instead of rebuilding the overlay over the whole pool.
+    if (reconcileConfirmedSet
+        && blockSpentInputs != null
+        && fullValidation
+        && validationBase != null
+        && !pparamsChangedSinceRebuild
+        && pruneConfirmedBounded(ids, blockSpentInputs, confirmingSlot)) {
+      revalBoundedVerdicts++;
+      if (revalShadowEvery > 0 && revalBoundedVerdicts % revalShadowEvery == 0) {
+        shadowVerifyBounded();
+      }
+      return;
+    }
     pruneConfirmed(ids, confirmingSlot);
+  }
+
+  /**
+   * R7: reconcile an adopted block by removing exactly the transactions it confirmed, in time
+   * bounded by the confirmed set rather than the pool. Returns {@code false} — having mutated
+   * nothing — whenever the bounded argument does not hold, and the caller takes the full pass.
+   *
+   * <p><b>Why the skipped rebuild is sound.</b> The working overlay's base is the LIVE view, and
+   * the block has already been folded into it, so for a confirmed transaction the base now says
+   * exactly what its overlay contribution said: each produced output is a base entry, and each
+   * spent input is spent in the base. Erasing the overlay's now-redundant copy therefore leaves
+   * precisely the visible state a fresh replay would build. Every surviving transaction's verdict
+   * is untouched, provided the three refusals below hold.
+   *
+   * <p><b>Three refusals, each load-bearing.</b>
+   *
+   * <ul>
+   *   <li><b>A held reader of a confirmed transaction's output.</b> This is where confirmation
+   *       differs from I6 eviction and why {@code collectDependentClosure} must NOT be reused here:
+   *       an evicted parent's dependents become unresolvable and are swept, but a <em>confirmed</em>
+   *       parent's output is on chain, so its dependents stay VALID and sweeping them would drop
+   *       good transactions. The overlay key is also contended — the child's spend tombstones the
+   *       very output the parent produced — so erasing the parent's contribution could resurrect a
+   *       spent output. Rather than carry two undo semantics in one journal, refuse and let the
+   *       full pass re-base the child.
+   *   <li><b>A block-spent input some held transaction reads.</b> That transaction is now
+   *       {@code BadInputsUTxO} and must be dropped with I6's <em>eviction</em> semantics, not
+   *       these. Mixing the two in one journal is the same hazard; refuse.
+   *   <li><b>Pass state.</b> {@link #touchesPassState} — removing a withdrawal/certificate/gov
+   *       transaction can flip verdicts for transactions outside the input graph, which no index
+   *       here can see (#204).
+   * </ul>
+   *
+   * <p>The remaining validity-clock refusals (TTL, {@code invalid_before}/{@code invalid_hereafter},
+   * a negative or regressing slot) are the exact predicates {@link #reconciliationIsNoOp} applies,
+   * because a bounded removal still advances the clock for every surviving transaction.
+   */
+  private boolean pruneConfirmedBounded(
+      Collection<byte[]> ids, Collection<Transaction.Input> blockSpentInputs, long confirmingSlot) {
+    if (!(working instanceof OverlayUtxoMap overlay)) {
+      return false; // relaxed mode / no overlay installed — correctness beats the bound
+    }
+    long now =
+        wallClockSlot == null
+            ? confirmingSlot
+            : Math.max(confirmingSlot, wallClockSlot.getAsLong());
+    if (now < 0 || accountRelevantHeld > 0) {
+      return false;
+    }
+    if (maxAgeSlots > 0
+        && !admittedBuckets.isEmpty()
+        && now - admittedBuckets.firstKey() > maxAgeSlots) {
+      return false; // some held tx ages out — the full pass owns TTL
+    }
+    if (!expiryBuckets.isEmpty() && now >= expiryBuckets.firstKey()) {
+      return false;
+    }
+    if (!startBuckets.isEmpty() && now < startBuckets.lastKey()) {
+      return false;
+    }
+    LinkedHashSet<String> removal = new LinkedHashSet<>();
+    for (byte[] id : ids) {
+      String idHex = HEX.formatHex(id);
+      Tx held = accepted.get(idHex);
+      if (held == null) {
+        continue; // confirmed but never held — nothing to do for it
+      }
+      Transaction t = held.transaction();
+      if (touchesPassState(t)) {
+        return false; // refusal 3
+      }
+      byte[] memberId = t.txId();
+      int outs = t.outputs().size();
+      for (int i = 0; i < outs; i++) {
+        if (watchedInputRefs.containsKey(new Transaction.Input(memberId, i))) {
+          return false; // refusal 1
+        }
+      }
+      if (removal.size() >= MAX_EVICTIONS) {
+        return false; // bound the undo work under the monitor, like every other bounded path
+      }
+      removal.add(idHex);
+    }
+    if (removal.isEmpty()) {
+      return false; // nothing held was confirmed — not this path's case
+    }
+    // Refusal 2, applied only AFTER the removal set is known. blockSpentInputs necessarily contains
+    // the spends of the confirmed transactions themselves, so the reader it finds for those is the
+    // confirmed transaction — precisely the case being handled. Only a reader OUTSIDE the removal
+    // set is a genuine BadInputsUTxO victim, and that one needs I6's eviction undo, not this one.
+    for (Transaction.Input spent : blockSpentInputs) {
+      Set<String> readers = watchedInputRefs.get(spent);
+      if (readers == null) {
+        continue;
+      }
+      for (String reader : readers) {
+        if (!removal.contains(reader)) {
+          return false;
+        }
+      }
+    }
+    // Undo exactly the removal set's overlay contributions, journaling each touched key so a
+    // failure restores the overlay bit-for-bit. Each key is touched once: no two held transactions
+    // spend the same key, and refusal 1 guarantees no survivor reads a member's output.
+    List<OverlayRestore> journal = new ArrayList<>();
+    try {
+      for (String idHex : removal) {
+        Transaction t = accepted.get(idHex).transaction();
+        byte[] memberId = t.txId();
+        int outs = t.outputs().size();
+        for (int i = 0; i < outs; i++) {
+          Transaction.Input out = new Transaction.Input(memberId, i);
+          journal.add(new OverlayRestore(out, overlay.get(out)));
+          overlay.erase(out); // falls through to the base entry the block just produced
+        }
+        for (Transaction.Input in : t.inputs()) {
+          String producerHex = HEX.formatHex(in.txId());
+          if (removal.contains(producerHex)) {
+            continue; // intra-set spend — its producer's outputs were erased above
+          }
+          journal.add(new OverlayRestore(in, overlay.get(in)));
+          Tx producer = accepted.get(producerHex);
+          if (producer != null) {
+            // Defensive: a confirmed tx cannot really spend a still-held tx's output (it could not
+            // have been mined), but if the index ever said so, restore what a replay would put.
+            overlay.put(
+                in,
+                LedgerValidator.entryOf(producer.transaction().outputs().get((int) in.index())));
+          } else {
+            overlay.erase(in); // falls through to the base, where the block spent it
+          }
+        }
+      }
+    } catch (RuntimeException e) {
+      restoreOverlay(overlay, journal);
+      return false; // nothing mutated — the full pass runs
+    }
+    for (String idHex : removal) {
+      boolean local = localOriginIds.contains(idHex);
+      Tx removed = removeAccepted(idHex);
+      if (removed != null) {
+        localOriginIds.remove(idHex);
+        diffusedIds.remove(idHex);
+        unstampAdmitted(idHex);
+        bytes -= removed.size();
+        // Same rollback bookkeeping the full pass does: a reorg of the confirming block re-admits.
+        drainedAtTip.remove(idHex);
+        drainedAtTip.put(idHex, new Drained(removed, confirmingSlot, local));
+      }
+    }
+    evictSettledDrained();
+    this.currentSlot = confirmingSlot;
+    refreshForgeSnapshot(); // T22: the full pass publishes through revalidate(); this path must too
+    return true;
+  }
+
+  /**
+   * R7 shadow verify: run the honest full pass after a bounded reconciliation and count a
+   * divergence if it changes the held set. If the bounded path was correct there is nothing left to
+   * drop, so a clean full pass is the assertion. The state ends in the full pass's outcome —
+   * correct either way — so a divergence is evidence, never damage.
+   */
+  private void shadowVerifyBounded() {
+    Set<String> before = Set.copyOf(accepted.keySet());
+    revalidate();
+    if (!accepted.keySet().equals(before)) {
+      revalShadowDivergences++;
+      LOG.log(
+          System.Logger.Level.ERROR,
+          "[mempool] R7 shadow-verify DIVERGENCE #"
+              + revalShadowDivergences
+              + ": the bounded confirmed-set reconciliation left "
+              + (before.size() - accepted.size())
+              + " transaction(s) the full pass then dropped. The bounded path is UNSOUND for this"
+              + " shape — disarm -Dcardano.bean.mempool.reval.confirmedSet and report it.");
+    }
   }
 
   /**
@@ -3363,6 +3576,16 @@ public final class Mempool {
   /** Monotone count of R1 no-op verdicts (fast-pathed or shadow-verified). */
   public synchronized long revalNoopVerdicts() {
     return revalNoopVerdicts;
+  }
+
+  /** Arm/disarm R7 confirmed-set reconciliation at runtime (tests/ops). */
+  public synchronized void setReconcileConfirmedSet(boolean enabled) {
+    this.reconcileConfirmedSet = enabled;
+  }
+
+  /** Monotone count of R7 bounded (confirmed-set) reconciliations. */
+  public synchronized long revalBoundedVerdicts() {
+    return revalBoundedVerdicts;
   }
 
   /** R1 shadow-verify disagreements so far — MUST stay 0 in a sound deployment. */
