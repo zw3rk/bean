@@ -269,3 +269,63 @@ vote. At the mempool cap the admission path costs 60 ms and 89 MB per accepted
 tx, and the resulting forge-blind window is wider than the entire vote window.
 The producer will miss votes and leader slots for reasons that look like network
 faults and are not.
+
+---
+
+## The load dilemma, and where this converges (2026-09-01T21:45Z)
+
+Stopping the flood revealed something the flood had hidden: **we are magic-164's
+only meaningful transaction source.** When the mempools drained, Leios activity
+stopped network-wide — not just ours.
+
+```
+EBs forged=11 received=126     flat across 5 status lines
+votes cast=288 received=3215   flat
+RBs announced=901              flat
+best-tally=none
+```
+
+`received=126` flat means no node anywhere was producing EBs. The chain kept
+advancing; no RB carried an announcement, because there was nothing to endorse.
+
+    no txs -> no EBs -> no RB announcements -> no votes -> no certs
+
+### The bracketing experiment
+
+| rate | mempool | forge-blind windows | Leios activity |
+|---|---|---|---|
+| 600 tx/s | pinned at 10000 | 1.07/block, p50 4484 ms | flowing, ~50% of our votes lost |
+| 0 tx/s | empty | **0** across 49 blocks | **none at all** |
+| 12 tx/s | pinned at 10000 in ~14 min | 30 windows, p50 3950 ms | resumed (EBs 11->16, votes 288->324) |
+
+The 12 tx/s run was stopped at 21:38:42Z by its own pre-registered stop rule
+(depth > 5000). It restored EB and vote production exactly as predicted, and
+pinned the pool anyway.
+
+**The drain estimate behind it was wrong.** It assumed ~16 tx/s of EB inclusion
+(413 txs per EB, one per ~25 s block). With certificates stalled, EB inclusion
+drains *nothing*, so drain was ~0 and any sustained rate walks to the cap.
+
+### What this converges on
+
+There is no rate that gives both. Above the (near-zero) drain rate the pool
+reaches the cap and every admission costs 60 ms / 89 MB, producing forge-blind
+windows wider than the 4000 ms vote window. At or below it there are no
+transactions, so there are no EBs to vote on.
+
+That is not a tuning problem. It is the O(pool) admission path, and our own
+supervisor notes already named the fix before tonight:
+
+> The real answer is an O(1) shed (evict oldest without the O(pool) replay);
+> until that exists, TTL is the throttle.
+
+**A Leios producer cannot both carry transaction load and vote reliably until
+the at-cap admission path is O(1).** That is the finding, and it points at code
+rather than at another flag.
+
+### Status
+
+- Signing 49.1% cumulative; goal of 100% not met.
+- Post-drain sample n=2 at 16.7%, contaminated by the 21:18 load restore.
+  Not evidence; recorded only so it is not mistaken for a clean window later.
+- Generator stopped; pool draining; canary 0/0 throughout.
