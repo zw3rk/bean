@@ -381,3 +381,48 @@ TOGETHER (0/6 in 15 certs, 6/6 in 17, variance ratio 4.14x against the independe
 BEAN1 misses the other five average exactly 0.00/5), so it is one gate decision, not six failures.
 And the closure path — where most of 2026-09-01 was spent — is demonstrably NOT the bottleneck:
 these rows show it succeeding.
+
+---
+
+## Where the loss actually is, and five hypotheses that were not it (2026-09-01, final)
+
+**Bean votes on essentially every RB it registers.** With the ingest probe at 1-in-1 sampling and
+`maxTracked=24` (so the map turns over every ~3 min and eviction definitely runs), 20 minutes
+produced **24 `out=voted` and zero `out=no-vote`**, where a `no-vote` line is emitted for any
+*announcing* RB that was registered and never voted. Median notice is **3.53 slots** (min 1.19,
+max 7.27) against a window opening at +3, and the entire pipeline downstream of notice costs
+~180 ms (`registered` 3379ms -> `voted` 3561ms).
+
+So the vote gate is not the problem and neither is the closure path. **The loss is in RBs bean
+never registers as live contexts at all** — it learns of them too late. Retro-resolution measures
+exactly that population: announcements arriving **avg 13.1, max 25 slots late** for RBs peers had
+already voted on. That is a learning/propagation failure, and it fits the all-or-nothing shape
+(0/6 of our seats in 15 certs, 6/6 in 17, variance ratio 4.14x): one late header loses all six
+seats together.
+
+**Falsified in production or by measurement, in order:**
+
+1. *Closure-ladder reorder* — deployed on a peer x offset table where peer and dial-time were
+   confounded. 5.9% SERVED as rung 1, indistinguishable from the target's 8.7%.
+2. *Closure defer (2500ms)* — fixed the proxy completely (SERVED 8.7% -> 98%, EB_MISMATCH 86% -> 0,
+   no-closure 27 -> 0) and made the objective WORSE: signing 74.4% -> 32.3% over 16 certs with the
+   producer frozen 71 minutes. Reverted by a pre-registered rule.
+3. *EB intake collapse* — an `EBs/RBs announced` ratio fell 78% -> 12%. EB intake never moved
+   (2.00 -> 1.57 EB/min); the denominator quintupled. Cost two rollbacks.
+4. *Ledger ordering bug* — `onVoteTick` sweeps BEFORE it finalizes, deliberately, with a comment
+   saying so. Thresholds match exactly (`> deadline` both sides). Context retention is 600 slots
+   against a 7-slot deadline.
+5. *A uniform ~7-slot header lag* — read off ONE probe sample that was near the maximum. The median
+   is 3.53.
+
+**The instrument had a bias worth recording.** A voted RB emits immediately; a miss is reported only
+on eviction past `MAX_TRACKED`. At the 256 default that is ~30 minutes, so every early sample reads
+100% `out=voted` and says nothing about failures. Fixed in `8e57ff3fe`
+(`-Dcardano.bean.leios.probe.maxTracked`), documented in the source.
+
+**100% is attainable** — 24 of 121 seats sign every certificate in epoch 102, including ~1M-ADA
+operators — so this is an operational deficit specific to this node, not a protocol ceiling.
+
+**Next.** The question is why announcements reach bean 13-25 slots late for the failing set, which
+is the multi-peer follow path, not the Leios vote path. Nothing in the Leios vote pipeline is worth
+tuning further; the evidence says it is already fast.
