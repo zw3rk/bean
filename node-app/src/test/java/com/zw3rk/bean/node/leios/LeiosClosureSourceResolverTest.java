@@ -149,4 +149,33 @@ final class LeiosClosureSourceResolverTest {
             "34.251.133.12:3001:164"),
         hosts(LeiosClosureSourceResolver.resolve(TARGET, List.of(), peers, false)));
   }
+
+  @Test
+  @DisplayName("(-) the REAL darwin-2 shape: --peers repeats --target, so promoting extras[0] was a no-op")
+  void targetLastSkipsTheTargetWhenPeerRootsRepeatIt() {
+    // Deployed 2026-09-01 and measured: the order did NOT change. The earlier tests passed
+    // List.of() for peerRoots, but production passes --peers, which on darwin-2 repeats --target.
+    // extras[0] was therefore the target itself and "promote extras[0]" promoted nothing.
+    LeiosClosureSources s =
+        LeiosClosureSourceResolver.resolve(
+            TARGET,
+            List.of("leios-node.play.dev.cardano.org:3001"),
+            "63.182.190.184:3001,34.251.133.12:3001",
+            true);
+    assertEquals(
+        List.of(
+            "63.182.190.184:3001:164",
+            "34.251.133.12:3001:164",
+            "leios-node.play.dev.cardano.org:3001:164"),
+        hosts(s));
+  }
+
+  @Test
+  @DisplayName("(-) targetLast when EVERY source is the target keeps it primary, not empty")
+  void targetLastWhenAllSourcesAreTheTarget() {
+    LeiosClosureSources s =
+        LeiosClosureSourceResolver.resolve(
+            TARGET, List.of("leios-node.play.dev.cardano.org:3001"), null, true);
+    assertEquals(List.of("leios-node.play.dev.cardano.org:3001:164"), hosts(s));
+  }
 }

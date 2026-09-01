@@ -92,15 +92,35 @@ public final class LeiosClosureSourceResolver {
     }
     LeiosClosureSource targetSource =
         new LeiosClosureSource(target.host(), target.port(), target.magic());
-    LeiosClosureSources sources;
-    if (targetLast && !extras.isEmpty()) {
-      // Lead with the first configured peer and append the target. `of` de-duplicates in order, so
-      // the promoted peer appearing again in `rest` is absorbed, and a peer list that already
-      // repeats --target (the darwin-2 case) still collapses to one entry.
-      List<LeiosClosureSource> rest = new ArrayList<>(extras);
-      rest.add(targetSource);
-      sources = LeiosClosureSources.of(extras.getFirst(), rest);
-    } else {
+    LeiosClosureSources sources = null;
+    if (targetLast) {
+      // Promote the first source that is NOT the target. It is not enough to promote extras[0]:
+      // --peers routinely repeats --target (the darwin-2 case), so extras[0] IS the target and
+      // promoting it demotes nothing — deployed 2026-09-01, measured, order unchanged. `of`
+      // de-duplicates in order, so appending the target and re-listing every extra is safe.
+      LeiosClosureSource promoted = null;
+      for (LeiosClosureSource extra : extras) {
+        if (!extra.equals(targetSource)) {
+          promoted = extra;
+          break;
+        }
+      }
+      if (promoted != null) {
+        // Strip the target out of the middle before appending it. `of` de-duplicates on FIRST
+        // occurrence, so leaving it in `extras` would pin it to whatever rung --peers gave it
+        // (rung 2 on darwin-2) and the later append would be swallowed as the duplicate.
+        List<LeiosClosureSource> rest = new ArrayList<>();
+        for (LeiosClosureSource extra : extras) {
+          if (!extra.equals(targetSource)) {
+            rest.add(extra);
+          }
+        }
+        rest.add(targetSource);
+        sources = LeiosClosureSources.of(promoted, rest);
+      }
+      // else: every source IS the target — keep it primary rather than leaving the ladder empty.
+    }
+    if (sources == null) {
       sources = LeiosClosureSources.of(targetSource, extras);
     }
     if (sources.size() == 1) {
