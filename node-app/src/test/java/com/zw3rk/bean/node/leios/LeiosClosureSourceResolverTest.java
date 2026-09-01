@@ -109,4 +109,44 @@ final class LeiosClosureSourceResolverTest {
     assertEquals(1, LeiosClosureSourceResolver.resolve(TARGET, null, null).size());
     assertEquals(1, LeiosClosureSourceResolver.resolve(TARGET, null, "  ").size());
   }
+
+  @Test
+  @DisplayName("(+) targetLast demotes --target so a peer that can serve early leads the ladder")
+  void targetLastPromotesTheFirstConfiguredPeer() {
+    // Measured 2026-09-01 on magic-164: the --target serves the EB 1-21% of the time at
+    // announce+0..2s, while 63.182.190.184 serves 63-88% at the same instant. The ladder always
+    // dialled --target first, so 682 of 865 first attempts went to the one source that cannot
+    // answer early. Demoting it costs nothing: it stays on the ladder, just not on rung 1.
+    LeiosClosureSources s =
+        LeiosClosureSourceResolver.resolve(
+            TARGET, List.of(), "63.182.190.184:3001,34.251.133.12:3001", true);
+    assertEquals(
+        List.of(
+            "63.182.190.184:3001:164",
+            "34.251.133.12:3001:164",
+            "leios-node.play.dev.cardano.org:3001:164"),
+        hosts(s));
+  }
+
+  @Test
+  @DisplayName("(-) targetLast with no other source keeps --target primary rather than none")
+  void targetLastWithNoPeersKeepsTheTarget() {
+    LeiosClosureSources s = LeiosClosureSourceResolver.resolve(TARGET, List.of(), null, true);
+    assertEquals(List.of("leios-node.play.dev.cardano.org:3001:164"), hosts(s));
+  }
+
+  @Test
+  @DisplayName("(=) targetLast off is byte-identical to today — the default must not move")
+  void targetLastOffIsUnchanged() {
+    String peers = "63.182.190.184:3001,34.251.133.12:3001";
+    assertEquals(
+        hosts(LeiosClosureSourceResolver.resolve(TARGET, List.of(), peers)),
+        hosts(LeiosClosureSourceResolver.resolve(TARGET, List.of(), peers, false)));
+    assertEquals(
+        List.of(
+            "leios-node.play.dev.cardano.org:3001:164",
+            "63.182.190.184:3001:164",
+            "34.251.133.12:3001:164"),
+        hosts(LeiosClosureSourceResolver.resolve(TARGET, List.of(), peers, false)));
+  }
 }

@@ -45,16 +45,40 @@ public final class LeiosClosureSourceResolver {
   /** Comma-separated extra closure peers: {@code host:port} or {@code host:port:magic}. */
   public static final String CLOSURE_PEERS_PROPERTY = "cardano.bean.leios.closure.peers";
 
+  /**
+   * Demote {@code --target} off rung 1 of the closure ladder, so the first configured peer leads.
+   *
+   * <p>The ladder always dialled {@code --target} first because it is the chain-follow peer, not
+   * because it is a good closure source. Measured on magic-164 (2026-09-01), it serves the
+   * announced EB 1-21% of the time at announce+0..2s while {@code 63.182.190.184} serves 63-88% at
+   * the same instant, so 682 of 865 first attempts went to the one source that cannot answer early
+   * and came back {@code EB_MISMATCH}. The target stays on the ladder — it is genuinely good later
+   * (89% at announce+3..4s) — just not on the rung that fires first.
+   *
+   * <p>OFF by default: this reorders live fetch traffic, so it stays opt-in until measured.
+   */
+  public static final String TARGET_LAST_PROPERTY = "cardano.bean.leios.closure.targetLast";
+
   private LeiosClosureSourceResolver() {}
 
-  /** Resolve from the live system property. */
+  /** Resolve from the live system properties. */
   public static LeiosClosureSources resolve(NetworkTarget target, List<String> peerRoots) {
-    return resolve(target, peerRoots, System.getProperty(CLOSURE_PEERS_PROPERTY));
+    return resolve(
+        target,
+        peerRoots,
+        System.getProperty(CLOSURE_PEERS_PROPERTY),
+        Boolean.getBoolean(TARGET_LAST_PROPERTY));
   }
 
-  /** Resolve with an explicit property value (the testable form). */
+  /** Resolve with an explicit property value (the testable form), target first as always. */
   public static LeiosClosureSources resolve(
       NetworkTarget target, List<String> peerRoots, String propertyValue) {
+    return resolve(target, peerRoots, propertyValue, false);
+  }
+
+  /** Resolve, optionally demoting {@code --target} — see {@link #TARGET_LAST_PROPERTY}. */
+  public static LeiosClosureSources resolve(
+      NetworkTarget target, List<String> peerRoots, String propertyValue, boolean targetLast) {
     List<LeiosClosureSource> extras = new ArrayList<>();
     if (peerRoots != null) {
       for (String root : peerRoots) {
@@ -66,9 +90,19 @@ public final class LeiosClosureSourceResolver {
         addIfParsed(extras, spec, target.magic());
       }
     }
-    LeiosClosureSources sources =
-        LeiosClosureSources.of(
-            new LeiosClosureSource(target.host(), target.port(), target.magic()), extras);
+    LeiosClosureSource targetSource =
+        new LeiosClosureSource(target.host(), target.port(), target.magic());
+    LeiosClosureSources sources;
+    if (targetLast && !extras.isEmpty()) {
+      // Lead with the first configured peer and append the target. `of` de-duplicates in order, so
+      // the promoted peer appearing again in `rest` is absorbed, and a peer list that already
+      // repeats --target (the darwin-2 case) still collapses to one entry.
+      List<LeiosClosureSource> rest = new ArrayList<>(extras);
+      rest.add(targetSource);
+      sources = LeiosClosureSources.of(extras.getFirst(), rest);
+    } else {
+      sources = LeiosClosureSources.of(targetSource, extras);
+    }
     if (sources.size() == 1) {
       LOG.log(
           System.Logger.Level.WARNING,
