@@ -365,4 +365,62 @@ final class LeiosClosurePullerTest {
       poll(() -> puller.pendingCount() == 0); // the burst drains — no wedge
     }
   }
+
+  @Test
+  @Timeout(30)
+  void escalateAfterHoldsTheFirstDialForTheGivenDefer() throws Exception {
+    // An announcement is not a consumed offer, so the ladder must be allowed to wait for the EB to
+    // exist. Measured on magic-164: first-dial SERVED is 0.3-12.8% at announce+0..1s and 76-91% at
+    // +2..4s, and the curve holds across every source — reordering the ladder changed nothing.
+    DemoPoint p = point(41);
+    LeiosRelayStore store = storeWithBody(p, List.of(new byte[] {41}));
+    AtomicInteger dials = new AtomicInteger();
+    try (LeiosClosurePuller puller =
+        new LeiosClosurePuller(
+            (pt, t) -> {
+              dials.incrementAndGet();
+              return true;
+            },
+            store,
+            () -> true,
+            0,
+            new long[] {0},
+            2)) {
+      puller.escalateAfter(p, 500);
+      Thread.sleep(200);
+      assertEquals(0, dials.get(), "the first dial must not fire inside the defer");
+      Thread.sleep(700);
+      assertEquals(1, dials.get(), "and must fire once the defer expires");
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  void escalateAfterZeroIsTheUndeferredEscalate() throws Exception {
+    // The offer path keeps its immediate ladder: 0 must not silently acquire a delay.
+    DemoPoint p = point(42);
+    LeiosRelayStore store = storeWithBody(p, List.of(new byte[] {42}));
+    AtomicInteger dials = new AtomicInteger();
+    try (LeiosClosurePuller puller =
+        new LeiosClosurePuller(
+            (pt, t) -> {
+              dials.incrementAndGet();
+              return true;
+            },
+            store,
+            () -> true,
+            0,
+            new long[] {0},
+            2)) {
+      puller.escalateAfter(p, 0);
+      Thread.sleep(300);
+      assertEquals(1, dials.get(), "defer 0 dials immediately, exactly like escalate()");
+      // The defer comes from an operator-settable Long.getLong, so a negative must clamp to 0
+      // rather than reach Thread.sleep and blow up the acquisition thread.
+      DemoPoint q = point(43);
+      puller.escalateAfter(q, -5000);
+      Thread.sleep(300);
+      assertEquals(2, dials.get(), "a negative defer clamps to 0 instead of throwing");
+    }
+  }
 }

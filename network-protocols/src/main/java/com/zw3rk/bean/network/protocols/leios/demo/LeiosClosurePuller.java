@@ -226,6 +226,25 @@ public final class LeiosClosurePuller implements AutoCloseable {
     schedule(point, 0);
   }
 
+  /**
+   * Engage the ladder after {@code deferMillis}, for a trigger that is NOT a consumed offer.
+   *
+   * <p>An RB announcement says an EB was announced, not that any peer holds it yet. Measured on
+   * magic-164 (2026-09-01), the first dial's SERVED rate depends on WHEN it fires and barely at all
+   * on WHOM it asks: 0.3-12.8% at announce+0..1s rising to 76-91% at +2..4s, and the same curve
+   * holds across every source. Reordering the ladder to lead with a peer that looked good early
+   * changed nothing (5.9% SERVED) — that peer had only looked good because, as rung 2, it was
+   * dialled a second later. Dialling before the EB exists returns EB_MISMATCH ("EB body served but
+   * its hash does not match the announced point") and the retries then eat the announce+7 vote
+   * deadline.
+   *
+   * <p>{@code deferMillis <= 0} is exactly {@link #escalate(DemoPoint)} — runDeferThenLadder
+   * already guards the wait on {@code > 0}, so no clamp is needed here.
+   */
+  public void escalateAfter(DemoPoint point, long deferMillis) {
+    schedule(point, deferMillis);
+  }
+
   /** Attach the acquisition-accounting listener ({@code null} restores the no-op). */
   public void setListener(AcquisitionListener listener) {
     this.listener = listener == null ? AcquisitionListener.NONE : listener;

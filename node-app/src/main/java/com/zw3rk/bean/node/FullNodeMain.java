@@ -2755,7 +2755,11 @@ public final class FullNodeMain {
               point -> {
                 var puller = closurePullerRef.get();
                 if (puller != null) {
-                  puller.escalate(point);
+                  // An announcement is not a consumed offer: the EB may not exist at any peer yet.
+                  // -Dcardano.bean.leios.closure.announceDeferMillis delays this first dial off the
+                  // dead zone (measured: 0.3-12.8% SERVED at announce+0..1s vs 76-91% at +2..4s).
+                  // 0 (default) keeps today's behaviour.
+                  puller.escalateAfter(point, ANNOUNCE_CLOSURE_DEFER_MILLIS);
                 }
               });
         }
@@ -5364,6 +5368,13 @@ public final class FullNodeMain {
       NodeConfig.LeiosWire wire, boolean leiosProducerActive) {
     return leiosProducerActive && wire == NodeConfig.LeiosWire.DEMO;
   }
+
+  /**
+   * Defer before the announcement-triggered closure ladder fires its first dial, in milliseconds.
+   * 0 (default) is today's behaviour. See {@code LeiosClosurePuller#escalateAfter}.
+   */
+  private static final long ANNOUNCE_CLOSURE_DEFER_MILLIS =
+      Long.getLong("cardano.bean.leios.closure.announceDeferMillis", 0L);
 
   private static LeiosProducerService buildLeiosProducerService(
       LedgerStateTracker tracker,
