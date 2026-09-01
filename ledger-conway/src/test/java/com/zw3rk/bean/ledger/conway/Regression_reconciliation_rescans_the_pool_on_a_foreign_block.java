@@ -125,6 +125,63 @@ final class Regression_reconciliation_rescans_the_pool_on_a_foreign_block {
         "without the block's spent inputs the no-op claim is unsound — full pass runs");
   }
 
+  // ---- the counters must form a complete accounting, or the emitted ratio lies ------------------
+
+  /**
+   * The {@code REVALIDATE(incremental)} trace line reports {@code noopVerdicts} alongside the full
+   * pass it is emitted from, so an operator can read the fast path's hit ratio off a live node.
+   * That ratio is only meaningful if the two counters partition the calls: every {@code
+   * pruneConfirmed} must advance <b>exactly one</b> of them.
+   *
+   * <p>Why this is a regression and not a unit nicety: on 2026-09-01 the leios producer ran with
+   * {@code -Dcardano.bean.mempool.reval.noop} armed and nothing logged either counter, so an armed
+   * mitigation was indistinguishable from a disarmed one and "is reconciliation the forge-blind
+   * cost?" could not be answered from production. A counter pair that double-counts (or misses)
+   * would reintroduce exactly that blindness while looking like an answer.
+   */
+  @Test
+  @DisplayName("(+) every pruneConfirmed advances exactly one of {passes, noopVerdicts}")
+  void theCountersPartitionEveryReconciliation() {
+    Map<Transaction.Input, UtxoEntry> base = seededBase(32);
+    Mempool mempool = new Mempool(base, null, -1, 1 << 20);
+    mempool.setRevalNoopDetector(true);
+    mempool.setRevalShadowEvery(0); // no shadow pass: keep the partition unambiguous
+    mempool.setCurrentSlot(10);
+    for (int i = 0; i < 5; i++) {
+      assertInstanceOf(Mempool.Accepted.class, mempool.admit(standaloneTx(input(i))));
+    }
+
+    long slot = 11;
+    for (int round = 0; round < 6; round++) {
+      long passesBefore = mempool.revalidationPasses();
+      long noopsBefore = mempool.revalNoopVerdicts();
+
+      if (round % 2 == 0) {
+        // A foreign block — nothing held is touched, so the fast path is sound and must be taken.
+        Transaction.Input foreignSpent = new Transaction.Input(input(20 + round), 0);
+        byte[] foreignId = input(90 + round);
+        applyBlockToBase(base, foreignId, List.of(foreignSpent));
+        mempool.pruneConfirmed(List.of(foreignId), List.of(foreignSpent), slot++);
+      } else {
+        // No spent-input set — the no-op claim is unsound, so the full pass must run.
+        mempool.pruneConfirmed(List.of(input(90 + round)), null, slot++);
+      }
+
+      long passes = mempool.revalidationPasses() - passesBefore;
+      long noops = mempool.revalNoopVerdicts() - noopsBefore;
+      assertEquals(
+          1,
+          passes + noops,
+          "round " + round + ": exactly one counter must advance (got passes=" + passes
+              + " noops=" + noops + ") — the reported hit ratio depends on this partition");
+    }
+
+    assertEquals(
+        0,
+        mempool.revalShadowDivergences(),
+        "shadowDiv is emitted as a soundness alarm and must stay 0");
+  }
+
   // ---- every reason a held verdict can flip must force the full pass ---------------------------
 
   @Test

@@ -2977,6 +2977,12 @@ public final class Mempool {
     // concurrent removal by one entry). Bounded by the ledger's own size; once per adopted block.
     diffusedIds.retainAll(accepted.keySet());
     if (TRACE && (kept > 0 || !toDrop.isEmpty())) {
+      // R1 observability: this line is emitted only from the FULL pass, so pairing it with the
+      // no-op counters shows the fast path's hit ratio at a glance. Without them an armed
+      // -Dcardano.bean.mempool.reval.noop is indistinguishable from a disarmed one on a live node
+      // — the 2026-09-01 leios investigation could not tell whether the mitigation ever engaged,
+      // which left "reconciliation is the forge-blind cost" untestable in production.
+      // shadowDiv MUST stay 0: a non-zero value means the fast path disagreed with the full pass.
       trace(
           "REVALIDATE(incremental) kept="
               + kept
@@ -2985,7 +2991,11 @@ public final class Mempool {
               + " (full="
               + (fullValidation && pparams != null)
               + ") size→"
-              + accepted.size());
+              + accepted.size()
+              + " noopVerdicts="
+              + revalNoopVerdicts
+              + " shadowDiv="
+              + revalShadowDivergences);
     }
   }
 
