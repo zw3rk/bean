@@ -336,3 +336,48 @@ for RBs across every fork, so the ratio rises with peer count even when nothing 
 **Cost of the error.** The defer was switched off for ~20 minutes and two extra restarts were spent,
 on the strength of a ratio nobody had validated — the same class of mistake as the confounded
 peer x offset table that produced the falsified ladder reorder, made again within the hour.
+
+---
+
+## The largest miss category is unattributed, and four mechanisms are ruled out (2026-09-01)
+
+**The finding.** `OTHER` is 23 of 49 votable rows (47%) in the vote-ledger CSV since 16:55Z — the
+single largest loss. Every one of those rows has `in_window=true`, a `closure_path` of `LADDER_0`
+or `OFFER`, a `closure_at_slot` inside the deadline, and `seen_slot - announce_slot` of 0-5. Bean
+held the RB and the closure, inside the window, and did not vote. The `detail` column, whose stated
+purpose is *"the service sweep's label (svcReason, in detail) names it for the RCA"*, is **empty**
+on all 23.
+
+`OTHER` is the terminal `else` of `LeiosVoteLedger.finalizeRow` (~:646), reached only after
+`inWindow`, closure-held-and-on-time, not-closure-invalid, and `isChainMovedPast(svcReason)` have
+all been passed. With `svcReason` null, `CHAIN_MOVED_PAST` cannot fire either — which is why that
+bucket shows 8 rows while `vote-skips: tip-not-announcer` counted 46. The counters increment
+(separate `AtomicLong`s); the per-RB attribution never arrives.
+
+**Ruled out by source, so nobody re-checks them:**
+
+1. *`onMissClassified` is never called.* False — 7 call sites, `LeiosProducerService:2334-2375`.
+2. *The ledger finalizes before the sweep classifies.* False. `onVoteTick:2225` calls
+   `sweepMissedWindows(now)` first and `voteAccounting.onSlot(now)` after, with a comment saying
+   exactly why: *"the slot tick AFTER the sweep, so a same-tick miss classification ... reaches the
+   row before its write."*
+3. *An off-by-one between the two thresholds.* False. The ledger finalizes at
+   `slot >= deadline + 1`; the sweep classifies at `now > deadline`. Identical.
+4. *The context is pruned before the sweep sees it.* False. `CONTEXT_RETENTION_SLOTS = 600`
+   against a deadline of `announce + 7`.
+
+**Still open:** the `lastSweptSlot` guard (`onVoteTick:2227` runs the sweep only when
+`now > previous`), and `ctx.classified.compareAndSet(false, true)` making classification
+once-per-context. Neither can be separated from the outside.
+
+**This needs runtime data, not more reading.** Four hypotheses were falsified today; the last two
+came from source inspection and were confidently wrong. The right instrument is
+`feat/leios-instrumentation-rebased` (commit `08a5059ff`, 2549 tests green, probes default-off),
+which stamps the missing per-stage reasons. It should ride the NEXT restart, not an extra one.
+
+**Context for whoever picks this up.** 100% IS attainable: 24 of 121 seats sign every certificate
+in epoch 102, including ~1M-ADA operators, so this is not a protocol ceiling. Our six seats miss
+TOGETHER (0/6 in 15 certs, 6/6 in 17, variance ratio 4.14x against the independent model; when
+BEAN1 misses the other five average exactly 0.00/5), so it is one gate decision, not six failures.
+And the closure path — where most of 2026-09-01 was spent — is demonstrably NOT the bottleneck:
+these rows show it succeeding.
