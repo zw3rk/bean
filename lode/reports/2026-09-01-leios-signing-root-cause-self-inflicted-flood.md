@@ -431,3 +431,72 @@ The mempool did not stay full because of a ledger bug. It stayed full because a
 completely at 20:27Z once inflow stopped, which a diverged ledger could not have
 done. The orphan-run RCA and tonight's signing shortfall are **separate
 problems**; conflating them cost part of this session.
+
+---
+
+## ANSWERED — the R1 fast path is armed, sound, and dead (2026-09-01T22:08Z)
+
+`489144bba` deployed to the leios producer at 21:56:38Z (bundle
+`cardano-bean-489144bba-darwin-arm64`, ledger-conway jar swapped in place, every
+other jar byte-identical to 8e57ff3fe; canary 0/0). First post-restart output:
+
+```
+REVALIDATE(incremental) kept=142 dropped=0 (full=true) size->142 noopVerdicts=8 shadowDiv=0
+REVALIDATE(incremental) kept=139 dropped=0 (full=true) size->139 noopVerdicts=8 shadowDiv=0
+REVALIDATE(incremental) kept=319 dropped=0 (full=true) size->319 noopVerdicts=8 shadowDiv=0
+REVALIDATE(incremental) kept=146 dropped=0 (full=true) size->146 noopVerdicts=8 shadowDiv=0
+```
+
+**`noopVerdicts` is frozen at 8 across all 31 post-restart full passes.** The R1
+fast path fires 8 times during boot and then never again.
+
+- It is **armed** (`-Dcardano.bean.mempool.reval.noop` on the command line).
+- It is **sound** — `shadowDiv=0`, so it never disagreed with the full pass.
+- It is **inapplicable** in steady state.
+
+### Why it cannot fire here
+
+The fast path requires `reconciliationIsNoOp`: no confirmed id is held, no
+block-spent input is held, no TTL/validity bound trips. Its own regression names
+the qualifying case — *"a foreign block advances the slot with NO rescan"*.
+
+On magic-164 **we are the transaction source**, so essentially every block
+confirms transactions bean holds. The no-op predicate is false by construction,
+and the O(pool) full pass runs on every block.
+
+R1 optimises precisely the case that does not occur on this network. That is not
+a bug in R1 — it is a mitigation whose precondition our workload violates.
+
+### The chain, now measured end to end
+
+    we are the tx source
+      -> every block confirms held txs
+      -> reconciliationIsNoOp is false, always
+      -> the O(pool) full pass runs per block
+      -> at depth 10000 that pass is 2.8-4.5 s
+      -> wider than the 4000 ms vote window
+      -> tip-not-announcer
+      -> missed votes and lost leader slots
+
+Every link is now observed rather than inferred.
+
+### Corroboration in the same output
+
+With the pool small (142-319 txs) after the restart, **no `unreconciled` window
+>= 2000 ms was emitted at all** — the same result as the depth-zero regime, on
+the same build and flags. Cost tracks depth, exactly as the mechanism predicts.
+
+### What would actually fix it
+
+Not another flag. The full pass must stop being O(pool) when it has nothing to
+do: `kept=10000 dropped=0` is the pathological shape, and the useful work is
+proportional to the *confirmed set*, not the pool. Either
+
+1. widen the no-op predicate so a block confirming held txs can still fast-path
+   the untouched remainder (drop the confirmed set, keep the rest without
+   re-resolving every input), or
+2. index held txs by confirmed-id / spent-input so the pass touches only the
+   affected closure — the same shape I6 already applies to admission.
+
+I6 did this for admission and it worked. Reconciliation is the remaining
+O(pool) surface.
