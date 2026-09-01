@@ -560,3 +560,68 @@ ground, R1 as an active mitigation, and now R7. What survives is measurement:
 reconcile cost tracks pool depth, R1 cannot fire on a node that is the
 network's transaction source, and the vote window is lost whenever a pass
 exceeds 4000 ms.
+
+---
+
+## The per-seat spread — the loss is not (only) node-wide (2026-09-02T00:05Z)
+
+Per-seat signing across all 37 epoch-103 certificates, ranked by stake weight:
+
+```
+rank  seat  weight(T)  signed%
+   0     0     51.16    100.0
+   1     1     34.81    100.0
+   2     2     34.48    100.0
+   3     3     34.45    100.0
+   4     4      5.51     54.1   <-- ours (BEAN2)
+   5     5      5.32     78.4   <-- ours (BEAN1)
+   6     6      2.56    100.0
+  ...
+  36    36      1.07     18.9   <-- ours
+  37    37      1.06     27.0   <-- ours
+  48    48      1.05     16.2   <-- ours
+  49    49      1.05     32.4   <-- ours
+ 115   115      1.00    100.0
+ 118   118      1.00    100.0
+```
+
+### Two hypotheses refuted
+
+**Quorum truncation** — that the aggregator stops once tau=75% is reached and
+drops marginal-weight seats. It would have explained both the spread and the
+network mean sitting at 75.85–75.99% all night, never higher. **Refuted:** seats
+115 and 118 at 1.00T sign 100% while ours at 1.05–1.07T sign 16–32%. Lower
+weight, perfect record. The certificate is not weight-truncated.
+
+**Seat-index ordering** — refuted by the same rows: seats 115/118 are near the
+end of the committee and sign every time.
+
+### What it establishes instead
+
+Our seats underperform seats of *lower* stake that sign perfectly, so the
+deficit is ours rather than structural. But the decisive number is internal:
+
+    seat 4 (BEAN2, 5.51T)  54.1%
+    seat 5 (BEAN1, 5.32T)  78.4%
+
+**Two adjacent seats, one node, one mempool, one tip, one vote gate — 24 points
+apart.** Every mechanism investigated tonight is node-wide: reconcile cost, the
+4 s vote window, closure availability, tip-not-announcer. All six pools
+experience those identically and would move together. They do not.
+
+Earlier in this session the six were observed missing *together* (0/6 in 15
+certs, 6/6 in 17). Over the full epoch that is no longer true. Whatever
+separates seat 4 from seat 5 is **per-pool**, and nothing in tonight's chain of
+investigation can explain it.
+
+### Where to look next
+
+Per-pool state on the vote path: the BLS operator key per pool, the per-(pool,
+RB) at-most-once guard, vote egress ordering/rate-limiting per pool, and whether
+a per-pool failure is counted as a skip or silently dropped. `votes cast` is a
+node-wide counter and would hide a per-pool loss entirely — it needs a per-pool
+breakdown before anything here can be measured.
+
+This does not overturn the reconcile finding, which is separately measured
+(378 windows/354 blocks at depth 10000 versus 0/49 at depth 0). It bounds it:
+node-wide cost is real and is not the whole deficit.
