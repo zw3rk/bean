@@ -1,0 +1,162 @@
+# Leios signing shortfall: root cause is our own tx flood
+
+**Date:** 2026-09-01
+**Branch:** `work/leios-closure-integration`
+**Status:** root cause identified and removed; effect measurement in progress
+
+## Summary
+
+The Leios signing shortfall (~47%) and adoption shortfall (~70%) have a single
+root cause: **a load generator we were running against our own producer at 600
+tx/s**. It pinned the mempool at its 10,000-tx cap. At the cap every accepted
+admission costs an O(pool) scratch replay, which produces forge-blind windows
+that are *wider than the entire Leios vote window*.
+
+This was not a network problem, a peer problem, a closure problem, or a
+diffusion problem. We were measuring our own load test.
+
+## The measurement chain
+
+### 1. Vote success is determined by one variable
+
+The ingest probe decomposes each RB into `noticed → fetched → applied →
+registered → tip → clos-gate → voted`. Across 32 samples, `noticed` (the
+ChainSync header decode on the follow thread) is the *sole* determinant:
+
+| outcome | `noticed`, slots after slot-start |
+|---|---|
+| voted (n=25) | 1.19 – 7.27 |
+| no-vote (n=7) | 18.86, 19.43, 29.86, 41.99, 105.43, 121.42, 137.42 |
+
+The gap between 7.27 and 18.86 is **empty**. A continuous latency story would
+populate 8–16; nothing does. Two mechanisms, not one distribution.
+
+Everything downstream of `noticed` is fast: closure gate `d0–5 ms`, vote cast
+`d0–3 ms`, body fetch `d64–168 ms`. The vote gate is behaving exactly as
+specified — every RB noticed inside `[announce+3, announce+7]` votes, and
+everything outside does not.
+
+### 2. Every skip is one gate
+
+```
+vote-skips: tip-not-announcer=10  no-closure=0  window-missed=0  no-local-seat=0
+```
+
+`no-closure=0` is worth stating plainly: the closure work earlier in the day
+(SERVED 8.7% → 98%) **held**, and closure is no longer any part of the loss.
+The entire remaining loss is that bean's selected tip is not the announcing RB
+during the window.
+
+### 3. The late RBs are a backlog, not late delivery
+
+The no-vote samples arrive in **ascending slot order** at 3–9 s intervals, each
+progressively less late:
+
+```
+19:01:55  slot 2228014  noticed 137.42 slots late
+19:01:59  slot 2228030  noticed 121.42
+19:02:08  slot 2228046  noticed 105.43
+19:02:45  slot 2228132  noticed  19.43
+```
+
+That is a queue being drained. The headers were not delivered late; bean was
+not reading them.
+
+### 4. What bean was doing instead
+
+Over 16:44:19Z–19:10:48Z (8789 s, blocks 97728 → 98082 = **354 blocks**) there
+were **378 forge-readiness withdrawals of ≥2000 ms** — more than one per block.
+
+```
+n=378  min=2022  p50=4484  p95=5772  max=10107   (ms)
+```
+
+Note the 2000 ms log threshold: p50 is the median *of the long windows*, not of
+all blocks. The unbiased statistic is the rate — 378 windows for 354 blocks.
+
+Back-to-back in the burst at 19:01–19:02: 3612 + 2030 + 3410 + 3561 + 3617 ms
+inside a 17 s span, i.e. **~95% of wall-clock forge-blind**.
+
+**The Leios vote window is 4 slots = 4000 ms.** The median long window (4484 ms)
+exceeds it.
+
+### 5. Why the mempool made it expensive
+
+```
+mempoolSize=10000                                    (9198 samples, pinned)
+REVALIDATE(incremental) kept=10000 dropped=0
+EVICT(at-cap-oldest) evicted=1 size→9999
+mempool=10000 packed=413 body=90044B ebOverflow=9587
+```
+
+Our own supervisor already documents the cost, from a prior RCA:
+
+> At the txcount cap EVERY ACCEPTED admission takes `admitWithEviction`: an
+> O(pool) scratch replay… Benched at 10k depth: admit-at-cap **60.1 ms** vs
+> admit-fits **0.15 ms (410×)**, **89 MB allocated per admission**… Proven live:
+> windows were 25–60 s only while depth was pinned at 10000, and fell to 2–4 s
+> the moment TTL age-outs took depth below the cap, on the SAME build and flags.
+
+### 6. What was filling it
+
+```
+/tmp/leios-flood-loop.sh                                   ← hourly restart loop
+bean-wallet flood --rate 600 --duration 3600 --n2n-connections 24 --independent
+```
+
+600 tx/s, sustained, in a loop, aimed at our own producer.
+
+## Why this explains what nothing else did
+
+- **Our six pools miss together** (0/6 in 15 certs, 6/6 in 17, variance ratio
+  4.14×; when BEAN1 misses the others average exactly 0.00/5). One node, one
+  stall — every seat on it misses simultaneously.
+- **Reliability clusters by operator, not stake.** Nobody else is flooding
+  themselves.
+- **24 other seats sign 100%**, including ~1M-ADA pools. Their mempools are normal.
+- **Adoption and signing fall together.** Same forge-blind windows: the log line
+  says *"any leader slot inside it was lost."*
+- **39 distinct peers knew RBs we did not.** They were not ahead; we were stalled.
+
+## Corrections to earlier conclusions from this session
+
+- **"Broad follow-path learning lag across 39 peers, upstream of the Leios vote
+  pipeline."** The direction was right, the cause was not. There was no delivery
+  lag — the follow thread was blocked behind at-cap mempool admissions. The 39
+  peers were a symptom of our own stall.
+- **"Bean learns of the failing RBs 13-25 slots late."** They were not learned
+  late; they were *read* late, off a backlog, in slot order.
+
+## Action taken
+
+Stopped the flood at **2026-09-01T19:20:53Z** — loop first (PID 37235), then the
+generator (PID 87715), each killed individually.
+
+No tuning constant changed, no image redeployed, no supervisor edited, no
+database touched. This ends an experiment we started; it does not alter the
+node's configuration.
+
+## Pre-registered prediction
+
+With inflow stopped there are no further at-cap admissions, so the O(pool) cost
+disappears **before** depth drains. Therefore:
+
+1. Forge-blind windows ≥2000 ms should fall well below 1 per block within minutes.
+2. `tip-not-announcer` should stop accruing at its current rate.
+3. `noticed` should collapse into the voted band (<7 slots).
+4. Signing should rise materially above the 42.9% measured at 19:10Z.
+
+**Revert rule:** if (1) does not hold within 30 minutes, the flood was not the
+cause and this conclusion is wrong — say so rather than reaching for the next
+hypothesis.
+
+## Open, unchanged
+
+- Bean rejects a certified EB on phase-1 (`input not found in UTxO`),
+  `DISAGREEMENT since slot 2210919` (2026-09-01T14:08:39Z). This is the known
+  2026-08-29 orphan-run RCA and is **independent** of the above — bean's chain is
+  current (`behind wall-clock 8s, network 0`).
+- ~16% of *successful* votes are cast at +7.5 to +7.9 slots. Bean's own window
+  check is `now <= announce+7` on integer slots, so these are legal locally, but
+  they still have to diffuse before peers apply the same deadline. Worth
+  measuring whether they are counted.
