@@ -130,6 +130,35 @@ public final class LeiosAnnouncementBlockSink implements BlockSink {
     observe(svc, slot, headerHash, rawBlock);
   }
 
+  /**
+   * Observe an announcement from the ChainSync <b>header</b>, before the body is fetched or the
+   * block applied. The adoption path below sees an announcing RB only once its block is applied,
+   * which on magic-164 ran 4-6 slots behind the header against a vote window of {@code
+   * [announce+3, announce+7]} — so bean entered every window already late, and the shortfall was
+   * counted as {@code unknown-rb} (a peer vote for an RB not yet in {@code byRbHash}) and read as
+   * a follow gap it never was. The announcement is in the header the follow path already decodes
+   * and discards, so registering here costs nothing and restores the timing the protocol assumes:
+   * learn at announce, wait out the {@code 3*L_hdr} equivocation window, vote.
+   *
+   * <p>{@code praosHeader} is the verbatim {@code [header_body, body_signature]} item — exactly
+   * what {@code BlockHeader.rawHeader()} captures off the wire and what the block carries, pinned
+   * by {@code Regression_leios_announcement_registered_from_chainsync_header}.
+   *
+   * <p>Idempotent with the later adoption-path observation ({@code onRbAnnouncement} is {@code
+   * computeIfAbsent} per RB hash), and best-effort like every path here.
+   */
+  public static void observeHeader(
+      LeiosProducerService svc, long slot, byte[] hash, byte[] praosHeader) {
+    if (svc == null) {
+      return; // not producing Leios — inert
+    }
+    try {
+      register(svc, slot, hash, praosHeader);
+    } catch (RuntimeException decodeFailed) {
+      warnUnregistered(hash, slot, decodeFailed);
+    }
+  }
+
   /** The shared decode: register the header's field-11 announcement, if present. Never throws. */
   private static void observe(LeiosProducerService svc, long slot, byte[] hash, byte[] rawBlock) {
     try {
@@ -137,31 +166,46 @@ public final class LeiosAnnouncementBlockSink implements BlockSink {
       if (!view.isDijkstra()) {
         return; // only Dijkstra headers can carry an announcement
       }
-      PraosHeader header = PraosHeader.decode(view.headerCbor());
-      Optional<byte[]> announcement = header.leiosAnnouncement();
-      if (announcement.isEmpty()) {
-        return; // a plain (non-announcing) RB
-      }
-      // leios_announcement = [announced_eb(hash32), announced_eb_size(uint32)].
-      CborReader ann = new CborReader(MemorySegment.ofArray(announcement.get()));
-      ann.readArrayHeader();
-      byte[] announcedEb = ann.readByteString().toArray(ValueLayout.JAVA_BYTE);
-      svc.onRbAnnouncement(hash, slot, announcedEb);
+      register(svc, slot, hash, view.headerCbor());
     } catch (RuntimeException decodeFailed) {
       // Best-effort observation — never wedge the caller on a header we could not parse — but the
       // failure must be visible: a Dijkstra header this node itself adopted (or forged) whose
       // leios_announcement we cannot decode means the RB is silently never registered, so bean's OWN
       // committee seats can never vote on its announced EB within the [announce+3, announce+7]
       // window (the exact WP14 gap this class exists to close) — with zero trace it ever happened.
-      LOG.log(
-          System.Logger.Level.WARNING,
-          String.format(
-              "⚠️ Leios announcement observation failed for RB %s (slot %d) — this RB will NOT be"
-                  + " registered as an announcer, so no committee seat (including bean's own) can"
-                  + " be"
-                  + " credited with voting on whatever EB it announced. Cause: %s",
-              shortHex(hash), slot, decodeFailed));
+      warnUnregistered(hash, slot, decodeFailed);
     }
+  }
+
+  /**
+   * Decode a {@code [header_body, body_signature]} item and register its field-11 announcement, if
+   * it carries one. Throws on a malformed header; every caller reports that rather than swallowing
+   * it, because a silently unregistered announcer is exactly the failure this class exists to make
+   * visible.
+   */
+  private static void register(
+      LeiosProducerService svc, long slot, byte[] hash, byte[] headerCbor) {
+    PraosHeader header = PraosHeader.decode(headerCbor);
+    Optional<byte[]> announcement = header.leiosAnnouncement();
+    if (announcement.isEmpty()) {
+      return; // a plain (non-announcing) RB
+    }
+    // leios_announcement = [announced_eb(hash32), announced_eb_size(uint32)].
+    CborReader ann = new CborReader(MemorySegment.ofArray(announcement.get()));
+    ann.readArrayHeader();
+    byte[] announcedEb = ann.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    svc.onRbAnnouncement(hash, slot, announcedEb);
+  }
+
+  /** An announcement we could not decode is never silently dropped — see {@link #observe}. */
+  private static void warnUnregistered(byte[] hash, long slot, RuntimeException cause) {
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "⚠️ Leios announcement observation failed for RB %s (slot %d) — this RB will NOT be"
+                + " registered as an announcer, so no committee seat (including bean's own) can be"
+                + " credited with voting on whatever EB it announced. Cause: %s",
+            shortHex(hash), slot, cause));
   }
 
   /** The first 12 hex chars of a hash — enough to correlate a log line with other diagnostics. */

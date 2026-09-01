@@ -3395,6 +3395,7 @@ public final class FullNodeMain {
             shelleyGenesis,
             // #168 (LX2): observe canonical adopts for the auto-detect forge switch (multi-peer).
             leiosHeaderDetector,
+            leiosProducerRef::get,
             // #169 (Lat-1): the shared opportunistic-announce buffer for the outbound-duplex serve.
             announceBuffer,
             // Bind the real settled op-cert counters into whichever N2C query state is live
@@ -4604,6 +4605,7 @@ public final class FullNodeMain {
       // canonical
       // tip format so a producer in --leios-header-mode auto auto-switches its forge (null ⇒ off).
       com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector,
+      java.util.function.Supplier<LeiosProducerService> leiosProducer,
       // #169 (Lat-1): the shared opportunistic-announce buffer, so the chain we serve to each
       // outbound-duplex peer rolls a forged header forward at forge-time (null ⇒ fast path off).
       PendingHeaderBuffer announceBuffer,
@@ -5043,6 +5045,11 @@ public final class FullNodeMain {
     if (followerRef != null) {
       followerRef.set(follower);
     }
+    // Register an announcing RB from the ChainSync HEADER rather than waiting for its block to be
+    // applied — the header is validated whole slots earlier, and on magic-164 that lag ran 4-6
+    // slots against a [announce+3, announce+7] vote window. Gated OFF by default inside the
+    // follower (-Dcardano.bean.leios.announce.fromHeader); wiring it here is inert until armed.
+    follower.setLeiosAnnouncementSink(leiosProducer);
     // AR4-02: wire the receive-side body-size ceiling from the served (enactment-tracked) pparams.
     // A memoized supplier re-parses only when the served CBOR changes (Enact rewrites it), so the
     // per-block cost is a reference compare. 0 (unwired query state) leaves the ceiling disabled.

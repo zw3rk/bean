@@ -1031,6 +1031,33 @@ public final class MultiPeerFollower {
   }
 
   /**
+   * The Leios producer, for registering an announcing RB at HEADER time. An EB announcement rides
+   * the ChainSync header this follower validates, but bean registered it only when the block was
+   * later applied — measured 4-6 slots behind on magic-164, against a vote window of {@code
+   * [announce+3, announce+7]}. Defaults to absent so unwired paths and tests are unchanged.
+   */
+  private volatile java.util.function.Supplier<
+          com.zw3rk.bean.node.leios.LeiosProducerService>
+      leiosAnnouncementSink = () -> null;
+
+  /**
+   * Gate for header-time announcement registration ({@code
+   * -Dcardano.bean.leios.announce.fromHeader}). OFF by default: a header is validated but NOT yet
+   * adopted, so this opens a voting context for an RB that may still lose a fork battle. The
+   * protocol's {@code 3*L_hdr} equivocation window is the designed protection — voting cannot open
+   * until announce+3 either way — but the change stays opt-in until the latency instrumentation
+   * confirms the header really does arrive early enough to be worth it.
+   */
+  private static final boolean ANNOUNCE_FROM_HEADER =
+      Boolean.getBoolean("cardano.bean.leios.announce.fromHeader");
+
+  /** Wire the Leios producer so announcing RBs can register at header time. */
+  public void setLeiosAnnouncementSink(
+      java.util.function.Supplier<com.zw3rk.bean.node.leios.LeiosProducerService> source) {
+    this.leiosAnnouncementSink = source == null ? () -> null : source;
+  }
+
+  /**
    * Fix 1 rollout mode ({@code -Dcardano.bean.follow.staleForkReanchor}). OFF (default) = never
    * re-anchor (byte-identical to today); MONITOR logs a would-re-anchor line; ENFORCE acts. Also
    * gated on {@link MultiPeerSelection#abandonsOwnForkAtEqualHeight} — armed only on the no-relay
@@ -4199,6 +4226,15 @@ public final class MultiPeerFollower {
         // peers; a chronically-slow-but-on-chain peer accrues a positive EWMA the coarse health
         // gates never catch.
         tipDelivery.record(peer, header.blockNo(), System.currentTimeMillis());
+        // The header is validated and on this peer's fragment, but its BODY is not fetched until
+        // the buffered run flushes — so an EB announcement registered here beats block-apply by
+        // the whole batch. hasLeiosHeaderExtension() is a two-array-header re-read, so a non-Leios
+        // chain pays nothing; a 12-field header_body means the FORMAT is present, not that this RB
+        // announces, and observeHeader skips a non-announcing one cleanly.
+        if (ANNOUNCE_FROM_HEADER && header.isDijkstra() && header.hasLeiosHeaderExtension()) {
+          LeiosAnnouncementBlockSink.observeHeader(
+              leiosAnnouncementSink.get(), header.slot(), header.headerHash(), header.rawHeader());
+        }
         // Flush a full run during bulk catch-up (one batched fetch); but when this header has
         // reached the peer's reported tip, flush NOW so we track the live edge block-by-block.
         // (requestNext absorbs AwaitReply internally, so the peer's tip in RollForward is the only
