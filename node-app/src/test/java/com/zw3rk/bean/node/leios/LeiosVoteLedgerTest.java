@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.leios;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.leios.LeiosParams;
@@ -345,6 +346,103 @@ final class LeiosVoteLedgerTest {
     assertTrue(
         row[DETAIL].contains("vote-preceded-announce"),
         "the race is annotated on the real row: " + row[DETAIL]);
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Retro-resolution: how much of UNKNOWN_RB is pure ingest lag, and what grace would have sufficed
+  // -------------------------------------------------------------------------------------------
+
+  @Test
+  void anAnnouncementForAnAlreadyWrittenUnknownRbRowIsCountedAsRetroResolved() {
+    // The grace (3 slots) is shorter than bean's real 4-6 slot announcement lag, so a row is
+    // written and the announcement lands AFTER it. Nothing unwrites the row — but the lateness is
+    // the measurement: it is exactly the grace that WOULD have cancelled the phantom.
+    Harness h = new Harness();
+    byte[] rbHash = rb(70);
+    h.ledger.onSlot(200);
+    h.ledger.onUnknownRbVote(rbHash);
+    h.ledger.onSlot(203); // grace over — the UNKNOWN_RB row is written
+    assertEquals(1, h.rows.size(), h.rows.toString());
+
+    h.ledger.onSlot(206);
+    h.ledger.onAnnouncement(rbHash, eb(70), 201); // our observation, 6 slots after the sighting
+
+    String summary = h.ledger.summaryLine();
+    assertTrue(summary.contains("retro-resolved-unknown-rb: n=1"), summary);
+    assertTrue(summary.contains("late-slots avg=6.0 max=6"), summary);
+    assertTrue(summary.contains("avg=6.0"), summary);
+  }
+
+  @Test
+  void theRetroResolvedAnnouncementsOwnRowSaysHowLateItWas() {
+    Harness h = new Harness();
+    byte[] rbHash = rb(71);
+    h.ledger.onSlot(200);
+    h.ledger.onUnknownRbVote(rbHash);
+    h.ledger.onSlot(203);
+    h.ledger.onSlot(205);
+    h.ledger.onAnnouncement(rbHash, eb(71), 204);
+    // Window [207,211] closes at 212; a no-closure row is then held out the salvage grace.
+    h.ledger.onSlot(212 + LeiosVoteLedger.LATE_CLOSURE_GRACE_SLOTS);
+
+    List<String> real = h.rows.stream().filter(r -> !r.contains("UNKNOWN_RB")).toList();
+    assertEquals(1, real.size(), h.rows.toString());
+    String detail = real.get(0).trim().split(",", -1)[DETAIL];
+    assertTrue(detail.contains("retro-resolved-unknown-rb-after=5slots"), detail);
+  }
+
+  @Test
+  void theRetroResolvedMaxIsTheGraceThatWouldHaveSufficedForEveryPhantom() {
+    Harness h = new Harness();
+    h.ledger.onSlot(200);
+    h.ledger.onUnknownRbVote(rb(72));
+    h.ledger.onUnknownRbVote(rb(73));
+    h.ledger.onSlot(203); // both rows written
+    h.ledger.onSlot(207);
+    h.ledger.onAnnouncement(rb(72), eb(72), 206); // 7 slots late
+    h.ledger.onSlot(209);
+    h.ledger.onAnnouncement(rb(73), eb(73), 208); // 9 slots late
+
+    String summary = h.ledger.summaryLine();
+    assertTrue(summary.contains("retro-resolved-unknown-rb: n=2"), summary);
+    assertTrue(summary.contains("late-slots avg=8.0 max=9"), summary);
+    assertTrue(summary.contains("avg=8.0"), summary);
+  }
+
+  @Test
+  void anAnnouncementThatBeatTheGraceIsAPhantomCancellationNotARetroResolution() {
+    Harness h = new Harness();
+    byte[] rbHash = rb(74);
+    h.ledger.onSlot(200);
+    h.ledger.onUnknownRbVote(rbHash);
+    h.ledger.onSlot(201);
+    h.ledger.onAnnouncement(rbHash, eb(74), 199); // inside the grace — no row was ever written
+
+    String summary = h.ledger.summaryLine();
+    assertFalse(summary.contains("retro-resolved"), summary);
+  }
+
+  @Test
+  void anIdempotentReDeliveryOfTheAnnouncementDoesNotDoubleCountTheRetroResolution() {
+    Harness h = new Harness();
+    byte[] rbHash = rb(75);
+    h.ledger.onSlot(200);
+    h.ledger.onUnknownRbVote(rbHash);
+    h.ledger.onSlot(203);
+    h.ledger.onSlot(206);
+    h.ledger.onAnnouncement(rbHash, eb(75), 205);
+    h.ledger.onAnnouncement(rbHash, eb(75), 205); // the adoption path re-delivers freely
+
+    assertTrue(h.ledger.summaryLine().contains("retro-resolved-unknown-rb: n=1"),
+        h.ledger.summaryLine());
+  }
+
+  @Test
+  void aSummaryWithNoRetroResolutionCarriesNoRetroFragment() {
+    Harness h = new Harness();
+    h.ledger.onSlot(100);
+    h.ledger.onAnnouncement(rb(76), eb(76), 100);
+    assertFalse(h.ledger.summaryLine().contains("retro-resolved"), h.ledger.summaryLine());
   }
 
   @Test

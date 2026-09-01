@@ -2164,6 +2164,7 @@ public final class LeiosProducerService {
                 && !closureHeldFor(rbSlot, announcedEbHash)) {
               acquirer.accept(new DemoPoint(rbSlot, announcedEbHash.clone()));
             }
+            LeiosIngestProbe.registered(rbHash, rbSlot);
             return new RbContext(
                 rbSlot,
                 rbHash.clone(),
@@ -2443,6 +2444,13 @@ public final class LeiosProducerService {
         votesForUnknownRb.incrementAndGet();
         // Vote-ledger: a follow gap worth an RCA row — peers vote on an RB bean never saw.
         voteAccounting.onUnknownRbVote(vote.rbHash());
+        // The sampled sighting line (off by default): the per-minute unknown-rb counter carries no
+        // hash, so neither prior investigation could join a sighting to a real RB. Guarded at the
+        // call site because vote.rbHash() clones and committeeState is a volatile read.
+        if (LeiosIngestProbe.samplingUnknownRbVotes()) {
+          LeiosIngestProbe.unknownRb(
+              vote.rbHash(), vote.voterId(), committeeState.committee(), lastSweptSlot.get());
+        }
         continue;
       }
       // PER VOTE, not per batch (see committeeLifecycle): each offer runs at least one BLS pairing
@@ -2721,6 +2729,7 @@ public final class LeiosProducerService {
     if (ctx == null) {
       return; // the selected tip announces no EB (per-RB misses are classified by the sweep)
     }
+    LeiosIngestProbe.tipMatched(ctx.rbHash); // the tip gate passed — before the window is judged
     if (!params.withinVoteWindow(ctx.announceSlot, now)) {
       return; // before the 3-slot wait, or past the +7 deadline (TooLate)
     }
@@ -2745,6 +2754,7 @@ public final class LeiosProducerService {
         return;
       }
     }
+    LeiosIngestProbe.closureGate(ctx.rbHash);
     // Classification only — an unlocked read is enough to say "bean holds no seat anywhere", and
     // the authoritative seat lookup happens per pool under the lock below.
     CommitteeState observed = committeeState;
@@ -2838,6 +2848,7 @@ public final class LeiosProducerService {
         ctx.votedLocally = true;
         // Vote-ledger: one cast event per (pool seat, RB) — the row's seats_signed counter.
         voteAccounting.onVoteCast(ctx.rbHash, outcome.cast().voterId());
+        LeiosIngestProbe.voted(ctx.rbHash, now); // the ingest probe's terminal stage
         reserved.add(outcome.cast());
         LOG.log(
             System.Logger.Level.INFO,

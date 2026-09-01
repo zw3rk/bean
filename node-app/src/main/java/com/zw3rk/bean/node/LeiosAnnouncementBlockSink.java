@@ -161,6 +161,7 @@ public final class LeiosAnnouncementBlockSink implements BlockSink {
 
   /** The shared decode: register the header's field-11 announcement, if present. Never throws. */
   private static void observe(LeiosProducerService svc, long slot, byte[] hash, byte[] rawBlock) {
+    com.zw3rk.bean.node.leios.LeiosIngestProbe.applied(hash, slot);
     try {
       BlockView view = BlockView.decode(rawBlock);
       if (!view.isDijkstra()) {
