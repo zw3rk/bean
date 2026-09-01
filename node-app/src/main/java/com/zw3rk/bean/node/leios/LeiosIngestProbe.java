@@ -95,8 +95,19 @@ public final class LeiosIngestProbe {
   /** 1-in-N default for both samplers — the node log is already multi-gigabyte. */
   static final int DEFAULT_SAMPLE = 20;
 
-  /** In-flight RB cap. A window closes in ~8 slots, so this is ~30 windows of slack. */
-  static final int MAX_TRACKED = 256;
+  /**
+   * In-flight RB cap. A window closes in ~8 slots, so the 256 default is ~30 windows of slack.
+   *
+   * <p>It also sets how long a MISS waits to be reported: a voted RB emits immediately, but an
+   * announcer that never voted is only reported when eviction pushes it out, i.e. after this many
+   * newer RBs. At the observed ~8.7 RB/min that is ~30 min before the first miss appears, which is
+   * why an early sample reads 100% `out=voted` and says nothing about the failures — measured
+   * 2026-09-01: 18 samples, all voted, zero no-vote, while the vote ledger showed ~16 misses over
+   * the same window. Lower it (`-Dcardano.bean.leios.probe.maxTracked`) to surface misses sooner;
+   * the floor of 2 keeps eviction meaningful.
+   */
+  static final int MAX_TRACKED =
+      Math.max(2, Integer.getInteger("cardano.bean.leios.probe.maxTracked", 256));
 
   /**
    * Body-fetch runs larger than this are not stamped. A big run is bulk catch-up, not the live
