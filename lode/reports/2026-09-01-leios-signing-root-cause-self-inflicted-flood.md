@@ -625,3 +625,74 @@ breakdown before anything here can be measured.
 This does not overturn the reconcile finding, which is separately measured
 (378 windows/354 blocks at depth 10000 versus 0/49 at depth 0). It bounds it:
 node-wide cost is real and is not the whole deficit.
+
+---
+
+## THE FINDING — signing rate is determined by POSITION IN OUR VOTE BATCH (2026-09-02T00:15Z)
+
+Extracted every `🗳 vote cast` line (846 of them, 141 distinct RBs) from the
+producer log:
+
+```
+distinct RBs voted : 141
+batch size         : 6  in 141 of 141
+cast order         : (5, 4, 49, 37, 36, 48)  in 141 of 141
+```
+
+**The node casts all six votes, every time, in a fixed order.** Nothing is
+skipped locally. Now against the per-seat signing rate over epoch 103's certs:
+
+| batch position | seat | weight (T) | signed |
+|---|---|---|---|
+| 1 | 5  | 5.32 | **78.4%** |
+| 2 | 4  | 5.51 | 54.1% |
+| 3 | 49 | 1.05 | 32.4% |
+| 4 | 37 | 1.06 | 27.0% |
+| 5 | 36 | 1.07 | 18.9% |
+| 6 | 48 | 1.05 | **16.2%** |
+
+**Strictly decreasing with batch position. Rank correlation −1.0, no exceptions.**
+
+And it is position, not stake: the cast order `(5,4,49,37,36,48)` is NOT weight
+order (`4,5,36,37,49,48`). Seat 4 carries the MOST stake of our six, sits
+SECOND, and signs 24 points below seat 5 which carries less and goes first.
+
+### What this means
+
+Our votes are not missing, late, or ungenerated. They are **cast — all six, on
+every RB we vote for** — and the network counts the early ones in the batch
+while progressively dropping the later ones. The loss is positional, in vote
+diffusion, downstream of everything this session investigated.
+
+Every mechanism chased tonight is node-wide (reconcile cost, the 4 s vote
+window, closure availability, tip-not-announcer) and applies identically to all
+six pools. None of them can produce a monotone gradient across positions inside
+a single batch published by a single call.
+
+### Why this is the highest-value lead of the session
+
+Turnout is 38% while the node already casts 100% of its votes. If the batch
+survived diffusion intact, turnout would approach the rate of position 1 (78%+)
+for all six seats — without any change to reconciliation, the vote window, or
+the mempool.
+
+### Where to look
+
+All six votes leave in ONE `MsgLeiosVotes` batch via
+`LeiosProducerService.tryVoteRespin` → `LeiosRelayStore.publishOwnVotes`.
+Candidates for positional truncation, in order of suspicion:
+
+1. **`LEIOS_VOTE_CARRY_MAX_BYTES = 131072`** on the relay swarm — a byte budget
+   on vote carriage would cut the tail of a batch deterministically.
+2. A per-message vote cap or byte budget on the RECEIVING side (`onDemoVotes`
+   locks per vote; a bounded reader would take a prefix).
+3. `publishOwnVotes` / `drainRemainder` — whether the whole batch is always
+   appended to the notification log, or a partial append is possible.
+
+### Measurement to run first
+
+There is no per-pool egress counter. `votesCast` is node-wide and reads 6 per
+RB, which is exactly why this was invisible: the node's own metrics say it did
+everything right. Before changing anything, count votes ACCEPTED per seat at a
+peer, or instrument the relay to report how many votes of each received batch it
+carried.
