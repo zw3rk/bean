@@ -816,3 +816,62 @@ peer, and it does not support the story.
 The next measurement has to be at a PEER — per-seat accepted-vote counts and
 arrival times for one of our batches — because every signal available on the
 casting side now says the node did its job.
+
+---
+
+## Batch-split A/B and the placement instrumentation (2026-09-02T02:05Z)
+
+Deployed `e49128a21` (per-seat own-vote placement + the split, both measurement-
+first) and ran both arms at a FIXED 600 tx/s — the load the original gradient was
+measured under — varying only the split.
+
+| metric | split OFF (01:40Z) | split ON (02:05Z) |
+|---|---|---|
+| placement (all six seats) | 19/19 | 25/25 |
+| depth | 9790 | 9793 |
+| unreconciled p50 | 4996 ms | 5070 ms |
+| votes cast | 114 | 150 |
+| vote-ledger voted | 19/42 = 45.2% | 25/40 = 62.5% |
+| canary | 0/0 | 0/0 |
+
+**Nothing the split could plausibly move, moved** — matched depth, unchanged
+windows, placement still 100%. The predicted null result, recorded as such.
+
+The 45.2 → 62.5 difference is NOT attributed to the split: `voted%` measures
+whether a vote is CAST, which happens strictly before publication, and the split
+only changes how cast votes are published (if anything it should slightly reduce
+casting by making this node the drain owner more often). Window-to-window
+variation.
+
+### The placement result — the informative half
+
+```
+own-vote-in-cert(seat:before/total)= 4:25/25  5:25/25  35:25/25  39:25/25  47:25/25  49:25/25
+```
+
+**Every own vote, on every seat, reached this bean's own tally BEFORE its own
+certificate closed. Zero late arrivals, across both arms.** So the
+"sequential BLS verification races the closing tally" mechanism does NOT
+reproduce locally, and the per-seat gradient cannot be a local timing race.
+Caveat: our own votes take the local ordered-delivery path rather than the wire,
+so this is an imperfect proxy for a peer — but it is the arm that was supposed
+to reproduce the mechanism, and it does not.
+
+### Two losses, now cleanly separated
+
+1. **First stage, node-wide and load-dependent.** At depth ~9790 the reconcile
+   pass is p50 ~5000 ms against a 4000 ms vote window, and this bean votes on
+   only 45–62% of votable RBs. This is the reconcile pathology, real and
+   measured, and it is the LARGER of the two.
+2. **Second stage, per-seat.** Of the RBs it does vote on, later batch positions
+   are absent from peers' certificates (78.4/54.1/32.4/27.0/18.9/16.2). Not
+   local — placement proves the local tally never drops one.
+
+Conflating these two cost much of this session.
+
+### Still open
+
+Whether the split flattens the CERTIFICATE gradient is a peer-side outcome and
+needs hours of certificates through the roll-call, not a 20-minute local window.
+The split is left ARMED for that measurement; it is safe (canary clean, casting
+normal) and reverts with `leios-supervisor.sh.bak-20260902-presplit`.
