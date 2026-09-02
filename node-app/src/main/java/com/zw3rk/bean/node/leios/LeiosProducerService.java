@@ -686,6 +686,12 @@ public final class LeiosProducerService {
 
   private final Map<Integer, AtomicLong> ownVotesAfterOwnCert = new ConcurrentHashMap<>();
 
+  /** Producer-side vote egress for the status line; empty when the demo store is absent. */
+  private String egressStatusFragment() {
+    LeiosRelayStore store = this.demoStore;
+    return store == null ? "vote-egress: n/a" : store.egressStatus();
+  }
+
   /** Per-seat own-vote placement relative to our own certificate close, for the status line. */
   String ownVotePlacement() {
     java.util.TreeSet<Integer> seats = new java.util.TreeSet<>();
@@ -3271,7 +3277,7 @@ public final class LeiosProducerService {
             + " certify: decisions=%d embeds=%d last-skip=%s |"
             + " vote-skips: tip-not-announcer=%d no-closure=%d window-missed=%d no-local-seat=%d"
             + " expired-backlog=%d | pulse-age=%dms"
-            + " | own-vote-in-cert(seat:before/total)=%s%s%s%s%s",
+            + " | own-vote-in-cert(seat:before/total)=%s | %s%s%s%s%s",
         ebsForged.get(),
         ebsReceived.get(),
         rbAnnounced.get(),
@@ -3297,6 +3303,10 @@ public final class LeiosProducerService {
         // certificate closed, out of the total applied. A seat reading well under 1.0 is having
         // valid votes land after the bitfield is already sealed.
         ownVotePlacement(),
+        // PRODUCER EGRESS: does anyone pull votes DIRECTLY from us, bypassing the relay hop? That
+        // path is one hop shorter than producer->relay->peer and was entirely unmeasured. A large
+        // subs-open with a flat votes-served is the signature of peers that connect and never pull.
+        egressStatusFragment(),
         // %s ARGUMENTS, never format-string splices. Both tails carry text this class did not
         // write — a Gate B reason is ValidationException.getMessage(), built at 74+ ledger sites
         // and able to carry transaction-derived content. Spliced into the format string, a single
