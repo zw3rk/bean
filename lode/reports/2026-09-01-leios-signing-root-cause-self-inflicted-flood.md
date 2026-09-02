@@ -737,3 +737,38 @@ correlation is established; this explanation of it is not. Distinguishing tests:
 If it holds, the implication is uncomfortable and worth stating: **running six
 pools behind one node is itself the handicap.** Five of the six are structurally
 disadvantaged versus a single-pool operator, regardless of stake or node health.
+
+### First test of the timing mechanism — it survives, and sharpens
+
+Across the 37 epoch-103 certificates:
+
+```
+small certs (<54 signers, n=18) : our mean 3.94 / 6
+big   certs (>=54 signers, n=19): our mean 0.68 / 6
+Pearson(total signers, ours in cert) = -0.838
+ours-in-cert distribution: {0:8, 1:9, 2:8, 3:2, 4:3, 5:1, 6:6}
+```
+
+**The negative correlation is stake arithmetic, not evidence.** Our six carry
+5.01% of total stake, so a certificate that includes us needs fewer other seats
+to clear tau and one that excludes us needs more. It says nothing about why we
+are excluded, and should not be quoted as if it did.
+
+**The joint distribution is the real result, and it is bimodal.** 8 certificates
+contain none of our seats, 6 contain ALL SIX, and the remaining mass sits at
+1-2. Independent positional loss would produce a smooth spread; it does not.
+All-or-nothing plus a 1-2 tail is what "the batch arrived well before the tally
+closed" versus "it arrived near the close, and only the first one or two were
+verified in time" looks like. The per-seat gradient (78/54/32/27/19/16) is the
+AVERAGE of those two regimes, not a per-seat property.
+
+This also reconciles the earlier observation in this session that the six missed
+TOGETHER (0/6 in 15 certs, 6/6 in 17). That was not superseded — it is the same
+bimodality, seen over a smaller sample.
+
+**Method note.** The first version of this analysis printed per-position
+inclusion of 0.00 for every small-cert position, which contradicted its own
+Pearson value. The small/big split was mislabelled and the guard against an
+empty bucket was reporting as data. Caught by the contradiction between two
+outputs of the same script, not by inspection — worth remembering that a
+plausible table and a plausible correlation disagreeing is itself the signal.
