@@ -113,6 +113,35 @@ final class LeiosVoteTraceTest {
 
   @Test
   @Timeout(30)
+  void subscriberOverflowIsCountedBecauseItIsOtherwiseInvisible() {
+    // Past MAX_SUBSCRIBERS a subscriber gets a source that parks FOREVER and never delivers a
+    // vote. The count is decremented on that path, so `subs=` cannot show the overflow -- the
+    // failure is invisible by construction, which is exactly why it needs its own counter.
+    LeiosVoteBuffer buffer = new LeiosVoteBuffer(LeiosVoteBuffer.DEFAULT_MAX_BYTES);
+    assertEquals(0, buffer.subscribersExhausted(), "nothing rejected yet");
+    for (int i = 0; i < LeiosVoteBuffer.MAX_SUBSCRIBERS; i++) {
+      buffer.notificationSource();
+    }
+    assertEquals(0, buffer.subscribersExhausted(), "exactly at the cap is still served");
+    buffer.notificationSource();
+    buffer.notificationSource();
+    assertEquals(2, buffer.subscribersExhausted(), "each overflow past the cap is counted");
+  }
+
+  @Test
+  @Timeout(30)
+  void theCapIsHighEnoughForTheDeployedSwarm() {
+    // fra alone reached subs=63 with 34 external peers on 2026-09-02. A cap of 64 left one
+    // subscriber of headroom before silent starvation, and the buffer costs O(1) per subscriber
+    // (a long cursor into a fixed ring), so the cap was protecting almost nothing.
+    assertTrue(
+        LeiosVoteBuffer.MAX_SUBSCRIBERS >= 256,
+        "cap must clear the observed live subscriber count with real headroom, got "
+            + LeiosVoteBuffer.MAX_SUBSCRIBERS);
+  }
+
+  @Test
+  @Timeout(30)
   void untracedSeatsAreSkippedButPositionsStayTrueToTheBatch() {
     LeiosVoteTrace trace = LeiosVoteTrace.forSeats("35");
     List<DemoLeiosNotify.Vote> batch =

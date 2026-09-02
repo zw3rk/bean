@@ -63,7 +63,7 @@ public final class LeiosVoteBuffer implements LeiosServable {
   public static final int MAX_VOTES_PER_REPLY = 64;
 
   /** Hard cap on concurrently-held subscriptions; past this a new one is an empty hold. */
-  public static final int MAX_SUBSCRIBERS = 64;
+  public static final int MAX_SUBSCRIBERS = 256;
 
   /** Hard cap on votes admitted from one {@link #put} call, well under the 65 536 decode ceiling. */
   public static final int MAX_VOTES_PER_INGEST_BATCH = 512;
@@ -85,6 +85,17 @@ public final class LeiosVoteBuffer implements LeiosServable {
   private final AtomicLong droppedCount = new AtomicLong();
   private final AtomicLong servedCount = new AtomicLong();
   private final AtomicLong laggedOutCount = new AtomicLong();
+
+  /**
+   * Subscribers turned away past {@link #MAX_SUBSCRIBERS}.
+   *
+   * <p>Such a subscriber receives {@link #exhaustedSource()} — a source that parks forever and
+   * never delivers a vote for the life of that connection — and the subscriber count is decremented
+   * on that path, so the {@code subs=} gauge cannot show it. The starvation is invisible by
+   * construction, which is precisely why it needs a counter of its own: on 2026-09-02 fra reached
+   * {@code subs=63} against a cap of 64 and there would have been no signal had it crossed.
+   */
+  private final AtomicLong subscribersExhaustedCount = new AtomicLong();
 
   /**
    * Votes cut from an oversized ingest batch by {@link #MAX_VOTES_PER_INGEST_BATCH}.
@@ -202,6 +213,7 @@ public final class LeiosVoteBuffer implements LeiosServable {
   public DemoLeiosNotifyServer.Source notificationSource() {
     if (subscriberCount.incrementAndGet() > MAX_SUBSCRIBERS) {
       subscriberCount.decrementAndGet();
+      subscribersExhaustedCount.incrementAndGet(); // the only trace this peer will ever leave
       return exhaustedSource(); // a legal empty hold, not an error (A0.10)
     }
     long start;
@@ -271,6 +283,14 @@ public final class LeiosVoteBuffer implements LeiosServable {
    */
   public long ingestTruncated() {
     return ingestTruncatedCount.get();
+  }
+
+  /**
+   * Subscribers turned away past {@link #MAX_SUBSCRIBERS} (tests/ops). Any non-zero value means a
+   * peer is holding a connection that will never receive a vote.
+   */
+  public long subscribersExhausted() {
+    return subscribersExhaustedCount.get();
   }
 
   /** Total votes ever offered to {@link #put}, admitted or not. */
