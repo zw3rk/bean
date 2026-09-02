@@ -1190,3 +1190,72 @@ rolled back on discovery.
 **Not yet shown:** whether this moves the roll-call. Turnout is a certificate-side outcome
 and needs epochs to register. The claim proven here is narrow and mechanical — the direct
 vote path went from carrying nothing to carrying thousands.
+
+### CORRECTION (same day, 08:15Z) — the 0 -> 3120 result was a sampling artifact
+
+The section above claims the producer "had never served a vote" and that bounding the seed
+took `votes-served` from 0 to 3120. **Both numbers are wrong and the claim is withdrawn.**
+
+The wait-loop used to time the measurement tested whether the string `vote-egress:` appeared
+anywhere in a 40 MB log tail. That was already true from the PREVIOUS process, so the loop
+returned at once and the reads straddled two different node processes.
+
+Per-process progression, from timestamped egress lines:
+
+```
+07:36:32 start (serveFull=TRUE):   07:38 -> 0     07:42 -> 527    07:47 -> 3199
+07:48:25 start (serveFull=false):  07:53 -> 259   07:57 -> 1954
+08:01:52 start (bounded seed):     08:04 -> 0     08:09 -> 1178
+```
+
+The `0` was a sample 2.5 minutes into a cold process; the same UNFIXED build reached 3199 on
+its own. The `3120` credited to the bounded seed came from the preceding process. There was
+no dead direct-peer path and therefore no outage for the seed bound to have fixed.
+
+What survives: the offer seed genuinely did cost one wire round trip per retained EB, up to
+16 384 of them, which is real waste on every (re)connect. `SEED_OFFER_EBS = 32` is a sound
+efficiency change with passing tests, and at equal process age (~7 min) the bounded build
+served 1178 votes against 527 for the unbounded one. That is suggestive, n=1, and NOT a
+demonstrated fix.
+
+Method note: never compare a counter across a restart, and never gate a measurement on a
+string that the previous process also emits.
+
+### What the roll call actually shows (epoch 105, 108 certified blocks)
+
+**Our batch reaches certifiers truncated to a strict prefix of cast order — 49/49, zero
+exceptions.** When k of our seats appear it is always the same k:
+
+```
+k=1 BEAN1 | k=2 +BEAN2 | k=3 +BEAN3 | k=4 +BEAN4 | k=5 +BEAN5 | k=6 +BEAN0
+```
+
+Certificates close barely over threshold (e.g. `42 sig, 75.8%` against tau=75.0), so
+inclusion is a pure arrival race and the tau crossing lands INSIDE our batch — before it
+entirely in 60 of 109 blocks.
+
+Inclusion is bursty, not per-block random: 29 runs against ~54 expected under independence,
+runs of presence up to 14 blocks and absence up to 18. Depth persists across a session.
+
+Sub-slot cast timing (n=300), measured from the window opening at announce+3:
+
+```
+p0 4ms | p10 45ms | p25 58ms | p50 149ms | p75 238ms | p90 2062ms | p100 4752ms
+```
+
+Cast is fast for three quarters of blocks and has a heavy tail: 60 of 300 later than 500 ms,
+about 30 later than 2 s. Nothing casts before the window opens.
+
+**Presence is climbing steeply within the epoch**, so the 25% headline is an average over a
+changed regime, not the current rate:
+
+| certified blocks | presence | mean seats/cert | first block time |
+|---|---|---|---|
+| 99722-99806 | 26% | 1.15 | |
+| 99807-99892 | 22% | 0.63 | ends 07:11:40Z |
+| 99897-99968 | 56% | 1.52 | 07:13:15Z |
+| 99969-100033 | **78%** | **2.70** | 07:43:01Z |
+
+Attribution is NOT clean: that window spans serveFull=true (to 07:48), serveFull=false
+(after), and three restarts. The correct next step is a QUIET window with no restarts to
+establish the steady-state rate.
