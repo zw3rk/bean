@@ -1012,6 +1012,17 @@ public final class LeiosProducerService {
     volatile LeiosVoteClosureCheck.Outcome closureCheckOutcome;
     volatile boolean closureInvalidObserved;
 
+    // P1 cast decomposition. A cast that lands late can be late for three unrelated reasons, and
+    // the single "now" on the cast line cannot tell them apart: we may have LEARNED of the RB late,
+    // we may have learned in time but waited on the EB closure, or both may have been ready and the
+    // pulse simply had not run yet. Measured offsets from window open were p50 149ms but p90
+    // 2062ms, so the median and the tail are almost certainly different causes. Stamped once each,
+    // first-writer-wins; 0 means "not yet".
+    volatile long announceSeenMillis;
+    volatile long closureHeldMillis;
+    /** Wall-clock at which this RB's own tally first crossed tau (P3). 0 until it does. */
+    volatile long ownTallyCrossedMillis;
+
     RbContext(
         long announceSlot,
         byte[] rbHash,
@@ -2268,17 +2279,48 @@ public final class LeiosProducerService {
                 && !closureHeldFor(rbSlot, announcedEbHash)) {
               acquirer.accept(new DemoPoint(rbSlot, announcedEbHash.clone()));
             }
-            return new RbContext(
+            return stampSeen(new RbContext(
                 rbSlot,
                 rbHash.clone(),
                 announcedEbHash.clone(),
                 state,
                 params.tauNum(),
-                params.tauDen());
+                params.tauDen()));
           });
     } finally {
       committeeLifecycle.readLock().unlock();
     }
+  }
+
+  /** Stamp the moment this RB became known to us — the first term of the cast decomposition. */
+  private static RbContext stampSeen(RbContext ctx) {
+    ctx.announceSeenMillis = System.currentTimeMillis();
+    return ctx;
+  }
+
+  /**
+   * Decompose a cast into the two internal delays that can make it late.
+   *
+   * <p>A late cast has three unrelated possible causes and the single timestamp on the cast line
+   * cannot separate them: we may have LEARNED of the announcing RB late, we may have learned in
+   * time and then waited on its EB closure, or both may have been ready and the pulse had simply
+   * not run yet. {@code seen2closure} isolates the fetch wait and {@code seen2cast} the total from
+   * first knowledge; the absolute offset into the vote window is recoverable offline from the
+   * cast's {@code t=} and the announce slot, so it is deliberately not recomputed here — this class
+   * has no slot clock, and deriving one from the slot number alone carries up to a full slot of
+   * error.
+   *
+   * <p>A large {@code seen2closure} is a closure-fetch problem; a small one against a large
+   * {@code seen2cast} is pulse quantization. {@code ?} means the stamp was never taken.
+   */
+  static String castDecomposition(
+      long announceSeenMillis, long closureHeldMillis, long castMillis) {
+    return " seen2closure="
+        + (announceSeenMillis == 0 || closureHeldMillis == 0
+            ? "?"
+            : Long.toString(closureHeldMillis - announceSeenMillis))
+        + " seen2cast="
+        + (announceSeenMillis == 0 ? "?" : Long.toString(castMillis - announceSeenMillis));
   }
 
   /**
@@ -2851,6 +2893,9 @@ public final class LeiosProducerService {
       return; // the announced EB's txs are not all here yet (AcquiredEbTxs pending)
     }
     ctx.sawClosureInWindow = true; // WP5: the closure gate passed in-window too
+    if (ctx.closureHeldMillis == 0) {
+      ctx.closureHeldMillis = System.currentTimeMillis(); // P1: first moment the closure was held
+    }
     // Owner-gated ENFORCE: the closure is in hand (we just confirmed it above), so this is the
     // earliest point the check CAN run, and it must run before the seat gate below — a window
     // this refuses must never be mislabelled no-local-seat by the sweep.
@@ -2956,6 +3001,7 @@ public final class LeiosProducerService {
           continue; // already cast under this generation
         }
         reservedGeneration = outcome.generation();
+        long castMillis = System.currentTimeMillis();
         votesCast.incrementAndGet();
         ctx.votedLocally = true;
         // Vote-ledger: one cast event per (pool seat, RB) — the row's seats_signed counter.
@@ -2964,7 +3010,7 @@ public final class LeiosProducerService {
         LOG.log(
             System.Logger.Level.INFO,
             String.format(
-                "🗳 vote cast pool=%s seat=%d rb=%s pos=%d/%d t=%d (announce slot %d, now %d)",
+                "🗳 vote cast pool=%s seat=%d rb=%s pos=%d/%d t=%d%s (announce slot %d, now %d)",
                 shortHex(poolId),
                 outcome.cast().voterId(),
                 shortHex(ctx.rbHash),
@@ -2972,7 +3018,8 @@ public final class LeiosProducerService {
                 // vote's 1-based position. The former "+ 1" logged 2/6..7/6 for a six-seat batch.
                 reserved.size(),
                 localPoolIds.size(),
-                System.currentTimeMillis(),
+                castMillis,
+                castDecomposition(ctx.announceSeenMillis, ctx.closureHeldMillis, castMillis),
                 ctx.announceSlot,
                 now));
       }

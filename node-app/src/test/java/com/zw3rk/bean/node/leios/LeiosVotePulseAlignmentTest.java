@@ -76,6 +76,32 @@ final class LeiosVotePulseAlignmentTest {
 
   @Test
   @Timeout(30)
+  void castDecompositionSeparatesFetchWaitFromQuantization() {
+    // Learned at 1000, closure at 1400, cast at 1500: 400ms of fetch, 500ms total.
+    String slowFetch = LeiosProducerService.castDecomposition(1000, 1400, 1500);
+    assertTrue(slowFetch.contains("seen2closure=400"), slowFetch);
+    assertTrue(slowFetch.contains("seen2cast=500"), slowFetch);
+    // Closure was instant but the cast still took 240ms => pulse quantization, not fetch.
+    String quantized = LeiosProducerService.castDecomposition(1000, 1000, 1240);
+    assertTrue(quantized.contains("seen2closure=0"), quantized);
+    assertTrue(quantized.contains("seen2cast=240"), quantized);
+  }
+
+  @Test
+  @Timeout(30)
+  void castDecompositionSaysUnknownRatherThanInventingAZero() {
+    // A missing stamp must never render as 0 -- that would read as "instant" and silently
+    // exonerate the very stage we are trying to measure.
+    assertTrue(LeiosProducerService.castDecomposition(0, 1400, 1500).contains("seen2closure=?"));
+    assertTrue(LeiosProducerService.castDecomposition(0, 1400, 1500).contains("seen2cast=?"));
+    assertTrue(LeiosProducerService.castDecomposition(1000, 0, 1500).contains("seen2closure=?"));
+    assertTrue(
+        LeiosProducerService.castDecomposition(1000, 0, 1500).contains("seen2cast=500"),
+        "a missing closure stamp must not suppress the total, which is still known");
+  }
+
+  @Test
+  @Timeout(30)
   void theSleepIsNeverLongerThanTheOldCadence() {
     for (long m = -10; m <= 3000; m += 7) {
       long sleep = LeiosProducerService.pulseSleepMillis(m);
