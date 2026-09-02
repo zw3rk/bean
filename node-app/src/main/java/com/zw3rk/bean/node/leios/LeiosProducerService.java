@@ -2922,7 +2922,9 @@ public final class LeiosProducerService {
                 shortHex(poolId),
                 outcome.cast().voterId(),
                 shortHex(ctx.rbHash),
-                reserved.size() + 1,
+                // reserved already CONTAINS this vote (added just above), so its size IS this
+                // vote's 1-based position. The former "+ 1" logged 2/6..7/6 for a six-seat batch.
+                reserved.size(),
                 localPoolIds.size(),
                 System.currentTimeMillis(),
                 ctx.announceSlot,
