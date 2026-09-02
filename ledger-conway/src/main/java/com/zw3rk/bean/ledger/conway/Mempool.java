@@ -844,6 +844,63 @@ public final class Mempool {
   private java.util.List<String> dropRecorder;
 
   /**
+   * Plan item (b): why the R1 no-op fast path DECLINED, counted per reason.
+   *
+   * <p>Why this exists: the R7 javadoc asserted "essentially every block confirms held
+   * transactions, so the predicate is false by construction", and the live trace contradicted it —
+   * {@code REVALIDATE(incremental) kept=10000 dropped=0} means the removal loop removed nothing,
+   * i.e. {@code ids ∩ held = ∅} on those very passes. At 600 tx/s with the I6 shed churning, pool
+   * residence (~17 s) is SHORTER than mining latency (~25 s), so held txs are usually shed before
+   * they are mined and the topology argument cuts the other way. The reason {@code noopVerdicts}
+   * froze at 8 across 31 consecutive full passes is therefore unidentified, and every fix proposed
+   * for it so far has been built on a story the logs do not support. Count the branches instead.
+   */
+  enum R1Decline {
+    DETECTOR_OFF,
+    SPENT_NULL,
+    NO_BASE_OR_RELAXED,
+    PPARAMS_CHANGED,
+    NEGATIVE_SLOT,
+    ACCOUNT_RELEVANT,
+    TTL_MIN_TRIPPED,
+    EXPIRY_MIN_TRIPPED,
+    START_MAX_TRIPPED,
+    CONFIRMED_HELD,
+    WATCHED_SPENT
+  }
+
+  private final java.util.EnumMap<R1Decline, Long> r1Declines = new java.util.EnumMap<>(R1Decline.class);
+
+  /** Held txs the last reconciliation actually drained — the number that settles the contradiction. */
+  private long lastConfirmedHeld;
+
+  private void declined(R1Decline reason) {
+    r1Declines.merge(reason, 1L, Long::sum);
+  }
+
+  /** Per-reason R1 decline counts, most frequent first — for the status line and for tests. */
+  public synchronized String r1DeclineSummary() {
+    if (r1Declines.isEmpty()) {
+      return "none";
+    }
+    return r1Declines.entrySet().stream()
+        .sorted((a, b) -> Long.compare(b.getValue(), a.getValue()))
+        .map(e -> e.getKey() + ":" + e.getValue())
+        .reduce((a, b) -> a + "," + b)
+        .orElse("none");
+  }
+
+  /** Count for one decline reason (tests). */
+  public synchronized long r1DeclineCount(R1Decline reason) {
+    return r1Declines.getOrDefault(reason, 0L);
+  }
+
+  /** Held txs drained by the last reconciliation — settles the ids-intersect-held question. */
+  synchronized long lastConfirmedHeldForTest() {
+    return lastConfirmedHeld;
+  }
+
+  /**
    * Defect B (leios empty-forge, 2026-07-16): a bounded buffer of transactions <b>drained at the
    * volatile tip</b> — removed as "confirmed" by a block that is not yet settled (bean's own forge,
    * or an adopted peer block). A drain is destructive ({@link #remove}), and a subsequent {@link
@@ -3058,7 +3115,11 @@ public final class Mempool {
               + " shadowDiv="
               + revalShadowDivergences
               + " shadowClockDiv="
-              + revalShadowClockDivergences);
+              + revalShadowClockDivergences
+              + " confirmedHeld="
+              + lastConfirmedHeld
+              + " r1Decline="
+              + r1DeclineSummary());
     }
   }
 
@@ -3265,6 +3326,10 @@ public final class Mempool {
   public synchronized void pruneConfirmed(Collection<byte[]> ids, long confirmingSlot) {
     this.currentSlot =
         confirmingSlot; // advance the validity-interval clock (setCurrentSlot inlined)
+    // Plan item (b): how many of this block's ids were actually HELD. `kept=10000 dropped=0` with
+    // confirmedHeld=0 says ids INTERSECT held was empty, which refutes "every block confirms held
+    // transactions"; a large value confirms it. One number, one settled argument.
+    int held = 0;
     if (!ids.isEmpty()) {
       HexFormat hex = HEX;
       for (byte[] id : ids) {
@@ -3272,6 +3337,7 @@ public final class Mempool {
         boolean local = localOriginIds.contains(idHex);
         Tx tx = removeAccepted(idHex);
         if (tx != null) {
+          held++;
           localOriginIds.remove(idHex);
           diffusedIds.remove(idHex);
           unstampAdmitted(idHex);
@@ -3284,6 +3350,7 @@ public final class Mempool {
       }
       evictSettledDrained();
     }
+    lastConfirmedHeld = held;
     // Single overlay rebuild for BOTH the removal and the survivor re-check: revalidate() →
     // revalidateIncremental() builds ONE fresh overlay over the block-updated base and drops any
     // survivor whose input the block spent — and refreshes the lock-free forge snapshot.
@@ -3327,6 +3394,18 @@ public final class Mempool {
   public synchronized void pruneConfirmed(
       Collection<byte[]> ids, Collection<Transaction.Input> blockSpentInputs, long confirmingSlot) {
     long decisionSlot = effectiveNow(confirmingSlot);
+    // Plan item (b): the pre-gate declines are attributed individually. As one &&-chain they were
+    // indistinguishable, so a detector frozen by (say) a null spent-set looked identical to one
+    // structurally inapplicable — and the wrong story was told for hours on that ambiguity.
+    if (!revalNoopDetector) {
+      declined(R1Decline.DETECTOR_OFF);
+    } else if (blockSpentInputs == null) {
+      declined(R1Decline.SPENT_NULL);
+    } else if (!fullValidation || validationBase == null) {
+      declined(R1Decline.NO_BASE_OR_RELAXED);
+    } else if (pparamsChangedSinceRebuild) {
+      declined(R1Decline.PPARAMS_CHANGED);
+    }
     if (revalNoopDetector
         && blockSpentInputs != null
         && fullValidation
@@ -3643,29 +3722,36 @@ public final class Mempool {
             ? confirmingSlot
             : Math.max(confirmingSlot, wallClockSlot.getAsLong());
     if (now < 0) {
+      declined(R1Decline.NEGATIVE_SLOT);
       return false; // interval semantics change at negative slots — let the full pass decide
     }
     if (accountRelevantHeld > 0) {
+      declined(R1Decline.ACCOUNT_RELEVANT);
       return false; // live account/cert/gov state the indices cannot see (#204)
     }
     if (maxAgeSlots > 0
         && !admittedBuckets.isEmpty()
         && now - admittedBuckets.firstKey() > maxAgeSlots) {
+      declined(R1Decline.TTL_MIN_TRIPPED);
       return false; // some held tx ages out (isStale's exact predicate)
     }
     if (!expiryBuckets.isEmpty() && now >= expiryBuckets.firstKey()) {
+      declined(R1Decline.EXPIRY_MIN_TRIPPED);
       return false; // some held invalid_hereafter trips (slot >= end)
     }
     if (!startBuckets.isEmpty() && now < startBuckets.lastKey()) {
+      declined(R1Decline.START_MAX_TRIPPED);
       return false; // some held invalid_before trips (slot < start — a slot regression)
     }
     for (byte[] id : ids) {
       if (accepted.containsKey(HEX.formatHex(id))) {
+        declined(R1Decline.CONFIRMED_HELD);
         return false; // the block confirms something held — drain it (and re-base its children)
       }
     }
     for (Transaction.Input spent : blockSpentInputs) {
       if (watchedInputRefs.containsKey(spent)) {
+        declined(R1Decline.WATCHED_SPENT);
         return false; // the block spent an input a held tx reads — BadInputsUTxO for it
       }
     }
