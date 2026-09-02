@@ -1103,3 +1103,90 @@ Worth recording as a pattern: two independent analyses (mine, then the agent's)
 each built a confident causal story on a counter whose meaning they had not
 checked. The cheap counter that names the branch settled both in fifteen
 minutes.
+
+## 2026-09-02 — the offer seed starved every direct-peer vote link
+
+Two measurements landed today that together identify a real defect and rule out the
+explanations we had been carrying.
+
+### Stake is not the constraint (falsified)
+
+The committee seat map is ordered by stake. Epoch 105, 81 certified blocks:
+
+| seat | pool | stake | signing rate |
+|-----:|------|------:|-------------:|
+| 0 | PIR0 | 51.2T | 98.8% |
+| 1 | IOG1 | 34.9T | 98.8% |
+| 2 | IOG2 | 34.5T | 98.8% |
+| 3 | IOG3 | 34.5T | 98.8% |
+| **4** | **BEAN2** | **5.50T** | **24.7%** |
+| **5** | **BEAN1** | **5.29T** | **33.3%** |
+| 6 | PIR2 | 2.56T | 98.8% |
+| 7 | PIR10 | 2.56T | 96.3% |
+| 8 | PIR3 | 2.56T | 97.5% |
+| 9 | PIR4 | 2.56T | 95.1% |
+
+Seats 0-3 hold 155T of ~277T = 56%, so every certificate needs them plus ~19% from the
+tail — and our two seats are the LARGEST tail contributors in the committee, at more than
+double seat 6's stake. Pools with less than half our stake sign at 95-99% while we sign at
+25-33%. The deepest seat still at >=90% is seat 92. Stake cannot explain this.
+
+There IS a real stake gradient (decile means fall 97.8% -> 16.8%, and 50 of 92 non-bean
+seats are below 40%), so "other pools get 100%" was never the whole story. But every bean
+seat underperforms its OWN decile, and the top-decile pair miss by ~70 points.
+
+Also falsified, by direct measurement rather than argument:
+- **premature casting**: we cast at `announce+3` — the earliest legal slot — in 324 of 400
+  samples, tail to +7. `withinVoteWindow` matches upstream `LeiosVoting.hs`
+  (`aw + lHdrWaitSlots + lVoteWindowSlots`).
+- **internal spread**: all six seats carry an identical cast millisecond.
+- **swarm loss or delay**: `drop=0`, `lagged=0` on all six relays; `in` is 5-9x
+  duplicate-inflated by sibling re-offers, real unique carriage is the `admitted` figure.
+
+### The defect: `votes-served=0`
+
+The producer's new egress counter read `subs-open=0 opened=8 votes-served=0`. The producer
+had never served a single vote to any peer that dialled it, on a path one hop SHORTER than
+producer -> relay -> peer.
+
+`notificationSource()` seeds a fresh subscription with a `BlockOffer`, plus a
+`BlockTxsOffer`, for EVERY retained EB — up to `2 x MAX_RETAINED_EBS` = 16 384
+notifications. `DemoLeiosNotifyServer` sends ONE notification per `RequestNext`, so each
+seeded offer costs the subscriber a wire round trip BEFORE it reaches the live log where
+votes are published. A vote is only useful inside its 4-slot window, so a peer that
+connected could never vote on anything current — it disconnected long before draining the
+seed, which is why `subs-open` sat at 0.
+
+`votesOnlyLayer()` drains that seed LOCALLY at zero wire cost. That is exactly why the
+swarm backhaul carried votes and the direct-peer path did not, and it is why the bug hid:
+the path that worked was the one that bypassed the seed.
+
+### Fix and result (`ef4234b86`)
+
+Seed only the newest `SEED_OFFER_EBS` = 32. Everything retained stays fetchable via
+`block()`/`txs()`; past `3.L_hdr + L_vote + L_diff` an EB can no longer be certified, so an
+older offer cannot lead to participation and only costs a round trip.
+
+Log ORDER is deliberately untouched. Serving votes AHEAD of the seed also fixes the latency
+and was implemented first, but it breaks the one-order-for-every-subscriber invariant pinned
+by `Regression_leios_vote_observer_off_the_store_monitor` — three existing tests went red.
+Those tests are right: in steady state the seed is empty and votes already flow at once, so
+the cost was only ever paid on (re)connect. Bounding the seed keeps the invariant.
+
+Measured within minutes of deploy:
+
+```
+before:  subs-open=0   opened=8    votes-served=0
+after:   subs-open=11  opened=23   votes-served=3120   (2395 -> 2727 -> 3120, climbing)
+```
+
+Subscribers now hold their links open instead of dropping. Canary 0/0.
+
+`serveFull` deliberately stays FALSE so the bounded seed is the only variable: the swarm
+keeps its fast votes-only backhaul, and the direct path is what changed. Note that turning
+`serveFull=true` earlier the same morning had put the swarm BEHIND this same seed; that was
+rolled back on discovery.
+
+**Not yet shown:** whether this moves the roll-call. Turnout is a certificate-side outcome
+and needs epochs to register. The claim proven here is narrow and mechanical — the direct
+vote path went from carrying nothing to carrying thousands.
