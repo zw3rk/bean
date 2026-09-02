@@ -87,6 +87,20 @@ public final class LeiosRelayStore implements LeiosServable {
    */
   private static final int MAX_RETAINED_EBS = 8192;
 
+  /**
+   * How many of the retained EBs a FRESH subscription is offered, newest last.
+   *
+   * <p>{@link DemoLeiosNotifyServer} sends one notification per {@code RequestNext}, so every
+   * seeded offer costs the subscriber a wire round trip before it reaches the live log where votes
+   * are published. Seeding all {@link #MAX_RETAINED_EBS} therefore put thousands of round trips in
+   * front of a peer's first vote -- and a vote is only useful inside its 4-slot window, so a peer
+   * that reconnected could not vote on anything current. It is also pointless work: past {@code
+   * 3.L_hdr + L_vote + L_diff} slots from its announcement an EB can no longer be certified, so an
+   * older offer cannot lead to participation. Everything retained stays FETCHABLE via {@link
+   * #block}/{@link #txs}; this bounds only what we volunteer on subscribe.
+   */
+  private static final int SEED_OFFER_EBS = 32;
+
   private void evictOldestBeyondRetention() {
     while (ebOrder.size() > MAX_RETAINED_EBS) {
       DemoPoint oldest = ebOrder.remove(0);
@@ -591,7 +605,9 @@ public final class LeiosRelayStore implements LeiosServable {
   public synchronized DemoLeiosNotifyServer.Source notificationSource() {
     subscriptionsOpened.incrementAndGet();
     Queue<DemoLeiosNotify> seed = new ArrayDeque<>();
-    for (DemoPoint p : ebOrder) {
+    List<DemoPoint> recent =
+        ebOrder.subList(Math.max(0, ebOrder.size() - SEED_OFFER_EBS), ebOrder.size());
+    for (DemoPoint p : recent) {
       DemoLeiosFetch.Block eb = ebs.get(p);
       if (eb != null) {
         seed.add(new DemoLeiosNotify.BlockOffer(p, eb.totalTxBytes()));
@@ -607,7 +623,7 @@ public final class LeiosRelayStore implements LeiosServable {
    * A <b>votes-only</b> view of {@link #notificationSource()}: wraps a fresh subscription and skips
    * every non-{@code Votes} notification INSIDE {@link DemoLeiosNotifyServer.Source#next()}, so a
    * caller that only wants to carry votes (the authenticated producer→relay backhaul,
-   * PLAN-RELAY-leios-carriage.md §2.1.A) never sees this store's up-to-{@code 2 x MAX_RETAINED_EBS}
+   * PLAN-RELAY-leios-carriage.md §2.1.A) never sees this store's up-to-{@code 2 x SEED_OFFER_EBS}
    * EB-offer seed — it is consumed locally, at zero wire cost to the peer on the other end of that
    * link. {@code close()} delegates to the wrapped subscription.
    */
