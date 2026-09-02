@@ -1,0 +1,127 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.network.protocols.leios.demo;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+/**
+ * {@link LeiosVoteTrace} is the single join point for end-to-end vote-diffusion measurement.
+ *
+ * <p>Every hop a vote crosses — cast, producer egress, relay ring admission, serve to a subscriber
+ * — emits one record keyed on {@code (rb, seat)} so the hops can be joined offline across both
+ * repositories and every relay machine. Clocks are good to well under a millisecond while the
+ * effects being measured run from tens of milliseconds to seconds, so no skew correction is needed.
+ *
+ * <p>Cardinality is bounded by a traced-seat allow-list: a relay ring carries every pool's votes
+ * (40+ per RB), but only our own seats need tracing, which keeps this at ~6 records per hop per RB
+ * and removes any need for sampling. Sampling is what made the previous {@code hopTrace} probe
+ * useless — it stamped only the batch HEAD, and the tail is the half being cut.
+ */
+final class LeiosVoteTraceTest {
+
+  private static byte[] h(int seed) {
+    byte[] b = new byte[32];
+    for (int i = 0; i < 32; i++) {
+      b[i] = (byte) (seed + i);
+    }
+    return b;
+  }
+
+  @Test
+  @Timeout(30)
+  void offByDefaultSoProductionPaysNothing() {
+    LeiosVoteTrace trace = LeiosVoteTrace.forSeats("");
+    assertFalse(trace.enabled(), "no traced seats configured => disabled");
+    assertFalse(trace.traces(4), "a disabled trace never matches a seat");
+  }
+
+  @Test
+  @Timeout(30)
+  void tracesOnlyTheConfiguredSeats() {
+    LeiosVoteTrace trace = LeiosVoteTrace.forSeats("4,5,35,39,47,49");
+    assertTrue(trace.enabled());
+    for (int seat : new int[] {4, 5, 35, 39, 47, 49}) {
+      assertTrue(trace.traces(seat), "seat " + seat + " is in the allow-list");
+    }
+    assertFalse(trace.traces(6), "a foreign seat is not traced — this is the cardinality bound");
+    assertFalse(trace.traces(0));
+  }
+
+  @Test
+  @Timeout(30)
+  void aRecordCarriesEveryFieldTheOfflineJoinNeeds() {
+    LeiosVoteTrace trace = LeiosVoteTrace.forSeats("4");
+    String line = trace.record("serve", h(1), 4, "fra", "peer:1.2.3.4", 6, 2, 1234567890123L);
+    assertTrue(line.startsWith("VTRACE "), "one greppable prefix across both repos");
+    assertTrue(line.contains("hop=serve"), line);
+    assertTrue(line.contains("seat=4"), line);
+    assertTrue(line.contains("t=1234567890123"), line);
+    assertTrue(line.contains("node=fra"), line);
+    assertTrue(line.contains("link=peer:1.2.3.4"), line);
+    assertTrue(line.contains("n=6"), line);
+    assertTrue(line.contains("pos=2"), line);
+    // rb is abbreviated but must be wide enough to key a join without collisions
+    assertTrue(line.matches(".*\\brb=[0-9a-f]{12}\\b.*"), line);
+  }
+
+  @Test
+  @Timeout(30)
+  void theBatchTailIsRecordedNotJustTheHead() {
+    LeiosVoteTrace trace = LeiosVoteTrace.forSeats("4,5,35");
+    List<DemoLeiosNotify.Vote> batch =
+        List.of(
+            new DemoLeiosNotify.Vote(h(1), 4, new byte[48]),
+            new DemoLeiosNotify.Vote(h(1), 5, new byte[48]),
+            new DemoLeiosNotify.Vote(h(1), 35, new byte[48]));
+    List<String> lines = trace.recordBatch("admit", batch, "iad", "gossip:fra", 99L);
+    assertEquals(3, lines.size(), "every traced vote in the batch, head THROUGH tail");
+    assertTrue(lines.get(2).contains("seat=35") && lines.get(2).contains("pos=3"), lines.get(2));
+  }
+
+  @Test
+  @Timeout(30)
+  void ingestTruncationIsCountedBecauseItIsTheOneLocalTailCut() {
+    LeiosVoteBuffer buffer = new LeiosVoteBuffer(LeiosVoteBuffer.DEFAULT_MAX_BYTES);
+    assertEquals(0, buffer.ingestTruncated(), "nothing truncated yet");
+    List<DemoLeiosNotify.Vote> oversized = new java.util.ArrayList<>();
+    for (int i = 0; i < LeiosVoteBuffer.MAX_VOTES_PER_INGEST_BATCH + 7; i++) {
+      oversized.add(new DemoLeiosNotify.Vote(h(i), i, new byte[48]));
+    }
+    buffer.put(oversized);
+    assertEquals(7, buffer.ingestTruncated(), "the cut tail is counted, not folded into dedup");
+  }
+
+  @Test
+  @Timeout(30)
+  void untracedSeatsAreSkippedButPositionsStayTrueToTheBatch() {
+    LeiosVoteTrace trace = LeiosVoteTrace.forSeats("35");
+    List<DemoLeiosNotify.Vote> batch =
+        List.of(
+            new DemoLeiosNotify.Vote(h(2), 4, new byte[48]),
+            new DemoLeiosNotify.Vote(h(2), 35, new byte[48]));
+    List<String> lines = trace.recordBatch("admit", batch, "sjc", "producer", 7L);
+    assertEquals(1, lines.size(), "only the traced seat is emitted");
+    assertTrue(lines.get(0).contains("pos=2"), "position is the seat's index in the REAL batch");
+    assertTrue(lines.get(0).contains("n=2"), "n is the real batch size, not the traced count");
+  }
+}

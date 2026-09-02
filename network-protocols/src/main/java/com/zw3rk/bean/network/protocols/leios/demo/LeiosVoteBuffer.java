@@ -85,6 +85,16 @@ public final class LeiosVoteBuffer implements LeiosServable {
   private final AtomicLong droppedCount = new AtomicLong();
   private final AtomicLong servedCount = new AtomicLong();
   private final AtomicLong laggedOutCount = new AtomicLong();
+
+  /**
+   * Votes cut from an oversized ingest batch by {@link #MAX_VOTES_PER_INGEST_BATCH}.
+   *
+   * <p>This is a TAIL cut — unlike ring eviction, which drops the oldest — so it is the one local
+   * mechanism whose shape matches a batch losing its end. It was silent, and therefore
+   * indistinguishable from ordinary dedup inside {@code received - admitted}. Counting it lets that
+   * mechanism be confirmed or ruled out from the numbers instead of argued about.
+   */
+  private final AtomicLong ingestTruncatedCount = new AtomicLong();
   private final AtomicInteger subscriberCount = new AtomicInteger();
 
   /** Hop tracing: opt-in and sampled — see {@link #put}. */
@@ -141,9 +151,11 @@ public final class LeiosVoteBuffer implements LeiosServable {
               + " t="
               + System.currentTimeMillis());
     }
-    List<DemoLeiosNotify.Vote> batch =
-        votes.size() > MAX_VOTES_PER_INGEST_BATCH ? votes.subList(0, MAX_VOTES_PER_INGEST_BATCH)
-            : votes;
+    List<DemoLeiosNotify.Vote> batch = votes;
+    if (votes.size() > MAX_VOTES_PER_INGEST_BATCH) {
+      ingestTruncatedCount.addAndGet(votes.size() - MAX_VOTES_PER_INGEST_BATCH);
+      batch = votes.subList(0, MAX_VOTES_PER_INGEST_BATCH);
+    }
     int admitted = 0;
     synchronized (lock) {
       for (DemoLeiosNotify.Vote vote : batch) {
@@ -251,6 +263,14 @@ public final class LeiosVoteBuffer implements LeiosServable {
     synchronized (lock) {
       return (nextIndex - headIndex) * VOTE_HEAP_BYTES;
     }
+  }
+
+  /**
+   * Votes cut from oversized ingest batches (tests/ops). A TAIL cut, unlike ring eviction; expected
+   * to stay 0 while replies are capped at {@link #MAX_VOTES_PER_REPLY}.
+   */
+  public long ingestTruncated() {
+    return ingestTruncatedCount.get();
   }
 
   /** Total votes ever offered to {@link #put}, admitted or not. */

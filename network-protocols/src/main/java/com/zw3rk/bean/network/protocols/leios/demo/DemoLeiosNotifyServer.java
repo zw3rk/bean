@@ -21,6 +21,7 @@ import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Responders;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /**
  * The <b>responder</b> (relay/server) side of the testnet <b>LeiosNotify</b> mini-protocol (mux id
@@ -48,6 +49,18 @@ public final class DemoLeiosNotifyServer {
   private final String peer;
   private final ProtocolViolationLog violations;
 
+  /**
+   * Vote-diffusion trace for the SERVE hop, and the sink its records go to.
+   *
+   * <p>This one probe covers every serve in the system: the producer's backhaul to the swarm, each
+   * relay's fan-out to its public subscribers, and the dialled duplex links — bean-ops serves this
+   * same class. Off unless a seat allow-list is configured, and the record is built only after the
+   * send, so an untraced deployment pays a single boolean and a traced one never delays delivery.
+   */
+  private final LeiosVoteTrace trace;
+
+  private final Consumer<String> traceSink;
+
   public DemoLeiosNotifyServer(MuxChannel channel, Source source) {
     this(channel, source, "?", ProtocolViolationLog.shared());
   }
@@ -59,10 +72,34 @@ public final class DemoLeiosNotifyServer {
    */
   public DemoLeiosNotifyServer(
       MuxChannel channel, Source source, String peer, ProtocolViolationLog violations) {
+    this(channel, source, peer, violations, LeiosVoteTrace.OFF, line -> {});
+  }
+
+  /** As above, with the serve-hop vote trace armed. */
+  public DemoLeiosNotifyServer(
+      MuxChannel channel,
+      Source source,
+      String peer,
+      ProtocolViolationLog violations,
+      LeiosVoteTrace trace,
+      Consumer<String> traceSink) {
     this.channel = channel;
     this.source = source;
     this.peer = peer;
     this.violations = violations;
+    this.trace = trace;
+    this.traceSink = traceSink;
+  }
+
+  /** Emit one trace record per traced vote actually put on the wire, head THROUGH tail. */
+  private void traceServed(DemoLeiosNotify served) {
+    if (!trace.enabled() || !(served instanceof DemoLeiosNotify.Votes votes)) {
+      return;
+    }
+    long now = System.currentTimeMillis();
+    for (String line : trace.recordBatch("serve", votes.votes(), LeiosVoteTrace.node(), peer, now)) {
+      traceSink.accept(line);
+    }
   }
 
   /**
@@ -73,7 +110,11 @@ public final class DemoLeiosNotifyServer {
     try {
       while (running.getAsBoolean()) {
         switch (DemoLeiosNotify.decode(channel.receiveItem())) {
-          case DemoLeiosNotify.RequestNext ignored -> channel.send(source.next().encode());
+          case DemoLeiosNotify.RequestNext ignored -> {
+            DemoLeiosNotify served = source.next();
+            channel.send(served.encode());
+            traceServed(served);
+          }
           case DemoLeiosNotify.Done ignored -> {
             return;
           }
