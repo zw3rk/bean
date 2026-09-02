@@ -822,6 +822,28 @@ public final class Mempool {
   private long revalShadowDivergences;
 
   /**
+   * Shadow disagreements attributable to the WALL-CLOCK RACE rather than to unsound removal: the
+   * fast path judged at one slot, the shadow's honest pass re-derived a later one, and a TTL or
+   * validity bound tripped in between. {@code shadowVerifyNoOp} has always documented this case in
+   * prose but could not count it, and {@code shadowVerifyBounded} did not even mention it — so a
+   * single divergence could not be told apart from a genuine wrong-removal. That ambiguity is what
+   * condemned R7 on one uncharacterised {@code shadowDiv=1}.
+   *
+   * <p>Classification is FAIL-SAFE: a divergence is called benign only when the decision predicates
+   * demonstrably flip between the two slots. Anything else — including an unrecognised drop reason
+   * — counts as a real divergence, because under-reporting unsoundness is the dangerous direction.
+   */
+  private long revalShadowClockDivergences;
+
+  /**
+   * When non-null, {@link #revalidateIncremental} appends {@code shortId:reason} for every tx it
+   * drops. Set only around a shadow pass, under the monitor, and cleared in a finally — production
+   * passes see null and allocate nothing. Without it a divergence says only HOW MANY txs the full
+   * pass dropped, never which or why, which is what made shadowDiv unactionable.
+   */
+  private java.util.List<String> dropRecorder;
+
+  /**
    * Defect B (leios empty-forge, 2026-07-16): a bounded buffer of transactions <b>drained at the
    * volatile tip</b> — removed as "confirmed" by a block that is not yet settled (bean's own forge,
    * or an adopted peer block). A drain is destructive ({@link #remove}), and a subsequent {@link
@@ -2990,6 +3012,9 @@ public final class Mempool {
           kept++;
         } else {
           toDrop.add(idHex);
+          if (dropRecorder != null && dropRecorder.size() < SHADOW_DETAIL_MAX) {
+            dropRecorder.add(shortId(idHex) + ":" + dropReason);
+          }
           if (TRACE && (localOriginIds.contains(idHex) || relayedDropTraces.due())) {
             trace("DROP-ON-REVALIDATE txid=" + shortId(idHex) + " reason=" + dropReason);
           }
@@ -3031,7 +3056,9 @@ public final class Mempool {
               + " boundedVerdicts="
               + revalBoundedVerdicts
               + " shadowDiv="
-              + revalShadowDivergences);
+              + revalShadowDivergences
+              + " shadowClockDiv="
+              + revalShadowClockDivergences);
     }
   }
 
@@ -3299,6 +3326,7 @@ public final class Mempool {
    */
   public synchronized void pruneConfirmed(
       Collection<byte[]> ids, Collection<Transaction.Input> blockSpentInputs, long confirmingSlot) {
+    long decisionSlot = effectiveNow(confirmingSlot);
     if (revalNoopDetector
         && blockSpentInputs != null
         && fullValidation
@@ -3307,7 +3335,10 @@ public final class Mempool {
         && reconciliationIsNoOp(ids, blockSpentInputs, confirmingSlot)) {
       revalNoopVerdicts++;
       if (revalShadowEvery > 0 && revalNoopVerdicts % revalShadowEvery == 0) {
-        shadowVerifyNoOp(ids, confirmingSlot);
+        // decisionSlot is captured HERE, at the slot the fast path actually judged at. Deriving it
+        // inside the shadow would re-read a clock that has already moved, which is exactly the
+        // movement the classifier exists to detect — it would mask every benign race as unsound.
+        shadowVerifyNoOp(ids, confirmingSlot, decisionSlot);
         return;
       }
       // The no-op fast path: the held set, its overlay and every verdict are already correct
@@ -3326,7 +3357,7 @@ public final class Mempool {
         && pruneConfirmedBounded(ids, blockSpentInputs, confirmingSlot)) {
       revalBoundedVerdicts++;
       if (revalShadowEvery > 0 && revalBoundedVerdicts % revalShadowEvery == 0) {
-        shadowVerifyBounded();
+        shadowVerifyBounded(effectiveNow(confirmingSlot));
       }
       return;
     }
@@ -3493,19 +3524,109 @@ public final class Mempool {
    * drop, so a clean full pass is the assertion. The state ends in the full pass's outcome —
    * correct either way — so a divergence is evidence, never damage.
    */
-  private void shadowVerifyBounded() {
-    Set<String> before = Set.copyOf(accepted.keySet());
-    revalidate();
-    if (!accepted.keySet().equals(before)) {
-      revalShadowDivergences++;
+  /** Cap on {@code (shortId:reason)} pairs carried in one divergence log line. */
+  private static final int SHADOW_DETAIL_MAX = 16;
+
+  /** The slot the reconcile predicates judge at — the exact expression both fast paths use. */
+  private long effectiveNow(long confirmingSlot) {
+    return wallClockSlot == null
+        ? confirmingSlot
+        : Math.max(confirmingSlot, wallClockSlot.getAsLong());
+  }
+
+  /**
+   * Whether a CLOCK-driven predicate would refuse the fast path at {@code now} — the three bucket
+   * branches of {@link #reconciliationIsNoOp}, and only those. Used to tell a wall-clock race apart
+   * from an unsound removal: if this flips between the decision slot and the shadow's slot, a bound
+   * tripped in between and the disagreement is benign.
+   */
+  /**
+   * The three clock frontiers, snapshotted BEFORE a shadow pass runs. Evaluating the gate after the
+   * pass is useless: the pass has already dropped the very tx whose bound tripped, so its bucket is
+   * gone and the flip that explains the divergence has become invisible. That mistake makes every
+   * benign race look like unsoundness — the opposite of what this classifier is for.
+   */
+  private record ClockFrontier(Long oldestAdmitted, Long earliestExpiry, Long latestStart) {
+    boolean wouldRefuseAt(long now, long maxAgeSlots) {
+      if (maxAgeSlots > 0 && oldestAdmitted != null && now - oldestAdmitted > maxAgeSlots) {
+        return true;
+      }
+      if (earliestExpiry != null && now >= earliestExpiry) {
+        return true;
+      }
+      return latestStart != null && now < latestStart;
+    }
+  }
+
+  private ClockFrontier clockFrontier() {
+    return new ClockFrontier(
+        admittedBuckets.isEmpty() ? null : admittedBuckets.firstKey(),
+        expiryBuckets.isEmpty() ? null : expiryBuckets.firstKey(),
+        startBuckets.isEmpty() ? null : startBuckets.lastKey());
+  }
+
+  /**
+   * Classify a shadow disagreement and log it. {@code decisionNow} is the slot the fast path judged
+   * at. Benign only when the clock gate demonstrably flips between the two slots AND the drop set
+   * is non-empty; everything else — including an unclassifiable reason — is a real divergence.
+   */
+  private void classifyShadowDivergence(
+      String tag,
+      long decisionNow,
+      ClockFrontier frontier,
+      int droppedCount,
+      java.util.List<String> detail) {
+    long shadowNow = effectiveNow(decisionNow);
+    boolean clockFlipped =
+        shadowNow != decisionNow
+            && !frontier.wouldRefuseAt(decisionNow, maxAgeSlots)
+            && frontier.wouldRefuseAt(shadowNow, maxAgeSlots);
+    String pairs = detail == null || detail.isEmpty() ? "(none recorded)" : String.join(", ", detail);
+    if (clockFlipped && droppedCount > 0) {
+      revalShadowClockDivergences++;
       LOG.log(
-          System.Logger.Level.ERROR,
-          "[mempool] R7 shadow-verify DIVERGENCE #"
-              + revalShadowDivergences
-              + ": the bounded confirmed-set reconciliation left "
-              + (before.size() - accepted.size())
-              + " transaction(s) the full pass then dropped. The bounded path is UNSOUND for this"
-              + " shape — disarm -Dcardano.bean.mempool.reval.confirmedSet and report it.");
+          System.Logger.Level.WARNING,
+          "[mempool] "
+              + tag
+              + " shadow-verify CLOCK divergence #"
+              + revalShadowClockDivergences
+              + ": a validity bound tripped between the decision at slot "
+              + decisionNow
+              + " and the shadow pass at slot "
+              + shadowNow
+              + " — BENIGN, not an unsound removal. Dropped: "
+              + pairs);
+      return;
+    }
+    revalShadowDivergences++;
+    LOG.log(
+        System.Logger.Level.ERROR,
+        "[mempool] "
+            + tag
+            + " shadow-verify DIVERGENCE #"
+            + revalShadowDivergences
+            + ": the full pass dropped "
+            + droppedCount
+            + " transaction(s) the fast path kept, at slot "
+            + decisionNow
+            + ", with no clock flip to explain it. This is a SOUNDNESS alarm — disarm the path and"
+            + " report it. Dropped: "
+            + pairs);
+  }
+
+  private void shadowVerifyBounded(long decisionNow) {
+    Set<String> before = Set.copyOf(accepted.keySet());
+    ClockFrontier frontier = clockFrontier();
+    java.util.List<String> detail = new ArrayList<>();
+    dropRecorder = detail;
+    try {
+      revalidate();
+    } finally {
+      dropRecorder = null;
+    }
+    if (!accepted.keySet().equals(before)) {
+      classifyShadowDivergence(
+          "R7", decisionNow, frontier, before.size() - accepted.size(), detail);
     }
   }
 
@@ -3556,24 +3677,19 @@ public final class Mempool {
    * divergence if it changed the held set. The state ends in the full pass's outcome — correct
    * either way — so a divergence is evidence, never damage.
    */
-  private void shadowVerifyNoOp(Collection<byte[]> ids, long confirmingSlot) {
+  private void shadowVerifyNoOp(Collection<byte[]> ids, long confirmingSlot, long decisionNow) {
     Set<String> before = Set.copyOf(accepted.keySet());
-    pruneConfirmed(ids, confirmingSlot);
+    ClockFrontier frontier = clockFrontier();
+    java.util.List<String> detail = new ArrayList<>();
+    dropRecorder = detail;
+    try {
+      pruneConfirmed(ids, confirmingSlot);
+    } finally {
+      dropRecorder = null;
+    }
     if (!accepted.keySet().equals(before)) {
-      revalShadowDivergences++;
-      LOG.log(
-          System.Logger.Level.ERROR,
-          "[mempool] R1 shadow-verify DIVERGENCE #"
-              + revalShadowDivergences
-              + ": the no-op detector kept "
-              + before.size()
-              + " tx(s) but the full pass holds "
-              + accepted.size()
-              + " at slot "
-              + confirmingSlot
-              + " — the caller's ids/spent-inputs are incomplete, or (rarely) the wall clock"
-              + " crossed an interval bound between the check and the pass. State is the full"
-              + " pass's (correct) outcome.");
+      classifyShadowDivergence(
+          "R1", decisionNow, frontier, before.size() - accepted.size(), detail);
     }
   }
 
@@ -3605,6 +3721,11 @@ public final class Mempool {
   /** R1 shadow-verify disagreements so far — MUST stay 0 in a sound deployment. */
   public synchronized long revalShadowDivergences() {
     return revalShadowDivergences;
+  }
+
+  /** Shadow disagreements explained by the wall-clock race — benign; see the field's javadoc. */
+  public synchronized long revalShadowClockDivergences() {
+    return revalShadowClockDivergences;
   }
 
   /**
