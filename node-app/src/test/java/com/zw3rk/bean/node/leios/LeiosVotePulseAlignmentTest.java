@@ -102,6 +102,40 @@ final class LeiosVotePulseAlignmentTest {
 
   @Test
   @Timeout(30)
+  void theClosureRecordNamesTheEbAndItsSize() {
+    // Without eb/txs/bytes a slow closure cannot be attributed: a 2.7s wait on a 3-tx closure is a
+    // fetch-path problem, the same wait on a 4000-tx closure is bulk transfer. The record must
+    // carry both so the CDF can be cut by size.
+    String line =
+        LeiosProducerService.closureHeldRecord(
+            new byte[] {0x0b, (byte) 0xa9, 0x34, 0x5f, 0x66, 0x53},
+            new byte[] {0x49, (byte) 0x85, (byte) 0x97, 0x0e, (byte) 0xe5, (byte) 0x86},
+            2288546L,
+            37,
+            81_920L,
+            2692L);
+    assertTrue(line.startsWith("🧩 closure held "), line);
+    assertTrue(line.contains("rb=0ba9345f6653"), line);
+    assertTrue(line.contains("eb=4985970ee586"), line);
+    assertTrue(line.contains("announce=2288546"), line);
+    assertTrue(line.contains("txs=37"), line);
+    assertTrue(line.contains("bytes=81920"), line);
+    assertTrue(line.contains("waitMs=2692"), line);
+  }
+
+  @Test
+  @Timeout(30)
+  void anEmptyClosureIsRecordedAsZeroNotOmitted() {
+    // An empty closure is a real and interesting case -- it means the wait was pure signalling
+    // latency with nothing to transfer, which is the strongest evidence against a bandwidth story.
+    String line = LeiosProducerService.closureHeldRecord(new byte[] {1}, new byte[] {2}, 5L, 0, 0L, 40L);
+    assertTrue(line.contains("txs=0"), line);
+    assertTrue(line.contains("bytes=0"), line);
+    assertTrue(line.contains("waitMs=40"), line);
+  }
+
+  @Test
+  @Timeout(30)
   void theSleepIsNeverLongerThanTheOldCadence() {
     for (long m = -10; m <= 3000; m += 7) {
       long sleep = LeiosProducerService.pulseSleepMillis(m);

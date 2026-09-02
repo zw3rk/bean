@@ -2293,6 +2293,31 @@ public final class LeiosProducerService {
     }
   }
 
+  /**
+   * One record per announced EB the moment its closure becomes held, naming the EB and its size.
+   *
+   * <p>The wait alone cannot be attributed: 2.7 s on a 3-transaction closure is a fetch-path or
+   * scheduling problem, the same wait on a 4000-transaction closure is bulk transfer. Carrying
+   * {@code txs} and {@code bytes} lets the wait distribution be cut by closure size, which is what
+   * separates those two stories. An empty closure is recorded as 0 rather than omitted — it is the
+   * most informative case of all, since a long wait with nothing to transfer rules out bandwidth.
+   */
+  static String closureHeldRecord(
+      byte[] rbHash, byte[] ebHash, long announceSlot, int txs, long bytes, long waitMillis) {
+    return "🧩 closure held rb="
+        + shortHex(rbHash)
+        + " eb="
+        + shortHex(ebHash)
+        + " announce="
+        + announceSlot
+        + " txs="
+        + txs
+        + " bytes="
+        + bytes
+        + " waitMs="
+        + waitMillis;
+  }
+
   /** Stamp the moment this RB became known to us — the first term of the cast decomposition. */
   private static RbContext stampSeen(RbContext ctx) {
     ctx.announceSeenMillis = System.currentTimeMillis();
@@ -2904,6 +2929,23 @@ public final class LeiosProducerService {
     ctx.sawClosureInWindow = true; // WP5: the closure gate passed in-window too
     if (ctx.closureHeldMillis == 0) {
       ctx.closureHeldMillis = System.currentTimeMillis(); // P1: first moment the closure was held
+      List<byte[]> closure = heldClosureBytes(ctx);
+      int txs = closure == null ? 0 : closure.size();
+      long bytes = 0;
+      if (closure != null) {
+        for (byte[] tx : closure) {
+          bytes += tx.length;
+        }
+      }
+      LOG.log(
+          System.Logger.Level.INFO,
+          closureHeldRecord(
+              ctx.rbHash,
+              ctx.ebHash,
+              ctx.announceSlot,
+              txs,
+              bytes,
+              ctx.closureHeldMillis - ctx.announceSeenMillis));
     }
     // Owner-gated ENFORCE: the closure is in hand (we just confirmed it above), so this is the
     // earliest point the check CAN run, and it must run before the seat gate below — a window
