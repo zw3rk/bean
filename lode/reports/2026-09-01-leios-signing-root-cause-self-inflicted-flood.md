@@ -696,3 +696,44 @@ RB, which is exactly why this was invisible: the node's own metrics say it did
 everything right. Before changing anything, count votes ACCEPTED per seat at a
 peer, or instrument the relay to report how many votes of each received batch it
 carried.
+
+### Mechanism — leading hypothesis, NOT established
+
+`publishOwnVotes` appends the whole batch atomically (`new
+DemoLeiosNotify.Votes(votes)`) with no cap or truncation, so our side emits all
+six. The relay byte budget is also ruled out by arithmetic: a vote is ~140 bytes
+(32-byte RB hash + BLS signature), so six ≈ 840 bytes against
+`LEIOS_VOTE_CARRY_MAX_BYTES = 131072`. That cap cannot cut a 6-vote batch.
+
+What remains is the receiver. Our own log gives the number:
+
+```
+vote-validate: mode=MONITOR checked=3 invalid=0 unavailable=0 avg-ms=70.48
+```
+
+**BLS verification is ~70 ms per vote.** Six verified sequentially in batch order
+is ~420 ms, so our position-6 vote is admitted ~350 ms after position 1. If a
+tally crosses tau during that walk, the tail of our batch arrives too late to be
+counted — which, averaged over many certificates, is exactly a monotone gradient
+by position, and is consistent with the network mean sitting at 75.85–75.99%
+(certificates closing as soon as they clear tau) and with mean 53.9 signers of
+121.
+
+It also explains the otherwise-awkward rows: seats 115 and 118 at 1.00T sign
+100% not because of stake but because their single vote is early; a node
+presenting SIX votes is inherently last in its own queue for five of them.
+
+**This is a hypothesis with one supporting datum, not a finding.** The positional
+correlation is established; this explanation of it is not. Distinguishing tests:
+
+1. Per-seat accepted-vote timing at a peer — does our position-6 vote arrive
+   before or after the certifying tally closes?
+2. Does a seat's rate depend on how many OTHER seats the same node presents?
+   Compare against an operator running one pool versus several.
+3. If verification order is the cause, splitting our six across separate
+   messages (or nodes) should flatten the gradient — a cheap, reversible test
+   and the natural first experiment.
+
+If it holds, the implication is uncomfortable and worth stating: **running six
+pools behind one node is itself the handicap.** Five of the six are structurally
+disadvantaged versus a single-pool operator, regardless of stake or node health.
