@@ -1002,3 +1002,69 @@ Testable consequences, in order of cost:
 Note this makes the batch-split experiment's null result expected rather than
 surprising: splitting one node's six votes into six messages does not change
 their arrival order or their position in the certifier's queue.
+
+---
+
+## STAGE ONE DOES NOT EXIST (2026-09-02T04:10Z) — from the per-RB vote ledger
+
+`~/bean/leios/vote-ledger-leios.csv` has 383,337 per-RB rows and was never read
+during this session. Its columns are exactly what the whole night needed:
+`ts_iso, announce_slot, rb_hash, eb_hash, seen_slot, in_window, closure_path,
+closure_at_slot, votable, voted, seats_signed, miss_reason, detail`.
+
+Last 20,000 rows, 16,111 distinct RBs:
+
+```
+votable/voted : (true,true) 4533   (true,false) 294   (false,false) 11284
+                => 93.9% of votable RBs are voted on
+miss_reason   : CATCHUP_EXPIRED 10934  (voted) 4533  CHAIN_MOVED_PAST 349
+                TOO_LATE_CLOSURE 177  NO_CLOSURE_TIMEOUT 74  LADDER_EXHAUSTED 22
+seats_signed  : by epoch — 92-93:{2}  94-97:{3}  98-104:{6}
+lag for VOTED : min=-1  p50=2  p90=5  max=7
+the 294 misses: TOO_LATE_CLOSURE 177, NO_CLOSURE_TIMEOUT 74,
+                LADDER_EXHAUSTED 22, OTHER 21 — ALL closure, none reconcile
+```
+
+### Three corrections, all against claims made earlier in this report
+
+1. **We vote on 93.9% of votable RBs, not 45-62%.** The status line's cumulative
+   `voted/votable` counts `CATCHUP_EXPIRED` rows — historical backlog with
+   `in_window=false` and lags up to 425,487 slots — as failures. They are not
+   live misses. Every "we only vote on half of votable RBs" statement in this
+   report is an artifact of that counter.
+2. **`seats_signed` is exactly the per-epoch seat count, every time.** Never a
+   partial. When this bean votes, it signs 100% of the seats it holds. This
+   confirms the placement instrument (58/58) from a completely independent
+   record.
+3. **Lag for voted RBs is p50=2, max=7 — never outside the window.** The
+   reconcile pass is NOT pushing announcing RBs past `announce+7`.
+
+### What this does to the plan
+
+**Plan item (a) — moving the mempool prune off the follow thread — should NOT
+proceed for vote yield.** Its entire justification was that reconcile serializes
+the follow thread and delays adoption past the vote window. The ledger says
+adoption is not late: max lag 7, exactly the window bound. The most (a) could
+recover is the 6% of votable RBs we miss, and every one of those is a CLOSURE
+failure (`TOO_LATE_CLOSURE`, `NO_CLOSURE_TIMEOUT`, `LADDER_EXHAUSTED`), which
+moving the prune does not touch.
+
+Items (b) and (c) were built against the same framing but survive it: they are
+instrumentation, they cost nothing when unarmed, and (b)'s decline counters are
+now the cheapest way to test whether R1 matters at all — which, given stage one
+is not the constraint, is a much lower-stakes question than it looked.
+
+### The deficit is stage two, essentially in full
+
+~19,000 seat-votes cast locally across 4,533 RBs, against 4% on-chain turnout.
+Local voting is near-complete and per-seat-complete. Everything lost is lost
+after publication, which is exactly where the 37/37 prefix result already
+pointed and where no instrument we own can follow.
+
+### Method note
+
+The single most expensive mistake of this session was reading aggregate status
+counters for twelve hours while a per-RB CSV with the answer sat unread on the
+same host. Two of the three corrections above are things the status line
+actively misled on. Prefer the per-event record; if one does not exist, that is
+the instrument to build first.
