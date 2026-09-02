@@ -772,3 +772,47 @@ Pearson value. The small/big split was mislabelled and the guard against an
 empty bucket was reporting as data. Caught by the contradiction between two
 outputs of the same script, not by inspection — worth remembering that a
 plausible table and a plausible correlation disagreeing is itself the signal.
+
+### Second test — cast lateness does NOT predict inclusion (hypothesis weakened)
+
+If our batch were racing a closing tally, RBs we voted on LATE in the window
+should land fewer of our seats. Joining cast lateness (from the vote-cast line's
+own `announce slot` / `now`) against certificate membership:
+
+```
+cast lateness across 141 voted RBs: min=3  p50=4  max=7 slots after announce
+  (distribution 3:53  4:38  5:23  6:14  7:13 — always inside the [+3,+7] window)
+
++3 slots: n=4  our seats in cert = 2.50/6
++4 slots: n=3                     2.67/6
++5 slots: n=3                     3.33/6
++7 slots: n=1                     2.00/6
+```
+
+**No monotone relationship, and the sign is wrong** — +5 lands more of our seats
+than +3. The join is small (n=11: 141 RBs voted, 37 certified, only 11 overlap),
+so this weakens rather than kills the timing mechanism, but it is the opposite
+of what that mechanism predicts.
+
+A fair caveat: cast lateness is measured at OUR node, and what matters is
+arrival at the certifier relative to ITS tally. Our cast time is a weak proxy
+for that. But it is the only timing signal available without instrumenting a
+peer, and it does not support the story.
+
+### Standing state of this thread
+
+- **Established:** the node casts all six votes, every time, in fixed order
+  (141/141). Per-seat inclusion is strictly monotone in batch position (rank
+  correlation -1.0). The joint distribution is bimodal (0 of six in 8 certs, all
+  six in 6 certs).
+- **Ruled out:** stake weight, seat index, quorum truncation, the relay byte
+  budget, our own publish path (atomic, uncapped).
+- **Weakened:** BLS-verification timing racing the tally close — the one
+  available test points the wrong way.
+- **Open:** why a monotone gradient by batch position exists at all. Nothing
+  measured so far explains it, and no node-side change should be attempted
+  until something does.
+
+The next measurement has to be at a PEER — per-seat accepted-vote counts and
+arrival times for one of our batches — because every signal available on the
+casting side now says the node did its job.
