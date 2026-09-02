@@ -2,24 +2,47 @@
 
 **Status:** design, not implemented. Measured 2026-09-02 on the live magic-164 producer.
 
-## Why this matters now
+## CORRECTION (2026-09-02, same day)
 
-A Leios certificate freezes the instant a node's verified stake first crosses tau
-(`LeiosVoteState.hs` `psCert`), so vote inclusion is a sub-second arrival race inside a
-4000 ms window. Measured on darwin-2:
+**The numbers this plan originally cited as reconcile cost were misread, and the causal
+claim built on them is falsified.** Both corrections are recorded here rather than edited
+away, because the plan may still be worth doing on other grounds.
 
-| quantity | value |
-|---|---|
-| vote window | 4000 ms |
-| mempool reconcile, p50 | 3690 ms |
-| mempool reconcile, p90 | 4586 ms |
-| reconcile duty cycle | 19.5% of wall clock |
-| passes exceeding half the window | 100% |
-| closure wait (announce seen -> closure held), p50 | 2692 ms |
+The log line read as reconcile duration is `⚒️ [forge-readiness] the mempool was
+UNRECONCILED for N ms`. That is the gap the mempool spends WAITING to be brought up to a
+new block — during which the producer can neither forge nor vote, as the line itself says
+— not the cost of `revalidateIncremental`. So "p50 3690 ms, p90 4586 ms, 19.5% duty cycle"
+describe waiting, not work, and the derived per-transaction cost (~360 us) is meaningless.
 
-The reconcile runs to the same scale as the entire vote window, and the closure wait —
-the dominant term in our cast latency — overlaps its distribution. The owner's
-requirement is 6000 tx/s, which this design must not merely survive but be indifferent to.
+The claim that these gaps drove the Leios inclusion oscillation is ALSO falsified, by a
+control window that should have been run before the claim was made:
+
+| window | per-seat inclusion | behind | catchup | stall | largest gaps (ms) |
+|---|---|---|---|---|---|
+| 16:05-16:28Z | 17% | 75 | 23 | 0 | 6401 6250 6244 5882 |
+| 15:40-16:03Z | 59% | 70 | 23 | 0 | 6300 6214 6092 6063 |
+
+Indistinguishable. Tip lag does not separate a bad inclusion window from a good one. The
+earlier 14:12-14:39Z correlation was real but not diagnostic — the same signature is
+present when inclusion is fine.
+
+**Method note, the important part:** two successive hypotheses for the oscillation (the
+relay subscriber cap, then reconcile tip lag) were each built from things observed DURING a
+collapse, with no control window. Both died the moment one was run. Any future claim here
+must present the control alongside the correlation.
+
+## Why this may still be worth doing
+
+`revalidateIncremental` is O(pool depth) by inspection and the pool is pinned at its 10 000
+cap by the transaction flood. The owner's stated requirement is 6000 tx/s, which this design
+should make the pass indifferent to. That argument stands on its own and does not depend on
+the falsified measurements above.
+
+What is NOT established: what the pass actually costs. `incrementalDropReason` is cheap by
+inspection — staleness, input presence, validity interval, parent-state rules, no script
+execution and no witness verification — and `applyDelta` explicitly skips validation. So the
+"the pass is expensive" premise is unsupported, and the first step is to TIME the pass
+directly rather than infer it from a gap.
 
 ## What it costs today
 
