@@ -546,7 +546,50 @@ public final class LeiosRelayStore implements LeiosServable {
    * its window is open), so a vote published concurrently with this call may or may not be seen —
    * the same as any peer that connects a moment later.
    */
+  /**
+   * PRODUCER EGRESS instrumentation. Until now this store had no counters at all, so whether ANY
+   * peer pulls votes directly from the producer — bypassing the relay hop entirely — was completely
+   * unmeasured, and the fastest available path to a certifier was invisible.
+   *
+   * <p>Two numbers, deliberately: {@code subscriptionsOpen} counts sources handed out, and
+   * {@code votesServed} counts {@code Votes} notifications a subscriber actually consumed. They are
+   * NOT interchangeable. On the relay side the equivalent subscriber gauge overstates real pullers
+   * by roughly ten-fold, because a source is taken eagerly on every inbound handshake before the
+   * peer sends its first {@code RequestNext} — a connected peer that never pulls is
+   * indistinguishable from an active one on that gauge alone. {@code votesServed} only advances
+   * when bytes are genuinely delivered, so a large gap between the two is the signature of
+   * connected-but-idle consumers.
+   */
+  private final AtomicLong subscriptionsOpened = new AtomicLong();
+
+  private final AtomicLong subscriptionsClosed = new AtomicLong();
+
+  private final AtomicLong votesServed = new AtomicLong();
+
+  /** Egress fragment for the producer status line: opened/open subscriptions and votes delivered. */
+  public String egressStatus() {
+    long opened = subscriptionsOpened.get();
+    long closed = subscriptionsClosed.get();
+    return "vote-egress: subs-open="
+        + (opened - closed)
+        + " opened="
+        + opened
+        + " votes-served="
+        + votesServed.get();
+  }
+
+  /** Votes actually delivered to a downstream subscriber (tests/ops). */
+  public long votesServed() {
+    return votesServed.get();
+  }
+
+  /** Subscriptions currently held open (tests/ops). */
+  public long subscriptionsOpen() {
+    return subscriptionsOpened.get() - subscriptionsClosed.get();
+  }
+
   public synchronized DemoLeiosNotifyServer.Source notificationSource() {
+    subscriptionsOpened.incrementAndGet();
     Queue<DemoLeiosNotify> seed = new ArrayDeque<>();
     for (DemoPoint p : ebOrder) {
       DemoLeiosFetch.Block eb = ebs.get(p);
@@ -642,7 +685,7 @@ public final class LeiosRelayStore implements LeiosServable {
    * subscription is the only thing holding its cursor, and the log behind the slowest live cursor
    * is collectable.
    */
-  private static final class Subscription implements DemoLeiosNotifyServer.Source, AutoCloseable {
+  private final class Subscription implements DemoLeiosNotifyServer.Source, AutoCloseable {
     private final Queue<DemoLeiosNotify> seed;
     private NotificationNode cursor;
 
@@ -670,11 +713,19 @@ public final class LeiosRelayStore implements LeiosServable {
             impossible);
       }
       cursor = node;
+      // Count only what a subscriber genuinely consumed. This is the number that distinguishes a
+      // peer that pulls from one that merely connected.
+      if (node.notification instanceof DemoLeiosNotify.Votes votes) {
+        votesServed.addAndGet(votes.votes().size());
+      }
       return node.notification;
     }
 
     @Override
     public void close() {
+      if (cursor != null) {
+        subscriptionsClosed.incrementAndGet(); // guard: close() may be called more than once
+      }
       cursor = null; // release the retained log tail promptly; the subscription is done
     }
   }

@@ -2912,10 +2912,13 @@ public final class LeiosProducerService {
         LOG.log(
             System.Logger.Level.INFO,
             String.format(
-                "🗳 vote cast pool=%s seat=%d rb=%s (announce slot %d, now %d)",
+                "🗳 vote cast pool=%s seat=%d rb=%s pos=%d/%d t=%d (announce slot %d, now %d)",
                 shortHex(poolId),
                 outcome.cast().voterId(),
                 shortHex(ctx.rbHash),
+                reserved.size() + 1,
+                localPoolIds.size(),
+                System.currentTimeMillis(),
                 ctx.announceSlot,
                 now));
       }

@@ -2664,7 +2664,28 @@ public final class FullNodeMain {
       // can serve DemoLeiosNotify(18) on its authenticated --relay backhaul without also exposing
       // the EB-offer seed or any body (votesOnlyLayer's block/txs are always empty). Off the demo
       // wire, or with cardano.bean.leios.relay.serveVotes unset, this reference is simply unused.
-      leiosVoteLayerRef.set(demoLeiosStore == null ? null : demoLeiosStore.votesOnlyLayer());
+      // -Dcardano.bean.leios.relay.serveFull: serve the FULL Leios layer on the authenticated
+      // backhaul — votes AND EB offers AND bodies — instead of the votes-only view.
+      //
+      // Why the votes-only default exists: a fresh subscription seeds up to 2 x MAX_RETAINED_EBS
+      // (16 384) EB offers, and that seed was not wanted on this link.
+      //
+      // Why serving the full layer is worth it: our own relays currently CANNOT serve our EBs to
+      // anyone. A peer that learns of our announcement from an RB header and then asks a relay for
+      // the closure gets Optional.empty() — and without the closure it cannot vote on that
+      // announcement at all. Public peers dialling us already receive the full store
+      // (relay.leiosRelay(demoLeiosStore) below); only the swarm is stripped, which is the opposite
+      // of what a distribution tier is for. Default OFF so the seed cost is an explicit choice.
+      boolean serveFull = Boolean.getBoolean("cardano.bean.leios.relay.serveFull");
+      leiosVoteLayerRef.set(
+          demoLeiosStore == null
+              ? null
+              : (serveFull ? demoLeiosStore : demoLeiosStore.votesOnlyLayer()));
+      if (demoLeiosStore != null && serveFull) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            "🌿 leios: serving the FULL layer (votes + EBs + bodies) on the --relay backhaul");
+      }
       // magic-164 respin: tap every vote batch deposited into the demo store — votes received off
       // the wire (the dedicated EB-layer follow forwards them via putVotes) AND bean's own cast
       // votes (diffused through the same store) — into the producer's per-announcing-RB tally.

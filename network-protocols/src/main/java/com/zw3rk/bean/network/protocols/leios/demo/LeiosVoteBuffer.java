@@ -87,6 +87,18 @@ public final class LeiosVoteBuffer implements LeiosServable {
   private final AtomicLong laggedOutCount = new AtomicLong();
   private final AtomicInteger subscriberCount = new AtomicInteger();
 
+  /** Hop tracing: opt-in and sampled — see {@link #put}. */
+  private static final boolean HOP_TRACE =
+      Boolean.getBoolean("cardano.bean.leios.vote.hopTrace");
+
+  private static final long HOP_TRACE_SAMPLE =
+      Math.max(1, Long.getLong("cardano.bean.leios.vote.hopTrace.sample", 20L));
+
+  private static final AtomicLong hopTraceSeq = new AtomicLong();
+
+  private static final System.Logger LOG =
+      System.getLogger(LeiosVoteBuffer.class.getName());
+
   public LeiosVoteBuffer(long maxBytes) {
     if (maxBytes < VOTE_HEAP_BYTES) {
       throw new IllegalArgumentException(
@@ -110,6 +122,25 @@ public final class LeiosVoteBuffer implements LeiosServable {
       return 0;
     }
     receivedCount.addAndGet(votes.size());
+    // HOP TIMESTAMP (opt-in, -Dcardano.bean.leios.vote.hopTrace). The vote wire record carries no
+    // time of its own, so end-to-end latency can only be reconstructed by stamping the same
+    // (rb, seat) pair at each hop and joining offline. Without this the latency budget from cast to
+    // certifier has ZERO data points, which is why "the pull chain should diffuse in one RTT"
+    // could be argued but never checked. Sampled, because at full vote volume one line per vote is
+    // a lot of log for a number that only needs a distribution.
+    if (HOP_TRACE && (hopTraceSeq.incrementAndGet() % HOP_TRACE_SAMPLE) == 0) {
+      DemoLeiosNotify.Vote v = votes.get(0);
+      LOG.log(
+          System.Logger.Level.INFO,
+          "🔬 vote-hop admit rb="
+              + HEX.formatHex(v.rbHash()).substring(0, 12)
+              + " seat="
+              + v.voterId()
+              + " n="
+              + votes.size()
+              + " t="
+              + System.currentTimeMillis());
+    }
     List<DemoLeiosNotify.Vote> batch =
         votes.size() > MAX_VOTES_PER_INGEST_BATCH ? votes.subList(0, MAX_VOTES_PER_INGEST_BATCH)
             : votes;
