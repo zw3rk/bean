@@ -955,3 +955,50 @@ loss rate. The pure positional loss GIVEN a cast is the normalized curve
 The bean relay tier's loss modes — drop-oldest ring eviction, lag fast-forward —
 cut PREFIXES, i.e. the wrong end. A suffix cut points at a chunked reply
 boundary or the certifier's tau-close, not at relay buffering.
+
+### What produces the suffix cut — the tau-close at the certifier
+
+Buffer limits rule out the relay tier, in the right direction:
+
+- `MAX_VOTES_PER_INGEST_BATCH = 512` — a 6-vote batch is never truncated by it.
+- `MAX_VOTES_PER_REPLY = 64` — `sliceFrom` advances the cursor; a split reply
+  continues on the next one.
+- ring capacity = `LEIOS_VOTE_CARRY_MAX_BYTES / VOTE_HEAP_BYTES` = 131072/160 =
+  **819 votes**, evicted **drop-oldest** — a FRONT cut. Were that the mechanism,
+  position 1 would suffer most. It suffers least.
+
+What fits without positing any bug: our six votes arrive at a certifier
+**contiguously and in publication order**, and its certificate **freezes when the
+tally crosses tau**. Everything after the crossing is absent, which is
+necessarily a SUFFIX of our six — a prefix in the bitfield, every time, 37/37.
+
+Bean's own certifier does exactly this (`finalizeIfQuorum` caches the
+certificate and later votes cannot enter it), and the network mean sitting at
+75.85–75.99% against tau=75 all night is consistent with certificates closing as
+soon as they clear the threshold.
+
+**This resurrects the timing race, which was never actually refuted.** The
+placement instrumentation reads 25/25 locally because this bean's own votes
+reach its own tally with ZERO wire latency and no relay hop — exactly what you
+would see even if the identical race truncates the tail at every peer. The
+earlier claim "stage two is not a local timing race" over-read that data.
+
+### The implication, now supported
+
+**Presenting six votes from one node is intrinsically disadvantaged.** Each
+additional vote sits further back in one queue racing a tau-crossing, so seats
+2-6 are structurally penalised regardless of stake, keys, or node health. This
+was floated earlier in the session and could not be supported; 37/37 supports it.
+
+Testable consequences, in order of cost:
+1. A single-pool operator should show no gradient. Compare a peer known to run
+   one seat against our six — the roll-call data already contains this.
+2. Publishing our six EARLIER cannot help (we already cast at +3, the window
+   floor), but publishing to MORE distinct certifiers might, by increasing the
+   chance some certifier sees us before its tau crossing.
+3. Splitting the six across separate NODES would remove the queue entirely —
+   not possible here, we have one node.
+
+Note this makes the batch-split experiment's null result expected rather than
+surprising: splitting one node's six votes into six messages does not change
+their arrival order or their position in the certifier's queue.
