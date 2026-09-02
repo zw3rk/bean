@@ -875,3 +875,39 @@ Whether the split flattens the CERTIFICATE gradient is a peer-side outcome and
 needs hours of certificates through the roll-call, not a 20-minute local window.
 The split is left ARMED for that measurement; it is safe (canary clean, casting
 normal) and reverts with `leios-supervisor.sh.bak-20260902-presplit`.
+
+### Split DISARMED on a suspected regression (2026-09-02T02:13Z)
+
+The first roll-call spanning a substantial post-split window (split armed
+01:42Z, roll-call 02:10Z):
+
+```
+epoch 104: 351 blocks, 62 certified, mean 39.2 signers
+turnout 3%   BEAN0 1.6  BEAN1 8.1  BEAN2 4.8  BEAN3 1.6  BEAN4 1.6  BEAN5 1.6
+vote-ledger 28/47 = 59.6%   unknown-rb 16 (was 5)
+```
+
+Turnout fell 11% -> 3% while certificates rose 11 -> 62, and every pool
+collapsed. Locally we were voting normally (28/47, placement 25/25 — the node's
+own tally never dropped a vote), yet almost nothing reached a certificate. That
+is the signature the split would produce if six separate `MsgLeiosVotes`
+messages diffuse WORSE than one batch.
+
+**This inverts the prediction.** It was written into the code, the test and the
+commit that the split should change nothing. It may instead be actively harmful.
+
+Disarmed rather than left running: a suspected-harmful change does not get to
+keep collecting data. Reverted from
+`leios-supervisor.sh.bak-20260902-presplit`; instrumentation bundle retained.
+
+**Not yet a conclusion, and it must not be quoted as one.** Confounds:
+epoch 104 opened at 9–11% turnout BEFORE the split was armed; mean signers is
+39.2 here versus 53.9 in epoch 103, so the network itself is in a different
+regime; and the counters reset across two restarts inside this window. The
+honest statement is that turnout regressed during the split window and the split
+is a plausible cause, so it was withdrawn pending a clean post-disarm
+measurement.
+
+The next roll-call, entirely post-disarm, is the comparison: if turnout recovers
+toward 9–11% the split is implicated; if it stays at 3% the regression is the
+epoch-104 regime and the split is exonerated.
