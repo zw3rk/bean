@@ -49,6 +49,31 @@ final class LeiosVoteTraceTest {
 
   @Test
   @Timeout(30)
+  void theSystemPropertyActuallyReachesTheTrace() {
+    // The regression this pins: the trace was plumbed through DemoLeiosNotifyServer but every
+    // call site used the constructor that hard-coded OFF, so the property armed nothing and the
+    // probe was silent in production while looking correctly deployed.
+    String prop = "cardano.bean.leios.vote.trace.seats";
+    String saved = System.getProperty(prop);
+    try {
+      System.clearProperty(prop);
+      assertFalse(LeiosVoteTrace.fromSystemProperty().enabled(), "unset property => disabled");
+      System.setProperty(prop, "4,5,36,49");
+      LeiosVoteTrace armed = LeiosVoteTrace.fromSystemProperty();
+      assertTrue(armed.enabled(), "a set property must arm the trace");
+      assertTrue(armed.traces(36), "and must carry the seats it names");
+      assertFalse(armed.traces(7));
+    } finally {
+      if (saved == null) {
+        System.clearProperty(prop);
+      } else {
+        System.setProperty(prop, saved);
+      }
+    }
+  }
+
+  @Test
+  @Timeout(30)
   void offByDefaultSoProductionPaysNothing() {
     LeiosVoteTrace trace = LeiosVoteTrace.forSeats("");
     assertFalse(trace.enabled(), "no traced seats configured => disabled");

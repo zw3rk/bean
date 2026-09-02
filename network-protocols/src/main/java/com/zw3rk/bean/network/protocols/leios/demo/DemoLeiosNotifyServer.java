@@ -37,6 +37,9 @@ import java.util.function.Consumer;
  */
 public final class DemoLeiosNotifyServer {
 
+  private static final System.Logger LOG =
+      System.getLogger(DemoLeiosNotifyServer.class.getName());
+
   /** Supplies the next notification to push; blocks until one is available. */
   @FunctionalInterface
   public interface Source {
@@ -72,7 +75,17 @@ public final class DemoLeiosNotifyServer {
    */
   public DemoLeiosNotifyServer(
       MuxChannel channel, Source source, String peer, ProtocolViolationLog violations) {
-    this(channel, source, peer, violations, LeiosVoteTrace.OFF, line -> {});
+    // Read the allow-list HERE rather than from a cached static, so the wiring itself is
+    // testable: an earlier revision plumbed the trace through but left every call site on this
+    // constructor passing OFF, so the probe could never emit and the property that armed it was
+    // read by nothing. Parsing a short CSV per connection is free — connections are not hot.
+    this(
+        channel,
+        source,
+        peer,
+        violations,
+        LeiosVoteTrace.fromSystemProperty(),
+        line -> LOG.log(System.Logger.Level.INFO, line));
   }
 
   /** As above, with the serve-hop vote trace armed. */
