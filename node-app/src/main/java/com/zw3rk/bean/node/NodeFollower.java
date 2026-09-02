@@ -780,6 +780,7 @@ public final class NodeFollower {
                   networkMagic,
                   header,
                   rollForward.header().length); // bean.block.Noticed (live timeline)
+              com.zw3rk.bean.node.leios.LeiosIngestProbe.noticed(header); // off by default
               // PERF-1: flush the moment this header reaches the peer's advertised tip, not on the
               // NEXT reply. At the live edge there is no batching benefit, and deferring the fetch
               // to
@@ -1590,6 +1591,7 @@ public final class NodeFollower {
     ConwayBlockBody body = ConwayShapedBody.of(view, strictWireEnforce);
     // bean.block.Fetched (bytes received + integrity-checked)
     emitFetched(networkMagic, view, fetchedBytes);
+    com.zw3rk.bean.node.leios.LeiosIngestProbe.fetched(view.header()); // off by default
     return new DecodedBlock(view, body);
   }
 

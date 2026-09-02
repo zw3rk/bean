@@ -174,6 +174,7 @@ public final class LeiosVoteLedger
     String svcReason; // the service sweep's per-gate label (detail context)
     String collisionNote; // another RB announced at the same slot (fork/equivocation signal)
     boolean votePrecededAnnounce; // a peer vote was sighted BEFORE this announcement (the race)
+    long retroLateSlots = UNSET; // this announcement landed AFTER its UNKNOWN_RB row was written
     String tallyNote; // the sweep's network tally at deadline passage (NO_CLOSURE detail)
     String closureCheckNote; // the vote-time closure check's rendered outcome (onClosureCheck)
 
@@ -200,8 +201,13 @@ public final class LeiosVoteLedger
   /** announceSlot → rbHex — closure events arrive keyed by the announce slot (DemoPoint). */
   private final Map<Long, String> rbBySlot = new HashMap<>();
 
-  /** Unknown-RB rows already written (bounded dedup). */
-  private final LinkedHashSet<String> unknownRbSeen = new LinkedHashSet<>();
+  /**
+   * Unknown-RB rows already written: rbHex → the sighting slot the row recorded (bounded dedup).
+   * The slot is retained — not just membership — so a LATER announcement for the same RB can
+   * say how many slots late it was, which is exactly the {@link #UNKNOWN_RB_GRACE_SLOTS} value
+   * that would have cancelled the phantom. See {@link #retroResolved}.
+   */
+  private final LinkedHashMap<String, Long> unknownRbSeen = new LinkedHashMap<>();
 
   /**
    * rbHex → sighting slot ({@code UNSET} until a pulse stamps it) of a peer vote for an RB not
@@ -240,6 +246,18 @@ public final class LeiosVoteLedger
 
   private long closureChecksWouldRefuse;
 
+  /**
+   * <b>Retro-resolution</b> — announcements that arrived for an RB already written off as {@code
+   * UNKNOWN_RB}. Each one proves that row was not a follow gap at all but pure ingest lag, and its
+   * lateness (observation slot − sighting slot) is the grace that WOULD have cancelled it: the
+   * max is therefore the answer to "what grace value would have sufficed". Measurement only — the
+   * row is already on disk and is never rewritten.
+   */
+  private long retroResolved;
+
+  private long retroLateSlotsTotal;
+  private long retroLateSlotsMax;
+
   /** Production: append to the network-scoped {@code vote-ledger-<network>.csv}. */
   public LeiosVoteLedger(String network, LeiosParams params) {
     this(params, null, Clock.systemUTC(), network);
@@ -276,6 +294,20 @@ public final class LeiosVoteLedger
         // buffered sighting (no phantom UNKNOWN_RB row) and annotate the REAL row instead.
         row.votePrecededAnnounce = true;
       }
+      // Retro-resolution: the grace already expired and an UNKNOWN_RB row was written — this
+      // announcement proves it was ingest lag, not a follow gap. The row stays as written (it is
+      // already on disk); what we take is the measurement.
+      Long sighted = unknownRbSeen.get(rbHex);
+      if (sighted != null) {
+        retroResolved++;
+        row.votePrecededAnnounce = true;
+        if (sighted != UNSET && lastKnownSlot != UNSET) {
+          long late = lastKnownSlot - sighted;
+          row.retroLateSlots = late;
+          retroLateSlotsTotal += late;
+          retroLateSlotsMax = Math.max(retroLateSlotsMax, late);
+        }
+      }
       String prior = rbBySlot.putIfAbsent(announceSlot, rbHex);
       if (prior != null) {
         // Two RBs announcing at the same slot — a fork/equivocation signal worth surfacing.
@@ -311,7 +343,7 @@ public final class LeiosVoteLedger
   public void onUnknownRbVote(byte[] rbHash) {
     synchronized (lock) {
       String rbHex = HEX.formatHex(rbHash);
-      if (unknownRbSeen.contains(rbHex) || pendingByRb.containsKey(rbHex)) {
+      if (unknownRbSeen.containsKey(rbHex) || pendingByRb.containsKey(rbHex)) {
         return; // already ledgered, or the announcement IS known here — not a follow gap
       }
       if (finalizedRb.contains(rbHex)) {
@@ -338,11 +370,11 @@ public final class LeiosVoteLedger
    * sighting; deduped via {@code unknownRbSeen}. Callers hold {@code lock}.
    */
   private void writeUnknownRbRow(String rbHex, long seenSlot, String extraDetail) {
-    if (!unknownRbSeen.add(rbHex)) {
+    if (unknownRbSeen.putIfAbsent(rbHex, seenSlot) != null) {
       return; // already ledgered this follow gap
     }
     while (unknownRbSeen.size() > MAX_UNKNOWN_RB) {
-      Iterator<String> it = unknownRbSeen.iterator();
+      Iterator<Map.Entry<String, Long>> it = unknownRbSeen.entrySet().iterator();
       it.next();
       it.remove();
     }
@@ -538,6 +570,18 @@ public final class LeiosVoteLedger
       if (lateVotesForFinalizedRb > 0) {
         sb.append(" | late-votes-finalized=").append(lateVotesForFinalizedRb);
       }
+      if (retroResolved > 0) {
+        // How much of unknown-rb is pure ingest lag, and what grace would have sufficed. Rides the
+        // existing per-minute summary — never its own line (this log is already multi-gigabyte).
+        sb.append(" | retro-resolved-unknown-rb: n=")
+            .append(retroResolved)
+            .append(" late-slots avg=")
+            .append(
+                String.format(
+                    java.util.Locale.ROOT, "%.1f", (double) retroLateSlotsTotal / retroResolved))
+            .append(" max=")
+            .append(retroLateSlotsMax);
+      }
       return sb.toString();
     }
   }
@@ -695,6 +739,11 @@ public final class LeiosVoteLedger
     }
     if (row.votePrecededAnnounce) {
       detail.add("vote-preceded-announce"); // a peer vote was sighted before this announcement
+    }
+    if (row.retroLateSlots != UNSET) {
+      // The peer vote's UNKNOWN_RB row was ALREADY written when this announcement landed: that row
+      // is pure ingest lag, and this is the grace that would have cancelled it.
+      detail.add("retro-resolved-unknown-rb-after=" + row.retroLateSlots + "slots");
     }
     if (row.voted && !row.closureHeld) {
       detail.add("closure-unobserved-by-ledger"); // e.g. a self-forged EB mirrored pre-announce

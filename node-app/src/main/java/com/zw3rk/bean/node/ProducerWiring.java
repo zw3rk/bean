@@ -1866,6 +1866,16 @@ final class ProducerWiring {
             Instant nextStart = forgeSlotClock.startOf(forgeSlotClock.slotAt(now) + 1);
             return Duration.between(now, nextStart).toMillis();
           });
+      // The Leios ingest latency probe — OFF unless -Dcardano.bean.leios.probe.ingest /
+      // .unknownRb say otherwise. It answers WHERE the [announce+3, announce+7] vote window goes;
+      // see LeiosIngestProbe for the stage semantics (and what they cannot tell you).
+      com.zw3rk.bean.node.leios.LeiosIngestProbe probe =
+          com.zw3rk.bean.node.leios.LeiosIngestProbe.fromProperties(
+              forgeSlotClock, System::getProperty);
+      if (probe != null) {
+        com.zw3rk.bean.node.leios.LeiosIngestProbe.install(probe);
+        LOG.log(System.Logger.Level.INFO, probe.legendLine());
+      }
     }
     // WP6: the from-genesis producer's packing limits come from the shelley-genesis scalars when
     // no served-pparams CBOR exists (the respin announcing RB carries a FULL normal body).

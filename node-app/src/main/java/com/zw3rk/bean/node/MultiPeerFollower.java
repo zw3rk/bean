@@ -4235,6 +4235,7 @@ public final class MultiPeerFollower {
           LeiosAnnouncementBlockSink.observeHeader(
               leiosAnnouncementSink.get(), header.slot(), header.headerHash(), header.rawHeader());
         }
+        com.zw3rk.bean.node.leios.LeiosIngestProbe.noticed(header); // off by default
         // Flush a full run during bulk catch-up (one batched fetch); but when this header has
         // reached the peer's reported tip, flush NOW so we track the live edge block-by-block.
         // (requestNext absorbs AwaitReply internally, so the peer's tip in RollForward is the only
@@ -5091,6 +5092,7 @@ public final class MultiPeerFollower {
             String.format("SHORT fetch — got %d/%d bodies", bodies.size(), headers.size()));
         return Optional.empty(); // short/failed/timed-out fetch — leave the chain, retry next tick
       }
+      com.zw3rk.bean.node.leios.LeiosIngestProbe.fetched(headers); // off by default
       List<ReorgCoordinator.ForkBlock> out = new ArrayList<>(headers.size());
       for (int i = 0; i < headers.size(); i++) {
         BlockHeader h = headers.get(i);
