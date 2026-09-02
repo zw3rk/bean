@@ -911,3 +911,47 @@ measurement.
 The next roll-call, entirely post-disarm, is the comparison: if turnout recovers
 toward 9–11% the split is implicated; if it stays at 3% the regression is the
 epoch-104 regime and the split is exonerated.
+
+---
+
+## DECISIVE: every certificate contains an exact PREFIX of our cast order (2026-09-02T02:40Z)
+
+Verified per-certificate over all 37 epoch-103 certificates, against the cast
+order `(5, 4, 49, 37, 36, 48)` observed in 141/141 batches:
+
+```
+certs: 37
+EXACT PREFIX of cast order : 37/37
+violations                 : 0
+per-position counts        : [29, 20, 12, 10, 7, 6]
+predicted by prefix model  : [29, 20, 12, 10, 7, 6]
+```
+
+**Zero violations.** Every certificate that contains any of our seats contains an
+unbroken run from the FRONT of the publication order — never a gap, never an
+out-of-order subset, across 37 independent certificates.
+
+### What this eliminates
+
+Every *independent* per-seat mechanism. Per-pool BLS keys, seat resolution,
+σ-drift recovery, dedup, stake weight — none can produce a strict prefix 37
+times out of 37. What remains is an **order-preserving suffix truncation**
+between this bean's publication and certificate assembly.
+
+It also retires the earlier framing of the gradient
+(78.4/54.1/32.4/27.0/18.9/16.2) as six per-seat rates. It is one truncation
+process, and those six numbers are its survival curve.
+
+### Note on magnitude
+
+The per-position counts are contaminated by stage one: certificates for RBs this
+bean never voted on contribute 0/6 to every seat, so position 1's 78.4% is
+approximately "fraction of certified RBs bean cast on at all", not a diffusion
+loss rate. The pure positional loss GIVEN a cast is the normalized curve
+(~100/69/41/34/24/21). The prefix STRUCTURE is unaffected by this.
+
+### Relay tier is argued against, not for
+
+The bean relay tier's loss modes — drop-oldest ring eviction, lag fast-forward —
+cut PREFIXES, i.e. the wrong end. A suffix cut points at a chunked reply
+boundary or the certifier's tau-close, not at relay buffering.
