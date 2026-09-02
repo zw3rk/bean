@@ -2051,6 +2051,15 @@ public final class LeiosProducerService {
             params.tauDen(),
             state.localPools().size(),
             params.sizeEbTx()));
+    // Republish our seats to the vote trace. Seats ROTATE at every boundary, so a hand-maintained
+    // allow-list goes stale silently — and a union across epochs is worse than an incomplete one,
+    // because a seat we used to hold now belongs to another pool and its votes get mixed into our
+    // data. Doing it here means the trace follows a boundary with no flag edit and no redeploy.
+    java.util.Set<Integer> ownSeats = new java.util.HashSet<>();
+    for (LocalPool p : state.localPools()) {
+      state.committee().voterId(p.poolId()).ifPresent(ownSeats::add);
+    }
+    com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteTrace.registerOwnSeats(ownSeats);
     // WP12: the FULL seat map, once per refresh — voter_ids are positional, so any divergence
     // from the network's committee (an unseated pool shifts every seat above it and no vote
     // verifies in either direction) must be directly diagnosable from the log, seat by seat.

@@ -74,6 +74,34 @@ final class LeiosVoteTraceTest {
 
   @Test
   @Timeout(30)
+  void ownFollowsTheSeatsTheProducerActuallyHolds() {
+    // A hand-maintained seat list goes stale at every epoch boundary: seats rotate (105 had 35,
+    // 106 had 36, 107 has 36/40/48) and a union across epochs is worse than incomplete -- it
+    // silently traces seats that now belong to OTHER pools, mixing foreign votes into our data.
+    LeiosVoteTrace own = LeiosVoteTrace.forSeats("own");
+    LeiosVoteTrace.registerOwnSeats(java.util.Set.of(4, 5, 36, 40, 48, 49));
+    assertTrue(own.enabled());
+    assertTrue(own.traces(40) && own.traces(48), "this epoch's seats are traced");
+    assertFalse(own.traces(35), "last epoch's seat now belongs to someone else");
+
+    // and it FOLLOWS a boundary without redeploying or editing a flag
+    LeiosVoteTrace.registerOwnSeats(java.util.Set.of(4, 5, 37, 41, 50, 51));
+    assertTrue(own.traces(37) && own.traces(51), "the new epoch's seats");
+    assertFalse(own.traces(40), "the previous epoch's seat is dropped");
+    LeiosVoteTrace.registerOwnSeats(java.util.Set.of());
+  }
+
+  @Test
+  @Timeout(30)
+  void ownIsDisabledUntilTheProducerRegistersSeats() {
+    LeiosVoteTrace.registerOwnSeats(java.util.Set.of());
+    LeiosVoteTrace own = LeiosVoteTrace.forSeats("own");
+    assertFalse(own.enabled(), "no seats registered yet => nothing traced, not everything");
+    assertFalse(own.traces(4));
+  }
+
+  @Test
+  @Timeout(30)
   void offByDefaultSoProductionPaysNothing() {
     LeiosVoteTrace trace = LeiosVoteTrace.forSeats("");
     assertFalse(trace.enabled(), "no traced seats configured => disabled");

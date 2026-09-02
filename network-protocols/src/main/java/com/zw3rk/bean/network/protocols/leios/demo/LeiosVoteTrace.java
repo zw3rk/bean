@@ -50,10 +50,35 @@ public final class LeiosVoteTrace {
   /** Disabled instance: {@link #enabled()} is false and no record is ever built. */
   public static final LeiosVoteTrace OFF = new LeiosVoteTrace(Set.of());
 
+  /**
+   * The seats this bean currently holds, republished by the producer at every committee refresh.
+   *
+   * <p>Seats ROTATE at each epoch boundary, so a hand-maintained list goes stale silently — and a
+   * union across epochs is worse than an incomplete one, because seats we used to hold now belong
+   * to other pools and their votes get mixed into our trace. {@code seats=own} follows the real
+   * set instead.
+   */
+  private static volatile Set<Integer> ownSeats = Set.of();
+
+  /** Republish the seats this bean holds; called from the producer's committee refresh. */
+  public static void registerOwnSeats(Set<Integer> seats) {
+    ownSeats = Set.copyOf(seats);
+  }
+
   private final Set<Integer> seats;
+  private final boolean followOwn;
 
   private LeiosVoteTrace(Set<Integer> seats) {
+    this(seats, false);
+  }
+
+  private LeiosVoteTrace(Set<Integer> seats, boolean followOwn) {
     this.seats = seats;
+    this.followOwn = followOwn;
+  }
+
+  private Set<Integer> effectiveSeats() {
+    return followOwn ? ownSeats : seats;
   }
 
   /**
@@ -63,6 +88,9 @@ public final class LeiosVoteTrace {
   public static LeiosVoteTrace forSeats(String csv) {
     if (csv == null || csv.isBlank()) {
       return OFF;
+    }
+    if ("own".equalsIgnoreCase(csv.trim())) {
+      return new LeiosVoteTrace(Set.of(), true); // follows registerOwnSeats across boundaries
     }
     Set<Integer> parsed =
         java.util.Arrays.stream(csv.split(","))
@@ -76,12 +104,12 @@ public final class LeiosVoteTrace {
 
   /** Whether any seat is traced. Callers must check this before building a record. */
   public boolean enabled() {
-    return !seats.isEmpty();
+    return !effectiveSeats().isEmpty();
   }
 
   /** Whether this seat is traced. Always false when disabled. */
   public boolean traces(int seat) {
-    return seats.contains(seat);
+    return effectiveSeats().contains(seat);
   }
 
   /**
