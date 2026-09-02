@@ -1855,7 +1855,17 @@ final class ProducerWiring {
     // cast=0). The upstream voter is slot-clock-driven, independent of forging (LeiosVoting.hs);
     // pulse the vote gate off the shared wall-clock slot until the producer stops.
     if (leios != null) {
-      leios.startVotePulse(() -> forgeSlotClock.currentSlot(Clock.systemUTC()), running);
+      // Align the vote pulse to the slot boundary the vote window opens on. Without this the gate
+      // is evaluated at an arbitrary phase and ~125ms is given away on every vote (measured p50 was
+      // 149ms), which is a large fraction of a race that certificates settle in well under a second.
+      leios.startVotePulse(
+          () -> forgeSlotClock.currentSlot(Clock.systemUTC()),
+          running,
+          () -> {
+            Instant now = Instant.now();
+            Instant nextStart = forgeSlotClock.startOf(forgeSlotClock.slotAt(now) + 1);
+            return Duration.between(now, nextStart).toMillis();
+          });
     }
     // WP6: the from-genesis producer's packing limits come from the shelley-genesis scalars when
     // no served-pparams CBOR exists (the respin announcing RB carries a FULL normal body).

@@ -640,7 +640,35 @@ public final class LeiosProducerService {
   private static final long CONTEXT_RETENTION_SLOTS = 600;
 
   /** Vote-pulse poll period — well under the 1-second live slot length. */
-  private static final long VOTE_PULSE_MILLIS = 250;
+  static final long VOTE_PULSE_MILLIS = 250;
+
+  /** Land this far AFTER a slot boundary — never before it, since voting early is not permitted. */
+  private static final long PULSE_BOUNDARY_EPSILON_MILLIS = 5;
+
+  /** Floor, so a boundary that is now or already past cannot turn the pulse into a busy loop. */
+  private static final long MIN_PULSE_SLEEP_MILLIS = 5;
+
+  /**
+   * How long the vote pulse should sleep given {@code millisToBoundary} until the next slot starts.
+   *
+   * <p>A certificate freezes the instant a node's verified weight first crosses tau, so inclusion is
+   * a sub-second arrival race. The vote window opens ON a slot boundary ({@code announce+3}), but a
+   * flat {@value #VOTE_PULSE_MILLIS} ms sleep evaluates the gate at an arbitrary phase — a uniform
+   * 0-{@value #VOTE_PULSE_MILLIS} ms delay, mean ~125 ms, given away on every vote. Measured cast
+   * offsets bear that out: p50 149 ms, essentially all quantization rather than network or closure
+   * cost.
+   *
+   * <p>The sleep is still capped at the old cadence, so behaviour away from a boundary is unchanged
+   * and the pulse can never become slower; only the last hop before a boundary is shortened to land
+   * just after it.
+   */
+  static long pulseSleepMillis(long millisToBoundary) {
+    if (millisToBoundary <= 0) {
+      return MIN_PULSE_SLEEP_MILLIS; // boundary is now or past: re-evaluate promptly
+    }
+    long aligned = millisToBoundary + PULSE_BOUNDARY_EPSILON_MILLIS;
+    return Math.max(MIN_PULSE_SLEEP_MILLIS, Math.min(VOTE_PULSE_MILLIS, aligned));
+  }
 
   /**
    * WP14: a missed window classified more than this many slots after its deadline is catch-up
@@ -2321,6 +2349,18 @@ public final class LeiosProducerService {
    */
   public void startVotePulse(
       java.util.function.LongSupplier currentSlot, java.util.function.BooleanSupplier running) {
+    // No boundary source: keep the historic flat cadence exactly.
+    startVotePulse(currentSlot, running, () -> VOTE_PULSE_MILLIS);
+  }
+
+  /**
+   * As above, with {@code millisToNextSlotBoundary} so the pulse can land just after a slot starts
+   * instead of at an arbitrary phase. See {@link #pulseSleepMillis}.
+   */
+  public void startVotePulse(
+      java.util.function.LongSupplier currentSlot,
+      java.util.function.BooleanSupplier running,
+      java.util.function.LongSupplier millisToNextSlotBoundary) {
     if (!votePulseStarted.compareAndSet(false, true)) {
       return; // already pulsing
     }
@@ -2359,7 +2399,13 @@ public final class LeiosProducerService {
                         "🗳 vote pulse tick failed (continuing): " + t);
                   }
                   try {
-                    Thread.sleep(VOTE_PULSE_MILLIS);
+                    long boundary;
+                    try {
+                      boundary = millisToNextSlotBoundary.getAsLong();
+                    } catch (RuntimeException noClock) {
+                      boundary = VOTE_PULSE_MILLIS; // never let the clock stop the pulse
+                    }
+                    Thread.sleep(pulseSleepMillis(boundary));
                   } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     return;
