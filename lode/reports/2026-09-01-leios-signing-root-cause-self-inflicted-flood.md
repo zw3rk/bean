@@ -1068,3 +1068,38 @@ counters for twelve hours while a per-RB CSV with the answer sat unread on the
 same host. Two of the three corrections above are things the status line
 actively misled on. Prefer the per-event record; if one does not exist, that is
 the instrument to build first.
+
+### (b) answered live: CONFIRMED_HELD dominates, no fix to make (2026-09-02T04:10Z)
+
+First 15 minutes of the instrumented bundle (`5578f1a01`):
+
+```
+r1Decline     = CONFIRMED_HELD:8, TTL_MIN_TRIPPED:1
+confirmedHeld = 0, 60, 3, 20, 10   (routinely non-zero)
+noopVerdicts  = 17    shadowDiv = 0    shadowClockDiv = 0
+```
+
+**`SPENT_NULL` never fired.** The leading suspect from the analysis — that a null
+spent-set was freezing the detector — is refuted. `CONFIRMED_HELD` dominates,
+which is exactly what the original R7 javadoc asserted.
+
+**The analysis's contradiction argument was itself wrong.** It read
+`kept=10000 dropped=0` as implying `ids ∩ held = ∅`. But `kept`/`dropped`
+describe the REVALIDATION pass — survivors kept versus survivors dropped — and
+the removal loop runs BEFORE it. `dropped=0` means no survivor was dropped; it
+says nothing about how many confirmed ids were removed. `confirmedHeld` was
+added precisely to settle this and settles it against the analysis: blocks do
+confirm held transactions, frequently, up to 60 at a time.
+
+`noopVerdicts=17` also shows R1 firing rather than frozen at 8 — that freeze was
+a property of the earlier bundle's conditions, not a standing defect.
+
+**Both decision-tree branches now close.** `CONFIRMED_HELD` dominant means, per
+the plan, "R1 is structurally inapplicable here; do not widen it — (a) is the
+fix" — and (a) was refuted by the vote ledger an hour earlier. Item (b) is
+complete with no fix to make, which is the correct outcome for a diagnostic.
+
+Worth recording as a pattern: two independent analyses (mine, then the agent's)
+each built a confident causal story on a counter whose meaning they had not
+checked. The cheap counter that names the branch settled both in fifteen
+minutes.
