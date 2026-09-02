@@ -648,6 +648,64 @@ public final class LeiosProducerService {
    */
   static final long FRESH_SKIP_HORIZON_SLOTS = 60;
 
+  /**
+   * Publish this bean's own votes as ONE batch per vote instead of one batch for all of them
+   * ({@code -Dcardano.bean.leios.vote.splitBatches}). Default OFF — today's behaviour byte-for-byte.
+   *
+   * <p><b>Why the experiment exists.</b> On 2026-09-01 this bean's six seats signed at 78.4 / 54.1 /
+   * 32.4 / 27.0 / 18.9 / 16.2 percent of epoch-103 certificates — strictly monotone in the order the
+   * votes are cast (rank correlation −1.0 over 141 batches, every one of them complete and in the
+   * same order). It is position, not stake: the cast order is not weight order, and the seat with
+   * the MOST stake of the six sits second and signs 24 points below the seat ahead of it.
+   *
+   * <p><b>What it is expected to show — and the honest prediction is "nothing".</b> Every per-batch
+   * cap has been ruled out: {@code LeiosRelayStore.publishOwnVotes} appends the whole list
+   * atomically with no bound, six votes are ~840 bytes against a 131072-byte relay carry budget, and
+   * neither {@code LeiosVoteTally.offer} nor {@code EbCertifier.offer} refuses a post-quorum vote.
+   * What DOES close is {@code certificate()}, which finalizes when quorum is reached, so a vote
+   * verified after that moment is simply absent. Splitting the batch does not get any vote verified
+   * earlier — it adds message overhead — so it should NOT move the gradient. It is worth running
+   * precisely because it is cheap and falsifiable: if the gradient flattens, the cause is per-batch
+   * handling somewhere not yet found, and every conclusion above is wrong.
+   */
+  private volatile boolean splitVoteBatches =
+      Boolean.getBoolean("cardano.bean.leios.vote.splitBatches");
+
+  /** Arm/disarm the batch-split experiment at runtime (tests/ops). */
+  void setSplitVoteBatches(boolean enabled) {
+    this.splitVoteBatches = enabled;
+  }
+
+  /**
+   * Per-seat count of this bean's own votes that reached its own tally BEFORE / AFTER its own
+   * certificate for that RB was finalized. A vote in the "after" bucket is valid, correctly signed,
+   * and absent from the certificate — the loss the batch-position gradient describes, measured on
+   * the one node we can observe rather than inferred from a peer's bitfield.
+   */
+  private final Map<Integer, AtomicLong> ownVotesBeforeOwnCert = new ConcurrentHashMap<>();
+
+  private final Map<Integer, AtomicLong> ownVotesAfterOwnCert = new ConcurrentHashMap<>();
+
+  /** Per-seat own-vote placement relative to our own certificate close, for the status line. */
+  String ownVotePlacement() {
+    java.util.TreeSet<Integer> seats = new java.util.TreeSet<>();
+    seats.addAll(ownVotesBeforeOwnCert.keySet());
+    seats.addAll(ownVotesAfterOwnCert.keySet());
+    if (seats.isEmpty()) {
+      return "none-yet";
+    }
+    StringBuilder sb = new StringBuilder();
+    for (int seat : seats) {
+      long before = ownVotesBeforeOwnCert.getOrDefault(seat, new AtomicLong()).get();
+      long after = ownVotesAfterOwnCert.getOrDefault(seat, new AtomicLong()).get();
+      if (sb.length() > 0) {
+        sb.append(' ');
+      }
+      sb.append(seat).append(':').append(before).append('/').append(before + after);
+    }
+    return sb.toString();
+  }
+
   /** WP14: the periodic 🌿 status cadence — the line used to print only on committee refresh. */
   static final long STATUS_LOG_EVERY_MILLIS = 60_000;
 
@@ -1095,7 +1153,15 @@ public final class LeiosProducerService {
       if (gen.state().generation() != reservedGeneration) {
         return OwnApply.SUPERSEDED;
       }
-      return new OwnApply(true, finalizeIfQuorum(gen.tally().offerOwn(vote)));
+      // BATCH-POSITION instrumentation. The certificate is finalized the moment the tally reaches
+      // quorum (finalizeIfQuorum), and every vote applied after that is absent from it — the only
+      // surviving explanation for our seats' signing rate being strictly monotone in cast position
+      // (78.4/54.1/32.4/27.0/18.9/16.2, rank correlation −1.0 over 141 complete batches). Report
+      // whether this bean's OWN vote reached its own tally after its own certificate had already
+      // closed; the caller records it per seat. That is the mechanism reproduced locally, on the
+      // one node we can observe. RbContext is static, so the counters live on the service.
+      boolean afterCert = gen.certificate() != null;
+      return new OwnApply(true, finalizeIfQuorum(gen.tally().offerOwn(vote)), afterCert);
     }
 
     /**
@@ -1110,8 +1176,12 @@ public final class LeiosProducerService {
      * The outcome of applying a reserved own vote: whether its generation is still the one in force
      * (a {@code false} disowns the batch), and whether it newly finalized a certificate.
      */
-    record OwnApply(boolean current, boolean newQuorum) {
-      static final OwnApply SUPERSEDED = new OwnApply(false, false);
+    /**
+     * @param afterCert this vote reached the tally AFTER the certificate had already been
+     *     finalized, so it cannot appear in that certificate's bitfield however valid it is.
+     */
+    record OwnApply(boolean current, boolean newQuorum, boolean afterCert) {
+      static final OwnApply SUPERSEDED = new OwnApply(false, false, false);
     }
 
     /**
@@ -2862,7 +2932,20 @@ public final class LeiosProducerService {
       // Diffuse over the demo wire (one MsgLeiosVotes batch) and apply the batch to our own tally
       // AT ITS PUBLISHED POSITION — see applyOwnVotes.
       long generation = reservedGeneration;
-      if (ds.publishOwnVotes(
+      if (splitVoteBatches && reserved.size() > 1) {
+        // The batch-position experiment: one published batch per vote. Each append is still an
+        // ordered node in the same log and each carries its own ordered delivery, so the tally
+        // still sees them at their published positions — the ordering contract applyOwnVotes
+        // depends on is per-batch, and a batch of one satisfies it trivially. Drain ownership is
+        // sticky: whichever append elected us keeps us the drainer for the remainder.
+        for (DemoLeiosNotify.Vote single : reserved) {
+          List<DemoLeiosNotify.Vote> one = List.of(single);
+          if (ds.publishOwnVotes(
+              one, notifyObserver -> applyOwnVotes(ctx, one, generation, notifyObserver))) {
+            drainOwed = ds;
+          }
+        }
+      } else if (ds.publishOwnVotes(
           reserved, notifyObserver -> applyOwnVotes(ctx, reserved, generation, notifyObserver))) {
         drainOwed = ds; // we are the log's drainer; the rest of it is drained below, unlocked
       }
@@ -2913,6 +2996,11 @@ public final class LeiosProducerService {
       for (DemoLeiosNotify.Vote vote : reserved) {
         RbContext.OwnApply outcome = ctx.applyOwnIfCurrent(vote, generation);
         current |= outcome.current();
+        if (outcome.current()) {
+          (outcome.afterCert() ? ownVotesAfterOwnCert : ownVotesBeforeOwnCert)
+              .computeIfAbsent(vote.voterId(), k -> new AtomicLong())
+              .incrementAndGet();
+        }
         if (outcome.newQuorum()) {
           long n = certsFinalized.incrementAndGet();
           LOG.log(
@@ -3179,7 +3267,8 @@ public final class LeiosProducerService {
             + " recovered=%d dropped-unrecoverable=%d invalid=%d |"
             + " certify: decisions=%d embeds=%d last-skip=%s |"
             + " vote-skips: tip-not-announcer=%d no-closure=%d window-missed=%d no-local-seat=%d"
-            + " expired-backlog=%d | pulse-age=%dms%s%s%s%s",
+            + " expired-backlog=%d | pulse-age=%dms"
+            + " | own-vote-in-cert(seat:before/total)=%s%s%s%s%s",
         ebsForged.get(),
         ebsReceived.get(),
         rbAnnounced.get(),
@@ -3201,6 +3290,10 @@ public final class LeiosProducerService {
         skipNoLocalSeat.get(),
         skipExpiredBacklog.get(),
         pulseAge,
+        // Per seat: how many of THIS bean's own votes reached its own tally before its own
+        // certificate closed, out of the total applied. A seat reading well under 1.0 is having
+        // valid votes land after the bitfield is already sealed.
+        ownVotePlacement(),
         // %s ARGUMENTS, never format-string splices. Both tails carry text this class did not
         // write — a Gate B reason is ValidationException.getMessage(), built at 74+ ledger sites
         // and able to carry transaction-derived content. Spliced into the format string, a single
