@@ -1,0 +1,137 @@
+{
+  "id": "PRA-23",
+  "title": "Opcert KES window is c0 <= kp and kp < c0 + MaxKESEvolutions (strict), evolution t = kp - c0",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos and Praos — identical arithmetic"
+  },
+  "relatedFindings": [
+    "PRA-24",
+    "PRA-25",
+    "PRA-40",
+    "MEM-28"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "ouroboros-consensus/.../Protocol/Praos.hs:634-640; identical at cardano-ledger/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/OCert.hs:86-97. Mainnet parameters from cardano-node/configuration/cardano/mainnet-shelley-genesis.json (slotsPerKESPeriod 129600, maxKESEvolutions 62).",
+    "verifiedAt": "2026-09-03",
+    "note": "Every kp below is a plain integer division and was evaluated exactly. What is read off the source is the pair of predicates and their order."
+  },
+  "checks": [
+    {
+      "order": 1,
+      "predicate": "c0 <= kp",
+      "failure": "KESBeforeStartOCERT c0 kp"
+    },
+    {
+      "order": 2,
+      "predicate": "kp < c0 + maxKESEvo",
+      "failure": "KESAfterEndOCERT kp c0 maxKESEvo",
+      "note": "STRICT less-than: the window is the half-open range [c0, c0 + maxKESEvo)"
+    },
+    {
+      "order": 3,
+      "definition": "t = if kp >= c0 then kp - c0 else 0",
+      "note": "the else branch exists only to avoid a Word underflow and is unreachable because check 1 already failed; it matters if the checks are reordered"
+    }
+  ],
+  "cases": [
+    {
+      "name": "last-valid-period",
+      "given": {
+        "slotsPerKESPeriod": 129600,
+        "maxKESEvo": 62,
+        "c0": 100,
+        "slot": 20995199
+      },
+      "expect": {
+        "kp": 161,
+        "verdict": "accept",
+        "t": 61
+      },
+      "discriminates": "The last slot of the last valid period. slot 20995199 div 129600 = 161, and 161 < 100 + 62. An implementation with an off-by-one in the end check rejects the final 129600 slots of every certificate's life — the operator sees blocks accepted for 61 periods and silently rejected for the 62nd."
+    },
+    {
+      "name": "first-expired-period",
+      "given": {
+        "slotsPerKESPeriod": 129600,
+        "maxKESEvo": 62,
+        "c0": 100,
+        "slot": 20995200
+      },
+      "expect": {
+        "kp": 162,
+        "error": "KESAfterEndOCERT",
+        "arguments": [
+          "KESPeriod 162",
+          "KESPeriod 100",
+          62
+        ]
+      },
+      "discriminates": "The decisive `<` versus `<=`. Using `<=` accepts an expired key for one whole period, which is 36 hours on mainnet."
+    },
+    {
+      "name": "before-the-start-period",
+      "given": {
+        "slotsPerKESPeriod": 129600,
+        "maxKESEvo": 62,
+        "c0": 100,
+        "slot": 12831999
+      },
+      "expect": {
+        "kp": 99,
+        "error": "KESBeforeStartOCERT",
+        "arguments": [
+          "KESPeriod 100",
+          "KESPeriod 99"
+        ],
+        "arithmetic": "129600 * 99 = 12830400 <= 12831999 < 12960000"
+      },
+      "discriminates": "The corrected slot. 12831999 is period 99, not 98. It is the LAST slot before the certificate becomes valid, so it is the tightest possible before-start case."
+    },
+    {
+      "name": "two-periods-before-the-start",
+      "given": {
+        "slotsPerKESPeriod": 129600,
+        "maxKESEvo": 62,
+        "c0": 100,
+        "slot": 12830399
+      },
+      "expect": {
+        "kp": 98,
+        "error": "KESBeforeStartOCERT",
+        "arguments": [
+          "KESPeriod 100",
+          "KESPeriod 98"
+        ]
+      },
+      "discriminates": "A second before-start point one period lower, so an implementation cannot pass the previous case with an off-by-one that happens to land on 99."
+    },
+    {
+      "name": "maxKESEvo-is-not-totalPeriodsKES",
+      "given": {
+        "maxKESEvolutions": 62,
+        "totalPeriodsKES_Sum6": 64
+      },
+      "expect": {
+        "windowUsedByTheProtocol": 62,
+        "schemeCapacity": 64,
+        "note": "the protocol window is deliberately narrower than what the KES scheme can do"
+      },
+      "discriminates": "Using the scheme's 64 instead of the genesis parameter's 62 accepts blocks for two extra periods (three days on mainnet) that the rest of the network rejects."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The period arithmetic is exact; the predicates and their order are read off Praos.hs:634-640. Confirm with the committed mutation harness MutateKESPeriod / MutateKESPeriodBefore (ouroboros-consensus/.../unstable-protocol-testlib/Test/Ouroboros/Consensus/Protocol/Praos/Header.hs:177-201, 493-507)."
+}

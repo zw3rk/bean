@@ -1,0 +1,156 @@
+{
+  "id": "ADR-06",
+  "title": "Strict pointer decoding (decodePtr, decoder version >= 9) bounds by TOTAL VALUE but still accepts overlong non-minimal encodings — only an extra continuation group is a hard failure",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      9,
+      12
+    ],
+    "note": "Decoder version >= 9 only. Below 9 the lenient decoder runs instead and neither check exists (ADR-04, ADR-48)."
+  },
+  "behaviour": {
+    "word16": "decodeVariableLengthWord16 (Address.hs:832-850) allows at most 3 groups. Only after the third group does it check `bufUnsafeIndex buf off0 .&. 0b11111100 == 0b10000000` — the FIRST byte must have its continuation bit set and only its low 2 data bits may be non-zero, bounding the value to 2 + 7 + 7 = 16 bits. A fourth group fails with 'too many bytes.'",
+    "word32": "decodeVariableLengthWord32 (Address.hs:852-872) allows at most 5 groups, with the analogous first-byte check `.&. 0b11110000 == 0b10000000` giving 4 + 7*4 = 32 bits. A sixth group fails with 'too many bytes.'",
+    "minimalityIsNeverChecked": "the first-byte check runs ONLY when the maximum group count is reached, and it inspects bit patterns, not whether earlier groups were necessary. So 80 80 02 for txIx = 2 is accepted: the first byte 0x80 masked with 0xFC is 0x80, which is exactly what the check requires.",
+    "twoDistinctFailures": "'too many bytes.' (group count) and 'More than 16bits/32bits was supplied' (value range) are different errors reached by different inputs."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:832-850 — decodeVariableLengthWord16",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:852-872 — decodeVariableLengthWord32",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:769-778 — decodePtr, which wires slot to Word32 and txIx/certIx to Word16"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "Each expected verdict was obtained by evaluating the quoted mask arithmetic on the stated first byte. The byte strings were produced with the encoder of ADR-05 and, for the overlong forms, by prefixing 0x80 continuation groups."
+  },
+  "cases": [
+    {
+      "name": "an-overlong-but-in-range-txIx-must-be-ACCEPTED",
+      "given": {
+        "field": "TxIx",
+        "bytes": "808002",
+        "groups": [
+          0,
+          0,
+          2
+        ],
+        "minimalForm": "02",
+        "decoderVersions": [
+          9,
+          12
+        ]
+      },
+      "expect": {
+        "decode": "accepted",
+        "value": 2,
+        "maskCheck": "first byte 0x80; 0x80 .&. 0xFC = 0x80, which equals the required 0b10000000, so the range check passes",
+        "notExpected": [
+          "rejection for non-minimality",
+          "rejection as 'More than 16bits was supplied'"
+        ]
+      },
+      "discriminates": "The malformed input that must be accepted even in the strictest tier. Requiring canonical/minimal varints is a reasonable design choice for a 'strict' mode and it is WRONG here: post-Conway the reference still accepts leading zero groups up to the group limit. An implementation that adds minimality checking over-rejects and diverges on a live Conway block."
+    },
+    {
+      "name": "a-fourth-group-on-a-16-bit-field-must-be-REJECTED",
+      "given": {
+        "field": "TxIx",
+        "bytes": "80808002",
+        "groups": [
+          0,
+          0,
+          0,
+          2
+        ],
+        "decoderVersions": [
+          9,
+          12
+        ]
+      },
+      "expect": {
+        "decode": "rejected",
+        "error": "Decoding TxIx: too many bytes.",
+        "notTheOtherError": "NOT 'More than 16bits was supplied' — the group-count continuation fires first"
+      },
+      "discriminates": "One extra 0x80 relative to case 1, opposite verdict. Also pins WHICH error: an implementation that reports a range violation here has conflated the two checks, and will then also mis-report case 4."
+    },
+    {
+      "name": "the-16-bit-value-boundary",
+      "given": {
+        "field": "TxIx",
+        "accepted": {
+          "bytes": "83ff7f",
+          "value": 65535
+        },
+        "rejected": {
+          "bytes": "848000",
+          "value": 65536
+        },
+        "decoderVersions": [
+          9,
+          12
+        ]
+      },
+      "expect": {
+        "65535": "accepted — first byte 0x83, 0x83 .&. 0xFC = 0x80",
+        "65536": "rejected with 'Decoding TxIx: More than 16bits was supplied' — first byte 0x84, 0x84 .&. 0xFC = 0x84"
+      },
+      "discriminates": "Both inputs are exactly 3 groups, so the group-count check passes for both and only the first-byte mask separates them. An implementation that decodes all three groups and then range-checks the accumulated value gets the same answers here but a different one for case 1's overlong form, because its accumulated value is in range there too — the reference's check is on the FIRST BYTE's bit pattern, not on the total."
+    },
+    {
+      "name": "the-32-bit-slot-boundary-and-group-limit",
+      "given": {
+        "field": "SlotNo",
+        "decoderVersions": [
+          9,
+          12
+        ],
+        "inputs": {
+          "max Word32": "8fffffff7f",
+          "2^32": "9080808000",
+          "six groups": "808080808005"
+        }
+      },
+      "expect": {
+        "8fffffff7f": "accepted, value 4294967295 — first byte 0x8f, 0x8f .&. 0xF0 = 0x80",
+        "9080808000": "rejected with 'Decoding SlotNo: More than 32bits was supplied' — first byte 0x90, 0x90 .&. 0xF0 = 0x90",
+        "808080808005": "rejected with 'Decoding SlotNo: too many bytes.' — a sixth group"
+      },
+      "discriminates": "The slot field uses a different width and a different mask from txIx and certIx, so an implementation that shares one varint routine across all three fields passes the Word16 cases and fails here. Note the mask is 0xF0 for Word32 and 0xFC for Word16."
+    },
+    {
+      "name": "an-overlong-pointer-address-decodes-and-is-then-re-canonicalised",
+      "given": {
+        "addressBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4810080800203",
+        "addressByteLength": 35,
+        "layout": {
+          "slot": "8100 -> 128",
+          "txIx": "808002 -> 2, overlong",
+          "certIx": "03 -> 3"
+        },
+        "decoderVersions": [
+          9,
+          12
+        ]
+      },
+      "expect": {
+        "decode": "accepted",
+        "addr": "Addr Testnet (KeyHashObj 8a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4) (StakeRefPtr (Ptr (SlotNo32 128) (TxIx 2) (CertIx 3)))",
+        "compactAddrBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d481000203",
+        "compactAddrByteLength": 33,
+        "note": "the stored CompactAddr carries the MINIMAL 02, not the wire's 808002 — see ADR-09"
+      },
+      "discriminates": "Joins this finding to ADR-09: the overlong bytes are accepted and then discarded. An implementation that accepts the overlong form but caches the original slice produces a 35-byte CompactAddr where the reference stores 33, so its UTxO entries differ byte-for-byte from a reference snapshot."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "No repository test exercises an overlong-but-valid pointer encoding; the catalogue says so explicitly. Every verdict here is the quoted mask arithmetic evaluated on the stated first byte, which is mechanical but unrun. Close it with `cd ../cardano-ledger && nix develop -c cabal repl cardano-ledger-core` and evaluate `evalStateT (decodePtr (B16.decodeLenient \"...\")) 0` for each byte string, and `decodeFull' (natVersion @9)` for case 5."
+}

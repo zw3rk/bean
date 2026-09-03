@@ -1,0 +1,108 @@
+{
+  "id": "ADR-05",
+  "title": "Pointer varint encoding is base-128, MSB-continuation, MOST-significant group FIRST — the opposite group order to LEB128",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Pointer (StakeRefPtr) addresses only. This encoding is NOT CBOR and appears nowhere else in the protocol; the Ptr codec used in ledger STATE is three ordinary CBOR uints instead (ADR-52)."
+  },
+  "behaviour": {
+    "encode": "word64ToWord7s = reverse . go, where go peels the LOW 7 bits first and recurses on shiftR n 7; reversing puts the MOST significant group first. putWord7s sets the 0x80 continuation bit on every group except the LAST (Address.hs:359-373).",
+    "decode": "decode7BitVarLength reads one byte; if bit 7 is set it recurses with acc `shiftL` 7 .|. (b .&. 0x7f); otherwise that byte is the last group (Address.hs:808-826).",
+    "fieldOrder": "putPtr writes slot, then txIx, then certIx, each as its own independent varint (Address.hs:347-351). The three fields are not length-prefixed and not separated.",
+    "contrastWithLEB128": "LEB128 puts the LEAST significant group first. The continuation-bit convention is the same, so values below 128 encode IDENTICALLY in both schemes — which hides the bug from any test that only uses small pointers."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": [
+      "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:54,123-126 — the committed golden `ptrHex = \"81000203\"` for Ptr (SlotNo32 128) (TxIx 2) (CertIx 3), tested in isolation via putPtr",
+      "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:75-84,142-146,157-161 — the same ptr embedded in full pointer addresses (headers 40, 50, 41)",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:359-373 — the encoder, quoted above"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "The golden fixes the scheme at value 128, the smallest value where the two group orders differ. Every other row of the table below was produced by running the quoted encoder definition: python3 -c \"def e(n):\\n g=[]\\n while True:\\n  g.append(n&0x7f); n>>=7\\n  if n==0: break\\n g.reverse()\\n return bytes(x|(0x80 if i<len(g)-1 else 0) for i,x in enumerate(g)).hex()\\nprint([(v,e(v)) for v in (0,127,128,300,16383,16384,65535,65536,2097152,4294967295)])\""
+  },
+  "cases": [
+    {
+      "name": "the-golden-pointer",
+      "given": {
+        "ptr": "Ptr (SlotNo32 128) (TxIx 2) (CertIx 3)",
+        "source": "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:123-126"
+      },
+      "expect": {
+        "cbor": "81000203",
+        "fields": {
+          "slot": "8100",
+          "txIx": "02",
+          "certIx": "03"
+        },
+        "reassembly": "0x81 has the continuation bit set and data bits 0000001; 0x00 is the final group with data bits 0000000; (1 << 7) | 0 = 128"
+      },
+      "discriminates": "The committed anchor. Note the total is 4 bytes for a 3-field pointer — an implementation that pads each field to a fixed width, or that length-prefixes them, produces a different address."
+    },
+    {
+      "name": "value-300-is-the-cheapest-LEB128-discriminator",
+      "given": {
+        "value": 300,
+        "field": "slot"
+      },
+      "expect": {
+        "cardanoVarint": "822c",
+        "leb128": "ac02",
+        "bytesDiffer": true,
+        "explanation": "300 = 0b10_0101100; groups most-significant-first are [2, 44] -> 0x82 0x2c. LEB128 emits [44, 2] -> 0xac 0x02."
+      },
+      "discriminates": "An off-the-shelf LEB128 routine — the obvious library to reach for — produces ac02 here and decodes 822c as 5634. Both directions are wrong and neither is visible for any value below 128, so a test suite that only uses small pointers passes with a completely wrong codec."
+    },
+    {
+      "name": "the-reference-encoding-table",
+      "given": {
+        "encoder": "putVariableLengthWord64"
+      },
+      "expect": {
+        "table": {
+          "0": "00",
+          "1": "01",
+          "2": "02",
+          "3": "03",
+          "127": "7f",
+          "128": "8100",
+          "300": "822c",
+          "16383": "ff7f",
+          "16384": "818000",
+          "65535": "83ff7f",
+          "65536": "848000",
+          "70000": "84a270",
+          "2097152": "81808000",
+          "4294967295": "8fffffff7f"
+        },
+        "note": "65535 is the largest Word16 and fits 3 groups; 4294967295 is the largest Word32 and fits 5 groups. 65536 and larger are still ENCODABLE — the strict decoder rejects them for the 16-bit fields (ADR-06), the lenient one clamps (ADR-08)."
+      },
+      "discriminates": "Covers every group-count boundary from 1 to 5. The 16383/16384 pair (ff7f -> 818000) is where a naive implementation that forgets to mask the continuation bit out of the data bits diverges."
+    },
+    {
+      "name": "zero-encodes-as-one-zero-byte",
+      "given": {
+        "ptr": "Ptr (SlotNo32 0) (TxIx 0) (CertIx 0)"
+      },
+      "expect": {
+        "cbor": "000000",
+        "byteLength": 3,
+        "fullAddress": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4000000",
+        "fullAddressLength": 32
+      },
+      "discriminates": "The degenerate Ptr that ADR-08's clamp produces, and therefore the pointer bytes that appear in the CompactAddr of every clamped historical address. An encoder whose loop emits nothing for zero produces an address 3 bytes short."
+    }
+  ],
+  "status": "VERIFIED"
+}

@@ -1,0 +1,94 @@
+{
+  "id": "PRA-15",
+  "title": "Candidate-nonce freeze predicate is slot + W < firstSlotNextEpoch (strict <)",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos UPDN and Praos reupdateChainDepState"
+  },
+  "relatedFindings": [
+    "PRA-12",
+    "PRA-14",
+    "PRA-16",
+    "PRA-48"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "ouroboros-consensus/.../Protocol/Praos.hs:506-521; cardano-ledger/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Updn.hs:64,69-75",
+    "verifiedAt": "2026-09-03"
+  },
+  "behaviour": {
+    "evolvingNonce": "updated on EVERY header, unconditionally: etaV' = etaV <> eta",
+    "candidateNonce": "etaC' = if slot +* Duration W < firstSlotNextEpoch then etaV' else etaC (unchanged)",
+    "firstSlotNextEpoch": "epochInfoFirst ei (currentEpoch + 1), computed from the HEADER's slot, not from the tick target",
+    "addition": "(+*) is plain Word64 addition (cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Slot.hs:59); it wraps rather than saturating on absurd inputs"
+  },
+  "cases": [
+    {
+      "name": "conway-last-updating-slot",
+      "given": {
+        "era": "conway",
+        "W": 172800,
+        "firstSlotNextEpoch": 432000,
+        "headerSlot": 259199
+      },
+      "expect": {
+        "sum": 431999,
+        "predicate": "431999 < 432000 is True",
+        "candidateNonce": "set to the new evolving nonce",
+        "evolvingNonce": "updated (always)"
+      },
+      "discriminates": "The last slot on the updating side."
+    },
+    {
+      "name": "conway-first-frozen-slot",
+      "given": {
+        "era": "conway",
+        "W": 172800,
+        "firstSlotNextEpoch": 432000,
+        "headerSlot": 259200
+      },
+      "expect": {
+        "sum": 432000,
+        "predicate": "432000 < 432000 is False",
+        "candidateNonce": "keeps its previous value",
+        "evolvingNonce": "still updated"
+      },
+      "discriminates": "The decisive pair. `<=` here folds one extra header into the epoch nonce. One header is enough to fork the chain permanently one epoch later, and the two implementations agree on every other header in the epoch, so the divergence appears out of nowhere at the boundary."
+    },
+    {
+      "name": "the-evolving-nonce-is-never-frozen",
+      "given": {
+        "era": "any",
+        "headerSlot": "any slot at or after the freeze point"
+      },
+      "expect": {
+        "evolvingNonce": "etaV <> eta, computed for every header including frozen ones",
+        "candidateNonce": "unchanged"
+      },
+      "discriminates": "Freezing both nonces is the natural misreading. The evolving nonce carries forward across the boundary and becomes the next epoch's candidate; freezing it stalls the randomness permanently."
+    },
+    {
+      "name": "the-epoch-comes-from-the-header-slot",
+      "given": {
+        "situation": "a header at slot s is applied while ticking to a later slot t in the next epoch"
+      },
+      "expect": {
+        "firstSlotNextEpoch": "derived from epochOf(s) + 1, not from epochOf(t)"
+      },
+      "discriminates": "Using the ticked slot moves firstSlotNextEpoch a whole epoch forward for the last headers of an epoch, so the candidate nonce keeps updating when it should be frozen."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Predicate and arithmetic are read directly off the two cited freeze sites, which are textually identical apart from the window field. Confirm by applying two Conway headers at slots 259199 and 259200 to the same PraosState and comparing praosStateCandidateNonce."
+}

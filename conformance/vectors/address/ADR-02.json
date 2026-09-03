@@ -1,0 +1,92 @@
+{
+  "id": "ADR-02",
+  "title": "Byron-address detection is an EXACT full-byte match to 0x82 (the CBOR array-of-2 header) — not a top-nibble pattern match",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "The Byron/Shelley disambiguation happens on every Addr decode in every era, before any leniency tier is chosen."
+  },
+  "behaviour": {
+    "definition": "headerByron = 0b10000010 (Address.hs:546-548) = 0x82 = 130; isByronAddress = (== headerByron) (Address.hs:550-552)",
+    "whyThatByte": "0x82 is literally CBOR's 'definite-length array, 2 elements' header, which is the outer shape of every Byron address [ #6.24(bytes .cbor ([addrRoot, addrAttributes, addrType])), crc32 ]. The discriminator is opportunistic, not a designed tag bit.",
+    "sourceCommentIsWrong": "the in-source comment reads `headerByron = 0b10000010 -- 0x80`; the hex annotation is wrong, 0b10000010 is 0x82. The surrounding prose ('which encodes as 130') is right."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": [
+      "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:167-185 — the bootstrapAddr golden, whose first byte is 82",
+      "cardano-ledger/libs/cardano-ledger-core/test/Test/Cardano/Ledger/AddressSpec.hs:198-204 — propDecompactErrors' mingleHeader, which for an AddrBootstrap flips EVERY header bit 0..7 and asserts the result fails to decode; flipping bit 0 gives 0x83, bit 1 gives 0x80, bit 2 gives 0x86, bit 7 gives 0x02",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:546-552"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "The accept case is the committed Shelley golden bootstrap address, whose CRC was independently recomputed here (0xB4AAD9A5, matching its trailing 1ab4aad9a5). The reject cases are the committed property test's bit flips written out; 0x80 and 0x83 are the two that a top-nibble matcher would misroute."
+  },
+  "cases": [
+    {
+      "name": "0x82-routes-to-the-byron-decoder",
+      "given": {
+        "addressBytes": "82d818582183581c4bf3c2ee56bfef278d65f7388c46efa12a1069698e474f77adf0cf6aa0001ab4aad9a5",
+        "addressByteLength": 43,
+        "source": "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:167-185"
+      },
+      "expect": {
+        "decode": "accepted",
+        "addr": "AddrBootstrap (BootstrapAddress (Address { addrRoot = 4bf3c2ee56bfef278d65f7388c46efa12a1069698e474f77adf0cf6a, addrAttributes = Attributes { aaVKDerivationPath = Nothing, aaNetworkMagic = NetworkMainOrStage }, addrType = ATVerKey }))",
+        "network": "Mainnet — the attributes map is a0, i.e. key 2 is absent (ADR-15)",
+        "crc": "0xB4AAD9A5 over the 33-byte inner tuple"
+      },
+      "discriminates": "The positive control, and the one shape whose whole buffer is handed to a CBOR decoder rather than parsed field by field."
+    },
+    {
+      "name": "0x80-and-0x81-and-0x83-must-be-rejected-not-routed-to-byron",
+      "given": {
+        "addresses": {
+          "0x80": "8001020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "0x81": "8101020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "0x83": "8301020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "0x8f": "8f01020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4"
+        },
+        "note": "all four have the top nibble 1000, which the CDDL comment documents as 'byron addresses'"
+      },
+      "expect": {
+        "decode": "rejected for all four",
+        "error": "Decoding Shelley Address: Invalid header. Unused bits are not suppose to be set",
+        "routedTo": "the Shelley branch, NOT the Byron branch",
+        "notExpected": [
+          "a Byron CBOR decode failure — a different error from a different code path",
+          "success, if a lenient Byron decoder happened to accept a differently-shaped outer array"
+        ]
+      },
+      "discriminates": "THE case of this vector. Implementing detection as 'top nibble == 1000' — which both the CDDL prose and the wrong 0x80 comment invite — misroutes these four into a Byron decode. The error class differs, and an implementation whose Byron decoder is itself lenient about the outer array length could even succeed, compounding the bug into an accepted address the reference refuses."
+    },
+    {
+      "name": "flipping-any-bit-of-a-byron-header-breaks-it",
+      "given": {
+        "base": "82d818582183581c4bf3c2ee56bfef278d65f7388c46efa12a1069698e474f77adf0cf6aa0001ab4aad9a5",
+        "flips": {
+          "bit0 -> 0x83": "83d818582183581c4bf3c2ee56bfef278d65f7388c46efa12a1069698e474f77adf0cf6aa0001ab4aad9a5",
+          "bit1 -> 0x80": "80d818582183581c4bf3c2ee56bfef278d65f7388c46efa12a1069698e474f77adf0cf6aa0001ab4aad9a5",
+          "bit2 -> 0x86": "86d818582183581c4bf3c2ee56bfef278d65f7388c46efa12a1069698e474f77adf0cf6aa0001ab4aad9a5",
+          "bit7 -> 0x02": "02d818582183581c4bf3c2ee56bfef278d65f7388c46efa12a1069698e474f77adf0cf6aa0001ab4aad9a5"
+        }
+      },
+      "expect": {
+        "decode": "rejected for all four",
+        "0x02": "routed to the Shelley branch and rejected by the bits-1-3 mask (ADR-01)",
+        "0x80, 0x83, 0x86": "routed to the Shelley branch because they are not exactly 0x82, and rejected because bit 7 is set"
+      },
+      "discriminates": "This is the committed property test made concrete. Note that no flip produces a Byron decode attempt — every one of them leaves the Byron branch entirely, which is only true because the test is equality on the whole byte."
+    }
+  ],
+  "status": "VERIFIED"
+}

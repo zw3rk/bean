@@ -27,9 +27,9 @@
       "utxo": 85
     },
     "byStatus": {
-      "GROUND_TRUTH_PENDING": 139,
-      "SPEC_ONLY": 611,
-      "VERIFIED": 107
+      "GROUND_TRUTH_PENDING": 151,
+      "SPEC_ONLY": 593,
+      "VERIFIED": 113
     },
     "byReview": {
       "CONFIRMED": 551,
@@ -12319,7 +12319,8 @@
       "consequence": "Accepting an address header the reference node rejects (e.g. 0x02, 0x04, 0x08) -> a reimplementation would accept a chain byte sequence a reference node would reject as an invalid block, or vice versa if the reimplementer instead rejects some of the 16 genuinely-valid headers.",
       "testVector": "0x00 || <28-byte keyhash> || <28-byte keyhash> must be ACCEPTED as Addr Testnet (KeyHashObj ...) (StakeRefBase (KeyHashObj ...)). 0x02 || <28-byte keyhash> || <28-byte keyhash> (same payload, header with bit1 set) must be REJECTED. Ground truth: eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:56-105 for the accept cases; the reject case is derivable directly from the headerNonShelleyBits mask.",
       "goldenData": "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:48-224 (concrete hex for every base/pointer/enterprise/reward/Byron combination, MockCrypto and real ShelleyCrypto keys)",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/address/ADR-01.json"
     },
     {
       "id": "ADR-02",
@@ -12343,7 +12344,8 @@
       "consequence": "Misrouted decode attempts for headers in 0x80-0x8F (minus 0x82) -> wrong error type or, worst case, a differently-lenient Byron-shaped decoder accepting bytes the reference correctly rejects.",
       "testVector": "0x81 || <27 more bytes> must be REJECTED (bit7 set, not exactly 0x82 -> caught by headerNonShelleyBits, \"Invalid header\"). 0x82 || <valid Byron CBOR body> must be routed to Byron decoding.",
       "goldenData": "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:167-185 (Byron-in-Shelley-context golden vector: \"82d818582183581c4bf3c2ee...a0001ab4aad9a5\", header byte 82 confirmed).",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/address/ADR-02.json"
     },
     {
       "id": "ADR-03",
@@ -12367,7 +12369,8 @@
       "consequence": "Chain-sync failure (rejecting historically-valid blocks) if the strict decoder is used for chain replay; or acceptance of malformed user/API input if the lenient decoder is used generically.",
       "testVector": "See ADR-04's overlong-pointer / trailing-garbage test vectors — the SAME malformed bytes must be REJECTED by decodeAddr but ACCEPTED by fromCborBothAddr/DecCBOR Addr when decoded under a pre-PV-7 protocol version context.",
       "goldenData": "cardano-ledger/libs/cardano-ledger-core/test/Test/Cardano/Ledger/AddressSpec.hs:105-106,172-178 (propValidateNewDeserialize compares decodeAddr against an \"old implementation\" reference decoder for round-trip agreement on well-formed addresses).",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/address/ADR-03.json"
     },
     {
       "id": "ADR-04",
@@ -12428,7 +12431,8 @@
       "consequence": "Wrong Ptr (slot/txIx/certIx) value decoded for any pointer address whose fields exceed 127 -> wrong stake-delegation resolution for that address -> wrong stake attribution.",
       "testVector": "Golden vector ptrHex = \"81000203\" for Ptr (SlotNo32 128) (TxIx 2) (CertIx 3) (eras/shelley/test-suite/.../Golden/Address.hs:123-126): slot=128 encodes as TWO bytes 81 00 (0x81 = continuation-bit-set + low-7-bits 0000001, then 0x00 = final byte, low-7-bits 0000000; reassembled: (0b0000001 << 7) | 0b0000000 = 128, correct); txIx=2 and certIx=3 each encode as a SINGLE byte (02, 03, no continuation bit, since both < 128).",
       "goldenData": "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:54,123-126,75-84,142-146,157-161 (ptr-in-isolation AND ptr-embedded-in-full-address golden vectors)",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/address/ADR-05.json"
     },
     {
       "id": "ADR-06",
@@ -12452,7 +12456,8 @@
       "consequence": "Rejecting a valid (if unusual) post-Conway pointer address that a reference node accepts -> block validation divergence (over-rejection).",
       "testVector": "Bytes 0x80 0x80 0x02 for a TxIx field, decoded strictly (PV>=9 context): must decode to TxIx 2 successfully (NOT rejected for being non-minimal). Bytes 0x80 0x80 0x80 0x02 (4 groups) for the same field: must be REJECTED with \"too many bytes.\"",
       "goldenData": "NONE located specifically testing the overlong-but-valid case; the general varint golden vectors are in ADR-05's citation.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-06.json"
     },
     {
       "id": "ADR-07",
@@ -12481,7 +12486,8 @@
       "consequence": "Wrong bit-width assumption -> either compile-time impossibility to match the reference's overflow/clamping behavior, or accepting pointer values the reference would reject/clamp -> wrong Ptr value -> wrong stake-delegation resolution.",
       "testVector": "A TxIx field value of 70000 (exceeds Word16 max 65535) encountered during LENIENT pointer decode (PV<9) must result in the ENTIRE Ptr being clamped to Ptr (SlotNo32 0) (TxIx 0) (CertIx 0) (see ADR-08), not a truncated/wrapped value like 70000 mod 65536 = 4464.",
       "goldenData": "NONE located with this exact overflow scenario; derivable directly from mkPtrNormalized's implementation (ADR-08).",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-07.json"
     },
     {
       "id": "ADR-08",
@@ -13135,7 +13141,8 @@
       "consequence": "A verifier that accepts small-order R/A, accepts a non-canonically-encoded A, or uses a cofactored equation will accept transaction witnesses, bootstrap witnesses, and operational certificates that every reference node rejects — the reimplementation follows a chain the network does not, on exactly the malleable/adversarial inputs an attacker controls.",
       "testVector": "Four rejection cases, each built from an otherwise-valid (A, M, sig = R ‖ S); all four must be REJECTED, and all four are accepted by at least one common stock verifier: 1. S >= L: replace S with S + L encoded little-endian in 32 bytes (possible whenever S < 2^255 − L). The naive equation [S]B − [h]A == R still holds, so an implementation that omits rule 1 accepts. 2. small-order R: set R to the identity encoding 0100000000000000000000000000000000000000000000000000000000000000, or any other entry of ge25519_has_small_order's blacklist (ed25519_ref10.c:1214). 3. small-order A: set the public key to the identity encoding above, or to ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff; a forged sig satisfying the equation exists for these, and RFC 8032-only verifiers accept it. 4. non-canonically-encoded A: a public key whose y coordinate is >= p = 2^255 − 19 (e.g. the encoding of y = p or y = p + 1 with the sign bit clear), which ge25519_is_canonical (ed25519_ref10.c:1197) rejects. Positive control: an ordinary valid signature must be ACCEPTED. Ground truth: the libsodium-profile expectations of the \"Taming the Many EdDSAs\" vector set (Chalkias, Efe, Weinberg); each vector's accept/reject must match crypto_sign_ed25519_verify_detached at rev dbb48cce.",
       "goldenData": "cardano-base/cardano-crypto-tests general DSIGN test suite (no small-order/malleability vectors located in either pass); the authoritative artefact is the C source itself at /nix/store/5w6fpxr52xi3a61zy334p6j2zh9ngjbp-source/src/libsodium/crypto_sign/ed25519/ref10/open.c.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-33.json"
     },
     {
       "id": "ADR-34",
@@ -15963,7 +15970,8 @@
       "consequence": "the candidate nonce freezes at the wrong slot ⇒ a different epoch nonce ⇒ total chain divergence one epoch later. Babbage folds 43 200 more slots (12 h) of headers into the epoch nonce than Conway does.",
       "testVector": "mainnet, epoch length 432000, epoch e first slot S, next epoch first slot S+432000. Last slot at which the candidate nonce is still updated: Shelley–Babbage S + 432000 - 129600 - 1 = S + 302399; Conway+ S + 432000 - 172800 - 1 = S + 259199. Concretely for epoch 208 (S = 4492800): 4795199 under 3k/f versus 4751999 under 4k/f. The RUPD start is unaffected by the era: the first pulse is always at S + 172801 (4665601 for epoch 208), and forced completion from S + 345601.",
       "goldenData": "NONE. ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-14.json"
     },
     {
       "id": "PRA-15",
@@ -15992,7 +16000,8 @@
       "consequence": "wrong epoch nonce ⇒ chain divergence.",
       "testVector": "mainnet Conway, firstSlotNextEpoch = 432000, W = 172800. Header at slot 259199 ⇒ candidate updated (259199+172800 = 431999 < 432000). Header at slot 259200 ⇒ candidate not updated (432000 < 432000 is false).",
       "goldenData": "NONE. ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-15.json"
     },
     {
       "id": "PRA-16",
@@ -16021,7 +16030,8 @@
       "consequence": "chain divergence at the second epoch boundary after genesis/hard fork.",
       "testVector": "with extraEntropy = NeutralNonce and ηh = NeutralNonce (the state right after the Byron→Shelley translation), the first epoch nonce TICKN produces is exactly the candidate nonce (x ⭒ NeutralNonce = x). That first TICKN new-epoch transition happens at the boundary into epoch 209, so the value to check against is epoch 209's nonce: it must equal the candidate nonce frozen during epoch 208. Epoch 208's own nonce is not produced by TICKN at all — it is the genesis-hash nonce installed by the Byron→Shelley translation (ol/.../Cardano/CanHardFork.hs:360-370, PRA-42).",
       "goldenData": "ol/ouroboros-consensus-cardano/golden/cardano/disk/ChainDepState_* (the TicknState / PraosState nonce fields are visible in the CBOR). ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-16.json"
     },
     {
       "id": "PRA-17",
@@ -16049,7 +16059,8 @@
       "consequence": "chain divergence at an epoch boundary.",
       "testVector": "apply header B whose prev_hash field is bb30a42c1e62f0afda5f0a4e8a562f7a13a24cea00ee81917b86b89e801314aa (from the committed golden Header_Shelley/Header_Babbage); the resulting labNonce must be Nonce bb30a42c1e62f0afda5f0a4e8a562f7a13a24cea00ee81917b86b89e801314aa (an unchanged cast, see PRA-30), not blake2b256 of the header B.",
       "goldenData": "ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_*. ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-17.json"
     },
     {
       "id": "PRA-18",
@@ -16072,7 +16083,8 @@
       "consequence": "wrong epoch nonce at the start of a fresh chain (affects testnets/devnets).",
       "testVector": "header body element 3 = CBOR f6 (null) ⇒ labNonce = NeutralNonce (CBOR 81 00). Compare against ChainDepState_* goldens which contain 8100 for neutral nonces.",
       "goldenData": "ol/ouroboros-consensus-cardano/golden/cardano/disk/ChainDepState_Babbage (contains 8100 8100 for two neutral-nonce fields). ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-18.json"
     },
     {
       "id": "PRA-19",
@@ -16110,7 +16122,8 @@
       "consequence": "chain divergence for the epoch(s) in which extra entropy was set.",
       "testVector": "ηc = a, ηh = b, ee = c ⇒ TPraos epoch nonce = blake2b256(blake2b256(a||b) || c). With a,b from PRA-12 and c = blake2b256(\"c\"), the result must equal blake2b256(43145816c4f1efa1c8bda6dc342028e63cec088c591dfebac0ef70b4825b3c71 || c).",
       "goldenData": "NONE. ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-19.json"
     },
     {
       "id": "PRA-20",
@@ -16133,7 +16146,8 @@
       "consequence": "every opcert signature fails ⇒ InvalidSignatureOCERT for every block; cannot forge.",
       "testVector": "(from the committed golden Header_Babbage, opcert = [hotvkey, 0, 0, sigma]) hot_vkey = d298da3803eb9958f01c02e73f2410f2f9bb2ecbc346526b1b76772e1bdd7db5, n = 0, period = 0 ⇒ preimage (48 bytes) = d298da3803eb9958f01c02e73f2410f2f9bb2ecbc346526b1b76772e1bdd7db5 0000000000000000 0000000000000000 and sigma = 940f8a3696847e4a238705bdd27a345086282067b9bc5cb7b69847ca8756085844d576f59ab056c169a504320cc1eab4c11fd529482b3c57da6fa96d44635b08 must verify under the issuer vkey 8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c. It does verify over this preimage, and fails over a CBOR-shaped one and over one with a 4-byte period. But it is endianness-blind: with n = 0 and period = 0 all sixteen integer bytes are zero, so the little-endian preimage is byte-identical and verifies too. This golden therefore cannot discriminate byte order. A discriminating vector needs a non-zero counter and period — generate one with cabal run … gen-header --generate 1 (ol/ouroboros-consensus-cardano/src/unstable-cardano-tools/Cardano/Tools/Headers.hs:64-74), record hot_vkey, n = 1, period = 2, sigma and the issuer key, and assert that hot ‖ 0000000000000001 ‖ 0000000000000002 verifies while hot ‖ 0100000000000000 ‖ 0200000000000000 does not.",
       "goldenData": "ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_Babbage (and Header_Shelley for the TPraos flat layout) — layout only; every committed Header_* golden has opcert n = 0, period = 0 and so cannot test endianness. ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-20.json"
     },
     {
       "id": "PRA-21",
@@ -16162,7 +16176,8 @@
       "consequence": "invalid block accepted (Babbage+) or valid historical block rejected (Shelley–Alonzo).",
       "testVector": "state counter m = 10. Header with ocertN = 12: Shelley/Alonzo ⇒ valid; Babbage/Conway ⇒ CounterOverIncrementedOCERT 10 12. Header with ocertN = 9 ⇒ CounterTooSmallOCERT 10 9 in both.",
       "goldenData": "the MutateCounterOver1 / MutateCounterUnder mutations in ol/ouroboros-consensus-protocol/src/unstable-protocol-testlib/Test/Ouroboros/Consensus/Protocol/Praos/Header.hs:202-260; generate a JSON sample with cabal run … gen-header --generate N (ol/ouroboros-consensus-cardano/src/unstable-cardano-tools/Cardano/Tools/Headers.hs:64-74). ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-21.json"
     },
     {
       "id": "PRA-22",
@@ -16196,7 +16211,8 @@
       "consequence": "invalid block accepted, or the first block of a newly registered pool rejected.",
       "testVector": "empty counter map, issuer registered in poolDistr, ocertN = 0 ⇒ valid; ocertN = 1 ⇒ valid in TPraos, valid in Praos (1 <= 0+1); ocertN = 2 ⇒ valid in TPraos, CounterOverIncrementedOCERT 0 2 in Praos. Issuer absent from poolDistr ⇒ NoCounterForKeyHashOCERT.",
       "goldenData": "NONE. ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-22.json"
     },
     {
       "id": "PRA-23",
@@ -16225,7 +16241,8 @@
       "consequence": "valid block rejected at the last KES period, or an expired key accepted.",
       "testVector": "slotsPerKESPeriod = 129600, maxKESEvo = 62, c0 = 100. slot = 20995199 ⇒ kp = 161 ⇒ valid, t = 61. slot = 20995200 ⇒ kp = 162 ⇒ KESAfterEndOCERT (KESPeriod 162) (KESPeriod 100) 62. slot = 12831999 ⇒ kp = 99 (129600 * 99 = 12830400 <= 12831999) ⇒ KESBeforeStartOCERT (KESPeriod 100) (KESPeriod 99). For kp = 98 use slot = 12830399 ⇒ KESBeforeStartOCERT (KESPeriod 100) (KESPeriod 98). (An earlier revision of this entry mapped slot 12831999 to period 98; that was off by one period.)",
       "goldenData": "MutateKESPeriod / MutateKESPeriodBefore in ol/ouroboros-consensus-protocol/src/unstable-protocol-testlib/Test/Ouroboros/Consensus/Protocol/Praos/Header.hs:177-201, 493-507. ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-23.json"
     },
     {
       "id": "PRA-24",
@@ -16260,7 +16277,8 @@
       "consequence": "cannot forge / all blocks rejected.",
       "testVector": "mainnet slotsPerKESPeriod = 129600. slot 0 → 0, slot 129599 → 0, slot 129600 → 1, slot 4492800 → 34.",
       "goldenData": "NONE. ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-24.json"
     },
     {
       "id": "PRA-25",
@@ -23928,12 +23946,12 @@
     {
       "id": "CFG-02",
       "domain": "config",
-      "title": "ByronGenesisFile/ShelleyGenesisFile alias to legacy GenesisFile, mutually exclusive (covers what would have been CFG-03)",
+      "title": "ByronGenesisFile/ShelleyGenesisFile alias to legacy GenesisFile, mutually exclusive — and the \"both present\" error text is missing a space",
       "unverified": false,
       "catalogue": "catalogue/14-node-config-genesis.md#L87",
       "severity": "VALIDITY",
       "verified": "CORRECTED by review 2026-09-03 — the quoted \"both present\" error text was wrong; the real string has no space between the key name and or (ByronGenesisFileor), a ++ concatenation bug in the source",
-      "appliesTo": "all current node versions",
+      "appliesTo": "all current node versions. This entry also covers what would have been CFG-03 (the Shelley half of the same rule); there is no separate CFG-03 finding, and the id is deliberately unused.",
       "behaviour": "for Byron, either ByronGenesisFile or the bare GenesisFile key may be given, never both; same rule independently for Shelley's ShelleyGenesisFile vs GenesisFile. Since the checks are independent, a config that sets ByronGenesisFile and also just GenesisFile (intending it for Shelley) is accepted — the same GenesisFile key is read twice, once by each parser, if the specific key is absent for that era. The two error strings are not symmetric in their spacing. The missing-both message concatenates with a trailing space and reads Missing required field, either ByronGenesisFile or GenesisFile (POM.hs:592-593); the both-present message concatenates without one and reads Specify either ByronGenesisFileor GenesisFile, but not both (POM.hs:594-595) — and correspondingly Specify either ShelleyGenesisFileor GenesisFile, but not both (POM.hs:624-625). Byte-for-byte error conformance must reproduce the missing space.",
       "naiveTrap": "treating GenesisFile as Byron-specific (its historical meaning) breaks any config still using the fallback name for the *Shelley* genesis.",
       "evidence": [
@@ -23954,7 +23972,7 @@
       "domain": "config",
       "title": "AlonzoGenesisFile/ConwayGenesisFile/DijkstraGenesisFile are strictly required — no GenesisFile fallback",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L127",
+      "catalogue": "catalogue/14-node-config-genesis.md#L129",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -23978,7 +23996,7 @@
       "domain": "config",
       "title": "RequiresNetworkMagic defaults to RequiresNoMagic when omitted",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L153",
+      "catalogue": "catalogue/14-node-config-genesis.md#L155",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24002,7 +24020,7 @@
       "domain": "config",
       "title": "LastKnownBlockVersion-Major, -Minor and -Alt must all be present (-Alt does not default), and none of the three gates the post-Byron protocol version",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L178",
+      "catalogue": "catalogue/14-node-config-genesis.md#L180",
       "severity": "VALIDITY",
       "verified": "CORRECTED by review 2026-09-03 — -Alt does not default to 0 when omitted; .: fails on an absent key, so the key is required and only an explicit null yields 0. Severity rises from INTEROP to VALIDITY because config acceptance differs",
       "appliesTo": "all current node versions",
@@ -24032,11 +24050,11 @@
       "domain": "config",
       "title": "the legacy TestEnableDevelopmentNetworkProtocols key, present without the new ExperimentalProtocolsEnabled, is a parse failure — it never supplies a value",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L235",
+      "catalogue": "catalogue/14-node-config-genesis.md#L237",
       "severity": "INTEROP",
       "verified": "CORRECTED by review 2026-09-03 — the old key alone is a parse failure (Just True /= Nothing), not a silently-discarded value followed by a \"Missing ExperimentalProtocolsEnabled\" error; that error is unreachable from the config file",
       "appliesTo": "all current node versions",
-      "behaviour": "both keys are read into mValue (new) and mOldValue (old). If the old key is present at all, the parser requires mOldValue == mValue; otherwise it fails. Because mValue is a Maybe Bool, \"old key present, new key absent\" gives Just True /= Nothing, which fails — the old key's value is never adopted. The three cases are therefore: | old key | new key | result | |---|---|---| | absent | absent | Last Nothing, filled by the default False | | absent | present | the new key's value | | present | absent | parse failure (rename error) | | present | present, equal | the shared value | | present | present, different | parse failure (rename error) | The old key never supplies the value; it exists only to detect a stale config. And the Last Nothing outcome never reaches makeNodeConfiguration's \"Missing ExperimentalProtocolsEnabled\" branch (POM.hs:946-948), because defaultPartialNodeConfiguration supplies Last (Just False) (POM.hs:733) and is merged first (Run.hs:217) — that branch is dead from the file path.",
+      "behaviour": "both keys are read into mValue (new) and mOldValue (old). If the old key is present at all, the parser requires mOldValue == mValue; otherwise it fails. Because mValue is a Maybe Bool, \"old key present, new key absent\" gives Just True /= Nothing, which fails — the old key's value is never adopted. The full case table: | old key | new key | result | |---|---|---| | absent | absent | Last Nothing, filled by the default False | | absent | present | the new key's value | | present | absent | parse failure (rename error) | | present | present, equal | the shared value | | present | present, different | parse failure (rename error) | The old key never supplies the value; it exists only to detect a stale config. And the Last Nothing outcome never reaches makeNodeConfiguration's \"Missing ExperimentalProtocolsEnabled\" branch (POM.hs:946-948), because defaultPartialNodeConfiguration supplies Last (Just False) (POM.hs:733) and is merged first (Run.hs:217) — that branch is dead from the file path.",
       "naiveTrap": "a reimplementer who only recognizes TestEnableDevelopmentNetworkProtocols (an older config) but not the rename, or who resolves disagreements by preferring the old key, will diverge from real cardano-node, which never takes a value from the old key and hard-fails whenever the old key is present without an identical new key.",
       "evidence": [
         {
@@ -24056,7 +24074,7 @@
       "domain": "config",
       "title": "ExperimentalHardForksEnabled gates whether Dijkstra genesis/hard-fork keys are parsed at all",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L288",
+      "catalogue": "catalogue/14-node-config-genesis.md#L290",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions with a Dijkstra era defined",
@@ -24086,7 +24104,7 @@
       "domain": "config",
       "title": "ConwayGenesisFile is *actually* required — the \"optional Conway genesis\" code path is dead",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L329",
+      "catalogue": "catalogue/14-node-config-genesis.md#L331",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24123,7 +24141,7 @@
       "domain": "config",
       "title": "LedgerDB.Snapshots block vs flat SnapshotInterval/NumOfDiskSnapshots — now a hard config error if both present (changed in 11.1.0)",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L359",
+      "catalogue": "catalogue/14-node-config-genesis.md#L361",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "node ≥ 11.1.0 (August 2026); behaviour changed from earlier versions",
@@ -24153,7 +24171,7 @@
       "domain": "config",
       "title": "Default ledger-snapshot interval is 40 × securityParam slots, resolved dynamically — not a fixed slot count",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L393",
+      "catalogue": "catalogue/14-node-config-genesis.md#L395",
       "severity": "COSMETIC",
       "verified": "CONFIRMED by review 2026-09-03 — severity re-graded down from VALIDITY: snapshot cadence affects neither config acceptance nor chain validity, it is operational tuning",
       "appliesTo": "all current node versions",
@@ -24183,7 +24201,7 @@
       "domain": "config",
       "title": "LedgerDB.Backend defaults to \"V2InMemory\"; unrecognized backend is a hard parse error",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L430",
+      "catalogue": "catalogue/14-node-config-genesis.md#L432",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24207,7 +24225,7 @@
       "domain": "config",
       "title": "MempoolCapacityBytesOverride is a tagged union: byte count *or* the literal string \"NoOverride\"",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L456",
+      "catalogue": "catalogue/14-node-config-genesis.md#L458",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24231,7 +24249,7 @@
       "domain": "config",
       "title": "Mempool timeouts (MempoolTimeoutSoft/Hard/Capacity) must be all-set or all-unset; defaults are 1 / 1.5 / 5 seconds",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L487",
+      "catalogue": "catalogue/14-node-config-genesis.md#L489",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24255,7 +24273,7 @@
       "domain": "config",
       "title": "PeerSharing default depends on whether the node is a block producer, and the field is a bare JSON boolean, not an enum string",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L513",
+      "catalogue": "catalogue/14-node-config-genesis.md#L515",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "node ≥ 8.0.0 (feature introduced), default logic as of node ≥ 10.6",
@@ -24291,7 +24309,7 @@
       "domain": "config",
       "title": "REFUTED — ConsensusMode does NOT accept \"Genesis\"/\"Praos\", and LowLevelGenesisOptions is NOT required in GenesisMode",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L554",
+      "catalogue": "catalogue/14-node-config-genesis.md#L556",
       "severity": "REFUTED",
       "verified": "REFUTED by review 2026-09-03",
       "appliesTo": "node ≥ 10.2 (ConsensusMode/Genesis config introduced) — recorded here as a disproved claim, so the wrong string set is not reimplemented as an accepted alias",
@@ -24342,7 +24360,7 @@
       "domain": "config",
       "title": "Peer-selection deadline targets default differently for a block producer vs a relay",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L637",
+      "catalogue": "catalogue/14-node-config-genesis.md#L639",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24378,7 +24396,7 @@
       "domain": "config",
       "title": "MaxKnownMajorProtocolVersion and MinNodeVersion are present in every shipped config file but are completely unparsed and have zero effect",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L677",
+      "catalogue": "catalogue/14-node-config-genesis.md#L679",
       "severity": "COSMETIC",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24409,7 +24427,7 @@
       "domain": "config",
       "title": "Folded into CFG-35",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L714",
+      "catalogue": "catalogue/14-node-config-genesis.md#L716",
       "severity": "FOLDED",
       "verified": "FOLDED by review 2026-09-03 — merged into CFG-35; nothing in it was wrong",
       "appliesTo": "n/a — see CFG-35",
@@ -24426,7 +24444,7 @@
       "domain": "config",
       "title": "ForkPolicy is a deprecated alias for ResponderCoreAffinityPolicy, and the deprecated key wins when both are present",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L730",
+      "catalogue": "catalogue/14-node-config-genesis.md#L732",
       "severity": "COSMETIC",
       "verified": "CORRECTED by review 2026-09-03 — the \"which key wins\" prose contradicted itself; the resolved answer is that ForkPolicy, the deprecated key, wins",
       "appliesTo": "node ≥ 10.3.1",
@@ -24450,7 +24468,7 @@
       "domain": "config",
       "title": "TxSubmissionLogicVersion defaults to TxSubmissionLogicV1",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L762",
+      "catalogue": "catalogue/14-node-config-genesis.md#L764",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24473,7 +24491,7 @@
       "domain": "config",
       "title": "Peer-selection target sanity check — the node's own error message names only three of the inequalities it actually enforces",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L783",
+      "catalogue": "catalogue/14-node-config-genesis.md#L785",
       "severity": "VALIDITY",
       "verified": "CORRECTED by review 2026-09-03 — sanePeerSelectionTargets also enforces 0 ≤ root ≤ known and hard upper bounds (active ≤ 100, established ≤ 1000, known ≤ 10000) for both peer groups; the catalogue repeated only the three inequalities the error message names",
       "appliesTo": "all current node versions",
@@ -24503,7 +24521,7 @@
       "domain": "config",
       "title": "ShelleyGenesis.systemStart is ISO-8601 UTC text; Byron's startTime is a raw Unix-epoch-seconds integer",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L853",
+      "catalogue": "catalogue/14-node-config-genesis.md#L855",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24532,7 +24550,7 @@
       "domain": "config",
       "title": "Bounded-rational genesis fields (activeSlotsCoeff, protocol-param ratios) accept either a decimal number or a {\"numerator\":…,\"denominator\":…} object, with a hard-coded max-decimals cap on the decimal form",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L878",
+      "catalogue": "catalogue/14-node-config-genesis.md#L880",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24562,7 +24580,7 @@
       "domain": "config",
       "title": "REFUTED — the Shelley genesis epochLength ≥ 3k/f check is NOT executed by a release node; the node-level validator is dead code and the consensus-side call is a stripped assertion",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L924",
+      "catalogue": "catalogue/14-node-config-genesis.md#L926",
       "severity": "REFUTED",
       "verified": "REFUTED by review 2026-09-03",
       "appliesTo": "all current node versions — recorded here as a disproved trap, so the check is not reimplemented as a validation the network does not perform",
@@ -24610,7 +24628,7 @@
       "domain": "config",
       "title": "securityParam is a NonZero Word64 — a genesis with securityParam: 0 fails to parse, not just fails validation",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1032",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1034",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24633,7 +24651,7 @@
       "domain": "config",
       "title": "Alonzo costModels accepts either a parameter-name-keyed JSON object or a plain JSON array of integers, per language",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1056",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1058",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24666,7 +24684,7 @@
       "domain": "config",
       "title": "The Alonzo (PlutusV1) cost-model parameter *names* used in genesis JSON differ from Plutus's own ParamName names for 6 parameters — this fixes the canonical array ordering",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1102",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1104",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24690,7 +24708,7 @@
       "domain": "config",
       "title": "Conway's plutusV3CostModel must be a plain JSON array — the object/map form legal for Alonzo's costModels is *not* accepted here",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1147",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1149",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24717,7 +24735,7 @@
       "domain": "config",
       "title": "The Alonzo genesis JSON field \"lovelacePerUTxOWord\" does not match its Haskell record name (agCoinsPerUTxOWord)",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1182",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1184",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24741,7 +24759,7 @@
       "domain": "config",
       "title": "Genesis hash algorithm differs by era: Byron hashes *re-serialized canonical JSON*; Shelley/Alonzo/Conway/Dijkstra hash the *raw file bytes* — neither is \"hash the parsed value\"",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1208",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1210",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CORRECTED by review 2026-09-03 — the quoted mainnet Byron hash was 63 hex characters, one digit short; and mainnet-config.yaml:6-15 holds four *GenesisHash values plus CheckpointsFileHash, not \"all five\". The vectors now live in HFK-36/HFK-37; this entry keeps the node-side loader citations",
       "appliesTo": "all current node versions",
@@ -24783,7 +24801,7 @@
       "domain": "config",
       "title": "Byron genesis numeric values are encoded as JSON *strings*, not numbers — the rule is per Haskell type in cardano-prelude's canonical-JSON instances, not per magnitude",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1285",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1287",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CORRECTED by review 2026-09-03 — the mechanism was mis-attributed to Lovelace.hs and to canonical-json's Int54 bound; the actual rule lives in cardano-prelude's per-type ToJSON/FromJSON instances, and the list of bare-number fields was incomplete",
       "appliesTo": "all current node versions",
@@ -24825,7 +24843,7 @@
       "domain": "config",
       "title": "Genesis hash checking is opt-in per file — a *GenesisHash key omitted entirely means no verification at all, not \"compute and trust\"",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1389",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1391",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03 — severity re-graded down from CONSENSUS-CRITICAL: opt-in verification is an operator-safety property of startup, and the hash *value* (which is also the Praos initial nonce seed) is covered by CFG-31 / HFK-37",
       "appliesTo": "all current node versions",
@@ -24855,7 +24873,7 @@
       "domain": "config",
       "title": "No cardano-node-level cross-check ties Byron's protocolMagic to Shelley's networkMagic — they are read, hashed, and validated completely independently",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1417",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1419",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24891,7 +24909,7 @@
       "domain": "config",
       "title": "Legacy topology format (Producers: [{addr, port, valency}]) vs current P2P format (localRoots/publicRoots/bootstrapPeers) — only the latter is read by any current node",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1458",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1460",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions (legacy format fixtures still ship, but are dead)",
@@ -24930,7 +24948,7 @@
       "domain": "config",
       "title": "Local-root group valency/hotValency are aliases (either key name accepted, valency tried first); warmValency defaults to the resolved hot-valency value",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1508",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1510",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24960,7 +24978,7 @@
       "domain": "config",
       "title": "trustable defaults to false; bootstrapPeers absent (or explicit JSON null) means \"don't use bootstrap peers\" — an empty array [] is a *different*, still-\"enabled\" state",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1544",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1546",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "node ≥ 1.35.x (bootstrap-peers feature)",
@@ -24984,7 +25002,7 @@
       "domain": "config",
       "title": "useLedgerAfterSlot is a single JSON number whose *sign/value* selects a three-way enum: negative → never use ledger peers, 0 → always, positive → use after that slot",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1581",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1583",
       "severity": "INTEROP",
       "verified": "CORRECTED by review 2026-09-03 — both shipped-fixture line citations were stale (mainnet-topology.json:15 → :27, testnet-template-topology-empty-p2p.json:11 → :15); added the floor behaviour on a fractional slot and the type-mismatch message; severity re-graded down from VALIDITY to INTEROP because nothing here changes config acceptance",
       "appliesTo": "all current node versions",
@@ -25018,7 +25036,7 @@
       "domain": "config",
       "title": "A relay/root access point with an address but a missing or malformed port is silently reinterpreted as a DNS SRV domain, not rejected",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1625",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1627",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -25042,7 +25060,7 @@
       "domain": "config",
       "title": "Genesis-mode syncing is incompatible with a non-empty bootstrapPeers list — the node *downgrades* to DontUseBootstrapPeers with a warning, it does not refuse to start",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1668",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1670",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "node ≥ 10.2 (ConsensusMode/Genesis introduced)",
@@ -25072,13 +25090,20 @@
       "domain": "config",
       "title": "TextEnvelope type strings — exact catalogue, cross-checked against real cardano-cli-produced files",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1716",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1718",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node/cardano-cli versions",
       "behaviour": "every key/cert file cardano-node reads at startup is a JSON object {\"type\": \"...\", \"description\": \"...\", \"cborHex\": \"<hex>\"}; cborHex decodes to a CBOR item — a plain byte string for keys, a nested array for the operational certificate. Confirmed exact type strings (from real files, not documentation): - GenesisDelegateVerificationKey_ed25519 / GenesisDelegateSigningKey_ed25519 - KesVerificationKey_ed25519_kes_2^6 / KesSigningKey_ed25519_kes_2^6 — note the KES depth (2^6 = 64 periods) is baked into the type string itself, not a separate field. - VrfVerificationKey_PraosVRF / VrfSigningKey_PraosVRF - StakePoolVerificationKey_ed25519 / StakePoolSigningKey_ed25519 (the pool \"cold\" key) - NodeOperationalCertificate (the opcert.cert file) - NodeOperationalCertificateIssueCounter (the opcert.counter file) The opcert's cold key may be either role. The devnet fixtures are run with a genesis-delegate cold key — cardano-bean/devnet/data/delegate-keys/delegate1/key.vkey is a GenesisDelegateVerificationKey_ed25519, not a StakePool* key — and the node accepts it because mkPraosLeaderCredentials coerceKeyRoles whatever it is read (cardano-node/cardano-node/src/Cardano/Node/Protocol/Shelley.hs:275-292). A reimplementation must not require the StakePool* type string on the cold key. Two things this list does not cover: Byron block-producer credentials, which are not TextEnvelopes at all (CFG-55), and which of these files the node actually opens at startup — only three of them (CFG-57).",
       "naiveTrap": "hard-coding a type string that omits the KES-depth suffix (e.g. just \"KesSigningKey_ed25519\"), or treating type as freely reformattable — real cardano-node/cardano-cli round-tripping expects these exact strings.",
-      "evidence": [],
+      "evidence": [
+        {
+          "file": "cardano-node/cardano-node/src/Cardano/Node/Protocol/Shelley.hs",
+          "lines": "183-204",
+          "line": 183,
+          "endLine": 204
+        }
+      ],
       "consequence": "operator tooling / cardano-cli round-tripping breaks; a reimplementation that writes a slightly-wrong type string produces files real cardano-node or cardano-cli will refuse to read (envelope type mismatch).",
       "testVector": "byte-exact reproduction — see files below.",
       "goldenData": "cardano-bean/devnet/data/delegate-keys/delegate1/{key,kes,vrf}.{vkey,skey}, .../opcert.cert, cardano-bean/keys/pools/BEAN10/{cold.vkey,cold.skey,opcert.counter}",
@@ -25089,7 +25114,7 @@
       "domain": "config",
       "title": "The operational certificate's CBOR payload is a nested 2-array: [[hot_kes_vkey, counter, kes_period, cold_signature], cold_vkey]",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1759",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1764",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -25101,6 +25126,12 @@
           "lines": "108-120",
           "line": 108,
           "endLine": 120
+        },
+        {
+          "file": "cardano-api-10.19.1.0/src/Cardano/Api/Certificate/Internal/OperationalCertificate.hs",
+          "lines": "60-62",
+          "line": 60,
+          "endLine": 62
         }
       ],
       "consequence": "operational certificate cannot be parsed, or hot-key/counter/period/ cold-signature/cold-vkey fields are silently swapped, causing KES/opcert validation (PRA-21 in catalogue 09, ADR-38 in catalogue 07) to fail or, worse, validate against the wrong bytes.",
@@ -25113,13 +25144,20 @@
       "domain": "config",
       "title": "The opcert.counter file's human-readable description text is *not* authoritative — the real counter value lives only in the CBOR payload",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1820",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1826",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node/cardano-cli versions",
       "behaviour": "opcert.counter's TextEnvelope has \"description\": \"Next certificate issue number: <N>\" — a free-text string a naive parser might regex out — but the actual value the node/cardano-cli use is the first element of the CBOR payload: cborHex decodes as array(2) = [counter :: uint, cold_vkey :: bytes(32)]. There is no code-level guarantee the description string stays in sync with the CBOR value (it's just descriptive text written at file-creation time); only the CBOR encodes the value programs actually read. NodeOperationalCertificateIssueCounter's hash-key material here is the same cold_vkey bytes seen embedded in the opcert itself (CFG-42) — this file effectively pairs an issue counter with the specific cold key it counts for.",
       "naiveTrap": "parsing the description string with a regex to extract \"Next certificate issue number: (\\d+)\" instead of decoding the CBOR — this happens to work for well-formed cardano-cli output, but is not what any real tool actually reads, and nothing enforces the two staying consistent if a file is hand-edited or produced by different tooling.",
-      "evidence": [],
+      "evidence": [
+        {
+          "file": "cardano-api-10.19.1.0/src/Cardano/Api/Certificate/Internal/OperationalCertificate.hs",
+          "lines": "69-71",
+          "line": 69,
+          "endLine": 71
+        }
+      ],
       "consequence": "a reimplementation trusting the description text over the CBOR value will produce/accept a wrong operational certificate issue number whenever the two diverge (e.g. a hand-crafted or buggy-tool-produced counter file with a stale description).",
       "testVector": "opcert.counter with \"description\": \"Next certificate issue number: 99\" but cborHex still encoding counter value 1 → real cardano-cli/cardano-node uses 1, not 99.",
       "goldenData": "cardano-bean/keys/pools/BEAN10/opcert.counter, cardano-bean/keys/pools/BEAN10/cold.vkey",
@@ -25130,7 +25168,7 @@
       "domain": "config",
       "title": "VRF private-key file permission check — \"other\" permissions are a hard startup error, \"group\" permissions are only a warning",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1863",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1870",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions (Unix)",
@@ -25154,7 +25192,7 @@
       "domain": "config",
       "title": "Covered by catalogue 09",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1895",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1902",
       "severity": "FOLDED",
       "verified": "FOLDED by review 2026-09-03 — merged into PRA-21 in conformance/catalogue/09-praos-vrf-nonces-opcert.md; nothing in it was wrong",
       "appliesTo": "n/a — see PRA-21",
@@ -25171,7 +25209,7 @@
       "domain": "config",
       "title": "Covered by catalogue 07",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1911",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1918",
       "severity": "FOLDED",
       "verified": "FOLDED by review 2026-09-03 — merged into ADR-38 in conformance/catalogue/07-address-crypto-encodings.md; nothing in it was wrong",
       "appliesTo": "n/a — see ADR-38",
@@ -25188,7 +25226,7 @@
       "domain": "config",
       "title": "KES signing key supplied via --shelley-kes-key must hash-match the hot key hash embedded in the operational certificate — checked by cardano-node itself, before consensus ever sees it",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1926",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1933",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -25212,7 +25250,7 @@
       "domain": "config",
       "title": "Byron block-producer credentials are NOT TextEnvelopes — a raw-CBOR XPrv file plus a canonical-JSON delegation certificate",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1975",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1982",
       "severity": "VALIDITY",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "all current node versions, whenever Byron-era block production is configured",
@@ -25224,6 +25262,12 @@
           "lines": "138-155",
           "line": 138,
           "endLine": 155
+        },
+        {
+          "file": "cardano-api-10.19.1.0/src/Cardano/Api/Byron/Internal/Key.hs",
+          "lines": "141-147",
+          "line": 141,
+          "endLine": 147
         },
         {
           "file": "cardano-ledger/eras/byron/crypto/src/Cardano/Crypto/Signing/SigningKey.hs",
@@ -25254,7 +25298,7 @@
       "domain": "config",
       "title": "--bulk-credentials-file is a JSON array of [opcert, vrf, kes] envelope triples, performs no KES/opcert cross-check, and is capped at one entry on mainnet",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L2061",
+      "catalogue": "catalogue/14-node-config-genesis.md#L2069",
       "severity": "VALIDITY",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "all current node versions",
@@ -25296,7 +25340,7 @@
       "domain": "config",
       "title": "The node reads exactly three envelope files — opcert.cert, kes.skey, vrf.skey; it never reads a .vkey, and the envelope type string is <Prefix>_<algorithm name>",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L2138",
+      "catalogue": "catalogue/14-node-config-genesis.md#L2146",
       "severity": "INTEROP",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "all current node/cardano-cli versions",
@@ -25308,6 +25352,12 @@
           "lines": "183-204",
           "line": 183,
           "endLine": 204
+        },
+        {
+          "file": "cardano-api-10.19.1.0/src/Cardano/Api/Serialise/TextEnvelope/Internal.hs",
+          "lines": "109-117",
+          "line": 109,
+          "endLine": 117
         },
         {
           "file": "Internal.hs",
@@ -25335,6 +25385,11 @@
           "lines": "609-615",
           "line": 609,
           "endLine": 615
+        },
+        {
+          "file": "cardano-api-10.19.1.0/src/Cardano/Api/Key/Internal/Praos.hs",
+          "lines": "247",
+          "line": 247
         }
       ],
       "consequence": "a block producer that will not start because it demands files the reference never opens, or one that reads the cold key from a file that disagrees with the operational certificate and then forges under the wrong pool identity.",
@@ -25347,11 +25402,11 @@
       "domain": "config",
       "title": "EKG/Forwarder metric names are exposed under the fixed prefix \"cardano.node.metrics.\"",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L2222",
+      "catalogue": "catalogue/14-node-config-genesis.md#L2230",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions (new tracing system)",
-      "behaviour": "tcMetricsPrefix = Just \"cardano.node.metrics.\" in the built-in default trace config; every bare metric name registered by a tracer (e.g. \"txsInMempool\", \"operationalCertificateStartKESPeriod\") is exposed under this dotted prefix to EKG/forwarding consumers. This matches the legacy tracing system's naming, per an explicit code comment, specifically to avoid breaking existing Grafana dashboards/alerts.",
+      "behaviour": "tcMetricsPrefix = Just \"cardano.node.metrics.\" in the built-in default trace config; every bare metric name registered by a tracer (e.g. \"txsInMempool\", \"operationalCertificateStartKESPeriod\") is exposed under this dotted prefix to EKG/forwarding consumers. This matches the legacy tracing system's naming, per an explicit code comment, specifically to avoid breaking existing Grafana dashboards/alerts. This dotted name is the EKG/forwarder surface only. The Prometheus exposition (CFG-50) does not serve it verbatim: prepareName rewrites . to _ and drops every character outside [A-Za-z0-9_], and — unless the backend is configured nosuffix — appends a type suffix. The shipped mainnet config uses PrometheusSimple suffix …, so the same metric appears on the Prometheus endpoint as cardano_node_metrics_txsInMempool_int. Two different names for one metric, depending on which surface a dashboard scrapes.",
       "naiveTrap": "exposing metrics under a bare/unprefixed name, or a different prefix convention (e.g. cardano_node_), breaking drop-in compatibility with existing dashboards built against real cardano-node.",
       "evidence": [
         {
@@ -25359,10 +25414,13 @@
           "lines": "12-15",
           "line": 12,
           "endLine": 15
+        },
+        {
+          "file": "trace-dispatcher/src/Cardano/Logging/Prometheus/Exposition.hs"
         }
       ],
       "consequence": "monitoring/dashboard interop breaks for a reimplementation using a different metric-name prefix convention.",
-      "testVector": "with default config, the mempool size metric is named cardano.node.metrics.txsInMempool, not txsInMempool or cardano_node_txsInMempool.",
+      "testVector": "with default config, the mempool size metric reaches EKG and the forwarder as cardano.node.metrics.txsInMempool — not txsInMempool, and not cardano_node_txsInMempool. The *same* metric on the shipped PrometheusSimple suffix endpoint is cardano_node_metrics_txsInMempool_int. A conformance check must say which surface it means.",
       "goldenData": "cardano-node/configuration/cardano/mainnet-config.yaml:123-125",
       "status": "SPEC_ONLY"
     },
@@ -25371,12 +25429,12 @@
       "domain": "config",
       "title": "KES-expiry metric names and severity thresholds — Info above 7 periods remaining, Warning at 2–7, Alert at ≤1",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L2248",
+      "catalogue": "catalogue/14-node-config-genesis.md#L2268",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
-      "behaviour": "four EKG integer metrics are published every time HotKey.KESInfo is traced: operationalCertificateStartKESPeriod, operationalCertificateExpiryKESPeriod, currentKESPeriod, remainingKESPeriods (all under the cardano.node.metrics. prefix, CFG-48). The accompanying trace message's severity is computed from kesPeriodsUntilExpiry = max 0 (expiryPeriod - currentPeriod): Info if > 7, Alert if <= 1, Warning otherwise (i.e. 2..7 inclusive) — and the message *kind* itself switches from \"KESInfo\" to \"ExpiryLogMessage\" at the same > 7 boundary.",
-      "naiveTrap": "using a single threshold (e.g. \"warn below 7\") instead of the real two-tier Warning/Alert split, or getting the boundary comparisons' inclusivity wrong (<= 1 for Alert, not < 1).",
+      "behaviour": "four EKG integer metrics are published every time HotKey.KESInfo is traced: operationalCertificateStartKESPeriod, operationalCertificateExpiryKESPeriod, currentKESPeriod, remainingKESPeriods (all under the cardano.node.metrics. prefix, CFG-48). The accompanying trace message's severity is computed from kesPeriodsUntilExpiry = max 0 (expiryPeriod - currentPeriod): Info if > 7, Alert if <= 1, Warning otherwise (i.e. 2..7 inclusive) — and the message *kind* itself switches from \"KESInfo\" to \"ExpiryLogMessage\" at the same > 7 boundary. The machine-readable JSON has two of its labels swapped against the values they carry: \"endPeriod\" .= currKesPeriod' and \"evolution\" .= endKesPeriod. So the field named endPeriod holds the *current* period and the field named evolution holds the *expiry* period. Both branches of the forMachine case do it, so it is not a one-off. This is not a documentation slip that a reimplementation may quietly fix — the log contract is the emitted JSON, and a consumer parsing real cardano-node output expects the swap.",
+      "naiveTrap": "using a single threshold (e.g. \"warn below 7\") instead of the real two-tier Warning/Alert split; getting the boundary comparisons' inclusivity wrong (<= 1 for Alert, not < 1); or emitting endPeriod/evolution with the values their names imply, which produces a log a real dashboard reads backwards.",
       "evidence": [
         {
           "file": "cardano-node/cardano-node/src/Cardano/Node/Tracing/Tracers/KESInfo.hs",
@@ -25386,7 +25444,7 @@
         }
       ],
       "consequence": "monitoring/alerting divergence — operators relying on these exact metric names/severities for KES-expiry alarms get wrong or missing alerts from a reimplementation that doesn't match.",
-      "testVector": "startPeriod=0, evolution=55, endPeriod=62 (mainnet maxKESEvolutions=62) → remainingKESPeriods = 7, severity Warning (not Info, since the check is strictly > 7). evolution=61 → remainingKESPeriods = 1, severity Alert.",
+      "testVector": "KESInfo{start = 0, evolution = 55, end = 62} (mainnet maxKESEvolutions = 62) → remainingKESPeriods = 7, severity Warning (not Info, since the check is strictly > 7), and the emitted object is {\"kind\":\"ExpiryLogMessage\",\"keyExpiresIn\":7,\"startPeriod\":0,\"endPeriod\":55,\"evolution\":62} — note endPeriod carrying 55 and evolution carrying 62. evolution = 61 → remainingKESPeriods = 1, severity Alert.",
       "goldenData": "NONE (needs a synthetic HotKey.KESInfo fixture)",
       "status": "SPEC_ONLY"
     },
@@ -25395,13 +25453,17 @@
       "domain": "config",
       "title": "cardano-node can expose Prometheus metrics *directly* on its own port (PrometheusSimple) without any external cardano-tracer process",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L2290",
+      "catalogue": "catalogue/14-node-config-genesis.md#L2324",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "node ≥ 11.x (new tracing system, TraceOptions backend list)",
       "behaviour": "the shipped mainnet config's TraceOptions.''.backends list includes - PrometheusSimple suffix 127.0.0.1 12798 alongside EKGBackend/Forwarder — the node itself binds and serves a Prometheus-format exposition endpoint on 127.0.0.1:12798 (matching the legacy tracing system's default port, per the config comment), independent of whether a cardano-tracer sidecar is also running.",
       "naiveTrap": "assuming Prometheus/EKG metrics are only reachable via a separate cardano-tracer forwarding process — the node can (and by default does, per the shipped mainnet config) serve them itself.",
-      "evidence": [],
+      "evidence": [
+        {
+          "file": "trace-dispatcher/src/Cardano/Logging/Prometheus/Exposition.hs"
+        }
+      ],
       "consequence": "a reimplementation that only ever forwards metrics to an external collector (never serving them itself) doesn't match the operator-visible contract of the shipped default config, which listens locally on 12798 out of the box.",
       "testVector": "with the shipped mainnet config unmodified, curl http://127.0.0.1:12798/metrics on a running node must return Prometheus-format text (# TYPE ... cardano_node_metrics... or similar), with no cardano-tracer process involved.",
       "goldenData": "cardano-node/configuration/cardano/mainnet-config.yaml:150-163 ---",
@@ -25412,7 +25474,7 @@
       "domain": "config",
       "title": "Every uncaught startup/runtime failure maps to exit code 1 with a message on stderr; only SIGTERM and the --shutdown-on-* flags map to exit code 0",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L2323",
+      "catalogue": "catalogue/14-node-config-genesis.md#L2363",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions (SIGTERM→0 behaviour since node 10.5.0)",
@@ -25445,7 +25507,7 @@
       "domain": "config",
       "title": "ChainSyncIdleTimeout: 0 disables the chain-sync idle timeout entirely — it does not mean \"time out immediately\"",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L2377",
+      "catalogue": "catalogue/14-node-config-genesis.md#L2417",
       "severity": "INTEROP",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "all current node versions",
@@ -25484,7 +25546,7 @@
       "domain": "config",
       "title": "Test*HardForkAtVersion keys are parsed but never reach a hard-fork trigger — only Test*HardForkAtEpoch does",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L2424",
+      "catalogue": "catalogue/14-node-config-genesis.md#L2464",
       "severity": "VALIDITY",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "all current node versions",
@@ -25526,7 +25588,7 @@
       "domain": "config",
       "title": "MempoolCapacityBytesOverride is rounded up to a whole number of max-block-size units, minimum one — the mempool never holds exactly the byte count configured",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L2483",
+      "catalogue": "catalogue/14-node-config-genesis.md#L2523",
       "severity": "INTEROP",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "all current node versions",
@@ -25553,7 +25615,7 @@
       ],
       "consequence": "mempool admission diverges from the reference under any explicit override — a client that submits a transaction the real node accepts gets MempoolFull from the reimplementation, or the reverse.",
       "testVector": "with maxBlockBodySize = 65536: {\"MempoolCapacityBytesOverride\": 1000000} → capacity is 16 × oneBlock, i.e. 1,048,576 bytes, not 1,000,000. {\"MempoolCapacityBytesOverride\": 65536} → exactly 1 × oneBlock. {\"MempoolCapacityBytesOverride\": 65537} → 2 × oneBlock, i.e. the capacity more than doubles for one extra configured byte. {\"MempoolCapacityBytesOverride\": 1} → 1 × oneBlock (the max 1 floor), not a one-byte mempool. {\"MempoolCapacityBytesOverride\": \"NoOverride\"} → 2 × oneBlock, the same as omitting the key.",
-      "goldenData": "cardano-node/configuration/cardano/mainnet-config.yaml:265-277 (the commented documentation of the field, which describes it purely in bytes and does not mention the rounding) --- Source: FromJSON PartialNodeConfiguration in cardano-node/cardano-node/src/Cardano/Node/Configuration/POM.hs:322-473, defaults in defaultPartialNodeConfiguration (:726-796) and role-dependent overrides in makeNodeConfiguration (:804-999), cross-referenced with ouroboros-network's Diffusion/Configuration.hs for concrete default numbers. \"Required\" = parse fails if absent and no default fills it in. | JSON field | Type | Default when omitted | file:line | |---|---|---|---| | Protocol | string enum (\"Cardano\" only) | CardanoProtocol | POM.hs:348 | | SocketPath | string (path) | — (CLI/env alternative exists) | POM.hs:328 | | DatabasePath | string (path) | \"mainnet/db/\" | POM.hs:329, 730 | | DiffusionMode | \"InitiatorOnly\" \\| \"InitiatorAndResponder\" | InitiatorAndResponderDiffusionMode | POM.hs:330-331, 732 | | ExperimentalProtocolsEnabled (was TestEnableDevelopmentNetworkProtocols) | bool | False | POM.hs:332-341, 733 | | MaxConcurrencyBulkSync | int | unset (Nothing) | POM.hs:344 | | MaxConcurrencyDeadline | int | unset (Nothing) | POM.hs:345 | | ByronGenesisFile / GenesisFile | string (path) | required (one of the two) | POM.hs:585-595 | | ByronGenesisHash | hex string (blake2b-256) | unset (no hash check, CFG-33) | POM.hs:596 | | RequiresNetworkMagic | \"RequiresMagic\" \\| \"RequiresNoMagic\" | RequiresNoMagic | POM.hs:598-599 | | PBftSignatureThreshold | double | unset | POM.hs:600 | | LastKnownBlockVersion-Major | int (Word16) | required | POM.hs:601 | | LastKnownBlockVersion-Minor | int (Word16) | required | POM.hs:602 | | LastKnownBlockVersion-Alt | int (Word8) | 0 | POM.hs:603 | | MaxKnownMajorProtocolVersion | int | *unparsed — no effect* (CFG-18) | n/a | | MinNodeVersion | string | *unparsed — no effect* (CFG-18) | n/a | | EnableP2P | bool | *unparsed — no effect* (CFG-19) | n/a | | ShelleyGenesisFile / GenesisFile | string (path) | required (one of the two) | POM.hs:615-625 | | ShelleyGenesisHash | hex string | unset (no hash check) | POM.hs:626 | | AlonzoGenesisFile | string (path) | required | POM.hs:634 | | AlonzoGenesisHash | hex string | unset | POM.hs:635 | | ConwayGenesisFile | string (path) | required (CFG-09) | POM.hs:642 | | ConwayGenesisHash | hex string | unset | POM.hs:643 | | DijkstraGenesisFile | string (path) | required only if ExperimentalHardForksEnabled (CFG-08) | POM.hs:650 | | DijkstraGenesisHash | hex string | unset | POM.hs:651 | | ExperimentalHardForksEnabled (was TestEnableDevelopmentHardForkEras) | bool | False | POM.hs:659-668 | | TestShelleyHardForkAtEpoch | int | unset | POM.hs:670 | | TestShelleyHardForkAtVersion | int | unset | POM.hs:671 | | TestAllegraHardForkAtEpoch/Version | int | unset | POM.hs:673-674 | | TestMaryHardForkAtEpoch/Version | int | unset | POM.hs:676-677 | | TestAlonzoHardForkAtEpoch/Version | int | unset | POM.hs:679-680 | | TestBabbageHardForkAtEpoch/Version | int | unset | POM.hs:682-683 | | TestConwayHardForkAtEpoch/Version | int | unset | POM.hs:685-686 | | TestDijkstraHardForkAtEpoch/Version | int | unset; only read if ExperimentalHardForksEnabled | POM.hs:688-690 | | CheckpointsFile | string (path) | unset (no checkpoints) | POM.hs:718 | | CheckpointsFileHash | hex string | unset | POM.hs:719 | | MempoolCapacityBytesOverride | int \\| \"NoOverride\" | unset (2-block default, consensus-side) | POM.hs:475-487 | | SnapshotInterval (top-level, deprecated) | int (slots) | see LedgerDB.Snapshots.SnapshotInterval | POM.hs:494-497 | | NumOfDiskSnapshots (top-level, deprecated) | int | see LedgerDB.Snapshots.NumOfDiskSnapshots | POM.hs:498 | | LedgerDB.QueryBatchSize | int | DefaultQueryBatchSize | POM.hs:544 | | LedgerDB.Backend | \"V2InMemory\" \\| \"V2LSM\" | \"V2InMemory\" | POM.hs:545-552 | | LedgerDB.LSMDatabasePath/LSMExportPath | string (path) | unset | POM.hs:549-550 | | LedgerDB.Snapshots | \"Mithril\" \\| object | flat/legacy fields (CFG-11) | POM.hs:565-581 | | LedgerDB.Snapshots.SnapshotInterval | int (slots) | 40 × securityParam (dynamic, CFG-11) | Snapshots.hs:639-676 | | LedgerDB.Snapshots.NumOfDiskSnapshots | int | 2 | Snapshots.hs:675 | | LedgerDB.Snapshots.SlotOffset | int (slots) | 0 | Snapshots.hs:671 | | LedgerDB.Snapshots.RateLimit | int (seconds) | 600 (10 min) | Snapshots.hs:672 | | LedgerDB.Snapshots.MinDelay/MaxDelay | int (seconds) | 300/600 (must set both or neither) | POM.hs:526-535 | | ProtocolIdleTimeout | seconds (DiffTime) | 5 | POM.hs:751, DiffConfig defaultProtocolIdleTimeout=5 | | TimeWaitTimeout | seconds (DiffTime) | 60 | POM.hs:753, DiffConfig defaultTimeWaitTimeout=60 | | EgressPollInterval | seconds (DiffTime) | 0 | POM.hs:755, DiffConfig defaultEgressPollInterval=0 | | ChainSyncIdleTimeout | seconds | NoTimeoutOverride → consensus default 3373s | POM.hs:398, 759, 883-887 | | MempoolTimeoutSoft | seconds | 1.0 (all-or-nothing with the other two, CFG-14) | POM.hs:889-897 | | MempoolTimeoutHard | seconds | 1.5 | POM.hs:889-897 | | MempoolTimeoutCapacity | seconds | 5.0 | POM.hs:889-897 | | AcceptedConnectionsLimit | object {hardLimit,softLimit,delay} | hard 512/soft 384/delay 5s | POM.hs:757, DiffConfig:76-81 | | TargetNumberOfRootPeers | int | 100 (BP) / 60 (relay) (CFG-17) | POM.hs:378, 817-823 | | TargetNumberOfKnownPeers | int | 100 (BP) / 150 (relay) | POM.hs:379 | | TargetNumberOfEstablishedPeers | int | 30 | POM.hs:380 | | TargetNumberOfActivePeers | int | 20 | POM.hs:381 | | TargetNumberOfKnownBigLedgerPeers | int | 15 | POM.hs:382 | | TargetNumberOfEstablishedBigLedgerPeers | int | 10 | POM.hs:383 | | TargetNumberOfActiveBigLedgerPeers | int | 5 | POM.hs:384 | | SyncTargetNumberOfRootPeers | int | 0 | POM.hs:385, 774 | | SyncTargetNumberOfKnownPeers | int | 150 | POM.hs:386, 775 | | SyncTargetNumberOfEstablishedPeers | int | 10 | POM.hs:387, 776 | | SyncTargetNumberOfActivePeers | int | 5 | POM.hs:388, 777 | | SyncTargetNumberOfKnownBigLedgerPeers | int | 100 | POM.hs:389, 778 | | SyncTargetNumberOfEstablishedBigLedgerPeers | int | 40 | POM.hs:390, 779 | | SyncTargetNumberOfActiveBigLedgerPeers | int | 30 | POM.hs:391, 780 | | MinBigLedgerPeersForTrustedState | int | 5 | POM.hs:394, 783 | | ConsensusMode | \"Genesis\" \\| \"Praos\" | PraosMode (CFG-16) | POM.hs:396, 785 | | PeerSharing | bool (bare, not enum string) | role-dependent (CFG-15) | POM.hs:405, 899-905 | | LowLevelGenesisOptions | object (GenesisConfigFlags) | required only in GenesisMode (CFG-16) | POM.hs:408, 789, 907-913 | | ResponderCoreAffinityPolicy / ForkPolicy (deprecated alias) | \"NoResponderCoreAffinity\" \\| \"ResponderCoreAffinity\" | NoResponderCoreAffinity | POM.hs:410-413, 791 | | EnableRpc | bool | unset | POM.hs:417 | | RpcSocketPath | string (path) | unset | POM.hs:418 | | TxSubmissionLogicVersion | \"TxSubmissionLogicV1\" \\| \"TxSubmissionLogicV2\" | TxSubmissionLogicV1 (CFG-21) | POM.hs:421, 794 | | TxSubmissionInitDelay | seconds | consensus default (defaultTxSubmissionInitDelay) | POM.hs:422-425, 795 | | StartAsNonProducingNode | bool | False | POM.hs:325, 738 | | TraceOptionMetricsPrefix | string | \"cardano.node.metrics.\" (CFG-48) | DefaultTraceConfig.hs:14 | | TraceOptionResourceFrequency | int (ms) | trace-dispatcher default | mainnet-config.yaml:132 | | TraceOptionForwarder | object | trace-dispatcher default | mainnet-config.yaml:145-148 | | TraceOptions | object (per-namespace tracer config) | defaultCardanoConfig (DefaultTraceConfig.hs) | DefaultTraceConfig.hs:12-68 | Note: TraceOption*/TraceOptions are not parsed by PartialNodeConfiguration's FromJSON instance at all — they are parsed independently, from the same YAML/JSON file, by Cardano.Logging's own TraceConfig decoder (outside this repo's scope). Aeson tolerates the same file being decoded twice by two different partial records, each ignoring keys it doesn't recognize, which is how these two independently-defined config surfaces coexist in one file.",
+      "goldenData": "cardano-node/configuration/cardano/mainnet-config.yaml:265-277 (the commented documentation of the field, which describes it purely in bytes and does not mention the rounding) --- Source: FromJSON PartialNodeConfiguration in cardano-node/cardano-node/src/Cardano/Node/Configuration/POM.hs:322-473, defaults in defaultPartialNodeConfiguration (:726-796) and role-dependent overrides in makeNodeConfiguration (:804-999), cross-referenced with ouroboros-network's Diffusion/Configuration.hs for concrete default numbers. \"Required\" = parse fails if absent and no default fills it in. Two facts govern the whole table and are easy to miss: The file may be YAML or JSON. It is read with Data.Yaml.decodeFileThrow (POM.hs:71 for the import, :1017 for the call), so every shipped .json config is simply the JSON subset of YAML. Consequences: YAML 1.1 scalar rules apply, so PeerSharing: yes is the boolean true, and MinNodeVersion: 11.1.0 is a string only because it contains two dots (11.1 would be the number 11.1). Parse failures surface as AesonException \"Error in $: …\", which is why every error string quoted in this catalogue is shown with an Error in $: prefix. Relative paths resolve against the file that names them, not the working directory. After decoding, parseNodeConfigurationFP rewrites every path in the config with adjustFilePaths (takeDirectory fp </>) (POM.hs:1018-1019), so ByronGenesisFile: mainnet-byron-genesis.json means \"next to the config file\". The topology reader does the same against the *topology* file's own directory (TopologyP2P.hs:102-103), which matters for peerSnapshotFile. A reimplementation that resolves either against getcwd finds the files only when the node happens to be started from the right directory. Merge order is defaultPartialNodeConfiguration <> configYamlPc <> partialConf (Run.hs:217) — built-in defaults, then the config file, then the CLI. Because Last keeps the rightmost Just, any field carrying a Last (Just …) default in POM.hs:726-796 can never be Nothing by the time makeNodeConfiguration runs, which makes the corresponding \"Missing …\" error branch unreachable from the config-file path (see CFG-07 and CFG-16 for two such branches). | JSON field | Type | Default when omitted | file:line | |---|---|---|---| | Protocol | string enum (\"Cardano\" only; any other value is a parse failure, CFG-01) | CardanoProtocol | POM.hs:348, Protocol/Types.hs:36-40 | | SocketPath | string (path) | — (CLI/env alternative exists) | POM.hs:328 | | DatabasePath | string (path) or object {\"ImmutableDbPath\": …, \"VolatileDbPath\": …} → MultipleDbPaths; anything else fails NodeDatabasePaths must be an object or a string | OnePathForAllDbs \"mainnet/db/\" | POM.hs:329, 730; Orphans.hs:35-43 | | DiffusionMode | \"InitiatorOnly\" \\| \"InitiatorAndResponder\"; else Parsing NodeDiffusionMode failed: can be either 'InitiatorOnly' or 'InitiatorAndResponder' | InitiatorAndResponderDiffusionMode | POM.hs:330-331, 732; Types.hs:157-165 | | ExperimentalProtocolsEnabled (was TestEnableDevelopmentNetworkProtocols) | bool; old key present without the new one is a parse failure (CFG-07) | False | POM.hs:332-341, 733 | | MaxConcurrencyBulkSync | int (Word) | unset (Nothing) | POM.hs:344, Types.hs:117-125 | | MaxConcurrencyDeadline | int (Word) | unset (Nothing) | POM.hs:345, Types.hs:117-125 | | ByronGenesisFile / GenesisFile | string (path) | required (one of the two; both present is an error whose text lacks a space, CFG-02) | POM.hs:585-595 | | ByronGenesisHash | hex string, exactly 64 hex chars (Hash Blake2b_256) | unset (no hash check, CFG-33) | POM.hs:596, Types.hs:205-206 | | RequiresNetworkMagic | \"RequiresMagic\" \\| \"RequiresNoMagic\", plus the legacy aliases \"NMMustBeJust\" (= Magic) and \"NMMustBeNothing\" (= NoMagic) | RequiresNoMagic | POM.hs:598-599; ProtocolMagic.hs:136-144 | | PBftSignatureThreshold | double | unset | POM.hs:600 | | LastKnownBlockVersion-Major | int (Word16) | required | POM.hs:601 | | LastKnownBlockVersion-Minor | int (Word16) | required | POM.hs:602 | | LastKnownBlockVersion-Alt | int (Word8) or null | required to be present — .: fails on a missing key; only an explicit null yields 0 (CFG-06) | POM.hs:603 | | MaxKnownMajorProtocolVersion | int | *unparsed — no effect* (CFG-18) | n/a | | MinNodeVersion | string | *unparsed — no effect* (CFG-18) | n/a | | ApplicationName | string | *unparsed — no effect*, same class as CFG-18 | n/a (present at testnet-template-config.json:3) | | ApplicationVersion | int | *unparsed — no effect*, same class as CFG-18 | n/a (present at testnet-template-config.json:4) | | EnableP2P | bool | *unparsed — no effect*; the literal string survives only inside a topology parse-error hint (CFG-35) | n/a (TopologyP2P.hs:120) | | ShelleyGenesisFile / GenesisFile | string (path) | required (one of the two) | POM.hs:615-625 | | ShelleyGenesisHash | hex string | unset (no hash check) | POM.hs:626 | | AlonzoGenesisFile | string (path) | required | POM.hs:634 | | AlonzoGenesisHash | hex string | unset | POM.hs:635 | | ConwayGenesisFile | string (path) | required (CFG-09) | POM.hs:642 | | ConwayGenesisHash | hex string | unset | POM.hs:643 | | DijkstraGenesisFile | string (path) | required only if ExperimentalHardForksEnabled (CFG-08) | POM.hs:650 | | DijkstraGenesisHash | hex string | unset | POM.hs:651 | | ExperimentalHardForksEnabled (was TestEnableDevelopmentHardForkEras) | bool; old key alone is a parse failure, same rule as CFG-07 | False | POM.hs:659-668 | | TestShelleyHardForkAtEpoch | int | unset | POM.hs:670 | | TestShelleyHardForkAtVersion | int | unset; never reaches a hard-fork trigger (CFG-53) | POM.hs:671 | | TestAllegraHardForkAtEpoch/Version | int | unset; Version inert (CFG-53) | POM.hs:673-674 | | TestMaryHardForkAtEpoch/Version | int | unset; Version inert (CFG-53) | POM.hs:676-677 | | TestAlonzoHardForkAtEpoch/Version | int | unset; Version inert (CFG-53) | POM.hs:679-680 | | TestBabbageHardForkAtEpoch/Version | int | unset; Version inert (CFG-53) | POM.hs:682-683 | | TestConwayHardForkAtEpoch/Version | int | unset; Version inert (CFG-53) | POM.hs:685-686 | | TestDijkstraHardForkAtEpoch/Version | int | unset; only read if ExperimentalHardForksEnabled; Version inert (CFG-53) | POM.hs:688-690 | | CheckpointsFile | string (path) | unset (no checkpoints) | POM.hs:718 | | CheckpointsFileHash | hex string (blake2b-256 of the raw file bytes; mismatch → CheckpointsHashMismatch) | unset | POM.hs:719, Protocol/Checkpoints.hs:64-71 | | MempoolCapacityBytesOverride | int (Word32) \\| \"NoOverride\" | unset → 2 blocks. The override is rounded up to whole blocks, minimum 1 — the capacity is never the literal byte count (CFG-54) | POM.hs:475-487; Mempool/Capacity.hs:56-79 | | SnapshotInterval (top-level, deprecated) | int (slots); ≤ 0 → Non-positive SnapshotInterval: Just 0 | fallback under LedgerDB/LedgerDB.Snapshots; ignored when Snapshots: \"Mithril\"; presence logs a MovedTopLevelOption Warning at startup | POM.hs:494-497, 522-523; Run.hs:548-553 | | NumOfDiskSnapshots (top-level, deprecated) | int | as above (fallback + MovedTopLevelOption Warning) | POM.hs:498, 522-523 | | LedgerDB.QueryBatchSize | int | DefaultQueryBatchSize | POM.hs:544 | | LedgerDB.Backend | \"V2InMemory\" \\| \"V2LSM\" | \"V2InMemory\" | POM.hs:545-552 | | LedgerDB.LSMDatabasePath/LSMExportPath | string (path), only read when Backend: V2LSM | unset | POM.hs:549-550 | | LedgerDB.Snapshots | \"Mithril\" \\| object; any other name → Unknown named ledger snapshot policy: X. Expected \"Mithril\" or an object with snapshot options. | flat/legacy fields (CFG-11) | POM.hs:565-581 | | LedgerDB.Snapshots.SnapshotInterval | int (slots) | 40 × securityParam (dynamic, CFG-11) | Snapshots.hs:639-676 | | LedgerDB.Snapshots.NumOfDiskSnapshots | int | 2 | Snapshots.hs:675 | | LedgerDB.Snapshots.SlotOffset | int (slots) | 0 | Snapshots.hs:671 | | LedgerDB.Snapshots.RateLimit | integer seconds only — goes through secondsToDiffTime :: Integer -> DiffTime, so a fractional value is a parse error | 600 (10 min) | Snapshots.hs:672, POM.hs:525 | | LedgerDB.Snapshots.MinDelay/MaxDelay | integer seconds. Setting only one is silently ignored (the pair falls back to the default range) — it is not an error. MinDelay > MaxDelay is an error: Invalid ledger snapshot delay range, MinDelay > MaxDelay: 700 > 600 | 300/600 | POM.hs:526-535 | | ProtocolIdleTimeout | seconds (DiffTime) | 5 — *value UNVERIFIED at the pinned version; the constant is not in the fetched Configuration.hs* | POM.hs:751; wiring at :368 | | TimeWaitTimeout | seconds (DiffTime) | 60 — *value UNVERIFIED at the pinned version, as above* | POM.hs:753; wiring at :369 | | EgressPollInterval | seconds (DiffTime) | 0 (defaultEgressPollInterval) | POM.hs:755 | | ChainSyncIdleTimeout | seconds. 0 is a sentinel meaning \"no idle timeout at all\", not \"time out immediately\" (CFG-52) | NoTimeoutOverride → defaultChainSyncIdleTimeout = 3373s, defined in cardano-diffusion (Cardano.Network.Diffusion.Configuration), not consensus | POM.hs:398, 759, 883-887; Run.hs:88, 513-517 | | MempoolTimeoutSoft | seconds (DiffTime — a JSON number only; a string fails at parse time) | 1.0 (all-or-nothing with the other two, CFG-14) | POM.hs:889-897 | | MempoolTimeoutHard | seconds (DiffTime) | 1.5 | POM.hs:889-897 | | MempoolTimeoutCapacity | seconds (DiffTime) | 5.0 | POM.hs:889-897 | | AcceptedConnectionsLimit | object {hardLimit,softLimit,delay} — all three keys required by the instance | hard 512/soft 384/delay 5s | POM.hs:757, DiffConfig:76-81 | | TargetNumberOfRootPeers | int | 100 (BP) / 60 (relay) (CFG-17) | POM.hs:378, 817-823 | | TargetNumberOfKnownPeers | int | 100 (BP) / 150 (relay) | POM.hs:379 | | TargetNumberOfEstablishedPeers | int | 30 | POM.hs:380 | | TargetNumberOfActivePeers | int | 20 | POM.hs:381 | | TargetNumberOfKnownBigLedgerPeers | int | 15 | POM.hs:382 | | TargetNumberOfEstablishedBigLedgerPeers | int | 10 | POM.hs:383 | | TargetNumberOfActiveBigLedgerPeers | int | 5 | POM.hs:384 | | SyncTargetNumberOfRootPeers | int | 0 | POM.hs:385, 774 | | SyncTargetNumberOfKnownPeers | int | 150 | POM.hs:386, 775 | | SyncTargetNumberOfEstablishedPeers | int | 10 | POM.hs:387, 776 | | SyncTargetNumberOfActivePeers | int | 5 | POM.hs:388, 777 | | SyncTargetNumberOfKnownBigLedgerPeers | int | 100 | POM.hs:389, 778 | | SyncTargetNumberOfEstablishedBigLedgerPeers | int | 40 | POM.hs:390, 779 | | SyncTargetNumberOfActiveBigLedgerPeers | int | 30 | POM.hs:391, 780 | | MinBigLedgerPeersForTrustedState | int | 5 | POM.hs:394, 783 | | ConsensusMode | \"GenesisMode\" \\| \"PraosMode\" — the constructor names, via a generic FromJSON. \"Genesis\"/\"Praos\" are parse failures (CFG-16) | PraosMode | POM.hs:396, 785; ConsensusMode.hs:15-29 | | PeerSharing | bool (bare, not enum string) | role-dependent (CFG-15) | POM.hs:405, 899-905 | | LowLevelGenesisOptions | object (GenesisConfigFlags); sub-keys EnableCSJ, EnableLoEAndGDD, EnableLoP (each default true), BlockFetchGracePeriod, BucketCapacity, BucketRate, CSJJumpSize, GDDRateLimit (each unset) | never required — defaultGenesisConfigFlags survives the merge, so \"Missing GenesisConfigFlags\" is unreachable (CFG-16). Ignored entirely in PraosMode | POM.hs:408, 789, 907-913; Orphans.hs:48-58; Node/Genesis.hs:88-99 | | ResponderCoreAffinityPolicy / ForkPolicy (deprecated alias; the deprecated key wins when both are set, CFG-20) | \"NoResponderCoreAffinity\" \\| \"ResponderCoreAffinity\" | NoResponderCoreAffinity | POM.hs:216, 410-413, 791 | | EnableRpc | bool | False — supplied by makeRpcConfig, not by the parser. *Verified against cardano-rpc-11.0.0.0; the node pins ^>=11.2, so UNVERIFIED at the exact pin* | POM.hs:417, 950; cardano-rpc Cardano/Rpc/Server/Config.hs:73 | | RpcSocketPath | string (path) | rpc.sock in the node socket's own directory — not unset. Enabling RPC without a node socket is a hard error: Configuration error: gRPC endpoint was enabled but node socket file was not specified…. *Same version caveat as EnableRpc* | POM.hs:418, 950; cardano-rpc Config.hs:76-79, 88-91 | | TxSubmissionLogicVersion | \"TxSubmissionLogicV1\" \\| \"TxSubmissionLogicV2\"; else Invalid JSON for TxSubmissionLogicVersion | TxSubmissionLogicV1 (CFG-21) | POM.hs:421, 794 | | TxSubmissionInitDelay | seconds (number). null also yields the default; NoTxSubmissionInitDelay is unreachable from the config file | TxSubmissionInitDelay 60 — defaultTxSubmissionInitDelay in ouroboros-network (Ouroboros/Network/TxSubmission/Inbound/V2/Types.hs), not consensus | POM.hs:422-425, 795 | | StartAsNonProducingNode | bool. Only suppresses setBlockForging; the role-based defaults for PeerSharing and the peer targets still key off hasProtocolFile, so a node with credentials still gets block-producer defaults | False | POM.hs:325, 738; Run.hs:397-398 | | TraceOptionMetricsPrefix | string | \"cardano.node.metrics.\" (CFG-48) | DefaultTraceConfig.hs:14 | | TraceOptionResourceFrequency | int (ms) | trace-dispatcher default | mainnet-config.yaml:132 | | TraceOptionForwarder | object | trace-dispatcher default | mainnet-config.yaml:145-148 | | TraceOptionNodeName / TraceOptionLedgerMetricsFrequency | string / int | trace-dispatcher defaults | trace-dispatcher ConfigurationParser.hs | | TraceOptions | object (per-namespace tracer config). At trace-dispatcher rev 0d697f14 this key is required, and a non-empty value replaces defaultCardanoConfig's option map wholesale rather than merging per namespace. *UNVERIFIED at the pinned ^>=2.13.0* | defaultCardanoConfig (DefaultTraceConfig.hs) | DefaultTraceConfig.hs:12-68 | Note: TraceOption*/TraceOptions are not parsed by PartialNodeConfiguration's FromJSON instance at all — they are parsed independently, from the same YAML/JSON file, by Cardano.Logging's own TraceConfig decoder (outside this repo's scope). Aeson tolerates the same file being decoded twice by two different partial records, each ignoring keys it doesn't recognize, which is how these two independently-defined config surfaces coexist in one file.",
       "status": "SPEC_ONLY"
     }
   ]

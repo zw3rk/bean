@@ -1,0 +1,130 @@
+{
+  "id": "PRA-20",
+  "title": "OCertSignable is a raw 48-byte concatenation — no CBOR, no length prefixes",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos and Praos — byte-identical"
+  },
+  "relatedFindings": [
+    "PRA-21",
+    "PRA-22",
+    "PRA-25",
+    "PRA-26",
+    "PRA-41"
+  ],
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_Babbage (opcert at body index 8) and /Header_Shelley (opcert flat at body indices 9-12). All seven era goldens carry the same opcert.",
+    "verifiedAt": "2026-09-03",
+    "note": "Cases 1-3 are the committed golden, decoded and its Ed25519 signature verified against four candidate preimages with an RFC 8032 reference implementation (the reference test vectors pass first). Case 4 is a purpose-built discriminating opcert: the cold key is derived deterministically from a stated seed, so any Ed25519 library reproduces both the public key and the signature."
+  },
+  "layout": {
+    "field0": {
+      "name": "rawSerialise (VerKeyKES)",
+      "offset": 0,
+      "length": 32,
+      "note": "for Sum6KES the verification key IS a Blake2b-256 hash, so the raw serialisation is those 32 hash bytes. Do NOT use hashVerKeyKES here — that hashes a second time (PRA-26)."
+    },
+    "field1": {
+      "name": "ocertN",
+      "offset": 32,
+      "length": 8,
+      "encoding": "BS.word64BE — unsigned big-endian"
+    },
+    "field2": {
+      "name": "ocertKESPeriod",
+      "offset": 40,
+      "length": 8,
+      "encoding": "BS.word64BE — the field is a Word, widened to 64 bits, NOT 4 bytes"
+    },
+    "totalLength": 48,
+    "signedBy": "Ed25519 (DSIGN) over these 48 bytes directly; Ed25519 does its own hashing, the caller does not pre-hash",
+    "notIncluded": "ocertSigma itself; any CBOR framing; any length prefix"
+  },
+  "cases": [
+    {
+      "name": "golden-opcert-preimage",
+      "given": {
+        "hotVkey": "d298da3803eb9958f01c02e73f2410f2f9bb2ecbc346526b1b76772e1bdd7db5",
+        "ocertN": 0,
+        "kesPeriod": 0,
+        "issuerVkey": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "sigma": "940f8a3696847e4a238705bdd27a345086282067b9bc5cb7b69847ca8756085844d576f59ab056c169a504320cc1eab4c11fd529482b3c57da6fa96d44635b08"
+      },
+      "expect": {
+        "preimageHex": "d298da3803eb9958f01c02e73f2410f2f9bb2ecbc346526b1b76772e1bdd7db500000000000000000000000000000000",
+        "preimageLength": 48,
+        "ed25519Verifies": true
+      },
+      "discriminates": "The positive vector, from the committed golden. Verified with an independent Ed25519 implementation."
+    },
+    {
+      "name": "cbor-and-short-period-preimages-fail",
+      "given": {
+        "issuerVkey": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "sigma": "940f8a3696847e4a238705bdd27a345086282067b9bc5cb7b69847ca8756085844d576f59ab056c169a504320cc1eab4c11fd529482b3c57da6fa96d44635b08"
+      },
+      "expect": {
+        "cborShapedPreimage": "83 5820 d298da3803eb9958f01c02e73f2410f2f9bb2ecbc346526b1b76772e1bdd7db5 00 00",
+        "cborShapedVerifies": false,
+        "fourBytePeriodPreimage": "d298da3803eb9958f01c02e73f2410f2f9bb2ecbc346526b1b76772e1bdd7db5000000000000000000000000",
+        "fourBytePeriodLength": 44,
+        "fourBytePeriodVerifies": false
+      },
+      "discriminates": "Two of the three named traps, executed against the golden signature. Signing the CBOR of the opcert group, or using a 4-byte KES period, both fail. Both were checked, not assumed."
+    },
+    {
+      "name": "the-golden-cannot-discriminate-byte-order",
+      "given": {
+        "hotVkey": "d298da3803eb9958f01c02e73f2410f2f9bb2ecbc346526b1b76772e1bdd7db5",
+        "ocertN": 0,
+        "kesPeriod": 0,
+        "issuerVkey": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "sigma": "940f8a3696847e4a238705bdd27a345086282067b9bc5cb7b69847ca8756085844d576f59ab056c169a504320cc1eab4c11fd529482b3c57da6fa96d44635b08"
+      },
+      "expect": {
+        "bigEndianPreimage": "d298da3803eb9958f01c02e73f2410f2f9bb2ecbc346526b1b76772e1bdd7db500000000000000000000000000000000",
+        "littleEndianPreimage": "d298da3803eb9958f01c02e73f2410f2f9bb2ecbc346526b1b76772e1bdd7db500000000000000000000000000000000",
+        "areIdentical": true,
+        "bigEndianVerifies": true,
+        "littleEndianVerifies": true
+      },
+      "discriminates": "This case exists as a WARNING, not as coverage. With n = 0 and period = 0 all sixteen integer bytes are zero, so the little-endian preimage is byte-identical and a little-endian implementation passes the golden. Every committed Header_* golden has n = 0 and period = 0. Passing them proves nothing about byte order; the next case is the one that does."
+    },
+    {
+      "name": "endianness-discriminating-opcert",
+      "given": {
+        "construction": "coldKeySeed = blake2b256(\"cardano-bean conformance PRA-20 cold key\"); hotVkey = blake2b256(\"cardano-bean conformance PRA-20 hot KES vkey\"); sign the big-endian preimage with Ed25519",
+        "coldKeySeed": "f89ee68e2d3852514b519c891a2b6e010489811ab254d72460de3def04044325",
+        "issuerVkey": "79bfecf402548bb77996cf82030d64ca96f83a7239145f1a5fb1dbd060e7a3f4",
+        "hotVkey": "31a16c557f13689c81df80074f1c4b7d2e48f0e3181b6bed638a09ca89adc857",
+        "ocertN": 1,
+        "kesPeriod": 2,
+        "sigma": "0c54263e87e71df545232dfc614c3f53ba51d76f0b8176e0616097d0aa45513bafd66f1ae64a7408d3d94ced8ac7297014e3d88ac72ab641781480b29d58330e"
+      },
+      "expect": {
+        "bigEndianPreimage": "31a16c557f13689c81df80074f1c4b7d2e48f0e3181b6bed638a09ca89adc85700000000000000010000000000000002",
+        "bigEndianPreimageLength": 48,
+        "bigEndianVerifies": true,
+        "littleEndianPreimage": "31a16c557f13689c81df80074f1c4b7d2e48f0e3181b6bed638a09ca89adc85701000000000000000200000000000000",
+        "littleEndianVerifies": false,
+        "fourBytePeriodVerifies": false,
+        "blake2b256OfBigEndianPreimage": "0bf836356472d4d67285afd8cc4ce15c1b679d1d26baf1a5499d528cc285e89f",
+        "blake2b256OfLittleEndianPreimage": "d308c6950d72c9d13ca2db77a1eb5cfad5026aaf05b29c6fc5024e4312655d8b"
+      },
+      "discriminates": "The vector the goldens cannot provide. n = 1 and period = 2 make the sixteen integer bytes asymmetric, so a little-endian OCertSignable produces a different 48-byte string and the signature fails. A runner without Ed25519 can still use it: assert its serialiser emits exactly the stated 48 bytes, or that blake2b256 of them is 0bf83635..., both of which are checkable with tools/blake2b.py."
+    }
+  ],
+  "status": "VERIFIED"
+}

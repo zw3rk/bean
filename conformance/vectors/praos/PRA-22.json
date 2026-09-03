@@ -1,0 +1,138 @@
+{
+  "id": "PRA-22",
+  "title": "currentIssueNo defaults to 0 for a known issuer; TPraos also consults genesis delegates, Praos does not",
+  "domain": "praos",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
+  },
+  "relatedFindings": [
+    "PRA-21",
+    "PRA-49",
+    "PRA-51"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/TPraos/OCert.hs:74-79 (currentIssueNo); ouroboros-consensus/.../Protocol/Praos.hs:664-668; the TPraos OCertEnv is built at cardano-ledger/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Overlay.hs:276-280 from Map.keysSet (unPoolDistr pd) and Set.map genDelegKeyHash (Map.elems genDelegs)",
+    "verifiedAt": "2026-09-03"
+  },
+  "lookupOrder": {
+    "tpraos": [
+      "the opcert counter map cs",
+      "the registered stake pool set stPools",
+      "the genesis delegate set genDelegs",
+      "otherwise Nothing"
+    ],
+    "praos": [
+      "the opcert counter map ocertCounters",
+      "membership in the pool distribution",
+      "otherwise Nothing"
+    ]
+  },
+  "cases": [
+    {
+      "name": "empty-counter-map-registered-pool-counter-zero",
+      "given": {
+        "counterMap": "empty",
+        "issuerInPoolDistr": true,
+        "headerOcertN": 0
+      },
+      "expect": {
+        "currentIssueNo": 0,
+        "verdict": "accept",
+        "inTPraos": true,
+        "inPraos": true
+      },
+      "discriminates": "The first block of a newly registered pool. Failing when the counter map has no entry rejects every pool's first block after every era transition, because the map starts empty."
+    },
+    {
+      "name": "empty-counter-map-counter-one",
+      "given": {
+        "counterMap": "empty",
+        "issuerInPoolDistr": true,
+        "headerOcertN": 1
+      },
+      "expect": {
+        "tpraos": "accept (only m <= n is checked, 0 <= 1)",
+        "praos": "accept (0 <= 1 and 1 <= 0 + 1)"
+      },
+      "discriminates": "Both accept, for different reasons. Included so the next case's divergence is clearly attributable to the over-increment rule and not to the default."
+    },
+    {
+      "name": "empty-counter-map-counter-two",
+      "given": {
+        "counterMap": "empty",
+        "issuerInPoolDistr": true,
+        "headerOcertN": 2
+      },
+      "expect": {
+        "tpraos": "accept",
+        "praos": {
+          "error": "CounterOverIncrementedOCERT",
+          "arguments": [
+            0,
+            2
+          ]
+        }
+      },
+      "discriminates": "The default of 0 interacts with PRA-21's Praos-only rule: a pool whose first Babbage block carries counter 2 is rejected, while the identical Alonzo block is accepted."
+    },
+    {
+      "name": "unknown-issuer",
+      "given": {
+        "counterMap": "empty",
+        "issuerInPoolDistr": false,
+        "issuerInGenDelegs": false
+      },
+      "expect": {
+        "error": "NoCounterForKeyHashOCERT",
+        "arguments": [
+          "the issuer key hash"
+        ]
+      },
+      "discriminates": "The reason the default is conditional. Defaulting an absent key hash to 0 unconditionally accepts headers from issuers the ledger has never registered — the whole point of the lookup."
+    },
+    {
+      "name": "genesis-delegate-issuer",
+      "given": {
+        "counterMap": "empty",
+        "issuerInPoolDistr": false,
+        "issuerInGenDelegs": true
+      },
+      "expect": {
+        "tpraos": {
+          "currentIssueNo": 0,
+          "verdict": "accept"
+        },
+        "praos": {
+          "error": "NoCounterForKeyHashOCERT",
+          "note": "Praos has no genesis delegates at all"
+        }
+      },
+      "discriminates": "The era-gated half. During the Shelley decentralisation period most blocks are issued by genesis delegates, so an implementation that only consults the pool distribution rejects nearly every block in epochs 208-235."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The two lookup chains are read off the cited functions. Confirm by validating a header from an issuer present only in genDelegs against an Alonzo and a Babbage ledger view and comparing the outcome."
+}

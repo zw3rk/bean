@@ -1,0 +1,116 @@
+{
+  "id": "PRA-21",
+  "title": "The \"counter may only increase by one\" rule exists in Praos only; TPraos enforces only m <= n",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "Shelley-Alonzo (majors 2-6): only m <= n. Babbage+ (majors 7+): m <= n AND n <= m + 1."
+  },
+  "relatedFindings": [
+    "PRA-22",
+    "PRA-23",
+    "PRA-35",
+    "PRA-49",
+    "MEM-28"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/OCert.hs:101-107 versus ouroboros-consensus/.../Protocol/Praos.hs:648-653",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "counter-jump-is-valid-in-tpraos",
+      "given": {
+        "protocol": "TPraos",
+        "eras": [
+          "shelley",
+          "allegra",
+          "mary",
+          "alonzo"
+        ],
+        "stateCounter_m": 10,
+        "headerOcertN_n": 12
+      },
+      "expect": {
+        "verdict": "accept",
+        "newStateCounter": 12
+      },
+      "discriminates": "A block whose opcert counter jumps from 10 to 12 is VALID in Shelley-Alonzo. Applying the Babbage rule retroactively rejects historical mainnet blocks and stalls a from-genesis sync at whichever block an operator skipped a counter."
+    },
+    {
+      "name": "counter-jump-is-invalid-in-praos",
+      "given": {
+        "protocol": "Praos",
+        "eras": [
+          "babbage",
+          "conway",
+          "dijkstra"
+        ],
+        "stateCounter_m": 10,
+        "headerOcertN_n": 12
+      },
+      "expect": {
+        "error": "CounterOverIncrementedOCERT",
+        "arguments": [
+          10,
+          12
+        ]
+      },
+      "discriminates": "The same header, the other side of the fork. Omitting this check in Babbage+ accepts a block the network rejects — the counter jump is how a double-issued operational certificate shows up."
+    },
+    {
+      "name": "counter-decrease-is-invalid-in-both",
+      "given": {
+        "stateCounter_m": 10,
+        "headerOcertN_n": 9
+      },
+      "expect": {
+        "error": "CounterTooSmallOCERT",
+        "arguments": [
+          10,
+          9
+        ],
+        "inTPraos": true,
+        "inPraos": true
+      },
+      "discriminates": "The shared half. An implementation with only the Praos rule (n <= m + 1) and not the TPraos one accepts a counter that went backwards."
+    },
+    {
+      "name": "increment-by-exactly-one-is-valid-everywhere",
+      "given": {
+        "stateCounter_m": 10,
+        "headerOcertN_n": 11
+      },
+      "expect": {
+        "verdict": "accept",
+        "newStateCounter": 11
+      },
+      "discriminates": "The boundary of the Praos rule: n <= m + 1 is inclusive. Using n < m + 1 rejects every legitimate certificate rotation."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Both predicates are read directly off the two cited rule bodies, which differ by exactly one line. Confirm with the committed mutation harness: MutateCounterOver1 and MutateCounterUnder in ouroboros-consensus/ouroboros-consensus-protocol/src/unstable-protocol-testlib/Test/Ouroboros/Consensus/Protocol/Praos/Header.hs:202-260 map each mutation to its expected constructor; generate samples with `cabal run ... gen-header --generate N`."
+}

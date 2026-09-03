@@ -1,0 +1,124 @@
+{
+  "id": "ADR-07",
+  "title": "TxIx and CertIx are Word16; the pointer's slot field is SlotNo32 (Word32), deliberately narrower than the chain's Word64 SlotNo",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "The widths are type-level and era-independent. What IS era-dependent is what happens when a wire value exceeds them: clamp below decoder version 9 (ADR-08), hard failure at 9 and above (ADR-06)."
+  },
+  "behaviour": {
+    "types": {
+      "TxIx": "newtype TxIx = TxIx { unTxIx :: Word16 } (BaseTypes.hs:925)",
+      "CertIx": "newtype CertIx = CertIx { unCertIx :: Word16 } (BaseTypes.hs:954)",
+      "SlotNo32": "newtype SlotNo32 = SlotNo32 Word32 (Credential.hs:233)"
+    },
+    "rationale": "the in-source comment at Credential.hs:231-232 says 'Pointers have been deprecated and aren't used anymore. For this reason we can safely use Word32 for slots in pointers' — so SlotNo32 is deliberately narrower than the SlotNo (Word64) used everywhere else on the chain.",
+    "javaMapping": "Word16 needs an int or a char in Java, never a short (which is signed and would make 40000 negative); Word32 needs a long, never an int. See JAVA-TRAPS entry 1."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:925,954",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:231-233",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:769-778 — decodePtr wires SlotNo32 to decodeVariableLengthWord32 and both indices to decodeVariableLengthWord16"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "The widths are read directly off three newtype declarations and are not in doubt; the OUTCOMES below depend on ADR-06's and ADR-08's behaviour, which is what leaves this pending."
+  },
+  "cases": [
+    {
+      "name": "the-three-widths",
+      "given": {
+        "fields": [
+          "SlotNo32",
+          "TxIx",
+          "CertIx"
+        ]
+      },
+      "expect": {
+        "SlotNo32": {
+          "bits": 32,
+          "max": 4294967295
+        },
+        "TxIx": {
+          "bits": 16,
+          "max": 65535
+        },
+        "CertIx": {
+          "bits": 16,
+          "max": 65535
+        },
+        "notExpected": "a uniform 64-bit model for all three, which is the natural reading because TxIn's own index and the chain's SlotNo are wider elsewhere"
+      },
+      "discriminates": "A 64-bit model cannot express the reference's overflow behaviour at all: with no bound to exceed, neither ADR-06's rejection nor ADR-08's clamp ever fires, so every malformed historical pointer decodes to a value the reference never produces."
+    },
+    {
+      "name": "a-txIx-of-70000-clamps-the-whole-ptr-below-version-9",
+      "given": {
+        "field": "TxIx",
+        "wireValue": 70000,
+        "varint": "84a270",
+        "decoderVersions": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ]
+      },
+      "expect": {
+        "ptr": "Ptr (SlotNo32 0) (TxIx 0) (CertIx 0)",
+        "notExpected": [
+          "TxIx 4464 — 70000 mod 65536",
+          "TxIx 65535 — saturation",
+          "a decode failure"
+        ]
+      },
+      "discriminates": "The width and the overflow policy have to be right together. An implementation with 64-bit indices produces TxIx 70000; one with a 16-bit index but per-field truncation produces 4464; only a 16-bit index plus the all-or-nothing clamp produces the reference's answer."
+    },
+    {
+      "name": "the-same-value-is-a-hard-failure-at-version-9",
+      "given": {
+        "field": "TxIx",
+        "varint": "84a270",
+        "decoderVersions": [
+          9,
+          12
+        ]
+      },
+      "expect": {
+        "decode": "rejected",
+        "error": "Decoding TxIx: More than 16bits was supplied"
+      },
+      "discriminates": "Same width, same bytes, different era, different outcome. Pins that the width is not itself the era-dependent thing — the response to exceeding it is."
+    },
+    {
+      "name": "maximum-values-are-representable-and-must-round-trip",
+      "given": {
+        "ptr": "Ptr (SlotNo32 4294967295) (TxIx 65535) (CertIx 65535)"
+      },
+      "expect": {
+        "encoded": "8fffffff7f83ff7f83ff7f",
+        "encodedLength": 11,
+        "fullAddress": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d48fffffff7f83ff7f83ff7f",
+        "fullAddressLength": 40,
+        "decodesBackUnchangedAtEveryVersion": true
+      },
+      "discriminates": "The 40-byte maximum for a strictly-decodable pointer address. An implementation using a signed Java short for TxIx reads 65535 as -1 and re-encodes it as a 10-group varint; one using a signed int for the slot reads 4294967295 as -1. Both are caught here and neither is caught by any small-valued pointer."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The three widths are settled by the newtype declarations. The overflow outcomes in cases 2 and 3 depend on ADR-08 and ADR-06, neither of which has a committed test; close all three together by running the reproduction commands in those vectors. Case 4's round trip can be closed on its own by `putPtr (Ptr (SlotNo32 maxBound) (TxIx maxBound) (CertIx maxBound))` in a repl."
+}

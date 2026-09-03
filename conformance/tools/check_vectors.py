@@ -105,7 +105,15 @@ def main() -> int:
     known = {f["id"]: f["domain"] for f in manifest["findings"]}
     severities = {f["id"]: f["severity"] for f in manifest["findings"]}
 
+    # rglob, not vectors/*/*.json: a vector written to the wrong depth would otherwise
+    # sit unchecked, which is the one thing a checker must not allow.
     files = sorted(VECTORS.rglob("*.json"))
+    stray = [f for f in files if f.parent == VECTORS]
+    if stray:
+        print("vectors sitting directly in vectors/ rather than in a domain directory:")
+        for f in stray:
+            print(f"  {f.relative_to(ROOT)}")
+        return 1
     # Extracted corpora are data, not vectors, and carry no id.
     files = [f for f in files if not f.name.endswith("-sample.json")]
 

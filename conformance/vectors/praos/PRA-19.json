@@ -1,0 +1,104 @@
+{
+  "id": "PRA-19",
+  "title": "extraEntropy is folded into the epoch nonce in TPraos but is gone in Praos",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "Shelley-Alonzo: epochNonce = etaC <> etaH <> extraEntropy. Babbage+: epochNonce = candidate <> lastEpochBlockNonce, with no third operand — the protocol parameter no longer exists."
+  },
+  "relatedFindings": [
+    "PRA-12",
+    "PRA-16",
+    "PRA-50"
+  ],
+  "groundTruth": {
+    "method": "computed-locally",
+    "command": "python3 conformance/tools/blake2b.py --raw 256 8928aae63c84d87ea098564d1e03ad813f107add474e56aedd286349c0c03ea46e5c1f45cbaf19f94230ba3501c378a5335af71a331b5b5aed62792332288dc3 ; python3 conformance/tools/blake2b.py --raw 256 43145816c4f1efa1c8bda6dc342028e63cec088c591dfebac0ef70b4825b3c71ed5402299a6208014e0f5f25ae6ca3badddc95db67dce164cb8aa086bd48978a",
+    "verifiedAt": "2026-09-03",
+    "source": "cardano-ledger/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Tickn.hs:78 versus ouroboros-consensus/.../Protocol/Praos.hs:461; cardano-ledger/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/API.hs:211 (lvExtraEntropy = error \"Extra entropy is not set in the Babbage era\"); cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/PParams.hs:201 (hkdExtraEntropyL = notSupportedInThisEraL)",
+    "note": "Both digests are Blake2b-256 over stated 64-byte concatenations and reproduce with tools/blake2b.py."
+  },
+  "cases": [
+    {
+      "name": "tpraos-three-way-combine",
+      "given": {
+        "protocol": "TPraos",
+        "etaC": "8928aae63c84d87ea098564d1e03ad813f107add474e56aedd286349c0c03ea4",
+        "etaH": "6e5c1f45cbaf19f94230ba3501c378a5335af71a331b5b5aed62792332288dc3",
+        "extraEntropy": "ed5402299a6208014e0f5f25ae6ca3badddc95db67dce164cb8aa086bd48978a",
+        "cNote": "c = blake2b256 of the single ASCII byte 'c'"
+      },
+      "expect": {
+        "step1_etaC_combine_etaH": "43145816c4f1efa1c8bda6dc342028e63cec088c591dfebac0ef70b4825b3c71",
+        "step1Preimage": "8928aae63c84d87ea098564d1e03ad813f107add474e56aedd286349c0c03ea46e5c1f45cbaf19f94230ba3501c378a5335af71a331b5b5aed62792332288dc3",
+        "step2_preimage": "43145816c4f1efa1c8bda6dc342028e63cec088c591dfebac0ef70b4825b3c71ed5402299a6208014e0f5f25ae6ca3badddc95db67dce164cb8aa086bd48978a",
+        "epochNonce": "350bf288b7179755b0d6f6e91f8e6fa5b2ac2d8bcf6d0b3882b81a2d3171bc8c",
+        "associativity": "left, infixl 9 (PRA-12)"
+      },
+      "discriminates": "Full byte-level trace of the three-way combine, including the intermediate. Right-associating gives 1a51916a5ee8085a21f7ccb8cc9c996a16823f962da0e78ec273013494b871e5 instead."
+    },
+    {
+      "name": "the-omission-is-invisible-while-extra-entropy-is-neutral",
+      "given": {
+        "protocol": "TPraos",
+        "etaC": "8928aae63c84d87ea098564d1e03ad813f107add474e56aedd286349c0c03ea4",
+        "etaH": "6e5c1f45cbaf19f94230ba3501c378a5335af71a331b5b5aed62792332288dc3",
+        "extraEntropy": "NeutralNonce"
+      },
+      "expect": {
+        "epochNonce": "43145816c4f1efa1c8bda6dc342028e63cec088c591dfebac0ef70b4825b3c71",
+        "sameAsIfExtraEntropyWereDropped": true,
+        "mainnetGenesisValue": "\"extraEntropy\": {\"tag\": \"NeutralNonce\"} in cardano-node/configuration/cardano/mainnet-shelley-genesis.json"
+      },
+      "discriminates": "This is why the bug survives testing. Because x <> NeutralNonce = x, dropping extraEntropy from TPraos is undetectable in every fixture and on mainnet in every epoch where no governance update set it. The previous case is the one that catches it, and it needs a non-neutral extraEntropy to exist."
+    },
+    {
+      "name": "praos-has-no-third-operand",
+      "given": {
+        "protocol": "Praos",
+        "candidate": "8928aae63c84d87ea098564d1e03ad813f107add474e56aedd286349c0c03ea4",
+        "lastEpochBlockNonce": "6e5c1f45cbaf19f94230ba3501c378a5335af71a331b5b5aed62792332288dc3"
+      },
+      "expect": {
+        "epochNonce": "43145816c4f1efa1c8bda6dc342028e63cec088c591dfebac0ef70b4825b3c71",
+        "operandCount": 2,
+        "extraEntropyInLedgerView": "an error thunk: lvExtraEntropy = error \"Extra entropy is not set in the Babbage era\""
+      },
+      "discriminates": "Keeping a hard-coded NeutralNonce third operand in Praos is harmless; reading the ledger view's extraEntropy field in Babbage+ evaluates an error thunk and crashes the node at the first epoch boundary after the fork."
+    },
+    {
+      "name": "extra-entropy-is-read-from-the-forecast-ledger-view",
+      "given": {
+        "protocol": "TPraos",
+        "source": "tplvExtraEntropy of the forecast ledger view"
+      },
+      "expect": {
+        "value": "the extraEntropy in force at the epoch boundary being ticked, not the one at the tip"
+      },
+      "discriminates": "In the epoch where a governance update changes extraEntropy, reading the tip's value rather than the forecast view's uses the old nonce and diverges for exactly that one boundary."
+    }
+  ],
+  "status": "VERIFIED"
+}

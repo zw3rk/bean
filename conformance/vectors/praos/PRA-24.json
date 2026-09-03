@@ -1,0 +1,75 @@
+{
+  "id": "PRA-24",
+  "title": "KES period derivation is integer div of the slot, and slotsPerKESPeriod == 0 is a hard error",
+  "domain": "praos",
+  "severity": "VALIDITY",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos and Praos"
+  },
+  "relatedFindings": [
+    "PRA-23",
+    "PRA-40",
+    "MEM-28"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/TPraos/OCert.hs:130-134; duplicated at ouroboros-consensus/.../Protocol/Praos.hs:659-662 and ouroboros-consensus/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Protocol/Praos.hs:88-90",
+    "verifiedAt": "2026-09-03",
+    "note": "The division results are exact and trivially checkable; the error behaviour on a zero divisor is read off the source."
+  },
+  "cases": [
+    {
+      "name": "mainnet-period-boundaries",
+      "given": {
+        "slotsPerKESPeriod": 129600
+      },
+      "expect": {
+        "0": 0,
+        "129599": 0,
+        "129600": 1,
+        "129601": 1,
+        "4492800": 34,
+        "12830399": 98,
+        "12831999": 99,
+        "20995199": 161,
+        "20995200": 162
+      },
+      "discriminates": "Both ends of period 0 and the two boundaries PRA-23 turns on. Rounding, or offsetting the period by the era's or epoch's start slot, moves every certificate window. KES periods are absolute from slot 0 of the CHAIN, not per era: slot 4492800 (the first Shelley slot) is period 34, not period 0."
+    },
+    {
+      "name": "the-formula-is-in-three-places",
+      "given": {
+        "note": "kesPeriod appears in OCert.hs (validation), praosCheckCanForge and verifyHeaderIntegrity"
+      },
+      "expect": {
+        "formula": "KESPeriod (fromIntegral (slot `div` slotsPerKESPeriod))",
+        "resultType": "Word",
+        "wireType": "uint .size 8"
+      },
+      "discriminates": "Three copies means three chances to diverge. If the forging side and the validating side disagree by one period, a node forges blocks the network rejects and cannot tell why."
+    },
+    {
+      "name": "zero-slots-per-kes-period-is-an-error",
+      "given": {
+        "slotsPerKESPeriod": 0
+      },
+      "expect": {
+        "error": "kesPeriod: slots per KES period was set to zero",
+        "behaviour": "raises, does not return a period"
+      },
+      "discriminates": "The guard is explicit in the source. An implementation that substitutes a default, or that lets the division trap into a generic arithmetic exception, accepts a malformed genesis instead of refusing it — and then every KES window on that network is wrong."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Division results are exact. The error string and the raise-rather-than-default behaviour are read off OCert.hs:130-134. Confirm by evaluating kesPeriod with slotsPerKESPeriod = 0."
+}

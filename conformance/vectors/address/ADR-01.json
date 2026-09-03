@@ -1,0 +1,161 @@
+{
+  "id": "ADR-01",
+  "title": "Full Shelley address header byte table — exactly 16 valid non-Byron/non-account values; bits 1-3 MUST be zero, so the low nibble is not a 4-bit network-id field",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "All Shelley-onward eras. The header check is not protocol-version gated: it runs identically in every tier of ADR-04's leniency ladder, before any leniency applies."
+  },
+  "behaviour": {
+    "bits": {
+      "7": "Byron flag — only the EXACT byte 0x82 routes to Byron (ADR-02); any other value with bit 7 set is rejected here",
+      "6": "notBaseAddr: 0 = base, 1 = pointer or enterprise",
+      "5": "if bit 6 = 0, the stake credential is a script; if bit 6 = 1, the address is enterprise (no stake reference)",
+      "4": "the payment credential is a script",
+      "3,2,1": "must be zero",
+      "0": "network id: 1 = Mainnet, 0 = Testnet"
+    },
+    "check": "headerNonShelleyBits = headerByron .|. 0b00001100 = 0x82 .|. 0x0C = 0x8E; the decoder does `unless (header .&. 0x8E == 0) $ failDecoding \"Shelley Address\" ...` (Address.hs:554-555, 663-666)",
+    "validSet": [
+      "0x00",
+      "0x01",
+      "0x10",
+      "0x11",
+      "0x20",
+      "0x21",
+      "0x30",
+      "0x31",
+      "0x40",
+      "0x41",
+      "0x50",
+      "0x51",
+      "0x60",
+      "0x61",
+      "0x70",
+      "0x71"
+    ],
+    "payloadLengths": {
+      "base": "1 + 28 + 28 = 57",
+      "pointer": "1 + 28 + varint(slot) + varint(txIx) + varint(certIx), 32..40 bytes under strict decoding",
+      "enterprise": "1 + 28 = 29"
+    }
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": [
+      "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:56-104 — the MockCrypto golden hex for all eight testnet header values 00,10,20,30,40,50,60,70",
+      "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:128-166 — the ShelleyCrypto golden hex for 60/61, 00/01 and 40/41, i.e. both network bits",
+      "cardano-ledger/libs/cardano-ledger-core/test/Test/Cardano/Ledger/AddressSpec.hs:190-258 — propDecompactErrors, whose mingleHeader flips header bit 1, 2, 3 or 7 of a valid Addr and asserts `isLeft (decodeAddrEither badAddr)`"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "The accept cases are copied byte-for-byte from the committed golden tests. The reject cases are the committed property test stated concretely: flipping bit 1 of the valid header 0x00 gives 0x02, bit 2 gives 0x04, bit 3 gives 0x08, bit 7 gives 0x80, and the property asserts every one of them fails to decode."
+  },
+  "cases": [
+    {
+      "name": "all-sixteen-valid-headers-decode",
+      "given": {
+        "goldenSource": "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:56-104 (MockCrypto) and :128-166 (ShelleyCrypto)",
+        "keyHash": "01020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+        "scriptHash": "05060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f4",
+        "ptrHex": "81000203",
+        "addresses": {
+          "00 base key/key": "0001020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c401020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "10 base script/key": "1005060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f401020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "20 base key/script": "2001020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c405060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f4",
+          "30 base script/script": "3005060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f405060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f4",
+          "40 pointer key": "4001020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c481000203",
+          "50 pointer script": "5005060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f481000203",
+          "60 enterprise key": "6001020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "70 enterprise script": "7005060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f4",
+          "61 enterprise key mainnet": "618a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4",
+          "01 base key/key mainnet": "018a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d408b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4",
+          "41 pointer key mainnet": "418a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d481000203"
+        }
+      },
+      "expect": {
+        "decode": "accepted for all sixteen of 00,01,10,11,20,21,30,31,40,41,50,51,60,61,70,71",
+        "example00": "Addr Testnet (KeyHashObj 01020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4) (StakeRefBase (KeyHashObj 01020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4))",
+        "example61": "Addr Mainnet (KeyHashObj 8a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4) StakeRefNull",
+        "bitZeroIsTheOnlyNetworkBit": "the odd value of each pair differs from the even one only in network: Testnet -> Mainnet"
+      },
+      "discriminates": "The positive baseline. An implementation that reads the low nibble as a 4-bit network id and rejects anything but 0 and 1 in that nibble happens to pass here, because all sixteen valid headers do have nibble 0 or 1 — which is why the negatives below are the real test."
+    },
+    {
+      "name": "header-0x02-must-be-rejected",
+      "given": {
+        "addressBytes": "0201020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c401020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+        "addressByteLength": 57,
+        "construction": "the valid 00 base address with header bit 1 set — the same payload, a 'network id 2' header"
+      },
+      "expect": {
+        "decode": "rejected",
+        "error": "Decoding Shelley Address: Invalid header. Unused bits are not suppose to be set: 2",
+        "notExpected": [
+          "Addr (Network 2) ... — treating the nibble as an extensible network id",
+          "a warning followed by a default to Testnet or Mainnet"
+        ]
+      },
+      "discriminates": "THE case of this vector. The CDDL comment says 'bits 3-0: network id' and lists 1001-1101 as 'future formats', which reads as a 4-bit extensible field; a reimplementer following it accepts 0x02 as network 2 and either warns or defaults. The reference hard-rejects. Header 0x02 is INVALID, not merely unrecognised, and the same holds for 0x04 and 0x08."
+    },
+    {
+      "name": "headers-0x04-and-0x08-must-be-rejected-too",
+      "given": {
+        "addresses": {
+          "0x04": "0401020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c401020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "0x08": "0801020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c401020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "0x0e": "0e01020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c401020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4"
+        }
+      },
+      "expect": {
+        "decode": "rejected for all three",
+        "reason": "header .&. 0x8E is 0x04, 0x08 and 0x0e respectively, none of them zero"
+      },
+      "discriminates": "Covers each of the three must-be-zero bits individually and then all three together, so an implementation that masks only one of them is caught. 0x0e is the maximum low-nibble value reachable without setting the network bit."
+    },
+    {
+      "name": "a-header-with-bit-7-set-that-is-not-0x82-must-be-rejected",
+      "given": {
+        "addresses": {
+          "0x80": "8001020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c401020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "0x81": "8101020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c401020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "0x8f": "8f01020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c401020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "0xff": "ff01020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c401020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4"
+        }
+      },
+      "expect": {
+        "decode": "rejected for all four",
+        "reason": "isByronAddress is equality with 0x82, so these fall through to the Shelley branch, where header .&. 0x8E is non-zero"
+      },
+      "discriminates": "Pins that bit 7 alone does not mean Byron — see ADR-02, and see ADR-50 for the internal helper that DOES test bit 7 alone and is safe only on already-validated bytes."
+    },
+    {
+      "name": "account-address-headers-are-not-valid-Addr-headers",
+      "given": {
+        "addresses": {
+          "0xe0": "e001020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "0xe1": "e101020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "0xf0": "f005060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f4",
+          "0xf1": "f105060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f4"
+        },
+        "decodedAs": "Addr (the TxOut payment-address type), NOT AccountAddress"
+      },
+      "expect": {
+        "decode": "rejected for all four",
+        "reason": "bit 7 is set and the byte is not 0x82, so the Byron branch is not taken and the mask check fires: 0xe0 .&. 0x8e = 0x80, 0xe1 .&. 0x8e = 0x80, 0xf0 .&. 0x8e = 0x80, 0xf1 .&. 0x8e = 0x80 — all non-zero",
+        "butAsAccountAddress": "the same four bytes ARE the complete valid header set for AccountAddress — see ADR-10"
+      },
+      "discriminates": "The two address types share a byte-layout space and are decoded by different functions with different rules. A single 'parse any Cardano address' entry point, which CIP-19's shared header convention invites, accepts a reward-account header where a payment address is required."
+    }
+  ],
+  "status": "VERIFIED"
+}

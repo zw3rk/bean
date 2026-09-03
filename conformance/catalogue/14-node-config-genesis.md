@@ -84,10 +84,12 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 - **Existing golden data**: `cardano-node/configuration/cardano/mainnet-config.yaml:19`
   (`Protocol: Cardano`, set explicitly)
 
-### CFG-02: `ByronGenesisFile`/`ShelleyGenesisFile` alias to legacy `GenesisFile`, mutually exclusive (covers what would have been CFG-03)
+### CFG-02: `ByronGenesisFile`/`ShelleyGenesisFile` alias to legacy `GenesisFile`, mutually exclusive — and the "both present" error text is missing a space
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — the quoted "both present" error text was wrong; the real string has no space between the key name and `or` (`ByronGenesisFileor`), a `++` concatenation bug in the source
-- **Applies to**: all current node versions
+- **Applies to**: all current node versions. This entry also covers what would have been
+  CFG-03 (the Shelley half of the same rule); there is no separate CFG-03 finding, and the id
+  is deliberately unused.
 - **Behaviour**: for Byron, either `ByronGenesisFile` or the bare `GenesisFile` key may be given,
   never both; same rule independently for Shelley's `ShelleyGenesisFile` vs `GenesisFile`. Since
   the checks are independent, a config that sets `ByronGenesisFile` and also just `GenesisFile`
@@ -239,7 +241,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 - **Behaviour**: both keys are read into `mValue` (new) and `mOldValue` (old). If the old key is
   present at all, the parser requires `mOldValue == mValue`; otherwise it `fail`s. Because
   `mValue` is a `Maybe Bool`, "old key present, new key absent" gives `Just True /= Nothing`,
-  which **fails** — the old key's value is never adopted. The three cases are therefore:
+  which **fails** — the old key's value is never adopted. The full case table:
 
   | old key | new key | result |
   |---|---|---|
@@ -1742,7 +1744,10 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 - **Naive-implementation trap**: hard-coding a `type` string that omits the KES-depth suffix
   (e.g. just `"KesSigningKey_ed25519"`), or treating `type` as freely reformattable — real
   cardano-node/cardano-cli round-tripping expects these exact strings.
-- **Evidence**: real files read directly:
+- **Evidence**: the strings themselves are produced by
+  `cardano-node/cardano-node/src/Cardano/Node/Protocol/Shelley.hs:183-204` reading
+  `readFileTextEnvelope`, and their construction is broken down in CFG-57. Confirmed against real
+  files read directly:
   `cardano-bean/devnet/data/delegate-keys/delegate1/kes.skey`
   (`"type": "KesSigningKey_ed25519_kes_2^6"`), `.../vrf.skey`
   (`"type": "VrfSigningKey_PraosVRF"`), `.../opcert.cert` (`"type":
@@ -1783,7 +1788,8 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
       <> encodeFixedSized (ocertSigma ocert)
   ```
   — so the group order is `[vkHot, n, c0, sigma]` with `listLen = 4`, and the outer pairing with
-  the cold key is `cardano-api …/Cardano/Api/OperationalCertificate.hs:59-61`
+  the cold key is
+  `cardano-api-10.19.1.0/src/Cardano/Api/Certificate/Internal/OperationalCertificate.hs:60-62`
   ```haskell
   instance ToCBOR OperationalCertificate where
       toCBOR (OperationalCertificate ocert vkey) =
@@ -1844,7 +1850,8 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
   ```
   `82` = array(2), `01` = counter value `1`, `5820<32B>` = the same cold-vkey bytes as
   `cardano-bean/keys/pools/BEAN10/cold.vkey`'s own `cborHex` payload. The shape is fixed by the
-  encoder, `cardano-api …/Cardano/Api/OperationalCertificate.hs:68-70`
+  encoder,
+  `cardano-api-10.19.1.0/src/Cardano/Api/Certificate/Internal/OperationalCertificate.hs:69-71`
   ```haskell
   instance ToCBOR OperationalCertificateIssueCounter where
       toCBOR (OperationalCertificateIssueCounter counter vkey) =
@@ -2016,7 +2023,8 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
          delegCert  <- ...
                          $ canonicalDecodePretty delegCertFileBytes
   ```
-  the raw-bytes decoder, `cardano-api …/Cardano/Api/Byron/Internal/Key.hs:141-147`
+  the raw-bytes decoder,
+  `cardano-api-10.19.1.0/src/Cardano/Api/Byron/Internal/Key.hs:141-147`
   ```haskell
   instance SerialiseAsRawBytes (SigningKey ByronKey) where
     serialiseToRawBytes (ByronSigningKey sk) = toStrictByteString $ toCBOR sk
@@ -2171,7 +2179,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 - **Evidence**: the three reads,
   `cardano-node/cardano-node/src/Cardano/Node/Protocol/Shelley.hs:183-204` (`readFileTextEnvelope`
   on `vrfFile`, then `opCertKesKeyCheck` on the KES file and the cert file); the envelope decoder,
-  `cardano-api …/Cardano/Api/Serialise/TextEnvelope/Internal.hs:109-117`
+  `cardano-api-10.19.1.0/src/Cardano/Api/Serialise/TextEnvelope/Internal.hs:109-117`
   ```haskell
   instance FromJSON TextEnvelope where
     parseJSON = withObject "TextEnvelope" $ \v ->
@@ -2197,7 +2205,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
     | otherwise =
         basename ++ "_2^1"
   ```
-  and `cardano-api …/Cardano/Api/Key/Internal/Praos.hs:247, 253`
+  and `cardano-api-10.19.1.0/src/Cardano/Api/Key/Internal/Praos.hs:247`, `:253`
   (`"VrfVerificationKey_" <> … algorithmNameVRF`, `"VrfSigningKey_" <> …`). Payload sizes read
   from `cardano-bean/devnet/data/delegate-keys/delegate1/*` directly. (cardano-api citations are
   against `10.19.1.0` from the cabal cache; the node pins `^>=11.6` and the envelope strings are
@@ -2228,6 +2236,13 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
   `"operationalCertificateStartKESPeriod"`) is exposed under this dotted prefix to EKG/forwarding
   consumers. This matches the legacy tracing system's naming, per an explicit code comment,
   specifically to avoid breaking existing Grafana dashboards/alerts.
+
+  This dotted name is the **EKG/forwarder** surface only. The Prometheus exposition (CFG-50) does
+  not serve it verbatim: `prepareName` rewrites `.` to `_` and drops every character outside
+  `[A-Za-z0-9_]`, and — unless the backend is configured `nosuffix` — appends a type suffix. The
+  shipped mainnet config uses `PrometheusSimple suffix …`, so the same metric appears on the
+  Prometheus endpoint as `cardano_node_metrics_txsInMempool_int`. Two different names for one
+  metric, depending on which surface a dashboard scrapes.
 - **Naive-implementation trap**: exposing metrics under a bare/unprefixed name, or a different
   prefix convention (e.g. `cardano_node_`), breaking drop-in compatibility with existing
   dashboards built against real cardano-node.
@@ -2238,11 +2253,16 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
     , tcLedgerMetricsFrequency = Nothing
   ```
   also user-overridable via config key `TraceOptionMetricsPrefix`, see
-  `cardano-node/configuration/cardano/mainnet-config.yaml:123-125`.
+  `cardano-node/configuration/cardano/mainnet-config.yaml:123-125`. The Prometheus rewriting is
+  `trace-dispatcher/src/Cardano/Logging/Prometheus/Exposition.hs` (`prepareName` plus the
+  suffix/`nosuffix` switch) at cardano-node rev `0d697f14`; the node pins trace-dispatcher
+  `^>=2.13.0`, so that citation is **UNVERIFIED at the exact pin**.
 - **Consequence if wrong**: monitoring/dashboard interop breaks for a reimplementation using a
   different metric-name prefix convention.
-- **Test vector**: with default config, the mempool size metric is named
-  `cardano.node.metrics.txsInMempool`, not `txsInMempool` or `cardano_node_txsInMempool`.
+- **Test vector**: with default config, the mempool size metric reaches EKG and the forwarder as
+  `cardano.node.metrics.txsInMempool` — not `txsInMempool`, and not `cardano_node_txsInMempool`.
+  The *same* metric on the shipped `PrometheusSimple suffix` endpoint is
+  `cardano_node_metrics_txsInMempool_int`. A conformance check must say which surface it means.
 - **Existing golden data**: `cardano-node/configuration/cardano/mainnet-config.yaml:123-125`
 
 ### CFG-49: KES-expiry metric names and severity thresholds — Info above 7 periods remaining, Warning at 2–7, Alert at ≤1
@@ -2256,10 +2276,21 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
   `kesPeriodsUntilExpiry = max 0 (expiryPeriod - currentPeriod)`: `Info` if `> 7`, `Alert` if `<=
   1`, `Warning` otherwise (i.e. `2..7` inclusive) — and the message *kind* itself switches from
   `"KESInfo"` to `"ExpiryLogMessage"` at the same `> 7` boundary.
+
+  The machine-readable JSON has two of its labels **swapped against the values they carry**:
+  `"endPeriod" .= currKesPeriod'` and `"evolution" .= endKesPeriod`. So the field named
+  `endPeriod` holds the *current* period and the field named `evolution` holds the *expiry*
+  period. Both branches of the `forMachine` case do it, so it is not a one-off. This is not a
+  documentation slip that a reimplementation may quietly fix — the log contract is the emitted
+  JSON, and a consumer parsing real cardano-node output expects the swap.
 - **Naive-implementation trap**: using a single threshold (e.g. "warn below 7") instead of the
-  real two-tier `Warning`/`Alert` split, or getting the boundary comparisons' inclusivity wrong
-  (`<= 1` for Alert, not `< 1`).
+  real two-tier `Warning`/`Alert` split; getting the boundary comparisons' inclusivity wrong
+  (`<= 1` for Alert, not `< 1`); or emitting `endPeriod`/`evolution` with the values their names
+  imply, which produces a log a real dashboard reads backwards.
 - **Evidence**: `cardano-node/cardano-node/src/Cardano/Node/Tracing/Tracers/KESInfo.hs:60-163`
+  (the swapped labels appear twice, at `:71-72` in the `KESInfo` branch and `:79-80` in the
+  `ExpiryLogMessage` branch; the namespace leaf is `Namespace [] ["StateInfo"]` at `:126`,
+  rendered `Forge.StateInfo` once the forge tracer's prefix is applied)
   ```haskell
   in  if kesPeriodsUntilExpiry > 7
         then mconcat [ "kind" .= String "KESInfo", ... ]
@@ -2282,9 +2313,12 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 - **Consequence if wrong**: monitoring/alerting divergence — operators relying on these exact
   metric names/severities for KES-expiry alarms get wrong or missing alerts from a
   reimplementation that doesn't match.
-- **Test vector**: `startPeriod=0, evolution=55, endPeriod=62` (mainnet `maxKESEvolutions=62`) →
-  `remainingKESPeriods = 7`, severity `Warning` (not `Info`, since the check is strictly `> 7`).
-  `evolution=61` → `remainingKESPeriods = 1`, severity `Alert`.
+- **Test vector**: `KESInfo{start = 0, evolution = 55, end = 62}` (mainnet
+  `maxKESEvolutions = 62`) → `remainingKESPeriods = 7`, severity `Warning` (not `Info`, since the
+  check is strictly `> 7`), and the emitted object is
+  `{"kind":"ExpiryLogMessage","keyExpiresIn":7,"startPeriod":0,"endPeriod":55,"evolution":62}` —
+  note `endPeriod` carrying 55 and `evolution` carrying 62. `evolution = 61` →
+  `remainingKESPeriods = 1`, severity `Alert`.
 - **Existing golden data**: NONE (needs a synthetic `HotKey.KESInfo` fixture)
 
 ### CFG-50: `cardano-node` can expose Prometheus metrics *directly* on its own port (`PrometheusSimple`) without any external `cardano-tracer` process
@@ -2308,6 +2342,12 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
       - Forwarder
       - PrometheusSimple suffix 127.0.0.1 12798
   ```
+  The metric *names* on this endpoint are not the dotted EKG names: the exposition applies
+  `prepareName` and, in `suffix` mode, a type suffix — see CFG-48. The endpoint is served by
+  `trace-dispatcher/src/Cardano/Logging/Prometheus/Exposition.hs` (cardano-node rev `0d697f14`;
+  the node pins trace-dispatcher `^>=2.13.0`, so the citation is **UNVERIFIED at the exact pin**).
+  The HTTP path `/metrics` used in the vector below could **not** be located in that module and is
+  likewise unverified — a conformance harness should discover the path rather than assume it.
 - **Consequence if wrong**: a reimplementation that only ever forwards metrics to an external
   collector (never serving them itself) doesn't match the operator-visible contract of the
   shipped default config, which listens locally on 12798 out of the box.
@@ -2556,25 +2596,50 @@ Source: `FromJSON PartialNodeConfiguration` in
 `Diffusion/Configuration.hs` for concrete default numbers. "Required" = parse fails if absent and
 no default fills it in.
 
+Two facts govern the whole table and are easy to miss:
+
+**The file may be YAML or JSON.** It is read with `Data.Yaml.decodeFileThrow` (`POM.hs:71` for
+the import, `:1017` for the call), so every shipped `.json` config is simply the JSON subset of
+YAML. Consequences: YAML 1.1 scalar rules apply, so `PeerSharing: yes` is the boolean `true`, and
+`MinNodeVersion: 11.1.0` is a string only because it contains two dots (`11.1` would be the number
+11.1). Parse failures surface as `AesonException "Error in $: …"`, which is why every error string
+quoted in this catalogue is shown with an `Error in $:` prefix.
+
+**Relative paths resolve against the file that names them, not the working directory.** After
+decoding, `parseNodeConfigurationFP` rewrites every path in the config with
+`adjustFilePaths (takeDirectory fp </>)` (`POM.hs:1018-1019`), so `ByronGenesisFile:
+mainnet-byron-genesis.json` means "next to the config file". The topology reader does the same
+against the *topology* file's own directory (`TopologyP2P.hs:102-103`), which matters for
+`peerSnapshotFile`. A reimplementation that resolves either against `getcwd` finds the files only
+when the node happens to be started from the right directory.
+
+**Merge order** is `defaultPartialNodeConfiguration <> configYamlPc <> partialConf`
+(`Run.hs:217`) — built-in defaults, then the config file, then the CLI. Because `Last` keeps the
+rightmost `Just`, any field carrying a `Last (Just …)` default in `POM.hs:726-796` can never be
+`Nothing` by the time `makeNodeConfiguration` runs, which makes the corresponding `"Missing …"`
+error branch unreachable from the config-file path (see CFG-07 and CFG-16 for two such branches).
+
 | JSON field | Type | Default when omitted | file:line |
 |---|---|---|---|
-| `Protocol` | string enum (`"Cardano"` only) | `CardanoProtocol` | POM.hs:348 |
+| `Protocol` | string enum (`"Cardano"` only; any other value is a parse failure, CFG-01) | `CardanoProtocol` | POM.hs:348, Protocol/Types.hs:36-40 |
 | `SocketPath` | string (path) | — (CLI/env alternative exists) | POM.hs:328 |
-| `DatabasePath` | string (path) | `"mainnet/db/"` | POM.hs:329, 730 |
-| `DiffusionMode` | `"InitiatorOnly"` \| `"InitiatorAndResponder"` | `InitiatorAndResponderDiffusionMode` | POM.hs:330-331, 732 |
-| `ExperimentalProtocolsEnabled` (was `TestEnableDevelopmentNetworkProtocols`) | bool | `False` | POM.hs:332-341, 733 |
-| `MaxConcurrencyBulkSync` | int | unset (`Nothing`) | POM.hs:344 |
-| `MaxConcurrencyDeadline` | int | unset (`Nothing`) | POM.hs:345 |
-| `ByronGenesisFile` / `GenesisFile` | string (path) | **required** (one of the two) | POM.hs:585-595 |
-| `ByronGenesisHash` | hex string (blake2b-256) | unset (no hash check, CFG-33) | POM.hs:596 |
-| `RequiresNetworkMagic` | `"RequiresMagic"` \| `"RequiresNoMagic"` | `RequiresNoMagic` | POM.hs:598-599 |
+| `DatabasePath` | string (path) **or** object `{"ImmutableDbPath": …, "VolatileDbPath": …}` → `MultipleDbPaths`; anything else fails `NodeDatabasePaths must be an object or a string` | `OnePathForAllDbs "mainnet/db/"` | POM.hs:329, 730; Orphans.hs:35-43 |
+| `DiffusionMode` | `"InitiatorOnly"` \| `"InitiatorAndResponder"`; else `Parsing NodeDiffusionMode failed: can be either 'InitiatorOnly' or 'InitiatorAndResponder'` | `InitiatorAndResponderDiffusionMode` | POM.hs:330-331, 732; Types.hs:157-165 |
+| `ExperimentalProtocolsEnabled` (was `TestEnableDevelopmentNetworkProtocols`) | bool; old key present without the new one is a parse failure (CFG-07) | `False` | POM.hs:332-341, 733 |
+| `MaxConcurrencyBulkSync` | int (`Word`) | unset (`Nothing`) | POM.hs:344, Types.hs:117-125 |
+| `MaxConcurrencyDeadline` | int (`Word`) | unset (`Nothing`) | POM.hs:345, Types.hs:117-125 |
+| `ByronGenesisFile` / `GenesisFile` | string (path) | **required** (one of the two; both present is an error whose text lacks a space, CFG-02) | POM.hs:585-595 |
+| `ByronGenesisHash` | hex string, exactly 64 hex chars (`Hash Blake2b_256`) | unset (no hash check, CFG-33) | POM.hs:596, Types.hs:205-206 |
+| `RequiresNetworkMagic` | `"RequiresMagic"` \| `"RequiresNoMagic"`, **plus the legacy aliases** `"NMMustBeJust"` (= Magic) and `"NMMustBeNothing"` (= NoMagic) | `RequiresNoMagic` | POM.hs:598-599; ProtocolMagic.hs:136-144 |
 | `PBftSignatureThreshold` | double | unset | POM.hs:600 |
 | `LastKnownBlockVersion-Major` | int (Word16) | **required** | POM.hs:601 |
 | `LastKnownBlockVersion-Minor` | int (Word16) | **required** | POM.hs:602 |
-| `LastKnownBlockVersion-Alt` | int (Word8) | `0` | POM.hs:603 |
+| `LastKnownBlockVersion-Alt` | int (Word8) or `null` | **required to be present** — `.:` fails on a missing key; only an explicit `null` yields `0` (CFG-06) | POM.hs:603 |
 | `MaxKnownMajorProtocolVersion` | int | *unparsed — no effect* (CFG-18) | n/a |
 | `MinNodeVersion` | string | *unparsed — no effect* (CFG-18) | n/a |
-| `EnableP2P` | bool | *unparsed — no effect* (CFG-19) | n/a |
+| `ApplicationName` | string | *unparsed — no effect*, same class as CFG-18 | n/a (present at testnet-template-config.json:3) |
+| `ApplicationVersion` | int | *unparsed — no effect*, same class as CFG-18 | n/a (present at testnet-template-config.json:4) |
+| `EnableP2P` | bool | *unparsed — no effect*; the literal string survives only inside a topology parse-error hint (CFG-35) | n/a (TopologyP2P.hs:120) |
 | `ShelleyGenesisFile` / `GenesisFile` | string (path) | **required** (one of the two) | POM.hs:615-625 |
 | `ShelleyGenesisHash` | hex string | unset (no hash check) | POM.hs:626 |
 | `AlonzoGenesisFile` | string (path) | **required** | POM.hs:634 |
@@ -2583,37 +2648,37 @@ no default fills it in.
 | `ConwayGenesisHash` | hex string | unset | POM.hs:643 |
 | `DijkstraGenesisFile` | string (path) | required only if `ExperimentalHardForksEnabled` (CFG-08) | POM.hs:650 |
 | `DijkstraGenesisHash` | hex string | unset | POM.hs:651 |
-| `ExperimentalHardForksEnabled` (was `TestEnableDevelopmentHardForkEras`) | bool | `False` | POM.hs:659-668 |
+| `ExperimentalHardForksEnabled` (was `TestEnableDevelopmentHardForkEras`) | bool; old key alone is a parse failure, same rule as CFG-07 | `False` | POM.hs:659-668 |
 | `TestShelleyHardForkAtEpoch` | int | unset | POM.hs:670 |
-| `TestShelleyHardForkAtVersion` | int | unset | POM.hs:671 |
-| `TestAllegraHardForkAtEpoch`/`Version` | int | unset | POM.hs:673-674 |
-| `TestMaryHardForkAtEpoch`/`Version` | int | unset | POM.hs:676-677 |
-| `TestAlonzoHardForkAtEpoch`/`Version` | int | unset | POM.hs:679-680 |
-| `TestBabbageHardForkAtEpoch`/`Version` | int | unset | POM.hs:682-683 |
-| `TestConwayHardForkAtEpoch`/`Version` | int | unset | POM.hs:685-686 |
-| `TestDijkstraHardForkAtEpoch`/`Version` | int | unset; only read if `ExperimentalHardForksEnabled` | POM.hs:688-690 |
+| `TestShelleyHardForkAtVersion` | int | unset; **never reaches a hard-fork trigger** (CFG-53) | POM.hs:671 |
+| `TestAllegraHardForkAtEpoch`/`Version` | int | unset; `Version` inert (CFG-53) | POM.hs:673-674 |
+| `TestMaryHardForkAtEpoch`/`Version` | int | unset; `Version` inert (CFG-53) | POM.hs:676-677 |
+| `TestAlonzoHardForkAtEpoch`/`Version` | int | unset; `Version` inert (CFG-53) | POM.hs:679-680 |
+| `TestBabbageHardForkAtEpoch`/`Version` | int | unset; `Version` inert (CFG-53) | POM.hs:682-683 |
+| `TestConwayHardForkAtEpoch`/`Version` | int | unset; `Version` inert (CFG-53) | POM.hs:685-686 |
+| `TestDijkstraHardForkAtEpoch`/`Version` | int | unset; only read if `ExperimentalHardForksEnabled`; `Version` inert (CFG-53) | POM.hs:688-690 |
 | `CheckpointsFile` | string (path) | unset (no checkpoints) | POM.hs:718 |
-| `CheckpointsFileHash` | hex string | unset | POM.hs:719 |
-| `MempoolCapacityBytesOverride` | int \| `"NoOverride"` | unset (2-block default, consensus-side) | POM.hs:475-487 |
-| `SnapshotInterval` (top-level, deprecated) | int (slots) | see `LedgerDB.Snapshots.SnapshotInterval` | POM.hs:494-497 |
-| `NumOfDiskSnapshots` (top-level, deprecated) | int | see `LedgerDB.Snapshots.NumOfDiskSnapshots` | POM.hs:498 |
+| `CheckpointsFileHash` | hex string (blake2b-256 of the raw file bytes; mismatch → `CheckpointsHashMismatch`) | unset | POM.hs:719, Protocol/Checkpoints.hs:64-71 |
+| `MempoolCapacityBytesOverride` | int (`Word32`) \| `"NoOverride"` | unset → 2 blocks. **The override is rounded up to whole blocks, minimum 1** — the capacity is never the literal byte count (CFG-54) | POM.hs:475-487; Mempool/Capacity.hs:56-79 |
+| `SnapshotInterval` (top-level, deprecated) | int (slots); `≤ 0` → `Non-positive SnapshotInterval: Just 0` | fallback under `LedgerDB`/`LedgerDB.Snapshots`; ignored when `Snapshots: "Mithril"`; presence logs a `MovedTopLevelOption` Warning at startup | POM.hs:494-497, 522-523; Run.hs:548-553 |
+| `NumOfDiskSnapshots` (top-level, deprecated) | int | as above (fallback + `MovedTopLevelOption` Warning) | POM.hs:498, 522-523 |
 | `LedgerDB.QueryBatchSize` | int | `DefaultQueryBatchSize` | POM.hs:544 |
 | `LedgerDB.Backend` | `"V2InMemory"` \| `"V2LSM"` | `"V2InMemory"` | POM.hs:545-552 |
-| `LedgerDB.LSMDatabasePath`/`LSMExportPath` | string (path) | unset | POM.hs:549-550 |
-| `LedgerDB.Snapshots` | `"Mithril"` \| object | flat/legacy fields (CFG-11) | POM.hs:565-581 |
+| `LedgerDB.LSMDatabasePath`/`LSMExportPath` | string (path), only read when `Backend: V2LSM` | unset | POM.hs:549-550 |
+| `LedgerDB.Snapshots` | `"Mithril"` \| object; any other name → `Unknown named ledger snapshot policy: X. Expected "Mithril" or an object with snapshot options.` | flat/legacy fields (CFG-11) | POM.hs:565-581 |
 | `LedgerDB.Snapshots.SnapshotInterval` | int (slots) | `40 × securityParam` (dynamic, CFG-11) | Snapshots.hs:639-676 |
 | `LedgerDB.Snapshots.NumOfDiskSnapshots` | int | `2` | Snapshots.hs:675 |
 | `LedgerDB.Snapshots.SlotOffset` | int (slots) | `0` | Snapshots.hs:671 |
-| `LedgerDB.Snapshots.RateLimit` | int (seconds) | `600` (10 min) | Snapshots.hs:672 |
-| `LedgerDB.Snapshots.MinDelay`/`MaxDelay` | int (seconds) | `300`/`600` (must set both or neither) | POM.hs:526-535 |
-| `ProtocolIdleTimeout` | seconds (DiffTime) | `5` | POM.hs:751, DiffConfig `defaultProtocolIdleTimeout=5` |
-| `TimeWaitTimeout` | seconds (DiffTime) | `60` | POM.hs:753, DiffConfig `defaultTimeWaitTimeout=60` |
-| `EgressPollInterval` | seconds (DiffTime) | `0` | POM.hs:755, DiffConfig `defaultEgressPollInterval=0` |
-| `ChainSyncIdleTimeout` | seconds | `NoTimeoutOverride` → consensus default `3373`s | POM.hs:398, 759, 883-887 |
-| `MempoolTimeoutSoft` | seconds | `1.0` (all-or-nothing with the other two, CFG-14) | POM.hs:889-897 |
-| `MempoolTimeoutHard` | seconds | `1.5` | POM.hs:889-897 |
-| `MempoolTimeoutCapacity` | seconds | `5.0` | POM.hs:889-897 |
-| `AcceptedConnectionsLimit` | object `{hardLimit,softLimit,delay}` | hard `512`/soft `384`/delay `5`s | POM.hs:757, DiffConfig:76-81 |
+| `LedgerDB.Snapshots.RateLimit` | integer seconds only — goes through `secondsToDiffTime :: Integer -> DiffTime`, so a fractional value is a parse error | `600` (10 min) | Snapshots.hs:672, POM.hs:525 |
+| `LedgerDB.Snapshots.MinDelay`/`MaxDelay` | integer seconds. Setting **only one is silently ignored** (the pair falls back to the default range) — it is not an error. `MinDelay > MaxDelay` **is** an error: `Invalid ledger snapshot delay range, MinDelay > MaxDelay: 700 > 600` | `300`/`600` | POM.hs:526-535 |
+| `ProtocolIdleTimeout` | seconds (DiffTime) | `5` — *value UNVERIFIED at the pinned version; the constant is not in the fetched `Configuration.hs`* | POM.hs:751; wiring at :368 |
+| `TimeWaitTimeout` | seconds (DiffTime) | `60` — *value UNVERIFIED at the pinned version, as above* | POM.hs:753; wiring at :369 |
+| `EgressPollInterval` | seconds (DiffTime) | `0` (`defaultEgressPollInterval`) | POM.hs:755 |
+| `ChainSyncIdleTimeout` | seconds. **`0` is a sentinel meaning "no idle timeout at all"**, not "time out immediately" (CFG-52) | `NoTimeoutOverride` → `defaultChainSyncIdleTimeout` = `3373`s, defined in **cardano-diffusion** (`Cardano.Network.Diffusion.Configuration`), not consensus | POM.hs:398, 759, 883-887; Run.hs:88, 513-517 |
+| `MempoolTimeoutSoft` | seconds (`DiffTime` — a JSON **number** only; a string fails at parse time) | `1.0` (all-or-nothing with the other two, CFG-14) | POM.hs:889-897 |
+| `MempoolTimeoutHard` | seconds (DiffTime) | `1.5` | POM.hs:889-897 |
+| `MempoolTimeoutCapacity` | seconds (DiffTime) | `5.0` | POM.hs:889-897 |
+| `AcceptedConnectionsLimit` | object `{hardLimit,softLimit,delay}` — all three keys required by the instance | hard `512`/soft `384`/delay `5`s | POM.hs:757, DiffConfig:76-81 |
 | `TargetNumberOfRootPeers` | int | `100` (BP) / `60` (relay) (CFG-17) | POM.hs:378, 817-823 |
 | `TargetNumberOfKnownPeers` | int | `100` (BP) / `150` (relay) | POM.hs:379 |
 | `TargetNumberOfEstablishedPeers` | int | `30` | POM.hs:380 |
@@ -2629,19 +2694,20 @@ no default fills it in.
 | `SyncTargetNumberOfEstablishedBigLedgerPeers` | int | `40` | POM.hs:390, 779 |
 | `SyncTargetNumberOfActiveBigLedgerPeers` | int | `30` | POM.hs:391, 780 |
 | `MinBigLedgerPeersForTrustedState` | int | `5` | POM.hs:394, 783 |
-| `ConsensusMode` | `"Genesis"` \| `"Praos"` | `PraosMode` (CFG-16) | POM.hs:396, 785 |
+| `ConsensusMode` | `"GenesisMode"` \| `"PraosMode"` — the **constructor names**, via a generic `FromJSON`. `"Genesis"`/`"Praos"` are parse failures (CFG-16) | `PraosMode` | POM.hs:396, 785; ConsensusMode.hs:15-29 |
 | `PeerSharing` | bool (bare, not enum string) | role-dependent (CFG-15) | POM.hs:405, 899-905 |
-| `LowLevelGenesisOptions` | object (`GenesisConfigFlags`) | required only in `GenesisMode` (CFG-16) | POM.hs:408, 789, 907-913 |
-| `ResponderCoreAffinityPolicy` / `ForkPolicy` (deprecated alias) | `"NoResponderCoreAffinity"` \| `"ResponderCoreAffinity"` | `NoResponderCoreAffinity` | POM.hs:410-413, 791 |
-| `EnableRpc` | bool | unset | POM.hs:417 |
-| `RpcSocketPath` | string (path) | unset | POM.hs:418 |
-| `TxSubmissionLogicVersion` | `"TxSubmissionLogicV1"` \| `"TxSubmissionLogicV2"` | `TxSubmissionLogicV1` (CFG-21) | POM.hs:421, 794 |
-| `TxSubmissionInitDelay` | seconds | consensus default (`defaultTxSubmissionInitDelay`) | POM.hs:422-425, 795 |
-| `StartAsNonProducingNode` | bool | `False` | POM.hs:325, 738 |
+| `LowLevelGenesisOptions` | object (`GenesisConfigFlags`); sub-keys `EnableCSJ`, `EnableLoEAndGDD`, `EnableLoP` (each default `true`), `BlockFetchGracePeriod`, `BucketCapacity`, `BucketRate`, `CSJJumpSize`, `GDDRateLimit` (each unset) | **never required** — `defaultGenesisConfigFlags` survives the merge, so `"Missing GenesisConfigFlags"` is unreachable (CFG-16). Ignored entirely in `PraosMode` | POM.hs:408, 789, 907-913; Orphans.hs:48-58; Node/Genesis.hs:88-99 |
+| `ResponderCoreAffinityPolicy` / `ForkPolicy` (deprecated alias; **the deprecated key wins** when both are set, CFG-20) | `"NoResponderCoreAffinity"` \| `"ResponderCoreAffinity"` | `NoResponderCoreAffinity` | POM.hs:216, 410-413, 791 |
+| `EnableRpc` | bool | `False` — supplied by `makeRpcConfig`, not by the parser. *Verified against `cardano-rpc-11.0.0.0`; the node pins `^>=11.2`, so UNVERIFIED at the exact pin* | POM.hs:417, 950; cardano-rpc `Cardano/Rpc/Server/Config.hs:73` |
+| `RpcSocketPath` | string (path) | `rpc.sock` in the **node socket's own directory** — not unset. Enabling RPC without a node socket is a hard error: `Configuration error: gRPC endpoint was enabled but node socket file was not specified…`. *Same version caveat as `EnableRpc`* | POM.hs:418, 950; cardano-rpc `Config.hs:76-79, 88-91` |
+| `TxSubmissionLogicVersion` | `"TxSubmissionLogicV1"` \| `"TxSubmissionLogicV2"`; else `Invalid JSON for TxSubmissionLogicVersion` | `TxSubmissionLogicV1` (CFG-21) | POM.hs:421, 794 |
+| `TxSubmissionInitDelay` | seconds (number). `null` also yields the default; `NoTxSubmissionInitDelay` is unreachable from the config file | `TxSubmissionInitDelay 60` — `defaultTxSubmissionInitDelay` in **ouroboros-network** (`Ouroboros/Network/TxSubmission/Inbound/V2/Types.hs`), not consensus | POM.hs:422-425, 795 |
+| `StartAsNonProducingNode` | bool. Only suppresses `setBlockForging`; the role-based defaults for `PeerSharing` and the peer targets still key off `hasProtocolFile`, so a node with credentials still gets block-producer defaults | `False` | POM.hs:325, 738; Run.hs:397-398 |
 | `TraceOptionMetricsPrefix` | string | `"cardano.node.metrics."` (CFG-48) | DefaultTraceConfig.hs:14 |
 | `TraceOptionResourceFrequency` | int (ms) | trace-dispatcher default | mainnet-config.yaml:132 |
 | `TraceOptionForwarder` | object | trace-dispatcher default | mainnet-config.yaml:145-148 |
-| `TraceOptions` | object (per-namespace tracer config) | `defaultCardanoConfig` (DefaultTraceConfig.hs) | DefaultTraceConfig.hs:12-68 |
+| `TraceOptionNodeName` / `TraceOptionLedgerMetricsFrequency` | string / int | trace-dispatcher defaults | trace-dispatcher `ConfigurationParser.hs` |
+| `TraceOptions` | object (per-namespace tracer config). At trace-dispatcher rev `0d697f14` this key is **required**, and a non-empty value **replaces** `defaultCardanoConfig`'s option map wholesale rather than merging per namespace. *UNVERIFIED at the pinned `^>=2.13.0`* | `defaultCardanoConfig` (DefaultTraceConfig.hs) | DefaultTraceConfig.hs:12-68 |
 
 Note: `TraceOption*`/`TraceOptions` are **not** parsed by `PartialNodeConfiguration`'s
 `FromJSON` instance at all — they are parsed independently, from the same YAML/JSON file, by

@@ -1,0 +1,71 @@
+{
+  "id": "PRA-18",
+  "title": "prevHashToNonce GenesisHash = NeutralNonce (not a hash of anything)",
+  "domain": "praos",
+  "severity": "VALIDITY",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Reachable only for the very first Shelley-based block on a chain started from genesis."
+  },
+  "relatedFindings": [
+    "PRA-12",
+    "PRA-17",
+    "PRA-43",
+    "PRA-45"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:286-289. The Nonce CBOR encodings were read out of the committed golden ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/disk/ChainDepState_Babbage, which contains the byte pair 8100 8100 for its two neutral nonce fields.",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "genesis-prev-hash-maps-to-the-identity-nonce",
+      "given": {
+        "headerBodyElement3": "CBOR f6 (null) — PrevHash = GenesisHash"
+      },
+      "expect": {
+        "labNonce": "NeutralNonce",
+        "cbor": "8100",
+        "behaviourUnderCombine": "identity on both sides (PRA-12)"
+      },
+      "discriminates": "Mapping the genesis prev-hash to 32 zero bytes and hashing gives a non-identity nonce that then contaminates the first epoch nonce of every fresh chain. Devnets and conformance networks start this way, so this fires immediately there and never on mainnet."
+    },
+    {
+      "name": "nonce-cbor-encoding",
+      "given": {
+        "values": [
+          "NeutralNonce",
+          "Nonce 12dd0a6a7d0e222a97926da03adb5a7768d31cc7c5c2bd6828e14a7d25fa3a60"
+        ]
+      },
+      "expect": {
+        "NeutralNonce": "8100",
+        "Nonce": "8201582012dd0a6a7d0e222a97926da03adb5a7768d31cc7c5c2bd6828e14a7d25fa3a60",
+        "notNull": "NeutralNonce is NOT f6 and NOT a 0-length byte string"
+      },
+      "discriminates": "Both encodings appear side by side in ChainDepState_Babbage, verified by decoding it. Encoding NeutralNonce as f6 or as an empty byte string makes every chain-dep-state snapshot unreadable by the Haskell node and shifts every later field of the array."
+    },
+    {
+      "name": "block-hash-prev-hash-still-maps-through-hashHeaderToNonce",
+      "given": {
+        "headerBodyElement3": "a 32-byte hash, PrevHash = BlockHash ph"
+      },
+      "expect": {
+        "labNonce": "Nonce (castHash ph) — the same 32 bytes, see PRA-30"
+      },
+      "discriminates": "The two branches of the same function. An implementation that special-cases genesis but re-hashes the BlockHash branch fails the ordinary case instead."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The two Nonce CBOR encodings are verified against ChainDepState_Babbage. The GenesisHash -> NeutralNonce mapping is read off BlockHeader.hs:286-289 and has not been executed. Confirm by applying a header whose prev_hash is CBOR null and reading csLabNonce."
+}

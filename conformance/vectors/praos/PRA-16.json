@@ -1,0 +1,88 @@
+{
+  "id": "PRA-16",
+  "title": "The epoch nonce mixes in a previous-epoch block-hash nonce that lags a full epoch",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos TICKN and Praos tickChainDepState"
+  },
+  "relatedFindings": [
+    "PRA-12",
+    "PRA-17",
+    "PRA-19",
+    "PRA-42",
+    "PRA-50"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Tickn.hs:72-80; ouroboros-consensus/.../Protocol/Praos.hs:457-469; agda spec ouroboros-consensus/docs/agda-spec/src/Spec/TickNonce.lagda:86-88",
+    "verifiedAt": "2026-09-03"
+  },
+  "behaviour": {
+    "tpraosState": "TicknState { ticknStateEpochNonce, ticknStatePrevHashNonce }",
+    "onNewEpoch": [
+      "epochNonce'    = etaC <> etaH <> extraEntropy   -- etaH is the STATE's prevHashNonce, captured at the PREVIOUS boundary",
+      "prevHashNonce' = etaPH                          -- etaPH is the environment's csLabNonce, i.e. now"
+    ],
+    "otherwise": "the state is returned unchanged",
+    "praosMirror": "praosStateEpochNonce = candidate <> praosStateLastEpochBlockNonce; praosStateLastEpochBlockNonce = praosStateLabNonce (no extraEntropy, PRA-19)"
+  },
+  "cases": [
+    {
+      "name": "the-hash-nonce-lags-one-boundary",
+      "given": {
+        "boundary": "e -> e+1",
+        "stateBefore": {
+          "epochNonce": "N_e",
+          "prevHashNonce": "H captured at the (e-1 -> e) boundary"
+        },
+        "environment": {
+          "candidate": "C_e",
+          "labNonce": "L now",
+          "extraEntropy": "X"
+        }
+      },
+      "expect": {
+        "epochNonce_after": "C_e <> H <> X",
+        "prevHashNonce_after": "L"
+      },
+      "discriminates": "The single easiest off-by-one-epoch in the protocol. Reading the spec phrase 'the previous epoch's last block header hash' and using L instead of H is one epoch too fresh, produces a valid-looking nonce, and forks the chain at the second boundary after the mistake."
+    },
+    {
+      "name": "first-tickn-transition-after-the-byron-to-shelley-translation",
+      "given": {
+        "extraEntropy": "NeutralNonce",
+        "etaH": "NeutralNonce",
+        "note": "this is the state installed by the Byron->Shelley translation, PRA-42"
+      },
+      "expect": {
+        "epochNonce": "exactly the candidate nonce, because x <> NeutralNonce = x twice over",
+        "boundaryAtWhichThisHappens": "into epoch 209",
+        "epoch208Nonce": "NOT produced by TICKN at all — it is the genesis-hash nonce installed by the translation (CanHardFork.hs:360-370)"
+      },
+      "discriminates": "Names the right epoch. Epoch 208's nonce is 1a3be38bcbb7911969283716ad7aa550250226b76a61fc51cc9a9a35d9276d81 (the Shelley genesis file hash, PRA-42); epoch 209's is the first one TICKN computes. An implementation that expects TICKN to produce epoch 208's nonce starts the whole schedule one epoch out."
+    },
+    {
+      "name": "no-transition-when-the-epoch-has-not-changed",
+      "given": {
+        "newEpoch": false
+      },
+      "expect": {
+        "state": "returned unchanged — both fields"
+      },
+      "discriminates": "The rule is gated on isNewEpoch (PRA-45). Recomputing the epoch nonce on every tick rather than only at boundaries destroys it, because the candidate keeps moving during the epoch."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The one-boundary lag is read off Tickn.hs:72-80 and confirmed against the Agda spec's TICKN rule, which uses the same two variables in the same positions. Confirm by ticking a TicknState across two boundaries with distinguishable prevHashNonce values and checking which one lands in the epoch nonce."
+}

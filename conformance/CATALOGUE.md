@@ -37,9 +37,9 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 
 | Status | Count |
 |---|---:|
-| GROUND_TRUTH_PENDING | 139 |
-| SPEC_ONLY | 611 |
-| VERIFIED | 107 |
+| GROUND_TRUTH_PENDING | 151 |
+| SPEC_ONLY | 593 |
+| VERIFIED | 113 |
 
 See `VECTORS.md` for what each status means.
 
@@ -50,7 +50,7 @@ against the Haskell source. An unreviewed domain still rests on a single pass.
 
 | Domain | Catalogue | Findings | Consensus-critical | Reviewed | Vectors |
 |---|---|---:|---:|---:|---:|
-| `address` | [Addresses, hashes, key encodings](catalogue/07-address-crypto-encodings.md) | 56 | 36 | 100% | 5 |
+| `address` | [Addresses, hashes, key encodings](catalogue/07-address-crypto-encodings.md) | 56 | 36 | 100% | 12 |
 | `cbor` | [CBOR serialisation and hashing](catalogue/01-cbor-serialisation.md) | 94 | 40 | 100% | 32 |
 | `chainsel` | [Chain selection, HFC, time](catalogue/10-chain-selection-hfc-time.md) | 67 | 31 | 100% | 1 |
 | `config` | [Node config, genesis, topology](catalogue/14-node-config-genesis.md) | 56 | 9 | 100% | 0 |
@@ -59,7 +59,7 @@ against the Haskell source. An unreviewed domain still rests on a single pass.
 | `hardfork` | [Era translation and hard fork](catalogue/08-era-translation-hardfork.md) | 59 | 33 | 100% | 1 |
 | `mempool` | [Mempool and block forging](catalogue/12-mempool-forging.md) | 44 | 1 | 100% | 1 |
 | `network` | [Node-to-node/client mini-protocols](catalogue/13-network-mini-protocols.md) | 62 | 6 | 100% | 1 |
-| `praos` | [Praos/TPraos, VRF, nonces, opcerts](catalogue/09-praos-vrf-nonces-opcert.md) | 52 | 33 | 100% | 13 |
+| `praos` | [Praos/TPraos, VRF, nonces, opcerts](catalogue/09-praos-vrf-nonces-opcert.md) | 52 | 33 | 100% | 24 |
 | `rewards` | [Rewards, staking, epoch boundary](catalogue/03-rewards-epoch-boundary.md) | 52 | 37 | 100% | 1 |
 | `scripts` | [Plutus/ledger script integration](catalogue/05-plutus-ledger-integration.md) | 62 | 50 | 100% | 61 |
 | `storage` | [Storage: ChainDB and on-disk formats](catalogue/11-storage-chaindb.md) | 44 | 2 | 100% | 1 |
@@ -73,13 +73,13 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 
 | ID | Finding | Applies to | Vector |
 |---|---|---|---|
-| `ADR-01` | Full Shelley address header byte table — 16 valid non-Byron/non-account values; bits 1-3 of the low nibble MUST be zero (not "reserved for future networks" as CDDL prose implies) | all Shelley-onward eras | SPEC_ONLY |
-| `ADR-02` | Byron-address detection requires an EXACT full-byte match to 0x82 (the CBOR "array of length 2" byte) — not a "top-nibble = 1000" pattern match | all eras (Byron/Shelley disambiguation happens on every A... | SPEC_ONLY |
-| `ADR-03` | TWO separate address decoders exist with opposite strictness defaults — decodeAddr/decodeAddrEither (always strict, used for JSON/hex/off-chain contexts) versus the DecCBOR Addr instance / fromCborBothAddr (protocol-version-gated leniency, used for actual on-chain bytes) | all eras | SPEC_ONLY |
+| `ADR-01` | Full Shelley address header byte table — 16 valid non-Byron/non-account values; bits 1-3 of the low nibble MUST be zero (not "reserved for future networks" as CDDL prose implies) | all Shelley-onward eras | [VERIFIED](vectors/address/ADR-01.json) |
+| `ADR-02` | Byron-address detection requires an EXACT full-byte match to 0x82 (the CBOR "array of length 2" byte) — not a "top-nibble = 1000" pattern match | all eras (Byron/Shelley disambiguation happens on every A... | [VERIFIED](vectors/address/ADR-02.json) |
+| `ADR-03` | TWO separate address decoders exist with opposite strictness defaults — decodeAddr/decodeAddrEither (always strict, used for JSON/hex/off-chain contexts) versus the DecCBOR Addr instance / fromCborBothAddr (protocol-version-gated leniency, used for actual on-chain bytes) | all eras | [VERIFIED](vectors/address/ADR-03.json) |
 | `ADR-04` | Three-tier address-decoder leniency gated on the DECODER version (= eraProtVerLow of the block's era, NOT the on-chain protocol-parameter version): < 7 fully lenient, 7-8 (Babbage) pointer-lenient only, >= 9 (Conway+) fully strict — and Byron addresses never get junk tolerance at any version | Shelley era onward, per era (decoder versions 2 through 12) | [GROUND_TRUTH_PENDING](vectors/address/ADR-04.json) |
-| `ADR-05` | Pointer varint encoding — base-128, MSB-continuation-bit, big-endian (most-significant 7-bit group first) | all eras (pointer/StakeRefPtr addresses) | SPEC_ONLY |
-| `ADR-06` | Strict pointer decoding (decodePtr, PV>=9) bounds Word32/Word16 by TOTAL VALUE, but still tolerates overlong (non-minimal) byte encodings up to the maximum group count — only a 4th/6th continuation byte is a hard failure | Conway era onward (PV >= 9) for pointer addresses — see A... | SPEC_ONLY |
-| `ADR-07` | TxIx and CertIx are 16-bit (Word16-backed); SlotNo32 (the pointer's slot field) is 32-bit — resolves the "16-bit or 64-bit" question directly, with an explicit in-source rationale | all eras | SPEC_ONLY |
+| `ADR-05` | Pointer varint encoding — base-128, MSB-continuation-bit, big-endian (most-significant 7-bit group first) | all eras (pointer/StakeRefPtr addresses) | [VERIFIED](vectors/address/ADR-05.json) |
+| `ADR-06` | Strict pointer decoding (decodePtr, PV>=9) bounds Word32/Word16 by TOTAL VALUE, but still tolerates overlong (non-minimal) byte encodings up to the maximum group count — only a 4th/6th continuation byte is a hard failure | Conway era onward (PV >= 9) for pointer addresses — see A... | [GROUND_TRUTH_PENDING](vectors/address/ADR-06.json) |
+| `ADR-07` | TxIx and CertIx are 16-bit (Word16-backed); SlotNo32 (the pointer's slot field) is 32-bit — resolves the "16-bit or 64-bit" question directly, with an explicit in-source rationale | all eras | [GROUND_TRUTH_PENDING](vectors/address/ADR-07.json) |
 | `ADR-08` | mkPtrNormalized clamps the ENTIRE Ptr to all-zero (SlotNo32 0, TxIx 0, CertIx 0) if ANY ONE of its three fields overflows its bound — not per-field truncation, not per-field rejection | Shelley through Babbage era pointer-address decoding (PV ... | [GROUND_TRUTH_PENDING](vectors/address/ADR-08.json) |
 | `ADR-09` | CompactAddr's "preserves original bytes" invariant is BROKEN specifically for pointer (StakeRefPtr) addresses — always canonically re-serialized, discarding the original (possibly overlong or garbage-laden) wire bytes, regardless of protocol version | all eras, specifically any address with StakeRefPtr | SPEC_ONLY |
 | `ADR-10` | AccountAddress (reward/withdrawal-map-key address) has an entirely SEPARATE decoder from Addr — always strict, never protocol-version-gated, exact 4-value header set | all eras | SPEC_ONLY |
@@ -97,7 +97,7 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `ADR-28` | PlutusV1 "double-bagging" language-view encoding bug — deliberately preserved for ScriptIntegrityHash compatibility | Alonzo era onward, ONLY for PlutusV1 scripts (PlutusV2/V3... | SPEC_ONLY |
 | `ADR-30` | PoolMetadataHash size is UNVALIDATED before protocol version 4.0, capped at 32 bytes only from PV > 4.0 onward | Shelley era, protocol-version-gated (pv > ProtVer 4 0) | SPEC_ONLY |
 | `ADR-31` | Byron-to-Shelley TxId translation is a direct byte reinterpretation, not a recompute — confirms cross-era hash-space identity | the Byron/Shelley hard-fork boundary specifically | SPEC_ONLY |
-| `ADR-33` | Ed25519 verification is libsodium's STRICT profile — reject S >= L, small-order R, small-order or non-canonically-encoded A, and compare [S]B - [h]A == R bytewise (non-cofactored); an RFC 8032-only Java verifier is too LAX and must be wrapped | all eras (every Ed25519 signature verification: transacti... | SPEC_ONLY |
+| `ADR-33` | Ed25519 verification is libsodium's STRICT profile — reject S >= L, small-order R, small-order or non-canonically-encoded A, and compare [S]B - [h]A == R bytewise (non-cofactored); an RFC 8032-only Java verifier is too LAX and must be wrapped | all eras (every Ed25519 signature verification: transacti... | [GROUND_TRUTH_PENDING](vectors/address/ADR-33.json) |
 | `ADR-34` | Ed25519 verkey/sigkey/signature sizes — sign-key on-disk format is the 32-byte SEED only, never the 64-byte libsodium expanded secret key | all eras | SPEC_ONLY |
 | `ADR-35` | VRF is ALWAYS PraosVRF (IETF draft-03, 80-byte proof) in every era — there is NO era or protocol-version selection; the draft-13 batch-compat variant (128-byte proof) ships and is tested but has no on-chain use | all eras, uniformly — PraosVRF, IETF draft-03, 80-byte pr... | SPEC_ONLY |
 | `ADR-36` | KES VerKey (public-key) derivation at each tree level = plain byte-concatenation hash, NO tag/index byte to distinguish left/right children | all eras (KES is used for block-issuer operational keys t... | SPEC_ONLY |
@@ -364,14 +364,14 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `PRA-11` | TPraos nonce contribution is blake2b256(rawVRFOutput) with no tag | TPraos (Shelley–Alonzo) | [VERIFIED](vectors/praos/PRA-11.json) |
 | `PRA-12` | ⭒ is blake2b256(a \|\| b) with NeutralNonce as a two-sided identity; the operator is left-associative | TPraos and Praos, all eras | [VERIFIED](vectors/praos/PRA-12.json) |
 | `PRA-13` | seedEta / seedL constants (and their derivation mkNonceFromNumber) | TPraos only (Praos has no universal constants) | [VERIFIED](vectors/praos/PRA-13.json) |
-| `PRA-14` | The candidate-nonce freeze window is 3k/f up to and including Babbage and 4k/f from Conway — three different fields share the name "(randomness) stabilisation window" | era-gated, and *only* the candidate-nonce freeze. Shelley... | SPEC_ONLY |
-| `PRA-15` | Candidate-nonce freeze predicate is slot + W < firstSlotNextEpoch (strict <) | TPraos (UPDN) and Praos (reupdateChainDepState) | SPEC_ONLY |
-| `PRA-16` | The epoch nonce mixes in a "previous epoch block hash" nonce that lags a full epoch | TPraos (TICKN) and Praos (tickChainDepState), all eras | SPEC_ONLY |
-| `PRA-17` | labNonce is the nonce of the prev-hash field of the last applied header, not the header's own hash | TPraos and Praos, all eras | SPEC_ONLY |
-| `PRA-19` | extraEntropy is folded into the epoch nonce in TPraos but is gone in Praos | era-gated. Shelley–Alonzo: epochNonce = ηc ⭒ ηh ⭒ extraEn... | SPEC_ONLY |
-| `PRA-20` | OCertSignable is a raw 48-byte concatenation — no CBOR, no length prefixes | TPraos and Praos, all eras (identical) | SPEC_ONLY |
-| `PRA-21` | The "counter may only increase by one" rule exists in Praos only; TPraos enforces only m <= n | era-gated. Shelley–Alonzo: only m <= n. Babbage+: m <= n ... | SPEC_ONLY |
-| `PRA-23` | Opcert KES window is c0 <= kp and kp < c0 + MaxKESEvolutions (strict), evolution t = kp - c0 | TPraos and Praos (identical arithmetic) | SPEC_ONLY |
+| `PRA-14` | The candidate-nonce freeze window is 3k/f up to and including Babbage and 4k/f from Conway — three different fields share the name "(randomness) stabilisation window" | era-gated, and *only* the candidate-nonce freeze. Shelley... | [GROUND_TRUTH_PENDING](vectors/praos/PRA-14.json) |
+| `PRA-15` | Candidate-nonce freeze predicate is slot + W < firstSlotNextEpoch (strict <) | TPraos (UPDN) and Praos (reupdateChainDepState) | [GROUND_TRUTH_PENDING](vectors/praos/PRA-15.json) |
+| `PRA-16` | The epoch nonce mixes in a "previous epoch block hash" nonce that lags a full epoch | TPraos (TICKN) and Praos (tickChainDepState), all eras | [GROUND_TRUTH_PENDING](vectors/praos/PRA-16.json) |
+| `PRA-17` | labNonce is the nonce of the prev-hash field of the last applied header, not the header's own hash | TPraos and Praos, all eras | [GROUND_TRUTH_PENDING](vectors/praos/PRA-17.json) |
+| `PRA-19` | extraEntropy is folded into the epoch nonce in TPraos but is gone in Praos | era-gated. Shelley–Alonzo: epochNonce = ηc ⭒ ηh ⭒ extraEn... | [VERIFIED](vectors/praos/PRA-19.json) |
+| `PRA-20` | OCertSignable is a raw 48-byte concatenation — no CBOR, no length prefixes | TPraos and Praos, all eras (identical) | [VERIFIED](vectors/praos/PRA-20.json) |
+| `PRA-21` | The "counter may only increase by one" rule exists in Praos only; TPraos enforces only m <= n | era-gated. Shelley–Alonzo: only m <= n. Babbage+: m <= n ... | [GROUND_TRUTH_PENDING](vectors/praos/PRA-21.json) |
+| `PRA-23` | Opcert KES window is c0 <= kp and kp < c0 + MaxKESEvolutions (strict), evolution t = kp - c0 | TPraos and Praos (identical arithmetic) | [GROUND_TRUTH_PENDING](vectors/praos/PRA-23.json) |
 | `PRA-25` | SumKES binary-tree layout, sizes and verification recursion | both protocols; KES StandardCrypto = Sum6KES Ed25519DSIGN... | SPEC_ONLY |
 | `PRA-26` | A SumKES verification key is blake2b256(vk_0 \|\| vk_1); hashVerKeyKES hashes it again | both protocols | SPEC_ONLY |
 | `PRA-27` | The KES-signed bytes are the header body's CBOR at the protocol major version declared inside that same header | TPraos (BHBody) and Praos (HeaderBody) | SPEC_ONLY |
@@ -569,13 +569,13 @@ is rediscovered as new.
 
 | ID | Severity | Finding | Vector |
 |---|---|---|---|
-| `ADR-01` | CONSENSUS-CRITICAL | Full Shelley address header byte table — 16 valid non-Byron/non-account values; bits 1-3 of the low nibble MUST be zero (not "reserved for future networks" as CDDL prose implies) | SPEC_ONLY |
-| `ADR-02` | CONSENSUS-CRITICAL | Byron-address detection requires an EXACT full-byte match to 0x82 (the CBOR "array of length 2" byte) — not a "top-nibble = 1000" pattern match | SPEC_ONLY |
-| `ADR-03` | CONSENSUS-CRITICAL | TWO separate address decoders exist with opposite strictness defaults — decodeAddr/decodeAddrEither (always strict, used for JSON/hex/off-chain contexts) versus the DecCBOR Addr instance / fromCborBothAddr (protocol-version-gated leniency, used for actual on-chain bytes) | SPEC_ONLY |
+| `ADR-01` | CONSENSUS-CRITICAL | Full Shelley address header byte table — 16 valid non-Byron/non-account values; bits 1-3 of the low nibble MUST be zero (not "reserved for future networks" as CDDL prose implies) | [VERIFIED](vectors/address/ADR-01.json) |
+| `ADR-02` | CONSENSUS-CRITICAL | Byron-address detection requires an EXACT full-byte match to 0x82 (the CBOR "array of length 2" byte) — not a "top-nibble = 1000" pattern match | [VERIFIED](vectors/address/ADR-02.json) |
+| `ADR-03` | CONSENSUS-CRITICAL | TWO separate address decoders exist with opposite strictness defaults — decodeAddr/decodeAddrEither (always strict, used for JSON/hex/off-chain contexts) versus the DecCBOR Addr instance / fromCborBothAddr (protocol-version-gated leniency, used for actual on-chain bytes) | [VERIFIED](vectors/address/ADR-03.json) |
 | `ADR-04` | CONSENSUS-CRITICAL | Three-tier address-decoder leniency gated on the DECODER version (= eraProtVerLow of the block's era, NOT the on-chain protocol-parameter version): < 7 fully lenient, 7-8 (Babbage) pointer-lenient only, >= 9 (Conway+) fully strict — and Byron addresses never get junk tolerance at any version | [GROUND_TRUTH_PENDING](vectors/address/ADR-04.json) |
-| `ADR-05` | CONSENSUS-CRITICAL | Pointer varint encoding — base-128, MSB-continuation-bit, big-endian (most-significant 7-bit group first) | SPEC_ONLY |
-| `ADR-06` | CONSENSUS-CRITICAL | Strict pointer decoding (decodePtr, PV>=9) bounds Word32/Word16 by TOTAL VALUE, but still tolerates overlong (non-minimal) byte encodings up to the maximum group count — only a 4th/6th continuation byte is a hard failure | SPEC_ONLY |
-| `ADR-07` | CONSENSUS-CRITICAL | TxIx and CertIx are 16-bit (Word16-backed); SlotNo32 (the pointer's slot field) is 32-bit — resolves the "16-bit or 64-bit" question directly, with an explicit in-source rationale | SPEC_ONLY |
+| `ADR-05` | CONSENSUS-CRITICAL | Pointer varint encoding — base-128, MSB-continuation-bit, big-endian (most-significant 7-bit group first) | [VERIFIED](vectors/address/ADR-05.json) |
+| `ADR-06` | CONSENSUS-CRITICAL | Strict pointer decoding (decodePtr, PV>=9) bounds Word32/Word16 by TOTAL VALUE, but still tolerates overlong (non-minimal) byte encodings up to the maximum group count — only a 4th/6th continuation byte is a hard failure | [GROUND_TRUTH_PENDING](vectors/address/ADR-06.json) |
+| `ADR-07` | CONSENSUS-CRITICAL | TxIx and CertIx are 16-bit (Word16-backed); SlotNo32 (the pointer's slot field) is 32-bit — resolves the "16-bit or 64-bit" question directly, with an explicit in-source rationale | [GROUND_TRUTH_PENDING](vectors/address/ADR-07.json) |
 | `ADR-08` | CONSENSUS-CRITICAL | mkPtrNormalized clamps the ENTIRE Ptr to all-zero (SlotNo32 0, TxIx 0, CertIx 0) if ANY ONE of its three fields overflows its bound — not per-field truncation, not per-field rejection | [GROUND_TRUTH_PENDING](vectors/address/ADR-08.json) |
 | `ADR-09` | CONSENSUS-CRITICAL | CompactAddr's "preserves original bytes" invariant is BROKEN specifically for pointer (StakeRefPtr) addresses — always canonically re-serialized, discarding the original (possibly overlong or garbage-laden) wire bytes, regardless of protocol version | SPEC_ONLY |
 | `ADR-10` | CONSENSUS-CRITICAL | AccountAddress (reward/withdrawal-map-key address) has an entirely SEPARATE decoder from Addr — always strict, never protocol-version-gated, exact 4-value header set | SPEC_ONLY |
@@ -593,7 +593,7 @@ is rediscovered as new.
 | `ADR-28` | CONSENSUS-CRITICAL | PlutusV1 "double-bagging" language-view encoding bug — deliberately preserved for ScriptIntegrityHash compatibility | SPEC_ONLY |
 | `ADR-30` | CONSENSUS-CRITICAL | PoolMetadataHash size is UNVALIDATED before protocol version 4.0, capped at 32 bytes only from PV > 4.0 onward | SPEC_ONLY |
 | `ADR-31` | CONSENSUS-CRITICAL | Byron-to-Shelley TxId translation is a direct byte reinterpretation, not a recompute — confirms cross-era hash-space identity | SPEC_ONLY |
-| `ADR-33` | CONSENSUS-CRITICAL | Ed25519 verification is libsodium's STRICT profile — reject S >= L, small-order R, small-order or non-canonically-encoded A, and compare [S]B - [h]A == R bytewise (non-cofactored); an RFC 8032-only Java verifier is too LAX and must be wrapped | SPEC_ONLY |
+| `ADR-33` | CONSENSUS-CRITICAL | Ed25519 verification is libsodium's STRICT profile — reject S >= L, small-order R, small-order or non-canonically-encoded A, and compare [S]B - [h]A == R bytewise (non-cofactored); an RFC 8032-only Java verifier is too LAX and must be wrapped | [GROUND_TRUTH_PENDING](vectors/address/ADR-33.json) |
 | `ADR-34` | CONSENSUS-CRITICAL | Ed25519 verkey/sigkey/signature sizes — sign-key on-disk format is the 32-byte SEED only, never the 64-byte libsodium expanded secret key | SPEC_ONLY |
 | `ADR-35` | CONSENSUS-CRITICAL | VRF is ALWAYS PraosVRF (IETF draft-03, 80-byte proof) in every era — there is NO era or protocol-version selection; the draft-13 batch-compat variant (128-byte proof) ships and is tested but has no on-chain use | SPEC_ONLY |
 | `ADR-36` | CONSENSUS-CRITICAL | KES VerKey (public-key) derivation at each tree level = plain byte-concatenation hash, NO tag/index byte to distinguish left/right children | SPEC_ONLY |
@@ -784,14 +784,14 @@ is rediscovered as new.
 | `PRA-11` | CONSENSUS-CRITICAL | TPraos nonce contribution is blake2b256(rawVRFOutput) with no tag | [VERIFIED](vectors/praos/PRA-11.json) |
 | `PRA-12` | CONSENSUS-CRITICAL | ⭒ is blake2b256(a \|\| b) with NeutralNonce as a two-sided identity; the operator is left-associative | [VERIFIED](vectors/praos/PRA-12.json) |
 | `PRA-13` | CONSENSUS-CRITICAL | seedEta / seedL constants (and their derivation mkNonceFromNumber) | [VERIFIED](vectors/praos/PRA-13.json) |
-| `PRA-14` | CONSENSUS-CRITICAL | The candidate-nonce freeze window is 3k/f up to and including Babbage and 4k/f from Conway — three different fields share the name "(randomness) stabilisation window" | SPEC_ONLY |
-| `PRA-15` | CONSENSUS-CRITICAL | Candidate-nonce freeze predicate is slot + W < firstSlotNextEpoch (strict <) | SPEC_ONLY |
-| `PRA-16` | CONSENSUS-CRITICAL | The epoch nonce mixes in a "previous epoch block hash" nonce that lags a full epoch | SPEC_ONLY |
-| `PRA-17` | CONSENSUS-CRITICAL | labNonce is the nonce of the prev-hash field of the last applied header, not the header's own hash | SPEC_ONLY |
-| `PRA-19` | CONSENSUS-CRITICAL | extraEntropy is folded into the epoch nonce in TPraos but is gone in Praos | SPEC_ONLY |
-| `PRA-20` | CONSENSUS-CRITICAL | OCertSignable is a raw 48-byte concatenation — no CBOR, no length prefixes | SPEC_ONLY |
-| `PRA-21` | CONSENSUS-CRITICAL | The "counter may only increase by one" rule exists in Praos only; TPraos enforces only m <= n | SPEC_ONLY |
-| `PRA-23` | CONSENSUS-CRITICAL | Opcert KES window is c0 <= kp and kp < c0 + MaxKESEvolutions (strict), evolution t = kp - c0 | SPEC_ONLY |
+| `PRA-14` | CONSENSUS-CRITICAL | The candidate-nonce freeze window is 3k/f up to and including Babbage and 4k/f from Conway — three different fields share the name "(randomness) stabilisation window" | [GROUND_TRUTH_PENDING](vectors/praos/PRA-14.json) |
+| `PRA-15` | CONSENSUS-CRITICAL | Candidate-nonce freeze predicate is slot + W < firstSlotNextEpoch (strict <) | [GROUND_TRUTH_PENDING](vectors/praos/PRA-15.json) |
+| `PRA-16` | CONSENSUS-CRITICAL | The epoch nonce mixes in a "previous epoch block hash" nonce that lags a full epoch | [GROUND_TRUTH_PENDING](vectors/praos/PRA-16.json) |
+| `PRA-17` | CONSENSUS-CRITICAL | labNonce is the nonce of the prev-hash field of the last applied header, not the header's own hash | [GROUND_TRUTH_PENDING](vectors/praos/PRA-17.json) |
+| `PRA-19` | CONSENSUS-CRITICAL | extraEntropy is folded into the epoch nonce in TPraos but is gone in Praos | [VERIFIED](vectors/praos/PRA-19.json) |
+| `PRA-20` | CONSENSUS-CRITICAL | OCertSignable is a raw 48-byte concatenation — no CBOR, no length prefixes | [VERIFIED](vectors/praos/PRA-20.json) |
+| `PRA-21` | CONSENSUS-CRITICAL | The "counter may only increase by one" rule exists in Praos only; TPraos enforces only m <= n | [GROUND_TRUTH_PENDING](vectors/praos/PRA-21.json) |
+| `PRA-23` | CONSENSUS-CRITICAL | Opcert KES window is c0 <= kp and kp < c0 + MaxKESEvolutions (strict), evolution t = kp - c0 | [GROUND_TRUTH_PENDING](vectors/praos/PRA-23.json) |
 | `PRA-25` | CONSENSUS-CRITICAL | SumKES binary-tree layout, sizes and verification recursion | SPEC_ONLY |
 | `PRA-26` | CONSENSUS-CRITICAL | A SumKES verification key is blake2b256(vk_0 \|\| vk_1); hashVerKeyKES hashes it again | SPEC_ONLY |
 | `PRA-27` | CONSENSUS-CRITICAL | The KES-signed bytes are the header body's CBOR at the protocol major version declared inside that same header | SPEC_ONLY |
@@ -1001,7 +1001,7 @@ is rediscovered as new.
 | `CBOR-91` | VALIDITY | MaxPledgeLeverage uses the null optional convention, not the array convention | SPEC_ONLY |
 | `CBOR-92` | VALIDITY | Chunks inside an indefinite-length metadatum bytestring or text must themselves be DEFINITE | SPEC_ONLY |
 | `CFG-01` | VALIDITY | Protocol defaults to Cardano when omitted, and any other value is a hard parse failure before any genesis key is read | SPEC_ONLY |
-| `CFG-02` | VALIDITY | ByronGenesisFile/ShelleyGenesisFile alias to legacy GenesisFile, mutually exclusive (covers what would have been CFG-03) | SPEC_ONLY |
+| `CFG-02` | VALIDITY | ByronGenesisFile/ShelleyGenesisFile alias to legacy GenesisFile, mutually exclusive — and the "both present" error text is missing a space | SPEC_ONLY |
 | `CFG-04` | VALIDITY | AlonzoGenesisFile/ConwayGenesisFile/DijkstraGenesisFile are strictly required — no GenesisFile fallback | SPEC_ONLY |
 | `CFG-06` | VALIDITY | LastKnownBlockVersion-Major, -Minor and -Alt must all be present (-Alt does not default), and none of the three gates the post-Byron protocol version | SPEC_ONLY |
 | `CFG-09` | VALIDITY | ConwayGenesisFile is *actually* required — the "optional Conway genesis" code path is dead | SPEC_ONLY |
@@ -1082,9 +1082,9 @@ is rediscovered as new.
 | `PRA-04` | VALIDITY | taylorExpCmp 3 early-exit error band; MaxReached fails closed | [VERIFIED](vectors/praos/PRA-04.json) |
 | `PRA-05` | VALIDITY | f == 1 short-circuits to "always leader", even with zero stake | [VERIFIED](vectors/praos/PRA-05.json) |
 | `PRA-06` | VALIDITY | sigma == 0 yields ABOVE because recip_q >= 1 == acc' (>=, not >) | [VERIFIED](vectors/praos/PRA-06.json) |
-| `PRA-18` | VALIDITY | prevHashToNonce GenesisHash = NeutralNonce (not a hash of anything) | SPEC_ONLY |
-| `PRA-22` | VALIDITY | currentIssueNo defaults to 0 for a known issuer; TPraos also consults genesis delegates, Praos does not | SPEC_ONLY |
-| `PRA-24` | VALIDITY | KES period derivation is integer div of the slot, and slotsPerKESPeriod == 0 is a hard error | SPEC_ONLY |
+| `PRA-18` | VALIDITY | prevHashToNonce GenesisHash = NeutralNonce (not a hash of anything) | [GROUND_TRUTH_PENDING](vectors/praos/PRA-18.json) |
+| `PRA-22` | VALIDITY | currentIssueNo defaults to 0 for a known issuer; TPraos also consults genesis delegates, Praos does not | [GROUND_TRUTH_PENDING](vectors/praos/PRA-22.json) |
+| `PRA-24` | VALIDITY | KES period derivation is integer div of the slot, and slotsPerKESPeriod == 0 is a hard error | [GROUND_TRUTH_PENDING](vectors/praos/PRA-24.json) |
 | `PRA-32` | VALIDITY | Envelope-check order and the exact size predicates | SPEC_ONLY |
 | `PRA-33` | VALIDITY | The declared block_body_size must match the actual size exactly (==, not <=) | SPEC_ONLY |
 | `PRA-38` | VALIDITY | Praos has no overlay schedule at all, and d is hard-wired to 0 from Babbage | SPEC_ONLY |

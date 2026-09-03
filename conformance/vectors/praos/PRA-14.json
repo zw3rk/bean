@@ -1,0 +1,172 @@
+{
+  "id": "PRA-14",
+  "title": "The candidate-nonce freeze window is 3k/f up to and including Babbage and 4k/f from Conway",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "Era-gated and applies ONLY to the candidate-nonce freeze. The RUPD start is 4k/f in every era including Babbage; the forecast range, MIR deadline and point of no return use 3k/f in every era."
+  },
+  "relatedFindings": [
+    "PRA-15",
+    "PRA-39",
+    "PRA-48",
+    "RWD-28"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "ouroboros-consensus/.../Cardano/Node.hs:720-725, :818-828, :845-847, :864-866; ouroboros-consensus/.../Protocol/Praos.hs:519; cardano-ledger/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Updn.hs:64,69-75; cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Genesis.hs:786-789; cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/StabilityWindow.hs:14-35; cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Rupd.hs:112",
+    "verifiedAt": "2026-09-03",
+    "note": "The era-to-field wiring is read off the four cited assignment sites and their single readers. The slot arithmetic below is exact integer arithmetic over the mainnet genesis parameters and is not in doubt; what is unconfirmed is the wiring."
+  },
+  "parameters": {
+    "k": 2160,
+    "f": "1/20",
+    "epochLength": 432000,
+    "slotsPerKESPeriod": 129600,
+    "maxKESEvolutions": 62,
+    "maxBlockHeaderSize": 1100,
+    "maxBlockBodySize": 65536,
+    "decentralisationParam": 1,
+    "extraEntropy": "NeutralNonce",
+    "source": "cardano-node/configuration/cardano/mainnet-shelley-genesis.json (2486 bytes, blake2b256 = 1a3be38bcbb7911969283716ad7aa550250226b76a61fc51cc9a9a35d9276d81)"
+  },
+  "windows": {
+    "computeStabilityWindow": "ceiling (3k/f) — mainnet (k=2160, f=1/20) = 129600",
+    "computeRandomnessStabilisationWindow": "ceiling (4k/f) — mainnet = 172800",
+    "fields": [
+      {
+        "field": "Globals.stabilityWindow",
+        "value": "3k/f = 129600",
+        "eraDependent": false,
+        "setAt": [
+          "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Genesis.hs:786-787",
+          "ouroboros-consensus/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/TPraos.hs:417"
+        ],
+        "readBy": [
+          "TPraos candidate-nonce freeze (Updn.hs:64, used at :72)",
+          "MIR certificate deadline (Deleg.hs:439)",
+          "genesis-delegation activation, slot + window (Deleg.hs:344)",
+          "point of no return, TWICE the window (Slot.hs:106-115)",
+          "ledger-view forecast range (SupportsProtocol.hs:117,127; CanHardFork.hs:416; ShelleyHFC.hs:341-342)"
+        ]
+      },
+      {
+        "field": "Globals.randomnessStabilisationWindow",
+        "value": "4k/f = 172800",
+        "eraDependent": false,
+        "setAt": [
+          "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Genesis.hs:788-789",
+          "ouroboros-consensus/.../Protocol/TPraos.hs:418"
+        ],
+        "readBy": [
+          "RUPD, and nothing else (cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Rupd.hs:112)"
+        ]
+      },
+      {
+        "field": "PraosParams.praosRandomnessStabilisationWindow",
+        "value": "4k/f = 172800 by default; OVERRIDDEN to 3k/f = 129600 for Babbage only",
+        "eraDependent": true,
+        "setAt": [
+          "ouroboros-consensus/ouroboros-consensus-cardano/src/ouroboros-consensus-cardano/Ouroboros/Consensus/Cardano/Node.hs:720-725 (shared praosParams)",
+          "Node.hs:818-828 (Babbage override, the assignment is the field at :824-827)",
+          "Node.hs:845-847 (Conway takes praosParams unchanged)",
+          "Node.hs:864-866 (Dijkstra takes praosParams unchanged)"
+        ],
+        "readBy": [
+          "the Praos candidate-nonce freeze, and nothing else (ouroboros-consensus/.../Protocol/Praos.hs:519)"
+        ]
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "window-values-per-era",
+      "given": {
+        "k": 2160,
+        "f": "1/20"
+      },
+      "expect": {
+        "3k_over_f": 129600,
+        "4k_over_f": 172800,
+        "difference": 43200,
+        "candidateNonceFreezeWindow": {
+          "shelley": 129600,
+          "allegra": 129600,
+          "mary": 129600,
+          "alonzo": 129600,
+          "babbage": 129600,
+          "conway": 172800,
+          "dijkstra": 172800
+        },
+        "rupdStartWindow": {
+          "everyEra": 172800
+        },
+        "forecastAndMirAndPointOfNoReturnWindow": {
+          "everyEra": 129600
+        }
+      },
+      "discriminates": "Babbage is the exception in one column and only one. An implementation that derives a single window from k and f and uses it everywhere gets three of these four rows wrong; one that applies the Babbage 3k/f override to RUPD as well (both fields contain the phrase 'randomnessStabilisationWindow') moves the reward-update start by 43200 slots."
+    },
+    {
+      "name": "mainnet-epoch-208-freeze-slots",
+      "given": {
+        "epoch": 208,
+        "firstSlot": 4492800,
+        "epochLength": 432000,
+        "firstSlotNextEpoch": 4924800
+      },
+      "expect": {
+        "lastSlotThatStillUpdatesTheCandidate_3kf": 4795199,
+        "candidateFrozenFrom_3kf": 4795200,
+        "lastSlotThatStillUpdatesTheCandidate_4kf": 4751999,
+        "candidateFrozenFrom_4kf": 4752000,
+        "rupdFirstPulse": 4665601,
+        "rupdForcedCompletionFrom": 4838401
+      },
+      "discriminates": "Concrete slot numbers, so the failure is a number and not a concept. 4795199 versus 4751999 is 43200 slots — twelve hours of mainnet headers that Shelley-Babbage folds into the epoch nonce and Conway does not. Getting it wrong produces a different epoch nonce one epoch later and a permanent fork."
+    },
+    {
+      "name": "first-babbage-and-first-conway-epochs",
+      "given": {
+        "babbageEpoch": 365,
+        "babbageFirstSlot": 72316800,
+        "conwayEpoch": 507,
+        "conwayFirstSlot": 133660800,
+        "note": "the epoch numbers are external mainnet facts, not derived from the repositories; the slot arithmetic is"
+      },
+      "expect": {
+        "babbage_lastCandidateUpdateSlot": 72619199,
+        "babbage_windowUsed": 129600,
+        "conway_lastCandidateUpdateSlot": 133919999,
+        "conway_windowUsed": 172800,
+        "ifBabbageUsed4kf_wrongSlot": 72575999,
+        "ifConwayUsed3kf_wrongSlot": 133963199
+      },
+      "discriminates": "The two eras either side of the change, with both the right and the wrong slot stated. A syncing node that uses 4k/f in Babbage stops folding headers 43200 slots early and computes a different nonce for epoch 366."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The arithmetic is exact and the mainnet parameters come from the committed genesis file. What has not been executed is the era-to-field wiring: that Babbage's PraosParams override reaches only Praos.hs:519, that Updn.hs:64 reads Globals.stabilityWindow, and that Rupd.hs:112 is the only reader of Globals.randomnessStabilisationWindow. Confirm by ticking a Babbage and a Conway ChainDepState across slot 4795199/4751999 (translated to their real epochs) and comparing praosStateCandidateNonce."
+}

@@ -26,7 +26,11 @@ ROOT = Path(__file__).resolve().parents[1]
 # Long enough to be a digest rather than a field value, and requiring at least
 # one letter excludes decimal constants — the fixed-point catalogue is full of
 # 70-digit integers that are numbers, not bytes.
-HEXISH = re.compile(r"\b(?=[0-9a-f]*[a-f])([0-9a-f]{40,})\b")
+# Not preceded by a decimal point and not followed by an exponent sign, so a number in
+# scientific notation — "5.129…e-5" — is not mistaken for a digest whose only letter is
+# its exponent. Requiring at least one letter already excludes plain decimal constants,
+# of which the fixed-point findings have many.
+HEXISH = re.compile(r"(?<![.\w])(?=[0-9a-f]*[a-f])([0-9a-f]{40,})(?![-+.\w])")
 
 
 def main() -> int:
@@ -41,7 +45,7 @@ def main() -> int:
                     checked += 1
                     if len(literal) % 2:
                         problems.append(
-                            f"{directory}/{path.name}:{lineno}: {len(literal)} hex characters is "
+                            f"{path.relative_to(ROOT)}:{lineno}: {len(literal)} hex characters is "
                             f"not a whole number of bytes — {literal[:16]}\u2026{literal[-8:]}"
                         )
     print(f"checked {checked} hex literals of 40+ characters")

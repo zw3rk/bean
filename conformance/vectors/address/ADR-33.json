@@ -1,0 +1,149 @@
+{
+  "id": "ADR-33",
+  "title": "Ed25519 verification is libsodium's STRICT profile — reject S >= L, reject small-order R and A, reject a non-canonical A encoding, and compare [S]B - [h]A against R bytewise without cofactoring; an RFC 8032-only Java verifier is too LAX and must be wrapped",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["byron", "shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "note": "Every Ed25519 verification the node performs: transaction vkey witnesses, bootstrap witnesses, operational-certificate signatures, and KES leaves. There is no era gate and no protocol-version gate — the same C function is called in every era."
+  },
+  "capabilityAssertion": {
+    "why": "This vector is not a byte-comparison test. It is a CAPABILITY assertion about the Ed25519 library a Java implementation chooses, and it should run FIRST, before any signature vector, because a library that fails it cannot be made correct by better test data — it has to be wrapped or replaced.",
+    "howToRun": "for each rule below, feed the named input class to the chosen verifier and assert the stated verdict. Do not assume; measure. The two libraries a Java implementation is most likely to reach for — java.security's Ed25519 in JDK 15+, and BouncyCastle's default Ed25519Signer — reject S >= L but ACCEPT small-order R and A, so they fail rules 2 and 3 as shipped.",
+    "remedy": "wrap the library with explicit pre-checks for rules 1-4 before delegating, and confirm the underlying equation is non-cofactored. A cofactored verifier accepts a different set again and cannot be fixed by pre-checks alone."
+  },
+  "behaviour": {
+    "whichLibrary": "input-output-hk/libsodium at rev dbb48cce5429cb6585c9034f002568964f1ce567, pinned identically by cardano-base/flake.lock:767-781 and cardano-node/flake.lock:1610-1618. Its source is upstream libsodium 1.0.18 (configure.ac:2, ChangeLog head) plus crypto_vrf/ietfdraft03 and ietfdraft13; the derivation builds with --enable-static only, no CFLAGS and no patches, and ED25519_COMPAT is defined nowhere.",
+    "whichFunction": "Haskell verifyDSIGN (cardano-base/cardano-crypto-class/src/Cardano/Crypto/DSIGN/Ed25519.hs:210-221) -> c_crypto_sign_ed25519_verify_detached (Libsodium/C.hs:195-200) -> _crypto_sign_ed25519_verify_detached(..., prehashed = 0) at src/libsodium/crypto_sign/ed25519/ref10/open.c:13-64. Accept iff the return value is 0.",
+    "theFork": "the fork does NOT change Ed25519. Its additions are confined to crypto_vrf/. The catalogue's earlier 'fork-specific acceptance semantics' premise was refuted by review; a stock library IS usable, but only if it matches the rules below.",
+    "constants": {
+      "L": "7237005577332262213973186563042994240857116359379907606001950938285454250989 (= 2^252 + 27742317777372353535851937790883648493), the order of the prime-order subgroup",
+      "p": "57896044618658097711785492504343953926634992332820282019728792003956564819949 (= 2^255 - 19), the field prime"
+    }
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "/nix/store/5w6fpxr52xi3a61zy334p6j2zh9ngjbp-source/src/libsodium/crypto_sign/ed25519/ref10/open.c:26-54 — the four rejection rules, in order, and the final crypto_verify_32",
+      "/nix/store/5w6fpxr52xi3a61zy334p6j2zh9ngjbp-source/src/libsodium/crypto_core/ed25519/ref10/ed25519_ref10.c:1197-1213 — ge25519_is_canonical",
+      "/nix/store/5w6fpxr52xi3a61zy334p6j2zh9ngjbp-source/src/libsodium/crypto_core/ed25519/ref10/ed25519_ref10.c:1214-1272 — ge25519_has_small_order and its 7-entry blacklist, read out in full below",
+      "/nix/store/5w6fpxr52xi3a61zy334p6j2zh9ngjbp-source/src/libsodium/crypto_core/ed25519/ref10/ed25519_ref10.c:2646 — sc25519_is_canonical",
+      "cardano-base/cardano-crypto-class/src/Cardano/Crypto/DSIGN/Ed25519.hs:210-221 and Libsodium/C.hs:195-200 — the Haskell call chain",
+      "cardano-base/flake.lock:767-781 and cardano-node/flake.lock:1610-1618 — the identical libsodium pin"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "The blacklist and the canonicity predicate below were read directly out of the pinned library's C source in the nix store, not paraphrased. What is NOT here is a set of concrete (A, M, sig) triples: producing a forged small-order signature requires running the arithmetic, and no such vector is committed in cardano-base. The authoritative external vector set is 'Taming the Many EdDSAs' (Chalkias, Efe, Weinberg); each of its vectors carries a libsodium-profile expectation, and those expectations are what this vector's rules must reproduce."
+  },
+  "cases": [
+    {
+      "name": "rule-1-reject-a-non-canonical-scalar-S",
+      "given": {
+        "inputClass": "an otherwise-valid (A, M, sig = R || S) with S replaced by S + L, encoded little-endian in 32 bytes",
+        "constructibleWhenever": "S < 2^255 - L, which holds for essentially every real signature",
+        "check": "sc25519_is_canonical(sig + 32): interpret sig[32..64] little-endian and require the value < L",
+        "generator": "take any valid signature, read S as a 32-byte little-endian integer, add L, write it back little-endian"
+      },
+      "expect": {
+        "verdict": "reject",
+        "reason": "open.c:31 — sc25519_is_canonical(sig + 32) == 0 returns -1 before any point arithmetic",
+        "note": "the naive verification equation [S]B - [h]A == R still HOLDS for S + L, because [L]B is the identity. Omitting this rule therefore accepts a second, distinct signature for the same message and key."
+      },
+      "discriminates": "Signature malleability. An implementation that only checks sig[63] & 224 == 0 (the ED25519_COMPAT branch, and the historical Ed25519 convention) bounds S below 2^253 rather than below L, and accepts values in [L, 2^253). Both java.security and BouncyCastle already implement this rule correctly, so it is the one rule most Java implementations get for free — which is exactly why it must not be taken as evidence that the others are also handled."
+    },
+    {
+      "name": "rule-2-reject-a-small-order-R",
+      "given": {
+        "inputClass": "any signature whose R = sig[0..32] is one of the small-order encodings",
+        "check": "ge25519_has_small_order(sig)",
+        "blacklist": [
+          "0000000000000000000000000000000000000000000000000000000000000000",
+          "0100000000000000000000000000000000000000000000000000000000000000",
+          "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+          "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+          "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+          "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+          "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"
+        ],
+        "signBitIsIgnored": "the comparison masks byte 31 with 0x7f, so each of the 7 entries matches BOTH sign variants — 14 encodings in total. For example ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff (top bit set) is blacklisted too."
+      },
+      "expect": {
+        "verdict": "reject",
+        "reason": "open.c:31-34 — ge25519_has_small_order(sig) != 0 returns -1",
+        "appliesEvenIf": "the rest of the signature is well formed and the verification equation would succeed"
+      },
+      "discriminates": "RFC 8032 permits accepting small-order points; libsodium since 1.0.16 does not. A stock Java verifier accepts these, so an unwrapped implementation is strictly LAXER than the reference — it accepts witnesses every reference node rejects, on exactly the inputs an attacker controls. Test all 14 encodings, not just the identity: an implementation that special-cases only the identity 0100…00 passes half of this case."
+    },
+    {
+      "name": "rule-3-reject-a-small-order-public-key-A",
+      "given": {
+        "inputClass": "an (A, M, sig) where the public key A is one of the same 7 blacklist entries (14 encodings with the sign bit)",
+        "check": "ge25519_has_small_order(pk)",
+        "note": "for a small-order A a signature satisfying the naive equation can be forged for ANY message without knowing a secret key"
+      },
+      "expect": {
+        "verdict": "reject",
+        "reason": "open.c:35-38 — ge25519_has_small_order(pk) != 0 returns -1",
+        "checkedBeforeAnyArithmetic": true
+      },
+      "discriminates": "The forgery case. Since a signature can be forged for a small-order key, accepting one means accepting a witness for a key nobody controls. The rule sits on the PUBLIC KEY, not only the signature, so an implementation that validated only the signature bytes misses it entirely. Note the same blacklist serves both rules 2 and 3 — implement it once and apply it twice."
+    },
+    {
+      "name": "rule-4-reject-a-non-canonically-encoded-public-key-A",
+      "given": {
+        "inputClass": "a 32-byte public key whose y coordinate is >= p = 2^255 - 19",
+        "check": "ge25519_is_canonical(pk): reject when (s[31] & 0x7f) == 0x7f AND s[1] through s[30] are all 0xff AND s[0] >= 0xed — i.e. exactly when the little-endian y is >= p",
+        "examples": [
+          "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f — y = p (also small-order, so rules 3 and 4 both fire)",
+          "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f — y = p + 1",
+          "f3ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f — y = p + 6, which is NOT in the small-order blacklist, so the blacklist alone does not reject it",
+          "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f — y = 2^255 - 1 = p + 18, the largest non-canonical encoding"
+        ],
+        "countOfNonCanonicalEncodings": "19 y values (p .. 2^255-1) times 2 sign bits = 38 encodings"
+      },
+      "expect": {
+        "verdict": "reject",
+        "reason": "open.c:35-38 — ge25519_is_canonical(pk) == 0 returns -1",
+        "note": "a non-canonically-encoded R is rejected implicitly rather than explicitly: the recomputed R' is always encoded canonically, so the final byte comparison fails"
+      },
+      "discriminates": "The rule that survives adding a small-order blacklist. The third and fourth examples are deliberately NOT in the blacklist, so an implementation that added only the small-order check does not reject them there. Reducing y modulo p before decoding — the obvious way to be robust — is exactly the wrong move: it makes two distinct encodings verify to the same key, so a witness could be re-encoded and still validate."
+    },
+    {
+      "name": "rule-5-the-equation-is-non-cofactored-and-compared-bytewise",
+      "given": {
+        "equation": "h = SHA-512(R || A || M) mod L; R' = [S]B - [h]A via ge25519_double_scalarmult_vartime; accept iff encode(R') == R byte-for-byte (crypto_verify_32)",
+        "notTheEquation": "[8][S]B == [8]R + [8][h]A — the cofactored form, which accepts a strictly larger set",
+        "alsoNot": "any batch-verification shortcut, which is cofactored by construction",
+        "howToTest": "the 'Taming the Many EdDSAs' vector set separates cofactored from non-cofactored verifiers explicitly; use those vectors and require the libsodium-profile verdict on every one"
+      },
+      "expect": {
+        "rule": "unbatched, non-cofactored, byte equality on the encoded point",
+        "consequence": "a signature that passes the cofactored equation but not the byte comparison must be REJECTED"
+      },
+      "discriminates": "The rule that cannot be fixed by wrapping. Pre-checks on R, A and S do not change which equation the library evaluates inside, so a cofactored verifier stays wrong after every wrapper has been added. This is why the equation has to be established before the library is adopted, not after."
+    },
+    {
+      "name": "positive-control-an-ordinary-signature-must-verify",
+      "given": {
+        "inputClass": "any well-formed (A, M, sig) produced by a conformant signer, e.g. the RFC 8032 test vectors",
+        "note": "the public key of the all-zero 32-byte seed is 3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29 (ADR-56) and is canonical, of full order, and a valid starting point for building the negatives above"
+      },
+      "expect": { "verdict": "accept" },
+      "discriminates": "The control that stops a wrapper from over-rejecting. It is easy to write a small-order test that also rejects ordinary keys — for instance by comparing only the low 31 bytes, or by treating the canonicity check as 'y must be strictly less than p - 18'. An implementation that rejects everything passes rules 1 to 4 and fails here."
+    },
+    {
+      "name": "the-verkey-length-check-is-separate-and-exact",
+      "given": {
+        "input": "33 bytes of 0x00 offered as an Ed25519 verification key",
+        "source": "cardano-base/cardano-crypto-tests/src/Test/Crypto/Regressions.hs:29-33, a committed regression test"
+      },
+      "expect": {
+        "rawDeserialiseVerKeyDSIGN": "Nothing",
+        "rule": "exactly 32 bytes; not at least 32, not truncate-to-32"
+      },
+      "discriminates": "Deserialisation length is checked before any curve arithmetic, and the check is exact. An implementation that copies the first 32 bytes of an over-long input silently accepts a key the reference rejects. This is the one negative case in this vector that IS backed by a committed test; see ADR-34."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The rules, the blacklist and the canonicity predicate are read first-hand from the pinned libsodium source in the nix store, so the SPECIFICATION here is solid. What is missing is executable data: no concrete (A, M, sig) triple exercising rules 1-4 is committed anywhere in cardano-base or cardano-ledger, and constructing forged small-order signatures requires running the arithmetic. Close it by importing the 'Taming the Many EdDSAs' vector set with its libsodium-profile expectations and asserting the chosen Java library reproduces every verdict; or, with a toolchain, by calling crypto_sign_ed25519_verify_detached at rev dbb48cce on each candidate input and recording the answer. Until then a runner should execute cases 6 and 7 (which need no forged data) and report cases 1-5 as pending capability assertions rather than skipping them."
+}

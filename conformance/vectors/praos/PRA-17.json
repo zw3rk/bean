@@ -1,0 +1,69 @@
+{
+  "id": "PRA-17",
+  "title": "labNonce is the nonce of the prev-hash field of the last applied header, not the header's own hash",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos and Praos"
+  },
+  "relatedFindings": [
+    "PRA-16",
+    "PRA-18",
+    "PRA-29",
+    "PRA-30"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/API.hs:560-564 (csLabNonce = prevHashToNonce (bheaderPrev . bhbody $ bh)); ouroboros-consensus/.../Protocol/Praos.hs:516 (praosStateLabNonce = prevHashToNonce (Views.hvPrevHash b)). The header bytes and both hashes below were decoded and recomputed from the committed goldens.",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "labNonce-from-the-golden-header-prev-hash-field",
+      "given": {
+        "header": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/Header_Shelley (996 header bytes, after stripping the 7-byte 8201 d818 5903e4 envelope)",
+        "prevHashField": "body element 3 (0-based index 2) = bb30a42c1e62f0afda5f0a4e8a562f7a13a24cea00ee81917b86b89e801314aa"
+      },
+      "expect": {
+        "labNonce": "Nonce bb30a42c1e62f0afda5f0a4e8a562f7a13a24cea00ee81917b86b89e801314aa",
+        "cbor": "82015820bb30a42c1e62f0afda5f0a4e8a562f7a13a24cea00ee81917b86b89e801314aa",
+        "notThis_headerOwnHash": "b12449231a06beffb390be14922317f85b91714771d04b3ff0c8dcb8b7af8c0c"
+      },
+      "discriminates": "Both 32-byte values are stated. The header's own hash (verified: blake2b256 of the 996 golden bytes) is the intuitive reading of 'last applied block nonce' and is wrong. The correct value is a field copied straight out of the header with no hashing at all (PRA-30)."
+    },
+    {
+      "name": "the-same-for-praos",
+      "given": {
+        "header": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/Header_Babbage (849 header bytes)",
+        "prevHashField": "body element 3 = bb30a42c1e62f0afda5f0a4e8a562f7a13a24cea00ee81917b86b89e801314aa"
+      },
+      "expect": {
+        "praosStateLabNonce": "Nonce bb30a42c1e62f0afda5f0a4e8a562f7a13a24cea00ee81917b86b89e801314aa",
+        "notThis_headerOwnHash": "e03813e4a83ce447580aba038b54ccc3cabb2c3023924cd74dfd348e299b8e79"
+      },
+      "discriminates": "Praos does the same thing with the same field, so an implementation cannot get one era right by accident. Note both goldens carry the same prev_hash but different header hashes, so a test that confuses the two passes on neither."
+    },
+    {
+      "name": "what-eventually-reaches-the-epoch-nonce",
+      "given": {
+        "chain": "PRA-17 sets labNonce from the predecessor's hash; PRA-16 folds the value captured one boundary earlier"
+      },
+      "expect": {
+        "valueInTheEpochNonceAtThe_e_to_e_plus_1_boundary": "the header hash of the block BEFORE the last block of epoch e-1"
+      },
+      "discriminates": "States the composed off-by-two so it can be asserted end to end. Each half looks plausible alone; getting either wrong shifts the epoch nonce and is only detectable at a boundary."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The prev_hash bytes and both header hashes are verified against the committed goldens (blake2b256 of the exact 996/849-byte slices). What is read off the source is the assignment itself. Confirm by applying the golden header to a ChainDepState and reading csLabNonce."
+}

@@ -1,0 +1,99 @@
+{
+  "id": "ADR-03",
+  "title": "TWO address decoders with opposite strictness defaults — decodeAddr/decodeAddrEither are always strict (JSON, hex, API); the DecCBOR Addr instance is protocol-version gated (chain bytes)",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      7,
+      9,
+      12
+    ],
+    "note": "The strict function has no version parameter at all; the version list describes the OTHER decoder, whose tiers are ADR-04's."
+  },
+  "behaviour": {
+    "strictPath": "decodeAddr / decodeAddrEither (Address.hs:579-595) both bottom out in decodeAddrStateT = decodeAddrStateLenientT False False (Address.hs:598-603) — no pointer leniency, no trailing-junk tolerance, REGARDLESS of protocol version. Doc comment: 'This will not let you decode some of the buggy addresses that have been placed on chain. This decoder is intended for addresses that are to be placed on chain today.'",
+    "whoUsesIt": "the FromJSON and ToJSONKey instances via parseAddr (Address.hs:256-261) — hex strings from config files, APIs and the CLI",
+    "chainPath": "instance DecCBOR Addr where decCBOR = fromCborAddr (Address.hs:379-381) -> fromCborBothAddr (Address.hs:459-476), which IS version gated (ADR-04)",
+    "consequence": "a byte sequence that is a legitimately-decodable historical on-chain address can FAIL decodeAddr while succeeding through DecCBOR at a pre-Babbage decoder version"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": [
+      "cardano-ledger/libs/cardano-ledger-core/test/Test/Cardano/Ledger/AddressSpec.hs:98-99 — `it \"fail on extraneous bytes\" $ decodeAddr addressWithExtraneousBytes `shouldBe` Nothing`",
+      "cardano-ledger/libs/cardano-ledger-core/test/Test/Cardano/Ledger/AddressSpec.hs:289-297 — addressWithExtraneousBytes, the 68-byte hex",
+      "cardano-ledger/libs/cardano-ledger-core/test/Test/Cardano/Ledger/AddressSpec.hs:137-170 — propDecompactAddrWithJunk, which requires the same shape of input to decode successfully through the CBOR path at versions minBound..6",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:579-603, 379-381"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "Both halves are committed assertions in the same file. The 57/11 split of the 68 bytes was done here by hand and follows from header 0x01 being a base address."
+  },
+  "cases": [
+    {
+      "name": "the-strict-decoder-rejects-what-the-chain-decoder-accepts",
+      "given": {
+        "addressBytes": "01aa5c8b35a934ed83436abb56cdb44878dac627529d2da0b59cda794405931b935946e9391cabdffded07eb727f94e9e0f23739ff85978905bd460158907c589b9f1a62",
+        "addressByteLength": 68,
+        "shape": "header 01 (mainnet base) + 28-byte payment key hash + 28-byte staking key hash + 11 extra bytes"
+      },
+      "expect": {
+        "decodeAddr": "Nothing",
+        "decodeAddrEither": "Left \"Decoding Addr: Left over bytes: 11\"",
+        "decCBOR at decoder versions 2..6": "accepted, yielding a CompactAddr holding only the 57-byte prefix 01aa5c8b35a934ed83436abb56cdb44878dac627529d2da0b59cda794405931b935946e9391cabdffded07eb727f94e9e0f23739ff85978905",
+        "decCBOR at decoder versions 7, 8, 9, 12": "rejected"
+      },
+      "discriminates": "The same 68 bytes, three different answers depending on which function and which decoder version. An implementation with one address parser must pick one of them and is then wrong about the other two. This is the finding: the reference deliberately maintains both functions and chooses by CONTEXT — wire and chain versus everything else."
+    },
+    {
+      "name": "the-strict-decoder-takes-no-version-argument",
+      "given": {
+        "functionSignature": "decodeAddr :: MonadFail m => BS.ByteString -> m Addr",
+        "attemptedVersions": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          12
+        ]
+      },
+      "expect": {
+        "behaviour": "identical at every version — there is no version to pass",
+        "wiring": "a reimplementation must not thread a protocol version into this path, even as an unused parameter, because doing so invites a future caller to vary it"
+      },
+      "discriminates": "Catches an implementation that unified the two decoders behind one version-parameterised function and then passes the current version at the JSON call site. On a Conway node that happens to give the right answer; on a node replaying Shelley it silently makes the JSON parser lenient."
+    },
+    {
+      "name": "a-well-formed-address-decodes-identically-through-both",
+      "given": {
+        "addressBytes": "018a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d408b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4",
+        "addressByteLength": 57,
+        "source": "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:146-152"
+      },
+      "expect": {
+        "decodeAddr": "Addr Mainnet (KeyHashObj 8a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4) (StakeRefBase (KeyHashObj 08b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4))",
+        "decCBOR": "the same Addr at every decoder version",
+        "compactAddr": "018a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d408b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4"
+      },
+      "discriminates": "The control. The two decoders differ ONLY on malformed input; an implementation that made them differ on well-formed input as well — for instance by normalising in one path and not the other — is caught here."
+    }
+  ],
+  "status": "VERIFIED"
+}
