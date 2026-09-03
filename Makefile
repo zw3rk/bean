@@ -53,10 +53,7 @@ conformance-index:
 # finding cannot silently leave the index describing the previous state.
 conformance-check:
 	@python3 conformance/tools/build_manifest.py --check
-	@python3 -c "import json,glob,sys; \
-	  bad=[f for f in glob.glob('conformance/vectors/*/*.json') \
-	       if not json.load(open(f))]; \
-	  sys.exit('malformed vectors: '+', '.join(bad) if bad else 0)"
+	@python3 conformance/tools/check_vectors.py
 	@python3 conformance/generators/ref_script_fee.py >/dev/null
 	@python3 conformance/generators/genesis_hashes.py ../cardano-node/configuration/cardano >/dev/null \
 	  || printf 'conformance: genesis-hash generator skipped (cardano-node checkout not present)\n'
