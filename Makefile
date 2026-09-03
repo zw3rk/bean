@@ -45,6 +45,8 @@ help:
 
 conformance-index:
 	@python3 conformance/tools/build_manifest.py
+	@python3 conformance/tools/plan_vectors.py
+	@python3 conformance/tools/inventory_assets.py
 
 # The catalogue prose under conformance/catalogue/ is authoritative; CATALOGUE.md and
 # MANIFEST.json are derived from it. This target fails if they have drifted, so an edited

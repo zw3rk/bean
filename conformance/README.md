@@ -14,6 +14,9 @@ one into a test vector.
 |---|---|
 | `CATALOGUE.md` | Generated index: every finding, by severity and domain. Start here. |
 | `catalogue/*.md` | The findings themselves, one file per domain. Authoritative prose. |
+| `reviews/*.md` | The adversarial read-back of each catalogue against the Haskell source. |
+| `PLAN.md` | Generated queue: which finding is worth a vector next, and why. |
+| `ASSETS.md` | Generated inventory of golden data already committed to the Haskell repos. |
 | `vectors/<domain>/<ID>.json` | Executable test vectors, one file per finding. |
 | `MANIFEST.json` | Generated machine-readable index tying findings to vectors. |
 | `VECTORS.md` | The vector file format and what each status means. |
@@ -85,11 +88,36 @@ defines the four levels; in short:
 ## Working on this
 
 ```sh
-python3 conformance/tools/build_manifest.py          # regenerate CATALOGUE.md + MANIFEST.json
-python3 conformance/tools/build_manifest.py --check  # fail if they are stale
-python3 conformance/tools/check_golden.py            # resolve claimed golden paths
-python3 conformance/tools/blake2b.py 256 80 80 a0    # reproduce a hash vector
+make conformance-index                               # regenerate CATALOGUE.md + MANIFEST.json + PLAN.md
+make conformance-check                               # fail if stale, or if a generator stops reproducing its golden
+python3 conformance/tools/plan_vectors.py            # what to write a vector for next
+python3 conformance/tools/check_golden.py            # resolve the catalogue's claimed golden paths
+python3 conformance/tools/inventory_assets.py        # re-scan the Haskell repos for golden data
+python3 conformance/tools/blake2b.py 256 80 80 a0    # reproduce a hash preimage
+python3 conformance/tools/cbor_inspect.py FILE       # dump CBOR structure: definite/indefinite, tags, key order, offsets
 ```
 
-Edit `catalogue/*.md` and `vectors/**`; never edit `CATALOGUE.md` or
-`MANIFEST.json` by hand.
+Edit `catalogue/*.md` and `vectors/**`; never edit `CATALOGUE.md`, `MANIFEST.json`
+or `PLAN.md` by hand.
+
+## Two rules learned the hard way
+
+**A number that appears only in a source comment is not ground truth.** The
+ledger documents min-UTxO for a 67-byte output as 978597 lovelace
+(`Babbage/TxOut.hs:684-691`). That figure is arithmetically impossible —
+978597/4310 is not an integer — and the formula gives 978370. The first draft of
+this catalogue copied it. Recompute every figure.
+
+**Being more correct than the Haskell is a bug.** The fixed-point `exp'` in
+`libs/non-integral` differs from exact mathematics by 3.1e-11, and `ln'` by
+1.7e-26. Those errors are consensus. An implementation that reaches for
+`BigDecimal` or `Math.exp` computes a better answer and a different chain. See
+`vectors/rewards/RWD-45.json`.
+
+## Where to start
+
+`PLAN.md` ranks what is worth pinning next. In general, prefer a finding that is
+consensus-critical, applies to Conway or Dijkstra, already has committed Haskell
+golden data, and has survived a review — those give a trustworthy vector for
+little effort. Leave anything still marked `NOT REVIEWED` alone until a second
+pass has read it back against the source.
