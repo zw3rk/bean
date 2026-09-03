@@ -331,15 +331,22 @@ def render_index(manifest: dict) -> str:
 
     add("## Domains")
     add("")
-    add("| Domain | Catalogue | Findings | Consensus-critical |")
-    add("|---|---|---:|---:|")
+    add("`Reviewed` is the share of a domain's findings that a second agent has read back")
+    add("against the Haskell source. An unreviewed domain still rests on a single pass.")
+    add("")
+    add("| Domain | Catalogue | Findings | Consensus-critical | Reviewed | Vectors |")
+    add("|---|---|---:|---:|---:|---:|")
     for domain in sorted(summary["byDomain"]):
         title, filename = DOMAIN_TITLES.get(domain, (domain, ""))
-        critical = sum(
-            1 for f in findings if f["domain"] == domain and f["severity"] == "CONSENSUS-CRITICAL"
-        )
+        rows = [f for f in findings if f["domain"] == domain]
+        critical = sum(1 for f in rows if f["severity"] == "CONSENSUS-CRITICAL")
+        reviewed = sum(1 for f in rows if f.get("verified"))
+        vectors = sum(1 for f in rows if f["status"] != "SPEC_ONLY")
+        share = f"{100 * reviewed // len(rows)}%" if rows else "-"
         link = f"[{title}](catalogue/{filename})" if filename else title
-        add(f"| `{domain}` | {link} | {summary['byDomain'][domain]} | {critical} |")
+        add(
+            f"| `{domain}` | {link} | {len(rows)} | {critical} | {share} | {vectors} |"
+        )
     add("")
 
     add("## Consensus-critical findings")

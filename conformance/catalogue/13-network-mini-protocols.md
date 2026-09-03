@@ -1361,21 +1361,34 @@ Cardano version tables) and `$CN` (version gating).
   empty = `82 01 80`. A request for 255 (`82 00 18 ff`) yields at most 10 addresses.
 - **Existing golden data**: `.../cddl/specs/peer-sharing-v14.cddl:9-18`.
 
-### NET-37: IPv4/IPv6 words in PeerSharing are `Network.Socket` host-address words, not dotted-quad big-endian — **UNVERIFIED byte order**
+### NET-37: The PeerSharing IPv4 word is a **host-order** `HostAddress` — a little-endian node sends the dotted quad reversed; the IPv6 words are endianness-independent
 
 - **Severity**: INTEROP
 - **Verified**: CORRECTED by review 2026-09-03 — resolved from UNVERIFIED — the IPv4 host-order claim holds, the IPv6 claim is withdrawn
 - **Applies to**: NtN v14+ peer sharing
-- **Behaviour**: `encodeRemoteAddress` writes `SockAddrInet pn w -> … encodeWord32 w`,
-  where `w :: HostAddress` is the `network` package's representation. In `network`,
-  `HostAddress` holds the address in **network byte order as a raw `Word32`**, so on a
-  little-endian host `tupleToHostAddress (1,2,3,4)` is `0x04030201` and
-  `CBOR.encodeWord32` would emit `1a 04 03 02 01`. On a big-endian host it would emit
-  `1a 01 02 03 04`. Nothing in the codec normalises it. The IPv6 case has the same issue
-  per 32-bit word.
-- **Naive-implementation trap**: implementing the "obvious" reading (dotted quad
-  a.b.c.d → `(a<<24)|(b<<16)|(c<<8)|d`) and getting addresses byte-reversed relative to
-  real (x86/ARM little-endian) nodes.
+- **Behaviour**: **IPv4.** `encodeRemoteAddress` writes `SockAddrInet pn w -> …
+  encodeWord32 w` and `decodeRemoteAddress` reads it back verbatim, where
+  `w :: HostAddress` is the `network` package's raw representation. `network`'s own
+  documentation for `HostAddress` states: *"The raw network byte order number is read
+  using host byte order. Therefore on little-endian architectures the byte order is
+  swapped. For example 127.0.0.1 is represented as 0x0100007f on little-endian hosts and
+  as 0x7f000001 on big-endian hosts."* **Nothing anywhere in the stack normalises it**, so
+  on every little-endian node — which is every supported platform, x86-64 and aarch64 —
+  the value on the wire is the dotted quad **reversed**:
+
+  ```
+  a.b.c.d  →  (d<<24)|(c<<16)|(b<<8)|a          e.g. 1.2.3.4 → 1a 04 03 02 01
+  ```
+
+  **IPv6 is different, and the earlier claim that it "has the same issue per 32-bit word"
+  is wrong.** `network` documents `HostAddress6 = (Word32, Word32, Word32, Word32)` as
+  *"Independent of endianness. For example ::1 is stored as (0, 0, 0, 1)."* The four IPv6
+  words are therefore plain big-endian 32-bit groups on every platform, and need no
+  swapping: `::1` encodes as `[1, 0, 0, 0, 1, port]`.
+- **Naive-implementation trap**: implementing the "obvious" reading for **IPv4** (dotted
+  quad `a.b.c.d` → `(a<<24)|(b<<16)|(c<<8)|d`) and getting every shared IPv4 address
+  byte-reversed relative to real nodes. The mirror-image trap is to *also* byte-swap the
+  IPv6 words "for consistency", which corrupts addresses that were correct.
 - **Evidence**: `$ON/ouroboros-network/api/lib/Ouroboros/Network/PeerSelection/PeerSharing/Codec.hs:29-41`
   ```haskell
   encodeRemoteAddress _ = \case
@@ -1383,18 +1396,29 @@ Cardano version tables) and `$CN` (version gating).
                       <> CBOR.encodeWord 0
                       <> CBOR.encodeWord32 w
                       <> encodePortNumber pn
+    SockAddrInet6 pn _ (w1, w2, w3, w4) _ -> CBOR.encodeListLen 6
+                                          <> CBOR.encodeWord 1
+                                          <> CBOR.encodeWord32 w1 <> ... <> encodePortNumber pn
   ```
-  I found **no** `htonl`/`ntohl`/`hostAddressToTuple` normalisation anywhere in the tree
-  (`grep -rn 'hostAddressToTuple\|tupleToHostAddress\|htonl\|ntohl\|byteSwap'` over `$ON`
-  returns only test/bench call sites).
-- **Consequence if wrong**: you dial garbage addresses (or, if you normalise and real
+  decode side `:51-65` (also verbatim, no swap). `HostAddress` / `HostAddress6`
+  semantics: `network-3.2.8.0` haddock in the nix store,
+  `/nix/store/4r34kygm8198qvqqw12d0qmg6fm55z4p-network-3.2.8.0-doc/…/Network-Socket.html`.
+  **No normalisation exists**:
+  `grep -rn 'hostAddressToTuple\|tupleToHostAddress\|htonl\|ntohl\|byteSwap32'` over
+  `$ON/ouroboros-network/{lib,api/lib,framework/lib}`,
+  `$ON/cardano-diffusion/{lib,api,ping}` and `$CN/cardano-node/src` returns nothing.
+- **Consequence if wrong**: you dial garbage addresses (or, if you normalise IPv4 and real
   nodes do not, you never connect to shared peers). Not fatal to the connection; silently
   degrades peer discovery.
-- **Test vector**: **obtain ground truth by capture** — connect to a mainnet relay with
-  `peerSharing = 1`, send `82 00 05`, and compare the emitted `word32` against the peer's
-  known IPv4. Do not guess.
-- **Existing golden data**: `.../cddl/specs/peer-sharing-v14.cddl:15-16` (declares
-  `base.word32`, does not fix the byte order).
+- **Test vector**: `MsgSharePeers [1.2.3.4:3001]` =
+  `82 01 9f 83 00 1a 04 03 02 01 19 0b b9 ff`;
+  `MsgSharePeers [[::1]:3001]` = `82 01 9f 86 01 00 00 00 01 19 0b b9 ff`.
+  *Residual risk:* the only way this could be wrong is a big-endian peer, which is not a
+  supported platform. One pcap of a `MsgSharePeers` from any mainnet relay would settle it
+  beyond doubt; nothing in the tree normalises, so nothing else can.
+- **Existing golden data**: `.../cddl/specs/peer-sharing-v14.cddl:15-16` declares
+  `base.word32` and does **not** fix the byte order — the grammar validates a reversed
+  address just as happily as a correct one, so CDDL cannot catch this mistake.
 
 ### NET-38: LocalStateQuery `MsgAcquire`/`MsgReAcquire` have **three** encodings each; immutable-tip needs NtC ≥ 16
 
@@ -1474,10 +1498,24 @@ Cardano version tables) and `$CN` (version gating).
      0 = `GetInterpreter`, 1 = `GetCurrentEra`.
   Query availability is gated by `QueryVersion`: NtC 16–19 → `QueryVersion2`,
   NtC 20–23 → `QueryVersion3`.
+  The **result** of a `QueryIfCurrent` is wrapped by `encodeEitherMismatch`, which is
+  discriminated by **CBOR list length, not by a tag**:
+
+  ```
+  success       [result]                        →  81 <result>
+  era mismatch  [[i, "EraI"], [j, "EraJ"]]      →  82 82 <i> <tstr> 82 <j> <tstr>
+  ```
+
+  **Dispatch on the array length (1 or 2). There is no leading integer tag.** Each era
+  name is `encodeNS` of `singleEraName`, i.e. `[eraIdx, tstr]`. (When the HFC is disabled
+  — `HardForkNodeToClientDisabled` — the wrapper is omitted entirely and the result is
+  encoded bare; Cardano always runs it enabled.)
 - **Naive-implementation trap**: sending the era query naked (no top-level `[2, …]`
-  wrapper and no `QueryIfCurrent` wrapper). Also, the *result* of a `QueryIfCurrent` is
-  wrapped by `encodeEitherMismatch`: `[1, result]` on success and
-  `[2, <NS era name>, <NS era name>]` on an era mismatch — so a bare result is wrong.
+  wrapper and no `QueryIfCurrent` wrapper). And, on the result side, writing a decoder
+  that reads a leading `1` / `2` **integer** to tell success from mismatch: that tagged
+  union does not exist. Such a decoder fails on **every** query result, because a
+  successful result is `81 <result>` — a 1-element array — and the first thing after `81`
+  is the result itself, not a discriminant.
 - **Evidence**: top level
   `OC/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Ledger/Query.hs:483-490`
   ```haskell
@@ -1490,15 +1528,44 @@ Cardano version tables) and `$CN` (version gating).
   ```
   HFC level
   `OC/.../HardFork/Combinator/Serialisation/SerialiseNodeToClient.hs:462-479`;
-  result wrapper `OC/.../HardFork/Combinator/Serialisation/Common.hs:536-556`;
   version map `OC/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Ledger/Query/Version.hs:22-31`.
-- **Consequence if wrong**: query decode failure → the node closes the NtC connection.
+  **Result wrapper** — `OC/.../HardFork/Combinator/Serialisation/Common.hs:536-556` and
+  its decoder at `:570-580`
+  ```haskell
+      (HardForkNodeToClientEnabled{}, Right a)  -> mconcat [ Enc.encodeListLen 1, enc a ]
+      (HardForkNodeToClientEnabled{}, Left (MismatchEraInfo err)) ->
+        mconcat [ Enc.encodeListLen 2
+                , encodeNS (hpure (fn encodeName)) era1
+                , encodeNS (hpure (fn (encodeName . getLedgerEraInfo))) era2 ]
+      -- decoder:
+      tag <- Dec.decodeListLen
+      case tag of
+        1 -> Right <$> dec
+        2 -> do era1 <- decodeNS ...; era2 <- decodeNS ...
+        _ -> fail $ "dispatchDecoderErr: invalid tag " ++ show tag
+  ```
+  — note the local binding is *named* `tag` but is the value of `decodeListLen`; that
+  naming is exactly what the old `[1, result]` reading came from.
+- **Consequence if wrong**: query decode failure → the node closes the NtC connection. A
+  decoder built for the non-existent tagged union breaks every single query result.
 - **Test vector**: `GetSystemStart` = `82 03 81 01` (MsgQuery `[3, …]` + top-level `[1]`).
   `BlockQuery (QueryHardFork GetCurrentEra)` = `82 03 82 00 82 02 81 01`
-  (MsgQuery + `[0, …]` + `[2, …]` + `[1]`).
+  (MsgQuery + `[0, …]` + `[2, …]` + `[1]`). Both verified.
+  Other HFC query forms, also verified:
+  `QueryAnytime GetEraStart` for era 6 = `[1, [0], 6]` = `83 01 81 00 06`
+  (`OC/…/HardFork/Combinator/Ledger/Query.hs:538-543`;
+  `OC/…/HardFork/Combinator/Abstract/SingleEraBlock.hs:173-174`);
+  `QueryHardFork GetInterpreter` = `[2, [0]]` = `82 02 81 00` and
+  `GetCurrentEra` = `[2, [1]]` = `82 02 81 01`
+  (`OC/…/HardFork/Combinator/Serialisation/SerialiseNodeToClient.hs:398-408`).
+  **Result** of a successful `QueryIfCurrent`: `82 04 81 <result>`
+  (`MsgResult` + the 1-element success wrapper). On an era mismatch between, say, Babbage
+  (5) and Conway (6): `82 04 82 82 05 67 42 61 62 62 61 67 65 82 06 66 43 6f 6e 77 61 79`
+  = `MsgResult [[5, "Babbage"], [6, "Conway"]]`.
 - **Existing golden data**: `.../cddl/specs/local-state-query.cddl:21-22` declares
-  `query = any` — the envelope is only in consensus. Golden tests live under
-  `OC/ouroboros-consensus-cardano/test/`.
+  `query = any` — the envelope is only in consensus. Per-version goldens:
+  `OC/ouroboros-consensus-cardano/golden/cardano/QueryVersion{2,3}/CardanoNodeToClientVersion{12..19}/`;
+  drivers under `OC/ouroboros-consensus-cardano/test/cardano-test/Test/Consensus/Cardano/`.
 
 ### NET-41: LocalTxSubmission is 4 messages; the rejection reason is an opaque era-dispatched CBOR term, not an int
 
@@ -1507,12 +1574,22 @@ Cardano version tables) and `$CN` (version gating).
 - **Applies to**: NtC
 - **Behaviour**: `MsgSubmitTx = [0, tx]`, `MsgAcceptTx = [1]`, `MsgRejectTx = [2, reason]`,
   `MsgDone = [3]`. Agency `StIdle` client, `StBusy` server. The CDDL says
-  `rejectReason = int`, which is **wrong for Cardano**: for `HardForkBlock` the reason is
-  `encodeEitherMismatch version (dispatchEncoder …)`, i.e. `[1, [eraIndex, <era ApplyTxErr>]]`
-  for a same-era error and `[2, <era name NS>, <era name NS>]` for an era mismatch.
+  `rejectReason = int`, which is **confirmed wrong for Cardano**: for `HardForkBlock` the
+  reason is `encodeEitherMismatch version (dispatchEncoderErr …)`, the same
+  **length-discriminated** wrapper as a query result (NET-40) — *not* a tagged union:
+
+  ```
+  same-era error   [[eraIdx, <era ApplyTxErr>]]     →  MsgRejectTx = 82 02 81 82 <eraIdx> …
+  era mismatch     [[i, "EraI"], [j, "EraJ"]]       →  MsgRejectTx = 82 02 82 82 <i> <tstr> 82 <j> <tstr>
+  ```
+
+  So the whole `MsgRejectTx` for a Conway-era error is `[2, [[6, <conway err>]]]`, and on
+  an era mismatch `[2, [[i, tstr], [j, tstr]]]`. Dispatch on the **length** of the array
+  that follows the `2`.
 - **Naive-implementation trap**: taking the CDDL literally and decoding the rejection as
   an integer; or, when implementing the *server* side, emitting a bare era error without
-  the `[1, …]` mismatch wrapper.
+  the outer `[…]` wrapper. And, as in NET-40, reading the `81` / `82` as an integer tag
+  `1` / `2` — it is a CBOR array header, and no integer discriminant is present.
 - **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/LocalTxSubmission/Codec.hs:110-126, 150-163`
   ```haskell
     encode (MsgSubmitTx tx) = CBOR.encodeListLen 2 <> CBOR.encodeWord 0 <> encodeTx tx
@@ -1521,14 +1598,21 @@ Cardano version tables) and `$CN` (version gating).
     encode MsgDone          = CBOR.encodeListLen 1 <> CBOR.encodeWord 3
   ```
   Cardano reject encoding
-  `OC/.../HardFork/Combinator/Serialisation/SerialiseNodeToClient.hs:385-388`
-  + `Common.hs:542-552`. CDDL claim: `.../cddl/specs/local-tx-submission.cddl:20`.
+  `OC/.../HardFork/Combinator/Serialisation/SerialiseNodeToClient.hs:293-305, 383-388`
+  (`dispatchEncoderErr`) + `Common.hs:542-552` (`encodeEitherMismatch`, `encodeListLen 1`
+  for the same-era case and `encodeListLen 2` for the mismatch — see the excerpt in
+  NET-40). CDDL claim: `.../cddl/specs/local-tx-submission.cddl:20`
+  (`rejectReason = int`) — **confirmed wrong for Cardano**.
 - **Consequence if wrong**: you cannot report why a transaction was rejected; a strict
   decoder disconnects.
-- **Test vector**: `82 00 <tx>` submit; `81 01` accept; `81 03` done. A Conway
-  rejection starts `82 02 81 82 06 …` (`[2, [1, [6, <conway err>]]]`).
+- **Test vector**: `82 00 <tx>` submit; `81 01` accept; `81 03` done. A Conway rejection
+  is `82 02 81 82 06 …` = `MsgRejectTx [[6, <conway err>]]` — the `81` is a 1-element
+  array, **not** an integer `1`. An era mismatch between Babbage and Conway is
+  `82 02 82 82 05 67 42 61 62 62 61 67 65 82 06 66 43 6f 6e 77 61 79`.
 - **Existing golden data**: `.../cddl/specs/local-tx-submission.cddl` (rejectReason is
-  under-specified there).
+  wrong there — do not use it to validate this field). Use the consensus goldens under
+  `OC/ouroboros-consensus-cardano/golden/cardano/QueryVersion{2,3}/…` and the
+  `SerialiseNodeToClient` round-trip tests instead.
 
 ### NET-42: LocalTxMonitor reuses tag 1 for both `MsgAcquire` and `MsgAwaitAcquire`, and tag 4 is unused
 
@@ -1622,20 +1706,31 @@ Cardano version tables) and `$CN` (version gating).
   conforming peer disconnects at ~10 s.
 - **Existing golden data**: `$ON/ouroboros-network/framework/tests-lib/Test/Ouroboros/Network/ConnectionManager/Timeouts.hs`.
 
-### NET-45: PeerSharing and LocalStateQuery decoders ignore the outer list length; most others do not
+### NET-45: PeerSharing (message and address), handshake `refuseReason`, and LocalTxMonitor's `MsgReplyGetSizes` inner list ignore a list length; every other decoder matches on `(state, key, len)`
 
 - **Severity**: COSMETIC
 - **Verified**: CORRECTED by review 2026-09-03 — LocalStateQuery *is* strict; the lenient decoders are PeerSharing, `refuseReason` and `MsgReplyGetSizes`
 - **Applies to**: all
-- **Behaviour**: `codecPeerSharing` does `_ <- CBOR.decodeListLen` and dispatches on the
-  key alone; `decodeRemoteAddress` likewise discards the length. Every other codec in the
-  tree (`ChainSync`, `BlockFetch`, `TxSubmission2`, `KeepAlive`, `LocalTxSubmission`,
-  `LocalTxMonitor`, `LocalStateQuery`, `Handshake`) matches on `(state, key, len)` and
-  fails on a wrong length.
-- **Naive-implementation trap**: assuming uniform strictness in either direction —
-  a conformance test that feeds `81 00` (length 1) as a PeerSharing `MsgShareRequest` will
-  see the Haskell node accept it and then fail on the missing `word8`, not reject it
-  cleanly. Do not build a "must reject wrong list length" assertion for PeerSharing.
+- **Behaviour**: exactly **four** places in the tree read a list length and throw it away:
+
+  | Where | Line |
+  |---|---|
+  | `codecPeerSharing`'s message decoder — `_ <- CBOR.decodeListLen`, dispatch on the key alone | `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/PeerSharing/Codec.hs:62-65` |
+  | `decodeRemoteAddress` — the address `[0,…]` / `[1,…]` envelope | `$ON/ouroboros-network/api/lib/Ouroboros/Network/PeerSelection/PeerSharing/Codec.hs:51` |
+  | the handshake `decodeRefuseReason` **outer** list | `$ON/ouroboros-network/framework/lib/Ouroboros/Network/Protocol/Handshake/Codec.hs:261` |
+  | LocalTxMonitor `MsgReplyGetSizes`'s **inner** 3-element list (`decodeSizeAndCapacity`) | `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/LocalTxMonitor/Codec.hs:156` |
+
+  **Everything else is strict**, including `LocalStateQuery` — which an earlier version of
+  this finding wrongly listed as lenient in the title while listing it as strict in the
+  body. `LocalStateQuery`'s decoder matches on the full 4-tuple `(stok, f, len, key)`
+  (`.../LocalStateQuery/Codec.hs:146-149`), as do `ChainSync`, `BlockFetch`,
+  `TxSubmission2`, `KeepAlive`, `LocalTxSubmission`, `LocalTxMonitor`'s outer message
+  dispatch, and `Handshake`'s outer message dispatch.
+- **Naive-implementation trap**: assuming uniform strictness in either direction — a
+  conformance test that feeds `81 00` (length 1) as a PeerSharing `MsgShareRequest` will
+  see the Haskell node accept the length, then fail on the missing `word8`, rather than
+  reject it cleanly. Do not build a "must reject wrong list length" assertion for the four
+  rows above; **do** build one for every other decoder, LocalStateQuery included.
 - **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/PeerSharing/Codec.hs:62-70`
   ```haskell
       decodeMsg stok = do
@@ -1644,9 +1739,19 @@ Cardano version tables) and `$CN` (version gating).
         case (stok, key) of
           (SingIdle, 0) -> SomeMessage . MsgShareRequest <$> CBOR.decode
   ```
-  contrast `.../ChainSync/Codec.hs:145-146`.
+  contrast `.../ChainSync/Codec.hs:145-146` and, for the corrected claim,
+  `.../LocalStateQuery/Codec.hs:146-149`
+  ```haskell
+      decode stok f = do
+        len <- CBOR.decodeListLen
+        key <- CBOR.decodeWord
+        case (stok, f, len, key) of
+          (SingIdle, _, 2, 0) -> ... MsgAcquire (SpecificPoint pt)
+  ```
 - **Consequence if wrong**: only a test-suite mismatch; no interop impact.
-- **Test vector**: n/a.
+- **Test vector**: n/a — this finding constrains what a test suite may assert, not what a
+  node may send. (Related: NET-54 records that the *unknown-key* path in the handshake
+  version map is likewise lenient.)
 - **Existing golden data**: NONE.
 
 ### NET-46: `MsgRollForward` is legal from **both** `StNext` sub-states, `MsgAwaitReply` from only one

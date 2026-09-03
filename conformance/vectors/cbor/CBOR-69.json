@@ -1,0 +1,80 @@
+{
+  "id": "CBOR-69",
+  "title": "Three different numberings exist for the four Plutus languages, and the script hash prefix is off by one from the CBOR enum",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [5, 6, 7, 8, 9, 10, 11, 12]
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "command": "python3 conformance/tools/blake2b.py --raw 224 01 4d01000033222220051200120011",
+    "source": "witness-set and auxiliary-data key numbers corroborated by cardano-ledger/eras/{alonzo,babbage,conway,dijkstra}/impl/golden/tx.cbor",
+    "verifiedAt": "2026-09-03",
+    "note": "Unkeyed Blake2b-224 over a stated byte string. The PlutusV1 result is the well-known always-succeeds script hash 67f33146617a5e61936081db3b2117cbf59bd2123748f58ac9678656, which is published widely and independent of this catalogue — so this vector checks itself against the outside world."
+  },
+  "cases": [
+    {
+      "name": "script-hash-prefix-is-one-based",
+      "given": {
+        "script": "the always-succeeds Plutus script",
+        "innerFlatProgram": "01000033222220051200120011",
+        "originalBytes": "4d01000033222220051200120011",
+        "note": "originalBytes is the CBOR bytestring wrapper (4d = bytes(13)) PLUS the 13-byte flat program — 14 bytes in total. That is what gets hashed.",
+        "algorithm": "blake2b-224"
+      },
+      "expect": {
+        "plutusV1": { "prefix": "01", "hash": "67f33146617a5e61936081db3b2117cbf59bd2123748f58ac9678656" },
+        "plutusV2": { "prefix": "02", "hash": "793f8c8cffba081b2a56462fc219cc8fe652d6a338b62c7b134876e7" },
+        "plutusV3": { "prefix": "03", "hash": "4fff649fb4372ec3c408b6f0468d74e4d319904cde27fd3f00910a52" },
+        "nativeScriptPrefix": "00"
+      },
+      "discriminates": "The CBOR enum for PlutusV1 is 0 but the hash prefix is 0x01. Using the enum as the prefix gives blake2b224(00 || …) and every script hash is wrong, which surfaces as MissingScriptWitnessesUTXOW rather than as a decode error, so it is hard to trace. The V1 value is the published always-succeeds hash, so an implementation that gets it right is provably right."
+    },
+    {
+      "name": "hash-the-cbor-wrapped-program-not-the-inner-flat-bytes",
+      "given": {
+        "wrongPreimage": "01 || 01000033222220051200120011 (prefix + 13-byte inner flat program)",
+        "rightPreimage": "01 || 4d01000033222220051200120011 (prefix + 14-byte originalBytes)"
+      },
+      "expect": {
+        "correctHash": "67f33146617a5e61936081db3b2117cbf59bd2123748f58ac9678656",
+        "hashOfInnerOnly": "36137e3d612d23a644283f10585958085aa255bdae4076fcefe414b6",
+        "mustNotEqual": "36137e3d612d23a644283f10585958085aa255bdae4076fcefe414b6"
+      },
+      "discriminates": "A one-byte framing choice that changes the entire hash. It is easy to strip the bytestring header when decoding a Plutus script — the useful payload is the flat program — and then hash what is left. The ledger hashes the originalBytes, header included. Both candidate digests are stated so a failing implementation can tell immediately which mistake it made."
+    },
+    {
+      "name": "the-three-numberings-side-by-side",
+      "given": {
+        "corroboration": {
+          "witnessSetKeys": "cardano-ledger/eras/conway/impl/golden/tx.cbor — witness map keys 3, 6, 7 present at offsets 6577, 6591, 6605",
+          "auxDataKeys": "cardano-ledger/eras/conway/impl/golden/tx.cbor — aux-data map keys 0..4 at byte span [6770,6947)"
+        }
+      },
+      "expect": {
+        "native": { "cborEnum": null, "hashPrefix": "00", "alonzoScriptSumTag": 0, "txWitsKey": 1, "auxDataKey": 1 },
+        "plutusV1": { "cborEnum": 0, "hashPrefix": "01", "alonzoScriptSumTag": 1, "txWitsKey": 3, "auxDataKey": 2 },
+        "plutusV2": { "cborEnum": 1, "hashPrefix": "02", "alonzoScriptSumTag": 2, "txWitsKey": 6, "auxDataKey": 3 },
+        "plutusV3": { "cborEnum": 2, "hashPrefix": "03", "alonzoScriptSumTag": 3, "txWitsKey": 7, "auxDataKey": 4 },
+        "plutusV4": { "cborEnum": 3, "hashPrefix": "04", "alonzoScriptSumTag": 4, "txWitsKey": null, "auxDataKey": 5 }
+      },
+      "discriminates": "Five columns, none of which agree. Defining one constant per language and reusing it is wrong four ways at once. The row that breaks most implementations is PlutusV4: it has a hash prefix, a CBOR enum, a sum tag and an auxiliary-data key, but NO witness-set key at all — the natural extrapolation to key 8 does not exist (CBOR-63)."
+    },
+    {
+      "name": "committed-plutus-witness-keys-per-era",
+      "given": {
+        "files": ["cardano-ledger/eras/alonzo/impl/golden/tx.cbor", "cardano-ledger/eras/babbage/impl/golden/tx.cbor", "cardano-ledger/eras/conway/impl/golden/tx.cbor"]
+      },
+      "expect": {
+        "alonzo": { "plutusKeysPresent": [3], "note": "PlutusV1 only" },
+        "babbage": { "plutusKeysPresent": [3, 6], "scriptBytesUnderBothKeys": "81484701000022220011" },
+        "conway": { "plutusKeysPresent": [3, 6, 7] }
+      },
+      "discriminates": "In the Babbage golden the SAME 8-byte script `4701000022220011` appears under key 3 and under key 6. Only the key distinguishes the language, and the language changes the hash prefix — so the same bytes hash to two different script hashes depending on which witness-set key carried them. An implementation that keys its script table by bytes alone collapses them."
+    }
+  ],
+  "status": "VERIFIED"
+}

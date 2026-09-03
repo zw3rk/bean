@@ -1,0 +1,80 @@
+{
+  "id": "GOV-64",
+  "title": "Proposal return addresses and every treasury-withdrawal address must carry the ledger's network id",
+  "domain": "governance",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11],
+    "note": "No bootstrap exemption — both checks run at every protocol version."
+  },
+  "formula": {
+    "expectedNetworkId": "read once per GOV transition from the STS reader environment: `expectedNetworkId <- liftSTS $ asks networkId` (Rules/Gov.hs:476)",
+    "returnAddressCheck": "per proposal: `aaNetworkId pProcReturnAddr == expectedNetworkId ?! injectFailure (ProposalProcedureNetworkIdMismatch pProcReturnAddr expectedNetworkId)` (Rules/Gov.hs:532-535) — failure carries the offending AccountAddress and the expected Network, in that order (ConwayGovPredFailure tag 2)",
+    "withdrawalAddressCheck": "for a TreasuryWithdrawals action only: `Set.filter ((/= expectedNetworkId) . aaNetworkId) (Map.keysSet wdrls)` and `failOnNonEmptySet` reporting the WHOLE offending set at once as `TreasuryWithdrawalsNetworkIdMismatch (NonEmptySet AccountAddress) Network` (Rules/Gov.hs:539-544, tag 3)",
+    "orderWithinProcessProposal": "both network checks run BEFORE the guardrails-script hash check (GOV-49) and the zero-sum check (GOV-33); the return-address check runs before the withdrawal-address check",
+    "contrastWithTheRefundPath": "at the epoch boundary `returnProposalDeposits` looks the account up by `gasReturnAddr ^. accountAddressCredentialL` alone, DROPPING the network id (GOV-29)"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovSpec.hs:1028-1061 (describe \"Network ID\" / it \"Fails with invalid network ID in proposal return address\") and :1085-1107 (\"Fails with invalid network ID in withdrawal addresses\")",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"invalid network ID\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The multi-address set case is derived from `Set.filter` + `failOnNonEmptySet`; the cited ImpTest uses a single offending address."
+  },
+  "cases": [
+    {
+      "name": "return-address-on-the-wrong-network",
+      "given": {
+        "ledgerNetworkId": "Testnet",
+        "proposal": "any action, with `pProcReturnAddr` whose `aaNetworkId` is Mainnet",
+        "note": "the credential itself is a perfectly good, registered credential — only the network byte differs"
+      },
+      "expect": {
+        "error": "ProposalProcedureNetworkIdMismatch",
+        "errorPayload": "(the offending AccountAddress, Testnet)"
+      },
+      "discriminates": "An implementation that normalises account addresses to bare credentials on the way in — which is what the REFUND path at the epoch boundary effectively does (GOV-29) — has nothing left to compare and accepts the proposal. The two paths deliberately differ, and sharing one representation between them loses this check."
+    },
+    {
+      "name": "withdrawal-addresses-are-reported-as-a-set",
+      "given": {
+        "ledgerNetworkId": "Testnet",
+        "action": "TreasuryWithdrawals with three targets: two Mainnet addresses M1 and M2, one Testnet address T1",
+        "returnAddress": "a valid Testnet address"
+      },
+      "expect": {
+        "error": "TreasuryWithdrawalsNetworkIdMismatch",
+        "errorPayload": "({M1, M2}, Testnet)",
+        "note": "BOTH offending addresses, in one failure. T1 is not named."
+      },
+      "discriminates": "`Set.filter` collects every mismatch before failing. An implementation that stops at the first bad address reports `{M1}` — a different failure value, which a conformance harness comparing predicate-failure identity will flag even though the accept/reject verdict agrees."
+    },
+    {
+      "name": "the-network-check-precedes-the-guardrails-and-zero-sum-checks",
+      "given": {
+        "ledgerNetworkId": "Testnet",
+        "action": "TreasuryWithdrawals with one Mainnet target whose amount is 0, and no other entries, proposed with NO guardrails policy while the constitution HAS one",
+        "note": "this single proposal violates three predicates at once: the withdrawal network id, the guardrails hash (GOV-49) and the zero-sum rule (GOV-33)"
+      },
+      "expect": {
+        "checkOrder": ["TreasuryWithdrawalsNetworkIdMismatch", "InvalidGuardrailsScriptHash", "ZeroTreasuryWithdrawals"],
+        "firstFailure": "TreasuryWithdrawalsNetworkIdMismatch",
+        "note": "the STS framework accumulates every failure that fires, so all three appear; an implementation that short-circuits must report the FIRST one in this order"
+      },
+      "discriminates": "Interop, not validity: the verdict is the same either way, but a harness comparing the reported failure sees a different one. The source order is Rules/Gov.hs:539-544 (network), then :547 (guardrails), then :550 (zero sum) — the opposite of what the catalogue's prose ordering in GOV-69 suggests, so read it off the source rather than from the summary."
+    },
+    {
+      "name": "matching-network-ids-pass-at-every-protocol-version",
+      "given": {
+        "ledgerNetworkId": "Testnet",
+        "protocolVersions": [9, 10, 11],
+        "proposal": "TreasuryWithdrawals with all-Testnet targets and a Testnet return address"
+      },
+      "expect": { "networkChecksPass": true },
+      "discriminates": "There is no bootstrap exemption for either check, unlike the account-existence checks of GOV-30 which are `unless bootstrapPhase`. An implementation that groups the network checks with the account-existence checks under one bootstrap guard accepts a wrong-network proposal at PV9."
+    }
+  ],
+  "status": "VERIFIED"
+}

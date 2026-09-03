@@ -721,15 +721,26 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ---
 
 ### RWD-18: `poolRelativePledge` uses raw `%` while its neighbours use the zero-guarded `%?`
-- **Severity**: VALIDITY
+- **Severity**: COSMETIC (re-graded from VALIDITY by review 2026-09-03: it needs `totalStake == 0`,
+  i.e. reserves equal to `maxLovelaceSupply` and no UTxO at all, and the negative-reward path below is
+  unreachable; keep it as a robustness note)
 - **Verified**: CORRECTED by review 2026-09-03 — the negative operator reward is unreachable; severity re-graded to COSMETIC
 - **Applies to**: all eras
 - **Behaviour**: `poolRelativePledge = pledge % totalStake` — a `Data.Ratio` division that throws
   `Ratio has zero denominator` if `totalStake == 0` (i.e. `reserves == maxLovelaceSupply`). The
   adjacent `poolOwnerRelativeStake` and `sigma` use `%?`, which returns `0` for a zero denominator.
-  `maxPool'` with `sigma = 0` also produces a **negative** `factor3`/`factor2`
-  (`factor3 = (0 - p'*1)/z0 < 0`), hence a negative `maxP` and, via `f <= cost`, a negative
-  operator reward.
+  So the exception, not the zero, is the behaviour in the degenerate case.
+  A **negative** `maxP` is *not* reachable, contrary to what an earlier revision of this entry said.
+  The negative-`factor3` arithmetic would need `sigma == 0` with a non-zero `p'`, and both branches
+  are cut off first:
+  - if `totalStake == 0`, forcing `maxP` forces `p' = min pR z0` (`SnapShots.hs:137,142`), which
+    forces `poolRelativePledge = pledge % 0` (`Rewards.hs:391`) and throws — except when the pledge
+    test fails first, in which case `maxP = mempty = Coin 0` and `maxPool'` is never forced at all;
+  - if `totalStake /= 0` and `sigma == 0`, then `poolTotalStake == 0`, so `sigmaA == 0` too, and
+    `mkApparentPerformance … | sigma == 0 = 0` (`Rewards.hs:92-93`) makes
+    `poolR = floor (0 * maxP) = 0` (`:364`); `calcStakePoolOperatorReward 0 cost …` then returns
+    `Coin 0` via the `f <= cost` branch (RWD-13).
+  What survives is the `%` versus `%?` asymmetry and the exception path.
 - **Naive-implementation trap**: Java `BigInteger`/`long` division would throw or silently yield 0
   in different places. A reimplementation that "hardens" all four ratios uniformly will not
   reproduce the ledger's exception/negative-coin behaviour in the degenerate case. On a chain
@@ -750,10 +761,12 @@ module (with two predicates that no longer exist as switches) can be recovered w
     | otherwise = x % y
   ```
 - **Consequence if wrong**: divergent behaviour (crash vs. silent value) only in a degenerate
-  configuration; keep the widths wide (`BigInteger`) so an intermediate negative/oversized `maxP`
-  does not wrap.
-- **Test vector**: `totalStake = 0`, any pool with a block. The Haskell node raises; document
-  whatever your implementation does.
+  configuration; keep the widths wide (`BigInteger`) so an intermediate oversized `maxP` does not
+  wrap.
+- **Test vector**: `totalStake = 0` and a pool that meets its pledge, with a block. The Haskell node
+  raises `Ratio has zero denominator`; document whatever your implementation does. Second vector:
+  `totalStake /= 0` with `poolTotalStake = 0` ⇒ `sigma = sigmaA = 0` ⇒ `appPerf = 0` ⇒ `poolR = 0` ⇒
+  operator reward `Coin 0` (never negative).
 - **Existing golden data**: NONE
 
 ---
@@ -1045,12 +1058,28 @@ module (with two predicates that no longer exist as switches) can be recovered w
     | currentSlot <= startAfterSlot = RewardsTooEarly
     | otherwise = RewardsJustRight
   ```
-  and `.../Rupd.hs:113`
+  and `.../Rupd.hs:112-119`
   ```haskell
+      sr <- asks randomnessStabilisationWindow
       let e = epochInfoEpoch ei s
           slotsPerEpoch = epochInfoSize ei e
           slot = epochInfoFirst ei e +* Duration sr
   ```
+  `sr` is `Globals.randomnessStabilisationWindow`, which is **4k/f in every era including Babbage**
+  (`Genesis.hs:788-789`) — this is `RUPD`'s only reader, and nothing overrides it per era. See RWD-28
+  and PRA-14/PRA-48.
+  The `TICK` ordering that makes the boundary tick itself "too early":
+  `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Tick.hs:259-276`
+  ```haskell
+  bheadTransition = do
+    TRC ((), nes0@(NewEpochState _ bprev _ es _ _ _), slot) <- judgmentContext
+    nes1 <- validatingTickTransition @TICK nes0 slot     -- NEWEPOCH runs here
+    …
+    ru'' <- trans @(EraRule "RUPD" era) $ TRC (RupdEnv bprev es, nesRu nes1, slot)
+  ```
+  Note `bprev` and `es` are bound from the **pre-tick** `nes0`, so even a tick that crosses the
+  boundary and starts the pulser in the same step would feed `RUPD` the pre-boundary blocks and
+  epoch state.
 - **Consequence if wrong**: `nesRu` differs across nodes -> serialised state mismatch; and if the
   start slot is wrong the *frozen* `addrsRew` set (pv<=6) and `es` differ -> wrong rewards.
 - **Test vector**: `k = 2160`, `f = 1/20`, so `rsw = 4k/f = 172800`. Epoch first slot `S`.
@@ -1060,19 +1089,36 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ---
 
-### RWD-28: In the BABBAGE era only, `randomnessStabilisationWindow` is 3k/f, not 4k/f
+### RWD-28: In the BABBAGE era only, the **candidate-nonce freeze** window is 3k/f — this does NOT move `RUPD`, which starts at 4k/f in every era
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the TPraos and RUPD claims are wrong; only the Babbage nonce-window claim stands
-- **Applies to**: Babbage (Praos) only. Shelley..Alonzo (TPraos) and Conway/Dijkstra (Praos) use 4k/f.
-- **Behaviour**: The consensus layer supplies `Globals.randomnessStabilisationWindow`. For all
-  TPraos eras it is `computeRandomnessStabilisationWindow k f = ceiling (4k/f)`. For Praos eras it
-  is normally the same, **except Babbage**, where `partialConsensusConfigBabbage` overrides it with
-  `computeStabilityWindow k f = ceiling (3k/f)` "for backwards-compatibility. See erratum 17.3".
-  This changes both when `RUPD` starts pulsing and when the epoch nonce is frozen.
-- **Naive-implementation trap**: Deriving one window from `k` and `f` for all eras. With
-  `k = 2160, f = 1/20` the Babbage window is `129600` and every other era's is `172800` — a 43200
-  slot (12 hour) difference in when `addrsRew`/`es` are frozen.
-- **Evidence**: `ouroboros-consensus/ouroboros-consensus-cardano/src/ouroboros-consensus-cardano/Ouroboros/Consensus/Cardano/Node.hs:817`
+- **Applies to**: Candidate-nonce freeze window: 3k/f in Shelley..Alonzo (TPraos `UPDN`, via
+  `Globals.stabilityWindow`) **and** in Babbage (Praos, via the `PraosParams` override); 4k/f from
+  Conway. `RUPD` uses `Globals.randomnessStabilisationWindow` = 4k/f in **every** era, Babbage
+  included.
+- **Behaviour**: The consensus layer supplies **two different** fields whose names both contain
+  "randomnessStabilisationWindow", and they reach different consumers:
+  - `Globals.randomnessStabilisationWindow` is set to `computeRandomnessStabilisationWindow k f =
+    ceiling (4k/f)` at `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Genesis.hs:788-789`
+    for **every era, with no Babbage exception**, and its only reader is `RUPD`
+    (`.../Rules/Rupd.hs:112`).
+  - `PraosParams.praosRandomnessStabilisationWindow` is 4k/f in the shared `praosParams`
+    (`Node.hs:720-725`) and is **overridden to 3k/f for Babbage only** (`Node.hs:818-828`)
+    "for backwards-compatibility. See erratum 17.3". Its only reader is the Praos candidate-nonce
+    freeze (`.../Protocol/Praos.hs:519`).
+  TPraos eras are governed by neither: `UPDN` freezes the candidate nonce with
+  `Globals.stabilityWindow` = 3k/f (`.../TPraos/Rules/Updn.hs:64`).
+  So the Babbage override moves **only** the epoch nonce. It cannot move the reward-update start,
+  because it never touches `Globals`. (Two earlier claims in this entry were wrong: that TPraos eras
+  freeze the nonce at 4k/f — they freeze at 3k/f — and that the override "changes both when `RUPD`
+  starts pulsing and when the epoch nonce is frozen" — it changes only the latter.)
+  Full per-era table and consumer map: PRA-14 and PRA-48.
+- **Naive-implementation trap**: Deriving one window from `k` and `f` for all eras and all consumers.
+  With `k = 2160, f = 1/20`, the Babbage *nonce* window is `129600` and Conway's is `172800` — a
+  43200-slot (12 hour) difference in what gets folded into the epoch nonce. Applying that same
+  override to `RUPD` is the second trap: it would move the freeze of `addrsRew`/`es` by 43200 slots
+  in Babbage, which the real node does not do.
+- **Evidence**: `ouroboros-consensus/ouroboros-consensus-cardano/src/ouroboros-consensus-cardano/Ouroboros/Consensus/Cardano/Node.hs:818-828`
   ```haskell
     partialConsensusConfigBabbage =
       praosParams
@@ -1086,12 +1132,26 @@ module (with two predicates that no longer exist as switches) can be recovered w
               (SL.mkActiveSlotCoeff $ SL.sgActiveSlotsCoeff genesisShelley)
         }
   ```
-  Contrast `:723` (Conway/Dijkstra keep `computeRandomnessStabilisationWindow`) and
-  `ouroboros-consensus/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/TPraos.hs:417`.
-- **Consequence if wrong**: epoch nonce and reward-update start slot both wrong in Babbage;
-  chain divergence.
-- **Test vector**: `k = 2160`, `f = 0.05`. Babbage: `rsw = ceiling(3*2160/0.05) = 129600`.
-  Alonzo and Conway: `ceiling(4*2160/0.05) = 172800`.
+  Contrast the shared default at `Node.hs:720-725` (Conway `:845-847` and Dijkstra `:864-866` take
+  `praosParams` unchanged), the sole reader
+  `ouroboros-consensus/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos.hs:519`,
+  and the untouched ledger field:
+  `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Genesis.hs:788-789`
+  ```haskell
+      randomnessStabilisationWindow =
+        computeRandomnessStabilisationWindow (unNonZero k) (sgActiveSlotCoeff genesis)
+  ```
+  read only at `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Rupd.hs:112`.
+  The TPraos consensus `Globals` set both fields the same way
+  (`.../Protocol/TPraos.hs:417-418`), and the TPraos nonce freeze reads the 3k/f one
+  (`cardano-ledger/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Updn.hs:64`).
+- **Consequence if wrong**: the epoch nonce is wrong in Babbage ⇒ chain divergence one epoch later.
+  Wrongly propagating the override to `RUPD` diverges the frozen reward inputs and `nesRu` instead.
+- **Test vector**: `k = 2160`, `f = 0.05`, epoch first slot `S`.
+  Candidate nonce last updated at `S + 302399` in Shelley..**Babbage** (3k/f = 129600) and at
+  `S + 259199` in Conway+ (4k/f = 172800). For epoch 208 (`S = 4492800`): 4795199 vs 4751999.
+  `RUPD` is unaffected by era: first pulse at `S + 172801` (4665601 for epoch 208) in Shelley,
+  Babbage and Conway alike, forced completion from `S + 345601`.
 - **Existing golden data**: NONE
 
 ---
@@ -1663,7 +1723,11 @@ module (with two predicates that no longer exist as switches) can be recovered w
 - **Verified**: CORRECTED by review 2026-09-03 — the corpus has six fields with a two-valued `GT`/`LT` verdict, and the rounding is floor, not truncation
 - **Applies to**: all eras
 - **Behaviour**: `FixedPoint = Data.Fixed.Fixed E34` (`resolution = 10^34`), so every arithmetic
-  operation truncates toward zero to 1e-34. The library's own epsilon is `eps = 1e-24`
+  operation rounds toward **negative infinity** to 1e-34 — GHC's `Data.Fixed` instances go through
+  `div` for `*` and `/` and through `floor` for `fromRational`. See PRA-03, which is the finding that
+  states this; an earlier revision of this entry said "truncates toward zero", which contradicted it
+  and was wrong. (The distinction only bites on negative operands, which is exactly where the leader
+  check lives: `x = -fromRational sigma * c`.) The library's own epsilon is `eps = 1e-24`
   (`NonIntegral.hs:59`), used as the convergence threshold for both the continued fraction and the
   Taylor series, with a hard iteration cap of 1000.
   - `a *** b = exp' (b * ln' a)`, with short-circuits `b == 0 -> 1`, `a == 0 -> 0`, `a == 1 -> 1`.
@@ -1706,18 +1770,44 @@ module (with two predicates that no longer exist as switches) can be recovered w
   ```
 - **Consequence if wrong**: wrong leader-election decisions -> chain divergence (the most severe
   possible failure mode).
-- **Test vector**: use the shipped 100k-line golden corpus. Input file lines are
-  `x a b`, each an integer scaled by 1e34; the result file lines are
-  `exp'(x)  -ln'(a)  1-(1-1/10)^b  <ABOVE|BELOW|MaxReached>  <iterations>`, each fixed-point value
-  printed with 34 fractional digits and **truncating** division.
+- **Test vector**: use the shipped 100k-line golden corpus. Input file lines are `x a b`, each an
+  integer scaled by 1e34. **Result file lines have SIX whitespace-separated fields**, not five:
+  ```
+  exp'(x)   -ln'(a)   1-(1-f)***b   <Taylor approximation>   <GT|LT>   <iterations>
+  ```
+  with `f` hard-wired to `1/10` by the corpus generator and the first four printed with exactly 34
+  fractional digits. The third field is the leader-election threshold itself; the fourth is the Taylor
+  accumulator at the moment the comparison decided.
+  The verdict field is **two-valued: only `LT` or `GT` ever appear** (`LT` means "is leader", and
+  100 000 of 100 000 rows are one or the other). It is *not* `ABOVE`/`BELOW`/`MaxReached`: the
+  generator prints `res.estimate == LT ? "LT" : "GT"`
+  (`reference/non_integral_test.cpp:159-161`), folding every non-`LT` outcome — including a
+  genuinely undecided comparison — into `GT`. **So this corpus gives no coverage of the comparison's
+  third state.** Passing all 100 000 rows says nothing about how an implementation handles an
+  undecided result; test that separately, and check what the caller does with it (the leader check
+  maps `MaxReached` to "not leader").
+  Second caveat: the printed digits come from `mpz_tdiv_qr` (`non_integral_test.cpp:10-29`), which
+  truncates sign-magnitude, while the computation floors. Every value in this corpus is non-negative,
+  so the two agree here — do **not** infer the computation's rounding direction from the printed
+  text (see PRA-03).
   Example first input line:
   `316062503231783982496461919898042368 5865013193009163321692591692447744 1895918630561931913234392819957760`
-  Example first output line:
+  Example first output line (all six fields):
   `53262323617465.7447904084995145700716043256147105 0.5335803614437092257576190187695274 0.0197773080577809000171249624626691 1.0199754964561285025944175825768071 GT 1`
+  A floor-semantics model reproduces this line digit for digit, so for non-negative operands the C
+  reference and GHC `Data.Fixed` agree; the corpus is not a witness for negative-dividend division,
+  which the leader check never performs.
+  A committed 200-case sample and the full field/verdict description live at
+  `conformance/vectors/rewards/RWD-45.json`, extracted by
+  `conformance/generators/extract_non_integral.py`.
 - **Existing golden data**: `cardano-ledger/libs/non-integral/reference/golden_tests.txt` and
-  `cardano-ledger/libs/non-integral/reference/golden_tests_result.txt` (100 000 cases each);
-  generator/consumer at `cardano-ledger/libs/non-integral/reference/non_integral_test.cpp`;
-  property tests at `cardano-ledger/libs/non-integral/test/Tests/Cardano/Ledger/NonIntegral.hs`
+  `cardano-ledger/libs/non-integral/reference/golden_tests_result.txt` (100 000 cases each;
+  94 900 `GT` / 5 100 `LT`); generator at
+  `cardano-ledger/libs/non-integral/reference/non_integral_test.cpp` over `non_integral.c` (GMP).
+  Note **no Haskell test consumes this corpus** — there is no reference to `golden_tests` anywhere
+  under `libs/non-integral` — so agreement between `Cardano.Ledger.NonIntegral` and the corpus is
+  itself worth asserting rather than assuming. Haskell-side coverage is property tests only:
+  `cardano-ledger/libs/non-integral/test/Tests/Cardano/Ledger/NonIntegral.hs`
   (`epsD = 1e-12` for `Double`, `epsFP = 1e-16` for `FixedPoint`).
 
 ---

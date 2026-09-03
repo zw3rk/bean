@@ -347,21 +347,32 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 - **Test vector**: See ADR-20's `Address0` golden hex — the third byte pair after the outer `82` array-of-2 is `d818` (tag 24) followed by `5846` (bytestring len 0x46=70). Malformed variant to reject: same bytes with `d818` replaced by `d819` (tag 25) — a decoder that accepts this is wrong. Ground truth: re-derive via `cardano-ledger`'s own `Test.Cardano.Chain.Common.Example.exampleAddress` + `decodeFull'`.
 - **Existing golden data**: `cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0` (and `Address1`-`Address4`)
 
-### ADR-14: Byron address CRC32 is verified unconditionally on every decode (no lenient skip)
+### ADR-14: Byron address CRC32 is verified unconditionally on every decode (no lenient skip), and it covers the INNER serialised 3-tuple only — never the tag-24/bytestring wrapper
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the CRC covers the inner serialised 3-tuple, not the tag-24-wrapped bytes, and the polynomial is confirmed as zlib/IEEE CRC-32
 - **Applies to**: Byron era; Shelley+ `BootstrapAddress` decode
-- **Behaviour**: `decodeCrcProtected` (`cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/CBOR.hs:125-140`) always recomputes `crc32 body` over the tag-24-wrapped inner bytes and calls `cborError` on mismatch. The CRC library is Hackage's `digest` package (`Data.Digest.CRC32`, imported at `CBOR.hs:63`), i.e. the standard zlib/IEEE-802.3 CRC-32 polynomial — **UNVERIFIED** exact polynomial constant since `digest`'s C source is not vendored in this repo, but this is the well-known "CRC-32" used throughout the CBOR/Cardano ecosystem (matches `cardano-addresses` and wallet implementations).
-- **Naive-implementation trap**: Using the wrong CRC-32 variant (e.g. CRC-32C/Castagnoli, or a bit-reversed variant) silently produces addresses that decode as CBOR-well-formed-but-corrupt and get rejected. There is no "ignore the CRC" fallback path for chain data — a common assumption among reimplementers used to lenient legacy-format handling elsewhere in Cardano (cf. ADR pointer-address leniency in the Shelley section).
-- **Evidence**: `cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/CBOR.hs:106-140`
+- **Behaviour**: `encodeCrcProtected` (`cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/CBOR.hs:106-109`) sets `body = Plain.serialize x`, the CBOR bytes of the inner `(addrRoot, attributes, addrType)` 3-tuple, and emits `encodeListLen 2 <> encodeUnknownCborDataItem body <> toCBOR (crc32 body)`. `encodeUnknownCborDataItem` adds the `d8 18` tag-24 and the bytestring header around `body`; the CRC is taken over `body` *before* that wrapping. `decodeCrcProtected` (`CBOR.hs:125-140`) mirrors it exactly: `decodeUnknownCborDataItem` (= `decodeNestedCborBytes`) strips the tag-24/bytestring wrapper and returns the inner bytes, then `crc32 body` is recomputed over those inner bytes and compared, `cborError` on mismatch. So the CRC preimage is the inner serialized 3-tuple (e.g. the 70 bytes `83 581c … 00` of `Address0`), **never** the wrapper bytes and never the full address.
+
+  The CRC is the zlib / IEEE 802.3 CRC-32: reflected polynomial `0xEDB88320`, init `0xFFFFFFFF`, xor-out `0xFFFFFFFF`, from Hackage's `digest` package (`Data.Digest.CRC32`, imported at `CBOR.hs:63`). Confirmed by recomputation against the goldens: `crc32(inner 70 bytes of Address0) = 0x03F38741` (matches the golden's trailing `1a03f38741`) and `crc32(inner 77 bytes of Address3) = 0x159ACA79` (matches `1a159aca79`); the same function over the tag-24-wrapped bytes gives `0x0036A6EA`, which matches nothing. The CRC is encoded with `toCBOR @Word32`, i.e. a minimal CBOR uint, so it occupies 1-5 bytes depending on magnitude — not a fixed 5-byte `1a xxxxxxxx` field.
+- **Naive-implementation trap**: Two traps, and the second is the one that survives casual testing. (a) Using the wrong CRC-32 variant (CRC-32C/Castagnoli, or an unreflected variant) silently produces addresses every conformant peer rejects. (b) Computing the correct CRC-32 over the *wrong byte range* — the natural reading of "CRC of the address body" is the tag-24-wrapped bytestring you just parsed, since that is the thing sitting in the outer array. It is not: strip `d8 18` and the bytestring header first. For `Address0` the two candidates are `0x03F38741` (right) and `0x0036A6EA` (wrong), so this is immediately discriminating. A third trap is assuming the CRC field is always 5 bytes; it is a minimal uint and a small CRC value encodes shorter.
+- **Evidence**: `cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/CBOR.hs:106-109,125-140` and `libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding.hs:239-240`
   ```haskell
   encodeCrcProtected x =
     Plain.encodeListLen 2 <> encodeUnknownCborDataItem body <> toCBOR (crc32 body)
     where body = Plain.serialize x
+
+  decodeCrcProtected = do
+    enforceSize ("decodeCrcProtected: " <> show (typeOf (Proxy :: Proxy a))) 2
+    body <- decodeUnknownCborDataItem      -- strips tag 24 + bytestring header
+    expectedCrc <- decCBOR
+    let actualCrc :: Word32
+        actualCrc = crc32 body
+    when (actualCrc /= expectedCrc) $ cborError (...)
+    toCborError $ decodeFull' byronProtVer body
   ```
-- **Consequence if wrong**: Every Byron/bootstrap address produced by a reimplementation using a mismatched CRC variant is rejected by every conformant peer.
-- **Test vector**: `Address0` golden hex ends `...001a03f38741` — the trailing `1a03f38741` is CBOR `uint32(0x03F38741)`, the expected CRC-32 of the tag-24-wrapped inner bytes. A decoder must reject the same input with the last byte flipped (e.g. `...1a03f38740`).
-- **Existing golden data**: `cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0`
+- **Consequence if wrong**: Every Byron/bootstrap address produced by a reimplementation using a mismatched CRC variant or byte range is rejected by every conformant peer; on the decode side, every real Byron address is rejected as corrupt, which for a Shelley+ `TxOut` carrying a `BootstrapAddress` is a hard block-validation failure.
+- **Test vector**: `Address0` (80 bytes) = `82 d818 5846 <70-byte inner> 1a03f38741`. `crc32(inner)` must equal `0x03F38741`; `crc32(d818 5846 ‖ inner)` gives `0x0036A6EA` and must NOT be what the implementation computes. Second vector, `Address3` (87 bytes, testnet): inner is 77 bytes (`58 4d`), `crc32(inner) = 0x159ACA79`, matching its trailing `1a159aca79`. Negative case: the same `Address0` bytes with the last byte flipped (`…1a03f38740`) must be REJECTED.
+- **Existing golden data**: `cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0`, `Address3` (both CRCs recomputed and matched)
 
 ### ADR-15: AddrAttributes CBOR map keys — 1=derivation path, 2=network magic; mainnet OMITS key 2 entirely
 - **Severity**: CONSENSUS-CRITICAL
@@ -383,7 +394,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — the attribute-2 hex was wrong — 9973261 is `0x982E0D`, so the wire bytes are `02 45 1a00982e0d`
 - **Applies to**: Byron era testnet addresses
-- **Behaviour**: A standalone `NetworkMagic` value (used elsewhere, e.g. in protocol handshakes) encodes as a tagged list: `NetworkMainOrStage -> encodeListLen 1 <> encCBOR @Word8 0`, `NetworkTestnet n -> encodeListLen 2 <> encCBOR @Word8 1 <> encCBOR n` (`cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/NetworkMagic.hs:60-70`). But *inside* `AddrAttributes` key 2, the value is just `serialize byronProtVer x` where `x :: Word32` is the bare magic number — a plain CBOR unsigned integer, NOT the tagged-list form. Confirmed on decode: `AddrAttributes.hs:139-142` calls `decodeWord32Canonical` directly on the attribute value bytes.
+- **Behaviour**: A standalone `NetworkMagic` value (used elsewhere, e.g. in protocol handshakes) encodes as a tagged list: `NetworkMainOrStage -> encodeListLen 1 <> encCBOR @Word8 0`, `NetworkTestnet n -> encodeListLen 2 <> encCBOR @Word8 1 <> encCBOR n` (`cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/NetworkMagic.hs:60-70`). But *inside* `AddrAttributes` key 2, the value is just `serialize byronProtVer x` where `x :: Word32` is the bare magic number — a plain canonical CBOR unsigned integer, NOT the tagged-list form. Confirmed on decode: `AddrAttributes.hs:139-142` calls `decodeWord32Canonical` directly on the attribute value bytes. Note the extra layer that the `Attributes` container adds: every attribute map value is itself a CBOR bytestring wrapping the serialized payload, so on the wire key 2 appears as `02 45 1a…` — key `02`, then a 5-byte bytestring (`45`) whose content is the bare `1a xxxxxxxx` uint32.
 - **Naive-implementation trap**: A reimplementer who has already written a `NetworkMagic` codec for handshakes and reuses it verbatim for address attributes will produce/parse the wrong bytes — this is an easy copy-paste trap because both are semantically "the network magic."
 - **Evidence**: `cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/AddrAttributes.hs:139-142`
   ```haskell
@@ -391,8 +402,8 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
          <$> toCborError (decodeFullDecoder byronProtVer "NetworkMagic" decodeWord32Canonical v)
   ```
 - **Consequence if wrong**: Testnet Byron addresses fail to decode, or decode with the wrong magic value -> wrong network attribution.
-- **Test vector**: `Address3` golden vector's attribute-2 value bytes should be a bare canonical `uint32(9973261)` = `0x1a0098414d`, NOT `82 01 1a0098414d` (the tagged-list form). Ground truth: `Test.Cardano.Chain.Common.Example.exampleNetworkMagic`/`exampleAddress3` in `testlib/Test/Cardano/Chain/Common/Example.hs`.
-- **Existing golden data**: `cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address3`
+- **Test vector**: `Address3`'s key-2 entry is `02 45 1a00982e0d`: the map value is a CBOR bytestring (`45`) whose content is the bare canonical `uint32(9973261) = 1a00982e0d` — not the tagged-list `82 01 1a00982e0d` form used by the standalone `NetworkMagic` codec. (9973261 = `0x00982E0D`; the earlier catalogue value `0x0098414D` is 9978189 and appears nowhere in the goldens.) Second vector: `Address4` holds `a1 02 45 1a00a98de7` — a testnet address with no HD payload, magic `0x00A98DE7` = 11111911. Ground truth: `exampleAddress3` / `exampleAddress4` (`eras/byron/ledger/impl/testlib/Test/Cardano/Chain/Common/Example.hs:74,79`), cross-checked byte-for-byte against the golden files.
+- **Existing golden data**: `cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address3` (bytes `0x47-0x4D` are the key-2 entry), `Address4`
 
 ### ADR-17: AddressHash preimage = Blake2b-224(SHA3-256(canonical CBOR of (AddrType, AddrSpendingData, Attributes)))
 - **Severity**: CONSENSUS-CRITICAL
@@ -429,25 +440,39 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 - **Test vector**: Using `Address0`'s `addrRoot = abeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7`, the corresponding Shelley `KeyHash` bytes (hex) must be byte-identical to this root hash.
 - **Existing golden data**: `cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0` (root hash); no golden vector found specifically pairing it with a `KeyHash` value.
 
-### ADR-19: Attribute-size limits differ by era/layer — Byron tx validation caps at <128 bytes (unknown attrs only); Shelley UTxO rule caps at >64 bytes (deriv-path + unknown attrs combined) — DO NOT conflate the two numbers
+### ADR-19: Attribute-size limits differ by era/layer — Byron tx validation caps unknown attrs at < 128 bytes; the Shelley+ UTXO rule caps (HD-derivation payload + unknown attrs) at <= 64 bytes — DO NOT conflate the two numbers
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — citations corrected to `Validation.hs:249-250,281-296` and `Utxo.hs:551-565`, and the per-era scope of each check stated
-- **Applies to**: Byron era (128-byte check) vs Shelley+ era TxOuts containing a `BootstrapAddress` (64-byte check)
-- **Behaviour**: Two distinct, non-interchangeable checks:
-  1. Byron-era per-tx validation: `unknownAttributesLength (txAttributes tx) < 128` and `unknownAttributesLength (addrAttributes (txOutAddress txOut)) < 128` (`cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/UTxO/Validation.hs:97-99`, `283-296`) — counts ONLY the *unparsed/unknown* leftover attribute map entries (`attrRemain`), strictly less than 128 bytes.
-  2. Shelley-era `validateOutputBootAddrAttrsTooBig` (`cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:547-565`) using `bootstrapAddressAttrsSize` (`cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:334-340`) = `maybe 0 payloadLen derivationPath + Byron.unknownAttributesLength attrs`, rejected if `> 64` bytes — this counts BOTH the known HD-derivation-path payload length AND the unknown-attrs length, a different scope than the Byron-era check.
-- **Naive-implementation trap**: Applying the Byron 128-byte unknown-attrs-only rule to a Shelley-era TxOut (or vice versa) either over- or under-rejects transactions. The two checks are also inequality-direction-symmetric-looking but scope-different (one counts only unknown attrs; the other adds the known HD-payload length), an easy source of an off-by-a-different-quantity bug.
-- **Evidence**: `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:547-565`
+- **Applies to**: Byron era (128-byte check) vs Shelley era onward (64-byte check), for TxOuts containing a `BootstrapAddress`
+- **Behaviour**: Two distinct, non-interchangeable checks. Both are **unconditional within their era** — neither is protocol-version-gated.
+  1. **Byron era.** `validateTx` (`cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/UTxO/Validation.hs:241-255`) checks the transaction's own attributes at lines 249-250: `unknownAttributesLength (txAttributes tx) < 128 \`orThrowError\` TxValidationUnknownAttributes`. Separately, `validateTxOutNM` (`Validation.hs:281-296`) checks each output's *address* attributes at lines 288-289: `unknownAttributesLength (addrAttributes (txOutAddress txOut)) < 128 \`orThrowError\` TxValidationUnknownAddressAttributes`. Both count ONLY the unparsed/leftover attribute-map entries (`attrRemain`), and both are strict `<`, so the accepted range is 0..127 bytes. (`Validation.hs:90-105` is the `TxValidationError` sum type, not the checks.)
+  2. **Shelley era onward.** `validateOutputBootAddrAttrsTooBig` (`cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:551-565`) rejects when `bootstrapAddressAttrsSize addr > 64` (line 562). `bootstrapAddressAttrsSize` (`libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:334-340`) is `maybe 0 payloadLen derivationPath + Byron.unknownAttributesLength attrs` — it counts BOTH the known HD-derivation-path payload AND the unknown attrs, a strictly larger quantity than the Byron check's scope. The predicate is `>`, so the accepted range is 0..64 bytes. The Shelley function is invoked directly by the Allegra (`eras/allegra/impl/src/Cardano/Ledger/Allegra/Rules/Utxo.hs:221`), Alonzo (`eras/alonzo/.../Rules/Utxo.hs:565`), Babbage (`eras/babbage/.../Rules/Utxo.hs:407`) and Dijkstra (`eras/dijkstra/.../Rules/Utxo.hs:434`, and `SubUtxo.hs:250`) UTXO rules; Mary and Conway inherit their predecessor's rule. It is called from the Shelley UTXO rule at `Utxo.hs:404`.
+- **Naive-implementation trap**: Applying the Byron 128-byte unknown-attrs-only rule to a Shelley-era TxOut (or vice versa) either over- or under-rejects transactions. The two checks look symmetric but differ on THREE axes at once: the limit (127 vs 64), the comparison direction (`< 128` accept vs `> 64` reject), and — the easiest to miss — the *scope* of what is counted (unknown attrs only vs HD payload plus unknown attrs). A bootstrap address with a 34-byte HD payload and 40 bytes of unknown attrs passes the Byron check (40 < 128) and fails the Shelley one (74 > 64).
+- **Evidence**: `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:555-565`
   ```haskell
-  Just addr -> bootstrapAddressAttrsSize addr > 64
+  validateOutputBootAddrAttrsTooBig outputs =
+    failureOnNonEmpty outputsAttrsTooBig OutputBootAddrAttrsTooBig
+    where
+      outputsAttrsTooBig =
+        filter
+          ( \txOut -> case txOut ^. bootAddrTxOutF of
+              Just addr -> bootstrapAddressAttrsSize addr > 64
+              _ -> False
+          )
+          (toList outputs)
   ```
-  `cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/UTxO/Validation.hs:97-99`
+  `cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/UTxO/Validation.hs:288-289`
   ```haskell
-  unknownAttributesLength (txAttributes tx) < 128 `orThrowError` TxValidationUnknownAttributes
+  unknownAttributesLength (addrAttributes (txOutAddress txOut))
+    < 128
+    `orThrowError` TxValidationUnknownAddressAttributes
   ```
-- **Consequence if wrong**: Valid Shelley-era transactions with bootstrap-address outputs rejected (or invalid ones accepted) -> block validation divergence.
-- **Test vector**: Construct a `BootstrapAddress` whose HD derivation-path payload plus unknown-attrs total exactly 65 bytes -> must be REJECTED by Shelley UTxO rules (PV where `restrictPoolMetadataHash`-style gate n/a; this check is unconditional in Shelley+ per the code read). Ground truth: `eras/shelley/impl` property/unit tests for `validateOutputBootAddrAttrsTooBig`.
-- **Existing golden data**: NONE located in this pass (not searched specifically); check `eras/shelley/test-suite` for `BootAddrAttrsTooBig` test names.
+- **Consequence if wrong**: Valid transactions with bootstrap-address outputs rejected, or invalid ones accepted, in whichever era's rule was mis-transcribed -> block-validation divergence. Because both checks are unconditional within their era, there is no protocol-version escape hatch to hide the mistake behind.
+- **Test vector**: Four boundary cases, all decisive:
+  - Shelley+: a `BootstrapAddress` whose HD-payload length plus unknown-attrs length totals exactly **64** must be ACCEPTED; exactly **65** must be REJECTED with `OutputBootAddrAttrsTooBig`.
+  - Byron: a `TxOut` address with exactly **127** bytes of unknown attributes must be ACCEPTED; exactly **128** must be REJECTED with `TxValidationUnknownAddressAttributes`. The same two lengths on the *transaction's* own attributes give `TxValidationUnknownAttributes` (a different error constructor, same limit).
+  - Scope discriminator: a bootstrap address with a 34-byte key-1 HD payload and 40 bytes of unknown attrs — accepted by Byron (40 < 128), rejected by Shelley+ (74 > 64). An implementation that counts only unknown attrs in the Shelley rule accepts it and diverges.
+- **Existing golden data**: NONE located in either pass; check `eras/shelley/test-suite` for `OutputBootAddrAttrsTooBig` and `eras/byron/ledger/impl/test` for `TxValidationUnknownAddressAttributes` coverage.
 
 ### ADR-20: Byron address golden test vector, fully decoded (ground truth for CBOR shape + hash + CRC)
 - **Severity**: INTEROP (reference data, not itself a bug)
@@ -494,7 +519,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
   type HASH = Hash.Blake2b_256
   ```
 - **Consequence if wrong**: Wrong hash -> wrong TxId / wrong KeyHash / wrong ScriptHash -> every downstream reference to that hash breaks; chain divergence if used for validation.
-- **Test vector**: Blake2b-224("") = `836cc68931c2e4e3e838602eca1902591d216837bafddfe6f0c8cb07` (28 bytes); Blake2b-256("") = `0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a` (32 bytes). Ground truth: any standard Blake2b implementation/RFC 7693 test vectors.
+- **Test vector**: Blake2b-224("") = `836cc68931c2e4e3e838602eca1902591d216837bafddfe6f0c8cb07` (28 bytes, 56 hex digits); Blake2b-256("") = `0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8` (32 bytes, 64 hex digits — the earlier catalogue value ended `…12fe3a` and was 63 digits, i.e. a hex digit short). Both recomputed with `hashlib.blake2b(b"", digest_size=28/32)`. Ground truth: any standard Blake2b implementation / RFC 7693 test vectors. Note that these are unkeyed Blake2b with the digest length set to 28 or 32 — NOT a truncation of Blake2b-512, which gives different bytes.
 - **Existing golden data**: `cardano-ledger/libs/cardano-ledger-binary/testlib/Test/Cardano/Ledger/Binary/Golden.hs`, `Plain/Golden.hs`
 
 ### ADR-23: Full hash-type inventory, with one inconsistency (VRF key hash uses HASH not ADDRHASH) and one non-typed exception (PoolMetadataHash)
@@ -652,7 +677,9 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — Byron TxIds are a single Blake2b-256 with no SHA3 step, and the claimed `eras/shelley/impl/golden/translations.cbor` does not exist
 - **Applies to**: the Byron/Shelley hard-fork boundary specifically
-- **Behaviour**: `translateTxIdByronToShelley = TxId . unsafeMakeSafeHash . hashFromShortBytesE . Hashing.abstractHashToShort` (`cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/API/ByronTranslation.hs:43-47`) — takes Byron's already-computed `AbstractHash` bytes (a 32-byte Blake2b-256/SHA3-based Byron tx hash — Byron TxIds are NOT computed the same way as Byron address hashes; Byron TxIds use a single Blake2b-256 over the tx CBOR, distinct from the double-SHA3/Blake2b-224 `AddressHash` construction in ADR-17) and reinterprets those bytes directly as the Shelley `Hash HASH i` type via `unsafeMakeSafeHash`, with NO rehashing.
+- **Behaviour**: `translateTxIdByronToShelley = TxId . unsafeMakeSafeHash . hashFromShortBytesE . Hashing.abstractHashToShort` (`cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/API/ByronTranslation.hs:43-47`) — takes Byron's already-computed `AbstractHash` bytes and reinterprets them directly as the Shelley `Hash HASH i` type via `unsafeMakeSafeHash`, with NO rehashing.
+
+  What that Byron hash is: `Byron.TxId = Hash Tx = AbstractHash Blake2b_256 Tx` (`cardano-ledger/eras/byron/crypto/src/Cardano/Crypto/Hashing.hs:261`), computed by `hashDecoded = unsafeAbstractHash . LBS.fromStrict . recoverBytes` (`Hashing.hs:264-269`) over the transaction's **original CBOR bytes**. That is a **single Blake2b-256 with no SHA3 step anywhere** — the SHA3-256 pre-hash exists only in Byron's `AddressHash` construction (ADR-17), which is a different, 28-byte hash of a different preimage. So a Byron TxId and a Byron address root share neither algorithm nor width, and the byte reinterpretation here works because Byron's `TxId` and Shelley's `HASH` are the same 32-byte Blake2b-256.
 - **Naive-implementation trap**: A reimplementer might assume Byron-era TxIds need to be "converted" or "upgraded" via some transformation when referenced from a Shelley-era transaction's inputs (e.g. spending a Byron-era UTxO from a Shelley tx) — they don't; the bytes are identical and directly reused. Getting this wrong breaks resolution of any Shelley-era transaction spending Byron-era outputs.
 - **Evidence**: `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/API/ByronTranslation.hs:43-47`
   ```haskell

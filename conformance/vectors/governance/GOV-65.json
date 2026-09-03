@@ -1,0 +1,91 @@
+{
+  "id": "GOV-65",
+  "title": "Empty `voting_procedures` and `proposal_procedures` fields are decode errors",
+  "domain": "governance",
+  "severity": "VALIDITY",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "behaviour": {
+    "decoder": "The Conway transaction-body decoder declares keys 19 and 20 with `fieldGuarded`, which FAILS THE DECODE when the guard predicate holds:",
+    "key19": {
+      "name": "voting_procedures",
+      "guard": "null . unVotingProcedures",
+      "error": "TxBody: 'VotingProcedures' must be non-empty when supplied"
+    },
+    "key20": {
+      "name": "proposal_procedures",
+      "guard": "OSet.null",
+      "error": "TxBody: 'ProposalProcedures' must be non-empty when supplied"
+    },
+    "absentIsFine": "a body may OMIT either key entirely; it may not present it empty",
+    "level": "this is a DECODER failure, not a predicate failure — the transaction never reaches any STS rule and no ConwayGovPredFailure is produced",
+    "composesWith": "the no-duplicates enforcement of the OSet decoder (GOV-19)",
+    "neighbours": "key 18 (reference inputs) is guarded the same way with `null`; key 21 (current_treasury_value) is an UNGUARDED `ofield`; key 22 (treasury donation) uses `decodePositiveCoin` with \"TxBody: 'Treasury Donation' must be non-zero when supplied\"",
+    "setEncoding": "both fields decode via `decodeSetLikeEnforceNoDuplicates`, which calls `allowTag setTag` — CBOR tag 258 is PERMITTED BUT NOT REQUIRED, so a bare definite-length array, a bare indefinite-length array and a 258-tagged array are all accepted shapes",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxBody.hs:242-253, with the message builder at :266-267; the set-tag policy at cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:1056-1075"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxBody.hs:242-253 and :266-267, read directly. The two error strings are assembled verbatim from `emptyFailure fieldName requirement = \"TxBody: '\" <> fieldName <> \"' must be \" <> requirement <> \" when supplied\"`.",
+    "verifiedAt": "2026-09-03",
+    "note": "NO ImpTest and no golden CBOR file exercises either guard. The CDDL suite and eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/BinarySpec.hs round-trip the decoder generally, but round-trips can never produce an empty field because the ENCODER only emits keys 19 and 20 when the collection is non-empty. This vector states the shapes and the exact messages; the concrete byte strings have not been fed to the Haskell decoder."
+  },
+  "cases": [
+    {
+      "name": "key-20-present-and-empty-is-undecodable",
+      "given": {
+        "cborDiagnostic": "{0: <a valid non-empty input set>, 1: [], 2: 0, 20: 258([])}",
+        "alsoCovers": ["{... 20: []}", "{... 20: 258([_ ])}", "{... 20: [_ ]}"],
+        "note": "the empty proposal set in any of its four accepted encodings"
+      },
+      "expect": {
+        "decodes": false,
+        "error": "TxBody: 'ProposalProcedures' must be non-empty when supplied",
+        "predicateFailureProduced": "none — the failure is at decode time"
+      },
+      "discriminates": "Modelling `proposal_procedures` as a plain optional collection and reading an empty one as 'no proposals' accepts bytes the Haskell node cannot decode. A block containing such a transaction would be ACCEPTED by that implementation and REJECTED by the chain — the worst direction for a divergence, because the implementation would follow a chain nobody else has."
+      },
+    {
+      "name": "key-19-present-and-empty-is-undecodable",
+      "given": {
+        "cborDiagnostic": "{0: <a valid non-empty input set>, 1: [], 2: 0, 19: {}}",
+        "note": "voting_procedures is a map of voter -> (gov action id -> voting procedure); the guard is on the OUTER map being empty"
+      },
+      "expect": {
+        "decodes": false,
+        "error": "TxBody: 'VotingProcedures' must be non-empty when supplied"
+      },
+      "discriminates": "Same failure mode on the vote side. Note the guard is `null . unVotingProcedures` — the outer map. A body with `19: {<voter>: {}}` — a voter with an EMPTY inner map — is not covered by this guard and is a separate question; do not assume it fails here."
+    },
+    {
+      "name": "the-same-body-with-the-key-absent-decodes",
+      "given": {
+        "cborDiagnostic": "{0: <a valid non-empty input set>, 1: [], 2: 0}",
+        "note": "keys 19 and 20 simply omitted"
+      },
+      "expect": {
+        "decodes": true,
+        "ctbrVotingProcedures": "empty",
+        "ctbrProposalProcedures": "empty"
+      },
+      "discriminates": "Absent and empty are different on the wire and identical in the decoded model — which is exactly why the guard is easy to miss. An implementation that re-encodes a decoded body must ALSO omit the keys rather than emit them empty, or it changes the transaction id."
+    },
+    {
+      "name": "the-set-tag-is-optional-not-mandatory",
+      "given": {
+        "cborDiagnostic": ["{... 20: 258([<one proposal>])}", "{... 20: [<one proposal>]}"],
+        "note": "`decodeSetLikeEnforceNoDuplicates` calls `allowTag setTag`, and the ENCODER always writes the tag"
+      },
+      "expect": {
+        "bothDecode": true,
+        "reEncodingAlwaysEmitsTag258": true
+      },
+      "discriminates": "An implementation that REQUIRES tag 258 rejects a valid transaction; one that never emits it on re-encode produces a different transaction id from the same model value. The decoder is permissive and the encoder is not — both halves must be implemented separately."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Promote to VERIFIED by feeding each byte string to the Haskell decoder and comparing the message: in a cardano-ledger GHCi session, `decodeFullAnnotator (eraProtVerHigh @ConwayEra) \"TxBody\" decCBOR <bytes>` for a Conway TxBody, and confirm the two failures carry exactly the strings quoted above and that the key-absent body decodes. The structural claims (which guard, which key, decode-time not predicate-time, the optional set tag) are read straight from the source and are not in doubt; only the concrete encodings below are unconfirmed."
+}

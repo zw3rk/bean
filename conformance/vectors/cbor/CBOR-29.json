@@ -1,0 +1,65 @@
+{
+  "id": "CBOR-29",
+  "title": "Datum hash is over the INNER Plutus-data bytes, not the tag-24 wrapper",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [5, 6, 7, 8, 9, 10, 11, 12],
+    "note": "Datum hashes exist from Alonzo; inline datums (which carry the tag-24 wrapper on the wire) from Babbage."
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "command": "python3 conformance/tools/blake2b.py --raw 256 01",
+    "source": "corroborated by cardano-ledger/eras/babbage/impl/golden/tx.cbor — the datum hash inside the 3-element output at byte span [448,591) is exactly this digest",
+    "verifiedAt": "2026-09-03",
+    "note": "Unkeyed Blake2b-256 over a one-byte preimage, independently implementable. The corroboration is what makes it strong: the committed Babbage example transaction carries blake2b256(0x01) as a real datum-hash field, so the digest is not just arithmetic — it is the value a Haskell encoder actually put on the wire for the datum `01`."
+  },
+  "cases": [
+    {
+      "name": "datum-hash-of-the-integer-1",
+      "given": {
+        "datum": "PlutusData: the integer 1",
+        "plutusDataCbor": "01",
+        "inlineWireEncoding": "d81841 01",
+        "algorithm": "blake2b-256",
+        "preimage": "01"
+      },
+      "expect": {
+        "hash": "ee155ace9c40292074cb6aff8c9ccdd273c81648ff1149ef36bcea6ebb8a3e25",
+        "preimageLength": 1,
+        "mustNotHash": "d8184101"
+      },
+      "discriminates": "The natural mistake is to hash what is on the wire — `d8 18 41 01`, the tag-24-wrapped bytestring — because that is the field the decoder just read. BinaryData is a newtype over the INNER ShortByteString and derives SafeToHash from it, so the wrapper is stripped first. Hashing the wrapper gives a completely different DataHash, and the tx then fails MissingRequiredDatums."
+    },
+    {
+      "name": "corroborated-by-a-committed-babbage-output",
+      "given": {
+        "file": "cardano-ledger/eras/babbage/impl/golden/tx.cbor",
+        "output": { "offset": 448, "length": 143, "shape": "3-element array [address, value, datumHash]" },
+        "datumHashFieldOffset": 557
+      },
+      "expect": {
+        "datumHashField": "5820ee155ace9c40292074cb6aff8c9ccdd273c81648ff1149ef36bcea6ebb8a3e25",
+        "datumHash": "ee155ace9c40292074cb6aff8c9ccdd273c81648ff1149ef36bcea6ebb8a3e25",
+        "equalsBlake2b256Of": "01"
+      },
+      "discriminates": "Turns an arithmetic identity into an observed one. The value the Haskell encoder wrote into a real Babbage output equals the plain Blake2b-256 of the single byte 0x01 — so the wrapper really is excluded, and the hash really is unkeyed with no domain separator. An implementation can check itself against a committed file rather than against a formula."
+    },
+    {
+      "name": "wrapper-is-re-added-on-encode",
+      "given": {
+        "value": "BinaryData holding the inner bytes 01",
+        "context": "Babbage+ TxOut key 2, inline datum"
+      },
+      "expect": {
+        "encoding": "d81841 01",
+        "datumSumEncoding": "8201d81841 01",
+        "hashOfTheSameValue": "ee155ace9c40292074cb6aff8c9ccdd273c81648ff1149ef36bcea6ebb8a3e25"
+      },
+      "discriminates": "Encode and hash disagree on purpose: the same BinaryData writes `d8 18 41 01` to the wire and hashes `01`. An implementation that keeps one canonical byte string for both is wrong in one direction or the other. Note also the enclosing Datum sum adds `82 01` before the tag (CBOR-80)."
+    }
+  ],
+  "status": "VERIFIED"
+}
