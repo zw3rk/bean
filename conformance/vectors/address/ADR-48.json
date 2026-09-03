@@ -5,8 +5,20 @@
   "severity": "CONSENSUS-CRITICAL",
   "kind": "decode",
   "appliesTo": {
-    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage"],
-    "protocolVersions": [2, 3, 4, 5, 7],
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      7
+    ],
     "note": "Every path that runs decodePtrLenient: address decoding at decoder version < 9 (ADR-04), and decompactAddr at ANY decoder version including Conway and Dijkstra, because decompactAddr is hardwired to decodeAddrStateLenientT True True (ADR-11). It is NOT reachable through the strict Conway address decoder, so it never appears when testing against modern mainnet data."
   },
   "behaviour": {
@@ -26,7 +38,8 @@
       "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:832-872 — decodeVariableLengthWord32, which rejects a sixth group with \"too many bytes.\""
     ],
     "verifiedAt": "2026-09-03",
-    "note": "The decoded values below are exact 64-bit two's-complement arithmetic over the stated bytes, reproduced with: python3 -c \"acc=0\\nfor b in bytes.fromhex('8180808080808080808000'): acc=((acc<<7)|(b&0x7f))&(2**64-1)\\nprint(acc)\" -> 0; the same loop without the mask prints 1180591620717411303424 = 2^70. The address bytes reuse the golden payment key hash 8a4d111f… from Golden/Address.hs:132-146."
+    "note": "The decoded values below are exact 64-bit two's-complement arithmetic over the stated bytes, reproduced with the command in groundTruth.command: it prints 'wrapped: 0' for the eleven-group encoding, 'unwrapped: 1180591620717411303424 True' for the same bytes without the 64-bit mask (2^70), and 'ten groups: 9223372036854775808' for the ten-group encoding. The address bytes reuse the golden payment key hash 8a4d111f... from Golden/Address.hs:132-146.",
+    "command": "python3 -c \"\nacc=0\nfor b in bytes.fromhex('8180808080808080808000'): acc=((acc<<7)|(b&0x7f))&(2**64-1)\nprint('wrapped:', acc)\nacc=0\nfor b in bytes.fromhex('8180808080808080808000'): acc=(acc<<7)|(b&0x7f)\nprint('unwrapped:', acc, acc==2**70)\nacc=0\nfor b in bytes.fromhex('81808080808080808000'): acc=((acc<<7)|(b&0x7f))&(2**64-1)\nprint('ten groups:', acc)\n\""
   },
   "cases": [
     {
@@ -35,7 +48,19 @@
         "field": "SlotNo, decoded by decodeVariableLengthWord64",
         "bytes": "8180808080808080808000",
         "byteLength": 11,
-        "groups": [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        "groups": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
         "trueMathematicalValue": 1180591620717411303424
       },
       "expect": {
@@ -53,7 +78,15 @@
     {
       "name": "the-wrap-lets-the-other-two-fields-survive-the-clamp",
       "given": {
-        "decoderVersions": [2, 3, 4, 5, 6, 7, 8],
+        "decoderVersions": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
         "addressBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d481808080808080808080000203",
         "addressByteLength": 42,
         "layout": {
@@ -80,7 +113,15 @@
     {
       "name": "ten-groups-clamps-but-eleven-groups-does-not",
       "given": {
-        "decoderVersions": [2, 3, 4, 5, 6, 7, 8],
+        "decoderVersions": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
         "tenGroupAddress": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4818080808080808080000203",
         "tenGroupAddressLength": 41,
         "elevenGroupAddress": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d481808080808080808080000203",
@@ -102,8 +143,14 @@
     {
       "name": "the-strict-decoder-rejects-the-same-bytes",
       "given": {
-        "decoderVersions": [9, 12],
-        "eras": ["conway", "dijkstra"],
+        "decoderVersions": [
+          9,
+          12
+        ],
+        "eras": [
+          "conway",
+          "dijkstra"
+        ],
         "addressBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d481808080808080808080000203"
       },
       "expect": {

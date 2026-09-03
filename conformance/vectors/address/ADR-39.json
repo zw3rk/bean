@@ -26,7 +26,7 @@
       "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:167-185 — the Shelley test-suite's bootstrap address",
       "cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/Address.hs:218-248"
     ],
-    "command": "python3 -c \"import binascii;A='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';\\ndef b58(b):\\n n=int.from_bytes(b,'big');s=''\\n while n: n,r=divmod(n,58); s=A[r]+s\\n return '1'*(len(b)-len(b.lstrip(b'\\\\x00')))+s\\nprint(b58(binascii.unhexlify('82d818582183581caa5372095aaa680d19d4ca496983a145709c3be18b0d4c83cb7bdc5ea0001a32dc988e')))\"",
+    "command": "python3 -c \"\nimport binascii\nA='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'\ndef b58(b):\n    n=int.from_bytes(b,'big'); s=''\n    while n: n,r=divmod(n,58); s=A[r]+s\n    return '1'*(len(b)-len(b.lstrip(b'\\x00')))+s\nprint(b58(binascii.unhexlify('82d818582183581caa5372095aaa680d19d4ca496983a145709c3be18b0d4c83cb7bdc5ea0001a32dc988e')))\n\"",
     "verifiedAt": "2026-09-03",
     "note": "Each string was produced here from the committed golden bytes with a plain big-integer base58 encoder over the Bitcoin alphabet. Address1 and the Shelley bootstrap golden both render with the prefix Ae2tdPwUPEZ, the well-known mainnet Byron address prefix, which independently confirms both the alphabet and the byte scope: no other scope produces that prefix."
   },

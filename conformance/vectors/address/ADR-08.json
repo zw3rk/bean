@@ -5,8 +5,20 @@
   "severity": "CONSENSUS-CRITICAL",
   "kind": "decode",
   "appliesTo": {
-    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage"],
-    "protocolVersions": [2, 3, 4, 5, 7],
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      7
+    ],
     "note": "Decoder versions below 9, i.e. wherever isPtrLenient=True is reached (ADR-04), plus decompactAddr at ANY version (ADR-11), plus the independent DecCBORGroup Ptr state codec below version 9 (ADR-52). At decoder version >= 9 the address path uses decodePtr, which fails hard instead of clamping, so mkPtrNormalized is never reached from there."
   },
   "behaviour": {
@@ -25,7 +37,8 @@
       "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:819-825,876-883 — decode7BitVarLength and the unbounded Word64 driver"
     ],
     "verifiedAt": "2026-09-03",
-    "note": "The varint byte strings below were produced from the encoder at Address.hs:359-373 (base-128, most-significant group first, continuation bit on all but the last byte) and are consistent with the committed golden ptrHex \"81000203\" for Ptr 128 2 3. The wraparound arithmetic in case 6 is exact 64-bit two's-complement arithmetic and is reproducible with: python3 -c \"acc=0\\nfor b in bytes.fromhex('8180808080808080808000'): acc=((acc<<7)|(b&0x7f))&(2**64-1)\\nprint(acc)\" — it prints 0."
+    "note": "The varint byte strings below were produced from the encoder at Address.hs:359-373 (base-128, most-significant group first, continuation bit on all but the last byte) and are consistent with the committed golden ptrHex \"81000203\" for Ptr 128 2 3. The wraparound arithmetic in case 6 is exact 64-bit two's-complement arithmetic and is reproducible with the command in groundTruth.command, which prints 'wrapped: 0', 'unwrapped: 1180591620717411303424 True' and 'ten groups: 9223372036854775808'.",
+    "command": "python3 -c \"\nacc=0\nfor b in bytes.fromhex('8180808080808080808000'): acc=((acc<<7)|(b&0x7f))&(2**64-1)\nprint('wrapped:', acc)\nacc=0\nfor b in bytes.fromhex('8180808080808080808000'): acc=(acc<<7)|(b&0x7f)\nprint('unwrapped:', acc, acc==2**70)\nacc=0\nfor b in bytes.fromhex('81808080808080808000'): acc=((acc<<7)|(b&0x7f))&(2**64-1)\nprint('ten groups:', acc)\n\""
   },
   "cases": [
     {
@@ -57,14 +70,23 @@
       },
       "expect": {
         "ptr": "Ptr (SlotNo32 0) (TxIx 0) (CertIx 0)",
-        "notExpected": ["Ptr (SlotNo32 0) (TxIx 2) (CertIx 3)"]
+        "notExpected": [
+          "Ptr (SlotNo32 0) (TxIx 2) (CertIx 3)"
+        ]
       },
       "discriminates": "Confirms the clamp is symmetric across the three fields, and in particular that the FIRST field overflowing still wipes the two that follow. An implementation that short-circuits on the first failure and returns whatever it has accumulated so far produces Ptr 0 2 3 here — which is exactly the value case 6 requires for a DIFFERENT input, so getting this wrong makes the two inputs indistinguishable."
     },
     {
       "name": "in-range-triple-passes-through-unmodified",
-      "given": { "function": "mkPtrNormalized", "slotNo": 100, "txIx": 2, "certIx": 3 },
-      "expect": { "ptr": "Ptr (SlotNo32 100) (TxIx 2) (CertIx 3)" },
+      "given": {
+        "function": "mkPtrNormalized",
+        "slotNo": 100,
+        "txIx": 2,
+        "certIx": 3
+      },
+      "expect": {
+        "ptr": "Ptr (SlotNo32 100) (TxIx 2) (CertIx 3)"
+      },
       "discriminates": "The positive control. An implementation that normalises defensively — say, always zeroing a Ptr whose slot is below some epoch boundary, or rejecting Ptr values it considers dangling — breaks every legitimate pointer address."
     },
     {
@@ -72,8 +94,16 @@
       "given": {
         "function": "mkPtrNormalized",
         "cases": [
-          { "slotNo": 4294967295, "txIx": 65535, "certIx": 65535 },
-          { "slotNo": 4294967295, "txIx": 65535, "certIx": 65536 }
+          {
+            "slotNo": 4294967295,
+            "txIx": 65535,
+            "certIx": 65535
+          },
+          {
+            "slotNo": 4294967295,
+            "txIx": 65535,
+            "certIx": 65536
+          }
         ]
       },
       "expect": {
@@ -85,7 +115,15 @@
     {
       "name": "address-level-a-malformed-pointer-decodes-to-the-degenerate-ptr",
       "given": {
-        "decoderVersions": [2, 3, 4, 5, 6, 7, 8],
+        "decoderVersions": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
         "addressBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d481000284a270",
         "addressByteLength": 35,
         "layout": {
@@ -108,7 +146,15 @@
     {
       "name": "a-wrapped-slot-is-NOT-clamped-because-it-is-already-in-range",
       "given": {
-        "decoderVersions": [2, 3, 4, 5, 6, 7, 8],
+        "decoderVersions": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
         "slotVarintTenGroups": "81808080808080808000",
         "slotVarintElevenGroups": "8180808080808080808000",
         "addressBytesTenGroups": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4818080808080808080000203",
@@ -134,7 +180,15 @@
         "codec": "DecCBORGroup Ptr (Credential.hs:360-364), used for Map Ptr keys in ShelleyAccounts.saPtrs and Stake.sisPtrStake",
         "cborGroup": "1864 02 18 88 — three plain CBOR uints: 100, 2, 136",
         "overflowingGroup": "1864 02 1a00011170 — three plain CBOR uints: 100, 2, 70000",
-        "decoderVersions": [2, 3, 4, 5, 6, 7, 8]
+        "decoderVersions": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ]
       },
       "expect": {
         "inRange": "Ptr (SlotNo32 100) (TxIx 2) (CertIx 136)",

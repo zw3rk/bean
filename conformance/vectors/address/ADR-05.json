@@ -30,7 +30,8 @@
       "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:359-373 — the encoder, quoted above"
     ],
     "verifiedAt": "2026-09-03",
-    "note": "The golden fixes the scheme at value 128, the smallest value where the two group orders differ. Every other row of the table below was produced by running the quoted encoder definition: python3 -c \"def e(n):\\n g=[]\\n while True:\\n  g.append(n&0x7f); n>>=7\\n  if n==0: break\\n g.reverse()\\n return bytes(x|(0x80 if i<len(g)-1 else 0) for i,x in enumerate(g)).hex()\\nprint([(v,e(v)) for v in (0,127,128,300,16383,16384,65535,65536,2097152,4294967295)])\""
+    "note": "The golden fixes the scheme at value 128, the smallest value where the two group orders differ. Every other row of the table below was produced by running the quoted encoder definition with the command in groundTruth.command.",
+    "command": "python3 -c \"\ndef e(n):\n    g=[]\n    while True:\n        g.append(n&0x7f); n>>=7\n        if n==0: break\n    g.reverse()\n    return bytes(x|(0x80 if i<len(g)-1 else 0) for i,x in enumerate(g)).hex()\nprint([(v,e(v)) for v in (0,127,128,300,16383,16384,65535,65536,70000,2097152,4294967295)])\n\""
   },
   "cases": [
     {

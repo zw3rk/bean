@@ -103,14 +103,15 @@
       "given": {
         "bootstrapAddress": "one with a 34-byte key-1 HD payload and 40 bytes of unknown attributes",
         "byronCount": 40,
-        "shelleyCount": 74
+        "shelleyCount": 74,
+        "note": "bootstrapAddressAttrsSize counts the HD payload as `BS.length . getHDAddressPayload`, i.e. the raw payload inside the attribute value, not the attribute's CBOR framing. In the Address0 golden the key-1 value is a 34-byte bytestring whose content is 5820 followed by a 32-byte payload, so that address contributes 32, not 34. The 34 used here is a chosen value that makes the two limits disagree, not a measurement of Address0."
       },
       "expect": {
         "byronEra": "accepted — 40 < 128",
         "shelleyOnward": "rejected with OutputBootAddrAttrsTooBig — 74 > 64",
         "note": "the SAME address, accepted in one era and rejected in the next"
       },
-      "discriminates": "THE case of this vector. An implementation that counts only unknown attributes in the Shelley rule — the reading the Byron rule teaches — accepts this output and diverges. The 34-byte HD payload is the ordinary size seen in the goldens (Address0's key-1 value is a 34-byte bytestring), so this is not an exotic input."
+      "discriminates": "THE case of this vector. An implementation that counts only unknown attributes in the Shelley rule — the reading the Byron rule teaches — accepts this output and diverges. Note also the second scope question the note raises: whether the HD payload is counted raw or with its CBOR framing changes every total by two bytes, which moves the 64-byte boundary."
     },
     {
       "name": "an-address-with-no-attributes-passes-both",
