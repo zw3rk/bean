@@ -1,0 +1,79 @@
+{
+  "id": "PRA-42",
+  "title": "The initial nonce is blake2b256 of the Shelley genesis file bytes, not of its parsed content",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "shelley"
+    ],
+    "note": "Used once, in the Byron->Shelley chain-dep-state translation. Its value then propagates through every later epoch nonce."
+  },
+  "relatedFindings": [
+    "PRA-16",
+    "PRA-18",
+    "PRA-43"
+  ],
+  "groundTruth": {
+    "method": "computed-locally",
+    "command": "python3 -c \"import hashlib; d=open('../cardano-node/configuration/cardano/mainnet-shelley-genesis.json','rb').read(); print(len(d), hashlib.blake2b(d,digest_size=32).hexdigest())\"   # run from the cardano-bean root, with the read-only repos as siblings",
+    "verifiedAt": "2026-09-03",
+    "source": "cardano-node/src/Cardano/Node/Protocol/Shelley.hs:103-104 (genesisHashToPraosNonce); ouroboros-consensus/ouroboros-consensus-cardano/src/ouroboros-consensus-cardano/Ouroboros/Consensus/Cardano/CanHardFork.hs:360-370",
+    "note": "The digest was computed over the 2486 bytes of the committed mainnet genesis file and equals the ShelleyGenesisHash recorded at cardano-node/configuration/cardano/mainnet-config.json:28, which is an independent committed statement of the same value."
+  },
+  "cases": [
+    {
+      "name": "mainnet-initial-nonce",
+      "given": {
+        "file": "cardano-node/configuration/cardano/mainnet-shelley-genesis.json",
+        "fileLength": 2486,
+        "hashedContent": "the raw file bytes, whitespace and key order included"
+      },
+      "expect": {
+        "hash": "1a3be38bcbb7911969283716ad7aa550250226b76a61fc51cc9a9a35d9276d81",
+        "nonce": "Nonce 1a3be38bcbb7911969283716ad7aa550250226b76a61fc51cc9a9a35d9276d81",
+        "cbor": "820158201a3be38bcbb7911969283716ad7aa550250226b76a61fc51cc9a9a35d9276d81",
+        "crossCheck": "identical to \"ShelleyGenesisHash\" in cardano-node/configuration/cardano/mainnet-config.json line 28"
+      },
+      "discriminates": "The bytes hashed are the file's, not a canonicalised re-serialisation and not a parsed structure. Re-serialising the JSON with different whitespace, key order, or number formatting changes the hash, changes the initial nonce, and makes every leader check from epoch 208 onwards wrong."
+    },
+    {
+      "name": "where-the-nonce-lands-in-the-initial-chain-dep-state",
+      "given": {
+        "translation": "Byron -> Shelley"
+      },
+      "expect": {
+        "csProtocol": "PrtclState Map.empty nonce nonce  — evolving AND candidate both set to the genesis nonce",
+        "ticknStateEpochNonce": "the same nonce",
+        "ticknStatePrevHashNonce": "NeutralNonce",
+        "csLabNonce": "NeutralNonce",
+        "opcertCounters": "empty map"
+      },
+      "discriminates": "Four fields, two values. Seeding prevHashNonce or labNonce with the genesis nonce instead of NeutralNonce changes the first TICKN output (PRA-16) and therefore epoch 209's nonce."
+    },
+    {
+      "name": "the-genesis-file-also-fixes-every-mainnet-constant-used-here",
+      "given": {
+        "file": "cardano-node/configuration/cardano/mainnet-shelley-genesis.json"
+      },
+      "expect": {
+        "activeSlotsCoeff": "0.05, parsed as the exact rational 1 % 20",
+        "securityParam": 2160,
+        "epochLength": 432000,
+        "slotsPerKESPeriod": 129600,
+        "maxKESEvolutions": 62,
+        "maxBlockHeaderSize": 1100,
+        "maxBlockBodySize": 65536,
+        "decentralisationParam": 1,
+        "extraEntropy": "NeutralNonce",
+        "protocolVersion": {
+          "major": 2,
+          "minor": 0
+        }
+      },
+      "discriminates": "Provenance for the constants every other vector in this domain uses. activeSlotsCoeff in particular must be parsed as an exact rational: 0.05 as a double is 0.05000000000000000277..., and feeding that to mkActiveSlotCoeff gives a different unActiveSlotLog (PRA-02)."
+    }
+  ],
+  "status": "VERIFIED"
+}

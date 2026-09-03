@@ -1,0 +1,116 @@
+{
+  "id": "ADR-22",
+  "title": "Two hash-size regimes: HASH = Blake2b-256 (32 bytes) for everything, ADDRHASH = Blake2b-224 (28 bytes) for addresses and key hashes",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "byron",
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Era-independent. The width is fixed per hash TAG, not globally."
+  },
+  "behaviour": {
+    "definitions": "type HASH = Hash.Blake2b_256 (Hashes.hs:119, with the comment 'Hashing algorithm used for hashing everything, except addresses, for which ADDRHASH is used'); type ADDRHASH = Hash.Blake2b_224 (Keys/Internal.hs:132)",
+    "primitives": "SizeHash Blake2b_224 = 28 and SizeHash Blake2b_256 = 32 (cardano-base/cardano-crypto-class/src/Cardano/Crypto/Hash/Blake2b.hs:27,32)",
+    "notATruncation": "these are unkeyed Blake2b with the DIGEST LENGTH parameter set to 28 or 32. Truncating a Blake2b-512 digest gives different bytes, because the digest length is mixed into the initial state."
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "command": "python3 conformance/tools/blake2b.py --raw 224 '' ; python3 conformance/tools/blake2b.py --raw 256 ''",
+    "verifiedAt": "2026-09-03",
+    "note": "Both digests recomputed here with hashlib.blake2b(b'', digest_size=28) and digest_size=32. These are RFC 7693 Blake2b and reproduce in any conformant library."
+  },
+  "cases": [
+    {
+      "name": "the-empty-string-under-both-widths",
+      "given": {
+        "preimage": "",
+        "preimageLength": 0
+      },
+      "expect": {
+        "blake2b224": "836cc68931c2e4e3e838602eca1902591d216837bafddfe6f0c8cb07",
+        "blake2b224Length": 28,
+        "blake2b256": "0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8",
+        "blake2b256Length": 32
+      },
+      "discriminates": "The cheapest possible smoke test, and it catches the two commonest primitive mistakes at once: using a keyed Blake2b (any key changes both values) and truncating Blake2b-512 (whose first 28 bytes are not 836cc689...)."
+    },
+    {
+      "name": "a-truncated-512-digest-is-not-a-224-digest",
+      "given": {
+        "preimage": "",
+        "method": "Blake2b-512 truncated to the first 28 or 32 bytes"
+      },
+      "expect": {
+        "correct224": "836cc68931c2e4e3e838602eca1902591d216837bafddfe6f0c8cb07",
+        "correct256": "0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8",
+        "truncationDiffers": true,
+        "reason": "the digest length is part of Blake2b's parameter block and therefore of its initial state"
+      },
+      "discriminates": "A Java implementation reaching for a Blake2b library that only exposes 512-bit output, and truncating, gets every hash in the system wrong. The failure is total and immediate, which is the good case; the bad case is a library that silently accepts a digestSize parameter it ignores."
+    },
+    {
+      "name": "which-width-belongs-to-which-type",
+      "given": {
+        "types": [
+          "KeyHash",
+          "ScriptHash",
+          "Byron AddressHash",
+          "TxId",
+          "DataHash",
+          "TxAuxDataHash",
+          "ScriptIntegrityHash",
+          "AnchorDataHash",
+          "VRFVerKeyHash",
+          "HashHeader",
+          "Byron TxId",
+          "KES VerKeyKES"
+        ]
+      },
+      "expect": {
+        "28 bytes (ADDRHASH, Blake2b-224)": [
+          "KeyHash (all 11 roles)",
+          "ScriptHash",
+          "Byron AddressHash"
+        ],
+        "32 bytes (HASH, Blake2b-256)": [
+          "TxId",
+          "DataHash",
+          "TxAuxDataHash",
+          "ScriptIntegrityHash",
+          "AnchorDataHash",
+          "VRFVerKeyHash",
+          "HashHeader",
+          "Byron TxId",
+          "Byron GenesisHash",
+          "KES VerKeyKES for Sum6KES over Blake2b_256"
+        ],
+        "surprise": "VRFVerKeyHash is 32 bytes despite being a hash OF A KEY — see ADR-23"
+      },
+      "discriminates": "Using one width everywhere breaks half the system whichever width is chosen. The VRF entry is the one a careful implementer gets wrong by reasoning rather than by reading."
+    },
+    {
+      "name": "an-address-payload-is-28-bytes-with-no-length-prefix",
+      "given": {
+        "address": "608a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4",
+        "addressLength": 29
+      },
+      "expect": {
+        "header": 1,
+        "credential": 28,
+        "total": 29,
+        "lengthPrefix": "none — the 28 raw hash bytes follow the header directly"
+      },
+      "discriminates": "Ties the width to a concrete address length. An implementation using 32-byte credentials produces a 33-byte enterprise address and a 65-byte base address, both of which fail to parse against any real chain data."
+    }
+  ],
+  "status": "VERIFIED"
+}

@@ -1,0 +1,152 @@
+{
+  "id": "PRA-43",
+  "title": "PraosState and TPraosState CBOR layouts (needed for chain-dep-state snapshots)",
+  "domain": "praos",
+  "severity": "INTEROP",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "TPraosState for Shelley-Alonzo, PraosState for Babbage+"
+  },
+  "relatedFindings": [
+    "PRA-12",
+    "PRA-16",
+    "PRA-18",
+    "PRA-50"
+  ],
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/disk/ChainDepState_{Shelley,Babbage} — both decoded field by field.",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "praos-state-eight-field-array",
+      "given": {
+        "golden": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/disk/ChainDepState_Babbage",
+        "note": "the PraosState is the tail of the file, after the hard-fork-combinator envelope"
+      },
+      "expect": {
+        "encoding": "encodeVersion 0 (encodeListLen 8 <> ...)",
+        "cborTail": "8200 88 820101 a2581ca646474b8f5431261506b6c273d307c7569a4eb6c96b42dd4a29520a02581ce0a714319812c3f773ba04ec5d6b3ffcd5aad85006805b047b08254101 8201582012dd0a6a7d0e222a97926da03adb5a7768d31cc7c5c2bd6828e14a7d25fa3a60 8201582012dd0a6a7d0e222a97926da03adb5a7768d31cc7c5c2bd6828e14a7d25fa3a60 8100 8100 8201582012dd0a6a7d0e222a97926da03adb5a7768d31cc7c5c2bd6828e14a7d25fa3a60 8201582012dd0a6a7d0e222a97926da03adb5a7768d31cc7c5c2bd6828e14a7d25fa3a60",
+        "fields": [
+          {
+            "index": 0,
+            "name": "praosStateLastSlot",
+            "cbor": "820101",
+            "value": "At 1"
+          },
+          {
+            "index": 1,
+            "name": "praosStateOCertCounters",
+            "cbor": "a2 581c a646...520a 02 581c e0a7...2541 01",
+            "value": "map of 2 entries"
+          },
+          {
+            "index": 2,
+            "name": "praosStateEvolvingNonce",
+            "cbor": "8201582012dd0a6a7d0e222a97926da03adb5a7768d31cc7c5c2bd6828e14a7d25fa3a60"
+          },
+          {
+            "index": 3,
+            "name": "praosStateCandidateNonce",
+            "cbor": "8201582012dd0a6a7d0e222a97926da03adb5a7768d31cc7c5c2bd6828e14a7d25fa3a60"
+          },
+          {
+            "index": 4,
+            "name": "praosStateEpochNonce",
+            "cbor": "8100",
+            "value": "NeutralNonce"
+          },
+          {
+            "index": 5,
+            "name": "praosStatePreviousEpochNonce",
+            "cbor": "8100",
+            "value": "NeutralNonce"
+          },
+          {
+            "index": 6,
+            "name": "praosStateLabNonce",
+            "cbor": "8201582012dd0a6a7d0e222a97926da03adb5a7768d31cc7c5c2bd6828e14a7d25fa3a60"
+          },
+          {
+            "index": 7,
+            "name": "praosStateLastEpochBlockNonce",
+            "cbor": "8201582012dd0a6a7d0e222a97926da03adb5a7768d31cc7c5c2bd6828e14a7d25fa3a60"
+          }
+        ],
+        "eraVersion": "all eight fields are encoded with the SHELLEY-era CBOR version (toEraCBOR @ShelleyEra) regardless of the current era",
+        "cborTailByteOffset": 168,
+        "cborTailLength": 217
+      },
+      "discriminates": "Eight fields with two of them neutral, so an implementation that omits praosStatePreviousEpochNonce (PRA-50) shifts every later field and decodes labNonce as lastEpochBlockNonce. Era-versioning the nonce fields to the current era rather than Shelley changes their encoding at any future era version bump."
+    },
+    {
+      "name": "tpraos-state-nested-shape",
+      "given": {
+        "golden": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/disk/ChainDepState_Shelley"
+      },
+      "expect": {
+        "encoding": "encodeVersion 1 (encodeListLen 2 <> withOrigin slot <> ChainDepState)",
+        "cborTail": "8201 82 8101 83 83 a2581ca646474b8f5431261506b6c273d307c7569a4eb6c96b42dd4a29520a02581ce0a714319812c3f773ba04ec5d6b3ffcd5aad85006805b047b08254101 8201582012dd0a6a7d0e222a97926da03adb5a7768d31cc7c5c2bd6828e14a7d25fa3a60 8201582012dd0a6a7d0e222a97926da03adb5a7768d31cc7c5c2bd6828e14a7d25fa3a60 82 8100 8201582012dd0a6a7d0e222a97926da03adb5a7768d31cc7c5c2bd6828e14a7d25fa3a60 8201582012dd0a6a7d0e222a97926da03adb5a7768d31cc7c5c2bd6828e14a7d25fa3a60",
+        "structure": {
+          "version": 1,
+          "slot": {
+            "cbor": "8101",
+            "value": "At 1",
+            "note": "the slot encoding changed to [] / [slot] (from [0] / [1, slot]) in ouroboros-consensus-protocol 0.13.0.0"
+          },
+          "chainDepState": [
+            "PrtclState = [ocertCounters, evolvingNonce, candidateNonce]",
+            "TicknState = [epochNonce, prevHashNonce]",
+            "labNonce"
+          ]
+        },
+        "decodedValues": {
+          "epochNonce": "NeutralNonce (8100)",
+          "prevHashNonce": "Nonce 12dd0a6a...3a60",
+          "labNonce": "Nonce 12dd0a6a...3a60"
+        },
+        "cborTailByteOffset": 38,
+        "cborTailLength": 217
+      },
+      "discriminates": "A different version number, a different nesting depth and no previousEpochNonce. Assuming the two states share a shape makes every snapshot unreadable across the Babbage boundary."
+    },
+    {
+      "name": "nonce-cbor-encodings",
+      "given": {
+        "values": [
+          "NeutralNonce",
+          "Nonce 12dd0a6a7d0e222a97926da03adb5a7768d31cc7c5c2bd6828e14a7d25fa3a60"
+        ]
+      },
+      "expect": {
+        "NeutralNonce": "8100",
+        "Nonce": "8201582012dd0a6a7d0e222a97926da03adb5a7768d31cc7c5c2bd6828e14a7d25fa3a60",
+        "notNull": "NeutralNonce is not f6 and not an empty byte string"
+      },
+      "discriminates": "Both encodings appear in both goldens. Encoding NeutralNonce as CBOR null is the natural guess and breaks the array length."
+    }
+  ],
+  "status": "VERIFIED"
+}

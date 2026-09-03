@@ -1,0 +1,94 @@
+{
+  "id": "PRA-44",
+  "title": "sigma is an exact Rational from the pool distribution, floored to 34 digits by fromRational",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos and Praos"
+  },
+  "relatedFindings": [
+    "PRA-01",
+    "PRA-03",
+    "PRA-06",
+    "PRA-51",
+    "RWD-09"
+  ],
+  "groundTruth": {
+    "method": "computed-locally",
+    "command": "python3 -c \"c=-512932943875505334261962382072846; R=10**34; [print(n,d,'fromRational',(n*R)//d,'floor',-(((n*R)//d)*c//R),'trunc',(-(((n*R)//d)*c))//R) for n,d in ((1,3),(1,7))]\"",
+    "verifiedAt": "2026-09-03",
+    "source": "cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:400; ouroboros-consensus/.../Protocol/Praos.hs:558-561 (r = maybe 0 SL.individualPoolStake $ Map.lookup keyHash poolDistr)",
+    "note": "Plain integer arithmetic; the command reproduces all four numbers."
+  },
+  "behaviour": {
+    "sigmaType": "IndividualPoolStake's individualPoolStake is an exact Rational — pool stake over TOTAL ACTIVE stake, with a very large denominator",
+    "conversion": "fromRational :: Rational -> FixedPoint = MkFixed (floor (sigma * 10^34)), a FLOOR, so the effective sigma is always <= the true sigma",
+    "absentPool": "a pool with no entry in the distribution gets sigma = 0 via `maybe 0 SL.individualPoolStake`"
+  },
+  "cases": [
+    {
+      "name": "sigma-one-third-floors-not-rounds",
+      "given": {
+        "sigma": "1/3",
+        "f": "1/20",
+        "cRaw": "-512932943875505334261962382072846"
+      },
+      "expect": {
+        "fromRationalSigmaRaw": "3333333333333333333333333333333333",
+        "fromRationalSigmaRawIfRoundedHalfUp": "3333333333333333333333333333333334",
+        "xRaw": "170977647958501778087320794024282",
+        "xAsDecimal": "0.0000170977647958501778087320794024282"
+      },
+      "discriminates": "34 threes, not 33 threes and a four. BigDecimal's default HALF_UP at scale 34 gives the second value, which changes x and moves the leader boundary. Note x here is NOT |c|/3: |c|/3 is exactly 170977647958501778087320794024282, but the computation is |c| * floor(10^34/3) / 10^34, whose exact value is ...281.98..., and the floor of the negative product then negates to ...282."
+    },
+    {
+      "name": "sigma-one-seventh-separates-floor-from-truncation",
+      "given": {
+        "sigma": "1/7",
+        "f": "1/20",
+        "cRaw": "-512932943875505334261962382072846"
+      },
+      "expect": {
+        "fromRationalSigmaRaw": "1428571428571428571428571428571428",
+        "xRaw_floor": "73276134839357904894566054581836",
+        "xRaw_truncateTowardZero": "73276134839357904894566054581835",
+        "correct": "xRaw_floor"
+      },
+      "discriminates": "The rounding-direction case for this finding, since 1/3 happens to be reproduced by several wrong roundings. Here floor and truncate differ by one ulp, which by PRA-03 is the whole leader boundary. A Java implementation using `/` on the negative product gets ...835."
+    },
+    {
+      "name": "absent-pool-has-sigma-zero",
+      "given": {
+        "poolDistr": "a map that does not contain the issuer's key hash"
+      },
+      "expect": {
+        "sigma": 0,
+        "leaderCheckVerdict": "not leader (PRA-06), unless f == 1 (PRA-05)"
+      },
+      "discriminates": "The lookup miss yields 0, not an error. Note the interaction with PRA-51: on an f = 1 network the DOMAIN of the pool distribution becomes the only thing that decides validity, because sigma is never read."
+    },
+    {
+      "name": "the-denominator-is-total-active-stake",
+      "given": {
+        "quantity": "individualPoolStake"
+      },
+      "expect": {
+        "numerator": "the pool's active stake",
+        "denominator": "total ACTIVE stake",
+        "notThis": "total supply, total staked supply, or the go-snapshot's total (which is what sigmaA uses — RWD-09)"
+      },
+      "discriminates": "Two different totals exist two snapshots apart. Using the wrong one scales every sigma by a constant factor and shifts the whole leader schedule."
+    }
+  ],
+  "status": "VERIFIED"
+}

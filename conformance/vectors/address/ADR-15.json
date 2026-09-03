@@ -1,0 +1,122 @@
+{
+  "id": "ADR-15",
+  "title": "AddrAttributes keys are 1 = HD derivation path and 2 = testnet network magic; a MAINNET address omits key 2 entirely",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "byron",
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Byron addresses, wherever they appear. The presence or absence of key 2 is the network discriminator, and it feeds the Shelley UTXO WrongNetwork check (ADR-53)."
+  },
+  "behaviour": {
+    "encoder": "networkMagicListWithIndices = case networkMagic of { NetworkMainOrStage -> [] ; NetworkTestnet x -> [(2, \\_ -> serialize byronProtVer x)] } (AddrAttributes.hs:96-119)",
+    "mainnetIsAbsence": "there is no sentinel and no mainnet magic on the wire. Mainnet is signalled by the map simply not containing key 2.",
+    "docDrift": "the doc comment at AddrAttributes.hs:73-81 describes key 1 only and does not mention key 2 at all — a documentation bug in the reference."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": [
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0 (mainnet, a1 with key 1 only)",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address1 (mainnet, a0)",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address2 (mainnet redeem, a1 with key 1 only)",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address3 (testnet, a2 with keys 1 and 2)",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address4 (testnet, a1 with key 2 only)",
+      "cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/AddrAttributes.hs:83-143"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "Every attribute map below was read out of the committed golden bytes at the stated offsets, and each golden's CRC was independently recomputed and matched (ADR-14), which confirms the bytes were read correctly."
+  },
+  "cases": [
+    {
+      "name": "mainnet-with-an-hd-payload",
+      "given": {
+        "goldenFile": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0",
+        "fullAddressHex": "82d818584683581cabeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b001a03f38741",
+        "attributesAtOffset": 36,
+        "attributesHex": "a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b"
+      },
+      "expect": {
+        "map": "a1 — one entry",
+        "key": 1,
+        "valueLength": 34,
+        "value": "58225820... a CBOR bytestring of 34 bytes whose content is 5820 followed by the 32-byte HD payload",
+        "key2Present": false,
+        "network": "Mainnet"
+      },
+      "discriminates": "Key 1 present and key 2 absent. An implementation that infers the network from the presence of ANY attribute, rather than from key 2 specifically, classifies this as testnet."
+    },
+    {
+      "name": "mainnet-with-no-attributes-at-all",
+      "given": {
+        "goldenFile": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address1",
+        "fullAddressHex": "82d818582183581caa5372095aaa680d19d4ca496983a145709c3be18b0d4c83cb7bdc5ea0001a32dc988e",
+        "attributesAtOffset": 36,
+        "attributesHex": "a0"
+      },
+      "expect": {
+        "map": "a0 — empty",
+        "network": "Mainnet",
+        "totalAddressLength": 43
+      },
+      "discriminates": "The shortest committed Byron address. An implementation that requires at least one attribute, or that treats an empty map as malformed, rejects a real mainnet address."
+    },
+    {
+      "name": "testnet-carries-key-2",
+      "given": {
+        "goldenFile": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address3",
+        "fullAddressHex": "82d818584d83581cbc89030e8b697017d0725b2c68c3623d77b6a061f46a3d4192604e80a20158225820744e6f756958657a4379456a4b63337447346a61306b466a4f38717a6169323602451a00982e0d001a159aca79",
+        "attributesAtOffset": 36,
+        "mapHeader": "a2",
+        "key2EntryAtOffset": 74,
+        "key2EntryHex": "02451a00982e0d"
+      },
+      "expect": {
+        "map": "a2 — two entries, key 1 then key 2",
+        "networkMagic": 9973261,
+        "networkMagicHex": "0x00982E0D",
+        "network": "Testnet"
+      },
+      "discriminates": "Both keys present, key 1 first. An implementation that assumes at most one attribute, or that reads the map positionally rather than by key, misparses this."
+    },
+    {
+      "name": "testnet-without-an-hd-payload",
+      "given": {
+        "goldenFile": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address4",
+        "fullAddressHex": "82d818582883581c823c60afca103d4981978d40b400bdaeb937ae91e2e36f4589d6938ba102451a00a98de7001acd66a453",
+        "attributesAtOffset": 36,
+        "attributesHex": "a102451a00a98de7",
+        "key2EntryAtOffset": 37
+      },
+      "expect": {
+        "map": "a1 — one entry, key 2",
+        "networkMagic": 11111911,
+        "networkMagicHex": "0x00A98DE7",
+        "network": "Testnet",
+        "totalAddressLength": 50
+      },
+      "discriminates": "Key 2 present without key 1, which is the case that breaks any implementation reading attributes by position. Together with Address0 it shows that a single-entry map can mean either network depending on WHICH key it holds."
+    },
+    {
+      "name": "adding-a-mainnet-magic-would-change-the-address",
+      "given": {
+        "hypothetical": "an address encoding NetworkMainOrStage as key 2 with the mainnet magic 764824073"
+      },
+      "expect": {
+        "wireBytes": "different from every real mainnet address",
+        "addrRoot": "also different, because the attributes are inside the hash preimage (ADR-17)",
+        "verdict": "such an address is a DIFFERENT address, not a different encoding of the same one"
+      },
+      "discriminates": "The consequence of getting the absence rule wrong is not a parse error but a different address entirely — funds sent to it are unreachable from any real wallet. The mistake is invisible to a round-trip test that only uses the implementation's own encoder."
+    }
+  ],
+  "status": "VERIFIED"
+}

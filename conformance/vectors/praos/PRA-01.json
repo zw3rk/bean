@@ -14,7 +14,7 @@
       "conway",
       "dijkstra"
     ],
-    "protocol": "TPraos (Shelley-Alonzo) and Praos (Babbage+) — identical function, different certNat/certNatMax (PRA-07)",
+    "protocol": "TPraos (Shelley-Alonzo) and Praos (Babbage+) \u2014 identical function, different certNat/certNatMax (PRA-07)",
     "note": "The numbers below are the Praos shape: certNatMax = 2^256. The same certNat under TPraos would be normalised by 2^512 and give a different verdict."
   },
   "relatedFindings": [
@@ -30,7 +30,7 @@
     "method": "computed-locally",
     "verifiedAt": "2026-09-03",
     "source": "cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:380-401 (checkLeaderNatValue), cardano-ledger/libs/non-integral/src/Cardano/Ledger/NonIntegral.hs:196-209 (taylorExpCmp)",
-    "note": "Computed with an exact-integer model of GHC's Data.Fixed E34 instances and of Cardano.Ledger.NonIntegral (ln', exp', lncf, cf, findE, taylorExpCmp), evaluated in Python Fractions/ints with no floating point anywhere. The model is cross-validated three ways: (1) it reproduces the three unActiveSlotLog constants the catalogue and the independent review model both report; (2) it reproduces line 1 of the C reference corpus at cardano-ledger/libs/non-integral/reference/golden_tests_result.txt; (3) mkNonceFromNumber 1 computed the same way matches the committed golden ChainDepState_Shelley byte for byte. It has NOT been run against GHC; if a value here is wrong, the algorithm port is wrong, not the arithmetic."
+    "note": "Computed with an exact-integer model of GHC's Data.Fixed E34 instances and of Cardano.Ledger.NonIntegral (ln', exp', lncf, cf, findE, taylorExpCmp), evaluated in Python Fractions/ints with no floating point anywhere. The model is cross-validated three ways: (1) it reproduces the three unActiveSlotLog constants the catalogue and the independent review model both report; (2) it reproduces line 1 of the C reference corpus at cardano-ledger/libs/non-integral/reference/golden_tests_result.txt; (3) mkNonceFromNumber 1 computed the same way matches the committed golden ChainDepState_Shelley byte for byte. It has NOT been run against GHC; if a value here is wrong, the algorithm port is wrong, not the arithmetic. Corrected 2026-09-03 after independent recomputation at 120 decimal digits: the value labelled the true real threshold was in fact the ledger's fixed-point threshold, and the stated gap in VRF values was low by a factor of about 1000."
   },
   "algorithm": {
     "0": "if activeSlotVal f == maxBound (f == 1) then True    -- PRA-05",
@@ -129,9 +129,14 @@
         "exactMathematicsVerdict": "leader (this certNat is below the exact real threshold too)",
         "doubleVerdict": "not leader",
         "doubleThreshold": "1 - Math.pow(0.95, 0.001) evaluates to 5.1291978908962754e-05",
-        "trueThresholdAsReal": "5.1291978909017808150499340029798082831595e-5",
         "doubleThresholdTimes2pow256": "5939205398985155427835322214524425894949910491789581513562452525920026624",
-        "marginToTheDoubleBoundary": "5.37e-13 relative — about 3400x the double's own epsilon, so this is not rounding noise"
+        "marginToTheDoubleBoundary": "5.37e-13 relative \u2014 the chosen certNat sits mid-band, so it is roughly 2400x the double's own epsilon away from the boundary on each side. This is not rounding noise; it fails on every IEEE-754 machine.",
+        "ledgerThresholdAsReal": "5.1291978909017808150499340029798082831595e-5",
+        "ledgerThresholdNote": "This is the LEDGER's fixed-point threshold rendered as a decimal, not the exact real value \u2014 it was mislabelled 'trueThresholdAsReal' and corrected on 2026-09-03. The two diverge at the 22nd significant figure, which is the whole point of PRA-02: the ledger's arithmetic is not exact, and its answer is the consensus answer.",
+        "exactRealThreshold": "0.0000512919789090178081504992460823980474336365247789161239",
+        "ledgerVersusExact": "they first differ at the 22nd significant figure, around 1e-24 \u2014 see PRA-02",
+        "doubleRelativeError": "1.073e-12 relative against the exact real threshold, about 4834x the double's own epsilon",
+        "doubleThresholdGapInVrfValues": "6.3748e+60 (corrected 2026-09-03; the file previously said 6.4e57, which was low by a factor of about 1000)"
       },
       "discriminates": "The double case asked for explicitly. `1 - Math.pow(0.95, 0.001)` suffers catastrophic cancellation: pow returns 0.99994870802..., and subtracting from 1 amplifies its 1e-16 relative error to about 1.1e-12 in the difference. The resulting threshold is 6.4e57 VRF values BELOW the real one, so every certNat in that band leads on-chain and does not lead in the double implementation. This case sits in the middle of that band with a 5e-13 margin on both sides, so it fails deterministically on any IEEE-754 machine, not by luck of rounding. It also agrees with exact mathematics, which isolates the failure to the double."
     },

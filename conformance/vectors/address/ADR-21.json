@@ -1,0 +1,112 @@
+{
+  "id": "ADR-21",
+  "title": "AddrType and AddrSpendingData decode canonically and reject unknown tags — tag 1 (\"script\") is reserved but dead and must be rejected, not recognised",
+  "domain": "address",
+  "severity": "VALIDITY",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "byron",
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Byron addresses wherever they appear. These decoders sit inside the tag-24 payload, which is the canonical-only region (ADR-49)."
+  },
+  "behaviour": {
+    "canonicalOnly": "Address' (Address.hs:134-138), AddrSpendingData (AddrSpendingData.hs:73-113) and AddrType all use decodeListLenCanonical and decodeWord8Canonical",
+    "validTags": "0 = VerKeyASD / ATVerKey, 2 = RedeemASD / ATRedeem. Anything else raises DecoderErrorUnknownTag.",
+    "tag1": "in-source comment at AddrSpendingData.hs:66,101: 'Tag 1 was previously used for scripts, but never appeared on the chain'. It is treated exactly like any other unknown tag — a hard rejection, not a recognised-but-unsupported variant."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/AddrSpendingData_VerKey — the committed tag-0 golden, 68 bytes",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/AddrSpendingData_Redeem — the committed tag-2 golden, 36 bytes",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/AddrType_VK — a single byte 00",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/AddrType_R — a single byte 02",
+      "cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/AddrSpendingData.hs:66,73-113"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "The two positive vectors are committed goldens, read out here. No golden exercises tag 1 or a non-canonical form, so the rejects are read off the decoder."
+  },
+  "cases": [
+    {
+      "name": "the-two-valid-spending-data-shapes",
+      "given": {
+        "verKey": {
+          "file": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/AddrSpendingData_VerKey",
+          "hex": "820058404b6d7977346c4453453553346653483665744e6f756958657a4379456a4b63337447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b",
+          "length": 68
+        },
+        "redeem": {
+          "file": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/AddrSpendingData_Redeem",
+          "hex": "82025820538960a916726b09f05c9d4d4a922b85b4e11acfcc1434673d95019b7a9a52d2",
+          "length": 36
+        }
+      },
+      "expect": {
+        "verKey": "VerKeyASD with a 64-byte XPub (32-byte key plus 32-byte chain code)",
+        "redeem": "RedeemASD with a 32-byte redeem key",
+        "shape": "array(2) of [tag, bytes]",
+        "note": "the VerKey payload is 64 bytes, NOT 32 — a Byron verification key carries a chain code"
+      },
+      "discriminates": "The 64-versus-32 byte difference between the two spending-data payloads is the field-length trap: an implementation that assumes a 32-byte Ed25519 key everywhere misreads the verkey case, and one that assumes 64 everywhere misreads redeem."
+    },
+    {
+      "name": "the-two-valid-addrType-bytes",
+      "given": {
+        "atVerKey": {
+          "file": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/AddrType_VK",
+          "hex": "00"
+        },
+        "atRedeem": {
+          "file": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/AddrType_R",
+          "hex": "02"
+        }
+      },
+      "expect": {
+        "00": "ATVerKey",
+        "02": "ATRedeem",
+        "encoding": "a canonical CBOR Word8, one byte for values below 24"
+      },
+      "discriminates": "Two one-byte goldens. An implementation that encodes addrType as a CBOR array, or that uses 1 for redeem, produces a different addrRoot for every address (ADR-17)."
+    },
+    {
+      "name": "tag-1-must-be-rejected",
+      "given": {
+        "spendingData": "8201581c8a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4",
+        "addrType": "01"
+      },
+      "expect": {
+        "decode": "rejected",
+        "error": "DecoderErrorUnknownTag",
+        "notExpected": [
+          "a recognised-but-unsupported script variant",
+          "silently skipping the value"
+        ]
+      },
+      "discriminates": "The comment mentions scripts, which invites implementing tag 1 as a known variant that is simply not supported. The reference treats it as an unknown tag and rejects. The difference shows up as a different error class, and — if the implementation went further and decoded a payload — as an accepted address the reference refuses."
+    },
+    {
+      "name": "non-canonical-encodings-inside-the-preimage-must-be-rejected",
+      "given": {
+        "variants": [
+          "9802 <tag> <bytes> — array(2) with a one-byte length",
+          "1800 as the addrType instead of 00 — a non-minimal Word8"
+        ]
+      },
+      "expect": {
+        "decode": "rejected for both",
+        "reason": "decodeListLenCanonical and decodeWord8Canonical require minimal encodings"
+      },
+      "discriminates": "These are inside the tag-24 payload, so canonicity IS required here — the opposite of the outer wrapper (ADR-49). An implementation with one CBOR strictness setting for the whole address gets one of the two regions wrong."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The two positive shapes are committed goldens. The tag-1 and non-canonical rejects are read off the decoder with no committed negative vector. Close them with `decodeFull' byronProtVer (B16.decodeLenient \"8201581c...\") :: Either DecoderError AddrSpendingData` in the Byron test shell."
+}

@@ -1,0 +1,80 @@
+{
+  "id": "PRA-29",
+  "title": "The header hash is blake2b256 of the original received header CBOR, not of the body and not of a re-encoding",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos bhHash and Praos headerHash"
+  },
+  "relatedFindings": [
+    "PRA-17",
+    "PRA-27",
+    "PRA-28",
+    "PRA-30"
+  ],
+  "groundTruth": {
+    "method": "haskell-golden",
+    "command": "python3 -c \"import hashlib; d=open('../ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_Shelley','rb').read()[7:]; print(len(d), hashlib.blake2b(d,digest_size=32).hexdigest())\"   # run from the cardano-bean root, with the read-only repos as siblings",
+    "source": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_{Shelley,Babbage}",
+    "verifiedAt": "2026-09-03",
+    "note": "Both digests were computed over the exact byte slices after stripping the 7-byte era/tag envelope."
+  },
+  "behaviour": {
+    "memoBytes": "both header types are MemoBytes-backed; hashAnnotated = getMemoSafeHash and mkMemoBytesStrict computes SafeHash (castHash (hashWith originalBytes bs))",
+    "originalBytes": "for a decoded header these are the exact wire slice, via the Annotator decoder — so NON-CANONICAL CBOR IS HASHED AS RECEIVED",
+    "coverage": "bhHash hashes the whole [header_body, kes_signature] array; the KES signature is inside the hash preimage"
+  },
+  "cases": [
+    {
+      "name": "shelley-header-hash",
+      "given": {
+        "file": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_Shelley",
+        "fileLength": 1003,
+        "stripBytes": 7,
+        "envelope": "8201 d818 5903e4",
+        "hashedLength": 996,
+        "hashedStartsWith": "828f03095820bb30a4"
+      },
+      "expect": {
+        "bhHash": "b12449231a06beffb390be14922317f85b91714771d04b3ff0c8dcb8b7af8c0c"
+      },
+      "discriminates": "The preimage starts with 0x82 — the two-element array header — so the KES signature is inside the hash. Hashing only the 544-byte body gives a different value, and so does hashing the file with its 7-byte envelope still attached."
+    },
+    {
+      "name": "babbage-header-hash",
+      "given": {
+        "file": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_Babbage",
+        "fileLength": 856,
+        "stripBytes": 7,
+        "hashedLength": 849,
+        "hashedStartsWith": "828a03095820bb30a4"
+      },
+      "expect": {
+        "headerHash": "e03813e4a83ce447580aba038b54ccc3cabb2c3023924cd74dfd348e299b8e79"
+      },
+      "discriminates": "A second era with a different body shape and the same hashing rule, so an implementation cannot pass by hard-coding a slice length."
+    },
+    {
+      "name": "hash-the-received-bytes-not-a-re-encoding",
+      "given": {
+        "situation": "a received header whose CBOR uses an indefinite-length array or a non-minimal integer encoding"
+      },
+      "expect": {
+        "hash": "blake2b256 of the bytes AS RECEIVED",
+        "wrong": "blake2b256 of a canonical re-encoding of the decoded model"
+      },
+      "discriminates": "This is why headers are MemoBytes and not plain records. Decode-then-re-encode changes the block hash for any header that is not canonically encoded, which changes every downstream prev_hash and, via PRA-17 and PRA-30, the epoch nonce. A Java implementation that models a header as a POJO and computes its hash by serialising the POJO is wrong by construction, even when its encoder is correct, because it cannot reproduce a peer's non-canonical bytes."
+    }
+  ],
+  "status": "VERIFIED"
+}

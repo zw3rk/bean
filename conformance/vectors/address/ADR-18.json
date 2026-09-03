@@ -1,0 +1,80 @@
+{
+  "id": "ADR-18",
+  "title": "bootstrapKeyHash reinterprets the 28-byte Byron addrRoot directly as a Shelley KeyHash — a size coincidence, not a re-hash",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Wherever a bootstrap-address payment credential is compared with or used as a KeyHash Payment."
+  },
+  "behaviour": {
+    "code": "bootstrapKeyHash (BootstrapAddress byronAddress) = let root = Byron.addrRoot byronAddress; bytes = Byron.abstractHashToBytes root; !hash = fromMaybe (error \"bootstrapKeyHash: incorrect hash length\") $ Hash.hashFromBytes bytes in KeyHash hash (Address.hs:400-409)",
+    "whyItWorks": "Byron's AddressHash is Blake2b-224 (28 bytes) and Shelley's ADDRHASH is Blake2b-224 (28 bytes). The bytes are reused verbatim; nothing is hashed here.",
+    "errorMode": "a length mismatch is a Haskell `error`, not a checked failure (JAVA-TRAPS entry 10)"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:400-409",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0 — addrRoot at byte offset 8",
+      "cardano-ledger/libs/cardano-ledger-core/test/Test/Cardano/Ledger/AddressSpec.hs:57-73 — the committed property `rebuild the 'addr root' using a bootstrap witness`, which asserts coerceKeyRole (bootstrapKeyHash addr) === bootstrapWitKeyHash wit"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "The root bytes come from the committed golden and were independently reproduced from their preimage (ADR-17). The identity claim itself is read off the three-line function; the committed property test is adjacent evidence but asserts equality with a witness-derived hash rather than with the root."
+  },
+  "cases": [
+    {
+      "name": "the-keyhash-is-the-root-bytes",
+      "given": {
+        "byronAddress": "82d818584683581cabeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b001a03f38741",
+        "addrRootOffset": 8,
+        "addrRoot": "abeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7"
+      },
+      "expect": {
+        "keyHash": "abeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7",
+        "keyHashLength": 28,
+        "bytesAreIdentical": true,
+        "notExpected": [
+          "Blake2b-224 of the root bytes — a second hash",
+          "Blake2b-224 of the whole 80-byte address",
+          "Blake2b-224 of the Byron verification key"
+        ]
+      },
+      "discriminates": "The natural assumption is that a bootstrap output's payment credential is derived the normal Shelley way, by hashing a verification key. It is not: for AddrBootstrap the KeyHash IS the Byron root, already computed by a completely different recipe (SHA3-256 then Blake2b-224 over a different preimage, ADR-17). An implementation that re-hashes produces a credential that matches nothing."
+    },
+    {
+      "name": "a-second-root-from-a-redeem-address",
+      "given": {
+        "byronAddress": "82d818584683581cc6cbc43f74945040c7a5ed1b0584f7a081dbecfbbcf7a3603cfea23ca101582258203665744e6f756958657a4379456a4b63337447346a61306b466a4f38717a6169021a2b5c6320",
+        "addrRoot": "c6cbc43f74945040c7a5ed1b0584f7a081dbecfbbcf7a3603cfea23c"
+      },
+      "expect": {
+        "keyHash": "c6cbc43f74945040c7a5ed1b0584f7a081dbecfbbcf7a3603cfea23c"
+      },
+      "discriminates": "The reinterpretation does not depend on addrType: a redeem address's root becomes a KeyHash the same way. An implementation that special-cases ATRedeem, or refuses to treat it as a payment credential, diverges on Byron redeem UTxOs."
+    },
+    {
+      "name": "the-width-coincidence-must-hold",
+      "given": {
+        "byronAddressHashWidth": 28,
+        "shelleyADDRHASHWidth": 28
+      },
+      "expect": {
+        "equal": true,
+        "consequenceIfNot": "a Haskell `error`, i.e. a crash — so a Java implementation must reject rather than pad or truncate"
+      },
+      "discriminates": "An implementation whose key-hash type is 32 bytes (using HASH instead of ADDRHASH, ADR-22) cannot represent this at all and will either pad or truncate silently. Both give a credential that never matches the reference."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The root bytes are golden and independently recomputed; the byte-identity claim is three lines of quoted source with no committed assertion that states it directly. Close it in a repl: `bootstrapKeyHash (BootstrapAddress addr0)` and compare with `Byron.abstractHashToBytes (Byron.addrRoot addr0)`."
+}

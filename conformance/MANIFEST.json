@@ -27,9 +27,9 @@
       "utxo": 85
     },
     "byStatus": {
-      "GROUND_TRUTH_PENDING": 151,
-      "SPEC_ONLY": 593,
-      "VERIFIED": 113
+      "GROUND_TRUTH_PENDING": 181,
+      "SPEC_ONLY": 539,
+      "VERIFIED": 137
     },
     "byReview": {
       "CONFIRMED": 551,
@@ -12536,7 +12536,8 @@
       "consequence": "A reimplementation that caches/hashes/compares raw wire bytes for pointer addresses will diverge from the reference's CompactAddr byte content -> wrong UTxO-set byte-level equality/hash for any TxOut with a pointer-address payment target, potentially affecting anything keyed by raw compact-address bytes (efficient in-memory UTxO indices, snapshots).",
       "testVector": "Decode a pointer address whose wire-encoded TxIx uses the overlong form 0x80 0x80 0x02 (ADR-06, valid at PV>=9) instead of the minimal 0x02 — the resulting CompactAddr's bytes must contain the MINIMAL encoding (0x02), not the original overlong bytes, even though the original wire bytes were accepted as valid input.",
       "goldenData": "NONE with this exact overlong-pointer-then-compact scenario; general compact/address round-trip coverage at cardano-ledger/libs/cardano-ledger-core/test/Test/Cardano/Ledger/AddressSpec.hs:180-189 (propCompactAddrRoundTrip, propCompactSerializationAgree).",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-09.json"
     },
     {
       "id": "ADR-10",
@@ -12560,7 +12561,8 @@
       "consequence": "A reimplementation that reuses Addr's lenient decode path for AccountAddress bytes (e.g. from a withdrawal map key) would incorrectly tolerate malformed reward-account bytes that the reference always rejects -> accepting an invalid withdrawal that should cause the transaction to be rejected.",
       "testVector": "0xE0 || <28-byte keyhash> must decode to AccountAddress Testnet (AccountId (KeyHashObj ...)). 0xE0 || <28-byte keyhash> || 0xFF (one trailing garbage byte) must be REJECTED — with NO protocol-version exception, unlike Addr.",
       "goldenData": "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:96-104,163-166",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/address/ADR-10.json"
     },
     {
       "id": "ADR-11",
@@ -12585,7 +12587,8 @@
       "testVector": "N/A (implementation-detail robustness property, not itself a wire format).",
       "goldenData": "cardano-ledger/libs/cardano-ledger-core/test/Test/Cardano/Ledger/AddressSpec.hs:130-135 (propSameAsOldDecompactAddr)",
       "severityNote": "INTEROP (implementation-robustness note)",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-11.json"
     },
     {
       "id": "ADR-12",
@@ -12610,7 +12613,8 @@
       "testVector": "All hex strings quoted above are exact expected outputs for the described Addr/AccountAddress values.",
       "goldenData": "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs (full file, both MockCrypto and ShelleyCrypto variants)",
       "severityNote": "INTEROP (reference data)",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/address/ADR-12.json"
     },
     {
       "id": "ADR-13",
@@ -12634,7 +12638,8 @@
       "consequence": "Wrong bytes rejected as valid or valid bytes rejected -> block/tx rejected, or acceptance of an address the reference node would refuse to relay/include.",
       "testVector": "See ADR-20's Address0 golden hex — the third byte pair after the outer 82 array-of-2 is d818 (tag 24) followed by 5846 (bytestring len 0x46=70). Malformed variant to reject: same bytes with d818 replaced by d819 (tag 25) — a decoder that accepts this is wrong. Ground truth: re-derive via cardano-ledger's own Test.Cardano.Chain.Common.Example.exampleAddress + decodeFull'.",
       "goldenData": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0 (and Address1-Address4)",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-13.json"
     },
     {
       "id": "ADR-14",
@@ -12689,7 +12694,8 @@
       "consequence": "Wrong network classification of a Byron address -> wrong stake/UTxO attribution, or generating addresses no wallet/explorer recognizes as mainnet.",
       "testVector": "Address0 (mainnet, no key 2) vs Address3 (testnet, NetworkTestnet 9973261, has key 2) golden files. Ground truth: Test.Cardano.Chain.Common.Example.exampleAddress / exampleAddress4 (testlib/Test/Cardano/Chain/Common/Example.hs:41-75).",
       "goldenData": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0, Address3",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/address/ADR-15.json"
     },
     {
       "id": "ADR-16",
@@ -12713,7 +12719,8 @@
       "consequence": "Testnet Byron addresses fail to decode, or decode with the wrong magic value -> wrong network attribution.",
       "testVector": "Address3's key-2 entry is 02 45 1a00982e0d: the map value is a CBOR bytestring (45) whose content is the bare canonical uint32(9973261) = 1a00982e0d — not the tagged-list 82 01 1a00982e0d form used by the standalone NetworkMagic codec. (9973261 = 0x00982E0D; the earlier catalogue value 0x0098414D is 9978189 and appears nowhere in the goldens.) Second vector: Address4 holds a1 02 45 1a00a98de7 — a testnet address with no HD payload, magic 0x00A98DE7 = 11111911. Ground truth: exampleAddress3 / exampleAddress4 (eras/byron/ledger/impl/testlib/Test/Cardano/Chain/Common/Example.hs:74,79), cross-checked byte-for-byte against the golden files.",
       "goldenData": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address3 (bytes 0x47-0x4D are the key-2 entry), Address4",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/address/ADR-16.json"
     },
     {
       "id": "ADR-17",
@@ -12740,7 +12747,8 @@
       "consequence": "Wrong Byron address root hash -> addresses that don't match reference wallets/explorers -> funds sent to an address nobody can spend from, or bootstrap-witness verification failure (chain divergence if produced in a block).",
       "testVector": "Address0 golden's addrRoot field = abeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7 (28 bytes). Ground truth: recompute by CBOR-encoding (ATVerKey, VerKeyASD <32-byte test key>, Attributes{aaVKDerivationPath=Nothing, aaNetworkMagic=NetworkMainOrStage}) canonically, SHA3-256, then Blake2b-224, and compare.",
       "goldenData": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/address/ADR-17.json"
     },
     {
       "id": "ADR-18",
@@ -12764,7 +12772,8 @@
       "consequence": "Wrong payment-credential identity for bootstrap-address UTxOs -> wrong stake/spending-authorization checks -> chain divergence if a reimplementation is used for validation.",
       "testVector": "Using Address0's addrRoot = abeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7, the corresponding Shelley KeyHash bytes (hex) must be byte-identical to this root hash.",
       "goldenData": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0 (root hash); no golden vector found specifically pairing it with a KeyHash value.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-18.json"
     },
     {
       "id": "ADR-19",
@@ -12794,7 +12803,8 @@
       "consequence": "Valid transactions with bootstrap-address outputs rejected, or invalid ones accepted, in whichever era's rule was mis-transcribed -> block-validation divergence. Because both checks are unconditional within their era, there is no protocol-version escape hatch to hide the mistake behind.",
       "testVector": "Four boundary cases, all decisive: - Shelley+: a BootstrapAddress whose HD-payload length plus unknown-attrs length totals exactly 64 must be ACCEPTED; exactly 65 must be REJECTED with OutputBootAddrAttrsTooBig. - Byron: a TxOut address with exactly 127 bytes of unknown attributes must be ACCEPTED; exactly 128 must be REJECTED with TxValidationUnknownAddressAttributes. The same two lengths on the *transaction's* own attributes give TxValidationUnknownAttributes (a different error constructor, same limit). - Scope discriminator: a bootstrap address with a 34-byte key-1 HD payload and 40 bytes of unknown attrs — accepted by Byron (40 < 128), rejected by Shelley+ (74 > 64). An implementation that counts only unknown attrs in the Shelley rule accepts it and diverges.",
       "goldenData": "NONE located in either pass; check eras/shelley/test-suite for OutputBootAddrAttrsTooBig and eras/byron/ledger/impl/test for TxValidationUnknownAddressAttributes coverage.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-19.json"
     },
     {
       "id": "ADR-20",
@@ -12812,7 +12822,8 @@
       "testVector": "Full hex above must decode to the structure shown; flipping any byte in the CRC field must be REJECTED (ADR-14); flipping the tag byte d818->d819 must be REJECTED (ADR-13).",
       "goldenData": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0 (also Address1-Address4, AddrSpendingData_VerKey, AddrSpendingData_Redeem, AddrType_R, AddrType_VK in the same directory)",
       "severityNote": "INTEROP (reference data, not itself a bug)",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/address/ADR-20.json"
     },
     {
       "id": "ADR-21",
@@ -12835,7 +12846,8 @@
       "consequence": "Either accepting an invalid address (if tag 1 is wrongly treated as valid) or crashing/misclassifying instead of cleanly rejecting.",
       "testVector": "An AddrSpendingData CBOR value tagged 1 (any payload) must be REJECTED. Ground truth: attempt decode via cardano-ledger's Test.Cardano.Chain.Common.Example types + decodeFull'.",
       "goldenData": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/AddrSpendingData_VerKey, AddrSpendingData_Redeem (positive vectors only; no golden \"tag 1 rejected\" vector found).",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-21.json"
     },
     {
       "id": "ADR-22",
@@ -12859,7 +12871,8 @@
       "consequence": "Wrong hash -> wrong TxId / wrong KeyHash / wrong ScriptHash -> every downstream reference to that hash breaks; chain divergence if used for validation.",
       "testVector": "Blake2b-224(\"\") = 836cc68931c2e4e3e838602eca1902591d216837bafddfe6f0c8cb07 (28 bytes, 56 hex digits); Blake2b-256(\"\") = 0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8 (32 bytes, 64 hex digits — the earlier catalogue value ended …12fe3a and was 63 digits, i.e. a hex digit short). Both recomputed with hashlib.blake2b(b\"\", digest_size=28/32). Ground truth: any standard Blake2b implementation / RFC 7693 test vectors. Note that these are unkeyed Blake2b with the digest length set to 28 or 32 — NOT a truncation of Blake2b-512, which gives different bytes.",
       "goldenData": "cardano-ledger/libs/cardano-ledger-binary/testlib/Test/Cardano/Ledger/Binary/Golden.hs, Plain/Golden.hs",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/address/ADR-22.json"
     },
     {
       "id": "ADR-23",
@@ -12883,7 +12896,8 @@
       "consequence": "Wrong hash-size assumption in a typed reimplementation -> either compile-time-impossible-to-represent values, or runtime truncation/padding bugs.",
       "testVector": "N/A (structural).",
       "goldenData": "NONE specifically enumerated; see general golden infra above.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-23.json"
     },
     {
       "id": "ADR-24",
@@ -12907,7 +12921,8 @@
       "consequence": "Every SafeHash-derived value (TxId, DataHash, TxAuxDataHash, ScriptIntegrityHash, AnchorDataHash...) computed by the reimplementation is wrong -> wrong hash, chain divergence.",
       "testVector": "Given any known TxBody CBOR bytes and its known reference TxId, Blake2b-256(rawTxBodyBytes) with NO prefix must equal the TxId. See ADR-25's test vector guidance.",
       "goldenData": "cardano-ledger/eras/alonzo/impl/golden/tx.cbor, translations.cbor; per-era golden/ directories under each eras/*/impl/.",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/address/ADR-24.json"
     },
     {
       "id": "ADR-25",
@@ -12961,7 +12976,8 @@
       "consequence": "Wrong KeyHash -> wrong payment/staking credential -> wrong UTxO/stake attribution.",
       "testVector": "Any known Ed25519 pubkey + its known KeyHash (many available from mainnet block data / cardano-cli key-hash output). Ground truth: Blake2b-224(raw_32_byte_pubkey).",
       "goldenData": "NONE specifically located in this pass; cross-reference cardano-cli address/key golden tests (out of scope here).",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/address/ADR-26.json"
     },
     {
       "id": "ADR-27",
@@ -12985,7 +13001,8 @@
       "consequence": "Wrong script-integrity hash -> Plutus transaction rejected as invalid (script data hash mismatch) even though scripts/redeemers/cost models are otherwise correct.",
       "testVector": "Construct a ScriptIntegrity with m (redeemers) present, d (datums) EMPTY, l (language views) present — the datum contribution to the hash preimage must be the empty string, verified by comparing the resulting hash against one computed with d omitted from the concatenation entirely (they must be identical) versus one computed with d CBOR-encoded-empty appended (must differ).",
       "goldenData": "cardano-ledger/eras/alonzo/impl/golden/tx.cbor (contains a Plutus tx exercising ScriptIntegrityHash — not confirmed whether it has an empty datum set specifically).",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-27.json"
     },
     {
       "id": "ADR-28",
@@ -13009,7 +13026,8 @@
       "consequence": "All historical PlutusV1 transactions fail to re-validate under a from-scratch reimplementation -> chain-sync failure or incorrect rejection of historically-valid blocks.",
       "testVector": "Compute ScriptIntegrityHash for a transaction using only PlutusV1 scripts both (a) the buggy double-bagged/indefinite-length way and (b) the \"obviously correct\" way — (a) must match the real on-chain hash, (b) must NOT. Ground truth: any real mainnet PlutusV1 transaction's script_data_hash field, cross-checked via cardano-cli or a DB-sync record.",
       "goldenData": "NONE specifically located for this exact case in this pass; likely present in cardano-ledger/eras/alonzo/impl/test-suite PParams/cost-model tests — worth follow-up.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-28.json"
     },
     {
       "id": "ADR-29",
@@ -13033,7 +13051,8 @@
       "consequence": "Governance-anchor hash validation mismatches are a metadata-integrity check only (not consensus-breaking on their own beyond whatever downstream governance rules key off it), but a wrong decode path pre/post PV-12 could reject valid governance actions.",
       "testVector": "N/A generically (content-dependent). The version-12 decoder swap is now settled: both branches are a fixed 2-element record over the same components and accept the same inputs (ADR-55), so no version-gated Anchor dispatch is needed in a reimplementation.",
       "goldenData": "NONE located in this pass for Anchor/AnchorData specifically.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-29.json"
     },
     {
       "id": "ADR-30",
@@ -13063,7 +13082,8 @@
       "consequence": "Rejecting historically-valid blocks (chain-sync failure) or accepting invalid ones post-hard-fork (validation-rule divergence).",
       "testVector": "A PoolMetadata with a 40-byte pmHash in a registration certificate at PV 4.0 exactly (pv > (4,0) is false, since > not >=) must be ACCEPTED; the same certificate at PV 4.1 or PV 5.0 must be REJECTED with PoolMedataHashTooBig.",
       "goldenData": "NONE located specifically; check eras/shelley/test-suite POOL rule property tests.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-30.json"
     },
     {
       "id": "ADR-31",
@@ -13087,7 +13107,8 @@
       "consequence": "Shelley-era transactions spending Byron-era-originated UTxOs fail to resolve their inputs -> chain-sync/validation failure at exactly the hard-fork boundary and shortly after.",
       "testVector": "Any known Byron TxId (32 bytes) referenced as a TxIn in an early Shelley-era transaction must appear byte-identical in both eras' representations. Construction check: Blake2b-256(<original CBOR bytes of a Byron Tx>) with no prefix and no SHA3 step must equal that TxId.",
       "goldenData": "cardano-ledger/eras/alonzo/impl/golden/translations.cbor and cardano-ledger/eras/conway/impl/golden/translations.cbor. The previously cited eras/shelley/impl/golden/translations.cbor does not exist — eras/shelley/impl/golden/ contains only pparams-update.json, pparams.json and tx.cbor; only the Alonzo and Conway golden directories carry a translations.cbor. Neither of the two that do exist was confirmed to cover this Byron->Shelley TxId case specifically.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-31.json"
     },
     {
       "id": "ADR-32",
@@ -13111,7 +13132,8 @@
       "consequence": "Divergent mempool/set/map behavior for a reimplementation compared to the reference node in edge cases involving non-canonically-encoded but semantically-identical transactions.",
       "testVector": "N/A (semantic property, not a wire-format test).",
       "goldenData": "NONE.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-32.json"
     },
     {
       "id": "ADR-33",
@@ -13166,7 +13188,8 @@
       "consequence": "Incompatible key file format -> operator-facing tooling (key generation, key rotation, cold-key management) breaks interop with reference cardano-cli.",
       "testVector": "cardano-base/cardano-crypto-tests/src/Test/Crypto/Regressions.hs:29-33 — 33 zero bytes must be REJECTED as an Ed25519 VerKey deserialization (32-byte exact-length check): haskell testCase \"Ed25519 sign key deserialization fails on 33 NUL bytes\" $ do let actual = rawDeserialiseVerKeyDSIGN @Ed25519DSIGN . BS.replicate 33 $ 0 assertEqual \"\" Nothing actual",
       "goldenData": "cardano-base/cardano-crypto-tests/src/Test/Crypto/Regressions.hs:29-33 (regression test, real negative test vector)",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-34.json"
     },
     {
       "id": "ADR-35",
@@ -13202,7 +13225,8 @@
       "consequence": "Implementing draft-13, or sizing the proof field at 128 bytes, makes block-header parsing consume the wrong byte count and makes leader-election verification fail on every block — total inability to follow the chain. Implementing an era-gated selector additionally risks switching algorithms at an era boundary where the reference does not.",
       "testVector": "Real golden VRF vectors exist with the SAME sk/pk pair for both drafts, so the pair is directly discriminating — cardano-base/cardano-crypto-tests/test_vectors/vrf_ver03_standard_10 vs vrf_ver13_standard_10: # draft03 (the chain's algorithm): sk=9d61b19d…cae7f60, pk=d75a9801…707511a pi (160 hex chars = 80 bytes): b6b4699f…560f55edc256a787afe701677c0f602900 beta (128 hex chars = 64 bytes): 5b49b554…cc # draft13 batchcompat (same sk/pk, different algorithm — must NOT be used): pi (256 hex chars = 128 bytes): 7d9c633f…5860afcafa73589b023d14311c331a9ad15ff2fb37831e00f0acaa6d73bc9997b06501 beta (128 hex chars = 64 bytes): 9d574bf9…c54 A conformant implementation must reproduce the draft-03 pi and beta from the shared sk/pk, and must REJECT the draft-13 pi as a chain proof (wrong length, wrong construction). Loaded by cardano-base/cardano-crypto-tests/src/Test/Crypto/VRF.hs:72-173; all 14 files (vrf_ver03_generated_{1-4}, vrf_ver03_standard_{10,11,12} and the vrf_ver13_* equivalents) are directly usable ground truth. standard_10's contents were re-read and match the quoted sk/pk/pi/beta.",
       "goldenData": "cardano-base/cardano-crypto-tests/test_vectors/vrf_ver03_* and vrf_ver13_* (14 files, all present) — concrete hex vectors, directly portable to a Java test suite.",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/address/ADR-35.json"
     },
     {
       "id": "ADR-36",
@@ -13226,7 +13250,8 @@
       "consequence": "Every derived KES public key at every non-leaf tree level is wrong -> cannot verify any block signed with an evolved KES key -> total consensus break for block-header verification.",
       "testVector": "Given two known 32-byte KES leaf VerKeys a and b (Blake2b-256-sized, since SizeVerKeyKES (SumKES h d) = SizeHash h), the parent VerKey must equal Blake2b_256(a <> b) exactly, with a first — order matters (left child first, not sorted/canonicalized).",
       "goldenData": "cardano-base/cardano-crypto-tests KES property tests (general coverage; no specific golden hex vector for hashPairOfVKeys located in this pass).",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/address/ADR-36.json"
     },
     {
       "id": "ADR-37",
@@ -13272,7 +13297,8 @@
       "consequence": "A wrong KES signature length makes block-header parsing consume the wrong byte count — every subsequent field is misaligned and no block validates. Total inability to follow the chain.",
       "testVector": "A mainnet block header's SigKES field must be exactly 448 bytes and its VerKeyKES exactly 32; an operational certificate's KES verification key is likewise 32 bytes. A Sum6KES sign key serialises to 608 bytes. Structural check for the compact variants, should they ever be needed: SizeSigKES (CompactSum6KES Ed25519DSIGN Blake2b_256) = 96 + 32·6 = 288, and CompactSum7 = 96 + 32·7 = 320 — 256/288 must NOT be produced. All four variants are exercised in cardano-base/cardano-crypto-tests/src/Bench/Crypto/KES.hs:46-49, which is where the sizes can be asserted directly.",
       "goldenData": "NONE with concrete hex located in either pass; cardano-base/cardano-crypto-tests has property-based (not golden-hex) KES coverage. The size type families above are themselves the specification.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-37.json"
     },
     {
       "id": "ADR-38",
@@ -16306,7 +16332,8 @@
       "consequence": "all KES signatures fail ⇒ every block rejected.",
       "testVector": "the layout is confirmed by the four TPraos-era goldens: Header_Shelley, _Allegra, _Mary and _Alonzo each carry a Sum6KES signature that verifies over their own 544-byte body under the golden hot_vkey at evolution index t = 0 — and only at t = 0. Flipping one bit of protocol_version breaks verification, which also demonstrates PRA-27. For the recursion, t = 40 at Sum6: top-level T = 32, so recurse right with t = 8; Sum5 T = 16, recurse left with t = 8; Sum4 T = 8, recurse right with t = 0; … — use a generated key for that path, since no committed golden exercises t > 0.",
       "goldenData": "ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_{Shelley,Allegra,Mary,Alonzo} — valid Sum6KES signatures at t = 0; these are the positive vectors. The Praos-era goldens Header_{Babbage,Conway,Dijkstra} are serialisation fixtures only: their 448-byte KES signatures verify at no t in [0,64) over their own 397-byte bodies. Their six-level vkey hash chain is internally consistent and their leaf key (cc6a5ab5…30ac16) is the same as the TPraos goldens', but the innermost Ed25519 signature does not verify. Use them for layout, and generate positive Praos vectors with gen-header (ol/ouroboros-consensus-cardano/src/unstable-cardano-tools/Cardano/Tools/Headers.hs:64-74). ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-25.json"
     },
     {
       "id": "PRA-26",
@@ -16335,7 +16362,8 @@
       "consequence": "all KES verifications fail.",
       "testVector": "vk_0 = blake2b256(\"a\"), vk_1 = blake2b256(\"b\") ⇒ parent vkey = 43145816c4f1efa1c8bda6dc342028e63cec088c591dfebac0ef70b4825b3c71 (same 64-byte-concat-then-hash construction as ⭒, PRA-12), and hashVerKeyKES of that parent = blake2b256(43145816…3c71).",
       "goldenData": "NONE. ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-26.json"
     },
     {
       "id": "PRA-27",
@@ -16363,7 +16391,8 @@
       "consequence": "all KES signatures fail; or, subtly, a header whose declared version differs from the ledger's is accepted/rejected inconsistently.",
       "testVector": "Header_Babbage golden (849-byte header = 82 ‖ body ‖ 59 01c0 ‖ 448-byte sig): the KES-signed bytes are the 397-byte slice hdr[1 : 849-451], starting 8a 03 09 5820 bb30a4…. For Header_Shelley (996-byte header) the signed slice is 544 bytes, starting 8f 03 09 5820 bb30a4…. Both signatures are the trailing 448 bytes (59 01c0 length prefix immediately before them).",
       "goldenData": "ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_*. ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-27.json"
     },
     {
       "id": "PRA-28",
@@ -16403,7 +16432,8 @@
       "consequence": "cannot decode headers at all for one era family.",
       "testVector": "committed goldens (era-index prefixed, tag-24 wrapped): Header_Shelley = 8201 d818 5903e4 82 8f 03 09 5820 bb30a4… (996-byte header, 8f = 15 elements); Header_Babbage = 8205 d818 590351 82 8a 03 09 5820 bb30a4… (849-byte header, 8a = 10 elements).",
       "goldenData": "ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_{Shelley,Allegra,Mary,Alonzo,Babbage,Conway,Dijkstra} and .../Block_*. ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-28.json"
     },
     {
       "id": "PRA-29",
@@ -16438,7 +16468,8 @@
       "consequence": "every prev_hash mismatches ⇒ chain cannot be built; also wrong nonces (PRA-17).",
       "testVector": "(derived from committed goldens; strip the 7-byte 82 xx d8 18 59 LL LL envelope) - Header_Shelley header bytes (996 B) ⇒ bhHash = b12449231a06beffb390be14922317f85b91714771d04b3ff0c8dcb8b7af8c0c - Header_Babbage header bytes (849 B) ⇒ headerHash = e03813e4a83ce447580aba038b54ccc3cabb2c3023924cd74dfd348e299b8e79 Ground truth: blake2b256 of the raw slice; verify in GHCi with bhHash <$> decodeFullAnnotator … .",
       "goldenData": "ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_* and (for a different fixture header) ol/ouroboros-consensus-cardano/golden/shelley/disk/HeaderHash. ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-29.json"
     },
     {
       "id": "PRA-30",
@@ -16461,7 +16492,8 @@
       "consequence": "chain divergence at the next epoch boundary.",
       "testVector": "HashHeader bb30a42c1e62f0afda5f0a4e8a562f7a13a24cea00ee81917b86b89e801314aa ⇒ Nonce bb30a42c1e62f0afda5f0a4e8a562f7a13a24cea00ee81917b86b89e801314aa (CBOR 8201 5820 bb30a4…14aa).",
       "goldenData": "NONE. ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-30.json"
     },
     {
       "id": "PRA-31",
@@ -16500,7 +16532,8 @@
       "consequence": "valid header rejected (chain stalls) or an obsolete node keeps syncing.",
       "testVector": "maxMajorProtVer = 10. Babbage/Conway header declaring protocol_version = [99, 0] while the ledger view says [9, 0] ⇒ accepted by the envelope check. The same header in Alonzo (TPraos) ⇒ ObsoleteNode 99 10.",
       "goldenData": "NONE. ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-31.json"
     },
     {
       "id": "PRA-32",
@@ -16523,7 +16556,8 @@
       "consequence": "valid header rejected / invalid header accepted; different error surfaced to peers.",
       "testVector": "maxBHSize = 1100, maxBBSize = 90112. The golden Header_Shelley (996 bytes) passes; with maxBHSize = 995 it must fail with HeaderSizeTooLarge 996 995.",
       "goldenData": "ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_*. ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-32.json"
     },
     {
       "id": "PRA-33",
@@ -16551,7 +16585,8 @@
       "consequence": "valid block rejected / invalid block accepted.",
       "testVector": "the committed Block_* goldens are negative vectors for this rule, not positive ones. Every era's golden declares block_body_size = 2345 (19 0929) regardless of what its body actually is: Block_Babbage's body measures 2985 bytes (2037 + 779 + 168 + 1, the last being the one-byte empty invalid-tx set 80) and Block_Shelley's measures 1520 bytes (945 + 546 + 29). Both would fail WrongBlockBodySizeBBODY. So assert WrongBlockBodySizeBBODY (Mismatch {supplied = 2985, expected = 2345}) on Block_Babbage and (Mismatch 1520 2345) on Block_Shelley. For a *positive* vector, patch the header's size field to 19 0ba9 (2985) / 19 05f0 (1520) and re-sign. The segmentation itself is right: the same split reproduces the header's body hash exactly (PRA-34), so only the size field is a fixture constant.",
       "goldenData": "ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Block_* — usable only as negative vectors for this rule, per the measurements above. ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-33.json"
     },
     {
       "id": "PRA-34",
@@ -16579,7 +16614,8 @@
       "consequence": "every block fails InvalidBodyHashBBODY.",
       "testVector": "empty block body (no txs), Shelley: bodies = 80, wits = 80, md = a0 ⇒ h(80), h(80), h(a0) concatenated (96 bytes) then hashed. The committed goldens are positive vectors for *this* rule (unlike PRA-33): splitting Block_Babbage's body into the four segments 2037 / 779 / 168 / 1 bytes and hashing H(H(bodies) ‖ H(wits) ‖ H(aux) ‖ H(invalid)) gives 5e9f89d8…29c1, exactly the block_body_hash in its header; Block_Shelley's three segments 945 / 546 / 29 give c6be5b19…0ff9, likewise exactly its header field. Hashing the raw concatenation of the segments instead does not match — that is the discriminating check.",
       "goldenData": "ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Block_* (body *hashes* verified against the headers; note their block_body_size fields do not match — PRA-33). ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-34.json"
     },
     {
       "id": "PRA-35",
@@ -16608,7 +16644,8 @@
       "consequence": "conformance/error-code mismatch; no chain divergence by itself.",
       "testVector": "a Babbage header with both a bad opcert counter and a bad leader value must return CounterTooSmallOCERT, not VRFLeaderValueTooBig. The equivalent Alonzo header returns the VRF failure.",
       "goldenData": "ol/ouroboros-consensus-protocol/src/unstable-protocol-testlib/Test/Ouroboros/Consensus/Protocol/Praos/Header.hs:240-260 (expectedError maps each mutation to the exact expected constructor). ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-35.json"
     },
     {
       "id": "PRA-36",
@@ -16631,7 +16668,8 @@
       "consequence": "a Praos block is rejected as NotActiveSlotOVERLAY, or a BFT slot is treated as a Praos slot ⇒ chain divergence during the Shelley decentralisation period.",
       "testVector": "(firstSlotNo = 0) - d = 1 ⇒ every slot is an overlay slot (mainnet's Shelley launch value). - d = 1/10 ⇒ overlay slots in [0..30] are exactly {0, 10, 20, 30}. - d = 7/10 ⇒ overlay slots in [0..30] are exactly {0,1,2,4,5,7,8,10,11,12,14,15,17,18,20,21,22,24,25,27,28,30}. - Float discriminator: d = 7/100, slot = 99. Exact: ceil(99*7/100) = ceil(6.93) = 7, ceil(100*7/100) = ceil(7) = 7, 7 < 7 is false ⇒ *not* an overlay slot. IEEE-754 double: 99*0.07 = 6.930000000000001 (ceil 7), 100*0.07 = 7.000000000000001 (ceil 8), 7 < 8 is true ⇒ *is* an overlay slot. Wrong answer. (Other d = n/100 failures at: 14/100 s=49, 17/100 s=299, 28/100 s=24, 55/100 s=99, 56/100 s=24, 68/100 s=74.) Ground truth: overlaySlots (SlotNo 0) (unsafeBoundRational (7%100)) (EpochSize 200) (cl/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Overlay.hs:352-359).",
       "goldenData": "NONE. ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-36.json"
     },
     {
       "id": "PRA-37",
@@ -16654,7 +16692,8 @@
       "consequence": "NotActiveSlotOVERLAY / WrongGenesisColdKeyOVERLAY on valid historical Shelley blocks — a from-genesis sync stalls in epoch 208–235.",
       "testVector": "mainnet-shaped: f = 1/20 ⇒ ascInv = 20; d = 1, 7 genesis keys, firstSlotNo = 0. Slot 0 ⇒ position 0 ⇒ active, idx 0. Slot 19 ⇒ position 19 ⇒ NonActiveSlot. Slot 20 ⇒ position 20 ⇒ active, idx 1. Slot 140 ⇒ position 140 ⇒ active, idx 7 mod 7 = 0.",
       "goldenData": "NONE. ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-37.json"
     },
     {
       "id": "PRA-38",
@@ -16689,7 +16728,8 @@
       "consequence": "valid Babbage+ blocks rejected as NotActiveSlotOVERLAY.",
       "testVector": "any Babbage header in a slot that would be an overlay slot under d = 1 must validate purely on the leader threshold.",
       "goldenData": "NONE. ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-38.json"
     },
     {
       "id": "PRA-39",
@@ -16712,7 +16752,8 @@
       "consequence": "header validation stalls (OutsideForecastRange) or validates headers against a ledger view that is not yet determined.",
       "testVector": "mainnet (k = 2160, f = 1/20, W = 129600), tip slot at = 1000. for = 1000 ⇒ current view; for = 130599 ⇒ ok (1000+1+129600 = 130601 > 130599); for = 130600 ⇒ ok; for = 130601 ⇒ OutsideForecastRange.",
       "goldenData": "NONE. ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-39.json"
     },
     {
       "id": "PRA-40",
@@ -16742,7 +16783,8 @@
       "testVector": "maxKESEvolutions = 62, opcert start = 100 ⇒ kesEndPeriod = 162; kesStatus at cur = 161 ⇒ InKESRange 61; at cur = 162 ⇒ AfterKESEnd.",
       "goldenData": "NONE. ---",
       "severityNote": "COSMETIC (forging only)",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-40.json"
     },
     {
       "id": "PRA-41",
@@ -16771,7 +16813,8 @@
       "consequence": "invalid block accepted.",
       "testVector": "take the golden Header_Babbage, replace the opcert sigma with random bytes: verifyHeaderIntegrity still returns True, doValidateKESSignature returns InvalidSignatureOCERT.",
       "goldenData": "ol/ouroboros-consensus-cardano/test/shelley-test/Test/Consensus/Shelley/Serialisation.hs:107-128. ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-41.json"
     },
     {
       "id": "PRA-42",
@@ -16799,7 +16842,8 @@
       "consequence": "every leader check from epoch 208 onwards is computed against the wrong epoch nonce ⇒ total divergence.",
       "testVector": "(verified in-repo) blake2b256 of the 2486 bytes of cn/configuration/cardano/mainnet-shelley-genesis.json = 1a3be38bcbb7911969283716ad7aa550250226b76a61fc51cc9a9a35d9276d81, which is exactly the \"ShelleyGenesisHash\" value in cn/configuration/cardano/mainnet-config.json:28. Hence the mainnet initial nonce is Nonce 1a3be38bcbb7911969283716ad7aa550250226b76a61fc51cc9a9a35d9276d81 (CBOR 8201 5820 1a3be38b…6d81).",
       "goldenData": "cn/configuration/cardano/mainnet-shelley-genesis.json + cn/configuration/cardano/mainnet-config.json:28. That genesis file also fixes the mainnet constants used throughout this document: activeSlotsCoeff = 0.05 (parsed as the exact 1 % 20), securityParam = 2160, epochLength = 432000, slotsPerKESPeriod = 129600, maxKESEvolutions = 62, maxBlockHeaderSize = 1100, decentralisationParam = 1, extraEntropy = NeutralNonce. ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-42.json"
     },
     {
       "id": "PRA-43",
@@ -16838,7 +16882,8 @@
       "consequence": "cannot load/store snapshots; no consensus impact by itself.",
       "testVector": "golden ChainDepState_Babbage tail decodes as 82 00 (version 0) 88 (8 fields) 8201 01 (lastSlot = At 1) a2 581c a646…520a 02 581c e0a7…2541 01 (counters) 8201 5820 12dd…3a60 (evolving) 8201 5820 12dd…3a60 (candidate) 81 00 (epoch = Neutral) 81 00 (previousEpoch = Neutral) 8201 5820 12dd…3a60 (lab) 8201 5820 12dd…3a60 (lastEpochBlock).",
       "goldenData": "ol/ouroboros-consensus-cardano/golden/cardano/disk/ChainDepState_{Shelley,Babbage,Conway,Dijkstra,…} and ol/ouroboros-consensus-cardano/golden/shelley/disk/ChainDepState. ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-43.json"
     },
     {
       "id": "PRA-44",
@@ -16867,7 +16912,8 @@
       "consequence": "chain divergence near the threshold.",
       "testVector": "sigma = 1/3 ⇒ fromRational sigma = MkFixed 3333333333333333333333333333333333 (floor, 34 threes), not …334 (round-half-up). With f = 1/20, c = MkFixed (-512932943875505334261962382072846): x = MkFixed 170977647958501778087320794024282. (An earlier revision of this entry said …283, one ulp too high. |c| * (10^34 - 1) / 3 / 10^34 is …281.999…; the floor of the negative product is -…282, and the negation is …282.) Because |c| / 3 is exact here, floor and truncate happen to agree on this input, so it does not by itself discriminate PRA-03's rounding direction; add sigma = 1/7, where floor gives ceil(|c|/7) and truncation gives floor(|c|/7).",
       "goldenData": "NONE. ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-44.json"
     },
     {
       "id": "PRA-45",
@@ -16890,7 +16936,8 @@
       "consequence": "wrong initial epoch nonce on a fresh chain.",
       "testVector": "epoch size 100. isNewEpoch Origin (SlotNo 99) = False; isNewEpoch Origin (SlotNo 100) = True; isNewEpoch (NotOrigin 100) (SlotNo 199) = False.",
       "goldenData": "NONE. ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-45.json"
     },
     {
       "id": "PRA-46",
@@ -16919,7 +16966,8 @@
       "consequence": "invalid block accepted (arbitrary leader value).",
       "testVector": "take a valid Babbage header, replace the 64-byte vrf_result[0] with a value that passes the leader check, leave the proof intact ⇒ must fail with VRFKeyBadProof.",
       "goldenData": "NONE (the Header.hs mutation set does not include this mutation — worth adding). ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-46.json"
     },
     {
       "id": "PRA-47",
@@ -16955,7 +17003,8 @@
       "testVector": "two Babbage headers, same block number, different issuers, VRF outputs 00… and 01… ⇒ the 00… header wins. Two Alonzo headers with equal bheaderEta but different bheaderL ⇒ the comparison must use bheaderL.",
       "goldenData": "ol/ouroboros-consensus-protocol/test/protocol-test/Test/Consensus/Protocol/Praos/SelectView.hs. ---",
       "severityNote": "CONSENSUS-CRITICAL (chain selection, not header validity)",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-47.json"
     },
     {
       "id": "PRA-48",
@@ -17011,7 +17060,8 @@
       "consequence": "chain divergence one epoch later (wrong nonce freeze), a differing nesRu and differing frozen reward inputs (wrong RUPD start), differing transaction validity (wrong MIR deadline), or a stalled header pipeline (wrong forecast range) — depending on which consumer got the wrong constant.",
       "testVector": "mainnet (k = 2160, f = 1/20, epoch length 432000, epoch 208 first slot S = 4492800). All four deadlines must come out differently: candidate nonce last updated at S + 302399 = 4795199 (Shelley–Babbage) or S + 259199 = 4751999 (Conway+); first RUPD pulse at S + 172801 = 4665601 in every era, forced completion from S + 345601 = 4838401; last valid MIR slot S + 302399 = 4795199; forecast upper bound (exclusive) tip + 1 + 129600.",
       "goldenData": "NONE. ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-48.json"
     },
     {
       "id": "PRA-49",
@@ -17041,7 +17091,8 @@
       "consequence": "differing failure lists for the same bad header; no chain divergence by itself, but conformance and peer-facing error reporting mismatch (compare PRA-35, which is the ordering half of the same problem).",
       "testVector": "an Alonzo header from an unregistered issuer that *also* has a body size exceeding the declared one ⇒ TPraos reports both NoCounterForKeyHashOCERT and the second failure. The equivalent Babbage header reports NoCounterForKeyHashOCERT alone.",
       "goldenData": "NONE (the Header.hs mutation set has no unknown-issuer mutation). ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-49.json"
     },
     {
       "id": "PRA-50",
@@ -17064,7 +17115,8 @@
       "consequence": "chain-dep-state serialisation mismatch and failed snapshot comparison; no consensus impact — unless it is wrongly *read*, which would diverge the epoch nonce.",
       "testVector": "tick a PraosState across an epoch boundary twice. After the second boundary, praosStatePreviousEpochNonce must equal the epoch nonce computed at the *first* boundary, and praosStateEpochNonce must equal candidate ⭒ lastEpochBlockNonce with no third operand.",
       "goldenData": "ol/ouroboros-consensus-cardano/golden/cardano/disk/ChainDepState_{Babbage,Conway,Dijkstra} (the field is the sixth of the eight, 81 00 in those fixtures — see PRA-43's decode). ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-50.json"
     },
     {
       "id": "PRA-51",
@@ -17100,7 +17152,8 @@
       "consequence": "on an f = 1 conformance network, every block from a zero-stake pool is accepted by one implementation and rejected by the other.",
       "testVector": "f = 1. Pool P with one registered delegator holding Coin 0, and pool Q with no delegator record. P must be in nesPd with individualPoolStake = 0 and its headers must validate (sigma = 0, leader check True); Q must be absent and its headers must fail VRFKeyUnknown. With f = 1/20 both pools' headers fail the leader check instead (PRA-06).",
       "goldenData": "cl/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:130-136 (testVRFCheckWithActiveSlotCoeffOne) covers the f = 1 half only. ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-51.json"
     },
     {
       "id": "PRA-52",
@@ -17125,7 +17178,8 @@
       "testVector": "certNat = certNatMax = 2^256 ⇒ recip_q = MkFixed (2^256 * 10^34) and the result is ABOVE (not leader) at iteration 1 for any sigma. Reaching it requires bypassing assertBoundedNatural.",
       "goldenData": "NONE. --- | What | Path | |---|---| | Era-tagged header CBOR, all 7 Shelley-based eras | ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_* (KES signatures valid only in the four TPraos-era files, and only at t = 0 — PRA-25) | | Full blocks (body hash cross-check; the size field is a fixture constant) | ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Block_* (PRA-34 positive, PRA-33 negative) | | ChainDepState / PraosState / TPraosState CBOR (nonces, opcert counters) | ol/ouroboros-consensus-cardano/golden/cardano/disk/ChainDepState_*, ol/ouroboros-consensus-cardano/golden/shelley/disk/ChainDepState | | Header hash + AnnTip | ol/ouroboros-consensus-cardano/golden/{shelley,cardano}/disk/{HeaderHash,AnnTip}* | | Mutated-header generator + expected error map (Praos only) | ol/ouroboros-consensus-protocol/src/unstable-protocol-testlib/Test/Ouroboros/Consensus/Protocol/Praos/Header.hs, driver ol/ouroboros-consensus-cardano/src/unstable-cardano-tools/Cardano/Tools/Headers.hs (gen-header --generate N emits JSON with hex CBOR headers + all signing keys) | | Header CDDL (per era) | cl/eras/{shelley,allegra,mary,alonzo,babbage,conway,dijkstra}/impl/cddl/data/*.cddl | | Leader-check property/unit tests | cl/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:130-219, cl/libs/non-integral/test/Tests/Cardano/Ledger/NonIntegral.hs | | Chain-order / tiebreaker tests | ol/ouroboros-consensus-protocol/test/protocol-test/Test/Consensus/Protocol/Praos/SelectView.hs | Gap: there is no committed golden for unActiveSlotLog, for mkSeed/mkInputVRF, for ⭒, for the \"L\"/\"N\" range extension, or for a leader-check boundary value. Those are exactly the places a reimplementation is most likely to be silently wrong, so they should be the first vectors generated from GHCi and committed to the Java project. Add an opcert with non-zero n and period to that list (PRA-20). Golden data that is not what it looks like (verified byte by byte, 2026-09-03; do not reach for these without reading the corresponding finding first): | Golden | What it actually is | |---|---| | Header_{Babbage,Conway,Dijkstra} | serialisation fixtures. Their 448-byte KES signatures verify at no evolution index t ∈ [0,64) over their own bodies, although the vkey hash chain is consistent. Only Header_{Shelley,Allegra,Mary,Alonzo} carry signatures that verify, and only at t = 0. (PRA-25) | | Block_*, block_body_size | every era declares 2345, while the bodies measure 2985 (Babbage) and 1520 (Shelley) bytes. Negative vectors for PRA-33. The body *hashes* over the same segmentation match the headers exactly, so PRA-34 is fully confirmed by them. | | Header_* opcert | n = 0, period = 0, so all sixteen integer bytes of the signable preimage are zero and a little-endian implementation verifies it too. Cannot discriminate byte order. (PRA-20) |",
       "severityNote": "COSMETIC (unreachable by construction)",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-52.json"
     },
     {
       "id": "SEL-01",

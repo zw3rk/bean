@@ -1,0 +1,99 @@
+{
+  "id": "PRA-27",
+  "title": "The KES-signed bytes are the header body's CBOR at the protocol major version declared inside that same header",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos BHBody and Praos HeaderBody"
+  },
+  "relatedFindings": [
+    "PRA-25",
+    "PRA-28",
+    "PRA-29",
+    "PRA-31",
+    "PRA-41"
+  ],
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_{Shelley,Babbage}. The slice boundaries below were obtained by CBOR-decoding the goldens and recording the byte offsets; the Shelley slice was then confirmed to be the message the golden KES signature verifies over (PRA-25).",
+    "verifiedAt": "2026-09-03"
+  },
+  "behaviour": {
+    "signable": "getSignableRepresentation hb = serialize' (pvMajor (hbProtVer hb)) hb",
+    "selfReference": "the encoder version comes from the header's OWN protocol_version field, so changing that field changes the signable bytes twice over: the field is part of the encoding, and the encoder version changes with it",
+    "construction": "the same version drives mkMemoized when a header is built locally (Praos/BlockHeader.hs:160)",
+    "receivedHeaders": "for a received header the KES signature must be checked over the BODY SUB-SLICE OF THE RECEIVED BYTES, never over a re-encoding (PRA-29)"
+  },
+  "cases": [
+    {
+      "name": "shelley-golden-signed-slice",
+      "given": {
+        "file": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_Shelley",
+        "fileLength": 1003,
+        "envelope": "8201 d818 5903e4 — 7 bytes: [eraIndex 1, tag 24, byte string of length 996]",
+        "headerLength": 996
+      },
+      "expect": {
+        "signedSliceOffset": 1,
+        "signedSliceLength": 544,
+        "signedSliceStartsWith": "8f03095820bb30a4",
+        "signedSliceMeaning": "8f = CBOR array of 15 elements — the flat TPraos body",
+        "kesSignatureOffset": 545,
+        "kesSignatureLengthPrefix": "5901c0",
+        "kesSignatureLength": 448,
+        "declaredProtocolVersion": [
+          2,
+          0
+        ]
+      },
+      "discriminates": "The exact slice. Signing the whole header, or the header minus the signature but including the outer array header 0x82, or a canonical re-encoding of the decoded body, all fail. Verified: this 544-byte slice is the message the golden 448-byte KES signature verifies over at t = 0."
+    },
+    {
+      "name": "babbage-golden-signed-slice",
+      "given": {
+        "file": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_Babbage",
+        "fileLength": 856,
+        "envelope": "8205 d818 590351 — 7 bytes",
+        "headerLength": 849
+      },
+      "expect": {
+        "signedSliceOffset": 1,
+        "signedSliceLength": 397,
+        "signedSliceStartsWith": "8a03095820bb30a4",
+        "signedSliceMeaning": "8a = CBOR array of 10 elements — the nested Praos body",
+        "kesSignatureOffset": 398,
+        "kesSignatureLengthPrefix": "5901c0",
+        "kesSignatureLength": 448,
+        "declaredProtocolVersion": [
+          2,
+          0
+        ],
+        "signatureVerifies": false,
+        "signatureVerifiesNote": "this golden's KES signature verifies at no t — see PRA-25. Use it for the slice geometry only."
+      },
+      "discriminates": "The Praos slice is 147 bytes shorter for the same fields, because the opcert and protver are nested arrays rather than spliced-in groups (PRA-28). An implementation with one slicing rule for both families signs the wrong bytes in one of them."
+    },
+    {
+      "name": "changing-protocol-version-changes-the-signable-bytes",
+      "given": {
+        "mutation": "flip one bit of the header body's protocol_version field"
+      },
+      "expect": {
+        "kesSignatureVerifies": false,
+        "reason": "the field is inside the signed body AND selects the encoder version"
+      },
+      "discriminates": "Verifying against a fixed encoder version (say, always the current era's) passes for headers that declare that version and fails for every other, which in practice means every header during a hard-fork transition."
+    }
+  ],
+  "status": "VERIFIED"
+}

@@ -1,0 +1,72 @@
+{
+  "id": "PRA-26",
+  "title": "A SumKES verification key is blake2b256(vk_0 || vk_1); hashVerKeyKES hashes it again",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos and Praos"
+  },
+  "relatedFindings": [
+    "PRA-12",
+    "PRA-20",
+    "PRA-25"
+  ],
+  "groundTruth": {
+    "method": "computed-locally",
+    "command": "python3 conformance/tools/blake2b.py --raw 256 8928aae63c84d87ea098564d1e03ad813f107add474e56aedd286349c0c03ea46e5c1f45cbaf19f94230ba3501c378a5335af71a331b5b5aed62792332288dc3 ; python3 conformance/tools/blake2b.py --raw 256 43145816c4f1efa1c8bda6dc342028e63cec088c591dfebac0ef70b4825b3c71",
+    "verifiedAt": "2026-09-03",
+    "source": "cardano-base/cardano-crypto-class/src/Cardano/Crypto/KES/Class.hs:601 (hashPairOfVKeys); cardano-base/cardano-crypto-class/src/Cardano/Crypto/KES/Sum.hs:168-173 (hashVerKeyKES)",
+    "note": "Independently corroborated by the golden chain in PRA-25: every one of the six parent keys there is blake2b256 of its 64-byte child pair."
+  },
+  "cases": [
+    {
+      "name": "parent-vkey-is-the-hash-of-the-concatenated-children",
+      "given": {
+        "vk0": "8928aae63c84d87ea098564d1e03ad813f107add474e56aedd286349c0c03ea4",
+        "vk0Note": "= blake2b256 of the single ASCII byte 'a'",
+        "vk1": "6e5c1f45cbaf19f94230ba3501c378a5335af71a331b5b5aed62792332288dc3",
+        "vk1Note": "= blake2b256 of the single ASCII byte 'b'",
+        "preimageLength": 64
+      },
+      "expect": {
+        "parentVerKeyKES": "43145816c4f1efa1c8bda6dc342028e63cec088c591dfebac0ef70b4825b3c71",
+        "rawSerialiseVerKeyKES": "those same 32 bytes — a SumKES vkey IS a hash"
+      },
+      "discriminates": "Same construction as the nonce combine operator (PRA-12), which is why the digest is the same: bare 64-byte concatenation, no framing. An implementation that CBOR-wraps the pair breaks the entire hash chain."
+    },
+    {
+      "name": "hashVerKeyKES-applies-a-second-hash",
+      "given": {
+        "verKeyKES": "43145816c4f1efa1c8bda6dc342028e63cec088c591dfebac0ef70b4825b3c71"
+      },
+      "expect": {
+        "hashVerKeyKES": "c454cffc142864b0bc33712a12bb9371410f9384b636e3cb7b5d0d7deeb8f46c",
+        "rawSerialiseVerKeyKES": "43145816c4f1efa1c8bda6dc342028e63cec088c591dfebac0ef70b4825b3c71",
+        "theyAreDifferent": true
+      },
+      "discriminates": "Both 32-byte values are stated. The opcert signable preimage (PRA-20) and the SumKES consistency check need the RAW value; hashVerKeyKES is the double-hashed one and the source comment says so explicitly. Using the wrong one makes every opcert signature and every KES verification fail, with no diagnostic that points at the cause."
+    },
+    {
+      "name": "corroborated-by-the-golden-chain",
+      "given": {
+        "golden": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_Shelley"
+      },
+      "expect": {
+        "topLevel": "blake2b256(050eeae2...fb11 || 33aea3b1...0e39) = d298da38...7db5, the opcert hot_vkey",
+        "allSixLevels": "hold — see PRA-25"
+      },
+      "discriminates": "Ties the abstract construction to committed bytes, so an implementation cannot pass the synthetic case with a coincidence."
+    }
+  ],
+  "status": "VERIFIED"
+}

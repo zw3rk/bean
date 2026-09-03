@@ -1,0 +1,112 @@
+{
+  "id": "PRA-37",
+  "title": "classifyOverlaySlot — ascInv = floor(1/f), index by Set element order",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    "note": "TPraos only, while d > 0"
+  },
+  "relatedFindings": [
+    "PRA-36",
+    "PRA-38",
+    "PRA-22"
+  ],
+  "groundTruth": {
+    "method": "computed-locally",
+    "verifiedAt": "2026-09-03",
+    "source": "cardano-ledger/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Overlay.hs:321-334",
+    "note": "The arithmetic is exact rational and integer arithmetic. The mainnet genesis-delegate key hashes and their sorted order were read out of cardano-node/configuration/cardano/mainnet-shelley-genesis.json and sorted bytewise."
+  },
+  "algorithm": {
+    "position": "ceiling (fromIntegral (slot -* firstSlotNo) * d)   -- exact Rational",
+    "ascInv": "floor (1 / unboundRational (activeSlotVal asc))     -- Integer, 20 for f = 1/20",
+    "isActive": "position `mod` ascInv == 0",
+    "genesisIdx": "(position `div` ascInv) `mod` length gkeys",
+    "result": "if isActive then (if genesisIdx < length gkeys then ActiveSlot (Set.elemAt genesisIdx gkeys) else NonActiveSlot) else NonActiveSlot",
+    "ordering": "gkeys is a Data.Set (KeyHash GenesisRole), so Set.elemAt indexes in ASCENDING BYTEWISE ORDER of the 28-byte key hashes"
+  },
+  "cases": [
+    {
+      "name": "mainnet-shaped-schedule",
+      "given": {
+        "f": "1/20",
+        "d": "1/1",
+        "firstSlotNo": 0,
+        "genesisKeyCount": 7
+      },
+      "expect": {
+        "ascInv": 20,
+        "slot0": {
+          "position": 0,
+          "isActive": true,
+          "genesisIdx": 0
+        },
+        "slot19": {
+          "position": 19,
+          "isActive": false,
+          "result": "NonActiveSlot"
+        },
+        "slot20": {
+          "position": 20,
+          "isActive": true,
+          "genesisIdx": 1
+        },
+        "slot140": {
+          "position": 140,
+          "isActive": true,
+          "genesisIdx": 0,
+          "note": "7 mod 7 = 0, the schedule wraps"
+        }
+      },
+      "discriminates": "Pins ascInv = floor(1/f) as an integer, and pins the index as position/ascInv rather than the slot number. Using round(1/f) or a double 1/f gives 20 here too, but diverges for any f whose reciprocal is not an integer; using the slot index instead of position breaks as soon as d < 1."
+    },
+    {
+      "name": "genesis-keys-are-indexed-in-sorted-hash-order",
+      "given": {
+        "network": "mainnet",
+        "source": "cardano-node/configuration/cardano/mainnet-shelley-genesis.json genDelegs[*].delegate"
+      },
+      "expect": {
+        "sortedDelegateKeyHashes": [
+          "1d4f2e1fda43070d71bb22a5522f86943c7c18aeb4fa47a362c27e23",
+          "4485708022839a7b9b8b639a939c85ec0ed6999b5b6dc651b03c43f6",
+          "6535db26347283990a252313a7903a45e3526ec25ddba381c071b25b",
+          "69ae12f9e45c0c9122356c8e624b1fbbed6c22a2e3b4358cf0cb5011",
+          "7f72a1826ae3b279782ab2bc582d0d2958de65bd86b2c4f82d8ba956",
+          "855d6fc1e54274e331e34478eeac8d060b0b90c1f9e8a2b01167c048",
+          "d9e5c76ad5ee778960804094a389f0b546b5c2b140a62f8ec43ea54d"
+        ],
+        "index0": "1d4f2e1f...",
+        "index6": "d9e5c76a...",
+        "ordering": "ascending bytewise over the 28-byte hashes, NOT JSON key order and NOT insertion order"
+      },
+      "discriminates": "The real mainnet delegate hashes. Iterating genDelegs in JSON order gives a different permutation, so slot 0's expected issuer is a different genesis delegate and every overlay block in epochs 208-235 fails WrongGenesisColdKeyOVERLAY. A from-genesis sync stalls at the first Shelley block."
+    },
+    {
+      "name": "index-past-the-end-is-non-active",
+      "given": {
+        "genesisIdx": "computed >= length gkeys"
+      },
+      "expect": {
+        "result": "NonActiveSlot",
+        "behaviour": "getAtIndex returns NonActiveSlot rather than throwing"
+      },
+      "discriminates": "The mod already keeps the index in range, so this branch is defensive — but an implementation that indexes without the guard and throws turns an unreachable case into a crash if the genesis delegate set is ever empty."
+    }
+  ],
+  "status": "VERIFIED"
+}

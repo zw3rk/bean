@@ -1,0 +1,76 @@
+{
+  "id": "PRA-52",
+  "title": "checkLeaderNatValue has a degenerate certNat == certNatMax branch that does not use fromRational",
+  "domain": "praos",
+  "severity": "COSMETIC",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos and Praos",
+    "note": "Unreachable by construction: assertBoundedNatural guarantees certNat < certNatMax."
+  },
+  "relatedFindings": [
+    "PRA-01",
+    "PRA-07"
+  ],
+  "groundTruth": {
+    "method": "computed-locally",
+    "verifiedAt": "2026-09-03",
+    "source": "cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:396-399",
+    "note": "Computed with an exact-integer model of GHC's Data.Fixed E34 instances and of Cardano.Ledger.NonIntegral (ln', exp', lncf, cf, findE, taylorExpCmp), evaluated in Python Fractions/ints with no floating point anywhere. The model is cross-validated three ways: (1) it reproduces the three unActiveSlotLog constants the catalogue and the independent review model both report; (2) it reproduces line 1 of the C reference corpus at cardano-ledger/libs/non-integral/reference/golden_tests_result.txt; (3) mkNonceFromNumber 1 computed the same way matches the committed golden ChainDepState_Shelley byte for byte. It has NOT been run against GHC; if a value here is wrong, the algorithm port is wrong, not the arithmetic."
+  },
+  "behaviour": {
+    "code": "recip_q = case nonZero . toInteger $ certNatMax - certNat of { Just d -> fromRational (toInteger certNatMax %. d); Nothing -> fromIntegral @Natural @FixedPoint certNatMax }",
+    "note": "the fallback converts a DIFFERENT quantity by a DIFFERENT route: fromIntegral certNatMax, not a ratio",
+    "reachability": "unreachable, because certNat is a big-endian reading of a fixed-width byte string and certNatMax = 2^(8*len), so certNat < certNatMax always (PRA-07)"
+  },
+  "cases": [
+    {
+      "name": "the-degenerate-branch",
+      "given": {
+        "certNat": "2^256",
+        "certNatMax": "2^256",
+        "sigma": "1/1000",
+        "f": "1/20",
+        "note": "reaching this requires bypassing assertBoundedNatural"
+      },
+      "expect": {
+        "recipQRaw": "2^256 * 10^34",
+        "recipQ": "115792089237316195423570985008687907853269984665640564039457584007913129639936.0000000000000000000000000000000000",
+        "verdict": "ABOVE",
+        "iterations": 1,
+        "isLeader": false,
+        "accAtDecision": "1.0000512932943875505334261962382073"
+      },
+      "discriminates": "PRA-01's paraphrase of recip_q omits this branch. Implementing the paraphrase literally divides by zero here. Trapping the case with a different fallback — 'leader', or an exception — also diverges, though only for an input the ledger's own bounds check prevents."
+    },
+    {
+      "name": "why-it-is-unreachable",
+      "given": {
+        "praos": {
+          "certNat": "bytesToNatural of a 32-byte hash",
+          "certNatMax": "2^256"
+        },
+        "tpraos": {
+          "certNat": "bytesToNatural of the 64-byte VRF output",
+          "certNatMax": "2^512"
+        }
+      },
+      "expect": {
+        "maximumPossibleCertNat_praos": "2^256 - 1",
+        "certNatMax_praos": "2^256",
+        "strictlyLess": true
+      },
+      "discriminates": "The bound is 2^n, not 2^n - 1 (PRA-07). Using 2^n - 1 as certNatMax makes the maximal VRF output reach the bound exactly and turns this unreachable branch into a live one — which is how a divide-by-zero gets shipped."
+    }
+  ],
+  "status": "VERIFIED"
+}

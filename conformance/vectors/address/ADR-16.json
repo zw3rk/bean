@@ -1,0 +1,86 @@
+{
+  "id": "ADR-16",
+  "title": "NetworkMagic inside an address attribute is a bare CBOR uint wrapped in a bytestring — NOT the tagged-list form used by the standalone NetworkMagic codec",
+  "domain": "address",
+  "severity": "VALIDITY",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "byron",
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Byron testnet addresses. The standalone codec this is contrasted with is used in protocol handshakes and elsewhere, not in addresses."
+  },
+  "behaviour": {
+    "standalone": "NetworkMainOrStage -> encodeListLen 1 <> encCBOR @Word8 0; NetworkTestnet n -> encodeListLen 2 <> encCBOR @Word8 1 <> encCBOR n (NetworkMagic.hs:60-70)",
+    "insideAnAttribute": "the value is just serialize byronProtVer (x :: Word32) — a plain canonical CBOR unsigned integer. Decoded with decodeWord32Canonical (AddrAttributes.hs:139-142).",
+    "theExtraLayer": "every Attributes map VALUE is itself a CBOR bytestring wrapping the serialised payload, so key 2 appears on the wire as 02 45 1a xx xx xx xx — key 02, then a 5-byte bytestring (45) whose content is the bare uint32."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": [
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address3 — the key-2 entry at byte offset 74, seven bytes 02451a00982e0d",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address4 — the key-2 entry at byte offset 37, seven bytes 02451a00a98de7",
+      "cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/AddrAttributes.hs:139-142",
+      "cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/NetworkMagic.hs:60-70"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "Both entries were located in the committed golden bytes by search and their offsets measured; 0x00982E0D = 9973261 and 0x00A98DE7 = 11111911 were converted here. Each golden's CRC was independently recomputed and matched, confirming the bytes."
+  },
+  "cases": [
+    {
+      "name": "address3-key-2-is-a-bytestring-wrapping-a-bare-uint",
+      "given": {
+        "goldenFile": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address3",
+        "entryOffset": 74,
+        "entryHex": "02451a00982e0d",
+        "entryLength": 7
+      },
+      "expect": {
+        "key": "02",
+        "valueHeader": "45 — a CBOR bytestring of 5 bytes",
+        "valueContent": "1a00982e0d — a bare canonical uint32",
+        "magic": 9973261,
+        "notExpected": {
+          "02 46 82011a00982e0d": "the tagged-list form 82 01 <uint>, which is what the standalone NetworkMagic codec emits",
+          "02 1a00982e0d": "the uint without the bytestring wrapper"
+        }
+      },
+      "discriminates": "Two wrong encodings, both plausible. Reusing an existing NetworkMagic codec written for handshakes gives the tagged list; dropping the Attributes container's bytestring layer gives the bare uint. Either produces an address whose bytes and whose addrRoot (ADR-17) differ from every real testnet address."
+    },
+    {
+      "name": "address4-confirms-it-on-a-second-magic",
+      "given": {
+        "goldenFile": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address4",
+        "entryOffset": 37,
+        "entryHex": "02451a00a98de7",
+        "attributesHex": "a102451a00a98de7"
+      },
+      "expect": {
+        "magic": 11111911,
+        "magicHex": "0x00A98DE7",
+        "valueLength": 5
+      },
+      "discriminates": "A different magic in the same shape, so an implementation that hardcoded 9973261 or that special-cased the testnet magic is caught."
+    },
+    {
+      "name": "the-uint-must-be-canonical",
+      "given": {
+        "decoder": "decodeWord32Canonical",
+        "nonMinimalValue": "1b0000000000982e0d — 9973261 encoded as a 64-bit uint"
+      },
+      "expect": {
+        "decode": "rejected",
+        "reason": "the attribute value is decoded with decodeWord32Canonical, which requires the minimal encoding for the value's magnitude"
+      },
+      "discriminates": "The canonicity requirement holds INSIDE the tag-24 payload (ADR-49) and this attribute is inside it. An implementation that is permissive here computes a different addrRoot for the same logical address, or accepts an address the reference rejects."
+    }
+  ],
+  "status": "VERIFIED"
+}

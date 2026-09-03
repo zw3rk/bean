@@ -1,0 +1,94 @@
+{
+  "id": "ADR-27",
+  "title": "ScriptIntegrityHash's preimage is a hand-built concatenation, and an EMPTY datum set contributes ZERO bytes rather than an encoded empty collection",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      7,
+      9,
+      12
+    ],
+    "note": "Any transaction carrying Plutus scripts. This is the one deliberate exception to ADR-25's 'hash the exact wire bytes' rule."
+  },
+  "behaviour": {
+    "code": "instance Era era => SafeToHash (ScriptIntegrity era) where originalBytes (ScriptIntegrity m d l) = let dBytes = if null (d ^. unTxDatsL) then mempty else originalBytes d ; lBytes = serialize' (eraProtVerLow @era) (encodeLangViews l) in originalBytes m <> dBytes <> lBytes (Alonzo/Tx.hs:388-394)",
+    "whyReproducible": "the in-source comment at Tx.hs:386-387 says 'ScriptIntegrity is not transmitted over the network... we must use a reproducible serialization'. Because the object never appears on the wire, there are no original bytes to preserve and the preimage is rebuilt.",
+    "emptyDatums": "mempty, i.e. literally zero bytes appended — NOT 80 (an empty array), not a0 (an empty map), not d9010280 (tag 258 wrapping an empty array)",
+    "hashWidth": "32 bytes (SafeHash over HASH)"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Tx.hs:386-394",
+      "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/PParams.hs:539-568 — encodeLangViews and getLanguageView, see ADR-28"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "The concatenation rule is quoted in full. No golden pairs a ScriptIntegrity with its hash, so the differential test below is stated structurally rather than as fixed bytes."
+  },
+  "cases": [
+    {
+      "name": "an-empty-datum-set-adds-nothing",
+      "given": {
+        "scriptIntegrity": {
+          "redeemers": "present, non-empty",
+          "datums": "EMPTY",
+          "languageViews": "present"
+        },
+        "candidatePreimages": {
+          "correct": "originalBytes(redeemers) || <nothing> || serialize(encodeLangViews(l))",
+          "wrongA": "originalBytes(redeemers) || 80 || serialize(encodeLangViews(l))",
+          "wrongB": "originalBytes(redeemers) || a0 || serialize(encodeLangViews(l))",
+          "wrongC": "originalBytes(redeemers) || d9010280 || serialize(encodeLangViews(l))"
+        }
+      },
+      "expect": {
+        "rule": "the correct preimage is byte-identical to the one built by omitting the datum term entirely",
+        "differential": "hash(correct) must equal hash(preimage with d dropped from the concatenation), and must NOT equal hash(wrongA), hash(wrongB) or hash(wrongC)",
+        "preimageLengthDifference": "1, 1 and 4 bytes respectively"
+      },
+      "discriminates": "An implementation that always serialises the datum set — the uniform, tidy choice — appends one byte too many and produces the wrong hash for every Plutus transaction that has scripts but no datums, which is the common shape for a minting or a spending script that takes its datum inline."
+    },
+    {
+      "name": "a-non-empty-datum-set-contributes-its-ORIGINAL-bytes",
+      "given": {
+        "scriptIntegrity": {
+          "datums": "non-empty"
+        },
+        "contribution": "originalBytes d"
+      },
+      "expect": {
+        "rule": "the datum set's contribution is its MemoBytes slice — the bytes as received — not a re-encoding",
+        "note": "so the one exception to ADR-25 is partial: the CONTAINER is rebuilt, the components still contribute their received bytes"
+      },
+      "discriminates": "The half-and-half nature is the trap. An implementation that concluded 'ScriptIntegrity is rebuilt, so rebuild everything' re-encodes the datums and diverges whenever their wire form was not canonical."
+    },
+    {
+      "name": "the-three-parts-are-concatenated-in-a-fixed-order",
+      "given": {
+        "order": [
+          "redeemers (m)",
+          "datums (d)",
+          "language views (l)"
+        ]
+      },
+      "expect": {
+        "preimage": "originalBytes m || dBytes || lBytes",
+        "noSeparators": true,
+        "noLengthPrefixes": true,
+        "noOuterContainer": true
+      },
+      "discriminates": "There is no CBOR array wrapping the three parts and no separator between them. An implementation that encodes them as a 3-element array adds bytes at the front and between, and gets a different hash even when every component is right."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The concatenation is quoted verbatim from seven lines of source and the empty-datum branch is explicit in it. What is missing is a worked example with bytes: no committed golden states a ScriptIntegrity preimage or its hash. Close it by taking a real mainnet Plutus transaction, rebuilding the preimage from its witness set, and comparing the digest with the transaction's own script_data_hash field."
+}

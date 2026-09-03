@@ -1,0 +1,128 @@
+{
+  "id": "PRA-48",
+  "title": "There are three stabilisation-window constants and each has exactly one relevant reader",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos and Praos",
+    "note": "The VALUES differ per era only for the candidate-nonce freeze (PRA-14). The WIRING is what this vector pins."
+  },
+  "relatedFindings": [
+    "PRA-14",
+    "PRA-15",
+    "PRA-39",
+    "RWD-28",
+    "RWD-42"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/StabilityWindow.hs:14-35; Genesis.hs:786-789; ouroboros-consensus/.../Protocol/TPraos.hs:417-418; ouroboros-consensus/.../Cardano/Node.hs:720-725, 818-828, 845-847, 864-866; readers at Updn.hs:64,72, Deleg.hs:344,439, Slot.hs:106-115, SupportsProtocol.hs:117,127, CanHardFork.hs:416, ShelleyHFC.hs:341-342, Rupd.hs:112, Praos.hs:519",
+    "verifiedAt": "2026-09-03",
+    "note": "The consumer map is a code reading over the cited sites. The mainnet slot arithmetic below is exact."
+  },
+  "functions": {
+    "computeStabilityWindow": "ceiling (3k/f)",
+    "computeRandomnessStabilisationWindow": "ceiling (4k/f)"
+  },
+  "cases": [
+    {
+      "name": "three-fields-two-functions",
+      "given": {
+        "k": 2160,
+        "f": "1/20"
+      },
+      "expect": {
+        "Globals.stabilityWindow": {
+          "value": 129600,
+          "function": "computeStabilityWindow",
+          "eraDependent": false,
+          "readers": [
+            "TPraos candidate-nonce freeze (Updn.hs:64, used at :72)",
+            "MIR certificate deadline (Deleg.hs:439)",
+            "genesis-delegation activation, slot + window (Deleg.hs:344)",
+            "point of no return, TWICE the window (Slot.hs:106-115)",
+            "ledger-view forecast range (SupportsProtocol.hs:117,127; CanHardFork.hs:416; ShelleyHFC.hs:341-342)"
+          ]
+        },
+        "Globals.randomnessStabilisationWindow": {
+          "value": 172800,
+          "function": "computeRandomnessStabilisationWindow",
+          "eraDependent": false,
+          "readers": [
+            "RUPD (Rupd.hs:112) — and nothing else in either repository"
+          ]
+        },
+        "PraosParams.praosRandomnessStabilisationWindow": {
+          "valueDefault": 172800,
+          "valueBabbage": 129600,
+          "eraDependent": true,
+          "readers": [
+            "the Praos candidate-nonce freeze (Praos.hs:519) — and nothing else"
+          ]
+        }
+      },
+      "discriminates": "The whole finding in one assertion: two functions, three fields, one reader each for two of them. A config object with a single stabilityWindow passed to the nonce code, the MIR check, the forecast and the reward timer alike is wrong for at least one consumer by 43200 slots on mainnet. The mirror-image error is applying Babbage's 3k/f override to RUPD because both field names contain 'randomnessStabilisationWindow' — impossible in the Haskell, because the override never touches Globals."
+    },
+    {
+      "name": "four-mainnet-deadlines-that-must-all-differ",
+      "given": {
+        "epoch": 208,
+        "firstSlot": 4492800,
+        "epochLength": 432000,
+        "k": 2160,
+        "f": "1/20"
+      },
+      "expect": {
+        "candidateNonceLastUpdated_shelleyToBabbage": 4795199,
+        "candidateNonceLastUpdated_conwayOnwards": 4751999,
+        "rupdFirstPulse_everyEra": 4665601,
+        "rupdForcedCompletionFrom_everyEra": 4838401,
+        "mirCertificateLastValidSlot": 4795199,
+        "pointOfNoReturn": 4665600,
+        "pointOfNoReturnFormula": "firstSlotNextEpoch - 2 * stabilityWindow",
+        "forecastUpperBoundExclusive": "tipSlot + 1 + 129600"
+      },
+      "discriminates": "Six numbers derived from three constants. Wiring one constant everywhere collapses several of them onto the same value: the MIR deadline and the Conway nonce freeze would coincide, or the RUPD pulse would move. Each wrong pairing has a different symptom — a differing nesRu, a differing transaction validity verdict, a stalled header pipeline, or a fork one epoch later — so the failure mode tells you which wire is crossed."
+    },
+    {
+      "name": "the-babbage-override-cannot-move-rupd",
+      "given": {
+        "era": "babbage"
+      },
+      "expect": {
+        "praosRandomnessStabilisationWindow": 129600,
+        "Globals.randomnessStabilisationWindow": 172800,
+        "rupdFirstPulse": "S + 172801, exactly as in every other era",
+        "candidateNonceFreeze": "uses 129600",
+        "reason": "the override at Node.hs:818-828 writes a PraosParams field; Rupd.hs:112 reads a Globals field; no code path connects them"
+      },
+      "discriminates": "The specific claim the catalogue and RWD-28 disagreed about, stated as an executable pair. Both windows are in force in Babbage at the same time, for different consumers."
+    },
+    {
+      "name": "the-point-of-no-return-doubles-the-window",
+      "given": {
+        "k": 2160,
+        "f": "1/20",
+        "firstSlotNextEpoch": 4924800
+      },
+      "expect": {
+        "stabilityWindow": 129600,
+        "doubled": 259200,
+        "pointOfNoReturn": 4665600
+      },
+      "discriminates": "The only consumer that scales the window. Using the window undoubled moves the deadline by 129600 slots (36 hours on mainnet)."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Every reader listed was located by reading the cited line, and the two window functions are one line each. The arithmetic is exact. Confirm by instrumenting Globals with two distinguishable window values (say 100 and 200 rather than 129600 and 172800) and observing which rule reads which."
+}

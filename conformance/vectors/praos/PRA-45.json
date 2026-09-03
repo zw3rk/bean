@@ -1,0 +1,99 @@
+{
+  "id": "PRA-45",
+  "title": "isNewEpoch uses EpochNo 0 as the reference at Origin",
+  "domain": "praos",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos and Praos"
+  },
+  "relatedFindings": [
+    "PRA-16",
+    "PRA-18",
+    "PRA-42"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "ouroboros-consensus/.../Protocol/Ledger/Util.hs:29-40",
+    "verifiedAt": "2026-09-03"
+  },
+  "behaviour": {
+    "formula": [
+      "oldEpoch = case reference of Origin -> EpochNo 0; NotOrigin s -> epochInfoEpoch ei s",
+      "epochSize = epochInfoSize ei oldEpoch",
+      "firstSlot = epochInfoFirst ei oldEpoch",
+      "epochsAfter = countSlots newSlot firstSlot `div` unEpochSize epochSize",
+      "newEpoch = addEpochs epochsAfter oldEpoch",
+      "result = newEpoch > oldEpoch"
+    ],
+    "whyNotEpochInfoEpoch": "it deliberately avoids epochInfoEpoch on the TARGET slot, which can throw PastHorizonException across an era boundary"
+  },
+  "cases": [
+    {
+      "name": "origin-within-epoch-zero",
+      "given": {
+        "reference": "Origin",
+        "epochSize": 100,
+        "newSlot": 99
+      },
+      "expect": {
+        "oldEpoch": 0,
+        "epochsAfter": 0,
+        "newEpoch": 0,
+        "isNewEpoch": false
+      },
+      "discriminates": "Treating Origin as 'no epoch' and returning False unconditionally passes here and fails the next case."
+    },
+    {
+      "name": "origin-into-epoch-one",
+      "given": {
+        "reference": "Origin",
+        "epochSize": 100,
+        "newSlot": 100
+      },
+      "expect": {
+        "oldEpoch": 0,
+        "epochsAfter": 1,
+        "newEpoch": 1,
+        "isNewEpoch": true
+      },
+      "discriminates": "The decisive case. The very first block of a chain, if it lands in epoch 1 or later, DOES trigger a new-epoch tick — with labNonce and prevHashNonce still NeutralNonce (PRA-18). An implementation that never ticks at Origin skips that boundary and computes a different epoch nonce for the rest of the chain's life."
+    },
+    {
+      "name": "ordinary-within-epoch",
+      "given": {
+        "reference": "NotOrigin 100",
+        "epochSize": 100,
+        "newSlot": 199
+      },
+      "expect": {
+        "oldEpoch": 1,
+        "epochsAfter": 0,
+        "newEpoch": 1,
+        "isNewEpoch": false
+      },
+      "discriminates": "The control: the same slot distance as the previous case, but from a non-Origin reference, so it is not a new epoch. An implementation that compares slot distances rather than epoch numbers gets one of the two wrong."
+    },
+    {
+      "name": "the-computation-uses-the-old-epochs-size-and-first-slot",
+      "given": {
+        "note": "epochSize and firstSlot are both taken for oldEpoch, not for the target"
+      },
+      "expect": {
+        "consequence": "correct across a size change only because the division is a distance from the OLD epoch's first slot"
+      },
+      "discriminates": "Calling epochInfoEpoch on the target slot is the obvious implementation and throws PastHorizonException when the target is past the era's forecast horizon — which is exactly when a hard fork is being ticked through."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Read off Util.hs:29-40; the arithmetic is exact for the stated epoch size. Confirm by calling isNewEpoch with Origin and slots 99 and 100 against a fixed 100-slot EpochInfo."
+}

@@ -1,0 +1,115 @@
+{
+  "id": "ADR-30",
+  "title": "PoolMetadataHash size is UNVALIDATED at protocol version 4.0 and below, capped at 32 bytes only from above 4.0",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      7,
+      9,
+      12
+    ],
+    "note": "Gated on the ON-CHAIN protocol version, not on the era's decoder version — unlike ADR-04. The predicate is `pv > ProtVer 4 0`, so it is false at exactly (4,0) and true from (4,1) and (5,0) onward."
+  },
+  "behaviour": {
+    "gate": "restrictPoolMetadataHash pv = pv > ProtVer (natVersion @4) 0 (Shelley/SoftForks.hs:11-14)",
+    "check": "when (SoftForks.restrictPoolMetadataHash pv) $ forM_ sppMetadata $ \\pmd -> let s = sizeofByteArray (pmHash pmd) in s <= fromIntegral (hashSize ([] @HASH)) ?! injectFailure (PoolMedataHashTooBig sppId s) (Shelley/Rules/Pool.hs:245-250)",
+    "field": "pmHash is an untyped ByteArray with no compile-time size (ADR-23), and the DECODER accepts any length at every version — only this rule constrains it"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/SoftForks.hs:11-14",
+      "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Pool.hs:245-250",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs:322-324"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "Both the gate and the bound are quoted. The boundary values below are those two comparisons evaluated at their edges. No committed test for PoolMedataHashTooBig was located."
+  },
+  "cases": [
+    {
+      "name": "an-oversized-hash-is-accepted-at-protocol-version-4-0",
+      "given": {
+        "protocolVersion": {
+          "major": 4,
+          "minor": 0
+        },
+        "certificate": "a pool registration whose PoolMetadata.pmHash is 40 bytes"
+      },
+      "expect": {
+        "verdict": "accepted",
+        "reason": "restrictPoolMetadataHash (ProtVer 4 0) is False, because the comparison is `>` and not `>=`, so the check does not run at all"
+      },
+      "discriminates": "THE case of this vector. An implementation that applies the 32-byte cap unconditionally — the only sane-looking rule — rejects historically valid early-Shelley pool registrations and cannot replay from genesis. Note the boundary is strict: version 4.0 exactly is on the permissive side."
+    },
+    {
+      "name": "the-same-certificate-is-rejected-at-5-0",
+      "given": {
+        "protocolVersion": {
+          "major": 5,
+          "minor": 0
+        },
+        "certificate": "the identical certificate, pmHash 40 bytes"
+      },
+      "expect": {
+        "verdict": "rejected",
+        "error": "PoolMedataHashTooBig <poolId> 40"
+      },
+      "discriminates": "Same bytes, later version, opposite verdict. The failure carries the OFFENDING SIZE, so a runner asserting only 'rejected' passes for a rejection at the wrong altitude."
+    },
+    {
+      "name": "the-size-boundary-above-the-gate",
+      "given": {
+        "protocolVersion": {
+          "major": 5,
+          "minor": 0
+        },
+        "sizes": [
+          {
+            "pmHashLength": 32
+          },
+          {
+            "pmHashLength": 33
+          }
+        ]
+      },
+      "expect": {
+        "length32": "accepted — the predicate is s <= 32",
+        "length33": "rejected with PoolMedataHashTooBig",
+        "bound": "hashSize (Proxy @HASH) = 32, the Blake2b-256 width"
+      },
+      "discriminates": "Inclusive on 32. An implementation that used `<` rejects a legitimate 32-byte metadata hash, which is the normal case, so this fails immediately rather than only on historical data."
+    },
+    {
+      "name": "an-undersized-hash-is-also-accepted-above-the-gate",
+      "given": {
+        "protocolVersion": {
+          "major": 5,
+          "minor": 0
+        },
+        "pmHashLength": 4
+      },
+      "expect": {
+        "verdict": "accepted",
+        "reason": "the check is an upper bound only; nothing requires the field to be exactly 32 bytes, at any version"
+      },
+      "discriminates": "An implementation that models pmHash as a fixed 32-byte hash cannot even represent this, and one that validates equality rather than an upper bound rejects it. Neither matches the reference at any protocol version."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The gate and the bound are two quoted lines and the boundaries follow arithmetically. No test asserting PoolMedataHashTooBig was located in either pass. Close it by applying the Shelley POOL rule to a registration certificate with a 40-byte pmHash at ProtVer 4 0 and at ProtVer 5 0, and by repeating at 32 and 33 bytes."
+}

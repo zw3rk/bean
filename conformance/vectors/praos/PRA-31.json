@@ -1,0 +1,107 @@
+{
+  "id": "PRA-31",
+  "title": "The obsolete-node check reads the header's protocol version in TPraos but the ledger view's in Praos",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
+  },
+  "relatedFindings": [
+    "PRA-27",
+    "PRA-32"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "ouroboros-consensus/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Protocol/EnvelopeChecks.hs:74-82; TPraos adapter at .../Shelley/Protocol/TPraos.hs:76 (ProtVer m _ = SL.bprotver bhb); Praos adapter at .../Shelley/Protocol/Praos.hs:69 (ProtVer m _ = plvProtocolVersion lv); ledger-side chainChecks at cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Chain.hs:65-83",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "praos-ignores-the-headers-declared-version",
+      "given": {
+        "protocol": "Praos",
+        "eras": [
+          "babbage",
+          "conway",
+          "dijkstra"
+        ],
+        "maxMajorProtVer": 10,
+        "headerProtocolVersion": [
+          99,
+          0
+        ],
+        "ledgerViewProtocolVersion": [
+          9,
+          0
+        ]
+      },
+      "expect": {
+        "envelopeCheck": "accept",
+        "reason": "ehvProtVer comes from plvProtocolVersion lv, which is 9"
+      },
+      "discriminates": "A header can declare any version it likes. Using the header's own field in Babbage+ lets a peer trigger ObsoleteNode at will by sending a header with protocol_version [99,0] — a free denial of service — or, if maxMajorProtVer is generous, lets an obsolete node keep syncing."
+    },
+    {
+      "name": "tpraos-uses-the-headers-declared-version",
+      "given": {
+        "protocol": "TPraos",
+        "eras": [
+          "shelley",
+          "allegra",
+          "mary",
+          "alonzo"
+        ],
+        "maxMajorProtVer": 10,
+        "headerProtocolVersion": [
+          99,
+          0
+        ],
+        "ledgerViewProtocolVersion": [
+          9,
+          0
+        ]
+      },
+      "expect": {
+        "error": "ObsoleteNode",
+        "arguments": [
+          99,
+          10
+        ]
+      },
+      "discriminates": "The same header, the opposite verdict, decided purely by which era it is in. One shared source for both adapters is wrong in one of the two families."
+    },
+    {
+      "name": "the-ledgers-own-chainChecks-uses-pparams-in-both",
+      "given": {
+        "rule": "the STS CHAIN rule and the ledger conformance tests"
+      },
+      "expect": {
+        "versionSource": "ccProtocolVersion ccd — the protocol parameters, in both protocols"
+      },
+      "discriminates": "There are two callers with different behaviour. A reimplementation that unifies the consensus envelope check with the ledger's chainChecks makes TPraos behave like Praos and disagrees with the node on Shelley-Alonzo headers."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The two adapters are one line each and are quoted in the finding; the shared envelopeCheck comment states the split explicitly. Confirm by running the envelope check on a Babbage header declaring protocol_version [99,0] against a ledger view at major 9."
+}

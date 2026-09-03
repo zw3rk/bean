@@ -1,0 +1,110 @@
+{
+  "id": "PRA-32",
+  "title": "Envelope-check order and the exact size predicates",
+  "domain": "praos",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos and Praos"
+  },
+  "relatedFindings": [
+    "PRA-29",
+    "PRA-31",
+    "PRA-33",
+    "PRA-35"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "ouroboros-consensus/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Protocol/EnvelopeChecks.hs:82-90. The header byte lengths are measured from the committed goldens; maxBlockHeaderSize and maxBlockBodySize are the mainnet genesis values.",
+    "verifiedAt": "2026-09-03"
+  },
+  "order": [
+    {
+      "step": 1,
+      "predicate": "ehvProtVer <= maxpv",
+      "failure": "ObsoleteNode ehvProtVer maxpv"
+    },
+    {
+      "step": 2,
+      "predicate": "ehvHeaderSize <= fromIntegral @Word16 @Int (ccMaxBHSize ccd)",
+      "failure": "HeaderSizeTooLarge",
+      "note": "ehvHeaderSize is originalBytesSize — the length of the RECEIVED header CBOR, compared as Int against a Word16 parameter"
+    },
+    {
+      "step": 3,
+      "predicate": "ehvBodySize <= ccMaxBBSize ccd",
+      "failure": "BlockSizeTooLarge",
+      "note": "ehvBodySize is the header's DECLARED block_body_size field (Word32), not the actual body"
+    }
+  ],
+  "cases": [
+    {
+      "name": "golden-header-sizes-pass-mainnet-limits",
+      "given": {
+        "maxBlockHeaderSize": 1100,
+        "source": "cardano-node/configuration/cardano/mainnet-shelley-genesis.json protocolParams.maxBlockHeaderSize",
+        "headerSizes": {
+          "Header_Shelley": 996,
+          "Header_Babbage": 849
+        }
+      },
+      "expect": {
+        "Header_Shelley": "accept (996 <= 1100)",
+        "Header_Babbage": "accept (849 <= 1100)"
+      },
+      "discriminates": "The header size is the received byte count, not a re-encoding. Both lengths were measured from the goldens after stripping the 7-byte envelope; measuring the file instead gives 1003 and 856."
+    },
+    {
+      "name": "header-size-limit-is-inclusive",
+      "given": {
+        "maxBlockHeaderSize": 995,
+        "headerSize": 996,
+        "header": "Header_Shelley"
+      },
+      "expect": {
+        "error": "HeaderSizeTooLarge",
+        "arguments": [
+          996,
+          995
+        ]
+      },
+      "discriminates": "All three envelope comparisons are <=. Using < rejects a header of exactly the maximum size, which is a legal header."
+    },
+    {
+      "name": "the-body-size-checked-here-is-the-declared-one",
+      "given": {
+        "maxBlockBodySize": 65536,
+        "source": "mainnet-shelley-genesis.json protocolParams.maxBlockBodySize",
+        "header": "Block_Babbage's header declares block_body_size = 2345 while its body measures 2985 bytes"
+      },
+      "expect": {
+        "envelopeCheckUses": 2345,
+        "envelopeVerdict": "accept (2345 <= 65536)",
+        "actualVsDeclaredCheck": "happens later, in BBODY — see PRA-33"
+      },
+      "discriminates": "The envelope check runs on a header alone, before the body has been fetched, so it can only see the declared size. An implementation that defers this check until the body arrives, or that compares the actual body here, reports the wrong error and at the wrong time — which matters because the ChainSync client and block-fetch punishment react to which error fires."
+    },
+    {
+      "name": "the-order-is-observable",
+      "given": {
+        "header": "declares an obsolete protocol version AND exceeds maxBHSize"
+      },
+      "expect": {
+        "error": "ObsoleteNode",
+        "notThis": "HeaderSizeTooLarge"
+      },
+      "discriminates": "Peers see the first failure only. Reordering makes a conformance harness that compares error constructors mismatch, and can change how a client punishes the sending peer."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The header byte lengths and the genesis limits are verified; the predicate order and the choice of declared-versus-actual body size are read off EnvelopeChecks.hs:82-90. Confirm by running envelopeCheck on the golden Header_Shelley with maxBHSize set to 995 and to 996."
+}

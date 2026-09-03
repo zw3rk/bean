@@ -1,0 +1,97 @@
+{
+  "id": "ADR-12",
+  "title": "Concrete Shelley address golden vectors — exact header byte plus payload layout for every address shape, on both networks",
+  "domain": "address",
+  "severity": "INTEROP",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Reference data. The address wire format has not changed since Shelley."
+  },
+  "behaviour": {
+    "caveat": "See ADR-56. The 32-byte value hashed to produce these key hashes is the ASCII text 31613261336134613561366137613861, not an Ed25519 point, so these vectors validate Blake2b-224 and address framing but exercise no key deserialisation. Use ADR-56's zero-seed vector for that.",
+    "encoder": "putAddr (Address.hs:278-304) writes the header byte, then the payment credential's raw 28 hash bytes, then the stake part: 28 more raw bytes for base, three varints for pointer, nothing for enterprise. Credentials carry no length prefix."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": [
+      "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:48-127 — the MockCrypto group, hexes for keyHash, scriptHash, ptr and all eight testnet address shapes",
+      "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:128-186 — the ShelleyCrypto group, real Blake2b-224 hashes on both networks plus the bootstrap address"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "Every hex below is copied from the committed golden assertions. The two ShelleyCrypto key hashes were independently recomputed here (see ADR-26 and ADR-56) and match."
+  },
+  "cases": [
+    {
+      "name": "mock-crypto-all-eight-testnet-shapes",
+      "given": {
+        "keyHashHex": "01020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+        "scriptHashHex": "05060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f4",
+        "ptrHex": "81000203",
+        "ptr": "Ptr (SlotNo32 128) (TxIx 2) (CertIx 3)"
+      },
+      "expect": {
+        "addrBaseKK": "0001020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c401020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+        "addrBaseSK": "1005060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f401020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+        "addrBaseKS": "2001020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c405060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f4",
+        "addrBaseSS": "3005060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f405060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f4",
+        "addrPtrK": "4001020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c481000203",
+        "addrPtrS": "5005060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f481000203",
+        "addrEnterpriseK": "6001020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+        "addrEnterpriseS": "7005060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f4",
+        "rewardAcntK": "e001020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+        "rewardAcntS": "f005060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f4",
+        "lengths": {
+          "base": 57,
+          "pointer": 33,
+          "enterprise": 29,
+          "account": 29
+        }
+      },
+      "discriminates": "Pins which bit means what, by example. Note that bit 5 means 'stake credential is a script' for a base address (10 versus 20) and 'enterprise' for a non-base one (40 versus 60) — the same bit with two meanings, selected by bit 6. An implementation with one flat bit table confuses addrBaseKS with addrPtrK."
+    },
+    {
+      "name": "real-hashes-on-both-networks",
+      "given": {
+        "paymentKeyHash": "8a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4",
+        "stakingKeyHash": "08b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4",
+        "preimages": {
+          "payment": "the 32 ASCII bytes 31613261336134613561366137613861",
+          "staking": "the 32 ASCII bytes 31633263336334633563366337633863"
+        }
+      },
+      "expect": {
+        "addrEnterpriseK network 0": "608a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4",
+        "addrEnterpriseK network 1": "618a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4",
+        "addrBaseKK network 0": "008a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d408b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4",
+        "addrBaseKK network 1": "018a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d408b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4",
+        "addrPtrK network 0": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d481000203",
+        "addrPtrK network 1": "418a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d481000203",
+        "rewardAcntK testnet": "e008b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4"
+      },
+      "discriminates": "The network bit is bit 0 and nothing else changes between the pairs. An implementation that encodes the network in a different bit, or that flips the mapping (Mainnet = 0), produces the other member of each pair — see ADR-40."
+    },
+    {
+      "name": "the-bootstrap-address-in-an-Addr-position",
+      "given": {
+        "source": "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:167-185",
+        "value": "AddrBootstrap (BootstrapAddress (Address { addrRoot = 4bf3c2ee56bfef278d65f7388c46efa12a1069698e474f77adf0cf6a, addrAttributes = Attributes { aaVKDerivationPath = Nothing, aaNetworkMagic = NetworkMainOrStage, attrRemain = UnparsedFields mempty }, addrType = ATVerKey }))"
+      },
+      "expect": {
+        "bytes": "82d818582183581c4bf3c2ee56bfef278d65f7388c46efa12a1069698e474f77adf0cf6aa0001ab4aad9a5",
+        "byteLength": 43,
+        "structure": "82 (array 2) d818 (tag 24) 5821 (bytes 33) 83 581c <28-byte root> a0 (empty attributes) 00 (ATVerKey) 1ab4aad9a5 (crc 0xB4AAD9A5)"
+      },
+      "discriminates": "Shows that a Byron address inside a Shelley TxOut is not re-framed: the whole Byron CBOR structure IS the address payload, header byte and all. An implementation that wraps it in a Shelley-style header, or strips the CRC, produces a different TxOut."
+    }
+  ],
+  "status": "VERIFIED"
+}

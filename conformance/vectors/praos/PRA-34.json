@@ -1,0 +1,138 @@
+{
+  "id": "PRA-34",
+  "title": "The block body hash is a hash of three (or four) concatenated hashes, not of the body",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Shelley/Allegra/Mary: three parts. Alonzo/Babbage/Conway/Dijkstra: four, the fourth being the set of phase-2-invalid transaction indices."
+  },
+  "relatedFindings": [
+    "PRA-33",
+    "CBOR-13"
+  ],
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Block_{Shelley,Babbage}. Each block was decoded, its segments sliced at the measured offsets, each segment hashed with Blake2b-256, the digests concatenated and hashed again; both results equal the block_body_hash field of the corresponding header exactly.",
+    "verifiedAt": "2026-09-03",
+    "command": "python3 conformance/tools/blake2b.py 256 80 80 a0   # the empty-body case; the two golden cases need the block files, see 'source'"
+  },
+  "behaviour": {
+    "shelley": "hashShelleySegWits bodies wits md = blake2b256( h(bodies) || h(wits) || h(md) )",
+    "alonzoPlus": "hashAlonzoSegWits adds a fourth part: h(isValid), the CBOR of the set of indices of phase-2-invalid transactions",
+    "eachPart": "h(x) = blake2b256 of the CBOR bytes of that whole sub-sequence",
+    "auxData": "encoded as a MAP from transaction index to auxiliary data, containing only present indices — not a list with nulls"
+  },
+  "cases": [
+    {
+      "name": "block-shelley-golden-three-segments",
+      "given": {
+        "file": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Block_Shelley",
+        "segments": [
+          {
+            "name": "txBodies",
+            "length": 945
+          },
+          {
+            "name": "txWits",
+            "length": 546
+          },
+          {
+            "name": "txAuxData",
+            "length": 29
+          }
+        ]
+      },
+      "expect": {
+        "segmentDigests": [
+          "219a4bed481ba8a915af1438a53479f4fcd560e3177215e61520abed8e33a5c2",
+          "7a1b83009ab07490a45b824195d99c5666597eae63f50985109d92097d5139ea",
+          "23e401a44260454871e5d7e600df5b5a5adfc2f1f9507d5aadad3ed65949a837"
+        ],
+        "preimageLength": 96,
+        "blockBodyHash": "c6be5b199f831f5b5aec54730d332751981aa479b92cb0f2f772c4420b480ff9",
+        "matchesHeaderField": true,
+        "rawConcatenationTrap": "6c47651d6b371e5fd85d59b907211e25156fd17d2c52dfba40005a9345417d18"
+      },
+      "discriminates": "The discriminating check named in the finding: hashing the raw concatenation of the segments gives 6c47651d..., which is not the header's field. Wrapping the three digests in a 3-element CBOR array gives a third value. Only the bare 96-byte concatenation of digests reproduces the golden."
+    },
+    {
+      "name": "block-babbage-golden-four-segments",
+      "given": {
+        "file": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Block_Babbage",
+        "segments": [
+          {
+            "name": "txBodies",
+            "length": 2037
+          },
+          {
+            "name": "txWits",
+            "length": 779
+          },
+          {
+            "name": "txAuxData",
+            "length": 168
+          },
+          {
+            "name": "invalidTransactions",
+            "length": 1,
+            "cbor": "80"
+          }
+        ]
+      },
+      "expect": {
+        "segmentDigests": [
+          "ce8198502ae43108a08c4cddc28ce2116890faa98e20e24b9380260f1ddcceeb",
+          "35391a45b02e82c5b10c34260e82cc964848ba1e9e80d9bc2fe23faf588c69b1",
+          "c0c8a1605026b57c9cf95b2df55143987c8a77224b70990fee910bd6128253d1",
+          "45b0cfc220ceec5b7c1c62c4d4193d38e4eba48e8815729ce75f9c0ab0e4c1c0"
+        ],
+        "preimageLength": 128,
+        "blockBodyHash": "5e9f89d8d1404e2c80bf74b126598f3e40c9bf1aa6308f85698bb7207abd29c1",
+        "matchesHeaderField": true,
+        "rawConcatenationTrap": "71622d1a9e18adda194ef01401405a8970ca44e193aac580237281d3ceead7f8"
+      },
+      "discriminates": "The fourth part is present even when there are no invalid transactions: the empty set encodes as the single byte 0x80 and hashes to 45b0cfc2..., the digest of the empty CBOR array. Omitting it in Alonzo+ produces a 96-byte preimage and a different hash for every block."
+    },
+    {
+      "name": "empty-shelley-body",
+      "given": {
+        "segments": [
+          {
+            "name": "txBodies",
+            "cbor": "80"
+          },
+          {
+            "name": "txWits",
+            "cbor": "80"
+          },
+          {
+            "name": "txAuxData",
+            "cbor": "a0"
+          }
+        ],
+        "auxDataNote": "a0 is an empty MAP, not an empty array — the aux-data segment is a sparse map keyed by transaction index"
+      },
+      "expect": {
+        "segmentDigests": [
+          "45b0cfc220ceec5b7c1c62c4d4193d38e4eba48e8815729ce75f9c0ab0e4c1c0",
+          "45b0cfc220ceec5b7c1c62c4d4193d38e4eba48e8815729ce75f9c0ab0e4c1c0",
+          "d36a2619a672494604e11bb447cbcf5231e9f2ba25c2169177edc941bd50ad6c"
+        ],
+        "preimageLength": 96,
+        "blockBodyHash": "1033376be025cb705fd8dd02eda11cc73975a062b5d14ffd74d6ff69e69a2ff7"
+      },
+      "discriminates": "The empty case pins the aux-data encoding: a0 (empty map) not 80 (empty array). Getting it wrong changes the body hash of every block with no auxiliary data, which is most of them. Reproducible with `python3 conformance/tools/blake2b.py 256 80 80 a0`; identical to CBOR-13."
+    }
+  ],
+  "status": "VERIFIED"
+}

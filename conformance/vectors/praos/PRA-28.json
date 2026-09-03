@@ -1,0 +1,249 @@
+{
+  "id": "PRA-28",
+  "title": "TPraos header body is a flat 15-element array; Praos header body is a 10-element array with nested opcert/protver",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
+  },
+  "relatedFindings": [
+    "PRA-08",
+    "PRA-20",
+    "PRA-27",
+    "PRA-29",
+    "PRA-32"
+  ],
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_{Shelley,Allegra,Mary,Alonzo,Babbage,Conway,Dijkstra}, all seven decoded field by field. CDDL cross-check: cardano-ledger/eras/shelley/impl/cddl/data/shelley.cddl:12-55 and cardano-ledger/eras/conway/impl/cddl/data/conway.cddl:63-103.",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "tpraos-flat-fifteen-element-body",
+      "given": {
+        "golden": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_Shelley",
+        "prefix": "8201 d818 5903e4 82 8f 03 09 5820 bb30a4..."
+      },
+      "expect": {
+        "arrayHeader": "8f (15 elements)",
+        "encoder": "encodeListLen (9 + listLen ocert + listLen protver) = 9 + 4 + 2 = 15",
+        "fields": [
+          {
+            "index": 0,
+            "name": "block_number",
+            "value": 3
+          },
+          {
+            "index": 1,
+            "name": "slot",
+            "value": 9
+          },
+          {
+            "index": 2,
+            "name": "prev_hash",
+            "value": "bb30a42c1e62f0afda5f0a4e8a562f7a13a24cea00ee81917b86b89e801314aa",
+            "cddl": "hash32 / nil"
+          },
+          {
+            "index": 3,
+            "name": "issuer_vkey",
+            "value": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+          },
+          {
+            "index": 4,
+            "name": "vrf_vkey",
+            "value": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+          },
+          {
+            "index": 5,
+            "name": "nonce_vrf",
+            "type": "vrf_cert = [bytes .size 64, bytes .size 80]"
+          },
+          {
+            "index": 6,
+            "name": "leader_vrf",
+            "type": "vrf_cert"
+          },
+          {
+            "index": 7,
+            "name": "block_body_size",
+            "value": 2345
+          },
+          {
+            "index": 8,
+            "name": "block_body_hash",
+            "value": "c6be5b199f831f5b5aec54730d332751981aa479b92cb0f2f772c4420b480ff9"
+          },
+          {
+            "index": 9,
+            "name": "ocert hot_vkey (FLAT, not nested)",
+            "value": "d298da3803eb9958f01c02e73f2410f2f9bb2ecbc346526b1b76772e1bdd7db5"
+          },
+          {
+            "index": 10,
+            "name": "ocert n",
+            "value": 0
+          },
+          {
+            "index": 11,
+            "name": "ocert kes_period",
+            "value": 0
+          },
+          {
+            "index": 12,
+            "name": "ocert sigma",
+            "length": 64
+          },
+          {
+            "index": 13,
+            "name": "protocol_version major (FLAT)",
+            "value": 2
+          },
+          {
+            "index": 14,
+            "name": "protocol_version minor (FLAT)",
+            "value": 0
+          }
+        ]
+      },
+      "discriminates": "The opcert and protver are CBOR GROUPS spliced flat, not nested arrays. A decoder that expects a nested opcert at index 9 reads a 32-byte string where it wants an array and fails; one that tolerates it silently mis-assigns every field from 9 onwards. Decoded from the golden."
+    },
+    {
+      "name": "praos-ten-element-body-with-nesting",
+      "given": {
+        "golden": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_Babbage",
+        "prefix": "8205 d818 590351 82 8a 03 09 5820 bb30a4..."
+      },
+      "expect": {
+        "arrayHeader": "8a (10 elements)",
+        "encoder": "encodeListLen 10",
+        "fields": [
+          {
+            "index": 0,
+            "name": "block_number",
+            "value": 3
+          },
+          {
+            "index": 1,
+            "name": "slot",
+            "value": 9
+          },
+          {
+            "index": 2,
+            "name": "prev_hash",
+            "value": "bb30a42c1e62f0afda5f0a4e8a562f7a13a24cea00ee81917b86b89e801314aa"
+          },
+          {
+            "index": 3,
+            "name": "issuer_vkey",
+            "value": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+          },
+          {
+            "index": 4,
+            "name": "vrf_vkey",
+            "value": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+          },
+          {
+            "index": 5,
+            "name": "vrf_result",
+            "type": "vrf_cert = [bytes .size 64, bytes .size 80]",
+            "note": "ONE cert, not two"
+          },
+          {
+            "index": 6,
+            "name": "block_body_size",
+            "value": 2345
+          },
+          {
+            "index": 7,
+            "name": "block_body_hash",
+            "value": "5e9f89d8d1404e2c80bf74b126598f3e40c9bf1aa6308f85698bb7207abd29c1"
+          },
+          {
+            "index": 8,
+            "name": "operational_cert",
+            "type": "NESTED 4-element array [hot_vkey, n, kes_period, sigma]"
+          },
+          {
+            "index": 9,
+            "name": "protocol_version",
+            "type": "NESTED 2-element array",
+            "value": [
+              2,
+              0
+            ]
+          }
+        ]
+      },
+      "discriminates": "Ten elements against fifteen, and two nested arrays where TPraos has six flat fields. One decoder for both era families cannot read either correctly. Decoded from the golden."
+    },
+    {
+      "name": "era-index-prefixes",
+      "given": {
+        "goldens": "all seven Header_* files"
+      },
+      "expect": {
+        "Header_Shelley": {
+          "prefix": "8201d8185903e4",
+          "headerLength": 996,
+          "bodyElements": 15
+        },
+        "Header_Allegra": {
+          "prefix": "8202d8185903e4",
+          "headerLength": 996,
+          "bodyElements": 15
+        },
+        "Header_Mary": {
+          "prefix": "8203d8185903e4",
+          "headerLength": 996,
+          "bodyElements": 15
+        },
+        "Header_Alonzo": {
+          "prefix": "8204d8185903e4",
+          "headerLength": 996,
+          "bodyElements": 15
+        },
+        "Header_Babbage": {
+          "prefix": "8205d818590351",
+          "headerLength": 849,
+          "bodyElements": 10
+        },
+        "Header_Conway": {
+          "prefix": "8206d818590351",
+          "headerLength": 849,
+          "bodyElements": 10
+        },
+        "Header_Dijkstra": {
+          "prefix": "8207d818590351",
+          "headerLength": 849,
+          "bodyElements": 10
+        },
+        "envelope": "[eraIndex, tag24(byteString)] — 7 bytes, stripped before hashing (PRA-29)"
+      },
+      "discriminates": "The shape switches between era index 4 and 5, which is exactly where TPraos becomes Praos. All seven prefixes are stated so a decoder can be driven from the era index and checked against the actual body shape."
+    }
+  ],
+  "status": "VERIFIED"
+}

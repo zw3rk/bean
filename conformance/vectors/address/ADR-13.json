@@ -1,0 +1,93 @@
+{
+  "id": "ADR-13",
+  "title": "The Byron address outer CBOR wrapper requires tag 24, strictly, everywhere — no lenient variant exists on this path",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "byron",
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Byron era, and every Shelley-onward era wherever a BootstrapAddress appears in a TxOut."
+  },
+  "behaviour": {
+    "shape": "address = [ #6.24(bytes .cbor ([addrRoot, addrAttributes, addrType])), crc32 ] — eras/byron/ledger/impl/cddl-spec/byron.cddl:56. Unlike the Shelley-onward CDDL, this grammar IS structural (ADR-44).",
+    "check": "decodeNestedCborTag = do { t <- decodeTag ; when (t /= 24) $ cborError $ DecoderErrorUnknownTag \"decodeNestedCborTag\" t } (cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding.hs:213-217)",
+    "noLenientVariant": "no permissive form of this check exists anywhere in the Byron address decode path."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding.hs:213-217 — decodeNestedCborTag",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0 — the committed golden whose bytes 1 and 2 are d818",
+      "cardano-ledger/eras/byron/ledger/impl/cddl-spec/byron.cddl:56"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "The accept bytes are the committed Address0 golden, whose tag bytes were read out directly. The reject verdicts evaluate the quoted three-line check; no committed test feeds a wrong tag."
+  },
+  "cases": [
+    {
+      "name": "tag-24-is-present-in-the-golden",
+      "given": {
+        "goldenFile": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0",
+        "fullAddressHex": "82d818584683581cabeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b001a03f38741",
+        "byteSpans": {
+          "outerArray": {
+            "offset": 0,
+            "bytes": "82"
+          },
+          "tag": {
+            "offset": 1,
+            "length": 2,
+            "bytes": "d818"
+          },
+          "bytestringHeader": {
+            "offset": 3,
+            "length": 2,
+            "bytes": "5846"
+          }
+        }
+      },
+      "expect": {
+        "decode": "accepted",
+        "tagValue": 24,
+        "innerLength": 70
+      },
+      "discriminates": "Pins the exact byte pair. d8 18 is CBOR's one-byte-argument tag form for 24; an encoder that emits the tag with a wider argument (d9 0018) produces bytes the reference decoder still reads as tag 24 but that no reference encoder emits, and the CRC — computed over the INNER bytes (ADR-14) — still matches, so that divergence is silent and shows up only as a byte mismatch against a golden."
+    },
+    {
+      "name": "tag-25-must-be-rejected",
+      "given": {
+        "fullAddressHex": "82d819584683581cabeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b001a03f38741",
+        "construction": "Address0 with d818 replaced by d819"
+      },
+      "expect": {
+        "decode": "rejected",
+        "error": "DecoderErrorUnknownTag \"decodeNestedCborTag\" 25",
+        "noVersionException": true
+      },
+      "discriminates": "An implementation that accepts any tag, or that skips the tag and reads the bytestring directly, accepts an address the reference refuses — and for a Shelley+ TxOut that is a block-validation divergence."
+    },
+    {
+      "name": "an-untagged-bytestring-must-be-rejected",
+      "given": {
+        "fullAddressHex": "82584683581cabeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b001a03f38741",
+        "construction": "Address0 with the two tag bytes removed entirely"
+      },
+      "expect": {
+        "decode": "rejected",
+        "error": "a decoder failure at decodeTag — a bytestring header is not a tag"
+      },
+      "discriminates": "The encoder-side mirror: a reimplementer who treats tag 24 as an implementation detail and just embeds the inner bytes produces exactly these bytes, and every conformant peer rejects the resulting address."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The accept case is golden. The two rejects evaluate a three-line quoted check and have no committed assertion. Close them with `cd ../cardano-ledger && nix develop -c cabal repl cardano-ledger-byron` and `decodeFull' byronProtVer (B16.decodeLenient \"82d819...\") :: Either DecoderError Address`."
+}

@@ -1,0 +1,89 @@
+{
+  "id": "PRA-50",
+  "title": "praosStatePreviousEpochNonce is a Praos-only state field that never feeds the epoch nonce",
+  "domain": "praos",
+  "severity": "INTEROP",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": [
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "TPraos has no counterpart"
+  },
+  "relatedFindings": [
+    "PRA-16",
+    "PRA-19",
+    "PRA-43"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "ouroboros-consensus/.../Protocol/Praos.hs:280 (field), :306 and :318 (encoder, written with toEraCBOR @ShelleyEra like the other nonces), :461-465 (the new-epoch tick), :776 (the TPraos->Praos translation). The field's position and value in the CBOR were confirmed by decoding ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/disk/ChainDepState_Babbage, where it is the sixth of eight and encoded 8100.",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "two-boundaries-of-state",
+      "given": {
+        "ticks": "tick a PraosState across an epoch boundary twice"
+      },
+      "expect": {
+        "afterFirstBoundary": {
+          "epochNonce": "C1 <> L1",
+          "previousEpochNonce": "the epoch nonce that was in force before the first boundary"
+        },
+        "afterSecondBoundary": {
+          "epochNonce": "C2 <> L2",
+          "previousEpochNonce": "C1 <> L1, i.e. the value computed at the first boundary"
+        },
+        "operandsInEpochNonce": 2
+      },
+      "discriminates": "Pins that previousEpochNonce lags exactly one boundary and that it is written from the OUTGOING epoch nonce, not from the candidate. Both assignments happen in the same record update, so an implementation that sequences them (computing the new epoch nonce first, then copying it into previousEpochNonce) records the wrong value."
+    },
+    {
+      "name": "it-is-never-read-by-any-rule",
+      "given": {
+        "consumers": "leader check, VRF input derivation, nonce combination, header validation"
+      },
+      "expect": {
+        "readers": [],
+        "effectOnHeaderValidity": "none"
+      },
+      "discriminates": "Folding it into the epoch nonce by analogy with the TPraos three-way combine (PRA-19) turns a purely historical record into a consensus input and diverges the chain at the next boundary. It is a Peras-era addition, not a resurrected extraEntropy."
+    },
+    {
+      "name": "it-is-serialised-and-must-not-be-omitted",
+      "given": {
+        "golden": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/disk/ChainDepState_Babbage"
+      },
+      "expect": {
+        "arrayLength": 8,
+        "fieldIndex": 5,
+        "cbor": "8100",
+        "value": "NeutralNonce"
+      },
+      "discriminates": "Omitting it from the CBOR shifts every later field of the 8-element array, so labNonce decodes as lastEpochBlockNonce and the array length check fails. Verified against the golden."
+    },
+    {
+      "name": "the-translation-seeds-it-with-the-current-epoch-nonce",
+      "given": {
+        "transition": "TPraos -> Praos at the Alonzo/Babbage boundary"
+      },
+      "expect": {
+        "praosStatePreviousEpochNonce": "the CURRENT epoch nonce, because TPraosState has no previous one to carry over",
+        "sourceComment": "praosStatePreviousEpochNonce = epochNonce -- same as current epoch nonce"
+      },
+      "discriminates": "It is not a genuine previous nonce at the fork. An implementation that leaves it neutral there produces a chain-dep-state that does not match the node's snapshot for one epoch."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The field's CBOR position and value are verified against ChainDepState_Babbage; the tick assignment and the translation seeding are read off Praos.hs:461-465 and :776. Confirm by ticking a PraosState across two boundaries and comparing all eight fields against the node's."
+}

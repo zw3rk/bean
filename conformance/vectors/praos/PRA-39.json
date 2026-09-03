@@ -1,0 +1,100 @@
+{
+  "id": "PRA-39",
+  "title": "Ledger-view forecast range is at+1 .. at+stabilityWindow (exclusive upper bound at+1+W), and it always uses 3k/f",
+  "domain": "praos",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos and Praos — identical"
+  },
+  "relatedFindings": [
+    "PRA-14",
+    "PRA-48"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "ouroboros-consensus/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/SupportsProtocol.hs:100-130; also CanHardFork.hs:416 and ShelleyHFC.hs:341-342",
+    "verifiedAt": "2026-09-03",
+    "note": "The slot arithmetic is exact over the mainnet genesis parameters (k = 2160, f = 1/20, so 3k/f = 129600)."
+  },
+  "behaviour": {
+    "at": "ledgerTipSlot",
+    "maxFor": "addSlots swindow (succWithOrigin at) — EXCLUSIVE upper bound",
+    "swindow": "SL.stabilityWindow globals = computeStabilityWindow k f = ceiling (3k/f) — the 3k/f window in BOTH protocols and ALL eras, unlike the randomness window (PRA-14)",
+    "branches": [
+      "for == at -> currentForecast, with NO ticking",
+      "for < maxFor -> futureForecast globals for st",
+      "otherwise -> OutsideForecastRange"
+    ],
+    "origin": "succWithOrigin Origin = 0, so at genesis maxFor = W"
+  },
+  "cases": [
+    {
+      "name": "mainnet-forecast-boundaries",
+      "given": {
+        "k": 2160,
+        "f": "1/20",
+        "stabilityWindow": 129600,
+        "tipSlot": 1000
+      },
+      "expect": {
+        "maxFor": 130601,
+        "for_1000": "current forecast, no ticking",
+        "for_130599": "ok",
+        "for_130600": "ok",
+        "for_130601": {
+          "error": "OutsideForecastRange"
+        }
+      },
+      "discriminates": "The exclusive bound at+1+W. Using <= admits one slot too many and validates a header against a ledger view that is not yet determined; using at+W instead of at+1+W stalls the header pipeline one slot early."
+    },
+    {
+      "name": "the-forecast-window-is-3k-over-f-even-in-conway",
+      "given": {
+        "era": "conway",
+        "k": 2160,
+        "f": "1/20"
+      },
+      "expect": {
+        "forecastWindow": 129600,
+        "notThis": 172800,
+        "reason": "SupportsProtocol.hs reads SL.stabilityWindow globals, never praosRandomnessStabilisationWindow"
+      },
+      "discriminates": "Conway's candidate-nonce freeze uses 4k/f (PRA-14) and its forecast range still uses 3k/f. An implementation with one window constant uses 172800 here and forecasts 43200 slots further than the ledger can determine."
+    },
+    {
+      "name": "for-equals-at-must-not-tick",
+      "given": {
+        "tipSlot": 1000,
+        "for": 1000
+      },
+      "expect": {
+        "result": "the CURRENT forecast, returned without ticking the ledger state"
+      },
+      "discriminates": "The special case is not an optimisation. Ticking to the tip's own slot re-runs epoch-boundary logic if the tip happens to be a boundary slot, which changes the view the header is validated against."
+    },
+    {
+      "name": "at-origin-the-window-starts-at-zero",
+      "given": {
+        "tipSlot": "Origin",
+        "stabilityWindow": 129600
+      },
+      "expect": {
+        "succWithOrigin": 0,
+        "maxFor": 129600
+      },
+      "discriminates": "succWithOrigin Origin = 0, not -1 and not 1. Off by one here shifts the whole forecast window on a chain that has no blocks yet, which is every chain at startup."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The branch structure and the choice of stabilityWindow are read off SupportsProtocol.hs:100-130; the arithmetic is exact. Confirm by calling ledgerViewForecastAt on a state with tip slot 1000 and asking for slots 130600 and 130601."
+}

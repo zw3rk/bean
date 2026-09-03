@@ -1,0 +1,109 @@
+{
+  "id": "ADR-17",
+  "title": "The Byron addrRoot is Blake2b-224(SHA3-256(canonical CBOR of (AddrType, AddrSpendingData, Attributes))) — a DOUBLE hash over an inner tuple that is not the wire tuple",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "byron",
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Byron addresses and bootstrap-witness verification. The 28-byte result is also reinterpreted directly as a Shelley KeyHash (ADR-18)."
+  },
+  "behaviour": {
+    "definition": "unsafeAddressHash = abstractHashFromDigest . secondHash . firstHash, where firstHash = SHA3-256 . serialize byronProtVer and secondHash = Blake2b-224 (AddressHash.hs:1-26)",
+    "preimage": "the CBOR of Address' = (AddrType, AddrSpendingData, Attributes AddrAttributes) — note the ORDER: addrType comes FIRST in the hash preimage, while in the wire address it comes LAST",
+    "canonicalOnly": "Address' decodes with decodeListLenCanonical and canonical component decoders (Address.hs:131-138), with the in-source justification 'so that all implementations agree on the AddressHash'",
+    "widths": "SHA3-256 gives 32 bytes; Blake2b-224 gives 28 bytes. The second hash is over the 32-byte digest, not over the original preimage."
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": [
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0 — addrRoot at byte offset 8, 28 bytes",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address2 — addrRoot at byte offset 8, a redeem address",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/AddrSpendingData_VerKey — the 68-byte spending-data CBOR used in Address0's preimage",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/AddrSpendingData_Redeem — the 36-byte spending-data CBOR used in Address2's preimage",
+      "cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/AddressHash.hs"
+    ],
+    "command": "python3 -c \"import hashlib,binascii;h=binascii.unhexlify;pre=h('8300')+h('820058404b6d7977346c4453453553346653483665744e6f756958657a4379456a4b63337447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b')+h('a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b');print(hashlib.blake2b(hashlib.sha3_256(pre).digest(),digest_size=28).hexdigest())\"",
+    "verifiedAt": "2026-09-03",
+    "note": "Both roots were recomputed here from the committed goldens and both match exactly. The preimages were assembled from three separate golden files (the address, the spending data, and the attributes read out of the address), which is why they are evidence rather than a restatement."
+  },
+  "cases": [
+    {
+      "name": "address0-verkey-root",
+      "given": {
+        "addrType": "ATVerKey, CBOR 00",
+        "addrSpendingData": "820058404b6d7977346c4453453553346653483665744e6f756958657a4379456a4b63337447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b — the AddrSpendingData_VerKey golden, 68 bytes: array(2), tag 0, bytes(64) XPub",
+        "attributes": "a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b — 34 bytes",
+        "preimageHex": "8300820058404b6d7977346c4453453553346653483665744e6f756958657a4379456a4b63337447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356ba101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b",
+        "preimageLength": 108
+      },
+      "expect": {
+        "sha3_256": "aedbc8188236104a5870993bb6e1a6b3fb0582582b9ba925ece1601e54bf5606",
+        "addrRoot": "abeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7",
+        "addrRootLength": 28,
+        "matchesGoldenAt": {
+          "file": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0",
+          "offset": 8
+        },
+        "notExpected": {
+          "1ddbaf1c7b0d6b9f4397ea7fd28ae3551129f7a2cba50eb2c4c3acf5": "Blake2b-224 applied directly to the preimage, with no SHA3-256 step",
+          "4713f96db9ae5d89b0f0575b0a439bb1b4fb227cf7b414b486ee277c62d760f7": "Blake2b-256 of the SHA3 digest — the right chain, the wrong output width"
+        }
+      },
+      "discriminates": "The single-hash value is the answer a reimplementer gets by following the general Cardano rule 'hash the CBOR with Blake2b', and it is concrete here, so the case fails on a value rather than on a shrug. The 32-byte variant catches using HASH where ADDRHASH is required (ADR-22). Note also the preimage's field ORDER: addrType first, then spending data, then attributes — the reverse of the wire address, where addrType is the last byte before the CRC."
+    },
+    {
+      "name": "address2-redeem-root",
+      "given": {
+        "addrType": "ATRedeem, CBOR 02",
+        "addrSpendingData": "82025820538960a916726b09f05c9d4d4a922b85b4e11acfcc1434673d95019b7a9a52d2 — the AddrSpendingData_Redeem golden, 36 bytes: array(2), tag 2, bytes(32) redeem key",
+        "attributes": "a101582258203665744e6f756958657a4379456a4b63337447346a61306b466a4f38717a6169",
+        "preimageHex": "830282025820538960a916726b09f05c9d4d4a922b85b4e11acfcc1434673d95019b7a9a52d2a101582258203665744e6f756958657a4379456a4b63337447346a61306b466a4f38717a6169",
+        "preimageLength": 72
+      },
+      "expect": {
+        "addrRoot": "c6cbc43f74945040c7a5ed1b0584f7a081dbecfbbcf7a3603cfea23c",
+        "matchesGoldenAt": {
+          "file": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address2",
+          "offset": 8
+        }
+      },
+      "discriminates": "A second, independent confirmation with a different addrType and a different spending-data shape (a 32-byte redeem key, not a 64-byte XPub). An implementation that hardcoded the verkey shape, or that ignored addrType when building the preimage, gets Address0 right and Address2 wrong."
+    },
+    {
+      "name": "the-preimage-is-not-the-wire-address",
+      "given": {
+        "wrongPreimages": [
+          "the full 80-byte wire address including tag 24 and CRC",
+          "the 70-byte inner tuple as it appears on the wire, i.e. (addrRoot, attributes, addrType)"
+        ]
+      },
+      "expect": {
+        "correct": "abeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7",
+        "note": "the second wrong preimage is circular — the root cannot be an input to its own computation — which is the clue that the two 3-tuples are DIFFERENT tuples: (addrRoot, attributes, addrType) on the wire, (addrType, spendingData, attributes) in the hash"
+      },
+      "discriminates": "The two 3-tuples have the same arity and two overlapping-looking fields, so an implementation that reuses one decoder for both silently hashes the wrong thing. Naming them apart — Address versus Address' — is what the reference does and is worth copying."
+    },
+    {
+      "name": "the-preimage-must-be-canonical-CBOR",
+      "given": {
+        "nonMinimalVariant": "the same preimage with the leading 83 replaced by 98 03 (array(3) with a one-byte length)"
+      },
+      "expect": {
+        "decodeOfAddressPrime": "rejected — decodeListLenCanonical refuses a non-minimal length",
+        "contrast": "the OUTER wrapper accepts exactly this substitution (ADR-49)"
+      },
+      "discriminates": "The canonicity requirement is scoped to the hash preimage and to nothing else. An implementation that is canonical everywhere rejects real addresses; one that is permissive everywhere computes a different root for the same logical address. The split is: strict inside the tag-24 payload, permissive outside it."
+    }
+  ],
+  "status": "VERIFIED"
+}

@@ -1,0 +1,98 @@
+{
+  "id": "ADR-28",
+  "title": "The PlutusV1 language-view double-bagging bug is deliberately preserved — the V1 language tag is CBOR-encoded TWICE and its cost model uses an indefinite-length list",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      7,
+      9,
+      12
+    ],
+    "note": "PlutusV1 scripts only. PlutusV2, V3 and V4 use the corrected single encoding and a definite-length cost-model list."
+  },
+  "behaviour": {
+    "code": "getLanguageView pp lang = case lang of { PlutusV1 -> LangDepView (serialize' version (serialize' version lang)) (serialize' version costModelEncoding) ; PlutusV2 -> latestLangDepView ; ... } where latestLangDepView = LangDepView (serialize' version lang) costModelEncoding (Alonzo/PParams.hs:555-568)",
+    "comment": "'The silly double bagging is to keep compatibility with a past bug'",
+    "costModel": "encodeCostModel (PParams.hs:539-551) uses encodeFoldableAsIndefLenList for PlutusV1 — a non-canonical indefinite-length CBOR list — 'because the map of languages to cost models was mistakenly encoded using an indefinite CBOR map... when computing the script integrity hash'; PlutusV2 and later use encodeFoldableAsDefLenList",
+    "whereItLands": "the LangDepView feeds encodeLangViews, whose bytes are the third component of the ScriptIntegrityHash preimage (ADR-27)"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/PParams.hs:555-568 — getLanguageView",
+      "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/PParams.hs:539-551 — encodeCostModel"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "The tag bytes below follow from the quoted double-serialisation applied to the Language enum's CBOR (PlutusV1 = 0, PlutusV2 = 1). No golden states a LangDepView's bytes."
+  },
+  "cases": [
+    {
+      "name": "the-plutusV1-language-tag-is-double-bagged",
+      "given": {
+        "language": "PlutusV1",
+        "enumValue": 0
+      },
+      "expect": {
+        "innerEncoding": "00",
+        "langDepViewKey": "4100",
+        "explanation": "serialize' version PlutusV1 gives the one-byte CBOR uint 00; serialising THAT ByteString again wraps it as a CBOR bytestring of length 1, giving 41 00",
+        "keyLength": 2
+      },
+      "discriminates": "THE case of this vector. The obviously-correct single encoding is the one byte 00, and using it changes the ScriptIntegrityHash preimage by one byte for every PlutusV1 transaction on mainnet — all of which must still validate."
+    },
+    {
+      "name": "the-plutusV2-language-tag-is-encoded-once",
+      "given": {
+        "language": "PlutusV2",
+        "enumValue": 1
+      },
+      "expect": {
+        "langDepViewKey": "01",
+        "keyLength": 1,
+        "notExpected": "4101 — applying the V1 double-bagging to V2"
+      },
+      "discriminates": "The mirror error. An implementation that discovered the V1 bug and applied it uniformly breaks every PlutusV2 transaction instead. The bug is version-scoped and must stay scoped."
+    },
+    {
+      "name": "the-plutusV1-cost-model-uses-an-indefinite-length-list",
+      "given": {
+        "language": "PlutusV1",
+        "encoder": "encodeFoldableAsIndefLenList"
+      },
+      "expect": {
+        "listHead": "9f",
+        "listTerminator": "ff",
+        "plutusV2AndLater": "a definite-length list, head 98/99 followed by the count",
+        "note": "this is non-canonical CBOR by construction and is deliberate"
+      },
+      "discriminates": "Any CBOR library configured for canonical output emits the definite-length form here and produces a different preimage. The two bugs compound: an implementation could fix the double-bagging and still be wrong on the list encoding, or the reverse, and both fail identically at the hash comparison."
+    },
+    {
+      "name": "the-differential",
+      "given": {
+        "transaction": "a mainnet transaction whose witness set contains only PlutusV1 scripts",
+        "computeTwice": [
+          "the buggy way: 4100 as the key and an indefinite-length cost-model list",
+          "the obviously-correct way: 01-style single encoding and a definite-length list"
+        ]
+      },
+      "expect": {
+        "buggyWay": "matches the transaction's script_data_hash field",
+        "correctWay": "does not match",
+        "verdict": "reproduce the bug"
+      },
+      "discriminates": "States the acceptance test in terms a runner can execute against real chain data, which is the only way to settle this vector without a Haskell toolchain."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The two encodings are quoted from source and the derived tag bytes follow mechanically from the Language enum. What is missing is a real PlutusV1 transaction with its recorded script_data_hash. Close it by pulling any mainnet PlutusV1 transaction (cardano-cli or a db-sync record), rebuilding the ScriptIntegrity preimage both ways, and confirming only the double-bagged form matches."
+}

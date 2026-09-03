@@ -1,0 +1,99 @@
+{
+  "id": "ADR-23",
+  "title": "Full hash-type inventory — with one inconsistency (VRFVerKeyHash is 32 bytes, not 28) and one non-typed exception (PoolMetadataHash is an untyped byte array)",
+  "domain": "address",
+  "severity": "INTEROP",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "byron",
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Structural. The widths are type-level and do not change with the era."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Hashes.hs:119,144,169-170,196-198,222-224,380",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Keys/Internal.hs:71-82,132,135-137",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/TxIn.hs:64",
+      "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxBody.hs:125",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:985-991",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs:322-324",
+      "cardano-ledger/eras/byron/crypto/src/Cardano/Crypto/Hashing.hs:261",
+      "cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Genesis/Hash.hs:16-19"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "Each entry is a type synonym or field declaration read at the cited line. The inventory is a checklist for a reimplementation's own type table, not a byte vector."
+  },
+  "cases": [
+    {
+      "name": "the-28-byte-types",
+      "given": {
+        "regime": "ADDRHASH = Blake2b-224"
+      },
+      "expect": {
+        "types": {
+          "ScriptHash": "Hash ADDRHASH EraIndependentScript (Hashes.hs:169-170)",
+          "KeyHash r": "Hash ADDRHASH (VerKeyDSIGN DSIGN), parameterised over 11 KeyRoles (Keys/Internal.hs:135-137; roles at 71-82: GenesisRole, GenesisDelegate, Payment, Staking, StakePool, BlockIssuer, Witness, DRepRole, HotCommitteeRole, ColdCommitteeRole, Guard)",
+          "Byron AddressHash": "AbstractHash Blake2b_224 (ADR-17)"
+        },
+        "width": 28
+      },
+      "discriminates": "The set is small and closed: script hashes, key hashes in every role, and the Byron address root. Anything else in the system is 32 bytes. An implementation that widened KeyHash for one role — say the DRep role, added in Conway — produces a credential that never matches."
+    },
+    {
+      "name": "the-32-byte-types",
+      "given": {
+        "regime": "HASH = Blake2b-256"
+      },
+      "expect": {
+        "types": {
+          "TxId": "SafeHash EraIndependentTxBody (TxIn.hs:64)",
+          "TxAuxDataHash": "SafeHash EraIndependentTxAuxData (Hashes.hs:222-224)",
+          "DataHash": "SafeHash EraIndependentData (Hashes.hs:144)",
+          "ScriptIntegrityHash": "SafeHash EraIndependentScriptIntegrity (Alonzo/TxBody.hs:125)",
+          "AnchorDataHash": "SafeHash AnchorData (BaseTypes.hs:985-991)",
+          "HashHeader": "Hash HASH EraIndependentBlockHeader (Hashes.hs:380)",
+          "Byron TxId": "AbstractHash Blake2b_256 Tx (Byron Hashing.hs:261)",
+          "Byron GenesisHash": "Hash Raw (Genesis/Hash.hs:16-19)"
+        },
+        "width": 32
+      },
+      "discriminates": "Pins that Byron's TxId is the same width and the same algorithm as Shelley's, which is what makes the hard-fork translation a pure byte reinterpretation (ADR-31)."
+    },
+    {
+      "name": "VRFVerKeyHash-is-32-bytes-despite-being-a-key-hash",
+      "given": {
+        "type": "type VRFVerKeyHash r = Hash.Hash HASH KeyRoleVRF (Hashes.hs:196-198)"
+      },
+      "expect": {
+        "width": 32,
+        "notExpected": 28,
+        "reasoning": "every other 'hash of a key' type in the inventory is 28 bytes; this one is not, and the inconsistency is in the reference, not in the reading"
+      },
+      "discriminates": "The entry a careful implementer gets wrong by inference rather than by reading. A 28-byte VRF key hash makes every stake-pool registration certificate the wrong length and every pool's VRF identity wrong."
+    },
+    {
+      "name": "PoolMetadataHash-is-not-a-hash-type-at-all",
+      "given": {
+        "field": "pmHash :: !ByteArray inside PoolMetadata (State/StakePool.hs:322-324)"
+      },
+      "expect": {
+        "type": "an untyped raw byte array with no compile-time size",
+        "decodeAcceptsAnyLength": true,
+        "runtimeCap": "<= 32 bytes, enforced by the POOL rule only for protocol versions above 4.0 — see ADR-30",
+        "notExpected": "a fixed 32-byte hash newtype"
+      },
+      "discriminates": "Modelling this as a 32-byte hash makes it impossible to represent the early-Shelley pool registrations that carried other lengths, so a replay from genesis fails to decode them. This is the one place in the inventory where the type system does not carry the width."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Every entry is a declaration read at a cited line, so the risk is transcription rather than interpretation. Close it by round-tripping one value of each type through the reference encoder and asserting the serialised length, e.g. `BS.length (serialize' v someScriptHash)`."
+}

@@ -1,0 +1,91 @@
+{
+  "id": "ADR-24",
+  "title": "hashAnnotated / SafeToHash.originalBytes prepends NOTHING — no tag byte, no domain separator, no era marker",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Every SafeHash-based hash type: TxId, DataHash, TxAuxDataHash, ScriptIntegrityHash, AnchorDataHash."
+  },
+  "behaviour": {
+    "class": "class SafeToHash t where originalBytes :: t -> ByteString (Hashes.hs:341-343)",
+    "construction": "makeHashWithExplicitProxys _ x = SafeHash $ Hash.castHash (Hash.hashWith originalBytes x) (Hashes.hs:352) — originalBytes x is hashed directly, with zero prepended bytes",
+    "baseInstances": "ShortByteString -> fromShort (Hashes.hs:355); ByteString -> id (:359); Hash h i -> Hash.hashToBytes (:363, with the comment 'Hash of a hash... Do you even hash?')",
+    "dominantInstance": "MemoBytes t: originalBytes = fromShort . mbBytes (MemoBytes/Internal.hs:199-201)"
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": "cardano-ledger/eras/conway/impl/golden/tx.cbor — the committed Conway transaction, body span [1, 5911)",
+    "command": "python3 -c \"import hashlib;d=open('../cardano-ledger/eras/conway/impl/golden/tx.cbor','rb').read();b=d[1:5911];print(hashlib.blake2b(b,digest_size=32).hexdigest());print(hashlib.blake2b(bytes([0])+b,digest_size=32).hexdigest());print(hashlib.blake2b(b,digest_size=28).hexdigest());print(hashlib.blake2b(d[0:5911],digest_size=32).hexdigest())\"",
+    "verifiedAt": "2026-09-03",
+    "note": "All four digests recomputed here over the committed golden's bytes. The three wrong values are what the three commonest prefix or width mistakes actually produce, so each case fails on a value."
+  },
+  "cases": [
+    {
+      "name": "no-prefix",
+      "given": {
+        "file": "cardano-ledger/eras/conway/impl/golden/tx.cbor",
+        "preimageSpan": {
+          "offset": 1,
+          "length": 5910
+        },
+        "algorithm": "blake2b-256"
+      },
+      "expect": {
+        "hash": "b5380ee4e37f4a0099113855696b2c4f883a9cf66325b8b0e1df9487c965bd65",
+        "notExpected": {
+          "e3ca16b257775a22660f04b33fcee375ef5e8656685d71542565736e62568821": "hash(0x00 || body) — a one-byte domain-separation tag",
+          "a7e5d731913b63198e4a92e0f9c5f85184c00ee264a8f2fbe42999bca542d60d": "hash of the span [0, 5911), i.e. including the outer array header 0x84",
+          "07559dcdaa542c04ba64ae58e82de53ed6d98540c9c6788f8b3fcc57": "the same preimage at the 28-byte ADDRHASH width"
+        }
+      },
+      "discriminates": "A reimplementer with a cryptography background will reasonably assume a domain-separation tag, because that is standard practice and because hashing many object types under one function without one looks unsafe. Cardano does not do it anywhere in the SafeHash family, and the alternative value is concrete here."
+    },
+    {
+      "name": "hash-of-a-hash-is-the-raw-digest-bytes",
+      "given": {
+        "instance": "SafeToHash (Hash h i)",
+        "originalBytes": "Hash.hashToBytes — the 28 or 32 raw digest bytes",
+        "example": {
+          "inner": "blake2b-224 of the empty string",
+          "innerHex": "836cc68931c2e4e3e838602eca1902591d216837bafddfe6f0c8cb07"
+        }
+      },
+      "expect": {
+        "preimageOfTheOuterHash": "836cc68931c2e4e3e838602eca1902591d216837bafddfe6f0c8cb07",
+        "preimageLength": 28,
+        "notExpected": [
+          "the hex TEXT of the digest",
+          "a CBOR bytestring wrapping the digest (581c || digest)"
+        ]
+      },
+      "discriminates": "Hashing a hash appears in the block-body-hash chain and in several ledger structures. An implementation that CBOR-wraps or hex-encodes the inner digest before hashing adds two or fifty-six bytes to the preimage."
+    },
+    {
+      "name": "the-preimage-is-the-object-s-own-serialised-bytes-and-nothing-else",
+      "given": {
+        "candidateAdditions": [
+          "an era marker",
+          "a type tag",
+          "a length prefix",
+          "a version byte"
+        ]
+      },
+      "expect": {
+        "rule": "none of them appear",
+        "preimage": "exactly originalBytes x"
+      },
+      "discriminates": "States the rule for every SafeHash type at once, so an implementation that got TxId right by copying a worked example but then invented a scheme for DataHash or AnchorDataHash is still caught."
+    }
+  ],
+  "status": "VERIFIED"
+}

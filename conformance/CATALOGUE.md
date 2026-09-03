@@ -37,9 +37,9 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 
 | Status | Count |
 |---|---:|
-| GROUND_TRUTH_PENDING | 151 |
-| SPEC_ONLY | 593 |
-| VERIFIED | 113 |
+| GROUND_TRUTH_PENDING | 181 |
+| SPEC_ONLY | 539 |
+| VERIFIED | 137 |
 
 See `VECTORS.md` for what each status means.
 
@@ -50,7 +50,7 @@ against the Haskell source. An unreviewed domain still rests on a single pass.
 
 | Domain | Catalogue | Findings | Consensus-critical | Reviewed | Vectors |
 |---|---|---:|---:|---:|---:|
-| `address` | [Addresses, hashes, key encodings](catalogue/07-address-crypto-encodings.md) | 56 | 36 | 100% | 12 |
+| `address` | [Addresses, hashes, key encodings](catalogue/07-address-crypto-encodings.md) | 56 | 36 | 100% | 38 |
 | `cbor` | [CBOR serialisation and hashing](catalogue/01-cbor-serialisation.md) | 94 | 40 | 100% | 32 |
 | `chainsel` | [Chain selection, HFC, time](catalogue/10-chain-selection-hfc-time.md) | 67 | 31 | 100% | 1 |
 | `config` | [Node config, genesis, topology](catalogue/14-node-config-genesis.md) | 56 | 9 | 100% | 0 |
@@ -59,7 +59,7 @@ against the Haskell source. An unreviewed domain still rests on a single pass.
 | `hardfork` | [Era translation and hard fork](catalogue/08-era-translation-hardfork.md) | 59 | 33 | 100% | 1 |
 | `mempool` | [Mempool and block forging](catalogue/12-mempool-forging.md) | 44 | 1 | 100% | 1 |
 | `network` | [Node-to-node/client mini-protocols](catalogue/13-network-mini-protocols.md) | 62 | 6 | 100% | 1 |
-| `praos` | [Praos/TPraos, VRF, nonces, opcerts](catalogue/09-praos-vrf-nonces-opcert.md) | 52 | 33 | 100% | 24 |
+| `praos` | [Praos/TPraos, VRF, nonces, opcerts](catalogue/09-praos-vrf-nonces-opcert.md) | 52 | 33 | 100% | 52 |
 | `rewards` | [Rewards, staking, epoch boundary](catalogue/03-rewards-epoch-boundary.md) | 52 | 37 | 100% | 1 |
 | `scripts` | [Plutus/ledger script integration](catalogue/05-plutus-ledger-integration.md) | 62 | 50 | 100% | 61 |
 | `storage` | [Storage: ChainDB and on-disk formats](catalogue/11-storage-chaindb.md) | 44 | 2 | 100% | 1 |
@@ -81,27 +81,27 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `ADR-06` | Strict pointer decoding (decodePtr, PV>=9) bounds Word32/Word16 by TOTAL VALUE, but still tolerates overlong (non-minimal) byte encodings up to the maximum group count — only a 4th/6th continuation byte is a hard failure | Conway era onward (PV >= 9) for pointer addresses — see A... | [GROUND_TRUTH_PENDING](vectors/address/ADR-06.json) |
 | `ADR-07` | TxIx and CertIx are 16-bit (Word16-backed); SlotNo32 (the pointer's slot field) is 32-bit — resolves the "16-bit or 64-bit" question directly, with an explicit in-source rationale | all eras | [GROUND_TRUTH_PENDING](vectors/address/ADR-07.json) |
 | `ADR-08` | mkPtrNormalized clamps the ENTIRE Ptr to all-zero (SlotNo32 0, TxIx 0, CertIx 0) if ANY ONE of its three fields overflows its bound — not per-field truncation, not per-field rejection | Shelley through Babbage era pointer-address decoding (PV ... | [GROUND_TRUTH_PENDING](vectors/address/ADR-08.json) |
-| `ADR-09` | CompactAddr's "preserves original bytes" invariant is BROKEN specifically for pointer (StakeRefPtr) addresses — always canonically re-serialized, discarding the original (possibly overlong or garbage-laden) wire bytes, regardless of protocol version | all eras, specifically any address with StakeRefPtr | SPEC_ONLY |
-| `ADR-10` | AccountAddress (reward/withdrawal-map-key address) has an entirely SEPARATE decoder from Addr — always strict, never protocol-version-gated, exact 4-value header set | all eras | SPEC_ONLY |
-| `ADR-13` | Byron address outer CBOR wrapper requires tag(24), strictly, everywhere | Byron era; and Shelley+ era whenever a BootstrapAddress a... | SPEC_ONLY |
+| `ADR-09` | CompactAddr's "preserves original bytes" invariant is BROKEN specifically for pointer (StakeRefPtr) addresses — always canonically re-serialized, discarding the original (possibly overlong or garbage-laden) wire bytes, regardless of protocol version | all eras, specifically any address with StakeRefPtr | [GROUND_TRUTH_PENDING](vectors/address/ADR-09.json) |
+| `ADR-10` | AccountAddress (reward/withdrawal-map-key address) has an entirely SEPARATE decoder from Addr — always strict, never protocol-version-gated, exact 4-value header set | all eras | [VERIFIED](vectors/address/ADR-10.json) |
+| `ADR-13` | Byron address outer CBOR wrapper requires tag(24), strictly, everywhere | Byron era; and Shelley+ era whenever a BootstrapAddress a... | [GROUND_TRUTH_PENDING](vectors/address/ADR-13.json) |
 | `ADR-14` | Byron address CRC32 is verified unconditionally on every decode (no lenient skip), and it covers the INNER serialised 3-tuple only — never the tag-24/bytestring wrapper | Byron era; Shelley+ BootstrapAddress decode | [VERIFIED](vectors/address/ADR-14.json) |
-| `ADR-15` | AddrAttributes CBOR map keys — 1=derivation path, 2=network magic; mainnet OMITS key 2 entirely | Byron era addresses (and Shelley+ BootstrapAddress) | SPEC_ONLY |
-| `ADR-17` | AddressHash preimage = Blake2b-224(SHA3-256(canonical CBOR of (AddrType, AddrSpendingData, Attributes))) | Byron era; and any code deriving a Byron address root has... | SPEC_ONLY |
-| `ADR-18` | bootstrapKeyHash reinterprets the 28-byte Byron root hash directly as a Shelley KeyHash (size coincidence, not a re-hash) | Shelley+ eras, wherever a bootstrap-address payment crede... | SPEC_ONLY |
-| `ADR-19` | Attribute-size limits differ by era/layer — Byron tx validation caps unknown attrs at < 128 bytes; the Shelley+ UTXO rule caps (HD-derivation payload + unknown attrs) at <= 64 bytes — DO NOT conflate the two numbers | Byron era (128-byte check) vs Shelley era onward (64-byte... | SPEC_ONLY |
-| `ADR-22` | Two hash-size regimes: HASH = Blake2b-256 (32 bytes) for "everything", ADDRHASH = Blake2b-224 (28 bytes) for addresses/key-hashes | all eras | SPEC_ONLY |
-| `ADR-24` | hashAnnotated / SafeToHash.originalBytes prepends NOTHING — no tag byte, no domain separator, no era marker | all eras, all SafeHash-based hash types | SPEC_ONLY |
+| `ADR-15` | AddrAttributes CBOR map keys — 1=derivation path, 2=network magic; mainnet OMITS key 2 entirely | Byron era addresses (and Shelley+ BootstrapAddress) | [VERIFIED](vectors/address/ADR-15.json) |
+| `ADR-17` | AddressHash preimage = Blake2b-224(SHA3-256(canonical CBOR of (AddrType, AddrSpendingData, Attributes))) | Byron era; and any code deriving a Byron address root has... | [VERIFIED](vectors/address/ADR-17.json) |
+| `ADR-18` | bootstrapKeyHash reinterprets the 28-byte Byron root hash directly as a Shelley KeyHash (size coincidence, not a re-hash) | Shelley+ eras, wherever a bootstrap-address payment crede... | [GROUND_TRUTH_PENDING](vectors/address/ADR-18.json) |
+| `ADR-19` | Attribute-size limits differ by era/layer — Byron tx validation caps unknown attrs at < 128 bytes; the Shelley+ UTXO rule caps (HD-derivation payload + unknown attrs) at <= 64 bytes — DO NOT conflate the two numbers | Byron era (128-byte check) vs Shelley era onward (64-byte... | [GROUND_TRUTH_PENDING](vectors/address/ADR-19.json) |
+| `ADR-22` | Two hash-size regimes: HASH = Blake2b-256 (32 bytes) for "everything", ADDRHASH = Blake2b-224 (28 bytes) for addresses/key-hashes | all eras | [VERIFIED](vectors/address/ADR-22.json) |
+| `ADR-24` | hashAnnotated / SafeToHash.originalBytes prepends NOTHING — no tag byte, no domain separator, no era marker | all eras, all SafeHash-based hash types | [VERIFIED](vectors/address/ADR-24.json) |
 | `ADR-25` | TxId = hash of the EXACT wire bytes of the TxBody (via cached Annotator bytes), NOT a canonical re-encoding | all eras (Shelley onward; Byron has its own hash — see AD... | [VERIFIED](vectors/address/ADR-25.json) |
-| `ADR-26` | hashKey (KeyHash) preimage = raw 32-byte Ed25519 verkey bytes, Blake2b-224, no prefix | all eras | SPEC_ONLY |
-| `ADR-27` | ScriptIntegrityHash preimage is a hand-built concatenation (NOT a MemoBytes/wire-bytes hash) — empty datum set contributes ZERO bytes, not an empty-CBOR-encoding | Alonzo era onward, for any transaction with Plutus scripts | SPEC_ONLY |
-| `ADR-28` | PlutusV1 "double-bagging" language-view encoding bug — deliberately preserved for ScriptIntegrityHash compatibility | Alonzo era onward, ONLY for PlutusV1 scripts (PlutusV2/V3... | SPEC_ONLY |
-| `ADR-30` | PoolMetadataHash size is UNVALIDATED before protocol version 4.0, capped at 32 bytes only from PV > 4.0 onward | Shelley era, protocol-version-gated (pv > ProtVer 4 0) | SPEC_ONLY |
-| `ADR-31` | Byron-to-Shelley TxId translation is a direct byte reinterpretation, not a recompute — confirms cross-era hash-space identity | the Byron/Shelley hard-fork boundary specifically | SPEC_ONLY |
+| `ADR-26` | hashKey (KeyHash) preimage = raw 32-byte Ed25519 verkey bytes, Blake2b-224, no prefix | all eras | [VERIFIED](vectors/address/ADR-26.json) |
+| `ADR-27` | ScriptIntegrityHash preimage is a hand-built concatenation (NOT a MemoBytes/wire-bytes hash) — empty datum set contributes ZERO bytes, not an empty-CBOR-encoding | Alonzo era onward, for any transaction with Plutus scripts | [GROUND_TRUTH_PENDING](vectors/address/ADR-27.json) |
+| `ADR-28` | PlutusV1 "double-bagging" language-view encoding bug — deliberately preserved for ScriptIntegrityHash compatibility | Alonzo era onward, ONLY for PlutusV1 scripts (PlutusV2/V3... | [GROUND_TRUTH_PENDING](vectors/address/ADR-28.json) |
+| `ADR-30` | PoolMetadataHash size is UNVALIDATED before protocol version 4.0, capped at 32 bytes only from PV > 4.0 onward | Shelley era, protocol-version-gated (pv > ProtVer 4 0) | [GROUND_TRUTH_PENDING](vectors/address/ADR-30.json) |
+| `ADR-31` | Byron-to-Shelley TxId translation is a direct byte reinterpretation, not a recompute — confirms cross-era hash-space identity | the Byron/Shelley hard-fork boundary specifically | [GROUND_TRUTH_PENDING](vectors/address/ADR-31.json) |
 | `ADR-33` | Ed25519 verification is libsodium's STRICT profile — reject S >= L, small-order R, small-order or non-canonically-encoded A, and compare [S]B - [h]A == R bytewise (non-cofactored); an RFC 8032-only Java verifier is too LAX and must be wrapped | all eras (every Ed25519 signature verification: transacti... | [GROUND_TRUTH_PENDING](vectors/address/ADR-33.json) |
-| `ADR-34` | Ed25519 verkey/sigkey/signature sizes — sign-key on-disk format is the 32-byte SEED only, never the 64-byte libsodium expanded secret key | all eras | SPEC_ONLY |
-| `ADR-35` | VRF is ALWAYS PraosVRF (IETF draft-03, 80-byte proof) in every era — there is NO era or protocol-version selection; the draft-13 batch-compat variant (128-byte proof) ships and is tested but has no on-chain use | all eras, uniformly — PraosVRF, IETF draft-03, 80-byte pr... | SPEC_ONLY |
-| `ADR-36` | KES VerKey (public-key) derivation at each tree level = plain byte-concatenation hash, NO tag/index byte to distinguish left/right children | all eras (KES is used for block-issuer operational keys t... | SPEC_ONLY |
-| `ADR-37` | KES Sum/CompactSum signature-size growth formulas — mainnet is Sum6KES Ed25519DSIGN Blake2b_256 (448-byte signatures) in EVERY era; CompactSum's base case is 96 bytes, so CompactSum6 = 288 and CompactSum7 = 320 | all eras using KES (Shelley onward). Mainnet uses Sum6KES... | SPEC_ONLY |
+| `ADR-34` | Ed25519 verkey/sigkey/signature sizes — sign-key on-disk format is the 32-byte SEED only, never the 64-byte libsodium expanded secret key | all eras | [GROUND_TRUTH_PENDING](vectors/address/ADR-34.json) |
+| `ADR-35` | VRF is ALWAYS PraosVRF (IETF draft-03, 80-byte proof) in every era — there is NO era or protocol-version selection; the draft-13 batch-compat variant (128-byte proof) ships and is tested but has no on-chain use | all eras, uniformly — PraosVRF, IETF draft-03, 80-byte pr... | [VERIFIED](vectors/address/ADR-35.json) |
+| `ADR-36` | KES VerKey (public-key) derivation at each tree level = plain byte-concatenation hash, NO tag/index byte to distinguish left/right children | all eras (KES is used for block-issuer operational keys t... | [VERIFIED](vectors/address/ADR-36.json) |
+| `ADR-37` | KES Sum/CompactSum signature-size growth formulas — mainnet is Sum6KES Ed25519DSIGN Blake2b_256 (448-byte signatures) in EVERY era; CompactSum's base case is 96 bytes, so CompactSum6 = 288 and CompactSum7 = 320 | all eras using KES (Shelley onward). Mainnet uses Sum6KES... | [GROUND_TRUTH_PENDING](vectors/address/ADR-37.json) |
 | `ADR-40` | Network = {Testnet, Mainnet} derives Enum giving Testnet=0, Mainnet=1 — matches the CIP-19 address-header network-id nibble | all eras | SPEC_ONLY |
 | `ADR-41` | TxOut address network-id and withdrawal-account network-id are validated per-output/per-withdrawal in the Shelley UTXO rule, not just once globally | all eras from Shelley onward (inherited unchanged through... | SPEC_ONLY |
 | `ADR-42` | Separate, OPTIONAL TxBody-level network-id field (WrongNetworkInTxBody) — Alonzo era onward only, defaults to "always passes" when absent | Alonzo era onward | SPEC_ONLY |
@@ -372,21 +372,21 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `PRA-20` | OCertSignable is a raw 48-byte concatenation — no CBOR, no length prefixes | TPraos and Praos, all eras (identical) | [VERIFIED](vectors/praos/PRA-20.json) |
 | `PRA-21` | The "counter may only increase by one" rule exists in Praos only; TPraos enforces only m <= n | era-gated. Shelley–Alonzo: only m <= n. Babbage+: m <= n ... | [GROUND_TRUTH_PENDING](vectors/praos/PRA-21.json) |
 | `PRA-23` | Opcert KES window is c0 <= kp and kp < c0 + MaxKESEvolutions (strict), evolution t = kp - c0 | TPraos and Praos (identical arithmetic) | [GROUND_TRUTH_PENDING](vectors/praos/PRA-23.json) |
-| `PRA-25` | SumKES binary-tree layout, sizes and verification recursion | both protocols; KES StandardCrypto = Sum6KES Ed25519DSIGN... | SPEC_ONLY |
-| `PRA-26` | A SumKES verification key is blake2b256(vk_0 \|\| vk_1); hashVerKeyKES hashes it again | both protocols | SPEC_ONLY |
-| `PRA-27` | The KES-signed bytes are the header body's CBOR at the protocol major version declared inside that same header | TPraos (BHBody) and Praos (HeaderBody) | SPEC_ONLY |
-| `PRA-28` | TPraos header body is a flat 15-element array; Praos header body is a 10-element array with nested opcert/protver | era-gated (Shelley–Alonzo vs Babbage+) | SPEC_ONLY |
-| `PRA-29` | The header hash is blake2b256 of the original received header CBOR, not of the body and not of a re-encoding | TPraos (bhHash) and Praos (headerHash) | SPEC_ONLY |
-| `PRA-30` | hashHeaderToNonce is a pure type cast, not a hash | TPraos and Praos | SPEC_ONLY |
-| `PRA-31` | The "obsolete node" check reads the header's protocol version in TPraos but the ledger view's in Praos | era-gated (Shelley–Alonzo vs Babbage+) | SPEC_ONLY |
-| `PRA-34` | The block body hash is a hash of three (or four) concatenated hashes, not of the body | all Shelley-based eras; Alonzo+ adds a fourth part | SPEC_ONLY |
-| `PRA-36` | isOverlaySlot is ceiling(s*d) < ceiling((s+1)*d) over exact rationals | TPraos only (Shelley–Alonzo), while d > 0 | SPEC_ONLY |
-| `PRA-37` | classifyOverlaySlot — ascInv = floor(1/f), index by Set element order | TPraos only, while d > 0 | SPEC_ONLY |
-| `PRA-42` | The initial nonce is blake2b256 of the Shelley genesis file bytes, not of its parsed content | TPraos (used only in the Byron→Shelley chain-dep-state tr... | SPEC_ONLY |
-| `PRA-44` | sigma is an exact Rational from the pool distribution, floored to 34 digits by fromRational | TPraos and Praos | SPEC_ONLY |
-| `PRA-46` | VRF verification re-derives the output and compares it — the header's output field is authenticated | TPraos and Praos | SPEC_ONLY |
-| `PRA-47` | The chain-selection VRF tiebreaker uses different values in TPraos and Praos | era-gated | SPEC_ONLY |
-| `PRA-48` | There are three "stabilisation window" constants and each has exactly one relevant reader — wiring one to the wrong consumer moves a deadline by 43 200 slots | all eras, both protocols; the values differ per era only ... | SPEC_ONLY |
+| `PRA-25` | SumKES binary-tree layout, sizes and verification recursion | both protocols; KES StandardCrypto = Sum6KES Ed25519DSIGN... | [VERIFIED](vectors/praos/PRA-25.json) |
+| `PRA-26` | A SumKES verification key is blake2b256(vk_0 \|\| vk_1); hashVerKeyKES hashes it again | both protocols | [VERIFIED](vectors/praos/PRA-26.json) |
+| `PRA-27` | The KES-signed bytes are the header body's CBOR at the protocol major version declared inside that same header | TPraos (BHBody) and Praos (HeaderBody) | [VERIFIED](vectors/praos/PRA-27.json) |
+| `PRA-28` | TPraos header body is a flat 15-element array; Praos header body is a 10-element array with nested opcert/protver | era-gated (Shelley–Alonzo vs Babbage+) | [VERIFIED](vectors/praos/PRA-28.json) |
+| `PRA-29` | The header hash is blake2b256 of the original received header CBOR, not of the body and not of a re-encoding | TPraos (bhHash) and Praos (headerHash) | [VERIFIED](vectors/praos/PRA-29.json) |
+| `PRA-30` | hashHeaderToNonce is a pure type cast, not a hash | TPraos and Praos | [GROUND_TRUTH_PENDING](vectors/praos/PRA-30.json) |
+| `PRA-31` | The "obsolete node" check reads the header's protocol version in TPraos but the ledger view's in Praos | era-gated (Shelley–Alonzo vs Babbage+) | [GROUND_TRUTH_PENDING](vectors/praos/PRA-31.json) |
+| `PRA-34` | The block body hash is a hash of three (or four) concatenated hashes, not of the body | all Shelley-based eras; Alonzo+ adds a fourth part | [VERIFIED](vectors/praos/PRA-34.json) |
+| `PRA-36` | isOverlaySlot is ceiling(s*d) < ceiling((s+1)*d) over exact rationals | TPraos only (Shelley–Alonzo), while d > 0 | [VERIFIED](vectors/praos/PRA-36.json) |
+| `PRA-37` | classifyOverlaySlot — ascInv = floor(1/f), index by Set element order | TPraos only, while d > 0 | [VERIFIED](vectors/praos/PRA-37.json) |
+| `PRA-42` | The initial nonce is blake2b256 of the Shelley genesis file bytes, not of its parsed content | TPraos (used only in the Byron→Shelley chain-dep-state tr... | [VERIFIED](vectors/praos/PRA-42.json) |
+| `PRA-44` | sigma is an exact Rational from the pool distribution, floored to 34 digits by fromRational | TPraos and Praos | [VERIFIED](vectors/praos/PRA-44.json) |
+| `PRA-46` | VRF verification re-derives the output and compares it — the header's output field is authenticated | TPraos and Praos | [GROUND_TRUTH_PENDING](vectors/praos/PRA-46.json) |
+| `PRA-47` | The chain-selection VRF tiebreaker uses different values in TPraos and Praos | era-gated | [GROUND_TRUTH_PENDING](vectors/praos/PRA-47.json) |
+| `PRA-48` | There are three "stabilisation window" constants and each has exactly one relevant reader — wiring one to the wrong consumer moves a deadline by 43 200 slots | all eras, both protocols; the values differ per era only ... | [GROUND_TRUTH_PENDING](vectors/praos/PRA-48.json) |
 
 ### Rewards, staking, epoch boundary
 
@@ -577,27 +577,27 @@ is rediscovered as new.
 | `ADR-06` | CONSENSUS-CRITICAL | Strict pointer decoding (decodePtr, PV>=9) bounds Word32/Word16 by TOTAL VALUE, but still tolerates overlong (non-minimal) byte encodings up to the maximum group count — only a 4th/6th continuation byte is a hard failure | [GROUND_TRUTH_PENDING](vectors/address/ADR-06.json) |
 | `ADR-07` | CONSENSUS-CRITICAL | TxIx and CertIx are 16-bit (Word16-backed); SlotNo32 (the pointer's slot field) is 32-bit — resolves the "16-bit or 64-bit" question directly, with an explicit in-source rationale | [GROUND_TRUTH_PENDING](vectors/address/ADR-07.json) |
 | `ADR-08` | CONSENSUS-CRITICAL | mkPtrNormalized clamps the ENTIRE Ptr to all-zero (SlotNo32 0, TxIx 0, CertIx 0) if ANY ONE of its three fields overflows its bound — not per-field truncation, not per-field rejection | [GROUND_TRUTH_PENDING](vectors/address/ADR-08.json) |
-| `ADR-09` | CONSENSUS-CRITICAL | CompactAddr's "preserves original bytes" invariant is BROKEN specifically for pointer (StakeRefPtr) addresses — always canonically re-serialized, discarding the original (possibly overlong or garbage-laden) wire bytes, regardless of protocol version | SPEC_ONLY |
-| `ADR-10` | CONSENSUS-CRITICAL | AccountAddress (reward/withdrawal-map-key address) has an entirely SEPARATE decoder from Addr — always strict, never protocol-version-gated, exact 4-value header set | SPEC_ONLY |
-| `ADR-13` | CONSENSUS-CRITICAL | Byron address outer CBOR wrapper requires tag(24), strictly, everywhere | SPEC_ONLY |
+| `ADR-09` | CONSENSUS-CRITICAL | CompactAddr's "preserves original bytes" invariant is BROKEN specifically for pointer (StakeRefPtr) addresses — always canonically re-serialized, discarding the original (possibly overlong or garbage-laden) wire bytes, regardless of protocol version | [GROUND_TRUTH_PENDING](vectors/address/ADR-09.json) |
+| `ADR-10` | CONSENSUS-CRITICAL | AccountAddress (reward/withdrawal-map-key address) has an entirely SEPARATE decoder from Addr — always strict, never protocol-version-gated, exact 4-value header set | [VERIFIED](vectors/address/ADR-10.json) |
+| `ADR-13` | CONSENSUS-CRITICAL | Byron address outer CBOR wrapper requires tag(24), strictly, everywhere | [GROUND_TRUTH_PENDING](vectors/address/ADR-13.json) |
 | `ADR-14` | CONSENSUS-CRITICAL | Byron address CRC32 is verified unconditionally on every decode (no lenient skip), and it covers the INNER serialised 3-tuple only — never the tag-24/bytestring wrapper | [VERIFIED](vectors/address/ADR-14.json) |
-| `ADR-15` | CONSENSUS-CRITICAL | AddrAttributes CBOR map keys — 1=derivation path, 2=network magic; mainnet OMITS key 2 entirely | SPEC_ONLY |
-| `ADR-17` | CONSENSUS-CRITICAL | AddressHash preimage = Blake2b-224(SHA3-256(canonical CBOR of (AddrType, AddrSpendingData, Attributes))) | SPEC_ONLY |
-| `ADR-18` | CONSENSUS-CRITICAL | bootstrapKeyHash reinterprets the 28-byte Byron root hash directly as a Shelley KeyHash (size coincidence, not a re-hash) | SPEC_ONLY |
-| `ADR-19` | CONSENSUS-CRITICAL | Attribute-size limits differ by era/layer — Byron tx validation caps unknown attrs at < 128 bytes; the Shelley+ UTXO rule caps (HD-derivation payload + unknown attrs) at <= 64 bytes — DO NOT conflate the two numbers | SPEC_ONLY |
-| `ADR-22` | CONSENSUS-CRITICAL | Two hash-size regimes: HASH = Blake2b-256 (32 bytes) for "everything", ADDRHASH = Blake2b-224 (28 bytes) for addresses/key-hashes | SPEC_ONLY |
-| `ADR-24` | CONSENSUS-CRITICAL | hashAnnotated / SafeToHash.originalBytes prepends NOTHING — no tag byte, no domain separator, no era marker | SPEC_ONLY |
+| `ADR-15` | CONSENSUS-CRITICAL | AddrAttributes CBOR map keys — 1=derivation path, 2=network magic; mainnet OMITS key 2 entirely | [VERIFIED](vectors/address/ADR-15.json) |
+| `ADR-17` | CONSENSUS-CRITICAL | AddressHash preimage = Blake2b-224(SHA3-256(canonical CBOR of (AddrType, AddrSpendingData, Attributes))) | [VERIFIED](vectors/address/ADR-17.json) |
+| `ADR-18` | CONSENSUS-CRITICAL | bootstrapKeyHash reinterprets the 28-byte Byron root hash directly as a Shelley KeyHash (size coincidence, not a re-hash) | [GROUND_TRUTH_PENDING](vectors/address/ADR-18.json) |
+| `ADR-19` | CONSENSUS-CRITICAL | Attribute-size limits differ by era/layer — Byron tx validation caps unknown attrs at < 128 bytes; the Shelley+ UTXO rule caps (HD-derivation payload + unknown attrs) at <= 64 bytes — DO NOT conflate the two numbers | [GROUND_TRUTH_PENDING](vectors/address/ADR-19.json) |
+| `ADR-22` | CONSENSUS-CRITICAL | Two hash-size regimes: HASH = Blake2b-256 (32 bytes) for "everything", ADDRHASH = Blake2b-224 (28 bytes) for addresses/key-hashes | [VERIFIED](vectors/address/ADR-22.json) |
+| `ADR-24` | CONSENSUS-CRITICAL | hashAnnotated / SafeToHash.originalBytes prepends NOTHING — no tag byte, no domain separator, no era marker | [VERIFIED](vectors/address/ADR-24.json) |
 | `ADR-25` | CONSENSUS-CRITICAL | TxId = hash of the EXACT wire bytes of the TxBody (via cached Annotator bytes), NOT a canonical re-encoding | [VERIFIED](vectors/address/ADR-25.json) |
-| `ADR-26` | CONSENSUS-CRITICAL | hashKey (KeyHash) preimage = raw 32-byte Ed25519 verkey bytes, Blake2b-224, no prefix | SPEC_ONLY |
-| `ADR-27` | CONSENSUS-CRITICAL | ScriptIntegrityHash preimage is a hand-built concatenation (NOT a MemoBytes/wire-bytes hash) — empty datum set contributes ZERO bytes, not an empty-CBOR-encoding | SPEC_ONLY |
-| `ADR-28` | CONSENSUS-CRITICAL | PlutusV1 "double-bagging" language-view encoding bug — deliberately preserved for ScriptIntegrityHash compatibility | SPEC_ONLY |
-| `ADR-30` | CONSENSUS-CRITICAL | PoolMetadataHash size is UNVALIDATED before protocol version 4.0, capped at 32 bytes only from PV > 4.0 onward | SPEC_ONLY |
-| `ADR-31` | CONSENSUS-CRITICAL | Byron-to-Shelley TxId translation is a direct byte reinterpretation, not a recompute — confirms cross-era hash-space identity | SPEC_ONLY |
+| `ADR-26` | CONSENSUS-CRITICAL | hashKey (KeyHash) preimage = raw 32-byte Ed25519 verkey bytes, Blake2b-224, no prefix | [VERIFIED](vectors/address/ADR-26.json) |
+| `ADR-27` | CONSENSUS-CRITICAL | ScriptIntegrityHash preimage is a hand-built concatenation (NOT a MemoBytes/wire-bytes hash) — empty datum set contributes ZERO bytes, not an empty-CBOR-encoding | [GROUND_TRUTH_PENDING](vectors/address/ADR-27.json) |
+| `ADR-28` | CONSENSUS-CRITICAL | PlutusV1 "double-bagging" language-view encoding bug — deliberately preserved for ScriptIntegrityHash compatibility | [GROUND_TRUTH_PENDING](vectors/address/ADR-28.json) |
+| `ADR-30` | CONSENSUS-CRITICAL | PoolMetadataHash size is UNVALIDATED before protocol version 4.0, capped at 32 bytes only from PV > 4.0 onward | [GROUND_TRUTH_PENDING](vectors/address/ADR-30.json) |
+| `ADR-31` | CONSENSUS-CRITICAL | Byron-to-Shelley TxId translation is a direct byte reinterpretation, not a recompute — confirms cross-era hash-space identity | [GROUND_TRUTH_PENDING](vectors/address/ADR-31.json) |
 | `ADR-33` | CONSENSUS-CRITICAL | Ed25519 verification is libsodium's STRICT profile — reject S >= L, small-order R, small-order or non-canonically-encoded A, and compare [S]B - [h]A == R bytewise (non-cofactored); an RFC 8032-only Java verifier is too LAX and must be wrapped | [GROUND_TRUTH_PENDING](vectors/address/ADR-33.json) |
-| `ADR-34` | CONSENSUS-CRITICAL | Ed25519 verkey/sigkey/signature sizes — sign-key on-disk format is the 32-byte SEED only, never the 64-byte libsodium expanded secret key | SPEC_ONLY |
-| `ADR-35` | CONSENSUS-CRITICAL | VRF is ALWAYS PraosVRF (IETF draft-03, 80-byte proof) in every era — there is NO era or protocol-version selection; the draft-13 batch-compat variant (128-byte proof) ships and is tested but has no on-chain use | SPEC_ONLY |
-| `ADR-36` | CONSENSUS-CRITICAL | KES VerKey (public-key) derivation at each tree level = plain byte-concatenation hash, NO tag/index byte to distinguish left/right children | SPEC_ONLY |
-| `ADR-37` | CONSENSUS-CRITICAL | KES Sum/CompactSum signature-size growth formulas — mainnet is Sum6KES Ed25519DSIGN Blake2b_256 (448-byte signatures) in EVERY era; CompactSum's base case is 96 bytes, so CompactSum6 = 288 and CompactSum7 = 320 | SPEC_ONLY |
+| `ADR-34` | CONSENSUS-CRITICAL | Ed25519 verkey/sigkey/signature sizes — sign-key on-disk format is the 32-byte SEED only, never the 64-byte libsodium expanded secret key | [GROUND_TRUTH_PENDING](vectors/address/ADR-34.json) |
+| `ADR-35` | CONSENSUS-CRITICAL | VRF is ALWAYS PraosVRF (IETF draft-03, 80-byte proof) in every era — there is NO era or protocol-version selection; the draft-13 batch-compat variant (128-byte proof) ships and is tested but has no on-chain use | [VERIFIED](vectors/address/ADR-35.json) |
+| `ADR-36` | CONSENSUS-CRITICAL | KES VerKey (public-key) derivation at each tree level = plain byte-concatenation hash, NO tag/index byte to distinguish left/right children | [VERIFIED](vectors/address/ADR-36.json) |
+| `ADR-37` | CONSENSUS-CRITICAL | KES Sum/CompactSum signature-size growth formulas — mainnet is Sum6KES Ed25519DSIGN Blake2b_256 (448-byte signatures) in EVERY era; CompactSum's base case is 96 bytes, so CompactSum6 = 288 and CompactSum7 = 320 | [GROUND_TRUTH_PENDING](vectors/address/ADR-37.json) |
 | `ADR-40` | CONSENSUS-CRITICAL | Network = {Testnet, Mainnet} derives Enum giving Testnet=0, Mainnet=1 — matches the CIP-19 address-header network-id nibble | SPEC_ONLY |
 | `ADR-41` | CONSENSUS-CRITICAL | TxOut address network-id and withdrawal-account network-id are validated per-output/per-withdrawal in the Shelley UTXO rule, not just once globally | SPEC_ONLY |
 | `ADR-42` | CONSENSUS-CRITICAL | Separate, OPTIONAL TxBody-level network-id field (WrongNetworkInTxBody) — Alonzo era onward only, defaults to "always passes" when absent | SPEC_ONLY |
@@ -792,21 +792,21 @@ is rediscovered as new.
 | `PRA-20` | CONSENSUS-CRITICAL | OCertSignable is a raw 48-byte concatenation — no CBOR, no length prefixes | [VERIFIED](vectors/praos/PRA-20.json) |
 | `PRA-21` | CONSENSUS-CRITICAL | The "counter may only increase by one" rule exists in Praos only; TPraos enforces only m <= n | [GROUND_TRUTH_PENDING](vectors/praos/PRA-21.json) |
 | `PRA-23` | CONSENSUS-CRITICAL | Opcert KES window is c0 <= kp and kp < c0 + MaxKESEvolutions (strict), evolution t = kp - c0 | [GROUND_TRUTH_PENDING](vectors/praos/PRA-23.json) |
-| `PRA-25` | CONSENSUS-CRITICAL | SumKES binary-tree layout, sizes and verification recursion | SPEC_ONLY |
-| `PRA-26` | CONSENSUS-CRITICAL | A SumKES verification key is blake2b256(vk_0 \|\| vk_1); hashVerKeyKES hashes it again | SPEC_ONLY |
-| `PRA-27` | CONSENSUS-CRITICAL | The KES-signed bytes are the header body's CBOR at the protocol major version declared inside that same header | SPEC_ONLY |
-| `PRA-28` | CONSENSUS-CRITICAL | TPraos header body is a flat 15-element array; Praos header body is a 10-element array with nested opcert/protver | SPEC_ONLY |
-| `PRA-29` | CONSENSUS-CRITICAL | The header hash is blake2b256 of the original received header CBOR, not of the body and not of a re-encoding | SPEC_ONLY |
-| `PRA-30` | CONSENSUS-CRITICAL | hashHeaderToNonce is a pure type cast, not a hash | SPEC_ONLY |
-| `PRA-31` | CONSENSUS-CRITICAL | The "obsolete node" check reads the header's protocol version in TPraos but the ledger view's in Praos | SPEC_ONLY |
-| `PRA-34` | CONSENSUS-CRITICAL | The block body hash is a hash of three (or four) concatenated hashes, not of the body | SPEC_ONLY |
-| `PRA-36` | CONSENSUS-CRITICAL | isOverlaySlot is ceiling(s*d) < ceiling((s+1)*d) over exact rationals | SPEC_ONLY |
-| `PRA-37` | CONSENSUS-CRITICAL | classifyOverlaySlot — ascInv = floor(1/f), index by Set element order | SPEC_ONLY |
-| `PRA-42` | CONSENSUS-CRITICAL | The initial nonce is blake2b256 of the Shelley genesis file bytes, not of its parsed content | SPEC_ONLY |
-| `PRA-44` | CONSENSUS-CRITICAL | sigma is an exact Rational from the pool distribution, floored to 34 digits by fromRational | SPEC_ONLY |
-| `PRA-46` | CONSENSUS-CRITICAL | VRF verification re-derives the output and compares it — the header's output field is authenticated | SPEC_ONLY |
-| `PRA-47` | CONSENSUS-CRITICAL | The chain-selection VRF tiebreaker uses different values in TPraos and Praos | SPEC_ONLY |
-| `PRA-48` | CONSENSUS-CRITICAL | There are three "stabilisation window" constants and each has exactly one relevant reader — wiring one to the wrong consumer moves a deadline by 43 200 slots | SPEC_ONLY |
+| `PRA-25` | CONSENSUS-CRITICAL | SumKES binary-tree layout, sizes and verification recursion | [VERIFIED](vectors/praos/PRA-25.json) |
+| `PRA-26` | CONSENSUS-CRITICAL | A SumKES verification key is blake2b256(vk_0 \|\| vk_1); hashVerKeyKES hashes it again | [VERIFIED](vectors/praos/PRA-26.json) |
+| `PRA-27` | CONSENSUS-CRITICAL | The KES-signed bytes are the header body's CBOR at the protocol major version declared inside that same header | [VERIFIED](vectors/praos/PRA-27.json) |
+| `PRA-28` | CONSENSUS-CRITICAL | TPraos header body is a flat 15-element array; Praos header body is a 10-element array with nested opcert/protver | [VERIFIED](vectors/praos/PRA-28.json) |
+| `PRA-29` | CONSENSUS-CRITICAL | The header hash is blake2b256 of the original received header CBOR, not of the body and not of a re-encoding | [VERIFIED](vectors/praos/PRA-29.json) |
+| `PRA-30` | CONSENSUS-CRITICAL | hashHeaderToNonce is a pure type cast, not a hash | [GROUND_TRUTH_PENDING](vectors/praos/PRA-30.json) |
+| `PRA-31` | CONSENSUS-CRITICAL | The "obsolete node" check reads the header's protocol version in TPraos but the ledger view's in Praos | [GROUND_TRUTH_PENDING](vectors/praos/PRA-31.json) |
+| `PRA-34` | CONSENSUS-CRITICAL | The block body hash is a hash of three (or four) concatenated hashes, not of the body | [VERIFIED](vectors/praos/PRA-34.json) |
+| `PRA-36` | CONSENSUS-CRITICAL | isOverlaySlot is ceiling(s*d) < ceiling((s+1)*d) over exact rationals | [VERIFIED](vectors/praos/PRA-36.json) |
+| `PRA-37` | CONSENSUS-CRITICAL | classifyOverlaySlot — ascInv = floor(1/f), index by Set element order | [VERIFIED](vectors/praos/PRA-37.json) |
+| `PRA-42` | CONSENSUS-CRITICAL | The initial nonce is blake2b256 of the Shelley genesis file bytes, not of its parsed content | [VERIFIED](vectors/praos/PRA-42.json) |
+| `PRA-44` | CONSENSUS-CRITICAL | sigma is an exact Rational from the pool distribution, floored to 34 digits by fromRational | [VERIFIED](vectors/praos/PRA-44.json) |
+| `PRA-46` | CONSENSUS-CRITICAL | VRF verification re-derives the output and compares it — the header's output field is authenticated | [GROUND_TRUTH_PENDING](vectors/praos/PRA-46.json) |
+| `PRA-47` | CONSENSUS-CRITICAL | The chain-selection VRF tiebreaker uses different values in TPraos and Praos | [GROUND_TRUTH_PENDING](vectors/praos/PRA-47.json) |
+| `PRA-48` | CONSENSUS-CRITICAL | There are three "stabilisation window" constants and each has exactly one relevant reader — wiring one to the wrong consumer moves a deadline by 43 200 slots | [GROUND_TRUTH_PENDING](vectors/praos/PRA-48.json) |
 | `RWD-01` | CONSENSUS-CRITICAL | Pre-protocol-version-3, a stake credential receives exactly ONE reward — the minimum under Ord Reward | SPEC_ONLY |
 | `RWD-03` | CONSENSUS-CRITICAL | Zero-valued LEADER rewards are deliberately NOT filtered out — they exist to suppress member rewards pre-pv3 | SPEC_ONLY |
 | `RWD-04` | CONSENSUS-CRITICAL | The current pv<=2 rule (Set minimum) differs from the code that actually ran during mainnet's Shelley era in TWO configurations | SPEC_ONLY |
@@ -964,9 +964,9 @@ is rediscovered as new.
 | `UTX-79` | CONSENSUS-CRITICAL | OutputTooBigUTxO is covered only by the legacy Mary example — and its shape changed twice | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-79.json) |
 | `UTX-83` | CONSENSUS-CRITICAL | ValueNotConservedUTxO with a Conway treasuryDonation is covered only in Dijkstra | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-83.json) |
 | `UTX-84` | CONSENSUS-CRITICAL | Dijkstra RefundIncorrectDELEG across sub-transactions is pending (xit) | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-84.json) |
-| `ADR-16` | VALIDITY | The CBOR encoding of NetworkMagic INSIDE an address attribute differs from standalone NetworkMagic encoding | SPEC_ONLY |
-| `ADR-21` | VALIDITY | AddrType/AddrSpendingData decode canonically and reject unknown tags; tag 1 ("script") is reserved-but-dead | SPEC_ONLY |
-| `ADR-29` | VALIDITY | AnchorDataHash hashes arbitrary off-chain fetched content, not ledger CBOR — decode path also PV-gated | SPEC_ONLY |
+| `ADR-16` | VALIDITY | The CBOR encoding of NetworkMagic INSIDE an address attribute differs from standalone NetworkMagic encoding | [VERIFIED](vectors/address/ADR-16.json) |
+| `ADR-21` | VALIDITY | AddrType/AddrSpendingData decode canonically and reject unknown tags; tag 1 ("script") is reserved-but-dead | [GROUND_TRUTH_PENDING](vectors/address/ADR-21.json) |
+| `ADR-29` | VALIDITY | AnchorDataHash hashes arbitrary off-chain fetched content, not ledger CBOR — decode path also PV-gated | [GROUND_TRUTH_PENDING](vectors/address/ADR-29.json) |
 | `CBOR-08` | VALIDITY | Shelley ttl (key 3) is mandatory and always written, default SlotNo maxBound | SPEC_ONLY |
 | `CBOR-09` | VALIDITY | Encoder omits empty collections; only Conway+ decoders reject an explicitly-empty field | SPEC_ONLY |
 | `CBOR-10` | VALIDITY | Conway/Dijkstra key 22 (treasury donation) — encoder omits 0, decoder rejects 0 | SPEC_ONLY |
@@ -1085,12 +1085,12 @@ is rediscovered as new.
 | `PRA-18` | VALIDITY | prevHashToNonce GenesisHash = NeutralNonce (not a hash of anything) | [GROUND_TRUTH_PENDING](vectors/praos/PRA-18.json) |
 | `PRA-22` | VALIDITY | currentIssueNo defaults to 0 for a known issuer; TPraos also consults genesis delegates, Praos does not | [GROUND_TRUTH_PENDING](vectors/praos/PRA-22.json) |
 | `PRA-24` | VALIDITY | KES period derivation is integer div of the slot, and slotsPerKESPeriod == 0 is a hard error | [GROUND_TRUTH_PENDING](vectors/praos/PRA-24.json) |
-| `PRA-32` | VALIDITY | Envelope-check order and the exact size predicates | SPEC_ONLY |
-| `PRA-33` | VALIDITY | The declared block_body_size must match the actual size exactly (==, not <=) | SPEC_ONLY |
-| `PRA-38` | VALIDITY | Praos has no overlay schedule at all, and d is hard-wired to 0 from Babbage | SPEC_ONLY |
-| `PRA-39` | VALIDITY | Ledger-view forecast range is at+1 … at+stabilityWindow (exclusive upper bound at+1+W), and it always uses 3k/f | SPEC_ONLY |
-| `PRA-45` | VALIDITY | isNewEpoch uses EpochNo 0 as the reference at Origin | SPEC_ONLY |
-| `PRA-51` | VALIDITY | On an f = 1 network the PoolDistr domain becomes validity-relevant, because the leader check no longer looks at stake | SPEC_ONLY |
+| `PRA-32` | VALIDITY | Envelope-check order and the exact size predicates | [GROUND_TRUTH_PENDING](vectors/praos/PRA-32.json) |
+| `PRA-33` | VALIDITY | The declared block_body_size must match the actual size exactly (==, not <=) | [VERIFIED](vectors/praos/PRA-33.json) |
+| `PRA-38` | VALIDITY | Praos has no overlay schedule at all, and d is hard-wired to 0 from Babbage | [GROUND_TRUTH_PENDING](vectors/praos/PRA-38.json) |
+| `PRA-39` | VALIDITY | Ledger-view forecast range is at+1 … at+stabilityWindow (exclusive upper bound at+1+W), and it always uses 3k/f | [GROUND_TRUTH_PENDING](vectors/praos/PRA-39.json) |
+| `PRA-45` | VALIDITY | isNewEpoch uses EpochNo 0 as the reference at Origin | [GROUND_TRUTH_PENDING](vectors/praos/PRA-45.json) |
+| `PRA-51` | VALIDITY | On an f = 1 network the PoolDistr domain becomes validity-relevant, because the leader check no longer looks at stake | [GROUND_TRUTH_PENDING](vectors/praos/PRA-51.json) |
 | `RWD-26` | VALIDITY | A Ptr's slot component is truncated to 32 bits when the pointer is created | SPEC_ONLY |
 | `RWD-35` | VALIDITY | Retirement epoch must satisfy currentEpoch < e <= currentEpoch + eMax (both bounds strict/inclusive as written) | SPEC_ONLY |
 | `RWD-38` | VALIDITY | Delegating to an unregistered pool is a predicate failure; certificate effects are sequential within a transaction and across transactions in a block | SPEC_ONLY |
@@ -1180,11 +1180,11 @@ is rediscovered as new.
 | `UTX-81` | VALIDITY | StakeKeyHasNonZeroAccountBalanceDELEG has no test, and its position in the check order is untested | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-81.json) |
 | `UTX-82` | VALIDITY | ShelleyWithdrawalsMissingAccounts has no test | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-82.json) |
 | `UTX-85` | VALIDITY | ConwayTreasuryValueMismatch is not asserted by any test | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-85.json) |
-| `ADR-11` | INTEROP | decompactAddr always uses the FULLY lenient decoder (True True) regardless of protocol version, and PANICS (Haskell error, uncatchable as a normal failure) if decoding somehow fails | SPEC_ONLY |
-| `ADR-12` | INTEROP | Concrete Shelley address golden test vectors (ground truth for header byte + payload layout, real key material) | SPEC_ONLY |
-| `ADR-20` | INTEROP | Byron address golden test vector, fully decoded (ground truth for CBOR shape + hash + CRC) | SPEC_ONLY |
-| `ADR-23` | INTEROP | Full hash-type inventory, with one inconsistency (VRF key hash uses HASH not ADDRHASH) and one non-typed exception (PoolMetadataHash) | SPEC_ONLY |
-| `ADR-32` | INTEROP | MemoBytes Eq/Ord compare BOTH cached bytes AND decoded value — a structural-equality trap distinct from the hashing trap | SPEC_ONLY |
+| `ADR-11` | INTEROP | decompactAddr always uses the FULLY lenient decoder (True True) regardless of protocol version, and PANICS (Haskell error, uncatchable as a normal failure) if decoding somehow fails | [GROUND_TRUTH_PENDING](vectors/address/ADR-11.json) |
+| `ADR-12` | INTEROP | Concrete Shelley address golden test vectors (ground truth for header byte + payload layout, real key material) | [VERIFIED](vectors/address/ADR-12.json) |
+| `ADR-20` | INTEROP | Byron address golden test vector, fully decoded (ground truth for CBOR shape + hash + CRC) | [VERIFIED](vectors/address/ADR-20.json) |
+| `ADR-23` | INTEROP | Full hash-type inventory, with one inconsistency (VRF key hash uses HASH not ADDRHASH) and one non-typed exception (PoolMetadataHash) | [GROUND_TRUTH_PENDING](vectors/address/ADR-23.json) |
+| `ADR-32` | INTEROP | MemoBytes Eq/Ord compare BOTH cached bytes AND decoded value — a structural-equality trap distinct from the hashing trap | [GROUND_TRUTH_PENDING](vectors/address/ADR-32.json) |
 | `ADR-39` | INTEROP | Byron addresses ARE base58-encoded inside cardano-ledger itself (not just in cardano-cli), using the Bitcoin alphabet, over the FULL CBOR-serialized (tag-24+CRC) address | SPEC_ONLY |
 | `ADR-44` | INTEROP | Shelley-onward CDDL specs define address = bytes — fully opaque, ZERO structural checking; the header-byte bit layout exists ONLY as a prose comment, not a machine-checkable rule | SPEC_ONLY |
 | `ADR-46` | INTEROP | decodeFullDecoder (the CBOR strict baseline used almost everywhere) rejects ANY leftover bytes — makes address-decoder leniency (researched separately) a deliberate, narrow exception rather than general codebase policy | SPEC_ONLY |
@@ -1303,11 +1303,11 @@ is rediscovered as new.
 | `NET-57` | INTEROP | MsgReplyGetMeasures pairs are [size, capacity] — the reverse of MsgReplyGetSizes | SPEC_ONLY |
 | `NET-60` | INTEROP | PeerSharing's peerAddresses list is 80 when empty and indefinite otherwise, and the decoder accepts both forms | SPEC_ONLY |
 | `NET-61` | INTEROP | ProtocolErrorRequestedTooManyTxids is computed on the pre-ack outstanding count | SPEC_ONLY |
-| `PRA-35` | INTEROP | Validation order differs between TPraos and Praos — the error a peer sees is not the same | SPEC_ONLY |
-| `PRA-41` | INTEROP | verifyHeaderIntegrity is a weaker check than header validation — it must not be used as validation | SPEC_ONLY |
-| `PRA-43` | INTEROP | PraosState and TPraosState CBOR layouts (needed for chain-dep-state snapshots) | SPEC_ONLY |
-| `PRA-49` | INTEROP | An unknown opcert issuer is an *accumulating* failure in TPraos and a *throwing* one in Praos | SPEC_ONLY |
-| `PRA-50` | INTEROP | praosStatePreviousEpochNonce is a Praos-only state field that never feeds the epoch nonce | SPEC_ONLY |
+| `PRA-35` | INTEROP | Validation order differs between TPraos and Praos — the error a peer sees is not the same | [GROUND_TRUTH_PENDING](vectors/praos/PRA-35.json) |
+| `PRA-41` | INTEROP | verifyHeaderIntegrity is a weaker check than header validation — it must not be used as validation | [GROUND_TRUTH_PENDING](vectors/praos/PRA-41.json) |
+| `PRA-43` | INTEROP | PraosState and TPraosState CBOR layouts (needed for chain-dep-state snapshots) | [VERIFIED](vectors/praos/PRA-43.json) |
+| `PRA-49` | INTEROP | An unknown opcert issuer is an *accumulating* failure in TPraos and a *throwing* one in Praos | [GROUND_TRUTH_PENDING](vectors/praos/PRA-49.json) |
+| `PRA-50` | INTEROP | praosStatePreviousEpochNonce is a Praos-only state field that never feeds the epoch nonce | [GROUND_TRUTH_PENDING](vectors/praos/PRA-50.json) |
 | `RWD-02` | INTEROP | Ord Reward ignores the amount, so a Set Reward deduplicates by (type, pool) and set-union silently drops entries | SPEC_ONLY |
 | `RWD-15` | INTEROP | Script-hash staking credentials earned no member rewards before protocol version 5 (switch since deleted) | SPEC_ONLY |
 | `RWD-29` | INTEROP | The pulse schedule does not affect the result, but neverpulsed changes the emitted events | SPEC_ONLY |
@@ -1390,8 +1390,8 @@ is rediscovered as new.
 | `NET-45` | COSMETIC | PeerSharing (message and address), handshake refuseReason, and LocalTxMonitor's MsgReplyGetSizes inner list ignore a list length; every other decoder matches on (state, key, len) | SPEC_ONLY |
 | `NET-59` | COSMETIC | Unrecognised handshake version keys bypass the ordering check entirely | SPEC_ONLY |
 | `NET-62` | COSMETIC | An empty blocking MsgReplyTxIds fails in the codec, so it is a DecoderFailure, not a ProtocolError | SPEC_ONLY |
-| `PRA-40` | COSMETIC | praosCheckCanForge only checks the start period, never the end | SPEC_ONLY |
-| `PRA-52` | COSMETIC | checkLeaderNatValue has a degenerate certNat == certNatMax branch that does not use fromRational | SPEC_ONLY |
+| `PRA-40` | COSMETIC | praosCheckCanForge only checks the start period, never the end | [GROUND_TRUTH_PENDING](vectors/praos/PRA-40.json) |
+| `PRA-52` | COSMETIC | checkLeaderNatValue has a degenerate certNat == certNatMax branch that does not use fromRational | [VERIFIED](vectors/praos/PRA-52.json) |
 | `RWD-18` | COSMETIC | poolRelativePledge uses raw % while its neighbours use the zero-guarded %? | SPEC_ONLY |
 | `SCR-31` | COSMETIC | TxInfo is memoised per language per transaction, but the *script purpose* is per script | SPEC_ONLY |
 | `SEL-14` | COSMETIC | compareHeadBlockNo on fragments is knowingly wrong for EBBs | SPEC_ONLY |

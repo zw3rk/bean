@@ -1,0 +1,112 @@
+{
+  "id": "ADR-34",
+  "title": "Ed25519 sizes — verkey 32, signature 64, and the SERIALISED sign key is the 32-byte seed, never libsodium's 64-byte expanded secret key",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "byron",
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Era-independent. The same sizes apply to transaction witnesses, operational certificates and KES leaves."
+  },
+  "behaviour": {
+    "verKey": "32 bytes (CRYPTO_SIGN_ED25519_PUBLICKEYBYTES)",
+    "signature": "64 bytes (CRYPTO_SIGN_ED25519_BYTES)",
+    "signKeySerialised": "32 bytes — the libsodium seed. Ed25519.hs:141-150: 'Ed25519 secret key size is 32 octets; however, libsodium packs both the secret key and the public key into a 64-octet compound... we only serialize the 32-octet secret key part (the libsodium seed).' Confirmed again at the DirectSerialise instance, Ed25519.hs:388-402.",
+    "lengthCheckIsExact": "rawDeserialiseVerKeyDSIGN requires exactly 32 bytes"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-base/cardano-crypto-class/src/Cardano/Crypto/DSIGN/Ed25519.hs:135-153,388-402",
+      "cardano-base/cardano-crypto-tests/src/Test/Crypto/Regressions.hs:29-33 — a committed regression test asserting 33 NUL bytes deserialise to Nothing",
+      "cardano-ledger/eras/conway/impl/golden/tx.cbor — the committed Conway transaction, whose vkey witnesses show the shapes on the wire"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "The two wire sizes are visible in the committed Conway golden and were located here by offset; the sign-key-is-the-seed claim is read off the Haskell source and its comment, with no golden key file to check against, which is what leaves this pending."
+  },
+  "cases": [
+    {
+      "name": "the-wire-shapes-in-a-committed-transaction",
+      "given": {
+        "file": "cardano-ledger/eras/conway/impl/golden/tx.cbor",
+        "witness": "the second vkey witness, whose key is the all-zero-seed public key",
+        "keyHeaderOffset": 6019,
+        "keyHeader": "5820",
+        "keyOffset": 6021,
+        "key": "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29",
+        "signatureHeaderOffset": 6053,
+        "signatureHeader": "5840",
+        "signatureOffset": 6055,
+        "signature": "e1573e149dacfc57cc561879716c3b548d6cfcd907e5ec8f84e2c219a95b89f54159e36d247620d82f70c7d1742ced2146fe4e6522db3f5521a4ef691ccdf605"
+      },
+      "expect": {
+        "verKeyLength": 32,
+        "signatureLength": 64,
+        "witnessShape": "array(2) of [bytes(32), bytes(64)]",
+        "warning": "this signature does NOT verify over that transaction's body — see ADR-25. Use it for SHAPE only."
+      },
+      "discriminates": "Real committed bytes for the two sizes, so an implementation that sized either field wrongly cannot parse the golden at all. The warning is essential: a suite that treats this as a signature vector will corrupt its verifier trying to make it pass."
+    },
+    {
+      "name": "the-serialised-sign-key-is-32-bytes",
+      "given": {
+        "what": "a serialised Ed25519 signing key as written by cardano-cli or carried in any raw format"
+      },
+      "expect": {
+        "length": 32,
+        "content": "the seed",
+        "notExpected": [
+          {
+            "length": 64,
+            "content": "seed || public key — libsodium's in-memory compound"
+          },
+          {
+            "length": 64,
+            "content": "the hash-expanded scalar plus prefix"
+          }
+        ]
+      },
+      "discriminates": "An implementation that stores or emits the 64-byte compound produces key files cardano-cli cannot read and cannot read cardano-cli's. It also silently doubles every key-material length in a KES tree, whose sign-key size formula counts seeds (ADR-37)."
+    },
+    {
+      "name": "the-verkey-length-check-is-exact",
+      "given": {
+        "input": "33 bytes of 0x00",
+        "function": "rawDeserialiseVerKeyDSIGN @Ed25519DSIGN"
+      },
+      "expect": {
+        "result": "Nothing",
+        "rule": "exactly 32; not 'at least 32', not 'truncate to 32'",
+        "alsoRejected": [
+          "31 bytes",
+          "0 bytes",
+          "64 bytes"
+        ]
+      },
+      "discriminates": "The committed regression test, stated concretely. An implementation that slices the first 32 bytes of a longer input accepts a key the reference rejects, and — worse — accepts two distinct inputs as the same key."
+    },
+    {
+      "name": "32-zero-bytes-are-a-valid-key-encoding-but-a-forbidden-key",
+      "given": {
+        "input": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expect": {
+        "deserialise": "succeeds — the length is right",
+        "verifyWithIt": "must FAIL — this is the small-order blacklist entry from ADR-33 rule 3",
+        "twoSeparateChecks": true
+      },
+      "discriminates": "Length validity and cryptographic validity are different gates at different layers. An implementation that folds the small-order check into deserialisation rejects too early and reports the wrong error; one that omits it entirely accepts a forged witness."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Cases 1 and 3 are backed by committed artefacts — the Conway golden's witness shapes, read out here by offset, and the Regressions.hs assertion. Case 2's sign-key claim rests on the Haskell source and its comment with no golden key file in either repository, and case 4's verify half depends on ADR-33. Close case 2 by round-tripping a signing key through rawSerialiseSignKeyDSIGN and asserting BS.length == 32."
+}

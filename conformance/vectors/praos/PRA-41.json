@@ -1,0 +1,82 @@
+{
+  "id": "PRA-41",
+  "title": "verifyHeaderIntegrity is a weaker check than header validation — it must not be used as validation",
+  "domain": "praos",
+  "severity": "INTEROP",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos and Praos"
+  },
+  "relatedFindings": [
+    "PRA-20",
+    "PRA-25",
+    "PRA-27",
+    "PRA-35"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "ouroboros-consensus/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Protocol/Praos.hs:79-90; ouroboros-consensus/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Integrity.hs:20-22",
+    "verifiedAt": "2026-09-03"
+  },
+  "behaviour": {
+    "whatItChecks": "only the KES signature over the header body, using the HEADER'S OWN ocertVkHot and t = max 0 (kp - c0)",
+    "whatItDoesNotCheck": [
+      "the opcert DSIGN signature",
+      "the opcert counter",
+      "the KES window",
+      "the VRF proofs",
+      "the leader value",
+      "that the hot key belongs to the issuer"
+    ],
+    "purpose": "verifyBlockIntegrity = verifyHeaderIntegrity && blockMatchesHeader — it distinguishes 'corrupted on disk or in transit' from 'genuinely invalid'"
+  },
+  "cases": [
+    {
+      "name": "a-header-with-a-garbage-opcert-signature-still-passes-integrity",
+      "given": {
+        "header": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_Shelley with ocertSigma replaced by random bytes"
+      },
+      "expect": {
+        "verifyHeaderIntegrity": true,
+        "doValidateKESSignature": {
+          "error": "InvalidSignatureOCERT"
+        }
+      },
+      "discriminates": "The two answers disagree on the same header. Treating a successful integrity check as validity accepts a header signed by ANY KES key whatsoever — the check never establishes that the hot key was certified by the issuer."
+    },
+    {
+      "name": "it-uses-the-headers-own-hot-key",
+      "given": {
+        "header": "any, with a self-consistent opcert and KES signature"
+      },
+      "expect": {
+        "integrityVerdict": true,
+        "note": "no comparison against the ledger's registered pool key happens"
+      },
+      "discriminates": "The circularity is the point: the header vouches for itself. Anyone can produce a header that passes integrity."
+    },
+    {
+      "name": "the-evolution-index-is-clamped-here",
+      "given": {
+        "kp": 99,
+        "c0": 100
+      },
+      "expect": {
+        "t": 0,
+        "note": "t = max 0 (kp - c0); the KES window is NOT checked, so a before-start certificate is not rejected"
+      },
+      "discriminates": "Contrast PRA-23, where the same situation is KESBeforeStartOCERT. The clamp is correct here and would be a bug in the validation path."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Read off Praos.hs:79-90 and Integrity.hs:20-22. Confirm with the committed test at ouroboros-consensus/ouroboros-consensus-cardano/test/shelley-test/Test/Consensus/Shelley/Serialisation.hs:107-130, which exercises verifyBlockIntegrity against corrupted blocks."
+}

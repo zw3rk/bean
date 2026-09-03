@@ -1,0 +1,175 @@
+{
+  "id": "ADR-20",
+  "title": "Byron address golden vectors, fully decoded — CBOR shape, addrRoot, attributes, addrType and CRC for all five committed goldens",
+  "domain": "address",
+  "severity": "INTEROP",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "byron",
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Reference data. The Byron address format is frozen."
+  },
+  "behaviour": {
+    "shape": "82 | d818 | 58<n> | <inner n bytes> | <crc uint>, where the inner bytes are 83 | 581c <28-byte addrRoot> | <attributes map> | <addrType>",
+    "note": "the golden files in eras/byron/ledger/impl/golden/cbor/common/ are TEXT hexdumps of the address bytes, one 16-byte line per row, not raw binary. The hex below is the reassembled byte string."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": [
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address1",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address2",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address3",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address4",
+      "cardano-ledger/eras/byron/ledger/impl/testlib/Test/Cardano/Chain/Common/Example.hs:41-79 — exampleAddress .. exampleAddress4"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "All five files were read and reassembled here. For every one, the CRC in the file was reproduced from the inner bytes with zlib.crc32 (ADR-14), and for Address0 and Address2 the addrRoot was reproduced from its preimage (ADR-17). So the decomposition below is checked, not asserted."
+  },
+  "cases": [
+    {
+      "name": "address0-mainnet-verkey-with-hd-payload",
+      "given": {
+        "goldenFile": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0",
+        "hex": "82d818584683581cabeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b001a03f38741",
+        "length": 80
+      },
+      "expect": {
+        "outer": "82 array(2)",
+        "tag": "d818",
+        "innerHeader": "5846 bytes(70)",
+        "addrRoot": "abeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7",
+        "attributes": {
+          "hex": "a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b",
+          "keys": [
+            1
+          ],
+          "hdPayloadLength": 32
+        },
+        "addrType": "00 (ATVerKey)",
+        "addrTypeOffset": 74,
+        "crc": "0x03F38741",
+        "crcFieldOffset": 75,
+        "network": "Mainnet"
+      },
+      "discriminates": "The canonical worked example. An implementation that decodes this to anything else has a structural bug that every later Byron vector would also catch, but this one localises it to a field."
+    },
+    {
+      "name": "address1-mainnet-verkey-no-attributes",
+      "given": {
+        "goldenFile": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address1",
+        "hex": "82d818582183581caa5372095aaa680d19d4ca496983a145709c3be18b0d4c83cb7bdc5ea0001a32dc988e",
+        "length": 43
+      },
+      "expect": {
+        "innerHeader": "5821 bytes(33)",
+        "addrRoot": "aa5372095aaa680d19d4ca496983a145709c3be18b0d4c83cb7bdc5e",
+        "attributes": {
+          "hex": "a0",
+          "keys": []
+        },
+        "addrType": "00 (ATVerKey)",
+        "crc": "0x32DC988E",
+        "network": "Mainnet"
+      },
+      "discriminates": "The minimal Byron address, 43 bytes. Catches a decoder that requires a non-empty attribute map."
+    },
+    {
+      "name": "address2-mainnet-REDEEM",
+      "given": {
+        "goldenFile": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address2",
+        "hex": "82d818584683581cc6cbc43f74945040c7a5ed1b0584f7a081dbecfbbcf7a3603cfea23ca101582258203665744e6f756958657a4379456a4b63337447346a61306b466a4f38717a6169021a2b5c6320",
+        "length": 80
+      },
+      "expect": {
+        "addrRoot": "c6cbc43f74945040c7a5ed1b0584f7a081dbecfbbcf7a3603cfea23c",
+        "attributes": {
+          "keys": [
+            1
+          ],
+          "hdPayloadLength": 32
+        },
+        "addrType": "02 (ATRedeem)",
+        "addrTypeOffset": 74,
+        "crc": "0x2B5C6320",
+        "network": "Mainnet"
+      },
+      "discriminates": "addrType 02, the only other valid value (tag 1 is reserved-but-dead, ADR-21). An implementation that hardcoded ATVerKey, or that treated addrType as a boolean, misreads this."
+    },
+    {
+      "name": "address3-testnet-both-attribute-keys",
+      "given": {
+        "goldenFile": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address3",
+        "hex": "82d818584d83581cbc89030e8b697017d0725b2c68c3623d77b6a061f46a3d4192604e80a20158225820744e6f756958657a4379456a4b63337447346a61306b466a4f38717a6169323602451a00982e0d001a159aca79",
+        "length": 87
+      },
+      "expect": {
+        "innerHeader": "584d bytes(77)",
+        "addrRoot": "bc89030e8b697017d0725b2c68c3623d77b6a061f46a3d4192604e80",
+        "attributes": {
+          "mapHeader": "a2",
+          "keys": [
+            1,
+            2
+          ],
+          "key2EntryOffset": 74,
+          "key2EntryHex": "02451a00982e0d",
+          "networkMagic": 9973261
+        },
+        "addrType": "00 (ATVerKey)",
+        "addrTypeOffset": 81,
+        "crc": "0x159ACA79",
+        "network": "Testnet"
+      },
+      "discriminates": "The longest committed golden, with a two-byte bytestring length (58 4d) and a two-entry attribute map. Catches offset arithmetic that assumed Address0's layout."
+    },
+    {
+      "name": "address4-testnet-magic-only",
+      "given": {
+        "goldenFile": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address4",
+        "hex": "82d818582883581c823c60afca103d4981978d40b400bdaeb937ae91e2e36f4589d6938ba102451a00a98de7001acd66a453",
+        "length": 50
+      },
+      "expect": {
+        "addrRoot": "823c60afca103d4981978d40b400bdaeb937ae91e2e36f4589d6938b",
+        "attributes": {
+          "mapHeader": "a1",
+          "keys": [
+            2
+          ],
+          "key2EntryOffset": 37,
+          "networkMagic": 11111911
+        },
+        "addrType": "00 (ATVerKey)",
+        "crc": "0xCD66A453",
+        "network": "Testnet"
+      },
+      "discriminates": "Key 2 without key 1 — the shape that breaks positional attribute parsing (ADR-15)."
+    },
+    {
+      "name": "any-single-byte-change-must-be-rejected",
+      "given": {
+        "mutations": [
+          "flip the last CRC byte: ...1a03f38740",
+          "change the tag: d818 -> d819",
+          "append one 0xff byte"
+        ]
+      },
+      "expect": {
+        "crcFlip": "rejected — CRC mismatch (ADR-14)",
+        "tagChange": "rejected — DecoderErrorUnknownTag (ADR-13)",
+        "appendedByte": "rejected at EVERY decoder version — decodeFull' consumes the whole buffer (ADR-04, ADR-46)"
+      },
+      "discriminates": "Three independent rejection mechanisms on the same golden. The appended-byte case is the one that separates Byron from the Shelley junk ladder: for a Shelley address at decoder version 6 the same mutation is ACCEPTED."
+    }
+  ],
+  "status": "VERIFIED"
+}

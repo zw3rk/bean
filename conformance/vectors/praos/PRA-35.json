@@ -1,0 +1,108 @@
+{
+  "id": "PRA-35",
+  "title": "Validation order differs between TPraos and Praos — the error a peer sees is not the same",
+  "domain": "praos",
+  "severity": "INTEROP",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
+  },
+  "relatedFindings": [
+    "PRA-21",
+    "PRA-22",
+    "PRA-32",
+    "PRA-49"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Overlay.hs:263-282 (VRF checks then trans @(OCERT c)); ouroboros-consensus/.../Protocol/Praos.hs:487-495 (validateKESSignature then validateVRFSignature); inner orders at Praos.hs:634-657 and Overlay.hs:172-200",
+    "verifiedAt": "2026-09-03"
+  },
+  "orders": {
+    "tpraos": {
+      "outer": [
+        "UPDN (nonce evolution, cannot fail)",
+        "OVERLAY: VRF checks",
+        "OVERLAY: delegate to OCERT (KES/opcert)"
+      ],
+      "innerVrf": [
+        "unknown pool",
+        "wrong VRF key",
+        "nonce VRF proof",
+        "leader VRF proof",
+        "leader value"
+      ]
+    },
+    "praos": {
+      "outer": [
+        "validateKESSignature",
+        "validateVRFSignature"
+      ],
+      "innerKes": [
+        "start period",
+        "end period",
+        "DSIGN opcert signature",
+        "KES signature",
+        "counter too small",
+        "counter over-incremented"
+      ]
+    }
+  },
+  "cases": [
+    {
+      "name": "a-header-bad-in-both-ways-reports-different-errors",
+      "given": {
+        "header": "opcert counter below the state's counter AND a leader value above the threshold"
+      },
+      "expect": {
+        "alonzo_tpraos": "VRFLeaderValueTooBig",
+        "babbage_praos": "CounterTooSmallOCERT"
+      },
+      "discriminates": "The same defect, two errors, decided by era. A single unified validation order is wrong in one family. This has no consensus effect on its own — both reject — but a conformance harness comparing error constructors mismatches, and for some clients the block-fetch punishment decision depends on which error fired."
+    },
+    {
+      "name": "praos-inner-kes-order",
+      "given": {
+        "header": "kes_period before the certificate's start AND a bad opcert DSIGN signature"
+      },
+      "expect": {
+        "error": "KESBeforeStartOCERT",
+        "notThis": "InvalidSignatureOCERT"
+      },
+      "discriminates": "Inside the Praos KES check the cheap period arithmetic runs before the expensive signature checks. Reversing it changes the reported error and does unnecessary Ed25519 and KES work on garbage headers."
+    },
+    {
+      "name": "tpraos-inner-vrf-order",
+      "given": {
+        "header": "issuer not in the pool distribution AND a VRF key that does not match the registered one"
+      },
+      "expect": {
+        "error": "VRFKeyUnknown",
+        "notThis": "VRFKeyWrongVRFKey"
+      },
+      "discriminates": "The pool lookup precedes the key comparison, so an unregistered issuer never reaches the key check. An implementation that checks the key first reports a misleading error for a completely unknown pool."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Both orders are read off the cited rule bodies. Confirm with the committed mutation harness, whose expectedError map at ouroboros-consensus/.../unstable-protocol-testlib/Test/Ouroboros/Consensus/Protocol/Praos/Header.hs:240-260 already pins the Praos side; the TPraos side needs a corresponding OVERLAY test."
+}

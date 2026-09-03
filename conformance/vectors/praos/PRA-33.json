@@ -1,0 +1,93 @@
+{
+  "id": "PRA-33",
+  "title": "The declared block_body_size must match the actual size exactly (==, not <=)",
+  "domain": "praos",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "BBODY rule, all Shelley-based eras"
+  },
+  "relatedFindings": [
+    "PRA-32",
+    "PRA-34"
+  ],
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Block_{Shelley,Babbage}. Both blocks were CBOR-decoded, their segment byte lengths measured directly and their headers' block_body_size fields read.",
+    "verifiedAt": "2026-09-03",
+    "note": "These goldens are NEGATIVE vectors for this rule. Every era's Block_* golden declares block_body_size = 2345 (CBOR 19 0929) regardless of what its body actually is. The segmentation itself is right: the same split reproduces each header's block_body_hash exactly (PRA-34), so only the size field is a fixture constant."
+  },
+  "behaviour": {
+    "rule": "actualSize == sizeInBlockHeader ?! WrongBlockBodySizeBBODY (Mismatch {supplied = actual, expected = declared})",
+    "actualSize": "BS.length (serialize' v (encCBORGroup body)), where encCBORGroup is encodePreEncoded (bodyBytes <> witsBytes <> auxDataBytes [<> isValidBytes]) — the SUM of the segregated-witness sub-array lengths, with NO enclosing array header",
+    "declared": "fromIntegral @Word32 @Int (block ^. blockBodySizeBlockHeaderL)"
+  },
+  "cases": [
+    {
+      "name": "block-shelley-golden-fails-the-rule",
+      "given": {
+        "file": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Block_Shelley",
+        "segmentLengths": {
+          "txBodies": 945,
+          "txWits": 546,
+          "txAuxData": 29
+        },
+        "declaredInHeader": 2345
+      },
+      "expect": {
+        "actualSize": 1520,
+        "error": "WrongBlockBodySizeBBODY",
+        "mismatch": {
+          "supplied": 1520,
+          "expected": 2345
+        }
+      },
+      "discriminates": "A committed golden that must be REJECTED. An implementation whose measurement includes the block's outer array header, or the header itself, or that uses <= instead of ==, accepts it. 945 + 546 + 29 = 1520, measured from the file."
+    },
+    {
+      "name": "block-babbage-golden-fails-the-rule",
+      "given": {
+        "file": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Block_Babbage",
+        "segmentLengths": {
+          "txBodies": 2037,
+          "txWits": 779,
+          "txAuxData": 168,
+          "invalidTransactions": 1
+        },
+        "invalidTransactionsNote": "the single byte 0x80 — an empty set",
+        "declaredInHeader": 2345
+      },
+      "expect": {
+        "actualSize": 2985,
+        "error": "WrongBlockBodySizeBBODY",
+        "mismatch": {
+          "supplied": 2985,
+          "expected": 2345
+        }
+      },
+      "discriminates": "The Alonzo+ four-segment shape. Forgetting the one-byte invalid-transaction segment gives 2984, which is also wrong but by a different amount — so the assertion is on the exact number, not merely on rejection."
+    },
+    {
+      "name": "how-to-build-a-positive-vector",
+      "given": {
+        "recipe": "patch the header's block_body_size field and re-sign the header"
+      },
+      "expect": {
+        "Block_Babbage": "19 0ba9 (2985)",
+        "Block_Shelley": "19 05f0 (1520)",
+        "thenAlso": "the KES signature must be recomputed, because the size field is inside the signed body (PRA-27)"
+      },
+      "discriminates": "States the exact CBOR to patch in, so a positive vector can be constructed without guessing at the encoding. Note the re-signing requirement: patching the field alone produces a block that fails PRA-27 instead."
+    }
+  ],
+  "status": "VERIFIED"
+}

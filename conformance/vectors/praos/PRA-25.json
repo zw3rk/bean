@@ -1,0 +1,224 @@
+{
+  "id": "PRA-25",
+  "title": "SumKES binary-tree layout, sizes and verification recursion",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "KES StandardCrypto = Sum6KES Ed25519DSIGN Blake2b_256 in both protocols (cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/Crypto.hs:47)"
+  },
+  "relatedFindings": [
+    "PRA-20",
+    "PRA-23",
+    "PRA-26",
+    "PRA-27",
+    "PRA-41"
+  ],
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_Shelley — the 448-byte KES signature at the tail of the 996-byte header. Every hash in the chain below was recomputed with Blake2b-256 and the leaf Ed25519 signature verified with an RFC 8032 reference implementation.",
+    "verifiedAt": "2026-09-03",
+    "note": "Verified for all seven era goldens: Header_{Shelley,Allegra,Mary,Alonzo} verify at t = 0 and at no other t in [0,64); Header_{Babbage,Conway,Dijkstra} verify at NO t, although their vkey hash chains are internally consistent and share the same leaf key. The Praos-era goldens are serialisation fixtures only."
+  },
+  "sizes": {
+    "SizeVerKeyKES(SumKES h d)": "SizeHash h = 32",
+    "SizeSigKES(SumKES h d)": "SizeSigKES d + 2*32",
+    "base SingleKES Ed25519": {
+      "sig": 64,
+      "vkey": 32,
+      "totalPeriodsKES": 1
+    },
+    "signatureSizes": {
+      "Sum0": 64,
+      "Sum1": 128,
+      "Sum2": 192,
+      "Sum3": 256,
+      "Sum4": 320,
+      "Sum5": 384,
+      "Sum6": 448
+    },
+    "totalPeriodsKES_Sum6": 64,
+    "cddl": "kes_signature = bytes .size 448 (cardano-ledger/eras/conway/impl/cddl/data/conway.cddl:19)"
+  },
+  "wireLayout": {
+    "rule": "rawSerialiseSigKES (SigSumKES sigma vk0 vk1) = rawSerialiseSigKES sigma || vk0 (32) || vk1 (32)",
+    "consequence": "the INNERMOST Ed25519 signature comes first, then vkey pairs from the deepest level outwards",
+    "sum6": "ed25519sig(64) || vk0^(1) vk1^(1) || vk0^(2) vk1^(2) || ... || vk0^(6) vk1^(6)",
+    "warning": "all twelve vkeys are 32 bytes but are not the same kind: the pair at offsets 64 and 96 are raw Ed25519 verification keys, the other five pairs are Blake2b-256 hashes"
+  },
+  "verification": {
+    "recursion": "verifyKES ctxt (VerKeySumKES vk) t a (SigSumKES sigma vk0 vk1): reject unless blake2b256(vk0||vk1) == vk; then recurse into vk0 with t when t < T, else into vk1 with t - T",
+    "T": "totalPeriodsKES of the CHILD type, i.e. 32 at the top level of Sum6, then 16, 8, 4, 2, 1"
+  },
+  "cases": [
+    {
+      "name": "golden-sum6-hash-chain-at-t-zero",
+      "given": {
+        "header": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_Shelley",
+        "signatureLength": 448,
+        "topVerKey": "the opcert hot_vkey d298da38...7db5",
+        "t": 0,
+        "signedBytes": "the 544-byte header body slice hdr[1:545] (PRA-27)"
+      },
+      "expect": {
+        "chain": [
+          {
+            "level": 6,
+            "innerSigmaLength": 384,
+            "vk0Offset": 384,
+            "vk1Offset": 416,
+            "T": 32,
+            "parent": "d298da3803eb9958f01c02e73f2410f2f9bb2ecbc346526b1b76772e1bdd7db5 (= the opcert hot_vkey)",
+            "vk0": "050eeae2cd9595b9cd91681c72e5d53bb7d12f28dec9b2847ee70a3d7781fb11",
+            "vk1": "33aea3b169f536ff5945ec0a76950e51beded0627bb78120617a2f0842e50e39"
+          },
+          {
+            "level": 5,
+            "innerSigmaLength": 320,
+            "vk0Offset": 320,
+            "vk1Offset": 352,
+            "T": 16,
+            "parent": "050eeae2cd9595b9cd91681c72e5d53bb7d12f28dec9b2847ee70a3d7781fb11",
+            "vk0": "09a24b88fc6168f4578267bdc9d62cb9b78b8dfc888ccce226a177725f39e7d5",
+            "vk1": "0930552861d1e88b7898971c780dc3b773321ba1854422b5cecead7d50e77783"
+          },
+          {
+            "level": 4,
+            "innerSigmaLength": 256,
+            "vk0Offset": 256,
+            "vk1Offset": 288,
+            "T": 8,
+            "parent": "09a24b88fc6168f4578267bdc9d62cb9b78b8dfc888ccce226a177725f39e7d5",
+            "vk0": "4ca18f8bcde1a6b094bf3f5295a0d454c0a083ed5b74f7092fc0a7346c03979a",
+            "vk1": "30eeea76d686e512ba48d21544ba874886cdd166cbf275b11f1f3881f4c4277c"
+          },
+          {
+            "level": 3,
+            "innerSigmaLength": 192,
+            "vk0Offset": 192,
+            "vk1Offset": 224,
+            "T": 4,
+            "parent": "4ca18f8bcde1a6b094bf3f5295a0d454c0a083ed5b74f7092fc0a7346c03979a",
+            "vk0": "97d0332eacb33e4bbc8dab2872ec2b3df9e113addaebd156bfc64fdfc732614d",
+            "vk1": "2aedd10a58a34993b7b08c822af3aa615b6bbb9b267bc902e4f1075e194aed08"
+          },
+          {
+            "level": 2,
+            "innerSigmaLength": 128,
+            "vk0Offset": 128,
+            "vk1Offset": 160,
+            "T": 2,
+            "parent": "97d0332eacb33e4bbc8dab2872ec2b3df9e113addaebd156bfc64fdfc732614d",
+            "vk0": "9236cc0ada145d8d8d7ad919ef1e60c8bbad31dbedf9f395849705a00c14a878",
+            "vk1": "5106aae31f55abc5b1f2089cbef16d9401f158704c1e4f740f7125cfc700a99d"
+          },
+          {
+            "level": 1,
+            "innerSigmaLength": 64,
+            "vk0Offset": 64,
+            "vk1Offset": 96,
+            "T": 1,
+            "parent": "9236cc0ada145d8d8d7ad919ef1e60c8bbad31dbedf9f395849705a00c14a878",
+            "vk0": "cc6a5ab5c9b40f817c715df558af7d07b6186f0ccf31715ec2fb00980730ac16",
+            "vk1": "6af657e6670608afe1bf651d496e01b1c7ff1eb44614d8cfd1b7e32b2c293934"
+          },
+          {
+            "level": 0,
+            "ed25519VerKey": "cc6a5ab5c9b40f817c715df558af7d07b6186f0ccf31715ec2fb00980730ac16",
+            "ed25519SignatureOffset": 0,
+            "ed25519SignatureLength": 64,
+            "ed25519Signature": "4d24767a8e4cc07428a48adb8d7e969326832c6c3df60e62c5e760105609bf1e4a227926a70a0c6e372042884f45285dc5341522796a7512269deeb207b0fb0a"
+          }
+        ],
+        "everyLevelHolds": true,
+        "ed25519Verifies": true,
+        "verifiesAtOtherT": "no t in [1,64)"
+      },
+      "discriminates": "The complete layout, offset by offset, with every intermediate hash stated. Splitting the 448-byte blob from the outside in, or serialising the vkey pair before the signature, produces a chain whose first blake2b256 already fails. Because every check is Blake2b-256 over 64 stated bytes, a runner can execute the whole chain with tools/blake2b.py and no KES code at all."
+    },
+    {
+      "name": "the-recursion-path-for-t-forty",
+      "given": {
+        "scheme": "Sum6KES",
+        "t": 40
+      },
+      "expect": {
+        "path": [
+          {
+            "level": 6,
+            "T": 32,
+            "t": 40,
+            "direction": "right (t >= T)",
+            "tAfter": 8
+          },
+          {
+            "level": 5,
+            "T": 16,
+            "t": 8,
+            "direction": "left",
+            "tAfter": 8
+          },
+          {
+            "level": 4,
+            "T": 8,
+            "t": 8,
+            "direction": "right",
+            "tAfter": 0
+          },
+          {
+            "level": 3,
+            "T": 4,
+            "t": 0,
+            "direction": "left",
+            "tAfter": 0
+          },
+          {
+            "level": 2,
+            "T": 2,
+            "t": 0,
+            "direction": "left",
+            "tAfter": 0
+          },
+          {
+            "level": 1,
+            "T": 1,
+            "t": 0,
+            "direction": "left",
+            "tAfter": 0
+          }
+        ],
+        "note": "no committed golden exercises t > 0; generate a key with gen-header to execute this path"
+      },
+      "discriminates": "T is the CHILD's period count, halving as the recursion descends, and the subtraction happens only on the right branch. Counting T as 2^level from the wrong end, or verifying against vk1 when t == T-1, sends the recursion down the wrong subtree and every signature after the first period fails."
+    },
+    {
+      "name": "praos-era-goldens-do-not-verify",
+      "given": {
+        "headers": [
+          "Header_Babbage",
+          "Header_Conway",
+          "Header_Dijkstra"
+        ],
+        "signatureLength": 448,
+        "bodyLength": 397
+      },
+      "expect": {
+        "hashChainConsistent": true,
+        "leafEd25519VerKey": "cc6a5ab5c9b40f817c715df558af7d07b6186f0ccf31715ec2fb00980730ac16 (the same key as the TPraos goldens)",
+        "verifiesAtAnyT": false,
+        "tRangeChecked": "[0, 64)"
+      },
+      "discriminates": "This case exists as a WARNING. These three goldens are serialisation fixtures; their innermost Ed25519 signature does not verify over their own bodies at any evolution index. Use them for layout and CBOR shape only. An implementation that treats them as positive KES vectors is testing against a signature the Haskell node would also reject, and will conclude its own verifier is broken when it is not."
+    }
+  ],
+  "status": "VERIFIED"
+}

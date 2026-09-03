@@ -1,0 +1,215 @@
+{
+  "id": "PRA-36",
+  "title": "isOverlaySlot is ceiling(s*d) < ceiling((s+1)*d) over exact rationals",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    "note": "TPraos only, and only while d > 0. From Babbage d is hard-wired to 0 and there is no overlay schedule at all (PRA-38)."
+  },
+  "relatedFindings": [
+    "PRA-37",
+    "PRA-38"
+  ],
+  "groundTruth": {
+    "method": "computed-locally",
+    "command": "python3 -c \"from fractions import Fraction as F; ceil=lambda x: -((-x.numerator)//x.denominator); ov=lambda d,s: ceil(F(s)*d) < ceil(F(s+1)*d); print([s for s in range(31) if ov(F(7,10),s)]); print(ov(F(7,100),99))\"",
+    "verifiedAt": "2026-09-03",
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Slot.hs:125-131; overlaySlots at cardano-ledger/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Overlay.hs:352-359",
+    "note": "Exact rational arithmetic, no floating point. The IEEE-754 counter-examples were evaluated with Python floats, which are the same doubles Java uses."
+  },
+  "behaviour": {
+    "formula": "isOverlaySlot firstSlotNo dval slot = step s < step (s+1) where s = fromIntegral (slot -* firstSlotNo); d = unboundRational dval; step x = ceiling (x * d)",
+    "absoluteDifference": "(-*) returns the ABSOLUTE difference, so a slot before the epoch start does not underflow",
+    "dType": "UnitInterval, an exact Ratio Word64 — 0.07 in JSON is the exact rational 7/100, not a double"
+  },
+  "cases": [
+    {
+      "name": "d-equals-one-every-slot-is-overlay",
+      "given": {
+        "firstSlotNo": 0,
+        "d": "1/1",
+        "range": "slots 0..30"
+      },
+      "expect": {
+        "overlaySlots": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30
+        ],
+        "count": 31,
+        "note": "this is mainnet's Shelley launch value: decentralisationParam = 1 in mainnet-shelley-genesis.json"
+      },
+      "discriminates": "The historical mainnet case. With d = 1 every slot is a BFT slot, so a from-genesis sync that gets this wrong rejects every block in epoch 208."
+    },
+    {
+      "name": "d-one-tenth",
+      "given": {
+        "firstSlotNo": 0,
+        "d": "1/10",
+        "range": "slots 0..30"
+      },
+      "expect": {
+        "overlaySlots": [
+          0,
+          10,
+          20,
+          30
+        ],
+        "count": 4
+      },
+      "discriminates": "A clean case where the products are exact integers, so ceiling must NOT round up. An implementation that adds an epsilon before taking the ceiling gets every tenth slot wrong."
+    },
+    {
+      "name": "d-seven-tenths",
+      "given": {
+        "firstSlotNo": 0,
+        "d": "7/10",
+        "range": "slots 0..30"
+      },
+      "expect": {
+        "overlaySlots": [
+          0,
+          1,
+          2,
+          4,
+          5,
+          7,
+          8,
+          10,
+          11,
+          12,
+          14,
+          15,
+          17,
+          18,
+          20,
+          21,
+          22,
+          24,
+          25,
+          27,
+          28,
+          30
+        ],
+        "count": 22
+      },
+      "discriminates": "An irregular pattern that no closed-form shortcut reproduces. Twenty-two data points in one assertion."
+    },
+    {
+      "name": "the-float-discriminator",
+      "given": {
+        "firstSlotNo": 0,
+        "d": "7/100",
+        "slot": 99
+      },
+      "expect": {
+        "exact": {
+          "ceil_s_times_d": 7,
+          "ceil_s_plus_1_times_d": 7,
+          "predicate": "7 < 7 is False",
+          "isOverlaySlot": false
+        },
+        "ieee754Double": {
+          "s_times_d": "99*0.07 = 6.930000000000001, ceil = 7",
+          "s_plus_1_times_d": "100*0.07 = 7.000000000000001, ceil = 8",
+          "predicate": "7 < 8 is True",
+          "isOverlaySlot": true
+        },
+        "correct": false
+      },
+      "discriminates": "The decisive case. 0.07 is not representable in binary, so 100*0.07 lands just above 7 and Math.ceil rounds up one too far. A double implementation calls slot 99 a BFT slot when it is a Praos slot: the block gets rejected as NotActiveSlotOVERLAY, or a genesis-delegate block gets accepted where a pool block belongs. Java's double behaves identically."
+    },
+    {
+      "name": "more-float-failures",
+      "given": {
+        "firstSlotNo": 0,
+        "note": "all with d = n/100, the first failing slot for each n"
+      },
+      "expect": {
+        "failures": [
+          {
+            "d": "7/100",
+            "slot": 99
+          },
+          {
+            "d": "14/100",
+            "slot": 49
+          },
+          {
+            "d": "17/100",
+            "slot": 299
+          },
+          {
+            "d": "28/100",
+            "slot": 24
+          },
+          {
+            "d": "34/100",
+            "slot": 149
+          },
+          {
+            "d": "55/100",
+            "slot": 99
+          },
+          {
+            "d": "56/100",
+            "slot": 24
+          },
+          {
+            "d": "68/100",
+            "slot": 74
+          },
+          {
+            "d": "81/100",
+            "slot": 299
+          }
+        ],
+        "everyOneOfThese": "exact says NOT an overlay slot, double says it IS"
+      },
+      "discriminates": "Nine independent d values, so an implementation cannot pass by special-casing 0.07. Mainnet's d walked down from 1 to 0 in steps of 0.02 over epochs 208-235, and several of those values are in this family."
+    }
+  ],
+  "status": "VERIFIED"
+}

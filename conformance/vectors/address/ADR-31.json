@@ -1,0 +1,75 @@
+{
+  "id": "ADR-31",
+  "title": "Byron-to-Shelley TxId translation is a direct byte reinterpretation — and the Byron TxId itself is a single Blake2b-256 over the transaction's original CBOR, with NO SHA3 step",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "byron",
+      "shelley"
+    ],
+    "note": "The Byron/Shelley hard-fork boundary, and any Shelley-onward transaction spending a Byron-era output."
+  },
+  "behaviour": {
+    "translation": "translateTxIdByronToShelley = TxId . unsafeMakeSafeHash . hashFromShortBytesE . Hashing.abstractHashToShort (Shelley/API/ByronTranslation.hs:43-47) — no rehashing, the bytes are reused",
+    "byronTxId": "Byron.TxId = Hash Tx = AbstractHash Blake2b_256 Tx (Byron Hashing.hs:261), computed by hashDecoded = unsafeAbstractHash . LBS.fromStrict . recoverBytes (Hashing.hs:264-269) over the transaction's ORIGINAL CBOR bytes",
+    "twoUnrelatedByronConstructions": "Byron's AddressHash is SHA3-256 then Blake2b-224 over a different preimage (ADR-17). Byron's TxId is a plain Blake2b-256 over the tx's original bytes. They share neither algorithm nor width."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/API/ByronTranslation.hs:43-47",
+      "cardano-ledger/eras/byron/crypto/src/Cardano/Crypto/Hashing.hs:261,264-269"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "Both mechanisms are quoted. No Byron transaction with a recorded TxId was located, so there is no worked byte example here; the METHOD is corroborated for the Shelley side by CBOR-21, which reproduces a real Alonzo transaction's id from its received body bytes."
+  },
+  "cases": [
+    {
+      "name": "the-translation-changes-no-bytes",
+      "given": {
+        "byronTxId": "a 32-byte Blake2b-256 digest",
+        "operation": "translateTxIdByronToShelley"
+      },
+      "expect": {
+        "shelleyTxId": "the identical 32 bytes",
+        "transformation": "none",
+        "notExpected": [
+          "a re-hash",
+          "a length change",
+          "any prefix"
+        ]
+      },
+      "discriminates": "An implementation that assumes Byron-era ids must be 'upgraded' when referenced from a Shelley transaction's inputs fails to resolve every such input, precisely at the hard-fork boundary and for some time after."
+    },
+    {
+      "name": "the-byron-txid-recipe-has-no-SHA3-step",
+      "given": {
+        "preimage": "the transaction's original CBOR bytes, as received",
+        "correct": "blake2b-256(bytes)",
+        "wrong": "blake2b-224(sha3-256(bytes)) — the ADDRESS-hash recipe"
+      },
+      "expect": {
+        "width": 32,
+        "algorithm": "Blake2b-256, unkeyed, single pass",
+        "wrongWidth": 28,
+        "note": "the two Byron hash constructions are unrelated and this is the one that does NOT involve SHA3"
+      },
+      "discriminates": "Byron uses two hash constructions and a reimplementer who met the address one first (ADR-17, which is genuinely a double hash) will naturally reuse it. The width alone gives it away — 28 versus 32 — which is why the case states both."
+    },
+    {
+      "name": "the-preimage-is-the-received-bytes",
+      "given": {
+        "function": "hashDecoded = unsafeAbstractHash . LBS.fromStrict . recoverBytes"
+      },
+      "expect": {
+        "rule": "recoverBytes returns the annotated original bytes, so this is the same 'bytes as received' rule as ADR-25",
+        "consequence": "a Byron transaction re-encoded by a local encoder has a different id"
+      },
+      "discriminates": "Same trap as ADR-25 in a different era. Byron CBOR is older and more likely to contain encodings a modern library would not produce, so the parse-then-re-encode pipeline is MORE likely to diverge here, not less."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Both mechanisms are quoted from source. The missing piece is a worked example: a Byron transaction's bytes together with its recorded id, ideally one spent by an early Shelley transaction so the reinterpretation is observable. The review confirmed that eras/shelley/impl/golden/translations.cbor does NOT exist; only the Alonzo and Conway golden directories carry a translations.cbor, and neither was confirmed to cover this case. Close it by extracting a Byron transaction from a mainnet Byron block, hashing its received bytes, and matching the id against a Shelley-era input that spends it."
+}

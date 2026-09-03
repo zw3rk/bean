@@ -1,0 +1,73 @@
+{
+  "id": "PRA-46",
+  "title": "VRF verification re-derives the output and compares it — the header's output field is authenticated",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos and Praos"
+  },
+  "relatedFindings": [
+    "PRA-07",
+    "PRA-08",
+    "PRA-10",
+    "PRA-47"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-base/cardano-crypto-class/src/Cardano/Crypto/VRF/Class.hs:355-359 (verifyCertified); ouroboros-consensus/.../Protocol/Praos.hs:584-600",
+    "verifiedAt": "2026-09-03"
+  },
+  "behaviour": {
+    "verifyCertified": "case verifyVRF ctxt vk a certifiedProof of Nothing -> False; Just output -> output == certifiedOutput",
+    "consequence": "the 64-byte output carried in the header is NOT trusted — but it IS the value the leader check and the nonce derivation use, so the equality check is what authenticates them",
+    "keyCheck": "before the proof check, both protocols require the header's VRF verification key to hash to the pool's REGISTERED VRF key hash, else VRFKeyWrongVRFKey"
+  },
+  "cases": [
+    {
+      "name": "a-forged-output-with-a-valid-proof-must-be-rejected",
+      "given": {
+        "header": "a valid Babbage header whose 64-byte vrf_result[0] has been replaced with a value that passes the leader check, proof left intact"
+      },
+      "expect": {
+        "error": "VRFKeyBadProof",
+        "reason": "verifyVRF recomputes the output from the proof and it no longer matches the field"
+      },
+      "discriminates": "The decisive case. libsodium's crypto_vrf_verify returns the recomputed output; an implementation that calls it, checks only the boolean, and then reads the leader value out of the header field accepts an arbitrary leader value from any pool with a valid proof for that slot. That is a total break of leader election, and it looks like working code."
+    },
+    {
+      "name": "the-vrf-key-must-be-the-registered-one",
+      "given": {
+        "header": "a valid header whose vrf_vkey is a key the issuer controls but has not registered"
+      },
+      "expect": {
+        "error": "VRFKeyWrongVRFKey",
+        "checkOrder": "before the proof check (PRA-35)"
+      },
+      "discriminates": "Skipping the registered-key comparison lets an issuer supply any VRF key, and therefore grind for a key whose output leads in the slot they want."
+    },
+    {
+      "name": "both-tpraos-proofs-are-checked-this-way",
+      "given": {
+        "protocol": "TPraos"
+      },
+      "expect": {
+        "bheaderEta": "verifyCertified against mkSeed seedEta slot eta0",
+        "bheaderL": "verifyCertified against mkSeed seedL slot eta0",
+        "eachIncludesTheOutputEquality": true
+      },
+      "discriminates": "Two certificates, two equality checks. Authenticating only the leader output leaves the nonce output forgeable, which lets an issuer steer the epoch nonce."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Read off Class.hs:355-359, which is three lines. The mutation set at ouroboros-consensus/.../unstable-protocol-testlib/Test/Ouroboros/Consensus/Protocol/Praos/Header.hs does NOT include a forged-output mutation, so no committed test covers this — adding one is worthwhile. Confirm by replacing vrf_result[0] in a valid header and checking the failure constructor."
+}

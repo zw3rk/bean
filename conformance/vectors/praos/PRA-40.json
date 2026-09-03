@@ -1,0 +1,74 @@
+{
+  "id": "PRA-40",
+  "title": "praosCheckCanForge only checks the start period, never the end",
+  "domain": "praos",
+  "severity": "COSMETIC",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos and Praos",
+    "note": "forging side only; no effect on header validation"
+  },
+  "relatedFindings": [
+    "PRA-23",
+    "PRA-24"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "ouroboros-consensus/.../Protocol/Praos.hs:702-707; ouroboros-consensus/.../Protocol/Ledger/HotKey.hs:109-118, 259-268 (kesStatus)",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "key-not-usable-yet-is-the-only-failure-here",
+      "given": {
+        "opcertStartPeriod": 100,
+        "wallclockPeriod": 99
+      },
+      "expect": {
+        "error": "PraosCannotForgeKeyNotUsableYet",
+        "arguments": [
+          99,
+          100
+        ]
+      },
+      "discriminates": "The one case praosCheckCanForge rejects. Adding an end-period check here reports a different error than the node does, which conformance harnesses compare."
+    },
+    {
+      "name": "expiry-is-caught-by-hotkey-evolve-not-here",
+      "given": {
+        "opcertStartPeriod": 100,
+        "maxKESEvolutions": 62
+      },
+      "expect": {
+        "kesEndPeriod": 162,
+        "kesStatus_at_161": "InKESRange 61",
+        "kesStatus_at_162": "AfterKESEnd",
+        "predicate": "cur >= hi, where hi = start + maxKESEvolutions — EXCLUSIVE"
+      },
+      "discriminates": "The end bound is exclusive and lives in kesStatus, not in praosCheckCanForge. Using `cur > hi` lets a node forge one period past its key's life; the network rejects those blocks with KESAfterEndOCERT (PRA-23) and the operator sees no local error at all."
+    },
+    {
+      "name": "tpraos-has-an-extra-vrf-check",
+      "given": {
+        "protocol": "TPraos",
+        "slot": "in the overlay schedule"
+      },
+      "expect": {
+        "extraFailure": "TPraosCannotForgeWrongVRF, when the genesis delegate's registered VRF key hash does not match the forging key",
+        "praosEquivalent": "none"
+      },
+      "discriminates": "The forging-side check differs by protocol as well. A shared implementation either misses the TPraos case or invents a Praos failure that does not exist."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Read off Praos.hs:702-707 and HotKey.hs:109-118, 259-268. Confirm by calling kesStatus at periods 161 and 162 for a key with start 100 and maxKESEvolutions 62."
+}

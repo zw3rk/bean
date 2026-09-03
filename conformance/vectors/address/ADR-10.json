@@ -1,0 +1,120 @@
+{
+  "id": "ADR-10",
+  "title": "AccountAddress (reward account) has a wholly separate decoder — always strict, never version gated, and exactly four valid header bytes",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "No protocol-version gate exists anywhere in this decoder. ADR-04's three tiers do NOT apply here."
+  },
+  "behaviour": {
+    "type": "AccountAddress (formerly RewardAccount; RewardAccount survives only as a deprecated pattern synonym, Address.hs:194-196 — the wire format is unchanged) is NOT one of Addr's constructors and is decoded by decodeAccountAddressT (Address.hs:938-955).",
+    "headerCheck": "headerIsAccountAddress header = header .&. 0b11101110 == 0b11100000 (Address.hs:930-932): bits 7,6,5 must be 1,1,1; bits 3,2,1 must be 0,0,0; bit 4 selects script and bit 0 selects network. Exactly four values.",
+    "alwaysStrict": "ensureBufIsConsumed \"AccountAddress\" buf is called unconditionally (Address.hs:953). There is no lenient variant and no ifDecoderVersionAtLeast anywhere in fromCborAccountAddress or decodeAccountAddress.",
+    "length": "29 bytes: 1 header + 28 credential"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": [
+      "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:96-104 — the MockCrypto goldens rewardAcntK = \"e0\" ++ keyHashHex and rewardAcntS = \"f0\" ++ scriptHashHex",
+      "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:163-166 — the ShelleyCrypto golden rewardAcntK = e0 followed by the real staking key hash",
+      "cardano-ledger/libs/cardano-ledger-core/test/Test/Cardano/Ledger/AddressSpec.hs:261-287 — propDeserializeAccountAddressErrors, which flips header bits 1,2,3,5,6,7, appends a non-empty byte string, or drops bytes, and asserts `isNothing (decodeAccountAddress badAddr)` in each case"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "Both the positive hexes and the three rejection classes are committed. The property test is parameterised over a Version, but only for the CBOR framing — decodeAccountAddress itself takes no version."
+  },
+  "cases": [
+    {
+      "name": "the-four-valid-headers",
+      "given": {
+        "addresses": {
+          "e0 testnet key": "e001020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "e1 mainnet key": "e101020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "f0 testnet script": "f005060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f4",
+          "f1 mainnet script": "f105060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f4"
+        },
+        "realGolden": "e008b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4"
+      },
+      "expect": {
+        "e0": "AccountAddress Testnet (AccountId (KeyHashObj 01020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4))",
+        "f0": "AccountAddress Testnet (AccountId (ScriptHashObj 05060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f4))",
+        "e1": "AccountAddress Mainnet (AccountId (KeyHashObj ...))",
+        "f1": "AccountAddress Mainnet (AccountId (ScriptHashObj ...))",
+        "byteLength": 29,
+        "validHeaderSet": [
+          "0xE0",
+          "0xE1",
+          "0xF0",
+          "0xF1"
+        ]
+      },
+      "discriminates": "Four values, not sixteen and not a bit pattern with free low bits. An implementation deriving the set from 'bits 7-5 = 111, bits 3-0 = network id' accepts 0xE2 through 0xEF."
+    },
+    {
+      "name": "one-trailing-byte-must-be-rejected-at-every-version",
+      "given": {
+        "addressBytes": "e001020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4ff",
+        "addressByteLength": 30,
+        "decoderVersions": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          12
+        ]
+      },
+      "expect": {
+        "decode": "rejected",
+        "error": "Decoding AccountAddress: Left over bytes: 1",
+        "noVersionException": true
+      },
+      "discriminates": "THE case of this vector. The identical shape of input on an Addr is ACCEPTED at decoder versions below 7 (ADR-04 case 1). An implementation that reuses the Addr leniency ladder for withdrawal-map keys tolerates malformed reward accounts the reference always rejects, and so accepts an invalid withdrawal."
+    },
+    {
+      "name": "a-truncated-account-address-must-be-rejected",
+      "given": {
+        "addressBytes": "e001020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3",
+        "addressByteLength": 28
+      },
+      "expect": {
+        "decode": "rejected",
+        "error": "Decoding Hash: Not enough bytes supplied: 27. Expected: 28"
+      },
+      "discriminates": "The other half of the committed property test's mingleDropLength. Catches an implementation that reads a 28-byte credential from a short buffer by zero-padding."
+    },
+    {
+      "name": "header-bit-flips-must-be-rejected",
+      "given": {
+        "base": "e001020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+        "flips": {
+          "bit1 -> 0xe2": "e201020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "bit2 -> 0xe4": "e401020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "bit3 -> 0xe8": "e801020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "bit5 -> 0xc0": "c001020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "bit6 -> 0xa0": "a001020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "bit7 -> 0x60": "6001020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4"
+        }
+      },
+      "expect": {
+        "decode": "rejected for all six",
+        "error": "Invalid header for the account address: <byte>",
+        "note": "0x60 is a perfectly valid Addr header (testnet enterprise, key hash) and is still rejected here, because this decoder accepts only the four account headers"
+      },
+      "discriminates": "The 0x60 case is the discriminating one: it is valid in the other decoder. An implementation with one shared header table accepts an enterprise address as a withdrawal key."
+    }
+  ],
+  "status": "VERIFIED"
+}

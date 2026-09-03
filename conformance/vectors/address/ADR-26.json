@@ -1,0 +1,90 @@
+{
+  "id": "ADR-26",
+  "title": "hashKey preimage is the RAW 32-byte Ed25519 verification key, Blake2b-224, no CBOR wrapping and no prefix",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Every KeyHash in every role: payment, staking, stake pool, block issuer, witness, DRep, committee, genesis and genesis delegate."
+  },
+  "behaviour": {
+    "chain": "hashKey (VKey vk) = KeyHash $ DSIGN.hashVerKeyDSIGN vk (Keys/Internal.hs:158-159); hashVerKeyDSIGN = hashWith rawSerialiseVerKeyDSIGN (cardano-base DSIGN/Class.hs:124-125)",
+    "preimage": "rawSerialiseVerKeyDSIGN vk — the raw 32-byte Ed25519 public key, no CBOR bytestring header",
+    "width": "ADDRHASH = Blake2b-224, 28 bytes"
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": [
+      "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:141,189-191 — keyBlake2b224 and the two key inputs, whose 28-byte outputs are embedded in the golden address hexes at :132-166",
+      "cardano-base/cardano-crypto-class/src/Cardano/Crypto/DSIGN/Class.hs:124-125"
+    ],
+    "command": "python3 -c \"import hashlib;print(hashlib.blake2b(b'31613261336134613561366137613861',digest_size=28).hexdigest());print(hashlib.blake2b(bytes.fromhex('3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29'),digest_size=28).hexdigest())\"",
+    "verifiedAt": "2026-09-03",
+    "note": "The first hash reproduces the payment key hash embedded in the committed golden addresses, so the recipe is confirmed against golden data. The second uses a real Ed25519 point (ADR-56) and was computed here; its public key was derived independently from the all-zero seed."
+  },
+  "cases": [
+    {
+      "name": "the-golden-key-hash",
+      "given": {
+        "preimage": "the 32 ASCII characters 31613261336134613561366137613861",
+        "preimageHexBytes": "3331363133323631333336313334363133353631333636313337363133383631",
+        "preimageLength": 32,
+        "preimageNote": "this is B16.encode applied to the 16-byte ASCII string 1a2a3a4a5a6a7a8a, so the value hashed is TEXT, not the 16 bytes it spells — hex-decoding it before hashing gives a different answer",
+        "algorithm": "blake2b-224"
+      },
+      "expect": {
+        "keyHash": "8a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4",
+        "keyHashLength": 28,
+        "appearsIn": [
+          "608a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4 (testnet enterprise, cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:132-135)",
+          "008a4d... (testnet base)",
+          "41 8a4d... (mainnet pointer)"
+        ]
+      },
+      "discriminates": "Confirms the recipe against committed golden addresses. The preimage note is load-bearing: a runner that hex-decodes the 64-character string before hashing feeds 32 different bytes and gets a different hash, and would then 'fix' the algorithm to compensate."
+    },
+    {
+      "name": "the-staking-key-hash",
+      "given": {
+        "preimage": "the 32 ASCII characters 31633263336334633563366337633863",
+        "algorithm": "blake2b-224"
+      },
+      "expect": {
+        "keyHash": "08b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4",
+        "appearsIn": [
+          "e008b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4 (testnet reward account, cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:163-166)"
+        ]
+      },
+      "discriminates": "A second value from the same recipe, so a coincidental match on the first is ruled out."
+    },
+    {
+      "name": "a-real-ed25519-key",
+      "given": {
+        "seed": "0000000000000000000000000000000000000000000000000000000000000000",
+        "publicKey": "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29",
+        "publicKeyLength": 32,
+        "algorithm": "blake2b-224"
+      },
+      "expect": {
+        "keyHash": "cb9358529df4729c3246a2a033cb9821abbfd16de4888005904abc41",
+        "keyHashLength": 28,
+        "mainnetEnterpriseAddress": "61cb9358529df4729c3246a2a033cb9821abbfd16de4888005904abc41",
+        "notExpected": {
+          "1db1e949a2caadd127ae0b170b72b0d070995a7ec03effe324fa4786": "Blake2b-224 of the CBOR-encoded key, i.e. of 5820 followed by the 32 bytes",
+          "689dae2f77b048dcc08e14d73104ea14222b5be14cc31f34a16a1221f944c1e3": "Blake2b-256 of the raw key — the right preimage at the wrong width"
+        }
+      },
+      "discriminates": "THE case of this vector: a genuine curve point, not the ASCII placeholder the goldens use (ADR-56). The CBOR-wrapped alternative is exactly what an implementation gets by hashing the key as it appears inside a witness (5820 followed by 32 bytes) instead of extracting the payload first, and it is two bytes of preimage away from correct."
+    }
+  ],
+  "status": "VERIFIED"
+}

@@ -1,0 +1,85 @@
+{
+  "id": "PRA-51",
+  "title": "On an f = 1 network the PoolDistr domain becomes validity-relevant, because the leader check no longer looks at stake",
+  "domain": "praos",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Test networks with activeSlotsCoeff = 1. Unreachable on mainnet (f = 0.05) — and exactly the configuration conformance suites run on."
+  },
+  "relatedFindings": [
+    "PRA-05",
+    "PRA-06",
+    "PRA-22",
+    "PRA-44",
+    "RWD-22"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:381-388 (the f == 1 short-circuit); cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/State/SnapShots.hs:471-488 (calculatePoolDistr', guard (spssNumDelegators spss > 0)); ouroboros-consensus/.../Protocol/Praos.hs:558-561 (r = maybe 0 SL.individualPoolStake $ Map.lookup keyHash poolDistr)",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "zero-stake-pool-with-a-delegator-record-leads-on-an-f-one-network",
+      "given": {
+        "f": "1/1",
+        "pool": "P",
+        "delegators": "one registered delegator holding Coin 0"
+      },
+      "expect": {
+        "inPoolDistr": true,
+        "individualPoolStake": 0,
+        "leaderCheck": true,
+        "headerVerdict": "valid",
+        "reason": "the f == 1 short-circuit returns True without reading sigma or the VRF value (PRA-05)"
+      },
+      "discriminates": "The admission rule is `spssNumDelegators spss > 0` — the count of REGISTERED delegators, not of delegators with stake. On a normal network this pool is in the distribution with stake 0 and can never lead, so the difference is invisible. With f = 1 it leads in every slot."
+    },
+    {
+      "name": "pool-with-no-delegator-record-is-absent-and-fails",
+      "given": {
+        "f": "1/1",
+        "pool": "Q",
+        "delegators": "none"
+      },
+      "expect": {
+        "inPoolDistr": false,
+        "headerVerdict": {
+          "error": "VRFKeyUnknown"
+        },
+        "opcertConsequence": "also NoCounterForKeyHashOCERT, via the currentIssueNo lookup (PRA-22)"
+      },
+      "discriminates": "The domain of the distribution, not its values, is what decides. Two pools with identical (zero) stake get opposite verdicts."
+    },
+    {
+      "name": "the-same-pair-on-a-normal-network",
+      "given": {
+        "f": "1/20",
+        "pools": [
+          "P (in distr, stake 0)",
+          "Q (absent)"
+        ]
+      },
+      "expect": {
+        "P": "header fails the leader check (PRA-06: sigma = 0 gives ABOVE)",
+        "Q": {
+          "error": "VRFKeyUnknown"
+        },
+        "bothRejected": true
+      },
+      "discriminates": "The control. Both are rejected on mainnet, which is why 'optimising' the pool distribution by dropping zero-stake pools looks safe and is not. RWD-22 already flags it as a serialisation difference; with f = 1 it becomes a validity difference."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Composed from two independently confirmed behaviours (the f == 1 short-circuit, which is covered by the committed test testVRFCheckWithActiveSlotCoeffOne, and calculatePoolDistr's delegator-count guard). The composition has not been executed. Confirm on an f = 1 devnet by registering a pool whose only delegator holds zero stake and checking whether its headers validate."
+}

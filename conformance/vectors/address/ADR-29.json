@@ -1,0 +1,93 @@
+{
+  "id": "ADR-29",
+  "title": "AnchorDataHash covers arbitrary off-chain fetched content, not ledger CBOR — and the version-12 decoder swap on Anchor is behaviourally empty",
+  "domain": "address",
+  "severity": "VALIDITY",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      9,
+      10,
+      11,
+      12
+    ],
+    "note": "Governance actions, votes, DRep registrations and committee entries carry an Anchor. The decoder-version-12 branch is an implementation detail with the same acceptance set (ADR-55)."
+  },
+  "behaviour": {
+    "type": "newtype AnchorData = AnchorData ByteString deriving newtype (SafeToHash); instance HashAnnotated AnchorData AnchorData (BaseTypes.hs:985-991)",
+    "preimage": "whatever raw bytes are fetched from the anchor's URL — typically a JSON governance-metadata document. The ledger never fetches it; it only stores and compares the hash a submitter supplied.",
+    "width": "32 bytes (SafeHash over HASH)",
+    "noPrefix": "as with every SafeHash, nothing is prepended (ADR-24)",
+    "versionGate": "instance DecCBOR Anchor branches on ifDecoderVersionAtLeast (natVersion @12) (BaseTypes.hs:1002-1011), but both branches are a fixed 2-element record over the same components — see ADR-55"
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:985-991,1002-1011",
+    "command": "python3 conformance/tools/blake2b.py --raw 256 7b7d",
+    "verifiedAt": "2026-09-03",
+    "note": "The worked example below hashes the two ASCII bytes {} — a minimal JSON document — with plain Blake2b-256, recomputed here. The point of the case is the byte-exactness rule, not this particular document."
+  },
+  "cases": [
+    {
+      "name": "the-preimage-is-the-fetched-bytes-verbatim",
+      "given": {
+        "content": "the two ASCII bytes {}",
+        "contentHex": "7b7d",
+        "algorithm": "blake2b-256"
+      },
+      "expect": {
+        "anchorDataHash": "c09da522dac261c3d2566230bed10d2f3ef13f8e7654576c12e857e07f786098",
+        "hashLength": 32,
+        "computeIt": "python3 conformance/tools/blake2b.py --raw 256 7b7d",
+        "rule": "hash the bytes exactly as fetched — no JSON parsing, no re-serialisation, no whitespace normalisation, no BOM stripping, no line-ending translation"
+      },
+      "discriminates": "The natural implementation parses the JSON to validate it and then hashes its own rendering, which changes the bytes whenever the fetched document had different whitespace, key order, or a trailing newline. This is the same failure mode as HFK-37's genesis hashes, where the raw-bytes rule and the canonical-JSON rule coexist in one system."
+    },
+    {
+      "name": "no-domain-separator-and-no-cbor-wrapper",
+      "given": {
+        "candidateAdditions": [
+          "a CBOR bytestring header around the content",
+          "a domain tag",
+          "the URL"
+        ]
+      },
+      "expect": {
+        "rule": "AnchorData is a bare ByteString whose SafeToHash instance is the identity, so the preimage is the content and nothing else",
+        "notHashed": [
+          "the anchor's URL",
+          "the anchor's CBOR encoding"
+        ]
+      },
+      "discriminates": "An Anchor is a 2-element record of (url, hash), which invites hashing the record. The hash covers only the off-chain content; the URL is not part of the preimage."
+    },
+    {
+      "name": "one-decoder-not-two",
+      "given": {
+        "decoderVersions": [
+          9,
+          10,
+          11,
+          12
+        ],
+        "inputs": [
+          "a 2-element record [url, hash]",
+          "a 1-element record",
+          "a 3-element record",
+          "the indefinite-length form of each"
+        ]
+      },
+      "expect": {
+        "rule": "every input produces the same accept or reject at every listed version",
+        "requiredDesign": "ONE Anchor decoder, with no version gate"
+      },
+      "discriminates": "The reference has an ifDecoderVersionAtLeast here, which invites building two code paths. Two paths that must behave identically are two chances to make them differ. See ADR-55 for why they are the same function underneath."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Case 1's digest was computed here with the stated command over the two stated bytes, so the ARITHMETIC is settled; what is not settled is that a real anchor document ever hashes this way, because no golden pairs an Anchor with its content. The rule itself — raw fetched bytes, no prefix, no JSON normalisation — is read off the newtype's deriving clause. Close it by taking a real Conway governance action from chain, fetching the document at its anchor URL, and confirming Blake2b-256 of the fetched bytes equals the on-chain anchor hash. Cases 2 and 3 are structural and are closed by ADR-55."
+}

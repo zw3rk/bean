@@ -1,0 +1,109 @@
+{
+  "id": "PRA-47",
+  "title": "The chain-selection VRF tiebreaker uses different values in TPraos and Praos",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "select",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "Chain selection, not header validity. RestrictedVRFTiebreaker applies from Conway."
+  },
+  "relatedFindings": [
+    "PRA-08",
+    "PRA-10",
+    "PRA-46",
+    "SEL-06",
+    "SEL-07"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "ouroboros-consensus/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Protocol/TPraos.hs:130-136 (pTieBreakVRFValue = certifiedOutput . SL.bheaderL . SL.bhbody); .../Shelley/Protocol/Praos.hs:137-142; ouroboros-consensus/.../Protocol/Praos/Common.hs:125-168",
+    "verifiedAt": "2026-09-03"
+  },
+  "behaviour": {
+    "tpraosValue": "certifiedOutput . bheaderL — the LEADER VRF output, 64 raw bytes",
+    "praosValue": "certifiedOutput . hbVrfRes — the single unified VRF output, BEFORE range extension",
+    "comparison": "Down . ptvTieBreakVRF, so LOWER raw output bytes win",
+    "precededBy": "the opcert issue-number rule, armed only when slot AND issuer are identical",
+    "conwayRestriction": "RestrictedVRFTiebreaker limits the comparison to slot distances <= maxDist, which makes the order deliberately NON-TRANSITIVE"
+  },
+  "cases": [
+    {
+      "name": "lower-raw-vrf-output-wins",
+      "given": {
+        "protocol": "Praos",
+        "headerA": {
+          "blockNo": 100,
+          "vrfOutputPrefix": "00..."
+        },
+        "headerB": {
+          "blockNo": 100,
+          "vrfOutputPrefix": "01..."
+        },
+        "differentIssuers": true
+      },
+      "expect": {
+        "winner": "headerA"
+      },
+      "discriminates": "Preferring the higher value inverts every tiebreak, so two honest nodes settle on different chains of equal length whenever a slot has two leaders."
+    },
+    {
+      "name": "praos-compares-the-unextended-output",
+      "given": {
+        "protocol": "Praos",
+        "note": "the header carries the 64-byte raw output; the leader value is blake2b256(\"L\" || output)"
+      },
+      "expect": {
+        "comparedValue": "the 64 raw output bytes",
+        "notThis": "the 32-byte range-extended leader value from PRA-10"
+      },
+      "discriminates": "Both values are derivable from the same header and both are plausible. The range-extended value is a hash, so it orders the two headers differently from the raw output — and the difference is silent, because both implementations still select A chain."
+    },
+    {
+      "name": "tpraos-compares-the-leader-vrf-not-the-nonce-vrf",
+      "given": {
+        "protocol": "TPraos",
+        "headers": "two Alonzo headers with equal bheaderEta but different bheaderL"
+      },
+      "expect": {
+        "comparedValue": "certifiedOutput (bheaderL ...)",
+        "sourceComment": "the code notes this gives smaller pools an advantage in multi-leader slots and that it was not intentional"
+      },
+      "discriminates": "TPraos has two outputs (PRA-08) and the tiebreaker uses the leader one. Using bheaderEta gives a different winner in exactly the case the tiebreaker exists for."
+    },
+    {
+      "name": "the-order-is-not-transitive-from-conway",
+      "given": {
+        "flavor": "RestrictedVRFTiebreaker maxDist",
+        "headers": "A, B, C with pairwise slot distances straddling maxDist"
+      },
+      "expect": {
+        "possible": "B beats A, C beats B, and A compares EQUAL to C",
+        "implication": "chain selection is a fold of pairwise comparisons against the current chain, never a sort"
+      },
+      "discriminates": "Java's Comparator contract requires transitivity, and Collections.sort may throw IllegalArgumentException or return an arbitrary order when it is violated. See JAVA-TRAPS.md entry 5. Implementing this as a Comparator is a latent crash, not just a wrong answer."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Read off the two adapters and Common.hs. Confirm with the committed test at ouroboros-consensus/ouroboros-consensus-protocol/test/protocol-test/Test/Consensus/Protocol/Praos/SelectView.hs, which exercises the tiebreaker flavours."
+}

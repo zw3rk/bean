@@ -1,0 +1,129 @@
+{
+  "id": "ADR-37",
+  "title": "KES size formulas — mainnet is Sum6KES Ed25519 Blake2b_256 with 448-byte signatures; CompactSum's base case is 96 bytes, so CompactSum6 is 288 and CompactSum7 is 320",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Mainnet uses Sum6KES in every era, fixed by StandardCrypto. CompactSum is not used on chain at all and is included only because the two families are easy to confuse."
+  },
+  "behaviour": {
+    "sumFormulas": "type SizeVerKeyKES (SumKES h d) = SizeHash h; type SizeSignKeyKES (SumKES h d) = SizeSignKeyKES d + SeedSizeKES d + 2 * SizeVerKeyKES d; type SizeSigKES (SumKES h d) = SizeSigKES d + SizeVerKeyKES d * 2 (cardano-base KES/Sum.hs:196-205)",
+    "sumBase": "SingleKES over Ed25519: signature 64, verkey 32",
+    "compactFormulas": "type SizeSigKES (CompactSumKES h d) = SizeSigKES d + SizeVerKeyKES d (KES/CompactSum.hs:228-236) — only ONE sibling verkey per branch, the other is reconstructed from the child signature",
+    "compactBase": "CompactSumKES bottoms out in CompactSingleKES, NOT SingleKES, and type SizeSigKES (CompactSingleKES d) = SizeSigDSIGN d + SizeVerKeyDSIGN d = 64 + 32 = 96 (KES/CompactSingle.hs:118)"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-base/cardano-crypto-class/src/Cardano/Crypto/KES/Sum.hs:196-205",
+      "cardano-base/cardano-crypto-class/src/Cardano/Crypto/KES/CompactSum.hs:228-236,379-388",
+      "cardano-base/cardano-crypto-class/src/Cardano/Crypto/KES/CompactSingle.hs:118",
+      "cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/Crypto.hs:47"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "The four type families are quoted and the arithmetic below is those recurrences unrolled. The review corrected the CompactSum figures from 256/288 to 288/320 by noticing the CompactSingle base case, so this vector states the base case explicitly."
+  },
+  "cases": [
+    {
+      "name": "mainnet-Sum6KES",
+      "given": {
+        "algorithm": "Sum6KES Ed25519DSIGN Blake2b_256",
+        "depth": 6,
+        "periods": 64
+      },
+      "expect": {
+        "verKey": 32,
+        "signature": 448,
+        "signKey": 608,
+        "signatureFormula": "64 * (n + 1) = 64 * 7 = 448",
+        "signKeyFormula": "32 + 96 * n = 32 + 576 = 608"
+      },
+      "discriminates": "A wrong KES signature length makes block-header parsing consume the wrong byte count, misaligning every field after it. Nothing validates and the failure is immediate, which is the good case."
+    },
+    {
+      "name": "Sum7KES-for-the-recurrence",
+      "given": {
+        "algorithm": "Sum7KES",
+        "depth": 7,
+        "periods": 128
+      },
+      "expect": {
+        "verKey": 32,
+        "signature": 512,
+        "signKey": 704
+      },
+      "discriminates": "Confirms the +64 per level growth rather than a coincidence at depth 6. An implementation that hardcoded 448 rather than the recurrence cannot answer this."
+    },
+    {
+      "name": "CompactSum-uses-a-different-base-case",
+      "given": {
+        "algorithms": [
+          "CompactSum6KES",
+          "CompactSum7KES"
+        ],
+        "baseCase": "CompactSingleKES, whose signature is 96 bytes (64 signature + 32 embedded verkey)"
+      },
+      "expect": {
+        "CompactSum6": {
+          "verKey": 32,
+          "signature": 288,
+          "signKey": 608
+        },
+        "CompactSum7": {
+          "verKey": 32,
+          "signature": 320,
+          "signKey": 704
+        },
+        "formula": "96 + 32 * n",
+        "notExpected": {
+          "256": "CompactSum6 computed with the plain SingleKES 64-byte base",
+          "288 for CompactSum7": "the same off-by-32 propagated"
+        }
+      },
+      "discriminates": "Exactly the mistake the review caught in the catalogue: reading only the CompactSumKES size family and reusing the plain-Sum base gives 256 and 288, a 32-byte offset in every parse. The named wrong values are stated so the case fails on a number."
+    },
+    {
+      "name": "the-sign-key-does-not-shrink",
+      "given": {
+        "comparison": "Sum6KES versus CompactSum6KES"
+      },
+      "expect": {
+        "signature": {
+          "sum": 448,
+          "compact": 288
+        },
+        "signKey": {
+          "sum": 608,
+          "compact": 608
+        },
+        "rule": "only the TRANSMITTED signature shrinks; the key material is identical"
+      },
+      "discriminates": "Assuming the compact variant is compact everywhere. The sign-key formulas are literally identical, so an implementation that shrank its key storage to match cannot hold the tree."
+    },
+    {
+      "name": "only-Sum6KES-is-on-chain",
+      "given": {
+        "observed": "a mainnet block header"
+      },
+      "expect": {
+        "sigKES": 448,
+        "verKeyKES": 32,
+        "operationalCertificateKesKey": 32,
+        "compactVariantsOnChain": "never"
+      },
+      "discriminates": "All four variants are benchmarked in cardano-base's own suite, which makes them look equally deployed. Only Sum6KES reaches the chain."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The recurrences are quoted and unrolled here, but no committed golden states a concrete KES signature length in bytes, and the catalogue's own numbers were wrong once already — which is the reason to hold this at pending rather than trust a second reading. Close it by evaluating `sizeSigKES (Proxy @(Sum6KES Ed25519DSIGN Blake2b_256))` and the CompactSum equivalents in a cardano-base repl, or by measuring the SigKES field of any mainnet block header."
+}

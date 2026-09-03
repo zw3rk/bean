@@ -1,0 +1,79 @@
+{
+  "id": "ADR-36",
+  "title": "KES VerKey derivation at each tree level is a plain byte concatenation hash — no tag, no index, no domain separator, and the order is left child first",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "KES is used for block-issuer operational keys throughout. Mainnet uses Sum6KES Ed25519DSIGN Blake2b_256, so the hash is Blake2b-256 and every VerKey at every level is 32 bytes."
+  },
+  "behaviour": {
+    "code": "hashPairOfVKeys = hashWith $ \\(a, b) -> rawSerialiseVerKeyKES a <> rawSerialiseVerKeyKES b (cardano-base cardano-crypto-class/src/Cardano/Crypto/KES/Class.hs:601-607)",
+    "noSeparator": "no tag byte, no left/right index, no length prefix, no CBOR",
+    "orderMatters": "the left child's bytes come first",
+    "width": "SizeVerKeyKES (SumKES h d) = SizeHash h, so for Blake2b_256 every non-leaf VerKey is 32 bytes"
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "command": "python3 conformance/tools/blake2b.py --raw 256 00000000000000000000000000000000000000000000000000000000000000000101010101010101010101010101010101010101010101010101010101010101",
+    "verifiedAt": "2026-09-03",
+    "note": "All five digests below were computed here with hashlib.blake2b over the stated 64-byte preimage and its variants. The inputs are deliberately trivial (32 zero bytes and 32 one bytes) so the vector is reproducible without any KES machinery."
+  },
+  "cases": [
+    {
+      "name": "the-parent-verkey-of-two-known-children",
+      "given": {
+        "left": "0000000000000000000000000000000000000000000000000000000000000000",
+        "right": "0101010101010101010101010101010101010101010101010101010101010101",
+        "preimageHex": "00000000000000000000000000000000000000000000000000000000000000000101010101010101010101010101010101010101010101010101010101010101",
+        "preimageLength": 64,
+        "algorithm": "blake2b-256"
+      },
+      "expect": {
+        "parentVerKey": "037f2da1eddaee436a85dccc072245e47bc40f159a9c435e2751299636b1ef03",
+        "parentVerKeyLength": 32,
+        "notExpected": {
+          "b7200702f3bd78ab4f99d1877ff923a706f10de475aeda08f0418bc481c0c4d4": "the children swapped — right first",
+          "e97b407dbcbf58aefc91cec7293c87b2afc236f1fbe52f88a0ec95cf3719ab21": "a 0x00 tag byte prepended, the natural domain-separation addition",
+          "fa599d5c8420980945512877282405e95225c34130eb467d2c88680c893428c4": "the pair CBOR-encoded as an array of two bytestrings before hashing",
+          "2458baeb1cb9b01a67d85bf5806ba56bc822ddc0f8550c943f69e62b": "the right preimage at the 28-byte ADDRHASH width"
+        }
+      },
+      "discriminates": "Four concrete wrong answers, and the first two are the ones a careful implementer produces on purpose. Adding an index byte to distinguish left from right is standard second-preimage hygiene and it is wrong here; so is sorting the pair for determinism, which case 2's value catches."
+    },
+    {
+      "name": "order-matters-at-every-level",
+      "given": {
+        "pair": "(a, b) versus (b, a)"
+      },
+      "expect": {
+        "ab": "037f2da1eddaee436a85dccc072245e47bc40f159a9c435e2751299636b1ef03",
+        "ba": "b7200702f3bd78ab4f99d1877ff923a706f10de475aeda08f0418bc481c0c4d4",
+        "equal": false
+      },
+      "discriminates": "An implementation that canonicalises the pair — sorting the two hashes so the parent is order-independent, a common Merkle-tree habit — produces the wrong parent for half of all node pairs, and therefore the wrong root, and therefore cannot verify any block."
+    },
+    {
+      "name": "the-error-is-fatal-at-every-non-leaf-level",
+      "given": {
+        "tree": "Sum6KES, depth 6",
+        "affectedLevels": 6
+      },
+      "expect": {
+        "consequence": "a wrong hashPairOfVKeys makes every derived VerKey above the leaf wrong, so no evolved KES key verifies and no block header validates",
+        "leafIsUnaffected": "SingleKES's VerKey is the raw 32-byte Ed25519 key, not a hash"
+      },
+      "discriminates": "States the blast radius, and pins that the leaf level does NOT hash. An implementation that hashes at the leaf too gets a 32-byte value of the right width and the wrong content, which is the hardest kind of wrong to spot."
+    }
+  ],
+  "status": "VERIFIED"
+}

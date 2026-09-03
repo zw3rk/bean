@@ -1,0 +1,133 @@
+{
+  "id": "ADR-19",
+  "title": "Attribute-size limits differ by era AND by scope — Byron caps unknown attrs at < 128 bytes; the Shelley+ UTXO rule caps (HD payload + unknown attrs) at <= 64",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "byron",
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Both checks are UNCONDITIONAL within their era. Neither is protocol-version gated, so there is no version escape hatch to hide a mis-transcription behind."
+  },
+  "behaviour": {
+    "byronTxAttrs": "validateTx (Validation.hs:241-255) at lines 249-250: unknownAttributesLength (txAttributes tx) < 128 `orThrowError` TxValidationUnknownAttributes",
+    "byronOutputAddrAttrs": "validateTxOutNM (Validation.hs:281-296) at lines 288-289: unknownAttributesLength (addrAttributes (txOutAddress txOut)) < 128 `orThrowError` TxValidationUnknownAddressAttributes",
+    "shelleyOnward": "validateOutputBootAddrAttrsTooBig (Shelley/Rules/Utxo.hs:551-565) rejects when bootstrapAddressAttrsSize addr > 64 (line 562); invoked from the Shelley UTXO rule at Utxo.hs:404 and directly by Allegra (Utxo.hs:221), Alonzo (:565), Babbage (:407) and Dijkstra (:434, SubUtxo.hs:250). Mary and Conway inherit their predecessor's rule.",
+    "scopeDiffers": "bootstrapAddressAttrsSize = maybe 0 payloadLen derivationPath + Byron.unknownAttributesLength attrs (Address.hs:334-340) — it counts the KNOWN HD-derivation payload AND the unknown attrs. The Byron checks count only the unparsed leftovers.",
+    "threeAxes": "the two checks differ on the limit (127 versus 64), the comparison direction (< 128 accepts versus > 64 rejects), and the scope of what is counted."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/UTxO/Validation.hs:249-250,288-289",
+      "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:551-565",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:334-340 — bootstrapAddressAttrsSize"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "The boundary values are the two quoted comparisons evaluated at their edges. No golden or committed test for either failure was located in the review."
+  },
+  "cases": [
+    {
+      "name": "shelley-boundary-64-accepts-65-rejects",
+      "given": {
+        "era": "shelley",
+        "rule": "UTXO",
+        "txOut": "an output whose address is a BootstrapAddress",
+        "sizes": [
+          {
+            "hdPayload": 64,
+            "unknownAttrs": 0,
+            "total": 64
+          },
+          {
+            "hdPayload": 64,
+            "unknownAttrs": 1,
+            "total": 65
+          }
+        ]
+      },
+      "expect": {
+        "total64": "accepted",
+        "total65": "rejected with OutputBootAddrAttrsTooBig",
+        "predicate": "bootstrapAddressAttrsSize addr > 64"
+      },
+      "discriminates": "The comparison is `>`, so 64 is the largest accepted value. An implementation using `>=` rejects a legitimate 64-byte address."
+    },
+    {
+      "name": "byron-boundary-127-accepts-128-rejects",
+      "given": {
+        "era": "byron",
+        "rule": "validateTxOutNM",
+        "sizes": [
+          {
+            "unknownAttrs": 127
+          },
+          {
+            "unknownAttrs": 128
+          }
+        ]
+      },
+      "expect": {
+        "unknown127": "accepted",
+        "unknown128": "rejected with TxValidationUnknownAddressAttributes",
+        "predicate": "unknownAttributesLength < 128"
+      },
+      "discriminates": "The comparison is `<`, so 127 is the largest accepted value — the opposite convention from the Shelley rule, one era apart. An implementation that copies one boundary style to the other is off by one in whichever era it copied into."
+    },
+    {
+      "name": "the-same-limit-on-the-transaction-s-own-attributes-is-a-different-error",
+      "given": {
+        "era": "byron",
+        "rule": "validateTx",
+        "txAttributes": {
+          "unknownAttrs": 128
+        }
+      },
+      "expect": {
+        "verdict": "rejected",
+        "error": "TxValidationUnknownAttributes",
+        "notError": "TxValidationUnknownAddressAttributes — that constructor belongs to the per-output address check"
+      },
+      "discriminates": "Same limit, same direction, different subject and different failure constructor. A test that only asserts 'rejected' passes for a transaction rejected at the wrong altitude, which is exactly the divergence class this catalogue is about."
+    },
+    {
+      "name": "the-scope-discriminator",
+      "given": {
+        "bootstrapAddress": "one with a 34-byte key-1 HD payload and 40 bytes of unknown attributes",
+        "byronCount": 40,
+        "shelleyCount": 74
+      },
+      "expect": {
+        "byronEra": "accepted — 40 < 128",
+        "shelleyOnward": "rejected with OutputBootAddrAttrsTooBig — 74 > 64",
+        "note": "the SAME address, accepted in one era and rejected in the next"
+      },
+      "discriminates": "THE case of this vector. An implementation that counts only unknown attributes in the Shelley rule — the reading the Byron rule teaches — accepts this output and diverges. The 34-byte HD payload is the ordinary size seen in the goldens (Address0's key-1 value is a 34-byte bytestring), so this is not an exotic input."
+    },
+    {
+      "name": "an-address-with-no-attributes-passes-both",
+      "given": {
+        "byronAddress": "82d818582183581caa5372095aaa680d19d4ca496983a145709c3be18b0d4c83cb7bdc5ea0001a32dc988e",
+        "attributes": "a0"
+      },
+      "expect": {
+        "hdPayload": 0,
+        "unknownAttrs": 0,
+        "bootstrapAddressAttrsSize": 0,
+        "byronEra": "accepted",
+        "shelleyOnward": "accepted"
+      },
+      "discriminates": "The control. An implementation that measures the ENCODED attribute map rather than its components counts 1 byte for a0 here and, more importantly, counts the CBOR framing in the other cases, shifting every boundary."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Both predicates are quoted verbatim and the boundaries follow from them arithmetically, but the review located no test asserting OutputBootAddrAttrsTooBig or TxValidationUnknownAddressAttributes in either repository. Close it by constructing a BootstrapAddress with an oversized attrRemain and applying the Shelley UTXO rule, and by applying validateTxOutNM in the Byron test-suite."
+}

@@ -1,0 +1,103 @@
+{
+  "id": "PRA-49",
+  "title": "An unknown opcert issuer is an accumulating failure in TPraos and a throwing one in Praos",
+  "domain": "praos",
+  "severity": "INTEROP",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
+  },
+  "relatedFindings": [
+    "PRA-21",
+    "PRA-22",
+    "PRA-35"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/OCert.hs:101-107 (failBecause then pure cs) versus ouroboros-consensus/.../Protocol/Praos.hs:648-653 (throwError)",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "tpraos-collects-other-failures-alongside",
+      "given": {
+        "protocol": "TPraos",
+        "eras": [
+          "shelley",
+          "allegra",
+          "mary",
+          "alonzo"
+        ],
+        "header": "issued by a key hash absent from the counter map, the pool distribution and the genesis delegates, AND otherwise defective (for example a body size exceeding its declared one)"
+      },
+      "expect": {
+        "failures": [
+          "NoCounterForKeyHashOCERT",
+          "the second failure as well"
+        ],
+        "failureCount": "more than one",
+        "ruleContinues": true
+      },
+      "discriminates": "failBecause records the failure and returns the unchanged state, so the transition runs to completion and every other predicate in the same rule still fires. A conformance harness that compares failure LISTS against the Haskell node mismatches on any Shelley-Alonzo header that is bad in more than one way."
+    },
+    {
+      "name": "praos-abandons-at-the-first-failure",
+      "given": {
+        "protocol": "Praos",
+        "eras": [
+          "babbage",
+          "conway",
+          "dijkstra"
+        ],
+        "header": "the equivalent Babbage header"
+      },
+      "expect": {
+        "failures": [
+          "NoCounterForKeyHashOCERT"
+        ],
+        "failureCount": 1,
+        "ruleContinues": false
+      },
+      "discriminates": "throwError abandons the rule, so NoCounterForKeyHashOCERT is the only failure ever reported for such a header. Returning a list from both paths, or a single error from both, is wrong in one family."
+    },
+    {
+      "name": "the-known-issuer-path-is-the-same-in-both",
+      "given": {
+        "issuerKnown": true,
+        "counterTooSmall": true
+      },
+      "expect": {
+        "tpraos": [
+          "CounterTooSmallOCERT"
+        ],
+        "praos": [
+          "CounterTooSmallOCERT"
+        ],
+        "note": "the ?! operator accumulates in both; only the Nothing branch differs"
+      },
+      "discriminates": "Isolates the divergence to the unknown-issuer branch, so an implementation cannot 'fix' it by making all Praos failures accumulate."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Read off the two rule bodies, which differ only in the Nothing branch. There is no committed mutation for an unknown issuer in ouroboros-consensus/.../Praos/Header.hs — adding one is worthwhile. Confirm by validating a doubly-defective header from an unregistered issuer in Alonzo and in Babbage and comparing the failure lists."
+}

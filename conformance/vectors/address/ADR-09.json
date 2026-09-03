@@ -1,0 +1,156 @@
+{
+  "id": "ADR-09",
+  "title": "CompactAddr's \"preserves the original bytes\" invariant is BROKEN for pointer addresses only — they are always canonically re-serialised, at every decoder version",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "roundtrip",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      7,
+      9,
+      12
+    ],
+    "note": "Any address whose StakeReference is StakeRefPtr, in any era. The re-serialisation is unconditional — it is applied after the version-gated decoder has already returned."
+  },
+  "behaviour": {
+    "code": "fromCborBothAddr (Address.hs:459-476), after the version-gated inner decoder returns (addr, cAddr), does: let cAddrNormalized = case addr of { Addr _ _ (StakeRefPtr _) -> compactAddr addr ; _ -> cAddr } ; pure (addr, cAddrNormalized)",
+    "perShape": {
+      "base or enterprise, no junk": "CompactAddr == wire bytes (the encoding is unique anyway)",
+      "base/enterprise/pointer + trailing junk, decoder version < 7": "CompactAddr is CROPPED to the consumed prefix (Address.hs:500-502)",
+      "pointer with minimal varints": "CompactAddr == wire bytes, because re-serialisation is byte-identical",
+      "pointer with non-minimal varints, accepted at version >= 9": "CompactAddr is the MINIMAL re-encoding — the wire bytes are discarded",
+      "pointer with an overflowing field, version < 9": "CompactAddr is the re-encoding of the clamped Ptr 0 0 0, or of the wrapped value (ADR-48)",
+      "byron": "CompactAddr == the raw buffer, in whatever CBOR forms the Byron decoder tolerated (ADR-49)"
+    },
+    "reconciliationWithADR25": "the TxBody's MemoBytes slice keeps the transmitted bytes untouched, so the TxId preimage still contains the overlong varints and the junk. Two byte stores, two different rules. Hold the wire bytes for TxId and the NORMALISED CompactAddr for the UTxO entry, and never recompute a TxId from re-serialised TxOuts."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:459-476 — fromCborBothAddr and the StakeRefPtr special case",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:495-503 — fromCborBackwardsBothAddr and the BS.take bytesConsumed crop",
+      "cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/TxOut.hs:506-514 — the TxOut re-emits the stored CompactAddr",
+      "cardano-ledger/libs/cardano-ledger-core/test/Test/Cardano/Ledger/AddressSpec.hs:180-189 — propCompactAddrRoundTrip and propCompactSerializationAgree, which only cover well-formed addresses where the two agree"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "Each expected CompactAddr below was produced by applying the ADR-05 encoder to the decoded Ptr. No committed test exercises a non-minimal or overflowing pointer, so the outcomes are unrun."
+  },
+  "cases": [
+    {
+      "name": "a-non-minimal-pointer-is-re-canonicalised-even-in-conway",
+      "given": {
+        "decoderVersions": [
+          9,
+          12
+        ],
+        "wireBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4810080800203",
+        "wireByteLength": 35,
+        "wirePointerFields": {
+          "slot": "8100",
+          "txIx": "808002 (overlong, ADR-06)",
+          "certIx": "03"
+        }
+      },
+      "expect": {
+        "decode": "accepted",
+        "addr": "Addr Testnet (KeyHashObj 8a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4) (StakeRefPtr (Ptr (SlotNo32 128) (TxIx 2) (CertIx 3)))",
+        "compactAddrBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d481000203",
+        "compactAddrByteLength": 33,
+        "compactAddrEqualsWireBytes": false
+      },
+      "discriminates": "The input is VALID even under the strictest decoder, and its bytes are still replaced. An implementation that caches the decoded slice — the obvious design, and correct for every other address shape — stores 35 bytes where the reference stores 33, so its UTxO set is not byte-equal to a reference snapshot and any index keyed on compact bytes disagrees."
+    },
+    {
+      "name": "a-clamped-pointer-is-re-serialised-as-all-zeros",
+      "given": {
+        "decoderVersions": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "wireBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d481000284a270",
+        "wireByteLength": 35
+      },
+      "expect": {
+        "addr": "Addr Testnet (KeyHashObj 8a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4) (StakeRefPtr (Ptr (SlotNo32 0) (TxIx 0) (CertIx 0)))",
+        "compactAddrBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4000000",
+        "compactAddrByteLength": 32
+      },
+      "discriminates": "Six wire bytes become three stored bytes. An implementation that stores the wire slice for pointer addresses cannot even round-trip its own store, because re-decoding 81000284a270 at version 9 fails while 000000 succeeds."
+    },
+    {
+      "name": "a-wrapped-pointer-keeps-the-surviving-fields",
+      "given": {
+        "decoderVersions": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "wireBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d481808080808080808080000203",
+        "wireByteLength": 42
+      },
+      "expect": {
+        "addr": "Addr Testnet (KeyHashObj 8a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4) (StakeRefPtr (Ptr (SlotNo32 0) (TxIx 2) (CertIx 3)))",
+        "compactAddrBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4000203",
+        "compactAddrByteLength": 32
+      },
+      "discriminates": "42 wire bytes collapse to 32 stored bytes, and the stored form differs from case 2's by two bytes. Together the two cases show the CompactAddr is a function of the DECODED Ptr, not of the input length — so an implementation cannot shortcut by truncating the input."
+    },
+    {
+      "name": "every-other-shape-preserves-its-bytes",
+      "given": {
+        "base": "008a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d408b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4",
+        "enterprise": "608a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4",
+        "minimalPointer": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d481000203",
+        "byron": "82d818584683581cabeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b001a03f38741"
+      },
+      "expect": {
+        "base": "CompactAddr == the 57 wire bytes",
+        "enterprise": "CompactAddr == the 29 wire bytes",
+        "minimalPointer": "CompactAddr == the 33 wire bytes — re-serialisation happens but is byte-identical",
+        "byron": "CompactAddr == the 80 wire bytes, kept raw"
+      },
+      "discriminates": "The control that stops an over-correction. An implementation that normalises ALL addresses on decode gets the pointer cases right and then produces the wrong stored bytes for a Byron address whose outer CBOR was non-minimal (ADR-49), and the wrong bytes for any junk-cropped pre-Babbage address."
+    },
+    {
+      "name": "the-txid-preimage-is-unaffected",
+      "given": {
+        "scenario": "a TxBody containing a TxOut whose address is the case-1 non-minimal pointer",
+        "question": "which bytes does the transaction id cover?"
+      },
+      "expect": {
+        "txIdPreimage": "the TxBody's transmitted byte span, INCLUDING the overlong 808002",
+        "utxoEntry": "the normalised 33-byte CompactAddr",
+        "twoStores": true,
+        "notExpected": [
+          "recomputing the TxId from re-serialised TxOuts",
+          "storing the wire bytes in the UTxO entry to keep the two consistent"
+        ]
+      },
+      "discriminates": "The mirror trap, and the more damaging one: resolving the apparent contradiction with ADR-25 by picking a side. Keeping the original bytes everywhere gives wrong ledger-state serialisation; normalising everywhere gives wrong TxIds. Both stores must exist."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The special case is four lines of quoted source and is not ambiguous, but no committed test covers a non-minimal or overflowing pointer, so the concrete CompactAddr bytes are unrun. Close it in a repl: decode each wire hex as a CompactAddr at the stated version and print `unCompactAddr` alongside `serialiseAddr (decompactAddr cAddr)`; the two must equal the values above."
+}

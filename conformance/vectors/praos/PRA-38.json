@@ -1,0 +1,59 @@
+{
+  "id": "PRA-38",
+  "title": "Praos has no overlay schedule at all, and d is hard-wired to 0 from Babbage",
+  "domain": "praos",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
+  },
+  "relatedFindings": [
+    "PRA-36",
+    "PRA-37",
+    "PRA-22"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "ouroboros-consensus/.../Protocol/Praos.hs:408-430 (checkIsLeader, no overlay lookup) versus ouroboros-consensus/.../Protocol/TPraos.hs:318-351 (case SL.lookupInOverlaySchedule ...); cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/PParams.hs:199 (ppDG = to (const minBound))",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "praos-leader-check-goes-straight-to-the-threshold",
+      "given": {
+        "protocol": "Praos",
+        "slot": "any slot, including one that would be an overlay slot under d = 1"
+      },
+      "expect": {
+        "path": "meetsLeaderThreshold only",
+        "overlayLookup": "does not happen",
+        "ledgerViewFields": "PraosLedgerView carries no d and no GenDelegs"
+      },
+      "discriminates": "Keeping the overlay path alive in Babbage+ 'just in case' rejects valid blocks as NotActiveSlotOVERLAY in every slot the stale d would have marked as BFT."
+    },
+    {
+      "name": "d-is-not-a-protocol-parameter-in-babbage-plus",
+      "given": {
+        "era": "babbage or later"
+      },
+      "expect": {
+        "ppDG": "to (const minBound), i.e. 0 unconditionally",
+        "consequence": "there is no value to read; a parameter map lookup for d finds nothing"
+      },
+      "discriminates": "Reading d from a protocol-parameter map that no longer contains it yields whatever the map's default is. If that default is not 0, every Babbage+ block in a would-be overlay slot is rejected."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Read off the two checkIsLeader implementations and the Babbage PParams lens. Confirm by validating a Babbage header in a slot that is an overlay slot under d = 1 and checking it passes on the leader threshold alone."
+}

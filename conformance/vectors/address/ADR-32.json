@@ -1,0 +1,71 @@
+{
+  "id": "ADR-32",
+  "title": "MemoBytes Eq and Ord compare BOTH the cached bytes and the decoded value — structural equality is not enough",
+  "domain": "address",
+  "severity": "INTEROP",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Every MemoBytes-backed type: TxBody, TxAuxData, Redeemers, Data, and the era-specific script types."
+  },
+  "behaviour": {
+    "eq": "x == y = mbBytes x == mbBytes y && mbRawType x == mbRawType y (MemoBytes/Internal.hs:182-188)",
+    "ord": "comparing mbBytes <> comparing mbRawType — the BYTES are the primary sort key, so ordering follows byte order, not structural order",
+    "consequence": "two values that decode to logically identical structures but arrived in different CBOR encodings are NOT equal, and sort by their bytes"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/MemoBytes/Internal.hs:182-188",
+    "verifiedAt": "2026-09-03",
+    "note": "The two instances are quoted in full. The observable consequences below follow from them directly; no committed test asserts inequality of two encodings of the same value."
+  },
+  "cases": [
+    {
+      "name": "two-encodings-of-the-same-value-are-not-equal",
+      "given": {
+        "a": "a TxBody decoded from a definite-length encoding",
+        "b": "the same logical TxBody decoded from an equivalent indefinite-length encoding"
+      },
+      "expect": {
+        "equals": false,
+        "reason": "mbBytes differ, and the conjunction short-circuits there",
+        "alsoTrue": "their TxIds differ too (ADR-25), so the inequality is consistent with the hashing rule — but it is a separate mechanism"
+      },
+      "discriminates": "A Java equals() comparing parsed fields returns true here. The divergence shows up in mempool de-duplication, in set and map membership, and in any place that compares before hashing as a fast path."
+    },
+    {
+      "name": "ordering-is-by-bytes-first",
+      "given": {
+        "comparison": "compare x y",
+        "primaryKey": "mbBytes",
+        "secondaryKey": "mbRawType"
+      },
+      "expect": {
+        "rule": "lexicographic byte comparison decides first; the decoded value is consulted only when the bytes are equal",
+        "notExpected": "a structural ordering derived from field values"
+      },
+      "discriminates": "A Java Comparable implemented over parsed fields produces a different iteration order for any sorted collection keyed by one of these types, which changes serialised ledger state even when the contents are the same set."
+    },
+    {
+      "name": "identical-bytes-are-equal",
+      "given": {
+        "a": "a TxBody",
+        "b": "the same TxBody re-decoded from the same bytes"
+      },
+      "expect": {
+        "equals": true
+      },
+      "discriminates": "The control. An implementation that compares object identity, or that includes a decode timestamp or a cached hash slot in its equality, fails here."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Both instances are quoted verbatim; the risk is not interpretation but whether a reimplementation can honour them, since it requires retaining the byte slice on every memoised type. Close it in a repl by decoding one TxBody from a definite-length and an indefinite-length encoding of the same value and evaluating (==) and compare on the pair."
+}

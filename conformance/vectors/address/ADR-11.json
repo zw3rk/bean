@@ -1,0 +1,81 @@
+{
+  "id": "ADR-11",
+  "title": "decompactAddr always uses the FULLY lenient decoder regardless of protocol version, and raises an uncatchable Haskell error if that somehow fails",
+  "domain": "address",
+  "severity": "INTEROP",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Every code path turning a CompactAddr back into a structured Addr, in every era — including a Conway or Dijkstra node reading its own UTxO set."
+  },
+  "behaviour": {
+    "code": "decompactAddr (UnsafeCompactAddr sbs) = case runFail $ evalStateT (decodeAddrStateLenientT True True sbs) 0 of { Right addr -> addr ; Left err -> error (\"Impossible: Malformed CompactAddr was allowed into the system. Decoder error: \" ++ err) } (Address.hs:431-440)",
+    "settings": "isPtrLenient = True, isLenient = True, unconditionally. No version is consulted.",
+    "rationale": "any CompactAddr already in the system was validated at decode time by whichever version-gated path constructed it, so it is assumed re-decodable leniently. If the invariant is violated the function crashes rather than returning a checked failure.",
+    "javaMapping": "JAVA-TRAPS entry 10 — where the Haskell raises, reject. An implementation that handles the input gracefully here has accepted something the network cannot process."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:431-440",
+      "cardano-ledger/libs/cardano-ledger-core/test/Test/Cardano/Ledger/AddressSpec.hs:130-135 — propSameAsOldDecompactAddr, which compares decompactAddr against an older reference implementation on well-formed inputs only"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "The settings are read off one line. The consequence in case 2 follows from ADR-48's lenient varint fold, which is itself unrun."
+  },
+  "cases": [
+    {
+      "name": "decompaction-is-lenient-even-on-a-conway-node",
+      "given": {
+        "currentEra": "conway",
+        "currentDecoderVersion": 9,
+        "compactAddrBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4000203"
+      },
+      "expect": {
+        "decoderSettings": {
+          "isPtrLenient": true,
+          "isLenient": true
+        },
+        "versionConsulted": false,
+        "addr": "Addr Testnet (KeyHashObj 8a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4) (StakeRefPtr (Ptr (SlotNo32 0) (TxIx 2) (CertIx 3)))"
+      },
+      "discriminates": "An implementation that decompacts with the CURRENT protocol version's strictness spuriously fails on entries that entered the UTxO set years earlier under a laxer tier. The stored bytes are always re-decodable leniently and only leniently."
+    },
+    {
+      "name": "the-lenient-varint-fold-is-live-in-modern-code",
+      "given": {
+        "note": "decompactAddr is the reason ADR-48's wrapping Word64 accumulator matters outside historical replay",
+        "compactAddrBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4000203",
+        "howItGotThere": "decoded at some pre-Conway version from an 11-group slot varint that wrapped to 0"
+      },
+      "expect": {
+        "decompacted": "Ptr (SlotNo32 0) (TxIx 2) (CertIx 3)",
+        "implication": "the lenient decoder must be implemented even by a node that only ever validates Conway blocks"
+      },
+      "discriminates": "Catches an implementation that decided it could skip the lenient path because it does not replay history. Any UTxO entry inherited from a snapshot brings the lenient path back."
+    },
+    {
+      "name": "a-malformed-compact-address-must-not-be-handled-gracefully",
+      "given": {
+        "scenario": "a CompactAddr-equivalent constructed from arbitrary bytes, e.g. from a deserialised cache entry or a byte-array field",
+        "example": "028a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d408b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4"
+      },
+      "expect": {
+        "referenceBehaviour": "Haskell `error` — an unrecoverable crash, not a decoder failure",
+        "requiredBehaviour": "reject; do not return a default, a null, or a partially-decoded address",
+        "betterDesign": "keep the invariant that such a value cannot be constructed at all — either by making the compact type constructible only through a successful decode, or by validating on construction"
+      },
+      "discriminates": "In Java the 'only constructible by a successful decode' invariant is not free: a byte-array field, a deserialised cache entry, or a MemPack-decoded value can all carry arbitrary bytes. An implementation that returns a best-effort address here quietly admits an address the reference would have crashed on — see also ADR-50, whose bit-test classifiers depend on the same invariant."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The decoder settings are settled by one quoted line. What is unrun is case 2's concrete Ptr, which depends on ADR-48. Close it together with ADR-48 by evaluating `decompactAddr (UnsafeCompactAddr (SBS.toShort (B16.decodeLenient \"40...000203\")))` in a repl."
+}

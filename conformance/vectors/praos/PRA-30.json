@@ -1,0 +1,59 @@
+{
+  "id": "PRA-30",
+  "title": "hashHeaderToNonce is a pure type cast, not a hash",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos and Praos"
+  },
+  "relatedFindings": [
+    "PRA-11",
+    "PRA-17",
+    "PRA-18",
+    "PRA-29"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:283-284. The header hash and the trap value below were both computed here: the first from the committed golden Header_Shelley, the second as blake2b256 of that hash.",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "the-nonce-bytes-are-the-header-hash-bytes",
+      "given": {
+        "headerHash": "bb30a42c1e62f0afda5f0a4e8a562f7a13a24cea00ee81917b86b89e801314aa"
+      },
+      "expect": {
+        "nonce": "Nonce bb30a42c1e62f0afda5f0a4e8a562f7a13a24cea00ee81917b86b89e801314aa",
+        "cbor": "82015820bb30a42c1e62f0afda5f0a4e8a562f7a13a24cea00ee81917b86b89e801314aa",
+        "hashInvocations": 0
+      },
+      "discriminates": "Zero hash invocations. The natural analogy is mkNonceFromOutputVRF (PRA-11), which does hash — so an implementation that treats all nonce constructors alike hashes here too and produces a different epoch nonce."
+    },
+    {
+      "name": "the-re-hashing-trap",
+      "given": {
+        "headerHash": "b12449231a06beffb390be14922317f85b91714771d04b3ff0c8dcb8b7af8c0c",
+        "note": "this is the verified bhHash of the committed golden Header_Shelley (PRA-29)"
+      },
+      "expect": {
+        "correctNonce": "Nonce b12449231a06beffb390be14922317f85b91714771d04b3ff0c8dcb8b7af8c0c",
+        "wrongNonceIfRehashed": "Nonce 3d7f5f423c4693e416e01b41a9ebc7ffcbfd1cfdcc92e8b93c560ca0ffa55824",
+        "wrongNonceCommand": "python3 conformance/tools/blake2b.py --raw 256 b12449231a06beffb390be14922317f85b91714771d04b3ff0c8dcb8b7af8c0c"
+      },
+      "discriminates": "Both 32-byte values stated over real golden bytes, so a runner can assert the wrong one is not produced. Neither is distinguishable by inspection; the only symptom is a fork at the next epoch boundary."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The cast is read off BlockHeader.hs:283-284; the byte values are computed. Confirm by evaluating hashHeaderToNonce on a HashHeader and comparing the 32 bytes."
+}
