@@ -1,0 +1,48 @@
+{
+  "id": "STO-25",
+  "title": "The ledger snapshot checksum combines two CRCs by concatenating their DECIMAL ASCII digits, not their bytes",
+  "domain": "storage",
+  "severity": "VALIDITY",
+  "compatibilityClass": "BYTE-FORMAT",
+  "kind": "hash",
+  "appliesTo": {
+    "note": "Ledger snapshot metadata (meta.checksum) written and read by the LedgerDB."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Util/CRC.hs:20-26",
+    "verifiedAt": "2026-09-03",
+    "note": "The combining rule is read directly from the source and is not in doubt. The CRC primitive itself comes from System.FS.CRC in the fs-api package, which is not checked out here; the example values below are computed with the standard CRC-32 (zlib / ISO-HDLC: reflected polynomial 0xEDB88320, init 0xFFFFFFFF, final xor 0xFFFFFFFF). CONFIRM THAT VARIANT before treating the example digests as authoritative — the structural claims hold regardless of which CRC-32 variant is used."
+  },
+  "behaviour": {
+    "haskell": "crcOfConcat crc1 crc2 = computeCRC (toLazyByteString (word32Dec (getCRC crc1) <> word32Dec (getCRC crc2)))",
+    "plainEnglish": "Render each 32-bit CRC as its decimal digits in ASCII, concatenate the two digit strings with no separator and no padding, then CRC the resulting text.",
+    "inputs": "crc1 is the CRC of the serialised ledger state; crc2 is the CRC of the ledger tables."
+  },
+  "cases": [
+    {
+      "name": "decimal-ascii-not-raw-bytes",
+      "given": { "crc1": 305419896, "crc2": 2596069104 },
+      "expect": {
+        "concatenatedText": "3054198962596069104",
+        "concatenatedByteLength": 19,
+        "checksum": 2516804925
+      },
+      "discriminates": "Every natural implementation is wrong here. Packing the two CRCs as raw big-endian bytes (123456789abcdef0) gives 2824484003; little-endian gives 2256707051; a standard CRC-combine gives something else again. Only the decimal-ASCII rendering gives 2516804925."
+    },
+    {
+      "name": "no-separator-and-no-zero-padding",
+      "given": { "note": "The digit strings are concatenated directly — neither is padded to a fixed width." },
+      "expect": {
+        "collisions": [
+          { "crc1": 12, "crc2": 34, "text": "1234", "checksum": 2615402659 },
+          { "crc1": 1, "crc2": 234, "text": "1234", "checksum": 2615402659 },
+          { "crc1": 123, "crc2": 4, "text": "1234", "checksum": 2615402659 }
+        ]
+      },
+      "discriminates": "Three different CRC pairs produce byte-identical input and therefore the same checksum. This is a genuine property of the format, not a rounding artefact: an implementation that zero-pads each CRC to ten digits, or inserts a separator, is self-consistent but cannot read a snapshot the Haskell node wrote. The collision also means the checksum is weaker than it looks — do not rely on it to distinguish a state/tables swap."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The combining rule and the collision property are read directly from the source and are certain. The three numeric checksums assume the standard zlib CRC-32; confirm the variant used by System.FS.CRC in fs-api, then promote to VERIFIED."
+}
