@@ -226,7 +226,13 @@ def build() -> dict:
         by_severity[finding.get("severity", "UNSPECIFIED")] = by_severity.get(finding.get("severity", "UNSPECIFIED"), 0) + 1
         by_domain[finding["domain"]] = by_domain.get(finding["domain"], 0) + 1
         by_status[finding["status"]] = by_status.get(finding["status"], 0) + 1
-        verdict = (finding.get("verified") or "NOT REVIEWED").split(" by ")[0].split(",")[0].strip()
+        # The verdict bullet carries a full sentence; index on its leading keyword only.
+        raw_verdict = (finding.get("verified") or "NOT REVIEWED").strip()
+        verdict = "NOT REVIEWED"
+        for keyword in ("CONFIRMED", "CORRECTED", "REFUTED", "UNVERIFIABLE", "NEW"):
+            if raw_verdict.upper().startswith(keyword):
+                verdict = keyword
+                break
         by_review[verdict] = by_review.get(verdict, 0) + 1
 
     return {

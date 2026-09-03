@@ -6,17 +6,17 @@ likely to get wrong, and the test vectors that pin them down.
 This file is generated. Edit the catalogue under `catalogue/`, then run
 `python3 conformance/tools/build_manifest.py`.
 
-**739 findings** across 14 domains.
+**779 findings** across 14 domains.
 
 ## By severity
 
 | Severity | Count | Meaning |
 |---|---:|---|
-| CONSENSUS-CRITICAL | 376 | Getting this wrong forks the chain or rejects valid blocks. |
-| VALIDITY | 200 | A transaction or block is wrongly accepted or rejected. |
-| INTEROP | 129 | Peers, clients or operator tooling break; the chain does not fork. |
-| COSMETIC | 26 | Observable but harmless divergence. |
-| REFUTED | 8 | Claim disproved by review. Kept so it is not rediscovered as new. |
+| CONSENSUS-CRITICAL | 400 | Getting this wrong forks the chain or rejects valid blocks. |
+| VALIDITY | 204 | A transaction or block is wrongly accepted or rejected. |
+| INTEROP | 135 | Peers, clients or operator tooling break; the chain does not fork. |
+| COSMETIC | 29 | Observable but harmless divergence. |
+| REFUTED | 11 | Claim disproved by review. Kept so it is not rediscovered as new. |
 
 ## By review verdict
 
@@ -25,19 +25,20 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 
 | Verdict | Count |
 |---|---:|
-| CONFIRMED | 94 |
-| CORRECTED | 34 |
-| NEW 2026-09-03 | 28 |
-| NOT REVIEWED | 575 |
-| REFUTED | 8 |
+| CONFIRMED | 345 |
+| CORRECTED | 87 |
+| NEW | 63 |
+| NOT REVIEWED | 271 |
+| REFUTED | 12 |
+| UNVERIFIABLE | 1 |
 
 ## By vector status
 
 | Status | Count |
 |---|---:|
-| GROUND_TRUTH_PENDING | 4 |
-| SPEC_ONLY | 729 |
-| VERIFIED | 6 |
+| GROUND_TRUTH_PENDING | 7 |
+| SPEC_ONLY | 728 |
+| VERIFIED | 44 |
 
 See `VECTORS.md` for what each status means.
 
@@ -45,7 +46,7 @@ See `VECTORS.md` for what each status means.
 
 | Domain | Catalogue | Findings | Consensus-critical |
 |---|---|---:|---:|
-| `address` | [Addresses, hashes, key encodings](catalogue/07-address-crypto-encodings.md) | 47 | 28 |
+| `address` | [Addresses, hashes, key encodings](catalogue/07-address-crypto-encodings.md) | 47 | 33 |
 | `cbor` | [CBOR serialisation and hashing](catalogue/01-cbor-serialisation.md) | 94 | 40 |
 | `chainsel` | [Chain selection, HFC, time](catalogue/10-chain-selection-hfc-time.md) | 57 | 28 |
 | `config` | [Node config, genesis, topology](catalogue/14-node-config-genesis.md) | 49 | 12 |
@@ -54,11 +55,11 @@ See `VECTORS.md` for what each status means.
 | `hardfork` | [Era translation and hard fork](catalogue/08-era-translation-hardfork.md) | 46 | 25 |
 | `mempool` | [Mempool and block forging](catalogue/12-mempool-forging.md) | 34 | 15 |
 | `network` | [Node-to-node/client mini-protocols](catalogue/13-network-mini-protocols.md) | 48 | 8 |
-| `praos` | [Praos/TPraos, VRF, nonces, opcerts](catalogue/09-praos-vrf-nonces-opcert.md) | 47 | 31 |
-| `rewards` | [Rewards, staking, epoch boundary](catalogue/03-rewards-epoch-boundary.md) | 50 | 37 |
-| `scripts` | [Plutus/ledger script integration](catalogue/05-plutus-ledger-integration.md) | 52 | 37 |
+| `praos` | [Praos/TPraos, VRF, nonces, opcerts](catalogue/09-praos-vrf-nonces-opcert.md) | 52 | 33 |
+| `rewards` | [Rewards, staking, epoch boundary](catalogue/03-rewards-epoch-boundary.md) | 50 | 36 |
+| `scripts` | [Plutus/ledger script integration](catalogue/05-plutus-ledger-integration.md) | 62 | 50 |
 | `storage` | [Storage: ChainDB and on-disk formats](catalogue/11-storage-chaindb.md) | 40 | 16 |
-| `utxo` | [UTxO, witness and certificate rules](catalogue/06-utxo-witness-rules.md) | 60 | 32 |
+| `utxo` | [UTxO, witness and certificate rules](catalogue/06-utxo-witness-rules.md) | 85 | 37 |
 
 ## Consensus-critical findings
 
@@ -73,28 +74,33 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `ADR-03` | TWO separate address decoders exist with opposite strictness defaults — decodeAddr/decodeAddrEither (always strict, used for JSON/hex/off-chain contexts) versus the DecCBOR Addr instance / fromCborBothAddr (protocol-version-gated leniency, used for actual on-chain bytes) | all eras | SPEC_ONLY |
 | `ADR-04` | Three-tier protocol-version-gated address decoder leniency: PV<7 fully lenient, PV 7-8 (Babbage) partially lenient, PV>=9 (Conway+) fully strict | Shelley era through Conway era boundary (PV 2 through PV 9+) | SPEC_ONLY |
 | `ADR-05` | Pointer varint encoding — base-128, MSB-continuation-bit, big-endian (most-significant 7-bit group first) | all eras (pointer/StakeRefPtr addresses) | SPEC_ONLY |
+| `ADR-06` | Strict pointer decoding (decodePtr, PV>=9) bounds Word32/Word16 by TOTAL VALUE, but still tolerates overlong (non-minimal) byte encodings up to the maximum group count — only a 4th/6th continuation byte is a hard failure | Conway era onward (PV >= 9) for pointer addresses — see A... | SPEC_ONLY |
 | `ADR-07` | TxIx and CertIx are 16-bit (Word16-backed); SlotNo32 (the pointer's slot field) is 32-bit — resolves the "16-bit or 64-bit" question directly, with an explicit in-source rationale | all eras | SPEC_ONLY |
 | `ADR-08` | mkPtrNormalized clamps the ENTIRE Ptr to all-zero (SlotNo32 0, TxIx 0, CertIx 0) if ANY ONE of its three fields overflows its bound — not per-field truncation, not per-field rejection | Shelley through Babbage era pointer-address decoding (PV ... | SPEC_ONLY |
 | `ADR-09` | CompactAddr's "preserves original bytes" invariant is BROKEN specifically for pointer (StakeRefPtr) addresses — always canonically re-serialized, discarding the original (possibly overlong or garbage-laden) wire bytes, regardless of protocol version | all eras, specifically any address with StakeRefPtr | SPEC_ONLY |
 | `ADR-10` | AccountAddress (reward/withdrawal-map-key address) has an entirely SEPARATE decoder from Addr — always strict, never protocol-version-gated, exact 4-value header set | all eras | SPEC_ONLY |
+| `ADR-13` | Byron address outer CBOR wrapper requires tag(24), strictly, everywhere | Byron era; and Shelley+ era whenever a BootstrapAddress a... | SPEC_ONLY |
+| `ADR-14` | Byron address CRC32 is verified unconditionally on every decode (no lenient skip) | Byron era; Shelley+ BootstrapAddress decode | SPEC_ONLY |
 | `ADR-15` | AddrAttributes CBOR map keys — 1=derivation path, 2=network magic; mainnet OMITS key 2 entirely | Byron era addresses (and Shelley+ BootstrapAddress) | SPEC_ONLY |
 | `ADR-17` | AddressHash preimage = Blake2b-224(SHA3-256(canonical CBOR of (AddrType, AddrSpendingData, Attributes))) | Byron era; and any code deriving a Byron address root has... | SPEC_ONLY |
 | `ADR-18` | bootstrapKeyHash reinterprets the 28-byte Byron root hash directly as a Shelley KeyHash (size coincidence, not a re-hash) | Shelley+ eras, wherever a bootstrap-address payment crede... | SPEC_ONLY |
+| `ADR-19` | Attribute-size limits differ by era/layer — Byron tx validation caps at <128 bytes (unknown attrs only); Shelley UTxO rule caps at >64 bytes (deriv-path + unknown attrs combined) — DO NOT conflate the two numbers | Byron era (128-byte check) vs Shelley+ era TxOuts contain... | SPEC_ONLY |
 | `ADR-22` | Two hash-size regimes: HASH = Blake2b-256 (32 bytes) for "everything", ADDRHASH = Blake2b-224 (28 bytes) for addresses/key-hashes | all eras | SPEC_ONLY |
 | `ADR-24` | hashAnnotated / SafeToHash.originalBytes prepends NOTHING — no tag byte, no domain separator, no era marker | all eras, all SafeHash-based hash types | SPEC_ONLY |
 | `ADR-25` | TxId = hash of the EXACT wire bytes of the TxBody (via cached Annotator bytes), NOT a canonical re-encoding | all eras (Shelley onward; Byron has its own hash — see AD... | SPEC_ONLY |
 | `ADR-26` | hashKey (KeyHash) preimage = raw 32-byte Ed25519 verkey bytes, Blake2b-224, no prefix | all eras | SPEC_ONLY |
 | `ADR-27` | ScriptIntegrityHash preimage is a hand-built concatenation (NOT a MemoBytes/wire-bytes hash) — empty datum set contributes ZERO bytes, not an empty-CBOR-encoding | Alonzo era onward, for any transaction with Plutus scripts | SPEC_ONLY |
 | `ADR-28` | PlutusV1 "double-bagging" language-view encoding bug — deliberately preserved for ScriptIntegrityHash compatibility | Alonzo era onward, ONLY for PlutusV1 scripts (PlutusV2/V3... | SPEC_ONLY |
+| `ADR-30` | PoolMetadataHash size is UNVALIDATED before protocol version 4.0, capped at 32 bytes only from PV > 4.0 onward | Shelley era, protocol-version-gated (pv > ProtVer 4 0) | SPEC_ONLY |
 | `ADR-31` | Byron-to-Shelley TxId translation is a direct byte reinterpretation, not a recompute — confirms cross-era hash-space identity | the Byron/Shelley hard-fork boundary specifically | SPEC_ONLY |
 | `ADR-33` | Ed25519 verification calls a real libsodium C library via FFI — and it is an zw3rk fork, not upstream jedisct1/libsodium (README is misleading) | all eras (every Ed25519 signature verification) | SPEC_ONLY |
 | `ADR-34` | Ed25519 verkey/sigkey/signature sizes — sign-key on-disk format is the 32-byte SEED only, never the 64-byte libsodium expanded secret key | all eras | SPEC_ONLY |
 | `ADR-35` | VRF fork is a SEPARATE branch from the DSIGN libsodium fork, and TWO VRF variants (draft-03 and draft-13 batch-compat) coexist with substantially different proof sizes | era/protocol-version-dependent (selection logic lives in ... | SPEC_ONLY |
 | `ADR-36` | KES VerKey (public-key) derivation at each tree level = plain byte-concatenation hash, NO tag/index byte to distinguish left/right children | all eras (KES is used for block-issuer operational keys t... | SPEC_ONLY |
 | `ADR-37` | KES Sum/CompactSum signature-size growth formulas — Sum6/Sum7 vs CompactSum6/7 differ substantially, and CompactSum reconstructs one child VerKey from the embedded child signature rather than storing it | all eras using KES (Shelley+); actual mainnet depth (Sum6... | SPEC_ONLY |
-| `ADR-38` | KES base-case period bound check uses Haskell assert, which GHC strips in optimized builds — reference implementation may not actually enforce t < totalPeriodsKES at runtime in production | all eras using KES | SPEC_ONLY |
 | `ADR-40` | Network = {Testnet, Mainnet} derives Enum giving Testnet=0, Mainnet=1 — matches the CIP-19 address-header network-id nibble | all eras | SPEC_ONLY |
 | `ADR-41` | TxOut address network-id and withdrawal-account network-id are validated per-output/per-withdrawal in the Shelley UTXO rule, not just once globally | all eras from Shelley onward (inherited unchanged through... | SPEC_ONLY |
+| `ADR-42` | Separate, OPTIONAL TxBody-level network-id field (WrongNetworkInTxBody) — Alonzo era onward only, defaults to "always passes" when absent | Alonzo era onward | SPEC_ONLY |
 | `ADR-43` | Stake-pool reward-account network-id was UNVALIDATED before protocol version 5 — a genuine consensus-relevant hard-fork gate on pool registration certificates | Shelley era, protocol-version-gated (pvMajor pv > 4, i.e.... | SPEC_ONLY |
 
 ### CBOR serialisation and hashing
@@ -102,19 +108,19 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | ID | Finding | Applies to | Vector |
 |---|---|---|---|
 | `CBOR-01` | The 23-element threshold flips definite ↔ indefinite framing | Set, Map, VMap: PV ≥ 2 (at PV < 2 the encoding is definit... | SPEC_ONLY |
-| `CBOR-02` | Set encoding has THREE regimes, and tag 258 is forbidden in the middle one | all Set fields, all eras | SPEC_ONLY |
+| `CBOR-02` | Set encoding has THREE regimes, and tag 258 is forbidden in the middle one | all Set fields, all eras | [VERIFIED](vectors/cbor/CBOR-02.json) |
 | `CBOR-04` | Map duplicate-key handling changes at PV 2 and again at PV 9 | every Map/VMap/IntMap field, all eras — but VMap has no P... | SPEC_ONLY |
 | `CBOR-05` | Map keys are emitted in Haskell Ord order, NOT CBOR canonical order | every Map field, all eras | SPEC_ONLY |
-| `CBOR-06` | Sparse (Keyed) maps are ALWAYS definite-length, and keys are NOT in ascending order | TxBody, TxWits, TxAuxData, PParamsUpdate, all eras | [GROUND_TRUTH_PENDING](vectors/cbor/CBOR-06.json) |
-| `CBOR-07` | TxBody field index table per era (which indices exist where) | all eras | SPEC_ONLY |
+| `CBOR-06` | Sparse (Keyed) maps are ALWAYS definite-length, and keys are NOT in ascending order | TxBody, TxWits, TxAuxData, PParamsUpdate, all eras | [VERIFIED](vectors/cbor/CBOR-06.json) |
+| `CBOR-07` | TxBody field index table per era (which indices exist where) | all eras | [VERIFIED](vectors/cbor/CBOR-07.json) |
 | `CBOR-13` | Block body hash (Shelley/Allegra/Mary) — 3 raw digests concatenated, no CBOR wrapper | Shelley, Allegra, Mary (PV 2..4) | [VERIFIED](vectors/cbor/CBOR-13.json) |
 | `CBOR-14` | Block body hash (Alonzo/Babbage/Conway) — 4 segments; the empty isValid segment is ALWAYS hashed | Alonzo, Babbage, Conway (PV 5..11) | [VERIFIED](vectors/cbor/CBOR-14.json) |
-| `CBOR-16` | The auxiliary-data segment is a SPARSE map keyed by tx index, with its own 23 threshold | Shelley..Conway | SPEC_ONLY |
+| `CBOR-16` | The auxiliary-data segment is a SPARSE map keyed by tx index, with its own 23 threshold | Shelley..Conway | [VERIFIED](vectors/cbor/CBOR-16.json) |
 | `CBOR-17` | Aux-data segment index range check, and duplicate index keys only rejected from PV 9 | Shelley..Conway | SPEC_ONLY |
 | `CBOR-18` | invalid_transactions list is NOT checked for sortedness or duplicates — alignedValidFlags produces surprising results | Alonzo, Babbage, Conway (PV 5..11) | SPEC_ONLY |
-| `CBOR-19` | The block wrapper splices raw segment bytes; array arity is 4 / 5 / 2 by era | all eras | SPEC_ONLY |
+| `CBOR-19` | The block wrapper splices raw segment bytes; array arity is 4 / 5 / 2 by era | all eras | [VERIFIED](vectors/cbor/CBOR-19.json) |
 | `CBOR-20` | Dijkstra abandons segwit entirely — flat hash, is_valid moved into each transaction | Dijkstra (PV 12) | SPEC_ONLY |
-| `CBOR-21` | Segment/MemoBytes hashes are over RECEIVED byte spans; nothing is ever re-encoded on the receive path | all eras | SPEC_ONLY |
+| `CBOR-21` | Segment/MemoBytes hashes are over RECEIVED byte spans; nothing is ever re-encoded on the receive path | all eras | [VERIFIED](vectors/cbor/CBOR-21.json) |
 | `CBOR-22` | Mutating a memoized value re-encodes at eraProtVerLow, not the current version | all eras, any code path that *builds or edits* a TxBody /... | SPEC_ONLY |
 | `CBOR-24` | Script integrity hash = raw concatenation of redeemer bytes ++ datum bytes ++ language views — with datums OMITTED when empty | Alonzo+ (PV 5+) | SPEC_ONLY |
 | `CBOR-25` | PlutusV1 cost models are hashed with an INDEFINITE-length list — a preserved Alonzo bug | Alonzo+ (PV 5+), PlutusV1 only | SPEC_ONLY |
@@ -123,20 +129,20 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `CBOR-35` | MultiAsset zero quantities — silently PRUNED before PV 9, REJECTED from PV 9 | Mary+ (PV 4+) | SPEC_ONLY |
 | `CBOR-38` | Address decoding — pre-Babbage tolerated trailing garbage and CROPPED it; the compact form differs from the received bytes | all eras; the pivots are PV 7 (Babbage) and PV 9 (Conway) | SPEC_ONLY |
 | `CBOR-39` | Ptr components that overflow are normalised to Ptr 0 0 0 before PV 9 | pointer addresses and the Ptr CBOR group, PV < 9 | SPEC_ONLY |
-| `CBOR-41` | Every UnitInterval/NonNegativeInterval/PositiveInterval on the wire is ALWAYS tagged 30, at every version | every UnitInterval / NonNegativeInterval / PositiveInterv... | SPEC_ONLY |
+| `CBOR-41` | Every UnitInterval/NonNegativeInterval/PositiveInterval on the wire is ALWAYS tagged 30, at every version | every UnitInterval / NonNegativeInterval / PositiveInterv... | [GROUND_TRUTH_PENDING](vectors/cbor/CBOR-41.json) |
 | `CBOR-43` | Maybe/StrictMaybe are encoded as a 0- or 1-element ARRAY, not null | all eras; the null convention is the rule in every pool c... | SPEC_ONLY |
 | `CBOR-56` | IPv4/IPv6 are encoded LITTLE-ENDIAN inside a bytestring | pool relays, all eras | SPEC_ONLY |
 | `CBOR-60` | Byron addresses are recognised by the leading byte 0x82 and decoded as full Byron CBOR | bootstrap (Byron) addresses in all eras | SPEC_ONLY |
-| `CBOR-61` | Redeemers switch from a LIST of flat records to a MAP at PV 9, and the list form is forbidden at PV 12 | Alonzo+ (TxWits key 5) | SPEC_ONLY |
-| `CBOR-63` | TxWits field indices — non-monotonic encoder order, and PlutusV4 has NO witness-set index | Shelley..Dijkstra | SPEC_ONLY |
+| `CBOR-61` | Redeemers switch from a LIST of flat records to a MAP at PV 9, and the list form is forbidden at PV 12 | Alonzo+ (TxWits key 5) | [VERIFIED](vectors/cbor/CBOR-61.json) |
+| `CBOR-63` | TxWits field indices — non-monotonic encoder order, and PlutusV4 has NO witness-set index | Shelley..Dijkstra | [VERIFIED](vectors/cbor/CBOR-63.json) |
 | `CBOR-64` | Shelley/Alonzo script witnesses are a bare LIST of scripts, re-hashed on decode | all eras | SPEC_ONLY |
-| `CBOR-66` | Auxiliary data has THREE wire shapes discriminated by token type; the Alonzo shape uses a MANDATORY tag 259 | Alonzo+ decoders (must accept all three) | SPEC_ONLY |
+| `CBOR-66` | Auxiliary data has THREE wire shapes discriminated by token type; the Alonzo shape uses a MANDATORY tag 259 | Alonzo+ decoders (must accept all three) | [VERIFIED](vectors/cbor/CBOR-66.json) |
 | `CBOR-69` | THREE different numberings exist for the four Plutus languages | Alonzo+ | SPEC_ONLY |
 | `CBOR-71` | Timelock scripts are a strict superset of Shelley MultiSig, sharing tags and the script-hash prefix | Allegra+ | SPEC_ONLY |
 | `CBOR-75` | Dijkstra transactions have TWO wire shapes, and the is_valid flag sits in a different position in each | Dijkstra (PV 12) | SPEC_ONLY |
-| `CBOR-80` | Babbage+ TxOut has TWO wire shapes — the encoder emits the legacy 2/3-element ARRAY whenever there is no inline datum and no reference script | Babbage, Conway, Dijkstra (TxBody keys 1 and 16) | SPEC_ONLY |
-| `CBOR-81` | Alonzo+ transaction size for the min-fee rule is computed over a 3-element encoding WITHOUT is_valid, at eraProtVerLow | Shelley..Dijkstra (getMinFeeTx / MaxTxSizeUTxO) | SPEC_ONLY |
-| `CBOR-82` | The Alonzo..Conway top-level transaction is a 4-element array with is_valid BEFORE the auxiliary data — and the decoder also accepts 3 | Alonzo, Babbage, Conway (PV 5..11) | SPEC_ONLY |
+| `CBOR-80` | Babbage+ TxOut has TWO wire shapes — the encoder emits the legacy 2/3-element ARRAY whenever there is no inline datum and no reference script | Babbage, Conway, Dijkstra (TxBody keys 1 and 16) | [VERIFIED](vectors/cbor/CBOR-80.json) |
+| `CBOR-81` | Alonzo+ transaction size for the min-fee rule is computed over a 3-element encoding WITHOUT is_valid, at eraProtVerLow | Shelley..Dijkstra (getMinFeeTx / MaxTxSizeUTxO) | [VERIFIED](vectors/cbor/CBOR-81.json) |
+| `CBOR-82` | The Alonzo..Conway top-level transaction is a 4-element array with is_valid BEFORE the auxiliary data — and the decoder also accepts 3 | Alonzo, Babbage, Conway (PV 5..11) | [GROUND_TRUTH_PENDING](vectors/cbor/CBOR-82.json) |
 | `CBOR-83` | StakePoolParams gains an optional BLS key at PV >= 12, and the decoder PEEKS to decide whether it is present | Dijkstra (PV 12); every pool registration certificate | SPEC_ONLY |
 | `CBOR-84` | Witness-set duplicate and emptiness rules differ PER KEY and per version — Plutus scripts reject duplicates from PV 9, everything else from PV 12 | Alonzo..Dijkstra TxWits keys 0..4, 6, 7 (this replaces th... | SPEC_ONLY |
 | `CBOR-85` | A witness set with no key 5 still contributes the era-default empty Redeemers bytes to the script-integrity preimage | Alonzo+ (script integrity hash, TxBody key 11) | SPEC_ONLY |
@@ -151,7 +157,7 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `SEL-03` | Ord SelectView is not the same relation as preferCandidate | Praos/TPraos with RestrictedVRFTiebreaker (Conway onwards) | SPEC_ONLY |
 | `SEL-04` | The opcert-issue-number tiebreaker is armed only when *both* the slot and the issuer are identical | Praos and TPraos, all Shelley-based eras; behaviour chang... | SPEC_ONLY |
 | `SEL-05` | The VRF tiebreaker prefers the lower VRF output | Praos and TPraos, all Shelley-based eras | SPEC_ONLY |
-| `SEL-06` | RestrictedVRFTiebreaker 5 — the exact bound, and that it is symmetric and inclusive | Conway and later Shelley-based eras (the flavour is chose... | SPEC_ONLY |
+| `SEL-06` | RestrictedVRFTiebreaker 5 — the exact bound, and that it is symmetric and inclusive | Conway and later Shelley-based eras (the flavour is chose... | [GROUND_TRUTH_PENDING](vectors/chainsel/SEL-06.json) |
 | `SEL-07` | The restricted tiebreaker makes the chain order non-transitive — deliberately | Conway+ | SPEC_ONLY |
 | `SEL-08` | There is no self-issued tiebreaker any more — but there used to be | all Shelley-based eras from ouroboros-network PR 3688 (20... | SPEC_ONLY |
 | `SEL-09` | TPraos and Praos tiebreak on different VRF values | TPraos (Shelley, Allegra, Mary, Alonzo) vs Praos (Babbage... | SPEC_ONLY |
@@ -225,49 +231,49 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 
 | ID | Finding | Applies to | Vector |
 |---|---|---|---|
-| `GOV-01` | RATIFY runs against an epoch-boundary snapshot, not live state | Conway, Dijkstra; all protocol versions | SPEC_ONLY |
-| `GOV-02` | SPO acceptance denominator is pdTotalActiveStake − abstainStake, not the sum of votes | Conway, Dijkstra; all PVs | SPEC_ONLY |
-| `GOV-03` | SPO *default* (non-)vote is action-type- and protocol-version-dependent | Conway, Dijkstra; behaviour differs at PV9 vs PV≥10 | SPEC_ONLY |
-| `GOV-05` | DRep denominator excludes unregistered *and* expired DReps entirely | Conway, Dijkstra | SPEC_ONLY |
-| `GOV-06` | DRepAlwaysNoConfidence is always in the DRep denominator; DRepAlwaysAbstain never is | Conway, Dijkstra | SPEC_ONLY |
-| `GOV-07` | committee acceptance counts *members*, not stake, and a non-voting member is a No | Conway, Dijkstra | SPEC_ONLY |
-| `GOV-08` | many cold credentials sharing one hot credential produce many votes | Conway, Dijkstra | SPEC_ONLY |
-| `GOV-09` | committeeMinSize is compared against the count of active members, and is skipped during bootstrap | Conway, Dijkstra; the bootstrap escape only at PV9 | SPEC_ONLY |
-| `GOV-10` | SNothing threshold rejects; a 0 threshold auto-accepts (even for bodies forbidden to vote) | Conway, Dijkstra | SPEC_ONLY |
-| `GOV-12` | which bodies may vote on which action — the full table, incl. the "forbidden ⇒ accepts" cases | Conway, Dijkstra | SPEC_ONLY |
+| `GOV-01` | RATIFY runs against an epoch-boundary snapshot, not live state | Conway, Dijkstra; all protocol versions | [VERIFIED](vectors/governance/GOV-01.json) |
+| `GOV-02` | SPO acceptance denominator is pdTotalActiveStake − abstainStake, not the sum of votes | Conway, Dijkstra; all PVs | [VERIFIED](vectors/governance/GOV-02.json) |
+| `GOV-03` | SPO *default* (non-)vote is action-type- and protocol-version-dependent | Conway, Dijkstra; behaviour differs at PV9 vs PV≥10 | [VERIFIED](vectors/governance/GOV-03.json) |
+| `GOV-05` | DRep denominator excludes unregistered *and* expired DReps entirely | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-05.json) |
+| `GOV-06` | DRepAlwaysNoConfidence is always in the DRep denominator; DRepAlwaysAbstain never is | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-06.json) |
+| `GOV-07` | committee acceptance counts *members*, not stake, and a non-voting member is a No | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-07.json) |
+| `GOV-08` | many cold credentials sharing one hot credential produce many votes | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-08.json) |
+| `GOV-09` | committeeMinSize is compared against the count of active members, and is skipped during bootstrap | Conway, Dijkstra; the bootstrap escape only at PV9 | [VERIFIED](vectors/governance/GOV-09.json) |
+| `GOV-10` | SNothing threshold rejects; a 0 threshold auto-accepts (even for bodies forbidden to vote) | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-10.json) |
+| `GOV-12` | which bodies may vote on which action — the full table, incl. the "forbidden ⇒ accepts" cases | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-12.json) |
 | `GOV-13` | UpdateCommittee uses the *no-confidence* thresholds only when there is literally no committee — an emptied committee is still SJust | Conway, Dijkstra | SPEC_ONLY |
-| `GOV-14` | SPOs vote on a ParameterChange only if it touches the SecurityGroup — and the exact membership matters | Conway (PV9-11); Dijkstra adds members — see GOV-54 | SPEC_ONLY |
-| `GOV-15` | DRep threshold for ParameterChange is the maximum over the touched groups, and minBound for an empty update | Conway, Dijkstra | SPEC_ONLY |
+| `GOV-14` | SPOs vote on a ParameterChange only if it touches the SecurityGroup — and the exact membership matters | Conway (PV9-11); Dijkstra adds members — see GOV-54 | [VERIFIED](vectors/governance/GOV-14.json) |
+| `GOV-15` | DRep threshold for ParameterChange is the maximum over the touched groups, and minBound for an empty update | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-15.json) |
 | `GOV-16` | bootstrap phase is pvMajor == 9 exactly | Conway PV9 only | SPEC_ONLY |
 | `GOV-18` | during bootstrap all DRep thresholds are forced to 0, so the DRep body auto-accepts | Conway PV9 | SPEC_ONLY |
 | `GOV-19` | GovActionId index is the position in the OSet ordering of proposalProcedures | Conway, Dijkstra | SPEC_ONLY |
-| `GOV-21` | proposal expiry — gasExpiresAfter = proposedIn + govActionLifetime, removed only when gasExpiresAfter < reCurrentEpoch | Conway, Dijkstra | SPEC_ONLY |
-| `GOV-23` | delayingAction set, and rsDelayed is reset at every pulser start — the delay is *within one pass* | Conway, Dijkstra | SPEC_ONLY |
-| `GOV-24` | STALE COMMENT — a delayed proposal does *not* get its expiry extended | Conway, Dijkstra | SPEC_ONLY |
-| `GOV-25` | competing proposals are considered in a global priority order, then submission order, in one sequential fold | Conway, Dijkstra | SPEC_ONLY |
+| `GOV-21` | proposal expiry — gasExpiresAfter = proposedIn + govActionLifetime, removed only when gasExpiresAfter < reCurrentEpoch | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-21.json) |
+| `GOV-23` | delayingAction set, and rsDelayed is reset at every pulser start — the delay is *within one pass* | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-23.json) |
+| `GOV-24` | STALE COMMENT — a delayed proposal does *not* get its expiry extended | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-24.json) |
+| `GOV-25` | competing proposals are considered in a global priority order, then submission order, in one sequential fold | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-25.json) |
 | `GOV-26` | prevActionAsExpected — only *parented* actions are chained; TreasuryWithdrawals and InfoAction are always "as expected" | Conway, Dijkstra | SPEC_ONLY |
 | `GOV-28` | enactment prunes siblings + their descendants; expiry prunes descendants | Conway, Dijkstra | SPEC_ONLY |
 | `GOV-29` | refund destination is the proposal's return-account credential; if the account is gone the deposit goes to the treasury | Conway, Dijkstra | SPEC_ONLY |
 | `GOV-31` | treasury-withdrawal sum check is cumulative within a RATIFY pass, against a snapshot treasury | Conway, Dijkstra | SPEC_ONLY |
 | `GOV-32` | at the boundary, withdrawals to accounts that vanished are silently dropped and the funds stay in the treasury | Conway, Dijkstra | SPEC_ONLY |
 | `GOV-34` | UpdateCommittee semantics — remove first, then union with additions, threshold always replaced | Conway, Dijkstra | SPEC_ONLY |
-| `GOV-35` | validCommitteeTerm is re-evaluated at ratification time against the current epoch | Conway, Dijkstra | SPEC_ONLY |
-| `GOV-36` | elected committee members may serve through their expiry epoch inclusive — the maxTermLength = 0 case | Conway, Dijkstra PV≥10 | SPEC_ONLY |
+| `GOV-35` | validCommitteeTerm is re-evaluated at ratification time against the current epoch | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-35.json) |
+| `GOV-36` | elected committee members may serve through their expiry epoch inclusive — the maxTermLength = 0 case | Conway, Dijkstra PV≥10 | [VERIFIED](vectors/governance/GOV-36.json) |
 | `GOV-37` | CommitteeState entries survive re-election — a resigned member must be *removed* before re-adding | Conway, Dijkstra | SPEC_ONLY |
-| `GOV-40` | DRep expiry is currentEpoch + drepActivity − numDormantEpochs, except at PV9 | Conway, Dijkstra; PV9 differs | SPEC_ONLY |
-| `GOV-41` | the dormant-epoch mechanism — increment condition, reset trigger, and the "already too far gone" exclusion | Conway, Dijkstra | SPEC_ONLY |
-| `GOV-42` | voting refreshes the DRep's expiry for every DRep that voted in the transaction | Conway, Dijkstra | SPEC_ONLY |
+| `GOV-40` | DRep expiry is currentEpoch + drepActivity − numDormantEpochs, except at PV9 | Conway, Dijkstra; PV9 differs | [VERIFIED](vectors/governance/GOV-40.json) |
+| `GOV-41` | the dormant-epoch mechanism — increment condition, reset trigger, and the "already too far gone" exclusion | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-41.json) |
+| `GOV-42` | voting refreshes the DRep's expiry for every DRep that voted in the transaction | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-42.json) |
 | `GOV-43` | dormancy/voting-expiry updates and withdrawal draining always run before certificates; at PV≥11 they move rule and split the failure | Conway PV9-10 vs PV11+, Dijkstra | SPEC_ONLY |
 | `GOV-45` | the DRep voting stake includes account balance + instant stake + proposal deposits, and drops delegations to unregistered credential DReps | Conway, Dijkstra | SPEC_ONLY |
 | `GOV-46` | SPO voting stake comes from the mark snapshot, not the leader-schedule snapshot | Conway, Dijkstra; the *point* in EPOCH at which the mark ... | SPEC_ONLY |
 | `GOV-53` | Dijkstra reuses Conway RATIFY/ENACT verbatim, but sub-transactions get their own GovActionId namespace | Dijkstra | SPEC_ONLY |
 | `GOV-54` | Dijkstra promotes the ref-script parameters and adds Leios parameters — all NetworkGroup + SecurityGroup | Dijkstra | SPEC_ONLY |
-| `GOV-56` | %? returns 0 on a zero denominator — "nobody can vote" is a rejection, not an acceptance | Conway, Dijkstra | SPEC_ONLY |
-| `GOV-59` | Dijkstra's EPOCH takes the mark snapshot last — after POOLREAP, enactment, refunds and HARDFORK | Dijkstra (Conway orders the same steps differently — see ... | SPEC_ONLY |
-| `GOV-60` | HARDFORK runs only when the protocol version changes, and rebuilds every DRep delegation at major 10 | Conway, Dijkstra (EraRule "HARDFORK" DijkstraEra = Conway... | SPEC_ONLY |
-| `GOV-61` | at PV9 a delegation to an unregistered DRep is legal, and re-delegation leaves the old reverse edge behind | Conway PV9 vs PV≥10; Dijkstra reuses Conway DELEG (Dijkst... | SPEC_ONLY |
-| `GOV-66` | a ParameterChange enacted earlier in a pass changes the thresholds for later actions in the same pass | Conway, Dijkstra | SPEC_ONLY |
-| `GOV-68` | pdTotalActiveStake can never be zero — the SPO denominator only collapses through abstention | Conway, Dijkstra | SPEC_ONLY |
+| `GOV-56` | %? returns 0 on a zero denominator — "nobody can vote" is a rejection, not an acceptance | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-56.json) |
+| `GOV-59` | Dijkstra's EPOCH takes the mark snapshot last — after POOLREAP, enactment, refunds and HARDFORK | Dijkstra (Conway orders the same steps differently — see ... | [VERIFIED](vectors/governance/GOV-59.json) |
+| `GOV-60` | HARDFORK runs only when the protocol version changes, and rebuilds every DRep delegation at major 10 | Conway, Dijkstra (EraRule "HARDFORK" DijkstraEra = Conway... | [VERIFIED](vectors/governance/GOV-60.json) |
+| `GOV-61` | at PV9 a delegation to an unregistered DRep is legal, and re-delegation leaves the old reverse edge behind | Conway PV9 vs PV≥10; Dijkstra reuses Conway DELEG (Dijkst... | [VERIFIED](vectors/governance/GOV-61.json) |
+| `GOV-66` | a ParameterChange enacted earlier in a pass changes the thresholds for later actions in the same pass | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-66.json) |
+| `GOV-68` | pdTotalActiveStake can never be zero — the SPO denominator only collapses through abstention | Conway, Dijkstra | [GROUND_TRUTH_PENDING](vectors/governance/GOV-68.json) |
 
 ### Era translation and hard fork
 
@@ -313,7 +319,7 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `MEM-21` | Mempool order = TicketNo = order of *successful validation*, not submission-arrival order; block body is an exact prefix of that same order | all eras | SPEC_ONLY |
 | `MEM-22` | Forge-time capacity uses the ledger state *being extended*, not the mempool's own cached isCapacity | all eras | SPEC_ONLY |
 | `MEM-27` | checkShouldForge always evolves the KES key every slot, *before* checking leadership | TPraos and Praos (all Shelley-based eras) | SPEC_ONLY |
-| `MEM-28` | KES period arithmetic is floor(slot / slotsPerKESPeriod); the valid-key check is a half-open interval [start, end) | TPraos and Praos | SPEC_ONLY |
+| `MEM-28` | KES period arithmetic is floor(slot / slotsPerKESPeriod); the valid-key check is a half-open interval [start, end) | TPraos and Praos | [GROUND_TRUTH_PENDING](vectors/mempool/MEM-28.json) |
 | `MEM-29` | When another leader raced us in the same slot, we forge a *sibling* (same block number, same predecessor), never extend the existing same-slot block | all eras | SPEC_ONLY |
 | `MEM-30` | A chain tip already in the *future* relative to the slot we're forging for causes an unconditional refusal to forge | all eras | SPEC_ONLY |
 | `MEM-31` | A self-forged block later found invalid on adoption causes *every* tx it contained to be force-removed from the mempool, unconditionally | all eras | SPEC_ONLY |
@@ -327,7 +333,7 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `NET-17` | Mini-protocol IDs: handshake 0, chain-sync 2, block-fetch 3, tx-submission2 4; NtC uses 5/6/7/9; keep-alive 8, peer-sharing 10 | all | SPEC_ONLY |
 | `NET-19` | ChainSync message tags and list lengths (agency-sensitive) | all NtN/NtC versions | SPEC_ONLY |
 | `NET-21` | Point is [] for origin and [slot, hash] for a block; Tip is [point, blockNo] and origin's blockNo is forced to 0 | all | SPEC_ONLY |
-| `NET-22` | ChainSync headers on the wire are [eraIndex, CBOR-in-CBOR(header)] — and the era index is not the block era tag | NtN v14+ with CardanoNodeToNodeVersion2 (all current vers... | [GROUND_TRUTH_PENDING](vectors/network/NET-22.json) |
+| `NET-22` | ChainSync headers on the wire are [eraIndex, CBOR-in-CBOR(header)] — and the era index is not the block era tag | NtN v14+ with CardanoNodeToNodeVersion2 (all current vers... | [VERIFIED](vectors/network/NET-22.json) |
 | `NET-23` | CBOR-in-CBOR is exactly tag 24 + a definite byte string, and the decoder enforces tag 24 | all | SPEC_ONLY |
 | `NET-25` | BlockFetch tags and the BFStreaming self-loop | all | SPEC_ONLY |
 | `NET-27` | TxSubmission2 is inverted — the *receiver* has agency in StIdle and pulls | all NtN | SPEC_ONLY |
@@ -345,7 +351,8 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `PRA-10` | Praos domain separation is a single ASCII byte prefix, "L" (0x4C) / "N" (0x4E) | Praos only (Babbage+) | SPEC_ONLY |
 | `PRA-11` | TPraos nonce contribution is blake2b256(rawVRFOutput) with no tag | TPraos (Shelley–Alonzo) | SPEC_ONLY |
 | `PRA-12` | ⭒ is blake2b256(a \|\| b) with NeutralNonce as a two-sided identity; the operator is left-associative | TPraos and Praos, all eras | SPEC_ONLY |
-| `PRA-14` | The randomness-stabilisation window is 3k/f up to and including Babbage and 4k/f from Conway | era-gated. Shelley–Alonzo (TPraos, UPDN) use stabilityWin... | SPEC_ONLY |
+| `PRA-13` | seedEta / seedL constants (and their derivation mkNonceFromNumber) | TPraos only (Praos has no universal constants) | SPEC_ONLY |
+| `PRA-14` | The candidate-nonce freeze window is 3k/f up to and including Babbage and 4k/f from Conway — three different fields share the name "(randomness) stabilisation window" | era-gated, and *only* the candidate-nonce freeze. Shelley... | SPEC_ONLY |
 | `PRA-15` | Candidate-nonce freeze predicate is slot + W < firstSlotNextEpoch (strict <) | TPraos (UPDN) and Praos (reupdateChainDepState) | SPEC_ONLY |
 | `PRA-16` | The epoch nonce mixes in a "previous epoch block hash" nonce that lags a full epoch | TPraos (TICKN) and Praos (tickChainDepState), all eras | SPEC_ONLY |
 | `PRA-17` | labNonce is the nonce of the prev-hash field of the last applied header, not the header's own hash | TPraos and Praos, all eras | SPEC_ONLY |
@@ -367,13 +374,13 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `PRA-44` | sigma is an exact Rational from the pool distribution, floored to 34 digits by fromRational | TPraos and Praos | SPEC_ONLY |
 | `PRA-46` | VRF verification re-derives the output and compares it — the header's output field is authenticated | TPraos and Praos | SPEC_ONLY |
 | `PRA-47` | The chain-selection VRF tiebreaker uses different values in TPraos and Praos | era-gated | SPEC_ONLY |
+| `PRA-48` | There are three "stabilisation window" constants and each has exactly one relevant reader — wiring one to the wrong consumer moves a deadline by 43 200 slots | all eras, both protocols; the values differ per era only ... | SPEC_ONLY |
 
 ### Rewards, staking, epoch boundary
 
 | ID | Finding | Applies to | Vector |
 |---|---|---|---|
 | `RWD-01` | Pre-protocol-version-3, a stake credential receives exactly ONE reward — the minimum under Ord Reward | Shelley era, protocol major version <= 2 (mainnet epochs ... | SPEC_ONLY |
-| `RWD-02` | Ord Reward ignores the amount, so a Set Reward deduplicates by (type, pool) and set-union silently drops entries | all eras | SPEC_ONLY |
 | `RWD-03` | Zero-valued LEADER rewards are deliberately NOT filtered out — they exist to suppress member rewards pre-pv3 | all eras (the zero entries are produced in all eras; they... | SPEC_ONLY |
 | `RWD-04` | UNVERIFIED — the current pv<=2 rule (leader beats member across pools) differs from the historical reference aggregation (smallest pool id wins) *(unverified)* | pv <= 2 only | SPEC_ONLY |
 | `RWD-05` | From protocol version 7 the reward calculation stops pre-filtering unregistered stake credentials (Shelley Ledger Errata 17.2) | pvMajor > 6 (Babbage onwards). Shelley..Alonzo use the pr... | SPEC_ONLY |
@@ -427,19 +434,23 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `SCR-12` | cost models for unknown languages round-trip through costModelsUnknown, and an update erases the unknown entry for a language that becomes valid | Conway (decoder ≥ 9) onwards | SPEC_ONLY |
 | `SCR-14` | ExUnits has no total order; all limit checks are pointwise | Alonzo onwards | SPEC_ONLY |
 | `SCR-15` | totExUnits sums the redeemer-declared budgets, not measured usage; block total includes phase-2-invalid transactions | Alonzo onwards | SPEC_ONLY |
+| `SCR-16` | ExUnits fields are Natural on the wire but bounded by maxBound :: Int64 | decoder, at every protocol version — nothing about ExUnit... | SPEC_ONLY |
 | `SCR-17` | txscriptfee rounds up on the sum, not per component | Alonzo onwards | SPEC_ONLY |
 | `SCR-18` | Alonzo PlutusV1 silently drops Byron inputs and Byron outputs from the context; every later era raises a translation error | AlonzoEra + PlutusV1 (the bug); Babbage/Conway raise Byro... | SPEC_ONLY |
-| `SCR-19` | PlutusV1/V2 in Babbage: reference inputs, inline datums and reference scripts are translation *failures*, with distinct error constructors | BabbageEra | SPEC_ONLY |
-| `SCR-20` | PlutusV1 in Conway drops the reference-script restriction but keeps the inline-datum one, and *validates* reference inputs it does not expose | ConwayEra + PlutusV1 | SPEC_ONLY |
+| `SCR-19` | PlutusV1/V2 in Babbage: reference inputs, inline datums and reference scripts are translation *failures*, with distinct error constructors | BabbageEra (this entry and SCR-20 are the two halves of o... | SPEC_ONLY |
+| `SCR-20` | PlutusV1 in Conway drops the reference-script restriction but keeps the inline-datum one, and *validates* reference inputs it does not expose | ConwayEra + PlutusV1 (the Conway half of the table whose ... | SPEC_ONLY |
 | `SCR-21` | PlutusV1/V2 in Conway reject Conway-only *body fields*, with one error each and a fixed check order | ConwayEra + PlutusV1/PlutusV2 | SPEC_ONLY |
 | `SCR-22` | PlutusV3 in Conway: certificate deposits are omitted during the bootstrap phase (pvMajor == 9 exactly) | ConwayEra + PlutusV3, protocol major version 9 only | SPEC_ONLY |
 | `SCR-23` | PlutusV3 in Conway rejects a reference input that is also a spending input — but only from PV11 | ConwayEra + PlutusV3, pvMajor >= 11 | SPEC_ONLY |
 | `SCR-24` | txInfoMint carries an explicit zero-lovelace entry | all eras, PlutusV1/V2 (transMintValue); PlutusV3 uses Min... | SPEC_ONLY |
 | `SCR-25` | validityInterval → POSIX range: the upper bound is inclusive when there is no lower bound, in Alonzo and Babbage only | Alonzo + Babbage (all languages) vs Conway onwards (all l... | SPEC_ONLY |
 | `SCR-26` | slot → POSIX time is truncate(seconds * 1000) on an exact rational, via epochInfoSlotToUTCTime | all eras | SPEC_ONLY |
-| `SCR-28` | txInfoData and txInfoWdrl are ordered by ledger Ord, not by wire order | all eras and languages | SPEC_ONLY |
+| `SCR-27` | required signers appear in the context in key-hash byte order, and are also witness-required | Alonzo onwards, all languages | SPEC_ONLY |
+| `SCR-28` | txInfoData and txInfoWdrl are ordered by ledger Ord, not by wire order — and the withdrawal order differs between PlutusV1/V2 and PlutusV3 | txInfoData — all eras and languages. txInfoWdrl — the ord... | SPEC_ONLY |
 | `SCR-29` | PlutusV2/V3 txInfoRedeemers is built from all redeemers, and an unresolvable pointer fails the whole context | Babbage onwards, PlutusV2/V3 | SPEC_ONLY |
+| `SCR-30` | reference inputs are in the V2/V3 context but their *outputs* go through the V2 translator (Byron reference input ⇒ failure) | Babbage onwards, PlutusV2/PlutusV3 | SPEC_ONLY |
 | `SCR-32` | redeemer indices are indices into ledger-sorted collections, and the withdrawal order puts script credentials first — the opposite of the serialised address order | all eras | SPEC_ONLY |
+| `SCR-33` | an out-of-range or unmatched redeemer pointer is ExtraRedeemers (phase 1), computed by *symmetric difference* | Alonzo onwards | SPEC_ONLY |
 | `SCR-34` | duplicate certificates get the index of their first occurrence — in Alonzo and Babbage only | AlonzoEra, BabbageEra (Conway forbids duplicates via OSet) | SPEC_ONLY |
 | `SCR-36` | a datum witness is required only for PlutusV1/V2 spending scripts; PlutusV3 needs none (CIP-69) and an inline datum satisfies the requirement | Alonzo onwards; the lang < PlutusV3 condition is Conway-e... | SPEC_ONLY |
 | `SCR-38` | the datum handed to a spending script prefers the inline datum over a witness datum | Babbage onwards | SPEC_ONLY |
@@ -451,6 +462,15 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `SCR-48` | Timelock time predicates are inclusive and are False when the transaction omits the corresponding bound | Allegra onwards (Alonzo/Babbage/Conway reuse validateTime... | SPEC_ONLY |
 | `SCR-49` | RequireMOf takes a signed Int; M <= 0 is vacuously true and M > n is false, with early exit | Shelley (MultiSig) and Allegra onwards (Timelock) | SPEC_ONLY |
 | `SCR-52` | the language set is derived from the needed and provided Plutus scripts, which includes reference scripts | Alonzo onwards (Babbage onwards for the reference-script ... | SPEC_ONLY |
+| `SCR-53` | empty redeemer, datum and script sets cannot appear on the wire from decoder version 9 | the Alonzo transaction witness set (keys 1, 3, 4, 5, 6, 7... | SPEC_ONLY |
+| `SCR-54` | duplicate redeemer keys collapse, last one wins — and the hashed bytes keep both | Alonzo onwards, every protocol version, both the map and ... | SPEC_ONLY |
+| `SCR-55` | TxDats set-tag and duplicate handling changes twice — at PV9 and again at PV12 | witness-set key 4, decoder versions < 9, 9–11, and ≥ 12 | SPEC_ONLY |
+| `SCR-56` | the PV11 block-level reference-script accumulator adds outputs but never removes consumed inputs | Conway, pvMajor >= 11, the BBODY reference-script size check | SPEC_ONLY |
+| `SCR-57` | two different EpochInfo objects govern slot → time, and only one of them is extended | Alonzo onwards | SPEC_ONLY |
+| `SCR-58` | the Redeemer record and the ExUnits pair both accept indefinite-length arrays | Alonzo onwards, every protocol version | SPEC_ONLY |
+| `SCR-59` | the Voting redeemer index follows Ord Voter — committee, then DRep, then stake pool | Conway onwards, VotingPurpose | SPEC_ONLY |
+| `SCR-60` | the Conway cost-model decoder still fails when Plutus rejects a known language's model | mkCostModelsLenient, decoder version ≥ 9 | SPEC_ONLY |
+| `SCR-61` | the block-level Plutus script cache is a deserialisation cache, never a source of provided scripts | Alonzo onwards, resolveNeededPlutusScriptsWithPurpose | SPEC_ONLY |
 
 ### Storage: ChainDB and on-disk formats
 
@@ -477,23 +497,20 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 
 | ID | Finding | Applies to | Vector |
 |---|---|---|---|
-| `UTX-03` | Multiple transitionRules are a disjunction; a success discards all other rules' failures | all eras (matters wherever transitionRules has more than ... | SPEC_ONLY |
 | `UTX-07` | Shelley ttl is inclusive — ttl == currentSlot is valid (and the source comment is misleading) | Shelley (pv 2) only; replaced by ValidityInterval from Al... | SPEC_ONLY |
 | `UTX-08` | Allegra+ ValidityInterval — inclusive lower bound, exclusive upper bound; SNothing is ±∞ | Allegra onwards | SPEC_ONLY |
 | `UTX-10` | ValueNotConservedUTxO — the exact consumed/produced split, including the mint-sign convention | all eras (details differ per era) | SPEC_ONLY |
 | `UTX-11` | Key-deregistration refunds use the stored deposit, not the current keyDeposit pparam | Shelley through Conway | SPEC_ONLY |
 | `UTX-12` | Pool deposits — none for a re-registration, and none for a duplicate within one tx | all eras | SPEC_ONLY |
-| `UTX-13` | Mary/Allegra OutputTooSmallUTxO uses pointwise (<), so any multi-asset output escapes the min-UTxO check | Allegra (pv 3), Mary (pv 4) — the Allegra UTXO rule is al... | SPEC_ONLY |
 | `UTX-15` | MaxTxSizeUTxO compares against a size that omits the IsValid flag (Alonzo+) | Alonzo onwards (fee and max-size both use this size) | SPEC_ONLY |
 | `UTX-16` | Min-fee formulas differ per era; Conway adds a tiered, exponentially growing reference-script fee | Shelley (linear), Alonzo/Babbage (+ ExUnits price), Conwa... | SPEC_ONLY |
-| `UTX-17` | TooManyCollateralInputs is not checked at all in the Alonzo era | Alonzo (pv 5–6) — omitted; Babbage onwards — enforced | SPEC_ONLY |
 | `UTX-19` | InsufficientCollateral uses balance × 100 >= fee × collateralPercentage (no division) | Alonzo onwards | SPEC_ONLY |
 | `UTX-22` | BabbageNonDisjointRefInputs is enforced only at protocol versions 9 and 10 | Conway pv 9 and pv 10 only — not Babbage (pv 7–8), not Co... | SPEC_ONLY |
 | `UTX-26` | On IsValid False in Alonzo, the fee taken is the entire ada content of the collateral inputs | Alonzo (pv 5–6) | SPEC_ONLY |
 | `UTX-27` | On IsValid False in Babbage+, the collateral return becomes a new UTxO entry at index \|outputs\| | Babbage onwards | SPEC_ONLY |
-| `UTX-28` | IsValid False skips CERTS, GOV, the treasury-value check, the ref-script-size check and the treasury donation | Conway onwards (Alonzo/Babbage: CERTS did not exist; DELE... | SPEC_ONLY |
+| `UTX-28` | IsValid False skips the certificate rule and the withdrawal check in every era from Alonzo on; Conway additionally skips GOV, the treasury-value check, the ref-script-size check and the donation | Alonzo onwards. Alonzo/Babbage gate DELEGS and the withdr... | SPEC_ONLY |
 | `UTX-33` | A bootstrap witness's key hash is blake2b-224(SHA3-256(prefix ‖ vkey ‖ chainCode ‖ raw attribute bytes)) | all eras | SPEC_ONLY |
-| `UTX-39` | Redeemer indices for duplicate certificates use the index of the *first* occurrence | Alonzo through Conway (Conway forbids duplicate certifica... | SPEC_ONLY |
+| `UTX-39` | Redeemer indices for duplicate certificates use the index of the *first* occurrence | Alonzo through Conway (from Conway on a duplicate certifi... | SPEC_ONLY |
 | `UTX-41` | A withdrawal must be exactly the full account balance; 0 from a zero-balance registered account is valid | Shelley through Conway (Dijkstra changes this — UTX-48) | SPEC_ONLY |
 | `UTX-42` | Withdrawals are validated and drained before the certificates, against the pre-CERTS account state | Shelley through Conway | SPEC_ONLY |
 | `UTX-43` | Conway ≥ pv 10 additionally requires every key-hash withdrawal account to be delegated to *some* DRep | Conway pv 10 and 11 (skipped during the pv 9 "bootstrap p... | SPEC_ONLY |
@@ -509,6 +526,14 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `UTX-55` | Dijkstra relaxes withdrawals from "drain exactly" to "≤ balance" (except in legacy mode), and adds a batch-wide cap | Dijkstra | SPEC_ONLY |
 | `UTX-56` | Dijkstra certificate refunds come from the certificate, not the ledger state | Dijkstra | SPEC_ONLY |
 | `UTX-60` | LEDGERS/LEDGER order — UTXOW receives the certificate state from before the certificates were applied | Shelley through Dijkstra | SPEC_ONLY |
+| `UTX-64` | Conway pv 11 moves the DRep expiry updates out of CERTS along with the withdrawals | Conway pv ≤ 10 vs Conway pv 11 | SPEC_ONLY |
+| `UTX-66` | A phase-2-invalid transaction also skips the withdrawal check, from Alonzo on | Alonzo onwards | SPEC_ONLY |
+| `UTX-68` | Dijkstra SUBUTXO repeats the empty-input and both bad-input checks per sub-transaction | Dijkstra | SPEC_ONLY |
+| `UTX-72` | OutsideValidityIntervalUTxO has no test — and the upper bound is exclusive | Allegra onwards | SPEC_ONLY |
+| `UTX-74` | MaxTxSizeUTxO has no test — and the size it compares is not the wire size | all eras | SPEC_ONLY |
+| `UTX-79` | OutputTooBigUTxO is covered only by the legacy Mary example — and its shape changed twice | Allegra onwards | SPEC_ONLY |
+| `UTX-83` | ValueNotConservedUTxO with a Conway treasuryDonation is covered only in Dijkstra | Conway onwards | SPEC_ONLY |
+| `UTX-84` | Dijkstra RefundIncorrectDELEG across sub-transactions is pending (xit) | Dijkstra | SPEC_ONLY |
 
 ## Refuted claims
 
@@ -516,6 +541,8 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 
 | ID | Claim | Why it is wrong |
 |---|---|---|
+| `ADR-38` | KES base-case period bound check uses Haskell assert, which GHC strips in optimized builds — reference implementation may not actually enforce t < totalPeriodsKES at runtime in production | SingleKES.verifyKES ctxt (VerKeySingleKES vk) t a (SigSingleKES sig) = assert (t == 0) $ verifyDSIGN ctxt vk a sig (cardano-base/cardano-crypto-class/src/Cardano/Crypto/KES/Single.hs:92-94). Haskel... |
+| `ADR-45` | Byron CDDL, by contrast, IS fully structural — address = [ #6.24(bytes .cbor ([addressid, addrattr, addrtype])), u64 ] | cardano-ledger/eras/byron/ledger/impl/cddl-spec/byron.cddl:34,56: addressid = blake2b-224 and address = [ #6.24(bytes .cbor ([addressid, addrattr, addrtype])), u64 ] — unlike the Shelley-onward CDD... |
 | `CBOR-03` | Folded into CBOR-01 and CBOR-02 | This was a documentation contradiction, not a distinct wire rule: the PV < 2 definite-framing behaviour it described is CBOR-02's first regime for sets and CBOR-01's map analogue. Both, and the not... |
 | `CBOR-45` | REFUTED — decodeAnnSet does NOT decode witness-set scripts; it has no wire-type users at all | decodeAnnSet and its Coders wrapper setDecodeA are dead code for wire types. The only references in the whole ledger tree are the two definitions and one benchmark; no era module and no core module... |
 | `CBOR-73` | Folded into CBOR-32 | The -2^64 .. 2^64-1 bound is the arithmetic consequence of CBOR-32's "no TypeInteger, no bignum tags" rule, not a separate check. The bound, its four boundary vectors and the runnable metadatumIntR... |
@@ -524,6 +551,7 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `GOV-04` | Folded into GOV-02 | this finding duplicated GOV-02 — both reduce to "fold over individualPoolStake, look the vote up per pool" (Rules/Ratify.hs:210-226). Its content is now in GOV-02. |
 | `GOV-11` | Folded into GOV-12 | this finding was the InfoAction row of GOV-12's table plus the ENACT no-op (Rules/Enact.hs:116). Its content is now in GOV-12. |
 | `GOV-22` | DISPROVED — "a vote cast in the final legal epoch can never be counted" | the claim that a vote cast in epoch p+L is legal but useless — because the pass it lands in has reCurrentEpoch = p+L+1 > gasExpiresAfter, so the action "is expired in that pass and never ratified" ... |
+| `UTX-58` | Folded into UTX-14 | this finding described the OutputBootAddrAttrsTooBig → OutputTooBigUTxO remap as an Allegra/Mary translation quirk; it is in fact the live reporting path for every era after Shelley, including Alon... |
 
 ## Full index
 
@@ -534,43 +562,48 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `ADR-03` | CONSENSUS-CRITICAL | TWO separate address decoders exist with opposite strictness defaults — decodeAddr/decodeAddrEither (always strict, used for JSON/hex/off-chain contexts) versus the DecCBOR Addr instance / fromCborBothAddr (protocol-version-gated leniency, used for actual on-chain bytes) | SPEC_ONLY |
 | `ADR-04` | CONSENSUS-CRITICAL | Three-tier protocol-version-gated address decoder leniency: PV<7 fully lenient, PV 7-8 (Babbage) partially lenient, PV>=9 (Conway+) fully strict | SPEC_ONLY |
 | `ADR-05` | CONSENSUS-CRITICAL | Pointer varint encoding — base-128, MSB-continuation-bit, big-endian (most-significant 7-bit group first) | SPEC_ONLY |
+| `ADR-06` | CONSENSUS-CRITICAL | Strict pointer decoding (decodePtr, PV>=9) bounds Word32/Word16 by TOTAL VALUE, but still tolerates overlong (non-minimal) byte encodings up to the maximum group count — only a 4th/6th continuation byte is a hard failure | SPEC_ONLY |
 | `ADR-07` | CONSENSUS-CRITICAL | TxIx and CertIx are 16-bit (Word16-backed); SlotNo32 (the pointer's slot field) is 32-bit — resolves the "16-bit or 64-bit" question directly, with an explicit in-source rationale | SPEC_ONLY |
 | `ADR-08` | CONSENSUS-CRITICAL | mkPtrNormalized clamps the ENTIRE Ptr to all-zero (SlotNo32 0, TxIx 0, CertIx 0) if ANY ONE of its three fields overflows its bound — not per-field truncation, not per-field rejection | SPEC_ONLY |
 | `ADR-09` | CONSENSUS-CRITICAL | CompactAddr's "preserves original bytes" invariant is BROKEN specifically for pointer (StakeRefPtr) addresses — always canonically re-serialized, discarding the original (possibly overlong or garbage-laden) wire bytes, regardless of protocol version | SPEC_ONLY |
 | `ADR-10` | CONSENSUS-CRITICAL | AccountAddress (reward/withdrawal-map-key address) has an entirely SEPARATE decoder from Addr — always strict, never protocol-version-gated, exact 4-value header set | SPEC_ONLY |
+| `ADR-13` | CONSENSUS-CRITICAL | Byron address outer CBOR wrapper requires tag(24), strictly, everywhere | SPEC_ONLY |
+| `ADR-14` | CONSENSUS-CRITICAL | Byron address CRC32 is verified unconditionally on every decode (no lenient skip) | SPEC_ONLY |
 | `ADR-15` | CONSENSUS-CRITICAL | AddrAttributes CBOR map keys — 1=derivation path, 2=network magic; mainnet OMITS key 2 entirely | SPEC_ONLY |
 | `ADR-17` | CONSENSUS-CRITICAL | AddressHash preimage = Blake2b-224(SHA3-256(canonical CBOR of (AddrType, AddrSpendingData, Attributes))) | SPEC_ONLY |
 | `ADR-18` | CONSENSUS-CRITICAL | bootstrapKeyHash reinterprets the 28-byte Byron root hash directly as a Shelley KeyHash (size coincidence, not a re-hash) | SPEC_ONLY |
+| `ADR-19` | CONSENSUS-CRITICAL | Attribute-size limits differ by era/layer — Byron tx validation caps at <128 bytes (unknown attrs only); Shelley UTxO rule caps at >64 bytes (deriv-path + unknown attrs combined) — DO NOT conflate the two numbers | SPEC_ONLY |
 | `ADR-22` | CONSENSUS-CRITICAL | Two hash-size regimes: HASH = Blake2b-256 (32 bytes) for "everything", ADDRHASH = Blake2b-224 (28 bytes) for addresses/key-hashes | SPEC_ONLY |
 | `ADR-24` | CONSENSUS-CRITICAL | hashAnnotated / SafeToHash.originalBytes prepends NOTHING — no tag byte, no domain separator, no era marker | SPEC_ONLY |
 | `ADR-25` | CONSENSUS-CRITICAL | TxId = hash of the EXACT wire bytes of the TxBody (via cached Annotator bytes), NOT a canonical re-encoding | SPEC_ONLY |
 | `ADR-26` | CONSENSUS-CRITICAL | hashKey (KeyHash) preimage = raw 32-byte Ed25519 verkey bytes, Blake2b-224, no prefix | SPEC_ONLY |
 | `ADR-27` | CONSENSUS-CRITICAL | ScriptIntegrityHash preimage is a hand-built concatenation (NOT a MemoBytes/wire-bytes hash) — empty datum set contributes ZERO bytes, not an empty-CBOR-encoding | SPEC_ONLY |
 | `ADR-28` | CONSENSUS-CRITICAL | PlutusV1 "double-bagging" language-view encoding bug — deliberately preserved for ScriptIntegrityHash compatibility | SPEC_ONLY |
+| `ADR-30` | CONSENSUS-CRITICAL | PoolMetadataHash size is UNVALIDATED before protocol version 4.0, capped at 32 bytes only from PV > 4.0 onward | SPEC_ONLY |
 | `ADR-31` | CONSENSUS-CRITICAL | Byron-to-Shelley TxId translation is a direct byte reinterpretation, not a recompute — confirms cross-era hash-space identity | SPEC_ONLY |
 | `ADR-33` | CONSENSUS-CRITICAL | Ed25519 verification calls a real libsodium C library via FFI — and it is an zw3rk fork, not upstream jedisct1/libsodium (README is misleading) | SPEC_ONLY |
 | `ADR-34` | CONSENSUS-CRITICAL | Ed25519 verkey/sigkey/signature sizes — sign-key on-disk format is the 32-byte SEED only, never the 64-byte libsodium expanded secret key | SPEC_ONLY |
 | `ADR-35` | CONSENSUS-CRITICAL | VRF fork is a SEPARATE branch from the DSIGN libsodium fork, and TWO VRF variants (draft-03 and draft-13 batch-compat) coexist with substantially different proof sizes | SPEC_ONLY |
 | `ADR-36` | CONSENSUS-CRITICAL | KES VerKey (public-key) derivation at each tree level = plain byte-concatenation hash, NO tag/index byte to distinguish left/right children | SPEC_ONLY |
 | `ADR-37` | CONSENSUS-CRITICAL | KES Sum/CompactSum signature-size growth formulas — Sum6/Sum7 vs CompactSum6/7 differ substantially, and CompactSum reconstructs one child VerKey from the embedded child signature rather than storing it | SPEC_ONLY |
-| `ADR-38` | CONSENSUS-CRITICAL | KES base-case period bound check uses Haskell assert, which GHC strips in optimized builds — reference implementation may not actually enforce t < totalPeriodsKES at runtime in production | SPEC_ONLY |
 | `ADR-40` | CONSENSUS-CRITICAL | Network = {Testnet, Mainnet} derives Enum giving Testnet=0, Mainnet=1 — matches the CIP-19 address-header network-id nibble | SPEC_ONLY |
 | `ADR-41` | CONSENSUS-CRITICAL | TxOut address network-id and withdrawal-account network-id are validated per-output/per-withdrawal in the Shelley UTXO rule, not just once globally | SPEC_ONLY |
+| `ADR-42` | CONSENSUS-CRITICAL | Separate, OPTIONAL TxBody-level network-id field (WrongNetworkInTxBody) — Alonzo era onward only, defaults to "always passes" when absent | SPEC_ONLY |
 | `ADR-43` | CONSENSUS-CRITICAL | Stake-pool reward-account network-id was UNVALIDATED before protocol version 5 — a genuine consensus-relevant hard-fork gate on pool registration certificates | SPEC_ONLY |
 | `CBOR-01` | CONSENSUS-CRITICAL | The 23-element threshold flips definite ↔ indefinite framing | SPEC_ONLY |
-| `CBOR-02` | CONSENSUS-CRITICAL | Set encoding has THREE regimes, and tag 258 is forbidden in the middle one | SPEC_ONLY |
+| `CBOR-02` | CONSENSUS-CRITICAL | Set encoding has THREE regimes, and tag 258 is forbidden in the middle one | [VERIFIED](vectors/cbor/CBOR-02.json) |
 | `CBOR-04` | CONSENSUS-CRITICAL | Map duplicate-key handling changes at PV 2 and again at PV 9 | SPEC_ONLY |
 | `CBOR-05` | CONSENSUS-CRITICAL | Map keys are emitted in Haskell Ord order, NOT CBOR canonical order | SPEC_ONLY |
-| `CBOR-06` | CONSENSUS-CRITICAL | Sparse (Keyed) maps are ALWAYS definite-length, and keys are NOT in ascending order | [GROUND_TRUTH_PENDING](vectors/cbor/CBOR-06.json) |
-| `CBOR-07` | CONSENSUS-CRITICAL | TxBody field index table per era (which indices exist where) | SPEC_ONLY |
+| `CBOR-06` | CONSENSUS-CRITICAL | Sparse (Keyed) maps are ALWAYS definite-length, and keys are NOT in ascending order | [VERIFIED](vectors/cbor/CBOR-06.json) |
+| `CBOR-07` | CONSENSUS-CRITICAL | TxBody field index table per era (which indices exist where) | [VERIFIED](vectors/cbor/CBOR-07.json) |
 | `CBOR-13` | CONSENSUS-CRITICAL | Block body hash (Shelley/Allegra/Mary) — 3 raw digests concatenated, no CBOR wrapper | [VERIFIED](vectors/cbor/CBOR-13.json) |
 | `CBOR-14` | CONSENSUS-CRITICAL | Block body hash (Alonzo/Babbage/Conway) — 4 segments; the empty isValid segment is ALWAYS hashed | [VERIFIED](vectors/cbor/CBOR-14.json) |
-| `CBOR-16` | CONSENSUS-CRITICAL | The auxiliary-data segment is a SPARSE map keyed by tx index, with its own 23 threshold | SPEC_ONLY |
+| `CBOR-16` | CONSENSUS-CRITICAL | The auxiliary-data segment is a SPARSE map keyed by tx index, with its own 23 threshold | [VERIFIED](vectors/cbor/CBOR-16.json) |
 | `CBOR-17` | CONSENSUS-CRITICAL | Aux-data segment index range check, and duplicate index keys only rejected from PV 9 | SPEC_ONLY |
 | `CBOR-18` | CONSENSUS-CRITICAL | invalid_transactions list is NOT checked for sortedness or duplicates — alignedValidFlags produces surprising results | SPEC_ONLY |
-| `CBOR-19` | CONSENSUS-CRITICAL | The block wrapper splices raw segment bytes; array arity is 4 / 5 / 2 by era | SPEC_ONLY |
+| `CBOR-19` | CONSENSUS-CRITICAL | The block wrapper splices raw segment bytes; array arity is 4 / 5 / 2 by era | [VERIFIED](vectors/cbor/CBOR-19.json) |
 | `CBOR-20` | CONSENSUS-CRITICAL | Dijkstra abandons segwit entirely — flat hash, is_valid moved into each transaction | SPEC_ONLY |
-| `CBOR-21` | CONSENSUS-CRITICAL | Segment/MemoBytes hashes are over RECEIVED byte spans; nothing is ever re-encoded on the receive path | SPEC_ONLY |
+| `CBOR-21` | CONSENSUS-CRITICAL | Segment/MemoBytes hashes are over RECEIVED byte spans; nothing is ever re-encoded on the receive path | [VERIFIED](vectors/cbor/CBOR-21.json) |
 | `CBOR-22` | CONSENSUS-CRITICAL | Mutating a memoized value re-encodes at eraProtVerLow, not the current version | SPEC_ONLY |
 | `CBOR-24` | CONSENSUS-CRITICAL | Script integrity hash = raw concatenation of redeemer bytes ++ datum bytes ++ language views — with datums OMITTED when empty | SPEC_ONLY |
 | `CBOR-25` | CONSENSUS-CRITICAL | PlutusV1 cost models are hashed with an INDEFINITE-length list — a preserved Alonzo bug | SPEC_ONLY |
@@ -579,20 +612,20 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `CBOR-35` | CONSENSUS-CRITICAL | MultiAsset zero quantities — silently PRUNED before PV 9, REJECTED from PV 9 | SPEC_ONLY |
 | `CBOR-38` | CONSENSUS-CRITICAL | Address decoding — pre-Babbage tolerated trailing garbage and CROPPED it; the compact form differs from the received bytes | SPEC_ONLY |
 | `CBOR-39` | CONSENSUS-CRITICAL | Ptr components that overflow are normalised to Ptr 0 0 0 before PV 9 | SPEC_ONLY |
-| `CBOR-41` | CONSENSUS-CRITICAL | Every UnitInterval/NonNegativeInterval/PositiveInterval on the wire is ALWAYS tagged 30, at every version | SPEC_ONLY |
+| `CBOR-41` | CONSENSUS-CRITICAL | Every UnitInterval/NonNegativeInterval/PositiveInterval on the wire is ALWAYS tagged 30, at every version | [GROUND_TRUTH_PENDING](vectors/cbor/CBOR-41.json) |
 | `CBOR-43` | CONSENSUS-CRITICAL | Maybe/StrictMaybe are encoded as a 0- or 1-element ARRAY, not null | SPEC_ONLY |
 | `CBOR-56` | CONSENSUS-CRITICAL | IPv4/IPv6 are encoded LITTLE-ENDIAN inside a bytestring | SPEC_ONLY |
 | `CBOR-60` | CONSENSUS-CRITICAL | Byron addresses are recognised by the leading byte 0x82 and decoded as full Byron CBOR | SPEC_ONLY |
-| `CBOR-61` | CONSENSUS-CRITICAL | Redeemers switch from a LIST of flat records to a MAP at PV 9, and the list form is forbidden at PV 12 | SPEC_ONLY |
-| `CBOR-63` | CONSENSUS-CRITICAL | TxWits field indices — non-monotonic encoder order, and PlutusV4 has NO witness-set index | SPEC_ONLY |
+| `CBOR-61` | CONSENSUS-CRITICAL | Redeemers switch from a LIST of flat records to a MAP at PV 9, and the list form is forbidden at PV 12 | [VERIFIED](vectors/cbor/CBOR-61.json) |
+| `CBOR-63` | CONSENSUS-CRITICAL | TxWits field indices — non-monotonic encoder order, and PlutusV4 has NO witness-set index | [VERIFIED](vectors/cbor/CBOR-63.json) |
 | `CBOR-64` | CONSENSUS-CRITICAL | Shelley/Alonzo script witnesses are a bare LIST of scripts, re-hashed on decode | SPEC_ONLY |
-| `CBOR-66` | CONSENSUS-CRITICAL | Auxiliary data has THREE wire shapes discriminated by token type; the Alonzo shape uses a MANDATORY tag 259 | SPEC_ONLY |
+| `CBOR-66` | CONSENSUS-CRITICAL | Auxiliary data has THREE wire shapes discriminated by token type; the Alonzo shape uses a MANDATORY tag 259 | [VERIFIED](vectors/cbor/CBOR-66.json) |
 | `CBOR-69` | CONSENSUS-CRITICAL | THREE different numberings exist for the four Plutus languages | SPEC_ONLY |
 | `CBOR-71` | CONSENSUS-CRITICAL | Timelock scripts are a strict superset of Shelley MultiSig, sharing tags and the script-hash prefix | SPEC_ONLY |
 | `CBOR-75` | CONSENSUS-CRITICAL | Dijkstra transactions have TWO wire shapes, and the is_valid flag sits in a different position in each | SPEC_ONLY |
-| `CBOR-80` | CONSENSUS-CRITICAL | Babbage+ TxOut has TWO wire shapes — the encoder emits the legacy 2/3-element ARRAY whenever there is no inline datum and no reference script | SPEC_ONLY |
-| `CBOR-81` | CONSENSUS-CRITICAL | Alonzo+ transaction size for the min-fee rule is computed over a 3-element encoding WITHOUT is_valid, at eraProtVerLow | SPEC_ONLY |
-| `CBOR-82` | CONSENSUS-CRITICAL | The Alonzo..Conway top-level transaction is a 4-element array with is_valid BEFORE the auxiliary data — and the decoder also accepts 3 | SPEC_ONLY |
+| `CBOR-80` | CONSENSUS-CRITICAL | Babbage+ TxOut has TWO wire shapes — the encoder emits the legacy 2/3-element ARRAY whenever there is no inline datum and no reference script | [VERIFIED](vectors/cbor/CBOR-80.json) |
+| `CBOR-81` | CONSENSUS-CRITICAL | Alonzo+ transaction size for the min-fee rule is computed over a 3-element encoding WITHOUT is_valid, at eraProtVerLow | [VERIFIED](vectors/cbor/CBOR-81.json) |
+| `CBOR-82` | CONSENSUS-CRITICAL | The Alonzo..Conway top-level transaction is a 4-element array with is_valid BEFORE the auxiliary data — and the decoder also accepts 3 | [GROUND_TRUTH_PENDING](vectors/cbor/CBOR-82.json) |
 | `CBOR-83` | CONSENSUS-CRITICAL | StakePoolParams gains an optional BLS key at PV >= 12, and the decoder PEEKS to decide whether it is present | SPEC_ONLY |
 | `CBOR-84` | CONSENSUS-CRITICAL | Witness-set duplicate and emptiness rules differ PER KEY and per version — Plutus scripts reject duplicates from PV 9, everything else from PV 12 | SPEC_ONLY |
 | `CBOR-85` | CONSENSUS-CRITICAL | A witness set with no key 5 still contributes the era-default empty Redeemers bytes to the script-integrity preimage | SPEC_ONLY |
@@ -633,49 +666,49 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `FEE-40` | CONSENSUS-CRITICAL | The transaction "size" used for both minFeeTx and maxTxSize is a synthetic re-serialization — distinct from the real on-chain (segwit) encoding AND from the mempool-submission encoding | SPEC_ONLY |
 | `FEE-41` | CONSENSUS-CRITICAL | Plutus script execution-unit fee (txscriptfee) rounds with CEILING on the combined mem+step cost — opposite rounding direction from the reference-script tier fee (FEE-35, floor) and monetary expansion (floor) | SPEC_ONLY |
 | `FEE-45` | CONSENSUS-CRITICAL | The ada-only Value CBOR ENCODING fast path is a structural Map.null check, not a semantic "worth only ada" check — the encode-side counterpart to the decode-side pruning of FEE-10 | SPEC_ONLY |
-| `GOV-01` | CONSENSUS-CRITICAL | RATIFY runs against an epoch-boundary snapshot, not live state | SPEC_ONLY |
-| `GOV-02` | CONSENSUS-CRITICAL | SPO acceptance denominator is pdTotalActiveStake − abstainStake, not the sum of votes | SPEC_ONLY |
-| `GOV-03` | CONSENSUS-CRITICAL | SPO *default* (non-)vote is action-type- and protocol-version-dependent | SPEC_ONLY |
-| `GOV-05` | CONSENSUS-CRITICAL | DRep denominator excludes unregistered *and* expired DReps entirely | SPEC_ONLY |
-| `GOV-06` | CONSENSUS-CRITICAL | DRepAlwaysNoConfidence is always in the DRep denominator; DRepAlwaysAbstain never is | SPEC_ONLY |
-| `GOV-07` | CONSENSUS-CRITICAL | committee acceptance counts *members*, not stake, and a non-voting member is a No | SPEC_ONLY |
-| `GOV-08` | CONSENSUS-CRITICAL | many cold credentials sharing one hot credential produce many votes | SPEC_ONLY |
-| `GOV-09` | CONSENSUS-CRITICAL | committeeMinSize is compared against the count of active members, and is skipped during bootstrap | SPEC_ONLY |
-| `GOV-10` | CONSENSUS-CRITICAL | SNothing threshold rejects; a 0 threshold auto-accepts (even for bodies forbidden to vote) | SPEC_ONLY |
-| `GOV-12` | CONSENSUS-CRITICAL | which bodies may vote on which action — the full table, incl. the "forbidden ⇒ accepts" cases | SPEC_ONLY |
+| `GOV-01` | CONSENSUS-CRITICAL | RATIFY runs against an epoch-boundary snapshot, not live state | [VERIFIED](vectors/governance/GOV-01.json) |
+| `GOV-02` | CONSENSUS-CRITICAL | SPO acceptance denominator is pdTotalActiveStake − abstainStake, not the sum of votes | [VERIFIED](vectors/governance/GOV-02.json) |
+| `GOV-03` | CONSENSUS-CRITICAL | SPO *default* (non-)vote is action-type- and protocol-version-dependent | [VERIFIED](vectors/governance/GOV-03.json) |
+| `GOV-05` | CONSENSUS-CRITICAL | DRep denominator excludes unregistered *and* expired DReps entirely | [VERIFIED](vectors/governance/GOV-05.json) |
+| `GOV-06` | CONSENSUS-CRITICAL | DRepAlwaysNoConfidence is always in the DRep denominator; DRepAlwaysAbstain never is | [VERIFIED](vectors/governance/GOV-06.json) |
+| `GOV-07` | CONSENSUS-CRITICAL | committee acceptance counts *members*, not stake, and a non-voting member is a No | [VERIFIED](vectors/governance/GOV-07.json) |
+| `GOV-08` | CONSENSUS-CRITICAL | many cold credentials sharing one hot credential produce many votes | [VERIFIED](vectors/governance/GOV-08.json) |
+| `GOV-09` | CONSENSUS-CRITICAL | committeeMinSize is compared against the count of active members, and is skipped during bootstrap | [VERIFIED](vectors/governance/GOV-09.json) |
+| `GOV-10` | CONSENSUS-CRITICAL | SNothing threshold rejects; a 0 threshold auto-accepts (even for bodies forbidden to vote) | [VERIFIED](vectors/governance/GOV-10.json) |
+| `GOV-12` | CONSENSUS-CRITICAL | which bodies may vote on which action — the full table, incl. the "forbidden ⇒ accepts" cases | [VERIFIED](vectors/governance/GOV-12.json) |
 | `GOV-13` | CONSENSUS-CRITICAL | UpdateCommittee uses the *no-confidence* thresholds only when there is literally no committee — an emptied committee is still SJust | SPEC_ONLY |
-| `GOV-14` | CONSENSUS-CRITICAL | SPOs vote on a ParameterChange only if it touches the SecurityGroup — and the exact membership matters | SPEC_ONLY |
-| `GOV-15` | CONSENSUS-CRITICAL | DRep threshold for ParameterChange is the maximum over the touched groups, and minBound for an empty update | SPEC_ONLY |
+| `GOV-14` | CONSENSUS-CRITICAL | SPOs vote on a ParameterChange only if it touches the SecurityGroup — and the exact membership matters | [VERIFIED](vectors/governance/GOV-14.json) |
+| `GOV-15` | CONSENSUS-CRITICAL | DRep threshold for ParameterChange is the maximum over the touched groups, and minBound for an empty update | [VERIFIED](vectors/governance/GOV-15.json) |
 | `GOV-16` | CONSENSUS-CRITICAL | bootstrap phase is pvMajor == 9 exactly | SPEC_ONLY |
 | `GOV-18` | CONSENSUS-CRITICAL | during bootstrap all DRep thresholds are forced to 0, so the DRep body auto-accepts | SPEC_ONLY |
 | `GOV-19` | CONSENSUS-CRITICAL | GovActionId index is the position in the OSet ordering of proposalProcedures | SPEC_ONLY |
-| `GOV-21` | CONSENSUS-CRITICAL | proposal expiry — gasExpiresAfter = proposedIn + govActionLifetime, removed only when gasExpiresAfter < reCurrentEpoch | SPEC_ONLY |
-| `GOV-23` | CONSENSUS-CRITICAL | delayingAction set, and rsDelayed is reset at every pulser start — the delay is *within one pass* | SPEC_ONLY |
-| `GOV-24` | CONSENSUS-CRITICAL | STALE COMMENT — a delayed proposal does *not* get its expiry extended | SPEC_ONLY |
-| `GOV-25` | CONSENSUS-CRITICAL | competing proposals are considered in a global priority order, then submission order, in one sequential fold | SPEC_ONLY |
+| `GOV-21` | CONSENSUS-CRITICAL | proposal expiry — gasExpiresAfter = proposedIn + govActionLifetime, removed only when gasExpiresAfter < reCurrentEpoch | [VERIFIED](vectors/governance/GOV-21.json) |
+| `GOV-23` | CONSENSUS-CRITICAL | delayingAction set, and rsDelayed is reset at every pulser start — the delay is *within one pass* | [VERIFIED](vectors/governance/GOV-23.json) |
+| `GOV-24` | CONSENSUS-CRITICAL | STALE COMMENT — a delayed proposal does *not* get its expiry extended | [VERIFIED](vectors/governance/GOV-24.json) |
+| `GOV-25` | CONSENSUS-CRITICAL | competing proposals are considered in a global priority order, then submission order, in one sequential fold | [VERIFIED](vectors/governance/GOV-25.json) |
 | `GOV-26` | CONSENSUS-CRITICAL | prevActionAsExpected — only *parented* actions are chained; TreasuryWithdrawals and InfoAction are always "as expected" | SPEC_ONLY |
 | `GOV-28` | CONSENSUS-CRITICAL | enactment prunes siblings + their descendants; expiry prunes descendants | SPEC_ONLY |
 | `GOV-29` | CONSENSUS-CRITICAL | refund destination is the proposal's return-account credential; if the account is gone the deposit goes to the treasury | SPEC_ONLY |
 | `GOV-31` | CONSENSUS-CRITICAL | treasury-withdrawal sum check is cumulative within a RATIFY pass, against a snapshot treasury | SPEC_ONLY |
 | `GOV-32` | CONSENSUS-CRITICAL | at the boundary, withdrawals to accounts that vanished are silently dropped and the funds stay in the treasury | SPEC_ONLY |
 | `GOV-34` | CONSENSUS-CRITICAL | UpdateCommittee semantics — remove first, then union with additions, threshold always replaced | SPEC_ONLY |
-| `GOV-35` | CONSENSUS-CRITICAL | validCommitteeTerm is re-evaluated at ratification time against the current epoch | SPEC_ONLY |
-| `GOV-36` | CONSENSUS-CRITICAL | elected committee members may serve through their expiry epoch inclusive — the maxTermLength = 0 case | SPEC_ONLY |
+| `GOV-35` | CONSENSUS-CRITICAL | validCommitteeTerm is re-evaluated at ratification time against the current epoch | [VERIFIED](vectors/governance/GOV-35.json) |
+| `GOV-36` | CONSENSUS-CRITICAL | elected committee members may serve through their expiry epoch inclusive — the maxTermLength = 0 case | [VERIFIED](vectors/governance/GOV-36.json) |
 | `GOV-37` | CONSENSUS-CRITICAL | CommitteeState entries survive re-election — a resigned member must be *removed* before re-adding | SPEC_ONLY |
-| `GOV-40` | CONSENSUS-CRITICAL | DRep expiry is currentEpoch + drepActivity − numDormantEpochs, except at PV9 | SPEC_ONLY |
-| `GOV-41` | CONSENSUS-CRITICAL | the dormant-epoch mechanism — increment condition, reset trigger, and the "already too far gone" exclusion | SPEC_ONLY |
-| `GOV-42` | CONSENSUS-CRITICAL | voting refreshes the DRep's expiry for every DRep that voted in the transaction | SPEC_ONLY |
+| `GOV-40` | CONSENSUS-CRITICAL | DRep expiry is currentEpoch + drepActivity − numDormantEpochs, except at PV9 | [VERIFIED](vectors/governance/GOV-40.json) |
+| `GOV-41` | CONSENSUS-CRITICAL | the dormant-epoch mechanism — increment condition, reset trigger, and the "already too far gone" exclusion | [VERIFIED](vectors/governance/GOV-41.json) |
+| `GOV-42` | CONSENSUS-CRITICAL | voting refreshes the DRep's expiry for every DRep that voted in the transaction | [VERIFIED](vectors/governance/GOV-42.json) |
 | `GOV-43` | CONSENSUS-CRITICAL | dormancy/voting-expiry updates and withdrawal draining always run before certificates; at PV≥11 they move rule and split the failure | SPEC_ONLY |
 | `GOV-45` | CONSENSUS-CRITICAL | the DRep voting stake includes account balance + instant stake + proposal deposits, and drops delegations to unregistered credential DReps | SPEC_ONLY |
 | `GOV-46` | CONSENSUS-CRITICAL | SPO voting stake comes from the mark snapshot, not the leader-schedule snapshot | SPEC_ONLY |
 | `GOV-53` | CONSENSUS-CRITICAL | Dijkstra reuses Conway RATIFY/ENACT verbatim, but sub-transactions get their own GovActionId namespace | SPEC_ONLY |
 | `GOV-54` | CONSENSUS-CRITICAL | Dijkstra promotes the ref-script parameters and adds Leios parameters — all NetworkGroup + SecurityGroup | SPEC_ONLY |
-| `GOV-56` | CONSENSUS-CRITICAL | %? returns 0 on a zero denominator — "nobody can vote" is a rejection, not an acceptance | SPEC_ONLY |
-| `GOV-59` | CONSENSUS-CRITICAL | Dijkstra's EPOCH takes the mark snapshot last — after POOLREAP, enactment, refunds and HARDFORK | SPEC_ONLY |
-| `GOV-60` | CONSENSUS-CRITICAL | HARDFORK runs only when the protocol version changes, and rebuilds every DRep delegation at major 10 | SPEC_ONLY |
-| `GOV-61` | CONSENSUS-CRITICAL | at PV9 a delegation to an unregistered DRep is legal, and re-delegation leaves the old reverse edge behind | SPEC_ONLY |
-| `GOV-66` | CONSENSUS-CRITICAL | a ParameterChange enacted earlier in a pass changes the thresholds for later actions in the same pass | SPEC_ONLY |
-| `GOV-68` | CONSENSUS-CRITICAL | pdTotalActiveStake can never be zero — the SPO denominator only collapses through abstention | SPEC_ONLY |
+| `GOV-56` | CONSENSUS-CRITICAL | %? returns 0 on a zero denominator — "nobody can vote" is a rejection, not an acceptance | [VERIFIED](vectors/governance/GOV-56.json) |
+| `GOV-59` | CONSENSUS-CRITICAL | Dijkstra's EPOCH takes the mark snapshot last — after POOLREAP, enactment, refunds and HARDFORK | [VERIFIED](vectors/governance/GOV-59.json) |
+| `GOV-60` | CONSENSUS-CRITICAL | HARDFORK runs only when the protocol version changes, and rebuilds every DRep delegation at major 10 | [VERIFIED](vectors/governance/GOV-60.json) |
+| `GOV-61` | CONSENSUS-CRITICAL | at PV9 a delegation to an unregistered DRep is legal, and re-delegation leaves the old reverse edge behind | [VERIFIED](vectors/governance/GOV-61.json) |
+| `GOV-66` | CONSENSUS-CRITICAL | a ParameterChange enacted earlier in a pass changes the thresholds for later actions in the same pass | [VERIFIED](vectors/governance/GOV-66.json) |
+| `GOV-68` | CONSENSUS-CRITICAL | pdTotalActiveStake can never be zero — the SPO denominator only collapses through abstention | [GROUND_TRUTH_PENDING](vectors/governance/GOV-68.json) |
 | `HFK-01` | CONSENSUS-CRITICAL | Byron address bytes are wrapped verbatim into a Shelley bootstrap address, never re-derived | SPEC_ONLY |
 | `HFK-02` | CONSENSUS-CRITICAL | TxId hashes are byte-reinterpreted across the Byron/Shelley hash-algorithm boundary | SPEC_ONLY |
 | `HFK-04` | CONSENSUS-CRITICAL | Byron genesis/delegation verification keys are never translated — GenDelegs comes 100% from the Shelley genesis file | SPEC_ONLY |
@@ -711,7 +744,7 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `MEM-21` | CONSENSUS-CRITICAL | Mempool order = TicketNo = order of *successful validation*, not submission-arrival order; block body is an exact prefix of that same order | SPEC_ONLY |
 | `MEM-22` | CONSENSUS-CRITICAL | Forge-time capacity uses the ledger state *being extended*, not the mempool's own cached isCapacity | SPEC_ONLY |
 | `MEM-27` | CONSENSUS-CRITICAL | checkShouldForge always evolves the KES key every slot, *before* checking leadership | SPEC_ONLY |
-| `MEM-28` | CONSENSUS-CRITICAL | KES period arithmetic is floor(slot / slotsPerKESPeriod); the valid-key check is a half-open interval [start, end) | SPEC_ONLY |
+| `MEM-28` | CONSENSUS-CRITICAL | KES period arithmetic is floor(slot / slotsPerKESPeriod); the valid-key check is a half-open interval [start, end) | [GROUND_TRUTH_PENDING](vectors/mempool/MEM-28.json) |
 | `MEM-29` | CONSENSUS-CRITICAL | When another leader raced us in the same slot, we forge a *sibling* (same block number, same predecessor), never extend the existing same-slot block | SPEC_ONLY |
 | `MEM-30` | CONSENSUS-CRITICAL | A chain tip already in the *future* relative to the slot we're forging for causes an unconditional refusal to forge | SPEC_ONLY |
 | `MEM-31` | CONSENSUS-CRITICAL | A self-forged block later found invalid on adoption causes *every* tx it contained to be force-removed from the mempool, unconditionally | SPEC_ONLY |
@@ -720,7 +753,7 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `NET-17` | CONSENSUS-CRITICAL | Mini-protocol IDs: handshake 0, chain-sync 2, block-fetch 3, tx-submission2 4; NtC uses 5/6/7/9; keep-alive 8, peer-sharing 10 | SPEC_ONLY |
 | `NET-19` | CONSENSUS-CRITICAL | ChainSync message tags and list lengths (agency-sensitive) | SPEC_ONLY |
 | `NET-21` | CONSENSUS-CRITICAL | Point is [] for origin and [slot, hash] for a block; Tip is [point, blockNo] and origin's blockNo is forced to 0 | SPEC_ONLY |
-| `NET-22` | CONSENSUS-CRITICAL | ChainSync headers on the wire are [eraIndex, CBOR-in-CBOR(header)] — and the era index is not the block era tag | [GROUND_TRUTH_PENDING](vectors/network/NET-22.json) |
+| `NET-22` | CONSENSUS-CRITICAL | ChainSync headers on the wire are [eraIndex, CBOR-in-CBOR(header)] — and the era index is not the block era tag | [VERIFIED](vectors/network/NET-22.json) |
 | `NET-23` | CONSENSUS-CRITICAL | CBOR-in-CBOR is exactly tag 24 + a definite byte string, and the decoder enforces tag 24 | SPEC_ONLY |
 | `NET-25` | CONSENSUS-CRITICAL | BlockFetch tags and the BFStreaming self-loop | SPEC_ONLY |
 | `NET-27` | CONSENSUS-CRITICAL | TxSubmission2 is inverted — the *receiver* has agency in StIdle and pulls | SPEC_ONLY |
@@ -733,7 +766,8 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `PRA-10` | CONSENSUS-CRITICAL | Praos domain separation is a single ASCII byte prefix, "L" (0x4C) / "N" (0x4E) | SPEC_ONLY |
 | `PRA-11` | CONSENSUS-CRITICAL | TPraos nonce contribution is blake2b256(rawVRFOutput) with no tag | SPEC_ONLY |
 | `PRA-12` | CONSENSUS-CRITICAL | ⭒ is blake2b256(a \|\| b) with NeutralNonce as a two-sided identity; the operator is left-associative | SPEC_ONLY |
-| `PRA-14` | CONSENSUS-CRITICAL | The randomness-stabilisation window is 3k/f up to and including Babbage and 4k/f from Conway | SPEC_ONLY |
+| `PRA-13` | CONSENSUS-CRITICAL | seedEta / seedL constants (and their derivation mkNonceFromNumber) | SPEC_ONLY |
+| `PRA-14` | CONSENSUS-CRITICAL | The candidate-nonce freeze window is 3k/f up to and including Babbage and 4k/f from Conway — three different fields share the name "(randomness) stabilisation window" | SPEC_ONLY |
 | `PRA-15` | CONSENSUS-CRITICAL | Candidate-nonce freeze predicate is slot + W < firstSlotNextEpoch (strict <) | SPEC_ONLY |
 | `PRA-16` | CONSENSUS-CRITICAL | The epoch nonce mixes in a "previous epoch block hash" nonce that lags a full epoch | SPEC_ONLY |
 | `PRA-17` | CONSENSUS-CRITICAL | labNonce is the nonce of the prev-hash field of the last applied header, not the header's own hash | SPEC_ONLY |
@@ -755,8 +789,8 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `PRA-44` | CONSENSUS-CRITICAL | sigma is an exact Rational from the pool distribution, floored to 34 digits by fromRational | SPEC_ONLY |
 | `PRA-46` | CONSENSUS-CRITICAL | VRF verification re-derives the output and compares it — the header's output field is authenticated | SPEC_ONLY |
 | `PRA-47` | CONSENSUS-CRITICAL | The chain-selection VRF tiebreaker uses different values in TPraos and Praos | SPEC_ONLY |
+| `PRA-48` | CONSENSUS-CRITICAL | There are three "stabilisation window" constants and each has exactly one relevant reader — wiring one to the wrong consumer moves a deadline by 43 200 slots | SPEC_ONLY |
 | `RWD-01` | CONSENSUS-CRITICAL | Pre-protocol-version-3, a stake credential receives exactly ONE reward — the minimum under Ord Reward | SPEC_ONLY |
-| `RWD-02` | CONSENSUS-CRITICAL | Ord Reward ignores the amount, so a Set Reward deduplicates by (type, pool) and set-union silently drops entries | SPEC_ONLY |
 | `RWD-03` | CONSENSUS-CRITICAL | Zero-valued LEADER rewards are deliberately NOT filtered out — they exist to suppress member rewards pre-pv3 | SPEC_ONLY |
 | `RWD-04` | CONSENSUS-CRITICAL | UNVERIFIED — the current pv<=2 rule (leader beats member across pools) differs from the historical reference aggregation (smallest pool id wins) | SPEC_ONLY |
 | `RWD-05` | CONSENSUS-CRITICAL | From protocol version 7 the reward calculation stops pre-filtering unregistered stake credentials (Shelley Ledger Errata 17.2) | SPEC_ONLY |
@@ -805,6 +839,7 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `SCR-12` | CONSENSUS-CRITICAL | cost models for unknown languages round-trip through costModelsUnknown, and an update erases the unknown entry for a language that becomes valid | SPEC_ONLY |
 | `SCR-14` | CONSENSUS-CRITICAL | ExUnits has no total order; all limit checks are pointwise | SPEC_ONLY |
 | `SCR-15` | CONSENSUS-CRITICAL | totExUnits sums the redeemer-declared budgets, not measured usage; block total includes phase-2-invalid transactions | SPEC_ONLY |
+| `SCR-16` | CONSENSUS-CRITICAL | ExUnits fields are Natural on the wire but bounded by maxBound :: Int64 | SPEC_ONLY |
 | `SCR-17` | CONSENSUS-CRITICAL | txscriptfee rounds up on the sum, not per component | SPEC_ONLY |
 | `SCR-18` | CONSENSUS-CRITICAL | Alonzo PlutusV1 silently drops Byron inputs and Byron outputs from the context; every later era raises a translation error | SPEC_ONLY |
 | `SCR-19` | CONSENSUS-CRITICAL | PlutusV1/V2 in Babbage: reference inputs, inline datums and reference scripts are translation *failures*, with distinct error constructors | SPEC_ONLY |
@@ -815,9 +850,12 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `SCR-24` | CONSENSUS-CRITICAL | txInfoMint carries an explicit zero-lovelace entry | SPEC_ONLY |
 | `SCR-25` | CONSENSUS-CRITICAL | validityInterval → POSIX range: the upper bound is inclusive when there is no lower bound, in Alonzo and Babbage only | SPEC_ONLY |
 | `SCR-26` | CONSENSUS-CRITICAL | slot → POSIX time is truncate(seconds * 1000) on an exact rational, via epochInfoSlotToUTCTime | SPEC_ONLY |
-| `SCR-28` | CONSENSUS-CRITICAL | txInfoData and txInfoWdrl are ordered by ledger Ord, not by wire order | SPEC_ONLY |
+| `SCR-27` | CONSENSUS-CRITICAL | required signers appear in the context in key-hash byte order, and are also witness-required | SPEC_ONLY |
+| `SCR-28` | CONSENSUS-CRITICAL | txInfoData and txInfoWdrl are ordered by ledger Ord, not by wire order — and the withdrawal order differs between PlutusV1/V2 and PlutusV3 | SPEC_ONLY |
 | `SCR-29` | CONSENSUS-CRITICAL | PlutusV2/V3 txInfoRedeemers is built from all redeemers, and an unresolvable pointer fails the whole context | SPEC_ONLY |
+| `SCR-30` | CONSENSUS-CRITICAL | reference inputs are in the V2/V3 context but their *outputs* go through the V2 translator (Byron reference input ⇒ failure) | SPEC_ONLY |
 | `SCR-32` | CONSENSUS-CRITICAL | redeemer indices are indices into ledger-sorted collections, and the withdrawal order puts script credentials first — the opposite of the serialised address order | SPEC_ONLY |
+| `SCR-33` | CONSENSUS-CRITICAL | an out-of-range or unmatched redeemer pointer is ExtraRedeemers (phase 1), computed by *symmetric difference* | SPEC_ONLY |
 | `SCR-34` | CONSENSUS-CRITICAL | duplicate certificates get the index of their first occurrence — in Alonzo and Babbage only | SPEC_ONLY |
 | `SCR-36` | CONSENSUS-CRITICAL | a datum witness is required only for PlutusV1/V2 spending scripts; PlutusV3 needs none (CIP-69) and an inline datum satisfies the requirement | SPEC_ONLY |
 | `SCR-38` | CONSENSUS-CRITICAL | the datum handed to a spending script prefers the inline datum over a witness datum | SPEC_ONLY |
@@ -829,12 +867,21 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `SCR-48` | CONSENSUS-CRITICAL | Timelock time predicates are inclusive and are False when the transaction omits the corresponding bound | SPEC_ONLY |
 | `SCR-49` | CONSENSUS-CRITICAL | RequireMOf takes a signed Int; M <= 0 is vacuously true and M > n is false, with early exit | SPEC_ONLY |
 | `SCR-52` | CONSENSUS-CRITICAL | the language set is derived from the needed and provided Plutus scripts, which includes reference scripts | SPEC_ONLY |
+| `SCR-53` | CONSENSUS-CRITICAL | empty redeemer, datum and script sets cannot appear on the wire from decoder version 9 | SPEC_ONLY |
+| `SCR-54` | CONSENSUS-CRITICAL | duplicate redeemer keys collapse, last one wins — and the hashed bytes keep both | SPEC_ONLY |
+| `SCR-55` | CONSENSUS-CRITICAL | TxDats set-tag and duplicate handling changes twice — at PV9 and again at PV12 | SPEC_ONLY |
+| `SCR-56` | CONSENSUS-CRITICAL | the PV11 block-level reference-script accumulator adds outputs but never removes consumed inputs | SPEC_ONLY |
+| `SCR-57` | CONSENSUS-CRITICAL | two different EpochInfo objects govern slot → time, and only one of them is extended | SPEC_ONLY |
+| `SCR-58` | CONSENSUS-CRITICAL | the Redeemer record and the ExUnits pair both accept indefinite-length arrays | SPEC_ONLY |
+| `SCR-59` | CONSENSUS-CRITICAL | the Voting redeemer index follows Ord Voter — committee, then DRep, then stake pool | SPEC_ONLY |
+| `SCR-60` | CONSENSUS-CRITICAL | the Conway cost-model decoder still fails when Plutus rejects a known language's model | SPEC_ONLY |
+| `SCR-61` | CONSENSUS-CRITICAL | the block-level Plutus script cache is a deserialisation cache, never a source of provided scripts | SPEC_ONLY |
 | `SEL-01` | CONSENSUS-CRITICAL | The chain order is blockNo first, and only *then* the protocol tiebreaker | SPEC_ONLY |
 | `SEL-02` | CONSENSUS-CRITICAL | "Strictly better" — equal-preference chains never cause a switch | SPEC_ONLY |
 | `SEL-03` | CONSENSUS-CRITICAL | Ord SelectView is not the same relation as preferCandidate | SPEC_ONLY |
 | `SEL-04` | CONSENSUS-CRITICAL | The opcert-issue-number tiebreaker is armed only when *both* the slot and the issuer are identical | SPEC_ONLY |
 | `SEL-05` | CONSENSUS-CRITICAL | The VRF tiebreaker prefers the lower VRF output | SPEC_ONLY |
-| `SEL-06` | CONSENSUS-CRITICAL | RestrictedVRFTiebreaker 5 — the exact bound, and that it is symmetric and inclusive | SPEC_ONLY |
+| `SEL-06` | CONSENSUS-CRITICAL | RestrictedVRFTiebreaker 5 — the exact bound, and that it is symmetric and inclusive | [GROUND_TRUTH_PENDING](vectors/chainsel/SEL-06.json) |
 | `SEL-07` | CONSENSUS-CRITICAL | The restricted tiebreaker makes the chain order non-transitive — deliberately | SPEC_ONLY |
 | `SEL-08` | CONSENSUS-CRITICAL | There is no self-issued tiebreaker any more — but there used to be | SPEC_ONLY |
 | `SEL-09` | CONSENSUS-CRITICAL | TPraos and Praos tiebreak on different VRF values | SPEC_ONLY |
@@ -873,21 +920,18 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `STO-35` | CONSENSUS-CRITICAL | The k-based immutable-tip / volatile-suffix rule is block-*count*-based (AF.anchorNewest k) when Peras is inactive, but weight-based when Peras boosts are present | SPEC_ONLY |
 | `STO-36` | CONSENSUS-CRITICAL | ChainDB does not itself enforce any "block from the future" clock-skew tolerance — it's a caller precondition, with a known startup gap | SPEC_ONLY |
 | `STO-39` | CONSENSUS-CRITICAL | GetHeader reconstruction from a stored block: byte-range extraction via headerOffset/headerSize, then decoded through a NestedCtxt-dependent decoder — CBOR-in-CBOR only for multi-era (HFC) blocks, plain bytes otherwise | SPEC_ONLY |
-| `UTX-03` | CONSENSUS-CRITICAL | Multiple transitionRules are a disjunction; a success discards all other rules' failures | SPEC_ONLY |
 | `UTX-07` | CONSENSUS-CRITICAL | Shelley ttl is inclusive — ttl == currentSlot is valid (and the source comment is misleading) | SPEC_ONLY |
 | `UTX-08` | CONSENSUS-CRITICAL | Allegra+ ValidityInterval — inclusive lower bound, exclusive upper bound; SNothing is ±∞ | SPEC_ONLY |
 | `UTX-10` | CONSENSUS-CRITICAL | ValueNotConservedUTxO — the exact consumed/produced split, including the mint-sign convention | SPEC_ONLY |
 | `UTX-11` | CONSENSUS-CRITICAL | Key-deregistration refunds use the stored deposit, not the current keyDeposit pparam | SPEC_ONLY |
 | `UTX-12` | CONSENSUS-CRITICAL | Pool deposits — none for a re-registration, and none for a duplicate within one tx | SPEC_ONLY |
-| `UTX-13` | CONSENSUS-CRITICAL | Mary/Allegra OutputTooSmallUTxO uses pointwise (<), so any multi-asset output escapes the min-UTxO check | SPEC_ONLY |
 | `UTX-15` | CONSENSUS-CRITICAL | MaxTxSizeUTxO compares against a size that omits the IsValid flag (Alonzo+) | SPEC_ONLY |
 | `UTX-16` | CONSENSUS-CRITICAL | Min-fee formulas differ per era; Conway adds a tiered, exponentially growing reference-script fee | SPEC_ONLY |
-| `UTX-17` | CONSENSUS-CRITICAL | TooManyCollateralInputs is not checked at all in the Alonzo era | SPEC_ONLY |
 | `UTX-19` | CONSENSUS-CRITICAL | InsufficientCollateral uses balance × 100 >= fee × collateralPercentage (no division) | SPEC_ONLY |
 | `UTX-22` | CONSENSUS-CRITICAL | BabbageNonDisjointRefInputs is enforced only at protocol versions 9 and 10 | SPEC_ONLY |
 | `UTX-26` | CONSENSUS-CRITICAL | On IsValid False in Alonzo, the fee taken is the entire ada content of the collateral inputs | SPEC_ONLY |
 | `UTX-27` | CONSENSUS-CRITICAL | On IsValid False in Babbage+, the collateral return becomes a new UTxO entry at index \|outputs\| | SPEC_ONLY |
-| `UTX-28` | CONSENSUS-CRITICAL | IsValid False skips CERTS, GOV, the treasury-value check, the ref-script-size check and the treasury donation | SPEC_ONLY |
+| `UTX-28` | CONSENSUS-CRITICAL | IsValid False skips the certificate rule and the withdrawal check in every era from Alonzo on; Conway additionally skips GOV, the treasury-value check, the ref-script-size check and the donation | SPEC_ONLY |
 | `UTX-33` | CONSENSUS-CRITICAL | A bootstrap witness's key hash is blake2b-224(SHA3-256(prefix ‖ vkey ‖ chainCode ‖ raw attribute bytes)) | SPEC_ONLY |
 | `UTX-39` | CONSENSUS-CRITICAL | Redeemer indices for duplicate certificates use the index of the *first* occurrence | SPEC_ONLY |
 | `UTX-41` | CONSENSUS-CRITICAL | A withdrawal must be exactly the full account balance; 0 from a zero-balance registered account is valid | SPEC_ONLY |
@@ -905,15 +949,17 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `UTX-55` | CONSENSUS-CRITICAL | Dijkstra relaxes withdrawals from "drain exactly" to "≤ balance" (except in legacy mode), and adds a batch-wide cap | SPEC_ONLY |
 | `UTX-56` | CONSENSUS-CRITICAL | Dijkstra certificate refunds come from the certificate, not the ledger state | SPEC_ONLY |
 | `UTX-60` | CONSENSUS-CRITICAL | LEDGERS/LEDGER order — UTXOW receives the certificate state from before the certificates were applied | SPEC_ONLY |
-| `ADR-06` | VALIDITY | Strict pointer decoding (decodePtr, PV>=9) bounds Word32/Word16 by TOTAL VALUE, but still tolerates overlong (non-minimal) byte encodings up to the maximum group count — only a 4th/6th continuation byte is a hard failure | SPEC_ONLY |
-| `ADR-11` | VALIDITY | decompactAddr always uses the FULLY lenient decoder (True True) regardless of protocol version, and PANICS (Haskell error, uncatchable as a normal failure) if decoding somehow fails | SPEC_ONLY |
-| `ADR-13` | VALIDITY | Byron address outer CBOR wrapper requires tag(24), strictly, everywhere | SPEC_ONLY |
-| `ADR-14` | VALIDITY | Byron address CRC32 is verified unconditionally on every decode (no lenient skip) | SPEC_ONLY |
-| `ADR-19` | VALIDITY | Attribute-size limits differ by era/layer — Byron tx validation caps at <128 bytes (unknown attrs only); Shelley UTxO rule caps at >64 bytes (deriv-path + unknown attrs combined) — DO NOT conflate the two numbers | SPEC_ONLY |
+| `UTX-64` | CONSENSUS-CRITICAL | Conway pv 11 moves the DRep expiry updates out of CERTS along with the withdrawals | SPEC_ONLY |
+| `UTX-66` | CONSENSUS-CRITICAL | A phase-2-invalid transaction also skips the withdrawal check, from Alonzo on | SPEC_ONLY |
+| `UTX-68` | CONSENSUS-CRITICAL | Dijkstra SUBUTXO repeats the empty-input and both bad-input checks per sub-transaction | SPEC_ONLY |
+| `UTX-72` | CONSENSUS-CRITICAL | OutsideValidityIntervalUTxO has no test — and the upper bound is exclusive | SPEC_ONLY |
+| `UTX-74` | CONSENSUS-CRITICAL | MaxTxSizeUTxO has no test — and the size it compares is not the wire size | SPEC_ONLY |
+| `UTX-79` | CONSENSUS-CRITICAL | OutputTooBigUTxO is covered only by the legacy Mary example — and its shape changed twice | SPEC_ONLY |
+| `UTX-83` | CONSENSUS-CRITICAL | ValueNotConservedUTxO with a Conway treasuryDonation is covered only in Dijkstra | SPEC_ONLY |
+| `UTX-84` | CONSENSUS-CRITICAL | Dijkstra RefundIncorrectDELEG across sub-transactions is pending (xit) | SPEC_ONLY |
+| `ADR-16` | VALIDITY | The CBOR encoding of NetworkMagic INSIDE an address attribute differs from standalone NetworkMagic encoding | SPEC_ONLY |
 | `ADR-21` | VALIDITY | AddrType/AddrSpendingData decode canonically and reject unknown tags; tag 1 ("script") is reserved-but-dead | SPEC_ONLY |
 | `ADR-29` | VALIDITY | AnchorDataHash hashes arbitrary off-chain fetched content, not ledger CBOR — decode path also PV-gated | SPEC_ONLY |
-| `ADR-30` | VALIDITY | PoolMetadataHash size is UNVALIDATED before protocol version 4.0, capped at 32 bytes only from PV > 4.0 onward | SPEC_ONLY |
-| `ADR-42` | VALIDITY | Separate, OPTIONAL TxBody-level network-id field (WrongNetworkInTxBody) — Alonzo era onward only, defaults to "always passes" when absent | SPEC_ONLY |
 | `CBOR-08` | VALIDITY | Shelley ttl (key 3) is mandatory and always written, default SlotNo maxBound | SPEC_ONLY |
 | `CBOR-09` | VALIDITY | Encoder omits empty collections; only Conway+ decoders reject an explicitly-empty field | SPEC_ONLY |
 | `CBOR-10` | VALIDITY | Conway/Dijkstra key 22 (treasury donation) — encoder omits 0, decoder rejects 0 | SPEC_ONLY |
@@ -1033,6 +1079,7 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `PRA-38` | VALIDITY | Praos has no overlay schedule at all, and d is hard-wired to 0 from Babbage | SPEC_ONLY |
 | `PRA-39` | VALIDITY | Ledger-view forecast range is at+1 … at+stabilityWindow (exclusive upper bound at+1+W), and it always uses 3k/f | SPEC_ONLY |
 | `PRA-45` | VALIDITY | isNewEpoch uses EpochNo 0 as the reference at Origin | SPEC_ONLY |
+| `PRA-51` | VALIDITY | On an f = 1 network the PoolDistr domain becomes validity-relevant, because the leader check no longer looks at stake | SPEC_ONLY |
 | `RWD-18` | VALIDITY | poolRelativePledge uses raw % while its neighbours use the zero-guarded %? | SPEC_ONLY |
 | `RWD-26` | VALIDITY | A Ptr's slot component is truncated to 32 bits when the pointer is created | SPEC_ONLY |
 | `RWD-35` | VALIDITY | Retirement epoch must satisfy currentEpoch < e <= currentEpoch + eMax (both bounds strict/inclusive as written) | SPEC_ONLY |
@@ -1041,10 +1088,6 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `RWD-42` | VALIDITY | MIR certificates have a hard slot deadline of ONE stability window before the next epoch | SPEC_ONLY |
 | `RWD-49` | VALIDITY | ssTotalActiveStake is clamped to a minimum of 1 lovelace, and the empty snapshot uses that clamp | SPEC_ONLY |
 | `SCR-13` | VALIDITY | per-language parameter counts and the language-availability gate | SPEC_ONLY |
-| `SCR-16` | VALIDITY | ExUnits fields are Natural on the wire but bounded by maxBound :: Int64 | SPEC_ONLY |
-| `SCR-27` | VALIDITY | required signers appear in the context in key-hash byte order, and are also witness-required | SPEC_ONLY |
-| `SCR-30` | VALIDITY | reference inputs are in the V2/V3 context but their *outputs* go through the V2 translator (Byron reference input ⇒ failure) | SPEC_ONLY |
-| `SCR-33` | VALIDITY | an out-of-range or unmatched redeemer pointer is ExtraRedeemers (phase 1), computed by *symmetric difference* | SPEC_ONLY |
 | `SCR-37` | VALIDITY | the set of allowed supplemental datums widened in Babbage to include reference inputs and the collateral-return output | SPEC_ONLY |
 | `SCR-40` | VALIDITY | a script supplied both as a reference script and as a witness is an ExtraneousScriptWitnessesUTXOW failure | SPEC_ONLY |
 | `SCR-44` | VALIDITY | the "collateral must be ada-only" check is relaxed in Babbage and its failure order differs from Alonzo | SPEC_ONLY |
@@ -1088,7 +1131,7 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `STO-38` | VALIDITY | Iterator streaming switches between VolatileDB and ImmutableDB, with a "no-progress" rule to avoid infinite switch-thrashing, reporting IteratorBlockGCed only when truly stuck | SPEC_ONLY |
 | `UTX-04` | VALIDITY | whenFailureFree gating means Plutus scripts are not run when an earlier UTXOS predicate failed | SPEC_ONLY |
 | `UTX-09` | VALIDITY | InputSetEmptyUTxO is never relaxed — Conway and Dijkstra both keep it | SPEC_ONLY |
-| `UTX-14` | VALIDITY | OutputBootAddrAttrsTooBig measures only the derivation path + *unknown* attributes, and the bound is > 64 | SPEC_ONLY |
+| `UTX-14` | VALIDITY | OutputBootAddrAttrsTooBig measures only the derivation path + *unknown* attributes, the bound is > 64, and only Shelley reports that constructor | SPEC_ONLY |
 | `UTX-18` | VALIDITY | The whole collateral block is skipped when the redeemer map is empty | SPEC_ONLY |
 | `UTX-20` | VALIDITY | Babbage collateral may hold multi-assets iff the collateral return absorbs them | SPEC_ONLY |
 | `UTX-21` | VALIDITY | IncorrectTotalCollateralField compares against the net balance including the return | SPEC_ONLY |
@@ -1105,8 +1148,21 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `UTX-47` | VALIDITY | Shelley genesis delegation checks the delegate and VRF hashes against current and future delegations, excluding the same genesis key | SPEC_ONLY |
 | `UTX-49` | VALIDITY | Ptr construction truncates the slot to Word32, and the *lenient* decoder clamps out-of-range pointers to (0,0,0) | SPEC_ONLY |
 | `UTX-57` | VALIDITY | Dijkstra — other confirmed rule changes relative to Conway | SPEC_ONLY |
+| `UTX-65` | VALIDITY | The three address-decoding regimes key on the CBOR decoder version, not the live protocol version | SPEC_ONLY |
+| `UTX-69` | VALIDITY | From Conway on, a duplicate certificate makes the transaction undecodable — it is not a rule failure | SPEC_ONLY |
+| `UTX-70` | VALIDITY | InvalidMetadata checks only the Plutus scripts in the auxiliary data — native scripts pass unconditionally | SPEC_ONLY |
+| `UTX-71` | VALIDITY | OutputBootAddrAttrsTooBig has no test in the entire repository | SPEC_ONLY |
+| `UTX-73` | VALIDITY | TooManyCollateralInputs has no test | SPEC_ONLY |
+| `UTX-75` | VALIDITY | CollateralContainsNonADA has no test, and its reported value is chosen three ways | SPEC_ONLY |
+| `UTX-76` | VALIDITY | OutsideForecast has no test, and depends on a *linearly extended* epoch info | SPEC_ONLY |
+| `UTX-77` | VALIDITY | ScriptsNotPaidUTxO and NoCollateralInputs have no test | SPEC_ONLY |
+| `UTX-78` | VALIDITY | WrongNetworkWithdrawal and WrongNetwork (outputs) have no test before Dijkstra | SPEC_ONLY |
+| `UTX-80` | VALIDITY | The Shelley genesis-delegation and MIR-timing failures have only a trace property | SPEC_ONLY |
+| `UTX-81` | VALIDITY | StakeKeyHasNonZeroAccountBalanceDELEG has no test, and its position in the check order is untested | SPEC_ONLY |
+| `UTX-82` | VALIDITY | ShelleyWithdrawalsMissingAccounts has no test | SPEC_ONLY |
+| `UTX-85` | VALIDITY | ConwayTreasuryValueMismatch is not asserted by any test | SPEC_ONLY |
+| `ADR-11` | INTEROP | decompactAddr always uses the FULLY lenient decoder (True True) regardless of protocol version, and PANICS (Haskell error, uncatchable as a normal failure) if decoding somehow fails | SPEC_ONLY |
 | `ADR-12` | INTEROP | Concrete Shelley address golden test vectors (ground truth for header byte + payload layout, real key material) | SPEC_ONLY |
-| `ADR-16` | INTEROP | The CBOR encoding of NetworkMagic INSIDE an address attribute differs from standalone NetworkMagic encoding | SPEC_ONLY |
 | `ADR-20` | INTEROP | Byron address golden test vector, fully decoded (ground truth for CBOR shape + hash + CRC) | SPEC_ONLY |
 | `ADR-23` | INTEROP | Full hash-type inventory, with one inconsistency (VRF key hash uses HASH not ADDRHASH) and one non-typed exception (PoolMetadataHash) | SPEC_ONLY |
 | `ADR-32` | INTEROP | MemoBytes Eq/Ord compare BOTH cached bytes AND decoded value — a structural-equality trap distinct from the hashing trap | SPEC_ONLY |
@@ -1173,7 +1229,7 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `NET-11` | INTEROP | Version negotiation is "greatest common key", and the *client* also validates the server's choice | SPEC_ONLY |
 | `NET-12` | INTEROP | Handshake message tags: Propose=0(len2), Accept=1(len3), Refuse=2(len2), QueryReply=3(len2) | SPEC_ONLY |
 | `NET-13` | INTEROP | versionTable must be a definite-length map with strictly ascending keys; unknown keys are skipped silently | SPEC_ONLY |
-| `NET-14` | INTEROP | Handshake byte limit 5760, time limit 10 s per state, and the whole MsgProposeVersions must fit one message | SPEC_ONLY |
+| `NET-14` | INTEROP | Handshake byte limit 5760 on both suites; the 10 s per-state time limit is NtN only | SPEC_ONLY |
 | `NET-15` | INTEROP | Query mode: set query=true, get MsgQueryReply, and the connection is then torn down after 20 s | SPEC_ONLY |
 | `NET-16` | INTEROP | Refusal reasons: 0=VersionMismatch(list), 1=HandshakeDecodeError, 2=Refused | SPEC_ONLY |
 | `NET-18` | INTEROP | Responder mini-protocols are StartOnDemand; keep-alive is StartOnDemandAny | SPEC_ONLY |
@@ -1199,10 +1255,12 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `NET-46` | INTEROP | MsgRollForward is legal from both StNext sub-states, MsgAwaitReply from only one | SPEC_ONLY |
 | `NET-47` | INTEROP | Connection lifecycle timeouts you must respect: 60 s TIME-WAIT, 5 s protocol-idle (2 s local) | SPEC_ONLY |
 | `NET-48` | INTEROP | MsgReplyVersions (simultaneous open) makes *both* sides choose, and a refusal there is silent | SPEC_ONLY |
-| `PRA-13` | INTEROP | seedEta / seedL constants (and their derivation mkNonceFromNumber) | SPEC_ONLY |
 | `PRA-35` | INTEROP | Validation order differs between TPraos and Praos — the error a peer sees is not the same | SPEC_ONLY |
 | `PRA-41` | INTEROP | verifyHeaderIntegrity is a weaker check than header validation — it must not be used as validation | SPEC_ONLY |
 | `PRA-43` | INTEROP | PraosState and TPraosState CBOR layouts (needed for chain-dep-state snapshots) | SPEC_ONLY |
+| `PRA-49` | INTEROP | An unknown opcert issuer is an *accumulating* failure in TPraos and a *throwing* one in Praos | SPEC_ONLY |
+| `PRA-50` | INTEROP | praosStatePreviousEpochNonce is a Praos-only state field that never feeds the epoch nonce | SPEC_ONLY |
+| `RWD-02` | INTEROP | Ord Reward ignores the amount, so a Set Reward deduplicates by (type, pool) and set-union silently drops entries | SPEC_ONLY |
 | `RWD-15` | INTEROP | Script-hash staking credentials earned no member rewards before protocol version 5 (switch since deleted) | SPEC_ONLY |
 | `RWD-29` | INTEROP | The pulse schedule does not affect the result, but neverpulsed changes the emitted events | SPEC_ONLY |
 | `RWD-32` | INTEROP | blocksMade is keyed by the raw block-issuer key coerced to a pool hash — genesis delegates land in the same map | SPEC_ONLY |
@@ -1212,6 +1270,7 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `SCR-07` | INTEROP | the "hash mismatch" predicate failure changes constructor at PV11 | SPEC_ONLY |
 | `SCR-35` | INTEROP | PlutusPurpose CBOR group tags are fixed and shared between the redeemer key and the failure encodings | SPEC_ONLY |
 | `SCR-47` | INTEROP | the IsValid field is optional in the transaction CBOR (3- or 4-element record), and excluded from the size computation | SPEC_ONLY |
+| `SCR-62` | INTEROP | Conway renumbers every UTXOW predicate failure, and flattens the Alonzo/Babbage nesting | SPEC_ONLY |
 | `SEL-25` | INTEROP | AnnTip is (slotNo, blockNo, tipInfo) in memory but [slotNo, hash, blockNo] on the wire | SPEC_ONLY |
 | `SEL-32` | INTEROP | safeFromTip values, and safeBeforeEpoch no longer exists (but its CBOR does) | SPEC_ONLY |
 | `SEL-34` | INTEROP | Summary decoding truncates to the number of eras the client knows about | SPEC_ONLY |
@@ -1230,11 +1289,13 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `UTX-02` | INTEROP | The predicate-failure list is in reverse execution order, and sub-rule failures are re-reversed | SPEC_ONLY |
 | `UTX-05` | INTEROP | Mempool re-application skips every runTestOnSignal ("static") check | SPEC_ONLY |
 | `UTX-06` | INTEROP | Shelley UTXO check order — a tx with several defects fails for a *specific* reason set | SPEC_ONLY |
+| `UTX-13` | INTEROP | Mary/Allegra OutputTooSmallUTxO uses pointwise (<) in the current source, so any multi-asset output escapes the min-UTxO check — but mainnet's Mary ran the strict form | SPEC_ONLY |
+| `UTX-17` | INTEROP | TooManyCollateralInputs is absent from the *current* Alonzo rule — but it was enforced for the whole of mainnet's Alonzo era | SPEC_ONLY |
 | `UTX-29` | INTEROP | Alonzo runs PPUP after script evaluation; Babbage+ runs it before | SPEC_ONLY |
 | `UTX-30` | INTEROP | Alonzo filters BadTranslation out of CollectErrors; Babbage+ does not | SPEC_ONLY |
 | `UTX-38` | INTEROP | PPViewHashesDontMatch becomes ScriptIntegrityHashMismatch at Conway pv 11 | SPEC_ONLY |
-| `UTX-58` | INTEROP | shelleyToAllegraUtxoPredFailure maps OutputBootAddrAttrsTooBig to OutputTooBigUTxO — looks like a bug | SPEC_ONLY |
-| `ADR-45` | COSMETIC | Byron CDDL, by contrast, IS fully structural — address = [ #6.24(bytes .cbor ([addressid, addrattr, addrtype])), u64 ] | SPEC_ONLY |
+| `UTX-61` | INTEROP | Native-script validation is static in Alonzo and non-static from Babbage | SPEC_ONLY |
+| `UTX-62` | INTEROP | Dijkstra's own checks are split between static and non-static | SPEC_ONLY |
 | `ADR-47` | COSMETIC | Credential CBOR encoding is explicitly documented as UNVERSIONED (needed for node-to-client compat) — with a PV-12 internal decoder-combinator swap that appears wire-format-preserving | SPEC_ONLY |
 | `CBOR-50` | COSMETIC | decodeVector chunks allocation to avoid a length-driven DoS | SPEC_ONLY |
 | `CBOR-57` | COSMETIC | UTCTime is a 3-element [year, dayOfYear, picoseconds] record | SPEC_ONLY |
@@ -1254,12 +1315,18 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `MEM-33` | COSMETIC | TxSizeInBytes does not exist in this codebase — the abstraction is TxMeasure/ByteSize32/TxMeasurePhase{1,2}Metrics | SPEC_ONLY |
 | `NET-45` | COSMETIC | PeerSharing and LocalStateQuery decoders ignore the outer list length; most others do not | SPEC_ONLY |
 | `PRA-40` | COSMETIC | praosCheckCanForge only checks the start period, never the end | SPEC_ONLY |
+| `PRA-52` | COSMETIC | checkLeaderNatValue has a degenerate certNat == certNatMax branch that does not use fromRational | SPEC_ONLY |
 | `SCR-31` | COSMETIC | TxInfo is memoised per language per transaction, but the *script purpose* is per script | SPEC_ONLY |
 | `STO-15` | COSMETIC | VolatileDB blob file naming: blocks-<N>.dat, unpadded decimal (unlike ImmutableDB's zero-padded chunk naming) | SPEC_ONLY |
 | `STO-19` | COSMETIC | maxBlocksPerFile/"file is full" is counted by the number of *unique block hashes*, not by write count or byte size | SPEC_ONLY |
 | `STO-30` | COSMETIC | Suffixed ("named") snapshots are permanent — exempt from both interval-based trimming and automatic deletion on load failure | SPEC_ONLY |
 | `STO-40` | COSMETIC | Storage-layer Tip/Point/WithOrigin are mostly *not* on-disk-serialized structures — only one legacy CBOR encoding of WithOrigin (RealPoint blk) exists within Storage/**, in the old ledger-snapshot format | SPEC_ONLY |
+| `UTX-03` | COSMETIC | Multiple transitionRules are a disjunction; a success discards all other rules' failures | SPEC_ONLY |
 | `UTX-59` | COSMETIC | The UTXO rule's assertions are compiled out by default and must not be treated as validation | SPEC_ONLY |
+| `UTX-63` | COSMETIC | whenFailureFree is also used outside UTXOS — the Conway/Dijkstra MEMPOOL rule uses it | SPEC_ONLY |
+| `UTX-67` | COSMETIC | Dijkstra's eraMaxLanguage is PlutusV3 even though DijkstraPlutusV4 exists | SPEC_ONLY |
+| `ADR-38` | REFUTED | KES base-case period bound check uses Haskell assert, which GHC strips in optimized builds — reference implementation may not actually enforce t < totalPeriodsKES at runtime in production | SPEC_ONLY |
+| `ADR-45` | REFUTED | Byron CDDL, by contrast, IS fully structural — address = [ #6.24(bytes .cbor ([addressid, addrattr, addrtype])), u64 ] | SPEC_ONLY |
 | `CBOR-03` | REFUTED | Folded into CBOR-01 and CBOR-02 | SPEC_ONLY |
 | `CBOR-45` | REFUTED | REFUTED — decodeAnnSet does NOT decode witness-set scripts; it has no wire-type users at all | SPEC_ONLY |
 | `CBOR-73` | REFUTED | Folded into CBOR-32 | SPEC_ONLY |
@@ -1268,3 +1335,4 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `GOV-04` | REFUTED | Folded into GOV-02 | SPEC_ONLY |
 | `GOV-11` | REFUTED | Folded into GOV-12 | SPEC_ONLY |
 | `GOV-22` | REFUTED | DISPROVED — "a vote cast in the final legal epoch can never be counted" | SPEC_ONLY |
+| `UTX-58` | REFUTED | Folded into UTX-14 | SPEC_ONLY |
