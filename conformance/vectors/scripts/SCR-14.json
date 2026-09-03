@@ -1,0 +1,100 @@
+{
+  "id": "SCR-14",
+  "title": "ExUnits has no total order; all limit checks are pointwise",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/ExUnits.hs:148-152 (pointWiseExUnits f a b = mem-and-steps conjunction; the comment states the Ord instance is deliberately absent). Uses: eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:472-476 (maxTxExUnits) and eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Bbody.hs:167-176 (maxBlockExUnits).",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The predicate is a two-field conjunction read directly from ExUnits.hs:148-152; the verdicts below follow arithmetically but were not produced by running the rule. Confirm by submitting the transaction through the Alonzo UTXO rule and asserting ExUnitsTooBigUTxO.",
+  "cases": [
+    {
+      "name": "mem-over-steps-far-under",
+      "given": {
+        "maxTxExUnits": {
+          "mem": 14000000,
+          "steps": 10000000000
+        },
+        "txTotal": {
+          "mem": 14000001,
+          "steps": 1
+        }
+      },
+      "expect": {
+        "verdict": "ExUnitsTooBigUTxO",
+        "ifComparedBySum": "accepted — 14000002 is far below 10014000000",
+        "ifComparedLexicographically": "rejected, by luck"
+      },
+      "discriminates": "Comparing mem + steps, the single most tempting simplification since the two are then one number. It accepts this transaction. Steps and mem are different units and the ledger never adds them."
+    },
+    {
+      "name": "steps-over-mem-far-under",
+      "given": {
+        "maxTxExUnits": {
+          "mem": 14000000,
+          "steps": 10000000000
+        },
+        "txTotal": {
+          "mem": 1,
+          "steps": 10000000001
+        }
+      },
+      "expect": {
+        "verdict": "ExUnitsTooBigUTxO",
+        "ifComparedLexicographically": "accepted — mem 1 < 14000000 decides it",
+        "ifComparedBySum": "rejected, by luck"
+      },
+      "discriminates": "The mirror case. Lexicographic comparison (mem first, then steps) — which is exactly what OrdExUnits does, and OrdExUnits exists in the codebase, so it is easy to reach for — accepts this one. The two cases together admit only the pointwise rule."
+    },
+    {
+      "name": "the-boundary-is-inclusive",
+      "given": {
+        "maxTxExUnits": {
+          "mem": 14000000,
+          "steps": 10000000000
+        },
+        "txTotal": {
+          "mem": 14000000,
+          "steps": 10000000000
+        }
+      },
+      "expect": {
+        "verdict": "accepted",
+        "predicate": "pointWiseExUnits (<=)"
+      },
+      "discriminates": "Strict < in either component rejects a transaction that exactly saturates the limit."
+    },
+    {
+      "name": "ordexunits-is-not-the-validation-semantics",
+      "given": {
+        "note": "OrdExUnits exists only so predicate failures can derive Ord; it compares mem then steps"
+      },
+      "expect": {
+        "usedForLimitChecks": false
+      },
+      "discriminates": "Recorded because a reimplementer who finds an Ord instance in the source will reasonably assume it is the comparison the rules use. It is not, and case 2 shows the difference."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

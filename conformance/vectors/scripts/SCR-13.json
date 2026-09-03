@@ -1,0 +1,135 @@
+{
+  "id": "SCR-13",
+  "title": "Per-language parameter counts and the language-availability gate — two different gates, not one",
+  "domain": "scripts",
+  "severity": "VALIDITY",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "Gate 1 (auxiliary data) is per DECODER VERSION: aux-data key 2 = V1 from 5, key 3 = V2 from 7, key 4 = V3 from 9, key 5 = V4 from 12. Gate 2 (witness set and standalone [tag, bytes] scripts) is per ERA: Alonzo V1, Babbage V1-V2, Conway V1-V3.",
+    "plutusVersion": "plutus-ledger-api 1.67.0.0 for the 166/175/251 initial counts."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "Counts: cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/CostModels.hs:233-241. guardPlutus and its ONLY two call sites: libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Language.hs:643-651, eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxAuxData.hs:284 and :296-299. Witness-set path: eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:636-648 (keys 3/6/7) -> alonzoPlutusScriptDecoder :733-742 -> mkPlutusScript eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Scripts.hs:695-702; eraUnsupportedLanguage per era at Alonzo/Scripts.hs:610-613, Babbage/Scripts.hs:65-69, Conway/Scripts.hs:100-105. Standalone [tag, bytes]: Alonzo/Scripts.hs:723-726, :738-742, :751-756.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The witness-set decoder keys 3/6/7 were read directly (they take plain arrays of raw byte strings, one key per language, and never consult the decoder version); guardPlutus's two call sites were confirmed by grep to be aux-data only. The decode verdicts have not been executed. Confirm by decoding each byte shape at the stated era and version.",
+  "cases": [
+    {
+      "name": "babbage-witness-set-key-7-fails-by-era-at-both-pv7-and-pv8",
+      "given": {
+        "era": "babbage",
+        "protocolVersions": [
+          7,
+          8
+        ],
+        "witnessSetKey": 7,
+        "meaning": "PlutusV3 scripts"
+      },
+      "expect": {
+        "result": "the WHOLE witness set fails to decode",
+        "mechanism": "mkPlutusScript / eraUnsupportedLanguage — an era-based message",
+        "sameAtBothProtocolVersions": true
+      },
+      "discriminates": "Assuming one uniform 'language available from protocol version N' gate. The witness-set gate never looks at the decoder version, so PV8 (the last Babbage version, one below PlutusV3's decoder version 9) behaves exactly like PV7. An implementation that gates witness scripts on the decoder version would accept this at PV8 if it ever ran Babbage at a version >= 9, and would report the wrong message at PV7."
+    },
+    {
+      "name": "babbage-aux-data-key-4-fails-by-decoder-version",
+      "given": {
+        "era": "babbage",
+        "decoderVersion": 8,
+        "auxDataKey": 4,
+        "meaning": "PlutusV3 scripts in auxiliary data"
+      },
+      "expect": {
+        "error": "PlutusV3 is not supported until Version 9 major protocol version",
+        "mechanism": "guardPlutus"
+      },
+      "discriminates": "The other gate, with a different mechanism and a different message. `Version 9` is printed by the derived Show Version instance. An implementation that reports the era-based message here, or the guardPlutus message for the witness-set case, mislabels the failure a node-to-client consumer sees."
+    },
+    {
+      "name": "the-tag-in-a-standalone-script-is-offset-by-one",
+      "given": {
+        "encoding": "[tag, bytes] — the AlonzoScript encoding used for reference scripts and aux-data entries"
+      },
+      "expect": {
+        "tags": {
+          "0": "native",
+          "1": "PlutusV1",
+          "2": "PlutusV2",
+          "3": "PlutusV3",
+          "4": "PlutusV4"
+        },
+        "example": "[2, h'…'] is a PlutusV2 script",
+        "contrastWithLanguageEnum": {
+          "PlutusV1": 0,
+          "PlutusV2": 1,
+          "PlutusV3": 2,
+          "PlutusV4": 3
+        }
+      },
+      "discriminates": "Reading the [tag, bytes] tag as a Language ordinal. It is offset by one because tag 0 is the native script, so every language is read one too high — [2, …] becomes PlutusV3 instead of PlutusV2. That misreads the script's language, hence its prefix tag, hence its hash (SCR-50), so the script never resolves."
+    },
+    {
+      "name": "a-plutusv3-standalone-script-in-babbage-fails-the-era-gate",
+      "given": {
+        "era": "babbage",
+        "referenceScriptField": "[3, h'…']"
+      },
+      "expect": {
+        "result": "decode failure via mkPlutusScript / eraUnsupportedLanguage"
+      },
+      "discriminates": "Pairs with the previous case: [2, …] must succeed in Babbage and [3, …] must fail. An implementation with the off-by-one gets both verdicts wrong in the same direction and may look self-consistent."
+    },
+    {
+      "name": "witness-set-plutus-scripts-are-raw-byte-strings-not-tagged-pairs",
+      "given": {
+        "witnessSetKeys": {
+          "3": "PlutusV1",
+          "6": "PlutusV2",
+          "7": "PlutusV3"
+        }
+      },
+      "expect": {
+        "shape": "each key holds a plain array of raw byte strings — the language comes from the KEY, not from a tag inside the value"
+      },
+      "discriminates": "Reusing the [tag, bytes] decoder for the witness set. The two encodings are genuinely different and only the standalone one is self-describing."
+    },
+    {
+      "name": "initial-parameter-counts-are-not-a-validation-rule-in-conway",
+      "given": {
+        "costModelInitParamCount": {
+          "PlutusV1": 166,
+          "PlutusV2": 175,
+          "PlutusV3": 251,
+          "PlutusV4": 251
+        }
+      },
+      "expect": {
+        "usedBy": [
+          "genesis parsing",
+          "the pre-decoder-version-9 cost-model decoder"
+        ],
+        "notUsedBy": "on-chain cost-model length validation from PV9 (SCR-10, SCR-11)"
+      },
+      "discriminates": "Hard-coding 166/175/251 as a validation rule in Conway rejects legal pparams updates. The counts are also provisional for PlutusV4 and track the linked Plutus release."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

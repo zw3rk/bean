@@ -1,0 +1,120 @@
+{
+  "id": "UTX-42",
+  "title": "Withdrawals are validated and drained before the certificates, against the pre-CERTS account state",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway"],
+    "protocolVersions": [2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+    "note": "Where the drain LIVES moves twice across these eras; that it happens BEFORE any certificate never changes."
+  },
+  "behaviour": {
+    "shelleyThroughBabbage": "LEDGER runs testIncompleteAndMissingWithdrawals first, then hands DELEGS a certState whose accounts have already been drained: `certState & certDStateL . accountsL %~ drainAccounts withdrawals`",
+    "conwayPv9And10": "the same two steps happen inside the CERTS BASE CASE — the Empty branch of the right-fold recursion. Because the recursion evaluates the prefix before the last certificate (UTX-44), the base case runs before EVERY certificate.",
+    "conwayPv11": "moved back up into LEDGER under hardforkConwayMoveWithdrawalsAndDRepChecksToLedgerRule, and the failure split into ConwayWithdrawalsMissingAccounts / ConwayIncompleteWithdrawals instead of the merged WithdrawalsNotInRewardsCERTS. The two DRep-expiry updates moved with it (UTX-64).",
+    "drainSemantics": "drainAccounts ZEROES the balance; it does not subtract. Dijkstra changes this to applyWithdrawals, which subtracts (UTX-55).",
+    "consequence": "withdraw-and-then-deregister in one transaction is valid in every era",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Certs.hs:231-250 and cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs:398-408"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/LedgerSpec.hs:134 — `disableInConformanceIt \"Withdraw and unregister staking credential in the same transaction\"`. Note it is a disableInConformanceIt, so a plain `it` grep misses it AND the conformance run skips it: the behaviour is asserted by the ledger's own test suite but not checked by the conformance harness.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Withdraw and unregister\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "Case 1 is that test's shape. Cases 2-5 are derived from the two cited rule sites and are asserted by no test."
+  },
+  "cases": [
+    {
+      "name": "withdraw-and-deregister-in-one-transaction",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "accounts": { "c": "registered, balance Coin 10, stored deposit Coin 2000000" },
+        "tx": {
+          "withdrawals": { "AccountAddress <net> (AccountId c) -> Coin 10": true },
+          "certs": ["UnRegDepositTxCert c (Coin 2000000)"]
+        }
+      },
+      "expect": {
+        "verdict": "accept",
+        "postState": {
+          "account": "removed",
+          "consumed": "includes Coin 10 (withdrawal) + Coin 2000000 (refund)",
+          "depositPot": "decreases by 2000000"
+        },
+        "notExpected": ["StakeKeyHasNonZeroAccountBalanceDELEG"]
+      },
+      "discriminates": "The most common wallet 'close my account' shape. If the certificates ran first, the account would be gone by the time the withdrawal is validated and it would be classified as MISSING; if the withdrawal were validated first but drained after, the deregistration would see balance 10 and fail with StakeKeyHasNonZeroAccountBalanceDELEG (UTX-81). Both orderings are natural and both break this transaction."
+    },
+    {
+      "name": "the-reverse-order-in-the-certificate-list-makes-no-difference",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "accounts": { "c": "registered, balance Coin 10, stored deposit Coin 2000000" },
+        "tx": {
+          "withdrawals": { "AccountAddress <net> (AccountId c) -> Coin 10": true },
+          "certs": ["a DelegTxCert for c", "UnRegDepositTxCert c (Coin 2000000)"]
+        }
+      },
+      "expect": { "verdict": "accept" },
+      "discriminates": "The drain is not interleaved with the certificates — it happens once, before all of them, in the CERTS base case. An implementation that drains lazily 'when the withdrawal is needed', or that applies withdrawals between certificates, gets a different intermediate state for the first certificate.",
+      "groundTruth": "DERIVED from the position of the drain in the Empty branch at Certs.hs:231-250."
+    },
+    {
+      "name": "the-withdrawal-is-validated-against-the-pre-certificate-balance",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "accounts": { "c": "registered, balance Coin 10" },
+        "tx": {
+          "withdrawals": { "AccountAddress <net> (AccountId c) -> Coin 10": true },
+          "certs": ["a certificate that would, if applied first, change c's balance"]
+        }
+      },
+      "expect": {
+        "verdict": "accept",
+        "note": "the expected amount is 10, the balance BEFORE any certificate ran"
+      },
+      "discriminates": "Fixes which balance the exact-drain rule of UTX-41 compares against. An implementation that validates withdrawals after the certificates compares against a balance the transaction author could not have known when signing.",
+      "groundTruth": "DERIVED."
+    },
+    {
+      "name": "deregistering-without-withdrawing-is-rejected",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "accounts": { "c": "registered, balance Coin 10, stored deposit Coin 2000000" },
+        "tx": { "withdrawals": {}, "certs": ["UnRegDepositTxCert c (Coin 2000000)"] }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "StakeKeyHasNonZeroAccountBalanceDELEG",
+        "value": "StakeKeyHasNonZeroAccountBalanceDELEG (Coin 10)"
+      },
+      "discriminates": "The control that makes case 1 meaningful: without the withdrawal the same certificate fails, so case 1's success really is caused by the ordering and not by the balance check being absent. An implementation that never enforces the zero-balance rule passes case 1 for the wrong reason and fails here."
+    },
+    {
+      "name": "the-drain-moves-rules-at-pv-11-but-keeps-its-position",
+      "given": {
+        "era": "conway",
+        "tx": "the transaction of case 1",
+        "protocolVersions": [9, 10, 11]
+      },
+      "expect": {
+        "verdictAtAllThree": "accept",
+        "whereTheDrainHappens": {
+          "pv9": "CERTS base case",
+          "pv10": "CERTS base case",
+          "pv11": "LEDGER, before the CERTS sub-transition is entered"
+        },
+        "observableDifference": "none for THIS transaction; the difference is visible only in the failure constructor for a WRONG withdrawal (UTX-41) and in when the DRep expiry updates run (UTX-64)"
+      },
+      "discriminates": "Deliberately a non-discriminator for the accept path, and that is the point: the move at pv 11 must NOT change the outcome of a valid transaction. An implementation that ports the pv-11 move by relocating the drain to AFTER the certificate rule — which is where 'in LEDGER' could be read as meaning — turns case 1 into a failure at pv 11 only. Pair with UTX-64, which is the same gate and where the move IS observable.",
+      "groundTruth": "DERIVED from the hardforkConwayMoveWithdrawalsAndDRepChecksToLedgerRule branch at Ledger.hs:398-408."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Case 1 is backed by LedgerSpec.hs:134, but that test is a disableInConformanceIt and is therefore excluded from the conformance run — worth pinning independently for that reason alone. Cases 2-5 are read off Certs.hs:231-250 and Ledger.hs:398-408 and are asserted by no test. Confirm by applying the Conway LEDGER rule to the five transactions at pv 9, 10 and 11 and comparing the resulting account map as well as the verdict."
+}

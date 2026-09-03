@@ -38,9 +38,9 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 
 | Status | Count |
 |---|---:|
-| GROUND_TRUTH_PENDING | 62 |
-| SPEC_ONLY | 659 |
-| VERIFIED | 93 |
+| GROUND_TRUTH_PENDING | 68 |
+| SPEC_ONLY | 652 |
+| VERIFIED | 94 |
 
 See `VECTORS.md` for what each status means.
 
@@ -62,9 +62,9 @@ against the Haskell source. An unreviewed domain still rests on a single pass.
 | `network` | [Node-to-node/client mini-protocols](catalogue/13-network-mini-protocols.md) | 62 | 6 | 100% | 1 |
 | `praos` | [Praos/TPraos, VRF, nonces, opcerts](catalogue/09-praos-vrf-nonces-opcert.md) | 52 | 33 | 100% | 0 |
 | `rewards` | [Rewards, staking, epoch boundary](catalogue/03-rewards-epoch-boundary.md) | 52 | 37 | 100% | 1 |
-| `scripts` | [Plutus/ledger script integration](catalogue/05-plutus-ledger-integration.md) | 62 | 50 | 100% | 24 |
+| `scripts` | [Plutus/ledger script integration](catalogue/05-plutus-ledger-integration.md) | 62 | 50 | 100% | 29 |
 | `storage` | [Storage: ChainDB and on-disk formats](catalogue/11-storage-chaindb.md) | 40 | 16 | 0% | 1 |
-| `utxo` | [UTxO, witness and certificate rules](catalogue/06-utxo-witness-rules.md) | 85 | 37 | 100% | 23 |
+| `utxo` | [UTxO, witness and certificate rules](catalogue/06-utxo-witness-rules.md) | 85 | 37 | 100% | 25 |
 
 ## Consensus-critical findings
 
@@ -452,10 +452,10 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `SCR-10` | too few parameters — hard decode failure before PV9, silently accepted from PV9 (missing params default to maxBound) | decodeCostModel/decodeCostModels, split at decoder versio... | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-10.json) |
 | `SCR-11` | extra parameters are stored verbatim, hashed, and ignored by the evaluator | Conway (decoder ≥ 9) onwards | [VERIFIED](vectors/scripts/SCR-11.json) |
 | `SCR-12` | cost models for unknown languages round-trip through costModelsUnknown, and an update erases the unknown entry for a language that becomes valid | Conway (decoder ≥ 9) onwards | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-12.json) |
-| `SCR-14` | ExUnits has no total order; all limit checks are pointwise | Alonzo onwards | SPEC_ONLY |
-| `SCR-15` | totExUnits sums the redeemer-declared budgets, not measured usage; block total includes phase-2-invalid transactions | Alonzo onwards | SPEC_ONLY |
-| `SCR-16` | ExUnits fields are Natural on the wire but bounded by maxBound :: Int64 | decoder, at every protocol version — nothing about ExUnit... | SPEC_ONLY |
-| `SCR-17` | txscriptfee rounds up on the sum, not per component | Alonzo onwards | SPEC_ONLY |
+| `SCR-14` | ExUnits has no total order; all limit checks are pointwise | Alonzo onwards | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-14.json) |
+| `SCR-15` | totExUnits sums the redeemer-declared budgets, not measured usage; block total includes phase-2-invalid transactions | Alonzo onwards | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-15.json) |
+| `SCR-16` | ExUnits fields are Natural on the wire but bounded by maxBound :: Int64 | decoder, at every protocol version — nothing about ExUnit... | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-16.json) |
+| `SCR-17` | txscriptfee rounds up on the sum, not per component | Alonzo onwards | [VERIFIED](vectors/scripts/SCR-17.json) |
 | `SCR-18` | Alonzo PlutusV1 silently drops Byron inputs and Byron outputs from the context; every later era raises a translation error | AlonzoEra + PlutusV1 (the bug); Babbage/Conway raise Byro... | SPEC_ONLY |
 | `SCR-19` | PlutusV1/V2 in Babbage: reference inputs, inline datums and reference scripts are translation *failures*, with distinct error constructors | BabbageEra (this entry and SCR-20 are the two halves of o... | SPEC_ONLY |
 | `SCR-20` | PlutusV1 in Conway drops the reference-script restriction but keeps the inline-datum one, and *validates* reference inputs it does not expose | ConwayEra + PlutusV1 (the Conway half of the table whose ... | SPEC_ONLY |
@@ -532,8 +532,8 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `UTX-33` | A bootstrap witness's key hash is blake2b-224(SHA3-256(prefix ‖ vkey ‖ chainCode ‖ raw attribute bytes)) | all eras | SPEC_ONLY |
 | `UTX-39` | Redeemer indices for duplicate certificates use the index of the *first* occurrence | Alonzo through Conway (from Conway on a duplicate certifi... | SPEC_ONLY |
 | `UTX-41` | A withdrawal must be exactly the full account balance; 0 from a zero-balance registered account is valid | Shelley through Conway (Dijkstra changes this — UTX-48) | [VERIFIED](vectors/utxo/UTX-41.json) |
-| `UTX-42` | Withdrawals are validated and drained before the certificates, against the pre-CERTS account state | Shelley through Conway | SPEC_ONLY |
-| `UTX-43` | Conway ≥ pv 10 additionally requires every key-hash withdrawal account to be delegated to *some* DRep | Conway pv 10 and 11 (skipped during the pv 9 "bootstrap p... | SPEC_ONLY |
+| `UTX-42` | Withdrawals are validated and drained before the certificates, against the pre-CERTS account state | Shelley through Conway | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-42.json) |
+| `UTX-43` | Conway ≥ pv 10 additionally requires every key-hash withdrawal account to be delegated to *some* DRep | Conway pv 10 and 11 (skipped during the pv 9 "bootstrap p... | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-43.json) |
 | `UTX-44` | Certificates are applied in list order via a right-fold, and each one sees the state after all earlier ones | all eras | SPEC_ONLY |
 | `UTX-45` | Conway DELEG — the *deposit* is checked against ppKeyDeposit but the *refund* against the stored deposit, and both checks have version-gated constructors | Conway (constructor change at pv 11) | SPEC_ONLY |
 | `UTX-46` | The Conway DRep-delegation bug is deliberately preserved below pv 10 | Conway pv 9 (buggy) vs pv 10+ (fixed) | SPEC_ONLY |
@@ -876,10 +876,10 @@ is rediscovered as new.
 | `SCR-10` | CONSENSUS-CRITICAL | too few parameters — hard decode failure before PV9, silently accepted from PV9 (missing params default to maxBound) | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-10.json) |
 | `SCR-11` | CONSENSUS-CRITICAL | extra parameters are stored verbatim, hashed, and ignored by the evaluator | [VERIFIED](vectors/scripts/SCR-11.json) |
 | `SCR-12` | CONSENSUS-CRITICAL | cost models for unknown languages round-trip through costModelsUnknown, and an update erases the unknown entry for a language that becomes valid | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-12.json) |
-| `SCR-14` | CONSENSUS-CRITICAL | ExUnits has no total order; all limit checks are pointwise | SPEC_ONLY |
-| `SCR-15` | CONSENSUS-CRITICAL | totExUnits sums the redeemer-declared budgets, not measured usage; block total includes phase-2-invalid transactions | SPEC_ONLY |
-| `SCR-16` | CONSENSUS-CRITICAL | ExUnits fields are Natural on the wire but bounded by maxBound :: Int64 | SPEC_ONLY |
-| `SCR-17` | CONSENSUS-CRITICAL | txscriptfee rounds up on the sum, not per component | SPEC_ONLY |
+| `SCR-14` | CONSENSUS-CRITICAL | ExUnits has no total order; all limit checks are pointwise | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-14.json) |
+| `SCR-15` | CONSENSUS-CRITICAL | totExUnits sums the redeemer-declared budgets, not measured usage; block total includes phase-2-invalid transactions | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-15.json) |
+| `SCR-16` | CONSENSUS-CRITICAL | ExUnits fields are Natural on the wire but bounded by maxBound :: Int64 | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-16.json) |
+| `SCR-17` | CONSENSUS-CRITICAL | txscriptfee rounds up on the sum, not per component | [VERIFIED](vectors/scripts/SCR-17.json) |
 | `SCR-18` | CONSENSUS-CRITICAL | Alonzo PlutusV1 silently drops Byron inputs and Byron outputs from the context; every later era raises a translation error | SPEC_ONLY |
 | `SCR-19` | CONSENSUS-CRITICAL | PlutusV1/V2 in Babbage: reference inputs, inline datums and reference scripts are translation *failures*, with distinct error constructors | SPEC_ONLY |
 | `SCR-20` | CONSENSUS-CRITICAL | PlutusV1 in Conway drops the reference-script restriction but keeps the inline-datum one, and *validates* reference inputs it does not expose | SPEC_ONLY |
@@ -974,8 +974,8 @@ is rediscovered as new.
 | `UTX-33` | CONSENSUS-CRITICAL | A bootstrap witness's key hash is blake2b-224(SHA3-256(prefix ‖ vkey ‖ chainCode ‖ raw attribute bytes)) | SPEC_ONLY |
 | `UTX-39` | CONSENSUS-CRITICAL | Redeemer indices for duplicate certificates use the index of the *first* occurrence | SPEC_ONLY |
 | `UTX-41` | CONSENSUS-CRITICAL | A withdrawal must be exactly the full account balance; 0 from a zero-balance registered account is valid | [VERIFIED](vectors/utxo/UTX-41.json) |
-| `UTX-42` | CONSENSUS-CRITICAL | Withdrawals are validated and drained before the certificates, against the pre-CERTS account state | SPEC_ONLY |
-| `UTX-43` | CONSENSUS-CRITICAL | Conway ≥ pv 10 additionally requires every key-hash withdrawal account to be delegated to *some* DRep | SPEC_ONLY |
+| `UTX-42` | CONSENSUS-CRITICAL | Withdrawals are validated and drained before the certificates, against the pre-CERTS account state | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-42.json) |
+| `UTX-43` | CONSENSUS-CRITICAL | Conway ≥ pv 10 additionally requires every key-hash withdrawal account to be delegated to *some* DRep | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-43.json) |
 | `UTX-44` | CONSENSUS-CRITICAL | Certificates are applied in list order via a right-fold, and each one sees the state after all earlier ones | SPEC_ONLY |
 | `UTX-45` | CONSENSUS-CRITICAL | Conway DELEG — the *deposit* is checked against ppKeyDeposit but the *refund* against the stored deposit, and both checks have version-gated constructors | SPEC_ONLY |
 | `UTX-46` | CONSENSUS-CRITICAL | The Conway DRep-delegation bug is deliberately preserved below pv 10 | SPEC_ONLY |
@@ -1120,7 +1120,7 @@ is rediscovered as new.
 | `RWD-39` | VALIDITY | De-registering a stake credential with a non-zero reward balance is INVALID; withdrawals are drained before certificates run | SPEC_ONLY |
 | `RWD-42` | VALIDITY | MIR certificates have a hard slot deadline of ONE stability window before the next epoch | SPEC_ONLY |
 | `RWD-49` | VALIDITY | ssTotalActiveStake is clamped to a minimum of 1 lovelace, and the empty snapshot uses that clamp | SPEC_ONLY |
-| `SCR-13` | VALIDITY | per-language parameter counts and the language-availability gate | SPEC_ONLY |
+| `SCR-13` | VALIDITY | per-language parameter counts and the language-availability gate | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-13.json) |
 | `SCR-37` | VALIDITY | the set of allowed supplemental datums widened in Babbage to include reference inputs and the collateral-return output | SPEC_ONLY |
 | `SCR-40` | VALIDITY | a script supplied both as a reference script and as a witness is an ExtraneousScriptWitnessesUTXOW failure | SPEC_ONLY |
 | `SCR-44` | VALIDITY | the "collateral must be ada-only" check is relaxed in Babbage and its failure order differs from Alonzo | SPEC_ONLY |

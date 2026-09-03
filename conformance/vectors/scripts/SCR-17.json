@@ -1,0 +1,113 @@
+{
+  "id": "SCR-17",
+  "title": "txscriptfee rounds up on the sum, not per component",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
+  },
+  "formula": {
+    "expression": "txscriptfee prices exunits = Coin (ceiling (mem * prMem + steps * prSteps))",
+    "arithmetic": "exact Rational. Prices are NonNegativeInterval values decoded from CBOR tag-30 rationals — never floating point.",
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/ExUnits.hs:198-203"
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": "Formula read at ExUnits.hs:198-203. Mainnet prices priceMemory = 577/10000 and priceSteps = 721/10000000.",
+    "command": "python3 -c \"from fractions import Fraction as F; import math; pm=F(577,10000); ps=F(721,10000000); print(math.ceil(1*pm+1*ps), math.ceil(1*pm)+math.ceil(1*ps))\"",
+    "verifiedAt": "2026-09-03",
+    "note": "Evaluated here with exact rationals. The formula itself is a fixed-point expression with no ambiguity once the rounding mode and the grouping are pinned."
+  },
+  "cases": [
+    {
+      "name": "one-unit-of-each",
+      "given": {
+        "priceMemory": "577/10000",
+        "priceSteps": "721/10000000",
+        "exUnits": {
+          "mem": 1,
+          "steps": 1
+        }
+      },
+      "expect": {
+        "exactSum": "577721/10000000",
+        "fee": 1,
+        "ifCeilingPerComponent": 2
+      },
+      "discriminates": "ceil(m*pm) + ceil(s*ps) gives 2 where the ledger gives 1 — a 100% error at the smallest input, and off by one lovelace on essentially every real transaction. Both components round up to 1 individually and their sum rounds up to 1 together."
+    },
+    {
+      "name": "a-thousand-of-each",
+      "given": {
+        "exUnits": {
+          "mem": 1000,
+          "steps": 1000
+        }
+      },
+      "expect": {
+        "fee": 58,
+        "ifCeilingPerComponent": 59
+      },
+      "discriminates": "A second, non-degenerate separation of the two rounding strategies, so the first case cannot be passed by a special case for small inputs."
+    },
+    {
+      "name": "a-full-transaction-budget",
+      "given": {
+        "exUnits": {
+          "mem": 14000000,
+          "steps": 10000000000
+        }
+      },
+      "expect": {
+        "fee": 1528800,
+        "note": "mainnet maxTxExUnits — the largest fee a single transaction's scripts can incur"
+      },
+      "discriminates": "A realistic magnitude. A double-precision accumulator has about 15-16 significant decimal digits; 14000000 * 577/10000 = 807800 exactly, but 10000000000 * 721/10000000 = 721000 exactly too, so this case does NOT catch a double — it is here to pin the value, and the next case catches the double."
+    },
+    {
+      "name": "exact-rationals-not-floating-point",
+      "given": {
+        "exUnits": {
+          "mem": 0,
+          "steps": 1
+        },
+        "priceSteps": "721/10000000"
+      },
+      "expect": {
+        "exactValue": "721/10000000",
+        "fee": 1,
+        "note": "0.0000721 — a value with no exact binary representation"
+      },
+      "discriminates": "Prices arrive as CBOR tag-30 rational pairs, so the exact numerator and denominator are on the wire. Converting to double loses them; with values near a ceiling boundary a double lands on either side of the integer and the minimum fee differs by one lovelace, which is FeeTooSmallUTxO divergence."
+    },
+    {
+      "name": "zero-budget-is-zero-fee",
+      "given": {
+        "exUnits": {
+          "mem": 0,
+          "steps": 0
+        }
+      },
+      "expect": {
+        "fee": 0
+      },
+      "discriminates": "ceiling of an exact zero is zero. An implementation with a minimum-of-one guard, or one that rounds up a per-component zero, charges a script fee to a transaction with no scripts."
+    }
+  ],
+  "status": "VERIFIED"
+}

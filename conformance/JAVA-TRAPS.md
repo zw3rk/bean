@@ -1,0 +1,164 @@
+# Where Java and Haskell come apart
+
+The catalogue records what the Haskell node *does*. This file records the handful
+of places where a faithful Java port is hard for reasons of language rather than
+specification — where the natural Java construct is subtly the wrong one, and the
+same mistake recurs across many findings at once.
+
+Each entry names the findings it governs. Fixing the root cause fixes all of them;
+fixing them one at a time does not, because the next one will be written the same
+way.
+
+## 1. `Word64` is unsigned, and Java's `long` is not
+
+Epoch numbers, slot numbers, coin quantities and certificate counters are all
+unsigned 64-bit. Java's `long` holds the same 64 bits and wraps identically on
+arithmetic — but **compares differently**. A single `<` where
+`Long.compareUnsigned` was needed silently inverts every comparison against a
+wrapped value.
+
+The wrapping is not hypothetical. `computeDRepExpiry` with interval 1, current
+epoch 0 and last-active epoch 5 must yield `18446744073709551612`, not `0` and not
+an exception. In Haskell the type makes this impossible to get wrong, which is
+exactly why no Haskell test covers it.
+
+*Governs:* `GOV-58`, and through it `GOV-05`, `GOV-07`, `GOV-09`, `GOV-21`,
+`GOV-35`, `GOV-36`. Also every slot and epoch boundary in `PRA-*` and `SEL-*`.
+
+*Rule:* wrap unsigned 64-bit quantities in a type whose comparison operators are
+unsigned. Never compare them with `<`.
+
+## 2. Exact rational arithmetic, never floating point
+
+The ledger computes fees, rewards and thresholds over `Rational` — arbitrary
+precision, exact, with a single explicit rounding at the end. `double` disagrees
+in the low digits, and the low digits decide accept-or-reject at a boundary.
+
+*Governs:* every `FEE-*` and `RWD-*` finding involving a threshold or a
+proportion.
+
+*Rule:* `BigInteger` numerator and denominator, or a rational type. Round once,
+where the Haskell rounds, in the direction the Haskell rounds.
+
+## 3. Rounding is toward negative infinity, not toward zero
+
+Haskell's `div` and `floor` round toward minus infinity. Java's integer `/` and
+`BigDecimal`'s default truncate toward zero. They agree on non-negative operands
+and disagree on negative ones, and the leader-check path has negative operands.
+
+*Governs:* `PRA-03`, `RWD-45`, and the fixed-point arithmetic generally.
+
+*Rule:* use `Math.floorDiv` / `RoundingMode.FLOOR`. Never `/` on a possibly
+negative value.
+
+## 4. Being more accurate than the Haskell is a bug
+
+`libs/non-integral` is a hand-rolled 34-decimal-digit fixed-point library. Its
+`exp'` differs from true exponentiation by about 3.1e-11 and its `ln'` by about
+1.7e-26. Those errors are consensus: they decide leader election. The shipped
+`activeSlotLog` constant for mainnet is likewise wrong in its 26th decimal
+against the exact value, and the wrong one is what the chain uses.
+
+*Governs:* `RWD-45`, `PRA-01`, `PRA-02`, `PRA-03`.
+
+*Rule:* port the algorithm, not the mathematics. Reaching for `BigDecimal`,
+`Math.exp` or any correctly-rounded library produces a better answer and a
+different chain.
+
+## 5. Some orderings are deliberately not transitive
+
+From Conway, the chain-order VRF tiebreaker applies only when two blocks' slots
+are within five of each other. That makes the order non-transitive: `B` can beat
+`A` and `C` beat `B` while `A` and `C` compare equal.
+
+Java's `Comparator` contract *requires* transitivity, and `Collections.sort`
+may throw or return an arbitrary order when it is violated.
+
+*Governs:* `SEL-06`, `SEL-07`.
+
+*Rule:* chain selection is a fold of pairwise comparisons against the current
+chain. It is never a sort.
+
+## 6. Bytes as received, not bytes as re-encoded
+
+Transaction ids, script integrity hashes and several other digests are taken over
+the bytes that arrived on the wire, preserved through decoding. Two valid CBOR
+encodings of the same logical value have different hashes, and the network's
+answer is the one that came in.
+
+A parse-into-a-model, re-encode-from-the-model pipeline is the natural Java design
+and is wrong here.
+
+*Governs:* `ADR-25`, `CBOR-06`, `CBOR-21`, `CBOR-24`, `SCR-05`.
+
+*Rule:* retain the original byte span alongside every decoded structure that is
+ever hashed, and hash the span.
+
+## 7. A Haskell list is not a set, even when it looks like one
+
+`invalid_transactions` is a plain list of indices. The decoder checks each is in
+range but never checks order or duplicates, and the fold that consumes it raises
+on a duplicate. Modelling it as a `Set` — the obvious reading — silently accepts a
+block the Haskell node cannot decode.
+
+*Governs:* `CBOR-18`.
+
+*Rule:* model each wire field with the collection type the *decoder* uses, not the
+one the field name suggests.
+
+## 8. Map ordering is Haskell's `Ord`, which is not canonical CBOR order
+
+Ordinary map fields are emitted in Haskell's `Ord` order for the key type. For
+variable-length keys such as `AssetName` that is *not* canonical CBOR order.
+Separately, `Credential` derives `Ord` with the script constructor first, which is
+the opposite of the serialised reward-account byte order.
+
+*Governs:* `CBOR-05`, `CBOR-06`, `SCR-32`.
+
+*Rule:* implement Haskell's `Ord` for each key type explicitly. Do not sort by
+encoded bytes, and do not assume the sort matches the wire representation.
+
+## 9. Ed25519 must be the strict profile
+
+The node verifies through upstream libsodium 1.0.18: reject `S >= L`, reject
+small-order `R` and `A`, reject a non-canonical `A` encoding, and compare
+`[S]B - [h]A` against `R` bytewise without cofactoring. An RFC 8032-only verifier
+accepts small-order points and will accept signatures the network rejects.
+
+*Governs:* `ADR-33`.
+
+*Rule:* verify the library's acceptance criteria against those four rules, or wrap
+it with the missing checks.
+
+## 10. `error` is a failure mode too
+
+Several decode paths raise a Haskell `error` rather than returning a decoder
+failure. The observable outcome is usually the same — the block is rejected — but
+not always, and an implementation that handles the input gracefully where the
+Haskell raises has *accepted something the network cannot process*.
+
+*Governs:* `CBOR-18`, `ADR-38`.
+
+*Rule:* where the Haskell raises, reject. Do not improve on it.
+
+## 11. Some checks in the source do not run in a release build
+
+The mirror image of the previous entry. A check written with `assert` is compiled
+out unless a cabal flag is set, and the shipped node does not set it — so the
+check exists in the source, reads as authoritative, and never executes.
+
+The Shelley genesis `epochLength >= 3k/f` validation is one: the node-level
+validator is reached only from a function with no callers, and the consensus-side
+call is an `assertWithMsg` behind the `asserts` flag, which defaults off. A
+release node accepts a genesis file that violates it.
+
+Not every such claim survives scrutiny — the KES period bound was thought to rest
+on a stripped `assert` and turns out to be enforced by the certificate rule before
+verification runs. Check where else the value is constrained before concluding a
+check is absent.
+
+*Governs:* `CFG-25`; contrast `ADR-38`, where the same suspicion was refuted.
+
+*Rule:* before implementing a validation found in the source, confirm it is
+reachable in a release build. Enforcing something the network does not enforce
+rejects data the network accepts.

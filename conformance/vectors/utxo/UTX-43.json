@@ -1,0 +1,111 @@
+{
+  "id": "UTX-43",
+  "title": "Conway >= pv 10 additionally requires every key-hash withdrawal account to be delegated to some DRep",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway"],
+    "protocolVersions": [9, 10, 11],
+    "enforcedAt": [10, 11],
+    "note": "Skipped during the pv 9 'bootstrap phase'. The gate is `unless (hardforkConwayBootstrapPhase (pp ^. ppProtocolVersionL))` at Conway/Rules/Ledger.hs:395-396."
+  },
+  "behaviour": {
+    "predicate": "collect the KEY-HASH credentials among the withdrawal account addresses; fail with ConwayWdrlNotDelegatedToDRep for each whose account state either does not exist or whose dRepDelegationAccountStateL is Nothing",
+    "scriptCredentialsExempt": "credKeyHash returns Nothing for a ScriptHashObj, so script-credential accounts are filtered out before the check and are never required to delegate",
+    "onlyTheRecordMatters": "the DRep need not be registered and need not be unexpired — only the delegation RECORD must be present on the account",
+    "stateUsed": "the PRE-CERTS account state, so a DelegTxCert in the same transaction does not satisfy it",
+    "failureShape": "ConwayWdrlNotDelegatedToDRep <NonEmpty KeyHash>",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs:494-504"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/LedgerSpec.hs — four cases: :79 \"Withdraw from delegated and non-delegated staking key\" (asserting `injectFailure $ ConwayWdrlNotDelegatedToDRep [kh]` at :97), :107 \"Withdraw from a key delegated to an unregistered DRep\" (asserting the same at :129 under a version branch), :155 \"Withdraw from a key delegated to an expired DRep\", and :207 \"Withdraw from delegated and non-delegated staking SCRIPT\". A fifth, :184 \"Withdraw from a key delegated to a DRep that expired after delegation\", is a disableInConformanceIt.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Withdraw from\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "All five cases below correspond to those tests. The pv 9 case is the version branch inside them rather than a separate test."
+  },
+  "cases": [
+    {
+      "name": "pv9-bootstrap-phase-does-not-require-drep-delegation",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 9,
+        "accounts": { "kh": "registered key-hash account, balance Coin 10, dRepDelegation = Nothing" },
+        "tx": { "withdrawals": { "AccountAddress <net> (AccountId (KeyHashObj kh)) -> Coin 10": true } }
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "The lower edge of the gate. Every account that existed before Conway had no DRep delegation, so enforcing this at pv 9 would have rejected essentially every reward withdrawal at the hard fork. An implementation that enables the check 'in Conway' rather than 'above the bootstrap phase' breaks the pv 9 chain wholesale."
+    },
+    {
+      "name": "pv10-the-same-withdrawal-is-rejected",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "accounts": { "kh": "registered key-hash account, balance Coin 10, dRepDelegation = Nothing" },
+        "tx": { "withdrawals": { "AccountAddress <net> (AccountId (KeyHashObj kh)) -> Coin 10": true } }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "ConwayWdrlNotDelegatedToDRep",
+        "value": "ConwayWdrlNotDelegatedToDRep [kh]",
+        "payload": "a NonEmpty of KeyHash, not of AccountAddress and not of Credential"
+      },
+      "discriminates": "THE decisive pair with case 1. Byte-for-byte the same transaction, one protocol major later, opposite verdict — inside one era. This is the pv 9 to 10 boundary and there is no era change to cue an implementation that it needs to look."
+    },
+    {
+      "name": "script-credential-accounts-are-exempt-at-every-version",
+      "given": {
+        "era": "conway",
+        "protocolVersions": [10, 11],
+        "accounts": { "sh": "registered SCRIPT-credential account, balance Coin 10, dRepDelegation = Nothing" },
+        "tx": { "withdrawals": { "AccountAddress <net> (AccountId (ScriptHashObj sh)) -> Coin 10": true } }
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "The filter is `Just kh <- [credKeyHash (ra ^. accountAddressCredentialL)]`, which drops script credentials silently. An implementation that applies the rule to every withdrawal account rejects every script-controlled staking withdrawal at pv 10 and 11 — that is the whole DeFi withdrawal-script pattern, and it is a large and identifiable class of real transactions."
+    },
+    {
+      "name": "delegation-to-a-DRep-that-has-since-expired-still-satisfies-it",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "accounts": { "kh": "registered, balance Coin 10, dRepDelegation = Just d" },
+        "dRepState": "d is registered but its drepExpiry has passed; it is inactive"
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "The check is `isNothing (accountState ^. dRepDelegationAccountStateL)` and nothing else — it never looks the DRep up. An implementation that verifies the DRep is registered and active rejects a withdrawal whose only fault is that the DRep the user picked has gone quiet, which is both common and outside the user's control."
+    },
+    {
+      "name": "delegation-to-an-unregistered-DRep-also-satisfies-it",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "accounts": { "kh": "registered, balance Coin 10, dRepDelegation = Just d" },
+        "dRepState": "d is NOT in the DRep map at all (it was never registered, or it retired)"
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "Stronger than case 4 and the same reason: only the record on the ACCOUNT is inspected. An implementation that resolves the delegation through the DRep map — the natural thing when the two are stored as a pair of maps — rejects here. Note this is also reachable at pv 9, where DelegateeDRepNotRegisteredDELEG is itself disabled (UTX-46), so accounts delegated to unregistered DReps genuinely exist on the chain."
+    },
+    {
+      "name": "a-delegation-certificate-in-the-same-transaction-does-not-help",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "accounts": { "kh": "registered, balance Coin 10, dRepDelegation = Nothing" },
+        "tx": {
+          "withdrawals": { "AccountAddress <net> (AccountId (KeyHashObj kh)) -> Coin 10": true },
+          "certs": ["a certificate delegating kh to DRep d"]
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "ConwayWdrlNotDelegatedToDRep",
+        "value": "ConwayWdrlNotDelegatedToDRep [kh]"
+      },
+      "discriminates": "The check runs against the PRE-CERTS account state, in the same place as the withdrawal validation (UTX-42), so a delegation certificate later in the same transaction is invisible to it. An implementation that evaluates the check after applying the certificates accepts this — which is the natural fix a user would reach for when hitting case 2, and it makes the two implementations disagree on a transaction shape wallets would generate constantly.",
+      "groundTruth": "DERIVED. The four cited ImpTests do not include this shape; it follows from the check's position at Ledger.hs:395-396, before the CERTS sub-transition."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Cases 1-5 correspond to the four ImpTests at LedgerSpec.hs:79, :107, :155 and :207 and to their internal version branches. Case 6 is derived from the check's position in the rule and is asserted by no test; confirm it by adding a delegation certificate to the LedgerSpec.hs:79 transaction and re-running. The vector is held at GROUND_TRUTH_PENDING for that one case."
+}

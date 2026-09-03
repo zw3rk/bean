@@ -1,0 +1,140 @@
+{
+  "id": "SCR-15",
+  "title": "totExUnits sums the redeemer-declared budgets, not measured usage; the block total includes phase-2-invalid transactions",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Tx.hs:460-462 (totExUnits tx = foldMap snd over the redeemer map). Block fold: eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Bbody.hs:167-176 (foldMap totExUnits over ALL txs, then pointWiseExUnits (<=) against maxBlockExUnits).",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "Both folds were read directly; the totals below are arithmetic. Confirm by running the BBODY rule over a two-transaction block and asserting TooManyExUnits.",
+  "cases": [
+    {
+      "name": "an-invalid-transaction-still-counts-toward-the-block-total",
+      "given": {
+        "maxBlockExUnits": {
+          "mem": 9,
+          "steps": 100
+        },
+        "block": [
+          {
+            "tx": "A",
+            "redeemerBudgets": [
+              {
+                "mem": 5,
+                "steps": 5
+              }
+            ],
+            "isValid": "Phase2Valid"
+          },
+          {
+            "tx": "B",
+            "redeemerBudgets": [
+              {
+                "mem": 5,
+                "steps": 5
+              }
+            ],
+            "isValid": "Phase2Invalid"
+          }
+        ]
+      },
+      "expect": {
+        "blockTotal": {
+          "mem": 10,
+          "steps": 10
+        },
+        "verdict": "TooManyExUnits (supplied {mem 10, steps 10}, max {mem 9, steps 100})",
+        "ifInvalidTxSkipped": {
+          "blockTotal": {
+            "mem": 5,
+            "steps": 5
+          },
+          "verdict": "accepted"
+        }
+      },
+      "discriminates": "Skipping phase-2-invalid transactions in the block total — which is intuitive, because their scripts never ran to completion. The ledger charges the DECLARED budget regardless. Note also that only the mem component exceeds the limit; a sum-based comparison would accept (SCR-14)."
+    },
+    {
+      "name": "declared-budgets-not-measured-usage",
+      "given": {
+        "redeemer": {
+          "declaredExUnits": {
+            "mem": 1000000,
+            "steps": 500000000
+          },
+          "actualConsumption": {
+            "mem": 1,
+            "steps": 1
+          }
+        }
+      },
+      "expect": {
+        "totExUnits": {
+          "mem": 1000000,
+          "steps": 500000000
+        },
+        "feeInput": "the declared budget feeds txscriptfee and hence the minimum fee (SCR-17)"
+      },
+      "discriminates": "Summing what the evaluator actually consumed. Every fee and every block-limit check would then be lower than the ledger's, so transactions and blocks are accepted that the reference node rejects. It also makes the fee depend on the evaluator, which is exactly what the design avoids."
+    },
+    {
+      "name": "exunits-semigroup-is-pointwise-addition",
+      "given": {
+        "redeemerBudgets": [
+          {
+            "mem": 1,
+            "steps": 2
+          },
+          {
+            "mem": 3,
+            "steps": 4
+          }
+        ]
+      },
+      "expect": {
+        "totExUnits": {
+          "mem": 4,
+          "steps": 6
+        }
+      },
+      "discriminates": "Trivial but load-bearing: the Semigroup adds each component independently. Combined with SCR-16, this addition happens on unbounded Naturals and must never wrap."
+    },
+    {
+      "name": "duplicate-redeemer-keys-shrink-the-total",
+      "given": {
+        "redeemersWire": "two entries for the same key, budgets {mem 1, steps 1} then {mem 2, steps 2}"
+      },
+      "expect": {
+        "decodedEntries": 1,
+        "totExUnits": {
+          "mem": 2,
+          "steps": 2
+        },
+        "crossReference": "SCR-54"
+      },
+      "discriminates": "totExUnits folds the DECODED map, not the wire entries, so the first budget vanishes. An implementation that sums while parsing gets {mem 3, steps 3} and computes a higher minimum fee than the ledger requires — rejecting a valid transaction."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

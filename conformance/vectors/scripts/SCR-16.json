@@ -1,0 +1,125 @@
+{
+  "id": "SCR-16",
+  "title": "ExUnits fields are Natural on the wire but bounded by maxBound :: Int64",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "note": "Every protocol version. Nothing about ExUnits decoding changes at PV12 except the error label: pre-PV12 the record check comes from decodeCount (RecD …) with n = 2 and reports \"RecD\"; PV12+ uses decodeRecordNamed \"ExUnits\" (const 2). Both reach decodeListLenOrIndef."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/ExUnits.hs:208-225 (both branches, the Word64 decode and the bound check DecoderErrorCustom \"ExUnits field\" \"values must not exceed maxBound :: Int64\"). Pre-PV12 record-length check: libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Coders.hs:482. decodeRecordNamed -> decodeListLikeT -> decodeListLenOrIndef: libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:644-657, :681-693.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "Both decoder branches were read and compared; the verdicts have not been executed. Confirm by decoding each byte string at protocol versions 11 and 12 and asserting the error (or its absence).",
+  "cases": [
+    {
+      "name": "a-field-above-2-63-minus-1-is-a-decode-error",
+      "given": {
+        "exUnitsCbor": "821b800000000000000000",
+        "decoded": {
+          "mem": 9223372036854775808,
+          "steps": 0
+        }
+      },
+      "expect": {
+        "error": "DecoderErrorCustom \"ExUnits field\" \"values must not exceed maxBound :: Int64\"",
+        "atProtocolVersions": [
+          11,
+          12
+        ]
+      },
+      "discriminates": "Rejecting the value at accumulation time rather than at decode time. The ledger's bound is a DECODER constraint; a value that large never enters the ledger at all, so an implementation that accepts it and clamps later has a different failure and a different UTxO."
+    },
+    {
+      "name": "the-largest-legal-value-decodes",
+      "given": {
+        "exUnitsCbor": "821b7fffffffffffffff00",
+        "decoded": {
+          "mem": 9223372036854775807,
+          "steps": 0
+        }
+      },
+      "expect": {
+        "decodes": true
+      },
+      "discriminates": "The boundary is inclusive: 2^63 - 1 is legal, 2^63 is not. Off-by-one either way changes which transactions the mempool accepts."
+    },
+    {
+      "name": "addition-must-not-overflow-a-64-bit-accumulator",
+      "given": {
+        "twoRedeemers": [
+          {
+            "mem": 9223372036854775807,
+            "steps": 0
+          },
+          {
+            "mem": 9223372036854775807,
+            "steps": 0
+          }
+        ]
+      },
+      "expect": {
+        "totalMem": 18446744073709551614,
+        "representation": "unbounded Natural — the fields are held as Natural after the decode bound check, so no addition can overflow",
+        "comparison": "greater than any plausible maxBlockExUnits, so the block is rejected",
+        "ifAccumulatedInASigned64BitLong": -2
+      },
+      "discriminates": "The reason this finding is CONSENSUS-CRITICAL rather than a decoder detail. Java has no unsigned 64-bit integer, so the obvious `long` accumulator wraps to -2, which compares LESS than every limit — a block far over maxBlockExUnits is accepted. Use BigInteger, or a 128-bit/checked accumulator."
+    },
+    {
+      "name": "indefinite-length-exunits-are-accepted",
+      "given": {
+        "forms": {
+          "definite": "82 01 02",
+          "indefinite": "9f 01 02 ff"
+        }
+      },
+      "expect": {
+        "bothDecodeTo": {
+          "mem": 1,
+          "steps": 2
+        },
+        "atEveryProtocolVersion": true
+      },
+      "discriminates": "Refusing the indefinite form rejects transactions the ledger accepts. See SCR-58, which owns this behaviour and its hash consequence."
+    },
+    {
+      "name": "wrong-arity-fails-at-every-version",
+      "given": {
+        "forms": [
+          "83 01 02 03",
+          "81 01"
+        ]
+      },
+      "expect": {
+        "bothFail": true,
+        "atEveryProtocolVersion": true,
+        "errorLabel": {
+          "prePV12": "RecD",
+          "PV12+": "ExUnits"
+        }
+      },
+      "discriminates": "Pins that the element COUNT is enforced even though the header form is not, and that only the error label moves at PV12. An implementation that tightens or loosens the arity at PV12 is wrong on one side."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

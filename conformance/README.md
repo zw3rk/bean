@@ -22,6 +22,7 @@ one into a test vector.
 | `VECTORS.md` | The vector file format and what each status means. |
 | `generators/` | Scripts that regenerate ground truth from the Haskell sources. |
 | `tools/` | The generator and the checking scripts. |
+| `JAVA-TRAPS.md` | Where a faithful port is hard for reasons of language, not specification. |
 
 ## What counts as a finding
 

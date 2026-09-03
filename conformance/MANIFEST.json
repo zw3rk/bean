@@ -27,9 +27,9 @@
       "utxo": 85
     },
     "byStatus": {
-      "GROUND_TRUTH_PENDING": 62,
-      "SPEC_ONLY": 659,
-      "VERIFIED": 93
+      "GROUND_TRUTH_PENDING": 68,
+      "SPEC_ONLY": 652,
+      "VERIFIED": 94
     },
     "byReview": {
       "CONFIRMED": 378,
@@ -7730,7 +7730,8 @@
       "consequence": "transactions accepted/rejected differently across the HF boundary.",
       "testVector": "four cases, because the two gates behave differently. 1. Babbage witness set carrying key 7 (PlutusV3) → the whole witness set fails to decode, via mkPlutusScript / eraUnsupportedLanguage, at PV7 *and* PV8. 2. Babbage auxiliary data carrying key 4 (PlutusV3) at decoder version 8 → the guardPlutus message \"PlutusV3 is not supported until Version 9 major protocol version\". 3. [3, h'…'] — a PlutusV3 AlonzoScript — in a Babbage reference-script field → decode failure (era gate). 4. [2, h'…'] is a PlutusV2 script and decodes successfully in Babbage.",
       "goldenData": "eras/*/impl/golden/translations.cbor include per-era language sets. ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/scripts/SCR-13.json"
     },
     {
       "id": "SCR-14",
@@ -7762,7 +7763,8 @@
       "consequence": "transactions/blocks wrongly accepted or rejected → chain divergence.",
       "testVector": "maxTxExUnits = {mem: 14000000, steps: 10000000000}, tx total {mem: 14000001, steps: 1} → ExUnitsTooBigUTxO. Sum-based comparison would pass.",
       "goldenData": "NONE.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/scripts/SCR-14.json"
     },
     {
       "id": "SCR-15",
@@ -7788,7 +7790,8 @@
       "consequence": "divergent block validity.",
       "testVector": "block with two txs, redeemer budgets {mem 5, steps 5} each, one flagged invalid; maxBlockExUnits = {mem 9, steps 100} → TooManyExUnits (supplied {10,10}).",
       "goldenData": "NONE.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/scripts/SCR-15.json"
     },
     {
       "id": "SCR-16",
@@ -7825,7 +7828,8 @@
       "testVector": "redeemer exUnits [9223372036854775808, 0] → decode failure (\"ExUnits field\"), at PV11 and at PV12 alike. Two redeemers each [9223372036854775807, 0] → total 18446744073709551614, which must compare greater than any plausible maxBlockExUnits (a uint64 accumulator wraps to -2). 9f 01 02 ff in place of 82 01 02 decodes to ExUnits 1 2 at every protocol version; 83 01 02 03 and 81 01 fail at every protocol version.",
       "goldenData": "NONE.",
       "severityNote": "CONSENSUS-CRITICAL (re-graded from VALIDITY by the 2026-09-03 review: the stated consequence — a block exceeding maxBlockExUnits accepted via validateExUnits, Alonzo/Rules/Bbody.hs:167-176 — is block-validity divergence, the same class as SCR-14/SCR-15)",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/scripts/SCR-16.json"
     },
     {
       "id": "SCR-17",
@@ -7847,7 +7851,8 @@
       "consequence": "FeeTooSmallUTxO divergence.",
       "testVector": "mainnet prices priceMemory = 577/10000, priceSteps = 721/10000000, ExUnits {mem = 1, steps = 1} → 577/10000 + 721/10000000 = 577721/10000000 → ceiling = 1. Per-component ceiling gives 1 + 1 = 2.",
       "goldenData": "NONE. ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/scripts/SCR-17.json"
     },
     {
       "id": "SCR-18",
@@ -10288,7 +10293,8 @@
       "consequence": "a very common wallet pattern (withdraw + deregister) breaks → chain divergence.",
       "testVector": "Conway tx with withdrawals = {acct → balance} and certs = [UnRegDepositTxCert cred deposit] → accept, and the tx must also pass StakeKeyHasNonZeroAccountBalanceDELEG because the balance was already drained.",
       "goldenData": "eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/LedgerSpec.hs:134 (\"Withdraw and unregister staking credential in the same transaction\") — a disableInConformanceIt, so a plain it grep misses it and the conformance run skips it.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/utxo/UTX-42.json"
     },
     {
       "id": "UTX-43",
@@ -10311,7 +10317,8 @@
       "consequence": "chain divergence at the pv 9→10 boundary.",
       "testVector": "Conway pv 9: withdrawal from a registered, non-DRep-delegated key account → accept. Same at pv 10 → ConwayWdrlNotDelegatedToDRep [kh]. Script-credential account at pv 10 → accept. Delegated to a DRep that has since expired → accept.",
       "goldenData": "eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/LedgerSpec.hs:79-223 — four cases, starting at :79, :107, :155 and :207, including the expired-DRep one. ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/utxo/UTX-43.json"
     },
     {
       "id": "UTX-44",
