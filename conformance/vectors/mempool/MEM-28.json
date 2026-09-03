@@ -1,0 +1,79 @@
+{
+  "id": "MEM-28",
+  "title": "KES period is floor division of the slot, and the operational certificate's valid range is half-open",
+  "domain": "mempool",
+  "severity": "CONSENSUS-CRITICAL",
+  "compatibilityClass": "CONSENSUS",
+  "kind": "predicate",
+  "appliesTo": {
+    "protocol": "Praos (Babbage onwards); TPraos applies the same period arithmetic",
+    "note": "Governs both header validation and the forging side's decision that a key is still usable."
+  },
+  "relatedFindings": ["PRA-21", "PRA-35"],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "ouroboros-consensus/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos.hs:634-671 (doValidateKESSignature). Mainnet parameters from cardano-node/configuration/cardano/mainnet-shelley-genesis.json: slotsPerKESPeriod 129600, maxKESEvolutions 62.",
+    "verifiedAt": "2026-09-03",
+    "note": "Every predicate below is read directly off the cited function and the arithmetic evaluated over the real mainnet parameters. No committed golden file pins these boundaries."
+  },
+  "behaviour": {
+    "kesPeriod": "kp = slot `div` slotsPerKESPeriod — floor division. slotsPerKESPeriod = 0 is a hard error, not a fallback.",
+    "startCheck": "c0 <= kp, else KESBeforeStartOCERT",
+    "endCheck": "kp < c0 + maxKESEvolutions, else KESAfterEndOCERT — STRICTLY less than, so the range is half-open [c0, c0 + maxKESEvolutions)",
+    "evolution": "t = kp - c0 when kp >= c0, and 0 otherwise. The 0 branch exists only to avoid an unsigned underflow; the start check has already rejected that case.",
+    "counter": "m <= n, else CounterTooSmallOCERT; and n <= m + 1, else CounterOverIncrementedOCERT",
+    "missingCounter": "If the key hash has no counter entry but does appear in the stake distribution, the counter is taken to be 0. If it appears in neither, NoCounterForKeyHashOCERT."
+  },
+  "cases": [
+    {
+      "name": "period-is-floor-division",
+      "given": { "slotsPerKESPeriod": 129600 },
+      "expect": { "0": 0, "129599": 0, "129600": 1, "129601": 1, "259199": 1 },
+      "discriminates": "Pins the boundary at both ends of period 0. An implementation that rounds, or that numbers periods from 1, is off by one for an entire period — 129600 slots, about 36 hours on mainnet."
+    },
+    {
+      "name": "valid-range-is-half-open",
+      "given": { "certificateStartPeriod": 0, "maxKESEvolutions": 62 },
+      "expect": {
+        "period61": "valid",
+        "period62": "KESAfterEndOCERT",
+        "validPeriods": "0 through 61 inclusive — exactly 62 periods"
+      },
+      "discriminates": "The decisive case. The check is `kp < c0 + maxKESEvolutions`, not `<=`. An implementation using `<=` accepts blocks for one period beyond the certificate's life and, when forging, keeps using a key the network has already stopped accepting."
+    },
+    {
+      "name": "period-before-start-is-rejected-not-clamped",
+      "given": { "certificateStartPeriod": 10, "currentPeriod": 9 },
+      "expect": { "failure": "KESBeforeStartOCERT" },
+      "discriminates": "The evolution index computes `t = 0` in this case, which looks like a graceful fallback but is unreachable: the start check has already failed. An implementation that clamps instead of rejecting accepts a certificate that is not yet valid."
+    },
+    {
+      "name": "counter-may-increase-by-at-most-one",
+      "given": { "knownCounter": 5 },
+      "expect": {
+        "certificateCounter4": "CounterTooSmallOCERT",
+        "certificateCounter5": "accepted",
+        "certificateCounter6": "accepted",
+        "certificateCounter7": "CounterOverIncrementedOCERT"
+      },
+      "discriminates": "Two separate predicates, and both directions must be enforced. Checking only monotonicity accepts a jump from 5 to 7 — which lets an operator who has lost track of their counter skip ahead and, worse, masks a double-issued certificate."
+    },
+    {
+      "name": "absent-counter-falls-back-to-zero-only-for-known-pools",
+      "given": { "keyHash": "not present in the operational certificate counter map" },
+      "expect": {
+        "inStakeDistribution": "counter treated as 0",
+        "notInStakeDistribution": "NoCounterForKeyHashOCERT"
+      },
+      "discriminates": "The fallback is conditional on the pool being in the stake distribution. An implementation that defaults to 0 unconditionally accepts certificates from key hashes the ledger has never heard of."
+    },
+    {
+      "name": "zero-slots-per-kes-period-is-an-error",
+      "given": { "slotsPerKESPeriod": 0 },
+      "expect": { "error": "kesPeriod: slots per KES period was set to zero" },
+      "discriminates": "The Haskell raises rather than returning a period. An implementation that guards with a default, or that divides and traps, diverges on a malformed genesis instead of refusing it."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Every predicate is read directly from doValidateKESSignature and is not in doubt; the arithmetic over mainnet parameters is exact. Nothing here has been run against the Haskell, and no golden file covers these boundaries. Confirm by constructing headers at periods 61 and 62 against a certificate starting at 0 and checking which is rejected."
+}
