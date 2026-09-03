@@ -5,28 +5,53 @@
   "severity": "CONSENSUS-CRITICAL",
   "kind": "arithmetic",
   "appliesTo": {
-    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
     "note": "Used by the Praos leader check (see PRA-01, PRA-02, PRA-03) and by the reward calculation. Applies in every era."
   },
-  "relatedFindings": ["PRA-01", "PRA-02", "PRA-03"],
+  "relatedFindings": [
+    "PRA-01",
+    "PRA-02",
+    "PRA-03"
+  ],
   "groundTruth": {
     "method": "haskell-golden",
-    "source": "cardano-ledger/libs/non-integral/reference/golden_tests.txt and golden_tests_result.txt — 100,000 cases, 28 MB, produced by the C reference implementation at libs/non-integral/reference/non_integral_test.cpp",
+    "source": "cardano-ledger/libs/non-integral/reference/golden_tests.txt and golden_tests_result.txt \u2014 100,000 cases, 28 MB, produced by the C reference implementation at libs/non-integral/reference/non_integral_test.cpp",
     "command": "python3 conformance/generators/extract_non_integral.py ../cardano-ledger/libs/non-integral/reference --count 200 --out conformance/vectors/praos/non-integral-sample.json",
     "verifiedAt": "2026-09-03",
-    "note": "A 200-case deterministic sample is committed at vectors/praos/non-integral-sample.json so a test need not carry 28 MB. Run the generator against a cardano-ledger checkout to widen the sample, or to run all 100,000. Provenance caveat: the corpus is the output of the C reference implementation. Cardano.Ledger.NonIntegral mirrors that reference, but no Haskell test consumes the corpus, so agreement between the Haskell and the corpus is itself worth asserting rather than assuming."
+    "note": "A 200-case deterministic sample is committed at vectors/praos/non-integral-sample.json so a test need not carry 28 MB. Run the generator against a cardano-ledger checkout to widen the sample or to run all 100,000. Provenance caveat: the corpus is the output of the C reference implementation. Cardano.Ledger.NonIntegral mirrors that reference, but no Haskell test consumes the corpus, so agreement between the Haskell and the corpus is itself worth asserting rather than assuming."
   },
   "corpusFormat": {
-    "input": "one line per case, `x a b`, three integers each scaled by 10^34",
-    "output": "one line per case, `exp'(x)  -ln'(a)  1-(1-f)***b  taylorApprox  CMP  n`, the first four as decimals with 34 fractional digits, CMP in {GT, LT, UNKNOWN}",
+    "input": "one line per case, `x a b` \u2014 three integers, each a value scaled by 10^34",
+    "output": "one line per case, SIX whitespace-separated fields: exp'(x), -ln'(a), 1-(1-f)***b, taylorApprox, verdict, iterations",
+    "fieldDetail": {
+      "1_expX": "exp'(x), decimal with 34 fractional digits",
+      "2_negLnA": "-ln'(a), decimal with 34 fractional digits",
+      "3_threshold": "1 - (1-f) *** b \u2014 the leader-election threshold itself",
+      "4_taylorApprox": "the Taylor-series approximation used by the comparison",
+      "5_verdict": "LT or GT only. LT means 'is leader', i.e. a < 1 - (1-f)***b.",
+      "6_iterations": "the Taylor iteration count the comparison needed; observed values are 1, 2, 3 and 4"
+    },
     "activeSlotCoefficient": "f = 1/10, hard-coded by the corpus generator",
-    "significance": "The third output column is the leader-election threshold itself, and CMP is the verdict of the Taylor-bounded comparison the leader check performs."
+    "printingCaveat": "The generator prints each fixed-point value with TRUNCATING division (mpz_tdiv_qr), while the computation itself floors. For the non-negative values in this corpus the two agree, but do not infer the computation's rounding from the printed text \u2014 see PRA-03.",
+    "significance": "The third column is the leader-election threshold, and the fifth is the verdict the leader check produces."
   },
   "cases": [
     {
       "name": "corpus-sample-200-cases",
-      "given": { "file": "conformance/vectors/praos/non-integral-sample.json" },
-      "expect": { "everyCase": "exp', ln', the power function and the comparison verdict must match the corpus exactly, digit for digit" },
+      "given": {
+        "file": "conformance/vectors/praos/non-integral-sample.json"
+      },
+      "expect": {
+        "everyCase": "columns 1-4 must match the corpus digit for digit, and column 5 must match the verdict; column 6 is the generator's iteration count and is informational"
+      },
       "discriminates": "Broad coverage across the whole input range. Any implementation drifting in the low digits fails somewhere in 200 cases."
     },
     {
@@ -44,13 +69,22 @@
         "negLnA_exactMathematics": "0.53358036144370922575761903607480752893095597052038680691959137309191253692235724",
         "negLnA_absoluteDifference": "1.73e-26"
       },
-      "discriminates": "The decisive case, and the reason this vector exists. The fixed-point exp' is wrong by 3.1e-11 against exact mathematics, and ln' by 1.7e-26. An implementation that computes these correctly — with BigDecimal, with an arbitrary-precision library, or with Math.exp on a double — disagrees with the chain. The consensus answer is the fixed-point answer, including its error."
+      "discriminates": "The decisive case, and the reason this vector exists. The fixed-point exp' is wrong by 3.1e-11 against exact mathematics, and ln' by 1.7e-26. An implementation that computes these correctly \u2014 with BigDecimal, with an arbitrary-precision library, or with Math.exp on a double \u2014 disagrees with the chain. The consensus answer is the fixed-point answer, including its error."
     },
     {
-      "name": "comparison-verdict-includes-UNKNOWN",
-      "given": { "field": "the CMP column" },
-      "expect": { "values": ["GT", "LT", "UNKNOWN"] },
-      "discriminates": "The Taylor-bounded comparison is three-valued: it can fail to decide within its error bound. An implementation modelling the leader check as a two-way boolean has nowhere to put UNKNOWN and will silently pick a side. Check how the caller treats it before assuming either."
+      "name": "verdict-column-is-two-valued-and-hides-the-third-state",
+      "given": {
+        "field": "column 5 of golden_tests_result.txt"
+      },
+      "expect": {
+        "observedValues": [
+          "LT",
+          "GT"
+        ],
+        "observedInAllRows": "100000 of 100000 rows are LT or GT; UNKNOWN never appears",
+        "reason": "The generator prints `res.estimate == LT ? \"LT\" : \"GT\"` (reference/non_integral_test.cpp:159-161), so it collapses every non-LT result to GT. A genuinely undecided comparison is indistinguishable from GT in this file."
+      },
+      "discriminates": "This case exists as a WARNING, not as coverage. The underlying comparison is three-valued \u2014 it can fail to decide within its Taylor error bound \u2014 but the corpus cannot exercise that third state, because the generator folds it into GT. Passing all 100,000 rows therefore says nothing about how an implementation handles an undecided comparison. Test that separately against the Haskell, and check what the caller does with it before assuming either answer."
     }
   ],
   "status": "VERIFIED"

@@ -9,12 +9,17 @@ pulls a deterministic sample into a compact JSON a test can load.
 Corpus format, both files line-aligned:
 
   golden_tests.txt         "x a b" — three integers, each a value scaled by 10^34
-  golden_tests_result.txt  "exp'(x)  -ln'(a)  1-(1-f)***b  approx  CMP  n"
+  golden_tests_result.txt  "exp'(x)  -ln'(a)  1-(1-f)***b  approx  VERDICT  iters"
                            the first four as decimals with 34 fractional digits,
-                           CMP in {GT, LT, UNKNOWN}, and f fixed at 1/10
+                           and f fixed at 1/10
 
-The third column is the leader-check threshold itself, and CMP is the verdict of
-the Taylor-bounded comparison the leader check actually performs.
+The third column is the leader-check threshold itself. VERDICT is the outcome of
+the Taylor-bounded comparison, where LT means "is leader".
+
+Note the verdict column is only ever LT or GT: the generator prints
+`res.estimate == LT ? "LT" : "GT"` (non_integral_test.cpp:159-161), collapsing a
+genuinely undecided comparison into GT. So this corpus gives no coverage of the
+comparison's third state — see vectors/rewards/RWD-45.json.
 
 Usage:
     python3 generators/extract_non_integral.py ../cardano-ledger/libs/non-integral/reference \
@@ -54,7 +59,7 @@ def main() -> int:
             break
         x_s, a_s, b_s = inputs[index].split()
         fields = results[index].split()
-        exp_x, neg_ln_a, threshold, approx, verdict = fields[0], fields[1], fields[2], fields[3], fields[4]
+        exp_x, neg_ln_a, threshold, approx, verdict, iterations = fields[:6]
         cases.append({
             "line": index,
             "input": {"x": x_s, "a": a_s, "b": b_s, "scale": "10^34"},
@@ -64,6 +69,7 @@ def main() -> int:
                 "oneMinusOneMinusFPowB": threshold,
                 "taylorApprox": approx,
                 "comparison": verdict,
+                "taylorIterations": iterations,
             },
         })
 
