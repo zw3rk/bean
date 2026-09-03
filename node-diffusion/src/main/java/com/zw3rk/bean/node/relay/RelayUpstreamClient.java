@@ -281,11 +281,14 @@ public final class RelayUpstreamClient {
               networkMagic);
           // Serve our chain and neutral transaction endpoints so the relay follows and fans out.
           N2nDuplex.start(mux, served, transactions);
-          // PLAN-RELAY-leios-carriage.md §2.1.A/§A6: when a votes-only layer is wired AND the flag
-          // is on, also serve DemoLeiosNotify (mux 18) on this SAME authenticated duplex — votes
-          // only (mux 19 is not even in RelayUpstreamProtocols.PROTOCOLS, so a fetch responder here
-          // would be inert). Off by default: the property unset (or the supplier/layer null) keeps
-          // this link byte-for-byte, even though A5 already admits mux 18 on the wire.
+          // PLAN-RELAY-leios-carriage.md §2.1.A/§A6: when a Leios layer is wired AND the flag is
+          // on, also serve it on this SAME authenticated duplex. Which mini-protocols that covers
+          // depends on the layer the supplier hands us: votesOnlyLayer() serves DemoLeiosNotify
+          // (18) alone, while the full store also answers DemoLeiosFetch (19) — EB bodies — under
+          // -Dcardano.bean.leios.relay.serveFull. Mux 19 IS admitted in
+          // RelayUpstreamProtocols.PROTOCOLS as of the EB-carriage work; the older note here said
+          // a fetch responder would be inert, which stopped being true then. Still off by default:
+          // the property unset (or the supplier/layer null) keeps this link byte-for-byte.
           if (leiosVotes != null && Boolean.getBoolean(SERVE_LEIOS_VOTES_PROPERTY)) {
             LeiosServable layer = leiosVotes.get();
             if (layer != null) {
