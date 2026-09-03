@@ -1,0 +1,68 @@
+{
+  "id": "FEE-35",
+  "title": "Conway reference-script fee grows exponentially in tiers, with exact rational arithmetic and a single floor at the end",
+  "domain": "fees",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "formula": {
+    "description": "The per-byte price is constant within a tier of sizeIncrement bytes, and is multiplied by the growth factor at every tier boundary.",
+    "pseudocode": [
+      "acc = 0; price = baseFee; n = totalRefScriptBytes",
+      "while n >= sizeIncrement:",
+      "    acc += sizeIncrement * price",
+      "    price *= multiplier",
+      "    n -= sizeIncrement",
+      "return floor(acc + n * price)"
+    ],
+    "parameters": {
+      "baseFee": "ppMinFeeRefScriptCostPerByte, a Rational",
+      "multiplier": "ppRefScriptCostMultiplier, a Rational",
+      "sizeIncrement": "ppRefScriptCostStride, a Word32"
+    },
+    "total": "getConwayMinFeeTx = alonzoMinFeeTx + tierRefScriptFee(...)"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/test/Main.hs:60-63 — the `tierRefScriptFee` example, exact expected Coin values",
+    "command": "python3 conformance/generators/ref_script_fee.py",
+    "verifiedAt": "2026-09-03",
+    "note": "The generator reproduces all nine golden values exactly. The boundary and rounding cases below are derived with the same verified model."
+  },
+  "cases": [
+    {
+      "name": "golden-multiplier-1.5-stride-25600-base-15",
+      "given": { "multiplier": "3/2", "sizeIncrement": 25600, "baseFee": "15", "sizes": [0, 25600, 51200, 76800, 102400, 128000, 153600, 179200, 204800] },
+      "expect": { "fees": [0, 384000, 960000, 1824000, 3120000, 5064000, 7980000, 12354000, 18915000] },
+      "discriminates": "Copied from the Haskell test. An implementation that applies the multiplier before the first tier rather than after it, or that treats the growth as continuous rather than stepped, diverges from the second entry onward."
+    },
+    {
+      "name": "tier-boundary-one-byte",
+      "given": { "multiplier": "6/5", "sizeIncrement": 25600, "baseFee": "15" },
+      "expect": { "25599": 383985, "25600": 384000, "25601": 384018 },
+      "discriminates": "The sharpest case in this vector. Going from 25600 to 25601 bytes costs 18, not 15, because the byte at offset sizeIncrement is priced at the NEXT tier. An off-by-one in the loop condition — `n > sizeIncrement` instead of `n >= sizeIncrement` — gives 384015 here and passes every non-boundary case."
+    },
+    {
+      "name": "floor-applies-once-at-the-end",
+      "given": { "multiplier": "1", "sizeIncrement": 10, "baseFee": "1/3", "size": 25 },
+      "expect": { "fee": 8, "exactValue": "25/3" },
+      "discriminates": "An implementation that floors per tier yields 3 + 3 + 1 = 7; one that uses a double accumulator can land on either side of the boundary for larger inputs. Only exact rational arithmetic with a single final floor gives 8."
+    },
+    {
+      "name": "multiplier-one-is-linear",
+      "given": { "multiplier": "1", "sizeIncrement": "any positive value", "baseFee": "b", "size": "n" },
+      "expect": { "fee": "floor(n * b), independent of sizeIncrement" },
+      "discriminates": "Property asserted by the Haskell test at cardano-ledger/eras/conway/impl/test/Main.hs:57-59. Catches an implementation that adds a spurious per-tier term."
+    },
+    {
+      "name": "non-positive-parameters-are-an-error",
+      "given": { "multiplier": "0 or negative, or sizeIncrement <= 0" },
+      "expect": { "error": "Size increment and multiplier must be positive" },
+      "discriminates": "The Haskell raises rather than returning zero or looping forever. A guard that returns 0 silently under-charges; one that omits the guard loops forever on sizeIncrement = 0."
+    }
+  ],
+  "status": "VERIFIED"
+}

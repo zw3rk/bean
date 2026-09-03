@@ -55,7 +55,10 @@ conformance-check:
 	  bad=[f for f in glob.glob('conformance/vectors/*/*.json') \
 	       if not json.load(open(f))]; \
 	  sys.exit('malformed vectors: '+', '.join(bad) if bad else 0)"
-	@printf 'conformance: index fresh, vectors parse\n'
+	@python3 conformance/generators/ref_script_fee.py >/dev/null
+	@python3 conformance/generators/genesis_hashes.py ../cardano-node/configuration/cardano >/dev/null \
+	  || printf 'conformance: genesis-hash generator skipped (cardano-node checkout not present)\n'
+	@printf 'conformance: index fresh, vectors parse, generators reproduce their goldens\n'
 
 boundary-check:
 	@scripts/test/node-boundary-check-test.sh

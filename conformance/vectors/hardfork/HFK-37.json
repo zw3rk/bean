@@ -1,0 +1,52 @@
+{
+  "id": "HFK-37",
+  "title": "Genesis hashes use two opposite conventions: raw file bytes for Shelley/Alonzo/Conway, canonical JSON for Byron",
+  "domain": "hardfork",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": ["byron", "shelley", "alonzo", "conway"],
+    "note": "Applies to node startup in every era; the node refuses to start on a mismatch."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-node/configuration/cardano/mainnet-config.json — the ByronGenesisHash, ShelleyGenesisHash, AlonzoGenesisHash and ConwayGenesisHash fields, checked by the node against the shipped mainnet genesis files",
+    "command": "python3 conformance/generators/genesis_hashes.py ../cardano-node/configuration/cardano",
+    "verifiedAt": "2026-09-03",
+    "note": "All four hashes reproduce exactly from the shipped mainnet files. This is real production ground truth, not a value derived by reading source."
+  },
+  "cases": [
+    {
+      "name": "shelley-raw-file-bytes",
+      "given": { "file": "cardano-node/configuration/cardano/mainnet-shelley-genesis.json", "method": "blake2b-256 over the raw file bytes" },
+      "expect": { "hash": "1a3be38bcbb7911969283716ad7aa550250226b76a61fc51cc9a9a35d9276d81" },
+      "discriminates": "An implementation that parses and re-renders the JSON before hashing gets a different value — whitespace and key order in the shipped file are part of the hash."
+    },
+    {
+      "name": "alonzo-raw-file-bytes",
+      "given": { "file": "cardano-node/configuration/cardano/mainnet-alonzo-genesis.json", "method": "blake2b-256 over the raw file bytes" },
+      "expect": { "hash": "7e94a15f55d1e82d10f09203fa1d40f8eede58fd8066542cf6566008068ed874" },
+      "discriminates": "Same as above."
+    },
+    {
+      "name": "conway-raw-file-bytes",
+      "given": { "file": "cardano-node/configuration/cardano/mainnet-conway-genesis.json", "method": "blake2b-256 over the raw file bytes" },
+      "expect": { "hash": "15a199f895e461ec0ffc6dd4e4028af28a492ab4e806d39cb674c88f7643ef62" },
+      "discriminates": "Same as above."
+    },
+    {
+      "name": "byron-canonical-json",
+      "given": {
+        "file": "cardano-node/configuration/cardano/mainnet-byron-genesis.json",
+        "method": "blake2b-256 over the file re-rendered as canonical JSON: object keys sorted recursively, no whitespace between tokens, no \\uXXXX escaping"
+      },
+      "expect": {
+        "hash": "5f20df933584822601f9e3f8c024eb5eb252fe8cefb24d1317dc3d432e940ebb",
+        "canonicalByteLength": 910756,
+        "hashOfRawFileBytes": "dbbdaeab0ea4ea58225892d8b1294f178b417f4a9d1ed3bbf629c40d8f74e86b"
+      },
+      "discriminates": "Hashing the raw bytes — the correct rule for every other era — gives dbbdaeab…, so this case catches an implementation that applies one convention uniformly. Rendering compactly without sorting keys gives 68959eed…, catching an implementation that omits the recursive key sort."
+    }
+  ],
+  "status": "VERIFIED"
+}
