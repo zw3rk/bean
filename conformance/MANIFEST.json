@@ -1,17 +1,19 @@
 {
   "schema": 1,
   "summary": {
-    "findings": 857,
+    "findings": 918,
     "bySeverity": {
-      "CONSENSUS-CRITICAL": 395,
-      "COSMETIC": 47,
+      "CONSENSUS-CRITICAL": 409,
+      "COSMETIC": 53,
       "FOLDED": 13,
-      "INTEROP": 177,
+      "INTEROP": 187,
       "REFUTED": 9,
-      "VALIDITY": 216
+      "VALIDITY": 247
     },
     "byDomain": {
       "address": 56,
+      "adversarial-ledger": 31,
+      "adversarial-network": 30,
       "cbor": 94,
       "chainsel": 67,
       "config": 56,
@@ -28,7 +30,7 @@
     },
     "byStatus": {
       "GROUND_TRUTH_PENDING": 193,
-      "SPEC_ONLY": 523,
+      "SPEC_ONLY": 584,
       "VERIFIED": 141
     },
     "byReview": {
@@ -36,10 +38,19 @@
       "CORRECTED": 144,
       "FOLDED": 13,
       "NEW": 137,
+      "NOT REVIEWED": 61,
       "REFUTED": 11,
       "UNVERIFIABLE": 1
     },
-    "byThreatClass": {}
+    "byThreatClass": {
+      "ASYMMETRY": 7,
+      "CRASH": 11,
+      "DIVERGENCE": 7,
+      "ECLIPSE": 1,
+      "EXHAUSTION": 19,
+      "INTEGER": 9,
+      "PROTOCOL-ABUSE": 7
+    }
   },
   "findings": [
     {
@@ -25687,6 +25698,1652 @@
       "consequence": "mempool admission diverges from the reference under any explicit override — a client that submits a transaction the real node accepts gets MempoolFull from the reimplementation, or the reverse.",
       "testVector": "with maxBlockBodySize = 65536: {\"MempoolCapacityBytesOverride\": 1000000} → capacity is 16 × oneBlock, i.e. 1,048,576 bytes, not 1,000,000. {\"MempoolCapacityBytesOverride\": 65536} → exactly 1 × oneBlock. {\"MempoolCapacityBytesOverride\": 65537} → 2 × oneBlock, i.e. the capacity more than doubles for one extra configured byte. {\"MempoolCapacityBytesOverride\": 1} → 1 × oneBlock (the max 1 floor), not a one-byte mempool. {\"MempoolCapacityBytesOverride\": \"NoOverride\"} → 2 × oneBlock, the same as omitting the key.",
       "goldenData": "cardano-node/configuration/cardano/mainnet-config.yaml:265-277 (the commented documentation of the field, which describes it purely in bytes and does not mention the rounding) --- Source: FromJSON PartialNodeConfiguration in cardano-node/cardano-node/src/Cardano/Node/Configuration/POM.hs:322-473, defaults in defaultPartialNodeConfiguration (:726-796) and role-dependent overrides in makeNodeConfiguration (:804-999), cross-referenced with ouroboros-network's Diffusion/Configuration.hs for concrete default numbers. \"Required\" = parse fails if absent and no default fills it in. Two facts govern the whole table and are easy to miss: The file may be YAML or JSON. It is read with Data.Yaml.decodeFileThrow (POM.hs:71 for the import, :1017 for the call), so every shipped .json config is simply the JSON subset of YAML. Consequences: YAML 1.1 scalar rules apply, so PeerSharing: yes is the boolean true, and MinNodeVersion: 11.1.0 is a string only because it contains two dots (11.1 would be the number 11.1). Parse failures surface as AesonException \"Error in $: …\", which is why every error string quoted in this catalogue is shown with an Error in $: prefix. Relative paths resolve against the file that names them, not the working directory. After decoding, parseNodeConfigurationFP rewrites every path in the config with adjustFilePaths (takeDirectory fp </>) (POM.hs:1018-1019), so ByronGenesisFile: mainnet-byron-genesis.json means \"next to the config file\". The topology reader does the same against the *topology* file's own directory (TopologyP2P.hs:102-103), which matters for peerSnapshotFile. A reimplementation that resolves either against getcwd finds the files only when the node happens to be started from the right directory. Merge order is defaultPartialNodeConfiguration <> configYamlPc <> partialConf (Run.hs:217) — built-in defaults, then the config file, then the CLI. Because Last keeps the rightmost Just, any field carrying a Last (Just …) default in POM.hs:726-796 can never be Nothing by the time makeNodeConfiguration runs, which makes the corresponding \"Missing …\" error branch unreachable from the config-file path (see CFG-07 and CFG-16 for two such branches). | JSON field | Type | Default when omitted | file:line | |---|---|---|---| | Protocol | string enum (\"Cardano\" only; any other value is a parse failure, CFG-01) | CardanoProtocol | POM.hs:348, Protocol/Types.hs:36-40 | | SocketPath | string (path) | — (CLI/env alternative exists) | POM.hs:328 | | DatabasePath | string (path) or object {\"ImmutableDbPath\": …, \"VolatileDbPath\": …} → MultipleDbPaths; anything else fails NodeDatabasePaths must be an object or a string | OnePathForAllDbs \"mainnet/db/\" | POM.hs:329, 730; Orphans.hs:35-43 | | DiffusionMode | \"InitiatorOnly\" \\| \"InitiatorAndResponder\"; else Parsing NodeDiffusionMode failed: can be either 'InitiatorOnly' or 'InitiatorAndResponder' | InitiatorAndResponderDiffusionMode | POM.hs:330-331, 732; Types.hs:157-165 | | ExperimentalProtocolsEnabled (was TestEnableDevelopmentNetworkProtocols) | bool; old key present without the new one is a parse failure (CFG-07) | False | POM.hs:332-341, 733 | | MaxConcurrencyBulkSync | int (Word) | unset (Nothing) | POM.hs:344, Types.hs:117-125 | | MaxConcurrencyDeadline | int (Word) | unset (Nothing) | POM.hs:345, Types.hs:117-125 | | ByronGenesisFile / GenesisFile | string (path) | required (one of the two; both present is an error whose text lacks a space, CFG-02) | POM.hs:585-595 | | ByronGenesisHash | hex string, exactly 64 hex chars (Hash Blake2b_256) | unset (no hash check, CFG-33) | POM.hs:596, Types.hs:205-206 | | RequiresNetworkMagic | \"RequiresMagic\" \\| \"RequiresNoMagic\", plus the legacy aliases \"NMMustBeJust\" (= Magic) and \"NMMustBeNothing\" (= NoMagic) | RequiresNoMagic | POM.hs:598-599; ProtocolMagic.hs:136-144 | | PBftSignatureThreshold | double | unset | POM.hs:600 | | LastKnownBlockVersion-Major | int (Word16) | required | POM.hs:601 | | LastKnownBlockVersion-Minor | int (Word16) | required | POM.hs:602 | | LastKnownBlockVersion-Alt | int (Word8) or null | required to be present — .: fails on a missing key; only an explicit null yields 0 (CFG-06) | POM.hs:603 | | MaxKnownMajorProtocolVersion | int | *unparsed — no effect* (CFG-18) | n/a | | MinNodeVersion | string | *unparsed — no effect* (CFG-18) | n/a | | ApplicationName | string | *unparsed — no effect*, same class as CFG-18 | n/a (present at testnet-template-config.json:3) | | ApplicationVersion | int | *unparsed — no effect*, same class as CFG-18 | n/a (present at testnet-template-config.json:4) | | EnableP2P | bool | *unparsed — no effect*; the literal string survives only inside a topology parse-error hint (CFG-35) | n/a (TopologyP2P.hs:120) | | ShelleyGenesisFile / GenesisFile | string (path) | required (one of the two) | POM.hs:615-625 | | ShelleyGenesisHash | hex string | unset (no hash check) | POM.hs:626 | | AlonzoGenesisFile | string (path) | required | POM.hs:634 | | AlonzoGenesisHash | hex string | unset | POM.hs:635 | | ConwayGenesisFile | string (path) | required (CFG-09) | POM.hs:642 | | ConwayGenesisHash | hex string | unset | POM.hs:643 | | DijkstraGenesisFile | string (path) | required only if ExperimentalHardForksEnabled (CFG-08) | POM.hs:650 | | DijkstraGenesisHash | hex string | unset | POM.hs:651 | | ExperimentalHardForksEnabled (was TestEnableDevelopmentHardForkEras) | bool; old key alone is a parse failure, same rule as CFG-07 | False | POM.hs:659-668 | | TestShelleyHardForkAtEpoch | int | unset | POM.hs:670 | | TestShelleyHardForkAtVersion | int | unset; never reaches a hard-fork trigger (CFG-53) | POM.hs:671 | | TestAllegraHardForkAtEpoch/Version | int | unset; Version inert (CFG-53) | POM.hs:673-674 | | TestMaryHardForkAtEpoch/Version | int | unset; Version inert (CFG-53) | POM.hs:676-677 | | TestAlonzoHardForkAtEpoch/Version | int | unset; Version inert (CFG-53) | POM.hs:679-680 | | TestBabbageHardForkAtEpoch/Version | int | unset; Version inert (CFG-53) | POM.hs:682-683 | | TestConwayHardForkAtEpoch/Version | int | unset; Version inert (CFG-53) | POM.hs:685-686 | | TestDijkstraHardForkAtEpoch/Version | int | unset; only read if ExperimentalHardForksEnabled; Version inert (CFG-53) | POM.hs:688-690 | | CheckpointsFile | string (path) | unset (no checkpoints) | POM.hs:718 | | CheckpointsFileHash | hex string (blake2b-256 of the raw file bytes; mismatch → CheckpointsHashMismatch) | unset | POM.hs:719, Protocol/Checkpoints.hs:64-71 | | MempoolCapacityBytesOverride | int (Word32) \\| \"NoOverride\" | unset → 2 blocks. The override is rounded up to whole blocks, minimum 1 — the capacity is never the literal byte count (CFG-54) | POM.hs:475-487; Mempool/Capacity.hs:56-79 | | SnapshotInterval (top-level, deprecated) | int (slots); ≤ 0 → Non-positive SnapshotInterval: Just 0 | fallback under LedgerDB/LedgerDB.Snapshots; ignored when Snapshots: \"Mithril\"; presence logs a MovedTopLevelOption Warning at startup | POM.hs:494-497, 522-523; Run.hs:548-553 | | NumOfDiskSnapshots (top-level, deprecated) | int | as above (fallback + MovedTopLevelOption Warning) | POM.hs:498, 522-523 | | LedgerDB.QueryBatchSize | int | DefaultQueryBatchSize | POM.hs:544 | | LedgerDB.Backend | \"V2InMemory\" \\| \"V2LSM\" | \"V2InMemory\" | POM.hs:545-552 | | LedgerDB.LSMDatabasePath/LSMExportPath | string (path), only read when Backend: V2LSM | unset | POM.hs:549-550 | | LedgerDB.Snapshots | \"Mithril\" \\| object; any other name → Unknown named ledger snapshot policy: X. Expected \"Mithril\" or an object with snapshot options. | flat/legacy fields (CFG-11) | POM.hs:565-581 | | LedgerDB.Snapshots.SnapshotInterval | int (slots) | 40 × securityParam (dynamic, CFG-11) | Snapshots.hs:639-676 | | LedgerDB.Snapshots.NumOfDiskSnapshots | int | 2 | Snapshots.hs:675 | | LedgerDB.Snapshots.SlotOffset | int (slots) | 0 | Snapshots.hs:671 | | LedgerDB.Snapshots.RateLimit | integer seconds only — goes through secondsToDiffTime :: Integer -> DiffTime, so a fractional value is a parse error | 600 (10 min) | Snapshots.hs:672, POM.hs:525 | | LedgerDB.Snapshots.MinDelay/MaxDelay | integer seconds. Setting only one is silently ignored (the pair falls back to the default range) — it is not an error. MinDelay > MaxDelay is an error: Invalid ledger snapshot delay range, MinDelay > MaxDelay: 700 > 600 | 300/600 | POM.hs:526-535 | | ProtocolIdleTimeout | seconds (DiffTime) | 5 — *value UNVERIFIED at the pinned version; the constant is not in the fetched Configuration.hs* | POM.hs:751; wiring at :368 | | TimeWaitTimeout | seconds (DiffTime) | 60 — *value UNVERIFIED at the pinned version, as above* | POM.hs:753; wiring at :369 | | EgressPollInterval | seconds (DiffTime) | 0 (defaultEgressPollInterval) | POM.hs:755 | | ChainSyncIdleTimeout | seconds. 0 is a sentinel meaning \"no idle timeout at all\", not \"time out immediately\" (CFG-52) | NoTimeoutOverride → defaultChainSyncIdleTimeout = 3373s, defined in cardano-diffusion (Cardano.Network.Diffusion.Configuration), not consensus | POM.hs:398, 759, 883-887; Run.hs:88, 513-517 | | MempoolTimeoutSoft | seconds (DiffTime — a JSON number only; a string fails at parse time) | 1.0 (all-or-nothing with the other two, CFG-14) | POM.hs:889-897 | | MempoolTimeoutHard | seconds (DiffTime) | 1.5 | POM.hs:889-897 | | MempoolTimeoutCapacity | seconds (DiffTime) | 5.0 | POM.hs:889-897 | | AcceptedConnectionsLimit | object {hardLimit,softLimit,delay} — all three keys required by the instance | hard 512/soft 384/delay 5s | POM.hs:757, DiffConfig:76-81 | | TargetNumberOfRootPeers | int | 100 (BP) / 60 (relay) (CFG-17) | POM.hs:378, 817-823 | | TargetNumberOfKnownPeers | int | 100 (BP) / 150 (relay) | POM.hs:379 | | TargetNumberOfEstablishedPeers | int | 30 | POM.hs:380 | | TargetNumberOfActivePeers | int | 20 | POM.hs:381 | | TargetNumberOfKnownBigLedgerPeers | int | 15 | POM.hs:382 | | TargetNumberOfEstablishedBigLedgerPeers | int | 10 | POM.hs:383 | | TargetNumberOfActiveBigLedgerPeers | int | 5 | POM.hs:384 | | SyncTargetNumberOfRootPeers | int | 0 | POM.hs:385, 774 | | SyncTargetNumberOfKnownPeers | int | 150 | POM.hs:386, 775 | | SyncTargetNumberOfEstablishedPeers | int | 10 | POM.hs:387, 776 | | SyncTargetNumberOfActivePeers | int | 5 | POM.hs:388, 777 | | SyncTargetNumberOfKnownBigLedgerPeers | int | 100 | POM.hs:389, 778 | | SyncTargetNumberOfEstablishedBigLedgerPeers | int | 40 | POM.hs:390, 779 | | SyncTargetNumberOfActiveBigLedgerPeers | int | 30 | POM.hs:391, 780 | | MinBigLedgerPeersForTrustedState | int | 5 | POM.hs:394, 783 | | ConsensusMode | \"GenesisMode\" \\| \"PraosMode\" — the constructor names, via a generic FromJSON. \"Genesis\"/\"Praos\" are parse failures (CFG-16) | PraosMode | POM.hs:396, 785; ConsensusMode.hs:15-29 | | PeerSharing | bool (bare, not enum string) | role-dependent (CFG-15) | POM.hs:405, 899-905 | | LowLevelGenesisOptions | object (GenesisConfigFlags); sub-keys EnableCSJ, EnableLoEAndGDD, EnableLoP (each default true), BlockFetchGracePeriod, BucketCapacity, BucketRate, CSJJumpSize, GDDRateLimit (each unset) | never required — defaultGenesisConfigFlags survives the merge, so \"Missing GenesisConfigFlags\" is unreachable (CFG-16). Ignored entirely in PraosMode | POM.hs:408, 789, 907-913; Orphans.hs:48-58; Node/Genesis.hs:88-99 | | ResponderCoreAffinityPolicy / ForkPolicy (deprecated alias; the deprecated key wins when both are set, CFG-20) | \"NoResponderCoreAffinity\" \\| \"ResponderCoreAffinity\" | NoResponderCoreAffinity | POM.hs:216, 410-413, 791 | | EnableRpc | bool | False — supplied by makeRpcConfig, not by the parser. *Verified against cardano-rpc-11.0.0.0; the node pins ^>=11.2, so UNVERIFIED at the exact pin* | POM.hs:417, 950; cardano-rpc Cardano/Rpc/Server/Config.hs:73 | | RpcSocketPath | string (path) | rpc.sock in the node socket's own directory — not unset. Enabling RPC without a node socket is a hard error: Configuration error: gRPC endpoint was enabled but node socket file was not specified…. *Same version caveat as EnableRpc* | POM.hs:418, 950; cardano-rpc Config.hs:76-79, 88-91 | | TxSubmissionLogicVersion | \"TxSubmissionLogicV1\" \\| \"TxSubmissionLogicV2\"; else Invalid JSON for TxSubmissionLogicVersion | TxSubmissionLogicV1 (CFG-21) | POM.hs:421, 794 | | TxSubmissionInitDelay | seconds (number). null also yields the default; NoTxSubmissionInitDelay is unreachable from the config file | TxSubmissionInitDelay 60 — defaultTxSubmissionInitDelay in ouroboros-network (Ouroboros/Network/TxSubmission/Inbound/V2/Types.hs), not consensus | POM.hs:422-425, 795 | | StartAsNonProducingNode | bool. Only suppresses setBlockForging; the role-based defaults for PeerSharing and the peer targets still key off hasProtocolFile, so a node with credentials still gets block-producer defaults | False | POM.hs:325, 738; Run.hs:397-398 | | TraceOptionMetricsPrefix | string | \"cardano.node.metrics.\" (CFG-48) | DefaultTraceConfig.hs:14 | | TraceOptionResourceFrequency | int (ms) | trace-dispatcher default | mainnet-config.yaml:132 | | TraceOptionForwarder | object | trace-dispatcher default | mainnet-config.yaml:145-148 | | TraceOptionNodeName / TraceOptionLedgerMetricsFrequency | string / int | trace-dispatcher defaults | trace-dispatcher ConfigurationParser.hs | | TraceOptions | object (per-namespace tracer config). At trace-dispatcher rev 0d697f14 this key is required, and a non-empty value replaces defaultCardanoConfig's option map wholesale rather than merging per namespace. *UNVERIFIED at the pinned ^>=2.13.0* | defaultCardanoConfig (DefaultTraceConfig.hs) | DefaultTraceConfig.hs:12-68 | Note: TraceOption*/TraceOptions are not parsed by PartialNodeConfiguration's FromJSON instance at all — they are parsed independently, from the same YAML/JSON file, by Cardano.Logging's own TraceConfig decoder (outside this repo's scope). Aeson tolerates the same file being decoded twice by two different partial records, each ignoring keys it doesn't recognize, which is how these two independently-defined config surfaces coexist in one file.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-01",
+      "domain": "adversarial-network",
+      "title": "Chain selection is a fold over *arrival order* of a non-transitive relation; an attacker who controls delivery order picks which of two honest nodes lands on which chain",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L67",
+      "severity": "CONSENSUS-CRITICAL",
+      "threatClass": "DIVERGENCE",
+      "reachableFrom": "ChainSync + BlockFetch. The attacker needs one elected slot triple (three valid blocks at the same block number, pairwise different issuers, slots spread so that the outer pair is more than 5 slots apart) and two victim nodes to which it delivers those blocks in different orders. No invalid data is sent; nothing is punished.",
+      "behaviour": "preferCandidate for Conway uses RestrictedVRFTiebreaker 5 (ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Config.hs:86-93), which arms the VRF comparison only when slotDist v1 v2 <= maxDist (ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos/Common.hs:158-164) and is *documented* to be non-transitive. ChainSel only ever considers candidates that contain the newly arrived block, and only those preferable to the current selection:",
+      "naiveTrap": "a Java implementation that keeps all known candidates and picks max under a comparator (or worse, Collections.sort with that comparator — which is not a valid total order and will throw IllegalArgumentException: Comparison method violates its general contract! from TimSort) will not reproduce the Haskell result and will diverge on exactly the inputs an attacker constructs. The reference behaviour is a *fold over arrival events*, not a maximum over a set.",
+      "evidence": [
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos/Common.hs",
+          "lines": "213-228",
+          "line": 213,
+          "endLine": 228
+        },
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Storage/ChainDB/Impl/ChainSel.hs",
+          "lines": "772-777",
+          "line": 772,
+          "endLine": 777
+        }
+      ],
+      "consequence": "two implementations on the same block set select different chains and each treats the other's blocks as a fork. Sustained, this is a network split with no invalid data anywhere. This is the highest-value finding in this sweep.",
+      "testVector": "parent P at block number n, three children all at n+1, pairwise different pool issuers, equal opcert issue numbers: a (slot 100, tiebreak VRF 3), b (slot 103, VRF 2), c (slot 106, VRF 1). Feed node A a, b, c — A must select c. Feed node B a, c, b — B must select b (at the c step, slotDist(100,106) = 6 > 5, the VRF is not armed, issuers differ so the issue-number tiebreaker is not armed either, so ShouldNotSwitch EQ and c is stored but not selected; the later b step only considers candidates through b). Both nodes hold {P,a,b,c}.",
+      "alreadyBoundedBy": "NONE. There is no hash tiebreak of last resort — comparePraos bottoms out at ShouldNotSwitch EQ (Praos/Common.hs:141,147,150) and the incumbent wins.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-02",
+      "domain": "adversarial-network",
+      "title": "Restart is not a fixed point of chain selection — a node can silently switch chains on restart with no new blocks",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L122",
+      "severity": "CONSENSUS-CRITICAL",
+      "threatClass": "DIVERGENCE",
+      "reachableFrom": "the same construction as ADV-N-01, plus any node restart (operator action, crash, OOM kill — several of which an attacker can also provoke, see ADV-N-06).",
+      "behaviour": "initialChainSelection rebuilds *all* maximal candidates from the VolatileDB against an empty current chain anchored at the immutable tip, so every candidate passes the preferAnchoredCandidate filter vacuously and the winner is decided by the Ord instance. Ord (PraosTiebreakerView c) hard-codes UnrestrictedVRFTiebreaker, i.e. the *total, transitive* comparison, not the configured restricted one.",
+      "naiveTrap": "a Java implementation that re-runs its normal selection routine at startup (the obvious thing to do) will pick a different chain from the Haskell node, which runs a *different* comparison at startup than at steady state. Conversely, an implementation that persists \"the selected chain\" and restores it verbatim will also differ.",
+      "evidence": [
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos/Common.hs",
+          "lines": "181-185",
+          "line": 181,
+          "endLine": 185
+        }
+      ],
+      "consequence": "node B in the ADV-N-01 vector, sitting on b, moves to c on the next restart with no new input. A reimplementation that does not reproduce this will disagree with the Haskell node after any restart in a contested window.",
+      "testVector": "run the ADV-N-01 a, c, b sequence; assert the selection is b; restart; assert the selection is now c.",
+      "alreadyBoundedBy": "NONE.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-03",
+      "domain": "adversarial-network",
+      "title": "Within one chainSelection call the *sort key* and the *admission filter* are different relations",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L153",
+      "severity": "VALIDITY",
+      "threatClass": "DIVERGENCE",
+      "reachableFrom": "any arrival that makes several candidates preferable at once — in particular the attacker delivering a fork's shared parent *after* its children.",
+      "behaviour": "candidates are filtered by preferCandidate curChain · (restricted, non-transitive) and then ordered by compareChainDiffs, which routes through compareAnchoredFragments → compare on SelectView → the Ord instance → *unrestricted* VRF. The first element of that sort that validates wins.",
+      "naiveTrap": "an implementation that uses one comparator for both jobs (the natural design) will pick a different candidate in exactly the cases where the two disagree.",
+      "evidence": [
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Storage/ChainDB/Impl/ChainSel.hs",
+          "lines": "1137-1155",
+          "line": 1137,
+          "endLine": 1155
+        }
+      ],
+      "consequence": "divergence in the same class as ADV-N-01, on a narrower input.",
+      "testVector": "deliver a, b, c as in ADV-N-01 but with their shared parent P delivered last, so all three become candidates in one call; the required answer is c (unrestricted Ord max), even though a node that had already selected a would have refused c.",
+      "alreadyBoundedBy": "NONE.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-04",
+      "domain": "adversarial-network",
+      "title": "Equivocated blocks are stored, never punished, and there is no equivocation detection at all",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L181",
+      "severity": "VALIDITY",
+      "threatClass": "DIVERGENCE / EXHAUSTION",
+      "reachableFrom": "ChainSync MsgRollForward / MsgRollBackward from one peer, repeated: offer sibling header B_1, roll back one, offer B_2, … Every sibling is fetched by BlockFetch and written to the VolatileDB. The attacker must have been elected in the slot (it signs each header body with its own KES key), but *one* elected slot yields unboundedly many valid siblings.",
+      "behaviour": "dedup is by block hash only; the second block at the same slot from the same issuer has a different body hash, so it is a different block, is stored, and chain selection runs on it. InvalidBlockPunishment fires only for *ledger-invalid* blocks. Grepping the consensus tree for equivocat hits only Peras certificates and votes, never headers or blocks. A zero-depth MsgRollBackward is explicitly never \"historical\", so it is free and unrate-limited (see ADV-N-26).",
+      "naiveTrap": "an implementation that rejects a second block at the same (slot, issuer) — the \"obviously correct\" anti-equivocation rule — will refuse blocks the Haskell node accepts and stores, and will diverge on the fork that follows. This is a self-inflicted eclipse, not a hardening.",
+      "evidence": [
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Storage/ChainDB/Impl/ChainSel.hs",
+          "lines": "427-452",
+          "line": 427,
+          "endLine": 452
+        }
+      ],
+      "consequence": "two effects. (a) A strict implementation eclipses itself off the honest chain. (b) In the reference implementation, unbounded VolatileDB growth: siblings are only removed when the VolatileDB file containing them has *all* its blocks below the GC slot (Storage/VolatileDB/Impl.hs:496-503, volMaxBlocksPerFile = 1000 at :186), so the attacker's window per elected slot is roughly the k = 2160 block depth, ~12 h on mainnet.",
+      "testVector": "from one peer, MsgRollForward B_1, MsgRollBackward P, MsgRollForward B_2, … for 10 000 distinct valid siblings of P at the same slot from the same issuer. Required: all 10 000 are accepted, fetched and stored; the connection is not dropped; the selection is whichever sibling arrived first (all compare EQ).",
+      "alreadyBoundedBy": "VolatileDB GC by slot, and the ChainSync/BlockFetch throughput. In Genesis mode the LoP bucket also applies, but it is off by default (see the configuration note above). ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-05",
+      "domain": "adversarial-network",
+      "title": "MsgFindIntersect has no bound on the number of points, and each miss can force a full ImmutableDB chunk-index load",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L226",
+      "severity": "VALIDITY",
+      "threatClass": "EXHAUSTION",
+      "reachableFrom": "any peer that has completed the node-to-node handshake and opened the ChainSync *responder*. It sends MsgFindIntersect with a maximal point list of plausible-but-nonexistent (slot, hash) pairs, slots chosen ≤ our tip and spread across distinct ImmutableDB chunks. Repeat back to back; StIdle has no per-message rate limit.",
+      "behaviour": "the consensus ChainSync server passes the list straight to ChainDB.followerForward, with an in-source TODO. forward runs findM checkIfPointOnChain; for a point outside the last-k in-memory fragment it calls ImmutableDB.streamAfterPoint, which reaches getSlotInfo → Index.readOffset → getChunkInfo. A cache miss runs loadPastChunkInfo, which reads the entire primary index and the entire secondary index for that chunk. The LRU holds pastChunksToCache = 250 chunks (Storage/ImmutableDB/Impl.hs:191) out of ~7 400 on mainnet, so an attacker that rotates chunks misses essentially always.",
+      "naiveTrap": "a Java implementation with a smaller or absent index cache, or one that memory-maps and parses per lookup, has the same amplification or worse. An implementation that *adds* a point-count cap risks refusing an honest client — but note the honest client sends ~18 fibonacci-spaced points (MiniProtocol/ChainSync/Client.hs:1056-1061, mkOffsets at :2039), so a cap of, say, 64 is safe. That cap does not exist upstream.",
+      "evidence": [
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/MiniProtocol/ChainSync/Server.hs",
+          "lines": "157-165",
+          "line": 157,
+          "endLine": 165
+        },
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Storage/ImmutableDB/Impl/Index/Cache.hs",
+          "lines": "605-612",
+          "line": 605,
+          "endLine": 612
+        }
+      ],
+      "consequence": "the StIdle byte limit is smallByteLimit = 0xffff (Protocol/ChainSync/Codec.hs:38-44, Protocol/Limits.hs:131-132); a point is ~39 bytes, so ~1 670 points fit in one message. On mainnet a primary index for a 21 600-slot chunk is ~86 KB and the secondary index ~50 KB, so one 64 KB request can cost on the order of 200 MB of disk read and parse. That is a >2 000× read amplification, per message, per connection, with up to 512 inbound connections. This is the strongest pure-exhaustion finding in the sweep and it costs the attacker nothing.",
+      "testVector": "MsgFindIntersect with 1 670 points, slot s_i = i * 21600 + 7 for i = 0..1669, hashes random. Required: MsgIntersectNotFound. Measure the I/O. Then repeat with i offset by 1 to defeat the cache.",
+      "alreadyBoundedBy": "only the 65 535-byte per-message limit and the ChainSync idle timeout (defaultChainSyncIdleTimeout = ChainSyncIdleTimeout 3373 in cardano-diffusion/lib/Cardano/Network/Diffusion/Configuration.hs, overridable via ChainSyncIdleTimeout in the node config, cardano-node/src/Cardano/Node/Run.hs:513), which does not limit the *rate* of requests.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-06",
+      "domain": "adversarial-network",
+      "title": "An FsError raised in any peer-driven thread is classified ShutdownNode — file-descriptor exhaustion is therefore a node-kill primitive",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L279",
+      "severity": "VALIDITY",
+      "threatClass": "EXHAUSTION / CRASH",
+      "reachableFrom": "opening inbound connections up to acceptedConnectionsHardLimit = 512 and driving each into a state that holds ImmutableDB file handles (a ChainSync follower in FollowerInImmutableDB, a BlockFetch iterator mid-batch), so that the process hits its RLIMIT_NOFILE. Any subsequent hOpen in a peer thread raises FsError.",
+      "behaviour": "the consensus rethrow policy treats every FsError as node-fatal, on the documented theory that storage failures require a restart with recovery. The connection handler then throwTos the main thread.",
+      "naiveTrap": "a Java implementation that maps IOException from a socket or a chunk file onto the same fatal path inherits the bug; one that maps it onto a close-the-connection path diverges from the Haskell node's *operational* behaviour but is strictly safer. Worth diverging here deliberately, and saying so.",
+      "evidence": [
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus-diffusion/src/ouroboros-consensus-diffusion/Ouroboros/Consensus/Node/RethrowPolicy.hs",
+          "lines": "78",
+          "line": 78
+        },
+        {
+          "file": "ouroboros-network/framework/lib/Ouroboros/Network/ConnectionHandler.hs",
+          "lines": "300-306",
+          "line": 300,
+          "endLine": 306
+        },
+        {
+          "file": "framework/lib/Ouroboros/Network/Server.hs",
+          "lines": "229-231",
+          "line": 229,
+          "endLine": 231
+        }
+      ],
+      "consequence": "node termination, i.e. a remotely triggerable liveness failure for a block producer. The severity is contingent on the operator's RLIMIT_NOFILE relative to 512 connections × (1 socket + iterator handles) + the LedgerDB's own handles, which is why this is VALIDITY and not CONSENSUS-CRITICAL.",
+      "testVector": "set RLIMIT_NOFILE to 1024, open 512 inbound connections, drive each ChainSync follower to a point older than k so it holds an ImmutableDB iterator, then open one more. Required behaviour for a hardened implementation: the *connection* fails, the node survives.",
+      "alreadyBoundedBy": "acceptedConnectionsHardLimit = 512 / soft 384 / delay 5 s (ouroboros-network/lib/Ouroboros/Network/Diffusion/Configuration.hs:76-81) — a bound on connections, not on descriptors. UNVERIFIED whether the descriptor budget is actually reachable at 512 connections on a stock deployment; measuring open fds at 512 established peers with followers past k would settle it.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-07",
+      "domain": "adversarial-network",
+      "title": "The BlockFetch client never enforces the expected block size, and the byte accounting uses a header field the peer chooses",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L317",
+      "severity": "VALIDITY",
+      "threatClass": "EXHAUSTION",
+      "reachableFrom": "BlockFetch MsgBlock. The peer announces a header whose hbBodySize is small, and delivers a body up to the codec limit.",
+      "behaviour": "acknowledged in-source as an open resource-consumption issue. The only bound on the delivered bytes is the BFStreaming byte limit of largeByteLimit = 2 500 000 per MsgBlock (Protocol/BlockFetch/Codec.hs:35-45, Protocol/Limits.hs:128-129), while the in-flight budget (inFlightBytesHighWatermark, ≥ 393 216 bytes, derived per-peer from DeltaQ at BlockFetch/DeltaQ.hs:116-138) is debited by estimateBlockSize, i.e. by the header's declared pHeaderBlockSize. Under-declaring lets a peer be granted far more blocks per request than the watermark intends, and then send oversized bodies for each. The body *is* checked against the header hash (blockMatchesHeader, ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Block.hs:220-226), but the *size* is not, and consensus' own BlockSize envelope check (==, exact — PRA-33) runs later, at ledger validation, after the bytes are on the heap and in the VolatileDB.",
+      "naiveTrap": "a Java implementation that pre-allocates a buffer of hbBodySize and then reads until the message ends will either truncate silently or grow unboundedly. One that pre-allocates from the *mux* SDU length is bounded at 65 535 (see ADV-N-15); one that pre-allocates from the CBOR byte-string length prefix is bounded only by 2 500 000 and only if it checks the running limit between chunks.",
+      "evidence": [
+        {
+          "file": "nix/store/ckmwnn7y82snjy89z7a1xsrd11lrs84q-ouroboros-network-4b3ab76/ouroboros-network/lib/Ouroboros/Network/BlockFetch/Client.hs",
+          "lines": "239-245",
+          "line": 239,
+          "endLine": 245
+        }
+      ],
+      "consequence": "memory pressure proportional to (2.5 MB × number of concurrently streaming peers), and a permanently mis-scaled in-flight budget for that peer. That peer is eventually dropped when the block fails the exact-size envelope check at validation, so the steady-state cost is bounded; the transient is not.",
+      "testVector": "announce a header with hbBodySize = 1024; deliver a 2 400 000-byte body whose body hash matches the header. Required: blockMatchesHeader passes at the network layer (this is not a protocol failure), and the block is rejected later at BlockSizeTooLarge/exact-size envelope validation. A hardened implementation should refuse at MsgBlock receipt instead.",
+      "alreadyBoundedBy": "the 2 500 000-byte BFStreaming per-message limit; the tx-submission path has an analogous but *enforced* check (const_MAX_TX_SIZE_DISCREPANCY = 32), which is the contrast worth noting.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-08",
+      "domain": "adversarial-network",
+      "title": "BlockFetch byte and time limits are per *message*, so a batch can be drip-fed indefinitely while holding the only fetch slot",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L361",
+      "severity": "VALIDITY",
+      "threatClass": "EXHAUSTION / ECLIPSE",
+      "reachableFrom": "BlockFetch. Answer MsgRequestRange with MsgStartBatch, then send one MsgBlock every 59 s forever.",
+      "behaviour": "runDecoderWithLimit restarts its byte accumulator at 0 for each message (framework/lib/Ouroboros/Network/Driver/Limits.hs:295), and the time limit is measured from *entering the state*, which MsgBlock re-enters. There is no cap on batch duration, batch byte total, or batch block count. Meanwhile bfcMaxConcurrencyBulkSync = 1 and bfcMaxConcurrencyDeadline = 1 (cardano-diffusion/lib/Cardano/Network/Diffusion/Configuration.hs:85-95), so exactly one peer is the active fetch source at a time.",
+      "naiveTrap": "an implementation that applies the 60 s timeout to the whole batch will disconnect honest peers on a slow link during bulk sync; one that applies the 2.5 MB limit to the whole batch will refuse legitimate multi-block batches. Both are self-inflicted eclipses. The correct reading is strictly per message.",
+      "evidence": [
+        {
+          "file": "nix/store/ckmwnn7y82snjy89z7a1xsrd11lrs84q-ouroboros-network-4b3ab76/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/BlockFetch/Codec.hs",
+          "lines": "56-64",
+          "line": 56,
+          "endLine": 64
+        }
+      ],
+      "consequence": "block fetching stalls. In Genesis mode the 10 s gbfcGracePeriod starvation check (BlockFetch/Decision/Genesis.hs:277-292) rotates away from the offender; in Praos mode gbfcGracePeriod = 0 and there is no equivalent, so the only recovery is peer churn.",
+      "testVector": "request a 100-block range; reply MsgStartBatch, then MsgBlock at t=59 s, 118 s, 177 s… Required: the connection stays up (this is conformant) and — for a hardened implementation — a *batch-level* deadline exists and rotates to another peer.",
+      "alreadyBoundedBy": "the per-message 60 s / 2.5 MB limits only.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-09",
+      "domain": "adversarial-network",
+      "title": "MsgNoBlocks is explicitly not policed — a peer can announce a chain and never deliver it, forever",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L395",
+      "severity": "VALIDITY",
+      "threatClass": "ECLIPSE",
+      "reachableFrom": "ChainSync announces headers; every MsgRequestRange is answered MsgNoBlocks.",
+      "behaviour": "the fetch client resets its in-flight accounting and returns to idle; the failure point is not recorded, so the decision logic (which reruns every bfcDecisionLoopIntervalPraos = 0.01 s) may immediately choose the same peer and the same range again.",
+      "naiveTrap": "an implementation that treats MsgNoBlocks as a protocol violation will disconnect honest peers whose chain forked between the ChainSync announcement and the fetch — the very case the comment describes. An implementation that copies the Haskell exactly inherits a potential busy loop.",
+      "evidence": [
+        {
+          "file": "nix/store/ckmwnn7y82snjy89z7a1xsrd11lrs84q-ouroboros-network-4b3ab76/ouroboros-network/lib/Ouroboros/Network/BlockFetch/Client.hs",
+          "lines": "206-214",
+          "line": 206,
+          "endLine": 214
+        }
+      ],
+      "consequence": "with maxConcurrencyDeadline = 1, one peer offering a strictly better chain (which requires it to hold an elected slot, or to relay an honest tip first) can keep us from fetching anything while never delivering. Recovery is by churn, not by protocol. For a peer that merely relays the honest tip fastest, prioritisePeerChains round-robins peers with the *same* head point (transpose ∘ groupBy at Decision.hs:748-756), so the eclipse requires a genuinely better chain.",
+      "testVector": "announce a valid header one block ahead of the honest tip (attacker's own elected slot); answer every MsgRequestRange with MsgNoBlocks. Required: bounded number of retries against that peer, then rotation.",
+      "alreadyBoundedBy": "peer churn; in Genesis mode, the 10 s grace period.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-10",
+      "domain": "adversarial-network",
+      "title": "The per-peer ChainSync candidate fragment is bounded by the *forecast horizon*, not by k",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L431",
+      "severity": "VALIDITY",
+      "threatClass": "EXHAUSTION",
+      "reachableFrom": "ChainSync MsgRollForward, repeatedly, from a peer serving headers our ledger cannot yet validate against — the code's own list of causes includes \"when an attacker is serving us headers from the future\".",
+      "behaviour": "there is no anchorNewest, no trimToInvariant and no k-cap anywhere in the ChainSync client. The candidate fragment is trimmed only when *our own* selection advances past its anchor. The real bound is checkTime blocking at the forecast horizon.",
+      "naiveTrap": "a Java implementation that caps the candidate at k headers will disconnect or mis-handle honest peers during bulk sync; one that caps at nothing will hold the same ~8 640 headers per peer the Haskell does, times the active-peer count, plus an equally long HeaderStateHistory of full HeaderStates (each carrying a ChainDepState). The second is the correct behaviour and is a genuine memory budget item that must be sized.",
+      "evidence": [
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/MiniProtocol/ChainSync/Client.hs",
+          "lines": "542-549",
+          "line": 542,
+          "endLine": 549
+        }
+      ],
+      "consequence": "~8 640 header+HeaderState pairs per peer × 20 active peers. Not a crash, but it is the dominant per-peer memory term and it must be budgeted, not discovered.",
+      "testVector": "from one peer, serve 8 640 valid headers whose slots run to the forecast horizon and then stop. Required: memory grows to the documented bound and then the client blocks rather than growing further.",
+      "alreadyBoundedBy": "the forecast horizon retry in readLedgerStateHelper (Client.hs:1814-1819); in Genesis mode also the LoP bucket, which is off by default.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-11",
+      "domain": "adversarial-network",
+      "title": "MsgAwaitReply pauses the Limit on Patience and buys 601–911 s; for a IsTrustable peer it buys unbounded time",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L465",
+      "severity": "VALIDITY",
+      "threatClass": "EXHAUSTION / ECLIPSE",
+      "reachableFrom": "ChainSync. Send one cheap header, then MsgAwaitReply, then stall. Repeat forever.",
+      "behaviour": "onMsgAwaitReply sets idling, calls lbPause loPBucket (so the 200 s patience budget stops draining), and disengages the peer from CSJ — forcing an O(#peers) STM transaction if it was the dynamo. The StNext StMustReply timeout is uniform in [minChainSyncTimeout, maxChainSyncTimeout] = [601, 911] s for untrusted peers and Nothing — no timeout at all — for IsTrustable peers.",
+      "naiveTrap": "two traps. (a) Implementing the StMustReply timeout as a fixed constant instead of a per-entry uniform draw makes the node's disconnect times correlated and predictable — the randomisation is deliberate. (b) Implementing the LoP bucket without the pause makes honest peers that legitimately have nothing to send get disconnected.",
+      "evidence": [
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/MiniProtocol/ChainSync/Client.hs",
+          "lines": "1397-1406",
+          "line": 1397,
+          "endLine": 1406
+        },
+        {
+          "file": "nix/store/ckmwnn7y82snjy89z7a1xsrd11lrs84q-ouroboros-network-4b3ab76/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/ChainSync/Codec.hs",
+          "lines": "53-58",
+          "line": 53,
+          "endLine": 58
+        }
+      ],
+      "consequence": "a peer holds its candidate fragment, header-state history, jumping state, mux ingress slot and BlockFetch registration for ~15 minutes per cycle, at the cost of two messages. Repeatable indefinitely. With IsTrustable (topology-declared trusted peers) it is unbounded — which is a deliberate trust decision, but a reimplementation must not extend that leniency to non-trusted peers.",
+      "testVector": "MsgRollForward h; MsgAwaitReply; then silence for 600 s; then MsgRollForward h'. Required: not disconnected at 600 s; disconnected somewhere in [601, 911] s if the silence continues; and the LoP bucket must not have drained during the silence.",
+      "alreadyBoundedBy": "the 601–911 s StMustReply timeout only. Note the Haddock table at cardano-diffusion/protocols/lib/Cardano/Network/Protocol/ChainSync/Codec/TimeLimits.hs still documents \"135 – 269\" — the comment is stale; implement the constants.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-12",
+      "domain": "adversarial-network",
+      "title": "A remote peer can make the node spend up to mempoolTimeoutHard of exclusive mempool-lock time per transaction, at zero cost to itself, and is never disconnected for it",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L505",
+      "severity": "VALIDITY",
+      "threatClass": "EXHAUSTION",
+      "reachableFrom": "TxSubmission2. Advertise txids for transactions that pass phase 1 (correct fees, witnesses, collateral) and whose Plutus scripts *succeed* but take ~1.2 s to evaluate — between mempoolTimeoutSoft and mempoolTimeoutHard.",
+      "behaviour": "doAddTx runs the whole validation inside withTMVarAnd istate, i.e. holding the single mempool state lock, under timeout (mempoolTimeoutHard toCfg). Node defaults are soft 1 s / hard 1.5 s / capacity 5 s (cardano-node/src/Cardano/Node/Configuration/POM.hs:893-897, (Nothing, Nothing, Nothing) -> pure (1, 1.5, 5)), always Just-wrapped at cardano-node/src/Cardano/Node/Run.hs:388-392. A tx over the *soft* timeout is rejected (MempoolTxTooSlow) and the peer stays connected; only the *hard* timeout throws and drops the peer. Crucially, a rejected transaction never enters isTxs, so it consumes none of mempoolTimeoutCapacity — the capacity dimension is computed from TxSeq.toSize (isTxs is), the accepted set. And because the tx is rejected everywhere, it never lands in a block, so no fee and no collateral is ever paid.",
+      "naiveTrap": "an implementation that omits the timeouts (they are a Maybe in the API and Nothing in every test harness) has *no* bound at all on per-tx validation work from a peer. An implementation that validates concurrently but still commits under one lock has the same head-of-line blocking. An implementation that charges rejected txs against a capacity budget diverges from the reference on mempool fullness.",
+      "evidence": [
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Mempool/Update.hs",
+          "lines": "239-243",
+          "line": 239,
+          "endLine": 243
+        },
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Mempool/Update.hs",
+          "lines": "422-425",
+          "line": 422,
+          "endLine": 425
+        },
+        {
+          "file": "Mempool/Query.hs",
+          "lines": "30",
+          "line": 30
+        }
+      ],
+      "consequence": "sustained ~100 % occupancy of the mempool validation path, adding up to 1.5 s of latency per queued tx to the forging thread's snapshot acquisition. On a block producer that is a block-production liveness risk. The network-layer punishment is negligible: the peer's score rises 1 per rejection, clamps at scoreMax = 900, and the only effect is a claim delay in [0.010, maxPeerClaimDelay = 0.250] s (TxSubmission/Inbound/V2/State.hs:757-759, TxSubmission/Inbound/V2/Policy.hs:99-104). A peer that offers nothing but invalid or slow transactions is never disconnected.",
+      "testVector": "from one peer, advertise 10 txids (the maxUnacknowledgedTxIds window), deliver 10 phase-1-valid transactions whose scripts take 1.2 s each, ack, repeat. Required: each is rejected with a soft-timeout error, the connection survives, and — for a hardened implementation — there is a per-peer *rate* limit on validation time, not only a per-tx one.",
+      "alreadyBoundedBy": "mempoolTimeoutHard = 1.5 s per tx. Nothing bounds the rate.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-13",
+      "domain": "adversarial-network",
+      "title": "The ChainDB addBlock queue is 10 entries node-wide and the fetch client blocks on it while holding in-flight budget",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L562",
+      "severity": "COSMETIC",
+      "threatClass": "EXHAUSTION",
+      "reachableFrom": "BlockFetch. Any peer whose blocks are slow to chain-select (large fork graph, expensive ledger validation) fills the queue and stalls every other peer's fetch client.",
+      "behaviour": "cdbsBlocksToAddSize = 10, a TBQueue shared by all peers *and* by Peras cert/vote messages and LoE reprocessing. addBlockToAdd blocks when full; the caller is the BlockFetch client thread, which at that moment still holds its in-flight reservation and is not awaiting a message, so the 60 s BFStreaming timer is not running either.",
+      "naiveTrap": "an implementation with an unbounded queue converts this backpressure into memory growth; one with a *per-peer* queue loses the global serialisation the single ChainSel thread assumes.",
+      "evidence": [
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Storage/ChainDB/Impl/Args.hs",
+          "lines": "120-124",
+          "line": 120,
+          "endLine": 124
+        }
+      ],
+      "consequence": "throughput, not safety. Say plainly: this is backpressure working as designed; the finding is that the queue is *node-wide* and 10 deep, which a reimplementer will otherwise size wrong.",
+      "testVector": "n/a as an attack; it is a sizing constant to reproduce.",
+      "alreadyBoundedBy": "itself.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-14",
+      "domain": "adversarial-network",
+      "title": "The mux accepts a declared SDU payload length of up to 65 535 regardless of the negotiated SDU size of 12 288",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L591",
+      "severity": "INTEROP",
+      "threatClass": "EXHAUSTION",
+      "reachableFrom": "any post-handshake SDU. Set the 16-bit length field to 0xffff.",
+      "behaviour": "mhLength :: Word16; the socket bearer reads exactly that many bytes with recvLen'. sduSize = SDUSize 12_288 is referenced only on the egress path to chop outbound data; nothing on ingress compares the declared length to it. The backstop is the per-protocol maximumIngressQueue, applied *after* the full payload is in memory.",
+      "naiveTrap": "a Java implementation that allocates new byte[len] on the header is fine at 64 KB, but one that *rejects* a length above 12 288 will drop conformant traffic from any peer that batches; one that trusts the length for a larger field width will be worse. The correct rule is: 16-bit length, no upper check beyond the field width, and the ingress queue is the real limit.",
+      "evidence": [
+        {
+          "file": "nix/store/ckmwnn7y82snjy89z7a1xsrd11lrs84q-ouroboros-network-4b3ab76/network-mux/src/Network/Mux/Bearer/Socket.hs",
+          "lines": "85-95",
+          "line": 85,
+          "endLine": 95
+        }
+      ],
+      "consequence": "5.3× more per-SDU buffering than the negotiated size suggests. Bounded by the ingress queue, which for block-fetch is 23 068 694 bytes and for chain-sync 462 000 bytes (cardano-diffusion/lib/Cardano/Network/NodeToNode.hs:344-345, 366-367), so this is a sizing surprise, not a break.",
+      "testVector": "send a chain-sync SDU with mhLength = 0xffff and 65 535 bytes of payload. Required: accepted at the mux layer, then rejected by the ChainSync codec's 65 535-byte state limit or the ingress queue — never by an SDU-size check.",
+      "alreadyBoundedBy": "maximumIngressQueue per mini-protocol; overflow throws IngressQueueOverRun in the demuxer, which tears down the whole bearer, not one protocol (network-mux/src/Network/Mux/Ingress.hs:122-134, network-mux/src/Network/Mux.hs:477-487).",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-15",
+      "domain": "adversarial-network",
+      "title": "The mux SDU read timeout does not cover the first byte, and a batched write can hang for 3 000 s",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L626",
+      "severity": "VALIDITY",
+      "threatClass": "EXHAUSTION",
+      "reachableFrom": "connect, complete the handshake, then send nothing at all (first case); or complete the handshake, request a large BlockFetch range, and advertise a zero TCP window (second case).",
+      "behaviour": "readSocket waits for the first header chunk with no timeout, then applies sduTimeout = 30 s to the rest of the SDU. This is documented, not accidental (network-mux/src/Network/Mux/Bearer.hs:49-52). On the write side, Socket.hs:224 applies length sdus * sduTimeout to a batched write, and maxSDUsPerBatch = 100, so one write can block for 100 × 30 = 3 000 s before SDUWriteTimeout.",
+      "naiveTrap": "an implementation that puts a read timeout on the first byte will disconnect idle-but-healthy peers (ChainSync legitimately goes quiet for up to 911 s). One that copies the 3 000 s write timeout inherits a 50-minute resource pin per slow reader.",
+      "evidence": [
+        {
+          "file": "nix/store/ckmwnn7y82snjy89z7a1xsrd11lrs84q-ouroboros-network-4b3ab76/network-mux/src/Network/Mux/Bearer/Socket.hs",
+          "lines": "69-75",
+          "line": 69,
+          "endLine": 75
+        }
+      ],
+      "consequence": "a silent connection is held indefinitely at the mux layer; it is reclaimed only by the mini-protocol time limits above it (which for ChainSync StIdle is defaultChainSyncIdleTimeout = 3373 s, and for TxSubmission2 StIdle is waitForever). A zero-window reader pins a connection's threads and buffers for up to 50 minutes.",
+      "testVector": "complete the handshake; send zero bytes; hold. Required: the connection is reclaimed by a mini-protocol timeout, not by the SDU timeout, and the node's inbound slot count reflects it.",
+      "alreadyBoundedBy": "the per-mini-protocol time limits and, for connections that never negotiate, the handshake shortWait = 10 s. Note that sduHandshakeTimeout = 10 (framework/lib/Ouroboros/Network/ConnectionHandler.hs:85-102) is dead: the handshake runs on bearerAsChannel, which passes noTimeout (network-mux/src/Network/Mux/Types.hs:302-322).",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-16",
+      "domain": "adversarial-network",
+      "title": "The invalid-block cache is a plain Map bounded only by the GC slot horizon",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L663",
+      "severity": "COSMETIC",
+      "threatClass": "EXHAUSTION",
+      "reachableFrom": "delivering blocks that pass blockMatchesHeader at the network layer and then fail ledger validation. Each insertion stores the full ExtValidationError.",
+      "behaviour": "entries are pruned only by garbageCollectBlocks, filtered on invalidBlockSlotNo >= slotNo. Entries at or above the GC slot persist. Every insertion also bumps a fingerprint, invalidating downstream caches keyed on it.",
+      "naiveTrap": "an implementation using an LRU here will forget an invalid block and re-fetch it; one using an unbounded map without the slot-based prune will grow forever.",
+      "evidence": [
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Storage/ChainDB/Impl/Background.hs",
+          "lines": "444-448",
+          "line": 444,
+          "endLine": 448
+        }
+      ],
+      "consequence": "bounded in practice by the punishment policy — an invalid *parent* always disconnects (MiniProtocol/BlockFetch/ClientInterface.hs:216-224), so the attacker gets few insertions per connection. Say plainly: that peer is disconnected and little else happens. The finding is the pruning rule, which must be reproduced exactly.",
+      "testVector": "deliver an invalid block at a slot above the GC horizon; assert the entry survives GC; deliver one below; assert it is pruned.",
+      "alreadyBoundedBy": "the GC slot filter and InvalidBlockPunishment.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-17",
+      "domain": "adversarial-network",
+      "title": "maximalCandidates has no size limit on the block-arrival path, although the startup path was explicitly limited for adversarial reasons",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L691",
+      "severity": "VALIDITY",
+      "threatClass": "EXHAUSTION",
+      "reachableFrom": "any block arrival whose VolatileDB subtree is large. The enumeration produces one list per root-to-leaf path in the subtree below the newly added block, each of length equal to its depth, so the cost is O(leaves × depth) — quadratic in the worst (caterpillar) shape, on the single ChainSel thread, with no cap.",
+      "behaviour": "the *initial* selection path passes Just k when the LoE is on, with a comment naming the adversarial motivation. The arrival path passes Nothing in both call sites (ChainSel.hs:745 and, via extendWithSuccessors, Paths.hs:126).",
+      "naiveTrap": "an implementation that materialises the candidate list eagerly (the obvious Java translation of a Haskell lazy list) pays the full cost where the Haskell may short-circuit after the first candidate validates (ChainSel.hs:1155, go stops at the first FullyValid). This is one of the places where laziness is load-bearing.",
+      "evidence": [
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Storage/ChainDB/Impl/ChainSel.hs",
+          "lines": "199-206",
+          "line": 199,
+          "endLine": 206
+        }
+      ],
+      "consequence": "ChainSel-thread stall, which with the 10-slot queue (ADV-N-13) backs up into every peer's BlockFetch client.",
+      "testVector": "UNVERIFIED as a practical attack. Building a large subtree *below a block that arrives late* is constrained by ChainSync's in-order header delivery and by BlockFetch delivering blocks in the order we request them. What would settle it: a simulation that delivers a fork graph across several peer identities and measures whether any single addBlock sees a subtree of more than a few hundred leaves. The *absence of the limit* and the asymmetry with the startup path are verified facts regardless.",
+      "alreadyBoundedBy": "the VolatileDB's own contents (blocks must have passed header validation, so building a wide graph requires stake — see ADV-N-04) and GC.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-18",
+      "domain": "adversarial-network",
+      "title": "No per-IP or per-subnet connection limiting; one source address can occupy all 512 inbound slots",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L728",
+      "severity": "VALIDITY",
+      "threatClass": "EXHAUSTION",
+      "reachableFrom": "opening connections from varying source ports on one IP.",
+      "behaviour": "the connection manager is keyed on ConnectionId { localAddress, remoteAddress } where remoteAddress includes the source port, and countIncomingConnections is a flat count with no grouping by address. acceptedConnectionsHardLimit = 512 blocks the accept loop entirely once reached, so legitimate inbound peers are starved. A connection that only completes TCP and then stalls costs one slot for the handshake shortWait = 10 s plus defaultTimeWaitTimeout = 60 s in TerminatingState, ≈70 s per attempt; ~7 conn/s of junk saturates the table.",
+      "naiveTrap": "an implementation that adds per-IP limiting is *more* robust but will refuse a legitimate multi-homed relay behind NAT; one that copies the flat limit inherits the weakness. This is a place to diverge deliberately.",
+      "evidence": [
+        {
+          "file": "nix/store/ckmwnn7y82snjy89z7a1xsrd11lrs84q-ouroboros-network-4b3ab76/ouroboros-network/framework/lib/Ouroboros/Network/ConnectionManager/Core.hs",
+          "lines": "809-814",
+          "line": 809,
+          "endLine": 814
+        }
+      ],
+      "consequence": "inbound peer starvation. Outbound (initiator) peers are unaffected, so a relay keeps its own view of the chain; the damage is to the peers that wanted to connect to it. Pruning when over the soft limit does sort unnegotiated/inbound connections first (ouroboros-network/lib/Ouroboros/Network/Diffusion/Policies.hs:236-254), which is the right bias.",
+      "testVector": "512 concurrent TCP connections from one IP, each completing the handshake and then idling. Required: a 513th connection from a different IP is still accepted, for a hardened implementation.",
+      "alreadyBoundedBy": "AcceptedConnectionsLimit { hard = 512, soft = 384, delay = 5 } (ouroboros-network/lib/Ouroboros/Network/Diffusion/Configuration.hs:76-81), overridable in the node config.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-19",
+      "domain": "adversarial-network",
+      "title": "The PeerSharing server has no rate limit and sorts its whole share set per request",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L762",
+      "severity": "COSMETIC",
+      "threatClass": "EXHAUSTION",
+      "reachableFrom": "MsgShareRequest repeated back to back; StIdle is waitForever.",
+      "behaviour": "each request runs an O(n log n) sortBy over availableToShare, computing hashWithSalt per comparison, before taking at most min 10 amount.",
+      "naiveTrap": "caching the sorted list across requests would change which peers are shared and break the deliberate ps_POLICY_PEER_SHARE_STICKY_TIME = 823 s salt rotation.",
+      "evidence": [
+        {
+          "file": "nix/store/ckmwnn7y82snjy89z7a1xsrd11lrs84q-ouroboros-network-4b3ab76/ouroboros-network/lib/Ouroboros/Network/PeerSharing.hs",
+          "lines": "229-234",
+          "line": 229,
+          "endLine": 234
+        }
+      ],
+      "consequence": "with n in the low hundreds this is tens of microseconds per request; the honest answer is that this costs the attacker a round trip and costs us less. Report it because the *missing rate limit* is the pattern, not the cost.",
+      "testVector": "10 000 MsgShareRequest messages back to back. Required: all answered, each with ≤10 peers, connection stays up.",
+      "alreadyBoundedBy": "the 5 760-byte peer-sharing ingress queue and TCP round trips. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-20",
+      "domain": "adversarial-network",
+      "title": "MsgRequestRange with Origin as an endpoint, or with start after end, throws from the BlockFetch server",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L790",
+      "severity": "INTEROP",
+      "threatClass": "CRASH",
+      "reachableFrom": "BlockFetch MsgRequestRange [[],[slot,hash]] (origin as the start point), or a range whose start is newer than its end.",
+      "behaviour": "receiveReq' pattern-matches only (BlockPoint, BlockPoint) and throws NoGenesisBlock otherwise. A nonsensical range reaches newIterator, which throws InvalidIteratorRange. Both are contained: BlockFetchServerException -> distantPeer and ChainDbError's InvalidIteratorRange{} -> theyBuggyOrEvil, both ShutdownPeer.",
+      "naiveTrap": "a Java implementation that dereferences the origin point (which has no hash) will NPE; if that NPE is not confined to the connection handler it takes down more than the connection. The reference behaviour is: throw, kill exactly this connection, node unaffected.",
+      "evidence": [
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/MiniProtocol/BlockFetch/Server.hs",
+          "lines": "107-112",
+          "line": 107,
+          "endLine": 112
+        },
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus-diffusion/src/ouroboros-consensus-diffusion/Ouroboros/Consensus/Node/RethrowPolicy.hs",
+          "lines": "84-90",
+          "line": 84,
+          "endLine": 90
+        }
+      ],
+      "consequence": "in the reference, that peer is disconnected and nothing else happens. Stated plainly so it is not over-weighted. The value here is the *classification*: a reimplementation must confine it.",
+      "testVector": "MsgRequestRange with start = [] (origin). Required: this connection dies, every other connection and the node survive.",
+      "alreadyBoundedBy": "the rethrow policy.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-21",
+      "domain": "adversarial-network",
+      "title": "ChainSync Jumping calls succ on a peer-supplied SlotNo before any validation",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L830",
+      "severity": "INTEROP",
+      "threatClass": "CRASH",
+      "reachableFrom": "Genesis mode only (CSJEnabled). A peer that is the CSJ dynamo sends MsgRollForward with a header at slot 2^64 - 1.",
+      "behaviour": "rollForward calls Jumping.jgOnRollForward *before* checkTime and checkValid. succWithOrigin = withOrigin minBound succ, and SlotNo derives Enum from Word64, so succ maxBound raises Prelude.Enum.Word64.succ: bad argument inside an STM transaction. On the same line, jumpSize context + succWithOrigin lastJumpSlot is wrapping Word64 addition with no overflow check.",
+      "naiveTrap": "Java long arithmetic wraps silently rather than throwing, so a direct translation produces a *different* outcome — the jump boundary becomes negative, the comparison flips, and CSJ jump scheduling goes wrong instead of the connection dying.",
+      "evidence": [
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/MiniProtocol/ChainSync/Client/Jumping.hs",
+          "lines": "488-490",
+          "line": 488,
+          "endLine": 490
+        },
+        {
+          "file": "Ouroboros/Consensus/Block/Abstract.hs",
+          "lines": "330-331",
+          "line": 330,
+          "endLine": 331
+        }
+      ],
+      "consequence": "an ErrorCall is not in the consensus rethrow policy's list, so it falls through to mempty = ShutdownPeer — that peer is disconnected and nothing else happens. The finding matters because the Java translation *does not* fail the same way.",
+      "testVector": "with CSJ enabled, become the dynamo and send MsgRollForward at slot 0xFFFFFFFFFFFFFFFF. Required: the connection is dropped before the header is validated.",
+      "alreadyBoundedBy": "CSJ is disabled in PraosMode (the shipped default), and by the header envelope check on any path that reaches validation.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-22",
+      "domain": "adversarial-network",
+      "title": "Unsigned arithmetic in in-flight accounting is guarded by assert, which is compiled out",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L860",
+      "severity": "INTEROP",
+      "threatClass": "CRASH / EXHAUSTION",
+      "reachableFrom": "not directly by a message — it requires an internal accounting inconsistency. Listed because the *guard* is not a check.",
+      "behaviour": "deleteHeaderInFlight subtracts blockFetchSize header from peerFetchBytesInFlight under an assert that the former is not larger; SizeInBytes and Word are unsigned. With -O and no -fno-ignore-asserts the assert is gone and the subtraction underflows to ~2^64, permanently pinning the peer at PeerFetchStatusBusy. The same shape appears in TxSubmission/Inbound/V2/State.hs:1334-1336 (assert (requestedTxIds <= peerRequestedTxIds peerState) (peerRequestedTxIds peerState - requestedTxIds)) and in the consensus assertWithMsg family, which is gated by a cabal flag asserts that defaults to False (ouroboros-consensus.cabal:34-38) and is *not* enabled by cardano-node's cabal.project.",
+      "naiveTrap": "a Java implementation using int/long will go *negative* rather than wrap to a huge positive, so the same bug produces the opposite symptom (the peer looks permanently idle instead of permanently busy). Either way the accounting must be reconciled with real checks, not assertions.",
+      "evidence": [
+        {
+          "file": "nix/store/ckmwnn7y82snjy89z7a1xsrd11lrs84q-ouroboros-network-4b3ab76/ouroboros-network/lib/Ouroboros/Network/BlockFetch/ClientState.hs",
+          "lines": "299-306",
+          "line": 299,
+          "endLine": 306
+        }
+      ],
+      "consequence": "a peer that is never asked for blocks again, or one that is asked without limit. Not remotely triggerable on its own; it is the failure mode of any *other* bug in this area.",
+      "testVector": "n/a — this is a \"do not rely on assertions\" note. The concrete requirement: every one of these subtractions must be a checked operation in the reimplementation.",
+      "alreadyBoundedBy": "the invariants the asserts document, none of which are enforced at runtime in a release build. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-23",
+      "domain": "adversarial-network",
+      "title": "The TxSubmission2 outbound guard unackedNo - ackNo + reqNo > maxUnacked is Word16 arithmetic and overflows",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L900",
+      "severity": "VALIDITY",
+      "threatClass": "PROTOCOL-ABUSE / EXHAUSTION",
+      "reachableFrom": "TxSubmission2, our *outbound* (client) side. NumTxIdsToReq is decoded with a bare CBOR.decodeWord16 and is not range-checked (Protocol/TxSubmission2/Codec.hs:397-398). The peer first makes a blocking request for 1 txid so unackedSeq is non-empty, then sends MsgRequestTxIds NonBlocking ack=0 req=65535.",
+      "behaviour": "with unackedNo = 1, ackNo = 0, reqNo = 65535, the sum 1 - 0 + 65535 wraps to 0 in Word16, which is <= maxUnacked = 10, so the guard passes. The non-blocking branch then evaluates take (fromIntegral reqNo) txs over mempoolTxIdsAfter lastIdx and appends every returned txid to unackedSeq. Because the peer never acknowledges, unackedSeq accumulates every txid we ever advertise on that connection; the attacker re-picks reqNo = 65536 - unackedNo + j each round to keep wrapping. Note also that unackedNo = fromIntegral (Seq.length unackedSeq) :: Word16 itself truncates once the sequence exceeds 65 535.",
+      "naiveTrap": "a Java implementation using int for these counters does *not* wrap and will correctly reject the request — diverging from the reference by being stricter, which here is safe. But one using short/char reproduces the bug, and one that reads the guard as written without noting the width will get the boundary wrong in the other direction and disconnect honest peers.",
+      "evidence": [
+        {
+          "file": "nix/store/ckmwnn7y82snjy89z7a1xsrd11lrs84q-ouroboros-network-4b3ab76/ouroboros-network/lib/Ouroboros/Network/TxSubmission/Outbound.hs",
+          "lines": "100-108",
+          "line": 100,
+          "endLine": 108
+        },
+        {
+          "file": "Protocol/TxSubmission2/Type.hs",
+          "lines": "140-152",
+          "line": 140,
+          "endLine": 152
+        },
+        {
+          "file": "cardano-diffusion/lib/Cardano/Network/NodeToNode.hs",
+          "lines": "430",
+          "line": 430
+        }
+      ],
+      "consequence": "the immediate reply is bounded by our mempool size (a few hundred txids ≈ 10 KB), so there is no single large allocation. The real cost is that unackedSeq grows without bound for the life of the connection — every txid we ever advertise, roughly one per second on mainnet, at ~50–80 bytes per entry with Seq overhead. Around 7 MB per peer per day; a handful of long-lived attacker connections make that hundreds of megabytes. recvMsgRequestTxs then does a linear find over that sequence *per requested txid* (Outbound.hs:177-180, with the comment \"The window size is expected to be small (currently 10) so the find is acceptable\"), turning a documented O(10) scan into O(|unackedSeq|).",
+      "testVector": "blocking MsgRequestTxIds ack=0 req=1; collect one txid; then MsgRequestTxIds NonBlocking ack=0 req=65535. Required for a hardened implementation: the guard is evaluated in a width that cannot wrap, and the request is refused with ProtocolErrorRequestedTooManyTxids.",
+      "alreadyBoundedBy": "NONE.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-24",
+      "domain": "adversarial-network",
+      "title": "A rollback past the candidate anchor is a graceful MsgDone, not a disconnect — and zero-depth rollbacks are free and unlimited",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L952",
+      "severity": "VALIDITY",
+      "threatClass": "PROTOCOL-ABUSE / ECLIPSE",
+      "reachableFrom": "ChainSync MsgRollBackward.",
+      "behaviour": "two distinct leniencies. (a) A rollback to a point not on the candidate fragment terminates the *mini-protocol* with RolledBackPastIntersection; the mux connection and every other mini-protocol survive, and the exit policy applies only RepromoteDelay 180. The in-source comment says \"just disconnect\", which is not what the code does. (b) A rollback of depth zero produces mOldestRewound = Nothing, so the historicity check never fires — HistoricityCheck.hs:56 states this explicitly (\"rollbacks of depth zero are hence never historical\") — and TODO #423 rate-limit switching chains (Client.hs:534) is unimplemented.",
+      "naiveTrap": "an implementation that tears down the whole connection on (a) will disconnect honest peers that legitimately switched to a distant fork, losing their BlockFetch and TxSubmission service as well. An implementation that rate-limits (b) will drop peers the reference tolerates. Both are self-inflicted eclipses.",
+      "evidence": [
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/MiniProtocol/ChainSync/Client.hs",
+          "lines": "1545-1578",
+          "line": 1545,
+          "endLine": 1578
+        },
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus-diffusion/src/ouroboros-consensus-diffusion/Ouroboros/Consensus/Node/ExitPolicy.hs",
+          "lines": "25-34",
+          "line": 25,
+          "endLine": 34
+        }
+      ],
+      "consequence": "(b) is the enabler for ADV-N-04 — unlimited free rollbacks are what let one peer stream unboundedly many equivocated siblings.",
+      "testVector": "MsgRollBackward to the current candidate tip, 100 000 times in a row. Required: no disconnect, no historicity error, no rate limit. Then MsgRollBackward to a point before the candidate anchor: required behaviour is MsgDone on ChainSync only, with BlockFetch and TxSubmission2 on the same connection still running.",
+      "alreadyBoundedBy": "for (a), the 180 s repromotion delay. For (b), nothing.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-25",
+      "domain": "adversarial-network",
+      "title": "MsgIntersectFound need only name a point on our fragment, not one of the points we offered",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L997",
+      "severity": "INTEROP",
+      "threatClass": "PROTOCOL-ABUSE",
+      "reachableFrom": "ChainSync. Reply to MsgFindIntersect with any point on our current chain fragment other than the ~18 fibonacci-spaced offsets we sent.",
+      "behaviour": "the check is attemptRollback = AF.rollback (castPoint p) frag, which accepts any point within the fragment bounds. The in-source comment asserts a stronger property than the code enforces.",
+      "naiveTrap": "an implementation that checks membership in the *offered* set (the natural reading of the comment) is stricter than the reference. That is probably safe — an honest server has no reason to answer with an unoffered point — but it is a divergence, and it should be a deliberate one.",
+      "evidence": [
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/MiniProtocol/ChainSync/Client.hs",
+          "lines": "1128-1140",
+          "line": 1128,
+          "endLine": 1140
+        },
+        {
+          "file": "Client.hs",
+          "lines": "1324-1336",
+          "line": 1324,
+          "endLine": 1336
+        }
+      ],
+      "consequence": "minimal on its own — the peer must already know a hash on our chain, so it gains at most a differently-anchored candidate. Report it because the comment misleads.",
+      "testVector": "offer 18 points; reply MsgIntersectFound with a 19th point that lies on our fragment. Required (reference): accepted. Required (hardened, if you choose to diverge): InvalidIntersection. Pick one and document it.",
+      "alreadyBoundedBy": "fragment membership.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-26",
+      "domain": "adversarial-network",
+      "title": "CandidateTooSparse disconnects an honest peer whose chain has a slot gap larger than a forecast window",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L1029",
+      "severity": "INTEROP",
+      "threatClass": "PROTOCOL-ABUSE (self-inflicted eclipse)",
+      "reachableFrom": "any peer whose chain legitimately contains a long empty-slot run — and, adversarially, a peer that positions itself so that we block at the horizon.",
+      "behaviour": "when the client blocks at the forecast horizon it additionally requires the peer's fragment to be preferable to our selection, and throws CandidateTooSparse otherwise. The code flags its own cost and the check is marked for removal.",
+      "naiveTrap": "this is one to *not* implement eagerly. A reimplementation that invents its own sparseness rule will disconnect peers the Haskell keeps, or vice versa.",
+      "evidence": [
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/MiniProtocol/ChainSync/Client.hs",
+          "lines": "1830-1841",
+          "line": 1830,
+          "endLine": 1841
+        }
+      ],
+      "consequence": "losing honest peers, which is an eclipse the attacker did not have to pay for.",
+      "testVector": "serve a valid chain with a 4 000-slot empty gap while our selection is behind. Required: reproduce the reference decision exactly, whichever it is at the pinned version.",
+      "alreadyBoundedBy": "n/a — this *is* the bound, and it is over-tight.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-27",
+      "domain": "adversarial-network",
+      "title": "Byron relaxes both the block-number and the slot-number monotonicity rules, so duplicate-looking headers must be accepted",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L1054",
+      "severity": "INTEROP",
+      "threatClass": "PROTOCOL-ABUSE (self-inflicted eclipse)",
+      "reachableFrom": "replaying the Byron portion of the chain during bulk sync.",
+      "behaviour": "the default expectedNextBlockNo = succ and minimumNextSlotNo = succ (HeaderValidation.hs:324, 342) are overridden for Byron: an EBB shares its block number with its predecessor, and a regular block following an EBB shares the EBB's slot.",
+      "naiveTrap": "an implementation that hard-codes \"strictly increasing slot, block number exactly +1\" cannot sync mainnet from genesis at all. This is a hard bulk-sync blocker, not a subtle divergence.",
+      "evidence": [
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus-cardano/src/byron/Ouroboros/Consensus/Byron/Ledger/HeaderValidation.hs",
+          "lines": "43-52",
+          "line": 43,
+          "endLine": 52
+        }
+      ],
+      "consequence": "cannot sync. Also worth noting alongside: prevBlockNo in Storage/ChainDB/Impl/Paths.hs:349-362 carries an in-code caveat that consecutive EBBs make its prediction *silently wrong* rather than throwing.",
+      "testVector": "replay Byron blocks around any epoch boundary. Required: EBB and its successor are both accepted.",
+      "alreadyBoundedBy": "n/a.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-28",
+      "domain": "adversarial-network",
+      "title": "Diffusion pipelining deliberately forgives an invalid block at the candidate tip",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L1074",
+      "severity": "INTEROP",
+      "threatClass": "PROTOCOL-ABUSE",
+      "reachableFrom": "BlockFetch delivering one ledger-invalid block whose *parent* is valid, with DiffusionPipeliningOn (the Cardano default).",
+      "behaviour": "InvalidBlockPunishment.branch disconnects unconditionally for an invalid *prefix* but, when pipelining is on, applies pipeliningPunishment for the block itself, which forgives it if it is better than the previous invalid block from that peer. Symmetrically invalidBlockRejector skips the candidate tip and checkKnownInvalid only scrutinises headerPrevHash.",
+      "naiveTrap": "an implementation that disconnects on any invalid block will drop honest peers that pipelined a block whose validity they had not yet confirmed — this is exactly what diffusion pipelining is for. Getting this wrong costs peers during every contested slot.",
+      "evidence": [
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/MiniProtocol/BlockFetch/ClientInterface.hs",
+          "lines": "216-224",
+          "line": 216,
+          "endLine": 224
+        }
+      ],
+      "consequence": "peer loss under normal operation, or (in the other direction) tolerating an attacker that feeds a stream of invalid tips. The upstream TODO at ClientInterface.hs:209-215 acknowledges the residual.",
+      "testVector": "deliver one invalid block at the tip whose parent is valid, twice, the second strictly better by the tiebreaker. Required: not disconnected.",
+      "alreadyBoundedBy": "pipeliningPunishment's \"better than the previous\" rule.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-29",
+      "domain": "adversarial-network",
+      "title": "The handshake holds an unauthenticated connection for 20 s in query mode, and the node-to-client handshake has no time limit at all",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L1107",
+      "severity": "COSMETIC",
+      "threatClass": "PROTOCOL-ABUSE",
+      "reachableFrom": "MsgProposeVersions with query = true, then silence.",
+      "behaviour": "after answering MsgQueryReply the server holds the connection for handshake_QUERY_SHUTDOWN_DELAY = 20 s (framework/lib/Ouroboros/Network/Protocol/Handshake.hs:282-283, used at ConnectionHandler.hs:456-457). Node-to-node uses timeLimitsHandshake (shortWait = 10 s per state); node-to-client uses noTimeLimitsHandshake (cardano-diffusion/lib/Cardano/Network/NodeToClient.hs:244, 293).",
+      "naiveTrap": "implementing the NTC handshake with the NTN time limit will break slow local clients; implementing NTN without it leaves an unauthenticated hold.",
+      "evidence": [
+        {
+          "file": "framework/lib/Ouroboros/Network/Protocol/Handshake/Codec.hs",
+          "lines": "51-65",
+          "line": 51,
+          "endLine": 65
+        }
+      ],
+      "consequence": "20 s × one inbound slot per query, plus the 60 s TIME-WAIT. Combined with ADV-N-18 this is the cheapest way to hold the inbound table. That peer is otherwise harmless.",
+      "testVector": "query = true handshake, read the reply, then hold the socket. Required: the connection is closed at 20 s.",
+      "alreadyBoundedBy": "the 20 s delay and the 512-connection limit.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-N-30",
+      "domain": "adversarial-network",
+      "title": "Node-to-client mini-protocols have a ~4 GiB mux ingress queue",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-consensus-network.md#L1129",
+      "severity": "INTEROP",
+      "threatClass": "EXHAUSTION",
+      "reachableFrom": "anything that can open the local node socket. Out of the \"hostile remote peer\" threat model, but in scope for a reimplementation's sizing decisions.",
+      "behaviour": "maximumIngressQueue = 0xffffffff (0x7fffffff on wasm32) for local-chain-sync, local-tx-submission, local-state-query and local-tx-monitor.",
+      "naiveTrap": "copying this constant into a Java implementation gives a 4 GiB per-protocol buffer bound; a JVM will OOM long before reaching it, and the OOM will not be confined to the connection.",
+      "evidence": [
+        {
+          "file": "nix/store/ckmwnn7y82snjy89z7a1xsrd11lrs84q-ouroboros-network-4b3ab76/cardano-diffusion/lib/Cardano/Network/NodeToClient.hs",
+          "lines": "192-200",
+          "line": 192,
+          "endLine": 200
+        }
+      ],
+      "consequence": "the local socket is a trusted interface, so this is a sizing note, not an attack. Stated so it is not copied blindly.",
+      "testVector": "n/a.",
+      "alreadyBoundedBy": "local socket permissions. --- Counted by the finding's primary class (the first one named in its header); secondary classes are listed separately below the table. 30 findings, ADV-N-01 … ADV-N-30. | Threat class | Primary | IDs | |---|---:|---| | DIVERGENCE | 4 | ADV-N-01, 02, 03, 04 | | EXHAUSTION | 15 | ADV-N-05, 06, 07, 08, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30 | | CRASH | 3 | ADV-N-20, 21, 22 | | PROTOCOL-ABUSE | 7 | ADV-N-23, 24, 25, 26, 27, 28, 29 | | ECLIPSE | 1 | ADV-N-09 | Secondary classes: EXHAUSTION also in 04, 22, 23; CRASH also in 06; ECLIPSE also in 08, 11, 24, and — as *self-inflicted* eclipse, i.e. a strict implementation dropping honest peers — in 04, 09, 26, 27, 28. By severity: 2 CONSENSUS-CRITICAL, 15 VALIDITY, 9 INTEROP, 4 COSMETIC. Genuinely reachable today, with the mechanism verified end to end in source: ADV-N-01, 02, 03, 04, 05, 07, 08, 09, 10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 23, 24, 25, 26, 27, 28, 29 — 25 of 30. Reachability is qualified for ADV-N-06 (depends on the deployment's RLIMIT_NOFILE), ADV-N-17 (marked UNVERIFIED; the missing limit is verified, the practical construction is not), ADV-N-21 (Genesis mode only, off by default), ADV-N-22 (needs another bug to trigger it) and ADV-N-30 (local socket, outside the remote-peer model). How much of this is genuinely exploitable. Most of it is not, and it is worth saying so plainly. The great majority of protocol misbehaviour in this stack ends the same way: the offending peer's connection is torn down, every other connection and the node itself keep running, and the attacker has spent a TCP connection and a handshake to achieve nothing. The consensus rethrow policy is the reason — every ChainSyncClientException, every BlockFetchProtocolFailure, every TxSubmissionProtocolError, every ProtocolLimitFailure, every DecoderFailure, and (via mempty = ShutdownPeer) every unclassified ErrorCall maps to ShutdownPeer. Nothing a ChainSync, BlockFetch or TxSubmission peer can send reaches ShutdownNode. ADV-N-20, ADV-N-21, ADV-N-22 and ADV-N-29 all belong in this bucket: report them so a Java implementation confines the same failures, not because they are dangerous in the reference. ADV-N-06 is the one exception worth watching — an FsError *is* node-fatal by design, and file-descriptor exhaustion is a way to manufacture one from the network. Three things are genuinely different in kind. The first is ADV-N-01/02/03, the chain-order findings. These are not resource problems; they are correctness problems, they are free for the attacker, they require no invalid data, and nothing in the stack detects or punishes them. The Conway tiebreaker is deliberately non-transitive, chain selection is a fold over arrival order rather than a maximum over a set, the sort key and the admission filter are different relations, and restart is not a fixed point. An attacker with one elected slot triple gets one attacker-chosen bit of chain identity per victim. A reimplementation that models selection as \"keep candidates, sort, take the best\" — the obvious design — will diverge from the Haskell node on exactly these inputs, and will additionally crash in Java's TimSort, which validates comparator transitivity at runtime. The second is ADV-N-05, the unbounded MsgFindIntersect point list. This one has a real amplification factor — roughly 2 000× read amplification from a 64 KB message, per connection, with 512 connections available and no rate limit — and upstream has an in-source TODO acknowledging the missing guard. It is the one finding here where a single unprivileged peer imposes a cost on us that is orders of magnitude larger than its own. The third is ADV-N-12, the mempool validation asymmetry. A peer can make the node spend up to 1.5 s of *exclusive mempool-lock* time per transaction, is charged nothing for it (the transaction is rejected, so it never lands in a block and no fee or collateral is paid), the rejected work consumes none of the mempoolTimeoutCapacity budget, and the network-layer punishment tops out at a 250 ms claim delay — the peer is never disconnected. The forging thread reads the same lock. On a block producer this is a production-liveness lever, and the only thing standing between it and a much worse outcome is a Maybe MempoolTimeoutConfig that every test harness in the tree sets to Nothing. Everything else is untidy rather than exploitable: unbounded-in-principle structures that are bounded in practice by GC or by the cost of producing valid headers (ADV-N-04, 16, 17), missing rate limits whose per-request cost is microseconds (ADV-N-19), timeouts that are longer than they look but still finite (ADV-N-08, 11, 15), and a set of leniencies that matter far more as *strictness traps* than as attacks — ADV-N-04, 09, 24, 26, 27 and 28 are all places where a Java implementation that is \"more correct\" than the Haskell will disconnect honest peers and eclipse itself. For a from-scratch reimplementation, those leniencies are probably the highest expected cost in this document, because they will fire in normal operation rather than only under attack.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-01",
+      "domain": "adversarial-ledger",
+      "title": "CBOR nesting depth is unbounded everywhere; the only limit is the byte budget",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L29",
+      "severity": "CONSENSUS-CRITICAL",
+      "threatClass": "CRASH",
+      "reachableFrom": "three independent peer-controlled fields, all decoded eagerly when the block or the mempool transaction is decoded: (a) an inline datum in a TxOut (Datum/BinaryData, Babbage+), which is fully decoded twice — decodeBinaryData validates it, then binaryDataToData decodes it again; (b) transaction metadata (Metadatum, the auxiliary-data segment, Shelley onwards); (c) a native script (Timelock/MultiSig) in the witness set, the auxiliary data, or a reference script.",
+      "behaviour": "no decoder in the ledger carries a depth counter. I grepped libs/cardano-ledger-binary/src for any depth limit and there is none. decodeMetadatum recurses through decodeListN/decodeMapN; PlutusCore.Data.decodeData recurses through decodeList/decodeMap/decodeConstr; TimelockRaw's decRaw 1/2/3 recurse through decodeStrictSeq. Haskell survives this because cborg's Decoder is a CPS monad whose continuations live on the heap, and GHC's stack limit defaults to 80% of physical memory. Cheapest encodings per nesting level: 1 byte for Data and Metadatum (0x81 = definite array of 1), 3 bytes for a native script (82 01 81 = [1, [child]] = RequireAllOf [child]).",
+      "naiveTrap": "a Java recursive-descent CBOR decoder blows the JVM stack at roughly 5 000–10 000 frames on a default 512 KiB–1 MiB thread stack. A 16 KiB inline datum nested 0x81 0x81 … is ~16 000 levels; a 90 KiB block body is ~90 000. The JVM raises StackOverflowError, which is an Error, not an Exception — a catch (Exception e) around the decoder does not catch it, so it escapes as a thread death rather than a clean block rejection. Worse, StackOverflowError can leave partially-initialised state behind.",
+      "evidence": [
+        {
+          "file": "libs/cardano-ledger-core/src/Cardano/Ledger/Metadata.hs",
+          "lines": "221-228",
+          "line": 221,
+          "endLine": 228
+        },
+        {
+          "file": "eras/allegra/impl/src/Cardano/Ledger/Allegra/Scripts.hs",
+          "lines": "239-241",
+          "line": 239,
+          "endLine": 241
+        }
+      ],
+      "consequence": "the inline-datum variant is the dangerous one, because a transaction carrying a deeply-nested inline datum is *fully valid*: nothing bounds the size of a TxOut other than maxTxSize and min-UTxO (Alonzo.validateOutputTooBigUTxO measures only the Value against maxValSize, not the datum — eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:402-404). A 16 KiB datum costs ~69 ADA of locked min-UTxO at 4 310 lovelace/byte and is otherwise an ordinary transaction. Haskell accepts the block; the Java node dies on it. That is a one-transaction chain split, and the attacker keeps the 69 ADA.",
+      "testVector": "a0 (empty metadata map) is the control. The attack input is a Babbage+ transaction with one output [addr, coin, [1, 24(h'<D>')]] where <D> is 16 000 repetitions of 0x81 followed by 0x00. Required behaviour: decode successfully to List [List [ … List [I 0] … ]], then accept the transaction. An iterative decoder with an explicit work stack, or a hard depth cap applied *identically on both sides* (which would itself be a divergence), are the only two options.",
+      "alreadyBoundedBy": "NONE inside the ledger. The only bound is the number of bytes the network layer will hand the decoder.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-02",
+      "domain": "adversarial-ledger",
+      "title": "a nested native script is copied once per level — quadratic memory at decode time",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L89",
+      "severity": "VALIDITY",
+      "threatClass": "EXHAUSTION",
+      "reachableFrom": "a native script (Timelock, Allegra+; MultiSig, Shelley) anywhere it appears — witness set key 1, auxiliary-data key 1, or a Babbage+ reference script — through DecCBOR (Annotator (MemoBytes t)).",
+      "behaviour": "Timelock and MultiSig are MemoBytes at every node of the tree, not just the root (Allegra/Scripts.hs:253: newtype Timelock era = MkTimelock (MemoBytes (TimelockRaw era)), and TimelockRaw holds StrictSeq (Timelock era) recursively). The Annotator instance runs mkMemoBytesForce, which is documented as making a copy so the enclosing lazy bytestring can be released. mbRawType is strict and the copy is forced with $!, and StrictSeq forces its elements to WHNF, so decoding materialises a private ShortByteString for every subtree. Total heap = Σ(subtree sizes) = O(n·d). At 3 bytes per level, d ≈ n/3 and the sum is ≈ n²/6. n = 16 384 (maxTxSize) → ≈ 45 MB. n = 90 112 (maxBlockBodySize) → ≈ 1.35 GB. From Babbage on, validateScriptsWellFormed additionally deepseqs every native script, so even a lazier decoder would be forced.",
+      "naiveTrap": "a Java implementation that stores each node's original bytes as a fresh byte[] (the obvious translation of MemoBytes) reproduces the same quadratic blow-up and OOMs. The *correct* Java shape — a (byte[] backing, int offset, int length) slice, or ByteBuffer.slice() — is O(n) and strictly better. The trap is that the Haskell source *looks* like it is just remembering bytes.",
+      "evidence": [
+        {
+          "file": "libs/cardano-ledger-core/src/Cardano/Ledger/MemoBytes/Internal.hs",
+          "lines": "232-238",
+          "line": 232,
+          "endLine": 238
+        },
+        {
+          "file": "eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxAuxData.hs",
+          "lines": "513-515",
+          "line": 513,
+          "endLine": 515
+        }
+      ],
+      "consequence": "this is a cost the Haskell node already pays — it is not a divergence, it is a shared weakness. The attacker's cost is one block-sized transaction; the network's cost is ~1.35 GB of transient allocation per node that decodes it. A Java implementation using slices is *less* vulnerable than the reference, which is fine (memory usage is not consensus-observable). Say plainly: this does not split the chain, it just makes both nodes expensive to run.",
+      "testVector": "a witness set containing one native script of 90 000 bytes shaped 82 01 81 × 29 999 then 82 04 00. Required behaviour: decode to a 29 999-deep RequireAllOf chain, and evalTimelock it in linear time (it is linear — Allegra/Scripts.hs:490-496 visits each node once with short-circuiting all/any).",
+      "alreadyBoundedBy": "maxBlockBodySize on the block-decode path only; nothing on the mempool path inside the ledger.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-03",
+      "domain": "adversarial-ledger",
+      "title": "every UnitInterval-family field accepts negative denominators and arbitrary bignums before PV 12, and stops accepting them at PV 12",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L142",
+      "severity": "CONSENSUS-CRITICAL",
+      "threatClass": "DIVERGENCE",
+      "reachableFrom": "any UnitInterval / NonNegativeInterval / PositiveUnitInterval / PositiveInterval on the wire. The cheapest hostile one needs no governance at all: ppMargin in a stake-pool registration certificate (StakePoolParams, cert tag 3), which any peer can put in any transaction. Also every PParamsUpdate rational (ppuA0, ppuRho, ppuTau, ppuD, Prices, PoolVotingThresholds, DRepVotingThresholds) inside a Conway ParameterChange proposal.",
+      "behaviour": "two different decoders, selected by the decoder version (= eraProtVerLow @era, CBOR-79), with different accepted sets: - Conway and earlier (decoder version 9) go through FromCBOR (BoundedRatio b a) → Plain.decodeRationalWithTag, which reads both components with decodeInteger (so bignum tags 2/3 and negatives are fine) and rejects only d == 0. n % d then reduces by gcd and normalises the sign, and fromRationalBoundedRatio applies the 0 <= n,d <= maxBound::Word64 check to the *reduced* pair. So 30([-1, -2]) decodes to 1/2 and is a valid margin. So does 30([2, 4]), and so does 30([2^65, 2^66]). - Dijkstra (decoder version 12) switches to decodeIntegralRational @Word64, which decodes each component *as a Word64* before forming the ratio. Negatives, bignums and anything ≥ 2^64 are now hard decode failures. The accepted set shrinks at the era boundary.",
+      "naiveTrap": "a Java implementation reads the tag-30 pair into two longs (or into BigInteger and then rejects d < 0 as \"obviously malformed\"), and rejects 30([-1,-2]). Haskell accepts it as 1/2. The pool registration is valid on the Haskell chain and invalid on the Java one. Equally: an implementation that checks 0 <= n <= 2^64-1 && 1 <= d <= 2^64-1 before reducing rejects 30([2^65, 2^66]), which Haskell accepts as 1/2. The order is: decode as arbitrary precision → reject d == 0 → reduce by gcd and move the sign to the numerator → *then* bound-check.",
+      "evidence": [
+        {
+          "file": "libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Plain.hs",
+          "lines": "159-167",
+          "line": 159,
+          "endLine": 167
+        },
+        {
+          "file": "libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs",
+          "lines": "349-361",
+          "line": 349,
+          "endLine": 361
+        },
+        {
+          "file": "libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs",
+          "lines": "415-425",
+          "line": 415,
+          "endLine": 425
+        },
+        {
+          "file": "libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs",
+          "lines": "263-271",
+          "line": 263,
+          "endLine": 271
+        }
+      ],
+      "consequence": "a chain split from a single, cheap, otherwise-legitimate pool registration certificate. This is the highest-value finding in the sweep: it needs no scripts, no governance, no unusual protocol parameters, and it is not currently in the catalogue.",
+      "testVector": "a PoolRegistration certificate whose margin field is d8 1e 82 20 21 (30([-1, -2])). Required behaviour under a Conway decoder: accept, with margin == 1/2. Second vector: d8 1e 82 c2 49 01 00…00 c2 49 02 00…00 (30([2^65, 2^66])) → accept, margin == 1/2. Third vector: the same two bytes under a Dijkstra decoder → reject.",
+      "alreadyBoundedBy": "d == 0 is rejected at both versions; the reduced pair is bounded by Word64 at both versions.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-04",
+      "domain": "adversarial-ledger",
+      "title": "every supplied vkey and bootstrap witness is verified, needed or not — and there is no cap on how many",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L221",
+      "severity": "CONSENSUS-CRITICAL",
+      "threatClass": "DIVERGENCE (with an ASYMMETRY tail)",
+      "reachableFrom": "witness-set key 0 (vkeywitness) and key 2 (bootstrap_witness), in every era from Shelley through Dijkstra, via validateVerifiedWits in the UTXOW rule.",
+      "behaviour": "validateVerifiedWits filters the entire provided witness set through verifyWitVKey / verifyBootstrapWit. It has no relationship to getWitsVKeyNeeded, which is a separate, later predicate (validateNeededWitnesses). Extraneous *vkey* witnesses are not themselves a failure (UTX-34) — but an extraneous witness whose signature does not verify produces InvalidWitnessesUTXOW and kills the transaction. Every era routes here: Shelley (Rules/Utxow.hs:320), Alonzo (Rules/Utxow.hs:360), Babbage (Rules/Utxow.hs:381), Conway (its transitionRules = [Babbage.babbageUtxowTransition @era], Conway/Rules/Utxow.hs:209), Dijkstra (Rules/Utxow.hs:290, Rules/SubUtxow.hs:240).",
+      "naiveTrap": "the obvious optimisation — \"compute the needed key-hash set, then verify only the witnesses whose key hashes are in it\" — is *wrong in the accepting direction*. It accepts a transaction that Haskell rejects. This is the single most likely performance shortcut a reimplementer will reach for, and it is a consensus break.",
+      "evidence": [
+        {
+          "file": "eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxow.hs",
+          "lines": "402-417",
+          "line": 402,
+          "endLine": 417
+        }
+      ],
+      "consequence": "chain split. A block containing a transaction that is otherwise perfectly valid but carries one junk extra witness is invalid on the Haskell chain and valid on the shortcut chain. The asymmetry tail is minor and worth saying so about: at ~102 wire bytes per WitVKey and ~45 µs per Ed25519 verification, a 90 KiB block body of nothing but witnesses is ~880 verifications ≈ 40 ms. That is not a DoS.",
+      "testVector": "a valid 1-input 1-output transaction, correctly witnessed, plus one extra WitVKey whose 64-byte signature is all zeros. Required behaviour: InvalidWitnessesUTXOW, transaction rejected. Control: the same transaction with the extra witness *correctly* signed over the same body hash → accepted (extraneous but valid).",
+      "alreadyBoundedBy": "maxTxSize bounds the count; nothing bounds it at decode.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-05",
+      "domain": "adversarial-ledger",
+      "title": "every script witness and every reference script is fully deserialised, even in a transaction that is already doomed",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L265",
+      "severity": "VALIDITY",
+      "threatClass": "ASYMMETRY",
+      "reachableFrom": "witness-set key 3/6/7 (Plutus scripts) and the script_ref field of any output, Babbage onwards, via validateScriptsWellFormed in UTXOW.",
+      "behaviour": "validateScriptsWellFormedTxOuts maps isValidScript over all witness scripts and all reference scripts in the transaction's outputs and collateral return — not the *needed* ones. isValidScript on a Plutus script runs isValidPlutus v = isValidPlutusRunnable . decodePlutusRunnable v, i.e. a full flat decode and well-formedness check; on a native script it deepseqs the whole tree (see ADV-L-02). It is scheduled with runTestOnSignal, and because STS rules do not short-circuit (UTX-01), the work happens even when the transaction is already going to fail — including when the script is extraneous and will be rejected by ExtraneousScriptWitnessesUTXOW (SCR-40).",
+      "naiveTrap": "the natural Java shape is to deserialise a script lazily, the first time it is actually needed for evaluation or hashing. That is *cheaper* and does not change acceptance for a well-formed script — but it does change acceptance for a malformed one: Haskell rejects a transaction carrying an unneeded malformed Plutus blob with MalformedScriptWitnesses; a lazy implementation never looks at it and accepts.",
+      "evidence": [
+        {
+          "file": "eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxow.hs",
+          "lines": "279-289",
+          "line": 279,
+          "endLine": 289
+        }
+      ],
+      "consequence": "two separate consequences. (a) Acceptance divergence on a malformed unneeded script — a real chain split, cheap to trigger. (b) A mempool cost asymmetry: an *invalid* transaction pays no fee, so an attacker can submit 16 KiB of maximally expensive Plutus blobs, have them all flat-decoded, and have the transaction rejected for free. The per-transaction cost is on the order of hundreds of microseconds, so (b) alone is untidy rather than dangerous; (a) is the finding that matters.",
+      "testVector": "a transaction spending one ordinary key-locked input, carrying in its witness set one PlutusV3 script whose bytes are 0xFF 0xFF 0xFF 0xFF (not valid flat). Required behaviour: MalformedScriptWitnesses (and, separately, ExtraneousScriptWitnessesUTXOW), transaction rejected — not \"ignored because unused\".",
+      "alreadyBoundedBy": "maxTxSize; ppMaxRefScriptSizePerTxG = 204 800 bytes caps the reference-script side (Conway/PParams.hs:981).",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-06",
+      "domain": "adversarial-ledger",
+      "title": "length-prefixed collections never pre-allocate — and the source says why",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L310",
+      "severity": "VALIDITY",
+      "threatClass": "EXHAUSTION",
+      "reachableFrom": "any CBOR array or map header in any peer-supplied structure — a Metadatum list, a TxDats map, a witness list, a MultiAsset map.",
+      "behaviour": "every collection decoder in the ledger reads elements one at a time and lets the *input* run out. decodeMetadatum takes an Int length and loops; decodeCollection builds a list incrementally; the one decoder that genuinely does bulk allocation, decodeVector, explicitly chunks it against peekAvailable. So a header claiming 0x9B FFFFFFFFFFFFFFFF elements costs nothing beyond the bytes actually present.",
+      "naiveTrap": "new ArrayList<>(len), new byte[len], new Object[len], or a HashMap sized from a map header. A single 9-byte token (9b ff ff ff ff ff ff ff ff) then asks the JVM for a 2^64-element array — either OutOfMemoryError / NegativeArraySizeException (an Error/RuntimeException that may escape the decoder's catch), or, on a smaller value like 0x9A 0x0F 0xFF 0xFF 0xFF (268 M elements), a successful ~2 GB allocation from 5 bytes of input. That is the cheapest amplification in the whole surface.",
+      "evidence": [
+        {
+          "file": "libs/cardano-ledger-core/src/Cardano/Ledger/Metadata.hs",
+          "lines": "181-186",
+          "line": 181,
+          "endLine": 186
+        },
+        {
+          "file": "libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs",
+          "lines": "1106-1124",
+          "line": 1106,
+          "endLine": 1124
+        }
+      ],
+      "consequence": "a single malformed transaction offered over TxSubmission kills the node with an OOM before any validation runs. The block is rejected either way in the Haskell node — the cost is entirely on the naive decoder.",
+      "testVector": "metadata value 9b ff ff ff ff ff ff ff ff with no following bytes. Required behaviour: a clean decoder failure (\"end of input\"), no allocation proportional to the header. Second vector: 9a 0f ff ff ff followed by two 00 bytes → same.",
+      "alreadyBoundedBy": "in Haskell, by the incremental decoder itself. Nothing enforces this on a reimplementation; it is a discipline, not a check.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-07",
+      "domain": "adversarial-ledger",
+      "title": "indefinite-length text chunks are each decoded as UTF-8 independently, and malformed UTF-8 is a hard failure",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L360",
+      "severity": "VALIDITY",
+      "threatClass": "DIVERGENCE",
+      "reachableFrom": "Url and DnsName in a stake-pool registration certificate's relays and metadata, and the Anchor URL of a Conway governance proposal / DRep registration — all peer-controlled. The indefinite form is only accepted from decoder version 12 (Dijkstra).",
+      "behaviour": "decodeStringIndefLen loops over the chunks calling decodeStringDefinite, which returns a Text per chunk, and concatenates the *decoded* values. Structurally, each chunk must therefore be independently well-formed UTF-8 — a multi-byte code point split across a chunk boundary cannot decode. The length bound is then applied to the decoded text's UTF-8 byte length (textSizeN uses lengthWord8), not to the wire bytes.",
+      "naiveTrap": "two distinct Java mistakes. (a) Concatenating the raw chunk bytes and then doing one new String(all, UTF_8) accepts a split code point that Haskell rejects. (b) new String(bytes, UTF_8) silently substitutes U+FFFD for malformed sequences instead of throwing — so a URL with an invalid UTF-8 byte is accepted with different content, and because U+FFFD is 3 bytes in UTF-8, a 127-byte malformed URL can even cross the 128-byte textSizeN bound and flip the *length* decision too. Use CharsetDecoder with CodingErrorAction.REPORT.",
+      "evidence": [
+        {
+          "file": "libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs",
+          "lines": "1573-1590",
+          "line": 1573,
+          "endLine": 1590
+        },
+        {
+          "file": "libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs",
+          "lines": "645-649",
+          "line": 645,
+          "endLine": 649
+        }
+      ],
+      "consequence": "a pool registration or governance anchor accepted by one side and rejected by the other. Low frequency in practice — nobody puts split code points in a pool URL by accident — but trivially weaponisable once known, and it costs an attacker one ordinary certificate.",
+      "testVector": "under a Dijkstra decoder, a relay URL encoded as 7f 61 c3 61 a9 ff (indefinite text, chunk 1 = 0xC3, chunk 2 = 0xA9, i.e. \"é\" split). Required behaviour: reject. Control: 7f 62 c3a9 ff (one chunk holding both bytes) → accept as \"é\". Third vector: definite text 61 ff (a lone 0xFF) → reject, do not substitute.",
+      "alreadyBoundedBy": "textSizeN 128 (PV ≥ 9) / textSizeN 64 (PV < 9) on the *decoded* byte length.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-08",
+      "domain": "adversarial-ledger",
+      "title": "the only thing keeping a compact MaryValue's Word16 offsets from wrapping is a decode-time check, and the assert that looks like the guard is compiled out",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L410",
+      "severity": "VALIDITY",
+      "threatClass": "INTEGER",
+      "reachableFrom": "the Value of any TxOut (all eras from Mary), through DecCBOR (CompactForm (Value era)) → decodeMaryValue → to.",
+      "behaviour": "CompactValue's representation packs a multi-asset value into one ShortByteString with Word16 offsets into it. to builds those offsets with fromIntegral at type Word16 (silent wrap) and with enumFromThen at Word16 (silent truncation of the offset list, which would then make pidOffset's fromJust throw). The guard that appears to prevent this is assert (isMultiAssetSmallEnough ma) — and per the framing note, assert is a no-op in the shipped node. The real guard is in the *decoder*: decodeMultiAsset runs isMultiAssetSmallEnough unconditionally at every protocol version and fails the decode. The bound is 44n + 28p <= 65535, a conservative over-approximation of the true representation size 12n + 28p + Σ|distinct names| (it assumes every name is the maximum 32 bytes), so it is genuinely safe.",
+      "naiveTrap": "a Java implementation that treats \"value too big\" as a UTXO *rule* (it looks like one — maxValSize / OutputTooBigUTxO is right there) and applies it after decoding will accept, at decode time, a value the Haskell decoder rejects — and if it copies the compact Word16-offset representation, it will also produce out-of-bounds offsets. The check belongs in the decoder, before any rule runs, and it is 44n + 28p <= 65535 on the *pruned* map (at PV < 9 zeros are pruned first, FEE-53) — not maxValSize, which is a separate, later, byte-length check.",
+      "evidence": [
+        {
+          "file": "eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs",
+          "lines": "326-337",
+          "line": 326,
+          "endLine": 337
+        },
+        {
+          "file": "eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs",
+          "lines": "598-599",
+          "line": 598,
+          "endLine": 599
+        }
+      ],
+      "consequence": "the transaction is rejected either way *if* the reimplementation applies the bound at all — the cost of getting the placement wrong is a decode/reject divergence on an input near the boundary, plus memory unsafety in an implementation that mirrors the Word16 packing. Do not overstate it: the Haskell node is safe here.",
+      "testVector": "a TxOut whose value holds one policy with 1 490 distinct 32-byte asset names (44·1490 + 28 = 65 588 > 65 535). Required behaviour: decode failure \"MultiAsset is too big to compact\" — not a UTXO predicate failure, and not acceptance. Boundary control: 1 489 names (65 544 — still over) and a value shaped so 44n + 28p == 65535 exactly → accept.",
+      "alreadyBoundedBy": "decodeMultiAsset's unconditional isMultiAssetSmallEnough check.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-09",
+      "domain": "adversarial-ledger",
+      "title": "ppuWellFormed does not forbid nOpt = 0 below protocol version 11, and a zero nOpt makes the reward calculation error out",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L462",
+      "severity": "CONSENSUS-CRITICAL",
+      "threatClass": "CRASH",
+      "reachableFrom": "a Conway ParameterChange governance action in a peer-submitted transaction, through GOV's actionWellFormed → ppuWellFormed, and then — only if the action is ratified and enacted — through the epoch-boundary reward calculation.",
+      "behaviour": "ppuWellFormed guards a dozen fields against zero, but the nOpt guard is itself gated: pvMajor pv < natVersion @11 || isValid (/= 0) ppuNOptL. At Conway PV 9 and PV 10 a proposal setting nOpt = 0 is well-formed and enactable. mkPoolRewardInfo then evaluates pp_nOpt = (pp ^. ppNOptL) \\nonZeroOr\\ error \"nOpt is zero\", which is a bare Haskell error inside RUPD — not a predicate failure, and there is nowhere in that rule to report one.",
+      "naiveTrap": "none, in the sense that a Java node that divides by zero here dies too. The trap is the *check*: a reimplementation that adds the nOpt /= 0 guard unconditionally (the sensible thing) will reject a ParameterChange proposal at PV 9/10 that Haskell accepts, splitting the chain at the moment the proposal is submitted — long before anyone would notice the underlying bug.",
+      "evidence": [
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/PParams.hs",
+          "lines": "936-953",
+          "line": 936,
+          "endLine": 953
+        },
+        {
+          "file": "eras/shelley/impl/src/Cardano/Ledger/Shelley/Rewards.hs",
+          "lines": "384",
+          "line": 384
+        }
+      ],
+      "consequence": "the *enactment* path requires DRep and SPO ratification, so this is not a one-peer kill. The *acceptance* path is one-peer: getting ppuWellFormed wrong by even one clause splits the chain on proposal submission. Replicate the version gate exactly.",
+      "testVector": "at PV 10, a ParameterChange proposal whose only field is nOpt = 0. Required behaviour: accepted by GOV (well-formed). The same proposal at PV 11: MalformedProposal.",
+      "alreadyBoundedBy": "from PV 11 onwards, isValid (/= 0) ppuNOptL.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-10",
+      "domain": "adversarial-ledger",
+      "title": "one UnRegDRep certificate walks that DRep's entire delegator set, and nothing bounds it",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L503",
+      "severity": "VALIDITY",
+      "threatClass": "ASYMMETRY",
+      "reachableFrom": "a single UnRegDRepTxCert (Conway certificate) in an ordinary transaction, through the GOVCERT rule.",
+      "behaviour": "unregistering a DRep clears the DRep-delegation field on every account that delegated to it, by folding Map.adjust over drepDelegs dRepState — an unbounded Set (Credential Staking) — against the global accounts map. Delegating to a DRep does not require the DRep's consent, and the DRep deposit is *refunded* by the same certificate. So a minimum-fee transaction forces O(D · log |accounts|) work where D is chosen by the attacker in advance, at the cost of D refundable stake-key deposits.",
+      "naiveTrap": "an implementation that stores the delegation edge only in the forward direction (account → DRep) and iterates *all* accounts here turns O(D) into O(|accounts|) — millions of entries per certificate. Keep the reverse index; the Haskell does.",
+      "evidence": [
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/Rules/GovCert.hs",
+          "lines": "246-254",
+          "line": 246,
+          "endLine": 254
+        },
+        {
+          "file": "libs/cardano-ledger-core/src/Cardano/Ledger/DRep.hs",
+          "lines": "170",
+          "line": 170
+        }
+      ],
+      "consequence": "this is a *shared* cost, not a divergence — the Haskell node pays it too. The honest framing is that the setup (D delegations) costs the attacker far more transactions than the single certificate that spends them, so the amplification is real but the total cost to the attacker is not small. Worth building the reverse index for; not worth panicking about.",
+      "testVector": "register a DRep, delegate 10 000 stake credentials to it, then submit one transaction containing only UnRegDRepTxCert. Required behaviour: all 10 000 accounts have their DRep delegation cleared, and the deposit is refunded, in one transaction.",
+      "alreadyBoundedBy": "NONE.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-11",
+      "domain": "adversarial-ledger",
+      "title": "computeDRepExpiry subtracts two Word64 epoch numbers with no underflow guard",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L543",
+      "severity": "VALIDITY",
+      "threatClass": "INTEGER",
+      "reachableFrom": "a ConwayUpdateDRep or RegDRep certificate, through GOVCERT.",
+      "behaviour": "computeDRepExpiry is binOpEpochNo (-) (addEpochInterval currentEpoch ppDRepActivity) numDormantEpochs, and binOpEpochNo is raw Word64 arithmetic on the unwrapped EpochNos. If numDormantEpochs > currentEpoch + drepActivity this wraps to ≈ 2^64 and the DRep becomes effectively immortal. (For contrast, addEpochInterval itself is safe — it widens the Word32 EpochInterval to Word64 before adding, so there is no Word32 wrap there.) The invariant that prevents the underflow — numDormantEpochs <= currentEpoch, maintained by a once-per-epoch succ in the EPOCH rule — is nowhere asserted.",
+      "naiveTrap": "Java has no unsigned 64-bit subtraction that wraps *visibly*; long subtraction wraps to a negative number, and an implementation that stores EpochNo as a long and then compares expiry >= currentEpoch gets the opposite answer to Haskell (Haskell's wrapped Word64 is huge, Java's long is negative). If the invariant ever fails, the two implementations disagree about whether every DRep in the system is expired.",
+      "evidence": [
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/Rules/GovCert.hs",
+          "lines": "303-306",
+          "line": 303,
+          "endLine": 306
+        }
+      ],
+      "consequence": "only reachable if the numDormantEpochs <= currentEpoch invariant is broken, which I could not construct from a transaction. Mark this UNVERIFIED as peer-reachable. What settles it: a path that increments vsNumDormantEpochsL more than once per epoch, or that decreases currentEpoch. It is listed because the *representation* choice (Word64, wrapping) is consensus-relevant if it is ever reached, and Java's long wraps the other way.",
+      "testVector": "not constructible from the wire today. The unit-level vector is computeDRepExpiry (EpochInterval 20) (EpochNo 5) (EpochNo 100) → must equal EpochNo 18446744073709551541, not -75.",
+      "alreadyBoundedBy": "the unasserted numDormantEpochs <= currentEpoch invariant, eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Epoch.hs:201-205.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-12",
+      "domain": "adversarial-ledger",
+      "title": "CERTS and RATIFY recurse once per element, and do work *after* the recursive call",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L580",
+      "severity": "VALIDITY",
+      "threatClass": "EXHAUSTION",
+      "reachableFrom": "the certificates field of a Conway transaction (CERTS), and — at the epoch boundary — the set of live governance proposals (RATIFY).",
+      "behaviour": "the CERTS rule peels the *last* certificate off, recurses on the prefix, then applies CERT to the last one; RATIFY does the same over the proposal sequence and then does its expiry bookkeeping after the recursive trans returns. Neither is tail-recursive, so the stack depth equals the element count, with a full applySTS frame per level. Nothing caps the number of certificates in a transaction: bodyFields 4 only guards *non-empty* (fieldGuarded (emptyFailure \"Certificates\" \"non-empty\") OSet.null), and the OSet decoder rejects only exact duplicates. Predicate failures accumulate rather than short-circuit, so an all-invalid certificate list still runs every sub-rule.",
+      "naiveTrap": "a Java implementation that mirrors the recursion blows the stack at a few thousand certificates — well inside maxTxSize (a minimal Conway certificate is ~4 bytes, so 16 KiB holds ~4 000 and a 90 KiB block body holds ~22 000). Fold iteratively; the *order* is what matters (left-to-right over the OSet sequence, each certificate seeing the state after all earlier ones, UTX-44), not the recursion shape.",
+      "evidence": [
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Certs.hs",
+          "lines": "251-255",
+          "line": 251,
+          "endLine": 255
+        }
+      ],
+      "consequence": "a stack overflow in the Java node on a transaction the Haskell node merely finds slow. Since the failure is StackOverflowError and not a rejection, it is a crash rather than a divergent verdict — but the practical effect is the same: the Java node stops following the chain.",
+      "testVector": "a Conway transaction with 20 000 distinct UnRegTxCert certificates (all failing, since the credentials are unregistered). Required behaviour: 20 000 accumulated predicate failures and a clean rejection, in bounded stack.",
+      "alreadyBoundedBy": "maxTxSize — but only *after* decoding and only inside the rule.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-13",
+      "domain": "adversarial-ledger",
+      "title": "compactCoinOrError is a live error, and the only thing preventing it is that Coin's CBOR decoder is decodeWord64",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L616",
+      "severity": "VALIDITY",
+      "threatClass": "CRASH",
+      "reachableFrom": "the withdrawals map of a Conway TreasuryWithdrawals governance action, reaching compactCoinOrError at the epoch boundary in EPOCH.",
+      "behaviour": "compactCoinOrError is fromMaybe (error $ \"Invalid ADA value: \" <> show c) . toCompact, and toCompact (Coin c) = CompactCoin <$> integerToWord64 c — it throws on a negative or ≥ 2^64 Coin. The Coin type is an unbounded Integer; nothing about the *type* prevents the throw. What prevents it is that DecCBOR Coin is decodeWord64, so no negative and no bignum Coin can ever come off the wire (FEE-34), plus the treasury bound in RATIFY.",
+      "naiveTrap": "a Java implementation that decodes Coin as a BigInteger (matching the Integer in the type signature), or that accepts CBOR negative integers for a Coin because the CDDL says coin = uint but the decoder \"might as well be lenient\", opens a path that Haskell has closed by construction. A withdrawal map of {a: 2^70, b: -(2^70)+1} sums to 1, passes the non-empty and treasury-bound checks, and then dies in compactCoinOrError per entry.",
+      "evidence": [
+        {
+          "file": "libs/cardano-ledger-core/src/Cardano/Ledger/Coin.hs",
+          "lines": "184-188",
+          "line": 184,
+          "endLine": 188
+        }
+      ],
+      "consequence": "it is not reachable in the reference implementation. The finding is the *reason* it is not reachable — decode Coin as an unsigned 64-bit value, everywhere, with no exceptions, and the whole class disappears. Get it wrong and you have an attacker-triggered crash in an epoch-boundary rule that has no failure channel.",
+      "testVector": "a TreasuryWithdrawals action whose map value is CBOR 20 (−1). Required behaviour: decoder failure on the Coin, not a rule failure and not a crash. Second vector: c2 49 01 00 00 00 00 00 00 00 00 (bignum 2^64) → decoder failure.",
+      "alreadyBoundedBy": "DecCBOR Coin = decodeWord64 (libs/cardano-ledger-core/src/Cardano/Ledger/Coin.hs:108-109), and withdrawalCanWithdraw bounding each withdrawal by the treasury (eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ratify.hs:292-295).",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-14",
+      "domain": "adversarial-ledger",
+      "title": "certificates, votes and proposals per transaction are uncapped, and indexedGovProps uses succ on a Word16",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L651",
+      "severity": "COSMETIC",
+      "threatClass": "INTEGER",
+      "reachableFrom": "the proposal_procedures field of a Conway transaction, through GOV.",
+      "behaviour": "indexedGovProps numbers proposals with succ on a Word16 GovActionIx with no bound check; succ (maxBound :: Word16) raises Prelude.succ: bad argument. Reaching it needs 65 536 proposals in one transaction. There is genuinely no cap on the count of certificates, votes or proposals per transaction — the transaction-body decoders only reject the *empty* case — so the only thing standing between a peer and this error is maxTxSize, and a minimal proposal is ~60 bytes, so ~3.9 MB would be needed.",
+      "naiveTrap": "a Java short index that wraps silently instead of throwing would assign duplicate indices, which matters because redeemer pointers index into these collections (SCR-32). But the input is unreachable.",
+      "evidence": [
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs",
+          "lines": "530-533",
+          "line": 530,
+          "endLine": 533
+        }
+      ],
+      "consequence": "nothing, at any plausible protocol parameter. Listed for completeness and because it is the only *unguarded* index arithmetic I found on a peer-controlled collection. Say plainly: this costs the attacker a 3.9 MB transaction to reach an error in a rule that would reject the transaction anyway.",
+      "testVector": "not economically constructible. Guard the index arithmetic; do not build a test for it.",
+      "alreadyBoundedBy": "maxTxSize (16 384 bytes on mainnet), by a factor of ~240.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-15",
+      "domain": "adversarial-ledger",
+      "title": "a proposal-bearing or UnRegDRep-bearing transaction forces a full rewrite of every DRep or every live proposal",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L680",
+      "severity": "VALIDITY",
+      "threatClass": "ASYMMETRY",
+      "reachableFrom": "any transaction containing at least one proposal (updateDormantDRepExpiries, CERTS) or at least one UnRegDRepTxCert (cleanupProposalVotes, GOV).",
+      "behaviour": "one non-empty proposal_procedures field triggers vsDRepsL %~ Map.map updateExpiry over every registered DRep; one UnRegDRepTxCert triggers mapProposals cleanupVoters — a Map.map over every live proposal — to strip the removed DRep's votes.",
+      "naiveTrap": "the shape is fine to copy; the trap is the *guard*. GOV's cleanup is guarded by Set.null unregisteredDReps, and the DRep-expiry refresh resets numDormantEpochs to 0 so it is once-per-dormancy-period rather than once-per-transaction. An implementation that drops either guard turns a once-per-epoch cost into a per-transaction one; an implementation that adds a guard Haskell does not have changes the state.",
+      "evidence": [
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs",
+          "lines": "619-625",
+          "line": 619,
+          "endLine": 625
+        },
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Certs.hs",
+          "lines": "272-276",
+          "line": 272,
+          "endLine": 276
+        }
+      ],
+      "consequence": "both are self-limiting (the proposal deposit is refundable but real; the DRep-expiry refresh resets its own trigger). Proportionate assessment: a nuisance-level amplification, not a DoS. It matters mainly as a *state* conformance requirement — the resulting DRep expiries and proposal vote maps must match exactly.",
+      "testVector": "with 3 DReps registered and numDormantEpochs = 2, submit a transaction containing one InfoAction proposal. Required behaviour: all 3 DRep expiries advance by 2 and numDormantEpochs becomes 0, in the same transaction that registers the proposal.",
+      "alreadyBoundedBy": "the Set.null guard and the numDormantEpochs reset.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-16",
+      "domain": "adversarial-ledger",
+      "title": "the Proposals forest carries five assert False recovery paths that silently corrupt in a release build",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L714",
+      "severity": "VALIDITY",
+      "threatClass": "CRASH",
+      "reachableFrom": "governance state maintenance in EPOCH and GOV — not directly from a single transaction's bytes.",
+      "behaviour": "Proposals.hs expresses its parent/child forest invariants as assert, with a fallback value on the \"impossible\" branch: SNothing -> assert False id (the parent edge is *not* deleted), Nothing -> assert False mempty, Nothing -> assert False Set.empty, fromMaybe (assert False fallBackMapWithPurpose). With asserts on (this repo's own cabal.project) these throw AssertionFailed out of a rule whose PredicateFailure is Void — the node dies. With asserts off (the shipped node) they return the identity/empty value and the forest is silently corrupted. Separately, Data.OMap.Strict is partial in five places (uncons/unsnoc error, toStrictSeq and the whole Foldable instance via Map.!, adjust's error \"Impossible: supplied key expected to be in the sequence\"), relying on a sequence/map consistency invariant that is enforced at decode (decodeOMap uses decodeListLikeEnforceNoDuplicates) and never re-checked at use.",
+      "naiveTrap": "a Java implementation will naturally throw on the \"impossible\" branch (a NoSuchElementException from a map lookup). Haskell in a release build does not — it returns a default and carries on with a corrupted forest. So the two implementations diverge *after* the invariant breaks, not at the moment it breaks, which makes the divergence very hard to attribute. The defensible choice is to replicate the fallback values exactly, not to throw.",
+      "evidence": [
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Proposals.hs",
+          "lines": "456-460",
+          "line": 456,
+          "endLine": 460
+        },
+        {
+          "file": "libs/cardano-data/src/Data/OMap/Strict.hs",
+          "lines": "210-216",
+          "line": 210,
+          "endLine": 216
+        }
+      ],
+      "consequence": "UNVERIFIED as peer-reachable — I could not construct a transaction that breaks the forest invariant; the add path appears to maintain it. What would settle it: a ProposalProcedure whose prevGovActionId names an action that GOV accepts but that is not present in pProps, or a removal ordering in which a parent is removed before its children. Listed because the *release-build* semantics (silent fallback, not a throw) is a conformance requirement whether or not it is reachable.",
+      "testVector": "none constructible from the wire today.",
+      "alreadyBoundedBy": "decodeOMap's duplicate/consistency enforcement on the decode path (libs/cardano-data/src/Data/OMap/Strict.hs:429-435), and the add path's maintenance of the parent/root relation.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-17",
+      "domain": "adversarial-ledger",
+      "title": "the exact invalid_transactions predicate is \"strictly increasing\", the only check is a range check, and the failure is an ErrorCall — not a DecoderError",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L765",
+      "severity": "CONSENSUS-CRITICAL",
+      "threatClass": "CRASH",
+      "reachableFrom": "the fifth segment of an Alonzo/Babbage/Conway block body (invalid_transactions), through DecCBOR (Annotator (AlonzoBlockBodyInternal era)).",
+      "behaviour": "alignedValidFlags walks the index list carrying the previous index and computes Seq.replicate (x - prev - 1). That count is negative unless the list is strictly increasing. The only validation applied to the list is unless (all inRange isValIdxs) — a per-element range check against 0 .. bodiesLength-1. Duplicates and descending order both pass it. [1,1] gives Seq.replicate (-1); [1,0] gives Seq.replicate (-2); both raise error \"replicate takes a nonnegative integer argument\". Crucially the raise happens when the Annotator result is *forced*, and decodeFullAnnotator is (\\runAnnotator\\ Full bytes) =<< decodeFullDecoder … with no try/evaluate — so what escapes is an ErrorCall, not a DecoderError. Note the deliberate contrast with the sibling auxiliary-data segment (Shelley/BlockBody/Internal.hs:230), which decodes into an IntMap (duplicates impossible) *and* range-checks; that path is clean. The [Int] for invalid_transactions never got the same treatment. Dijkstra is unaffected — it moved is_valid into each transaction (CBOR-20) and never builds an aligned flag vector.",
+      "naiveTrap": "two separate mistakes. (a) A Java implementation that builds the flag array by flags[i] = false for each index accepts [1,1] and [1,0] happily and produces a *valid* block where Haskell produces a crash — so a hostile block splits the chain. (b) An implementation that *does* reject them must reject them during decoding; and because the Haskell failure is an ErrorCall rather than a decoder failure, a Java catch (CborDecodeException e) -> reject shaped after the Haskell error type will not reproduce the observable behaviour of the reference node, which dies.",
+      "evidence": [
+        {
+          "file": "eras/alonzo/impl/src/Cardano/Ledger/Alonzo/BlockBody/Internal.hs",
+          "lines": "281-288",
+          "line": 281,
+          "endLine": 288
+        },
+        {
+          "file": "…/BlockBody/Internal.hs",
+          "lines": "239-244",
+          "line": 239,
+          "endLine": 244
+        }
+      ],
+      "consequence": "forging such a block requires a valid KES-signed header, so the attacker must be a stake pool — but a single elected slot leader can then stop every node that decodes the block. Producing the block is otherwise free.",
+      "testVector": "a Conway block with two transactions and invalid_transactions = [1, 1]. Required behaviour: the block does not validate. Second vector: [1, 0] → same. Control: [0, 1] → decodes, both transactions marked phase-2-invalid. Control: [2] with two transactions → clean decoder failure (\"index not in the range\").",
+      "alreadyBoundedBy": "all inRange isValIdxs — which does not constrain order or uniqueness.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-18",
+      "domain": "adversarial-ledger",
+      "title": "three block-validation rules call epochInfoPure on the attacker's header slot, and it throws rather than failing",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L822",
+      "severity": "CONSENSUS-CRITICAL",
+      "threatClass": "CRASH",
+      "reachableFrom": "the slot field of a block header, through BBODY (slotToEpochBoundary), UPDN, and OVERLAY.",
+      "behaviour": "epochInfoPure is documented as \"should only be used when we can guarantee the validity of the translation; in particular, the EpochInfo used here should never be applied to user-supplied input\" — and is then applied to the header slot in Shelley/Rules/Bbody.hs:237 (and the Alonzo/Conway/Dijkstra equivalents), TPraos/Rules/Updn.hs:63, and TPraos/Rules/Overlay.hs:259. EpochErr is an Exception thrown from pure code; it is not a predicate failure and the STS machinery cannot catch it.",
+      "naiveTrap": "a Java implementation will place its slot→epoch conversion behind a checked failure and reject the block. Haskell throws out of the rule. Whether the two differ depends entirely on whether the concrete EpochInfo in Globals can return Left for a slot a peer can put in a header — and that bound lives in ouroboros-consensus (ChainSync future-slot rejection plus the hard-fork forecast range), not in the ledger. Relying on an out-of-module invariant is exactly the shape that gets lost in a rewrite.",
+      "evidence": [
+        {
+          "file": "libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs",
+          "lines": "805",
+          "line": 805
+        }
+      ],
+      "consequence": "UNVERIFIED as reachable. What would settle it: a slot number a peer can get past consensus's future-slot check that is outside the current EpochInfo's summary range. If reachable, it is an uncatchable crash on header validation. If not, the finding is still a hard requirement on the Java side: the slot→epoch conversion must be total for every slot the header decoder accepts, or the same gate must be reproduced upstream.",
+      "testVector": "a header with slot = 0xFFFFFFFFFFFFFFFF. Required behaviour: whatever consensus does with it *before* BBODY — establish that first, then assert it here.",
+      "alreadyBoundedBy": "consensus's future-slot rejection, outside this repository.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-19",
+      "domain": "adversarial-ledger",
+      "title": "zip [minBound ..] silently drops everything past index 65535 — in the block's transaction list and in a transaction's outputs",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L860",
+      "severity": "CONSENSUS-CRITICAL",
+      "threatClass": "INTEGER",
+      "reachableFrom": "the transaction list of a block body (LEDGERS), and the outputs field of any transaction body (txouts).",
+      "behaviour": "both places index a peer-supplied sequence by zipping it against [minBound ..] at a Word16 newtype (TxIx). [minBound ..] on a bounded Enum terminates at maxBound, so the list has exactly 65 536 elements and zip truncates to the shorter list. Elements past index 65 535 are silently skipped: block transactions number 65 536 and beyond are never validated and never applied, while still being covered by the block-body hash; outputs past index 65 535 never become UTxO entries even though produced counted their value in the conservation check. Neither site raises, warns, or fails.",
+      "naiveTrap": "a Java loop for (int i = 0; i < txs.size(); i++) with TxIx = (short) i wraps at 65 536 and produces *duplicate* indices — a different wrong answer from Haskell's *truncation*. An implementation that checks the bound and throws is a third, also-different answer.",
+      "evidence": [
+        {
+          "file": "eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Ledgers.hs",
+          "lines": "208-221",
+          "line": 208,
+          "endLine": 221
+        },
+        {
+          "file": "libs/cardano-ledger-core/src/Cardano/Ledger/State/UTxO.hs",
+          "lines": "151-156",
+          "line": 151,
+          "endLine": 156
+        }
+      ],
+      "consequence": "not reachable at mainnet parameters, and I should say so plainly. maxBlockBodySize is 90 112 bytes and a minimal transaction is far more than 1.4 bytes, so 65 536 transactions cannot fit; maxTxSize is 16 384 and a minimal output is ~35 bytes, so 65 536 outputs cannot fit either. It becomes reachable if either parameter is raised by governance — and there is no explicit count check anywhere in BBODY or the UTXO rule to catch it if that happens. The reason to record it is that the three plausible implementations (truncate / wrap / throw) all differ, and the reference does the least obvious one.",
+      "testVector": "not constructible at mainnet parameters. The unit-level assertion is that txouts on a body with 70 000 outputs yields a UTxO of exactly 65 536 entries with indices 0…65 535, and does not throw.",
+      "alreadyBoundedBy": "ccMaxBBSize via chainChecks + validateBlockBodySize, and maxTxSize — both *after* decoding, and both governance-adjustable.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-20",
+      "domain": "adversarial-ledger",
+      "title": "the operational-certificate KES-window check overflows a Word, and two independent predicates are load-bearing for one bound",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L911",
+      "severity": "CONSENSUS-CRITICAL",
+      "threatClass": "INTEGER",
+      "reachableFrom": "c0 (the operational certificate's start KES period) in a block header, through the OCERT rule.",
+      "behaviour": "c0_ :: Word is fully attacker-controlled — KESPeriod <$> decCBOR with no range check on decode. The window check is kp_ < c0_ + fromIntegral maxKESiterations, and that addition wraps silently: for c0_ = 2^64 - 1 and maxKESEvo = 62, the right-hand side is 61, so an arbitrary kp_ < 61 passes the KESAfterEndOCERT predicate that should have rejected it. The only thing that then stops the header is the *separate* predicate c0 <= kp on the line above. Two independent checks are load-bearing for one overflow, and because STS predicates do not short-circuit (UTX-01, ADV-L-24) the wrapped comparison is actually evaluated on such a header. The underflow in the other direction is explicitly handled (let t = if kp_ >= c0_ then kp_ - c0_ else 0, with a source comment saying why).",
+      "naiveTrap": "Java's long addition wraps to a *negative* number, so kp < c0 + maxKESEvo becomes true for a completely different set of inputs than Haskell's unsigned wrap. An implementation that \"fixes\" the overflow with Math.addExact and throws, or that promotes to BigInteger and gets the mathematically correct answer, produces a third verdict. Reproduce the unsigned 64-bit wrap, and keep both predicates.",
+      "evidence": [
+        {
+          "file": "libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/OCert.hs",
+          "lines": "86-92",
+          "line": 86,
+          "endLine": 92
+        }
+      ],
+      "consequence": "with both predicates present the header is rejected either way, so this costs nothing today. The exposure is a reimplementation that keeps only the \"obviously correct\" window check and drops the redundant-looking c0 <= kp, at which point a header claiming c0 = 2^64 - 1 passes OCERT's period checks entirely and proceeds to the KES verify with t = 0.",
+      "testVector": "a header whose operational certificate has c0 = 18446744073709551615 in a slot with kp = 5. Required behaviour: both KESBeforeStartOCERT and — this is the point — *not* KESAfterEndOCERT, because the wrapped comparison 5 < 61 succeeds. The predicate-failure *list* must match, not just the accept/reject verdict.",
+      "alreadyBoundedBy": "the c0 <= kp predicate on the preceding line.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-21",
+      "domain": "adversarial-ledger",
+      "title": "the nonce-update rule wraps a Word64 slot addition, and it has no predicate failures at all",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L954",
+      "severity": "VALIDITY",
+      "threatClass": "INTEGER",
+      "reachableFrom": "the slot field of a block header, through the UPDN rule.",
+      "behaviour": "UpdnState's candidate-nonce branch is if s +* Duration sp < firstSlotNextEpoch, and (+*) is bare Word64 addition (SlotNo (s + d)). For s near maxBound, s + stabilityWindow wraps to a small number and the comparison flips: the candidate nonce is *updated* where it should be *frozen*. data UpdnPredicateFailure c has no constructors — UPDN cannot reject anything, so there is nothing in the rule that stops an absurd slot. The adjacent primitive (-*) is worse in kind: it computes |s - t|, not a saturating difference, so a \"negative\" difference silently comes back positive.",
+      "naiveTrap": "Java long addition also wraps, but the *comparison* is signed — s + sp for large s is negative, and negative < firstSlotNextEpoch is true for a different range of inputs than the unsigned version. Compare with Long.compareUnsigned, and do not \"fix\" the wrap.",
+      "evidence": [
+        {
+          "file": "libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Updn.hs",
+          "lines": "69-74",
+          "line": 69,
+          "endLine": 74
+        },
+        {
+          "file": "libs/cardano-ledger-core/src/Cardano/Ledger/Slot.hs",
+          "lines": "59",
+          "line": 59
+        }
+      ],
+      "consequence": "the epoch nonce is the input to leader election. A divergence here is not a rejected block, it is two chains that disagree about who is allowed to mint for the next epoch — the worst failure mode in the sweep, if it is reachable. It is gated by the same external future-slot bound as ADV-L-18, so mark reachability UNVERIFIED for the same reason and settle both together.",
+      "testVector": "updTransition with s = 18446744073709551600 and stabilityWindow = 129600. Required behaviour: the wrapped sum (129 583) compares less than firstSlotNextEpoch, so the candidate nonce is updated.",
+      "alreadyBoundedBy": "consensus's future-slot rejection, outside this repository.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-22",
+      "domain": "adversarial-ledger",
+      "title": "a header's pvMinor is an unbounded Natural bignum, its VRF output is length-unchecked, and its own pvMajor selects the serialisation used for the KES-signed preimage",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L995",
+      "severity": "INTEROP",
+      "threatClass": "INTEGER",
+      "reachableFrom": "bprotver and bheaderEta / bheaderL in a TPraos block header (and hbVrfRes in the Praos and Leios headers).",
+      "behaviour": "three separate looseness's in one structure. (a) bprotver is decoded with DecCBORGroup ProtVer = ProtVer <$> decCBOR <*> decCBOR. pvMajor :: Version is range-checked to [0,13] by mkVersion32, but pvMinor :: Natural goes through decodeNatural → decodeInteger, which accepts CBOR bignums of arbitrary byte length. The header does not use the era-aware decodeProtVer that would clamp the major version. (b) OutputVRF derives its decoder straight from ByteString with no size enforcement — only the CertVRF proof half is length-checked (CBOR-51 records the PV-12 OutputVRF length check; the *header* field is not it). (c) getSignableRepresentation for BHBody is serialize' (pvMajor (bprotver bh)) bh — the byte string the KES signature is checked against is produced at a version taken from the header being verified.",
+      "naiveTrap": "(a) a Java int/short minor version overflows or throws where Haskell stores an arbitrary BigInteger; (b) a fixed byte[64] for the VRF output throws where Haskell accepts any length (and then relies on the VRF verify to reject it — see ADV-L-23); (c) an implementation that hard-codes the era's serialisation version when building the KES preimage will disagree with Haskell on any header whose pvMajor differs from the era's — which a peer chooses freely.",
+      "evidence": [
+        {
+          "file": "libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs",
+          "lines": "170",
+          "line": 170
+        }
+      ],
+      "consequence": "(c) is the one that matters, and it is honestly only a *latent* break: I did not find a version-varying encoder among the current BHBody fields, so today every pvMajor in [0,13] yields the same preimage. It becomes a live consensus break the first time any field inside BHBody gains a version gate. (a) and (b) are decode-acceptance differences that cost nothing on their own, because such a header fails the VRF/KES checks anyway.",
+      "testVector": "a header with pvMinor encoded as c2 49 01 00 00 00 00 00 00 00 00 (bignum 2^64) and pvMajor = 9. Required behaviour: decode successfully; the KES preimage is serialize' 9 bhbody. Second vector: the same header with pvMajor = 2 → the preimage is serialize' 2 bhbody, and today those bytes are identical.",
+      "alreadyBoundedBy": "mkVersion32's [0,13] range on pvMajor; ccMaxBHSize via chainChecks, which runs *after* the header is decoded and lives outside the STS.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-23",
+      "domain": "adversarial-ledger",
+      "title": "the ledger does no validation of the header's VRF *output* field at all — its safety rests entirely on the crypto layer deriving the output from the proof, an invariant that changed in cardano-base 2.2.1.0",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L1037",
+      "severity": "CONSENSUS-CRITICAL",
+      "threatClass": "CRASH (with an integrity tail)",
+      "reachableFrom": "bheaderEta and bheaderL (the nonce and leader VRF outputs) in a TPraos block header, and hbVrfRes in the Praos/Leios headers, through OVERLAY.",
+      "behaviour": "the ledger never checks the length of the claimed VRF output, never checks it against the proof, and never rejects an inconsistent one; OutputVRF's FromCBOR derives straight from ByteString. Only the CertVRF proof half is length-checked. The ledger then: (a) feeds the claimed output into checkLeaderValue, whose assertBoundedNatural computes its ceiling from the type-level sizeOutputVRF but reads the value from the actual decoded bytes and raises a bare error if the value exceeds the ceiling; and (b) feeds the claimed eta output into mkNonceFromOutputVRF and thence into eta_v ⭒ eta in UPDN. What makes both safe is a *crypto-library* property: from cardano-base 2.2.1.0 onwards, verifyCertified derives the output from the proof and compares it bytewise. Before that version it bound the claimed output to _ and validated only the proof. cardano-protocol and cardano-protocol-tpraos both require cardano-crypto-class >= 2.5 && < 2.6, so this tree gets the fixed semantics — I verified verifyCertified in the local cardano-base 2.2.2.0 checkout. Within the ledger, the second-order guard is ordering: overlayTransition runs vrfChecks before checkLeaderValue in the Either monad, so the latter never sees an output the former rejected.",
+      "naiveTrap": "this is the highest-consequence trap for a Java VRF implementation and it is easy to walk into. IETF VRF draft-03 defines ECVRF_verify as returning a *validity bit* over (pk, alpha, pi) — the output beta is obtained separately via proof_to_hash(pi). A Java verifier written faithfully to that reading checks the proof, returns true, and never compares the header's claimed beta — reproducing exactly the pre-2.2.1.0 bug. The consequences are not merely a crash: an attacker in the PoolDistr with a matching VRF key hash, who does not need to be the slot leader, can then (i) put an over-long output in the header and reach the error, and (ii) substitute an arbitrary bheaderEta output, which is nonce grinding, and an arbitrary bheaderL output, which is an unconstrained leader value. The rule is: derive beta from the proof and compare it to the header's field, bytewise, and reject on mismatch — the ledger will not do it for you. This is the VRF analogue of ADR-33's Ed25519 strict profile.",
+      "evidence": [
+        {
+          "file": "libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs",
+          "lines": "319-323",
+          "line": 319,
+          "endLine": 323
+        },
+        {
+          "file": "cardano-crypto-class/src/Cardano/Crypto/VRF/Class.hs",
+          "lines": "355-358",
+          "line": 355,
+          "endLine": 358
+        }
+      ],
+      "consequence": "with the ≥ 2.2.1.0 semantics the header is rejected either way, so the reference is safe as built. The exposure is entirely on the reimplementation side, and it is total: a Java node that validates the proof but not the output accepts headers with attacker-chosen nonce contributions and attacker-chosen leader values. That is not a chain split, it is a broken consensus.",
+      "testVector": "take a genuine mainnet header, replace bheaderEta's output bytes with 32 zero bytes while leaving the proof untouched. Required behaviour: header rejected. Second vector: replace bheaderL's output with 96 bytes. Required behaviour: rejected by VRF verification — the leader-value computation must never run.",
+      "alreadyBoundedBy": "verifyCertified's derive-and-compare in cardano-crypto-class ≥ 2.2.1.0, and the vrfChecks-before-checkLeaderValue ordering in libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Overlay.hs:203-209.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-24",
+      "domain": "adversarial-ledger",
+      "title": "STS predicates do not short-circuit, so a one-byte corruption of the block-body hash buys a full block of validation work",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L1101",
+      "severity": "VALIDITY",
+      "threatClass": "ASYMMETRY",
+      "reachableFrom": "the bhash field of a block header, through BBODY.",
+      "behaviour": "runClause (Predicate …) records a failure and returns the supplied value, and runClause (SubTrans …) runs the sub-transition regardless of accumulated failures. whenFailureFree exists but is used only in UTXOS and MEMPOOL — never in BBODY, PRTCL, OVERLAY or OCERT. So validateBlockBodyHash failing does not stop the LEDGERS sub-transition from validating every transaction in the block: every witness set verified, every native script forced, every Plutus script run. The same applies inside OVERLAY, where a failed VRF check does not prevent the OCERT sub-transition's Ed25519 and KES verifications.",
+      "naiveTrap": "the obvious Java structure — check the body hash, return reject — is *cheaper* and gets the same verdict, so it is tempting and mostly harmless. But the *predicate-failure list* is part of the observable output (UTX-02: the list, in reverse execution order), and any conformance test that compares failure lists will diverge. Short-circuiting also changes which errors are reported for a block with several defects (UTX-06).",
+      "evidence": [
+        {
+          "file": "libs/small-steps/src/Control/State/Transition/Extended.hs",
+          "lines": "703-712",
+          "line": 703,
+          "endLine": 712
+        }
+      ],
+      "consequence": "bounded, and worth saying so plainly. The attacker must still produce a KES-signed header for an elected slot, and consensus verifies that header *before* handing the block to BBODY — so this is not a remote unauthenticated amplification. What it is: a stake pool can, at zero marginal cost, make every node do a full block's validation for a block that will be thrown away. One block per elected slot; not a flood.",
+      "testVector": "a block whose body is valid but whose header bhash has one bit flipped. Required behaviour: InvalidBodyHashBBODY plus whatever failures the LEDGERS sub-transition produced — not InvalidBodyHashBBODY alone.",
+      "alreadyBoundedBy": "consensus's header validation, which runs first.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-25",
+      "domain": "adversarial-ledger",
+      "title": "maxBlockBodySize and maxBlockHeaderSize are not enforced by any STS rule — they live in chainChecks, which the ledger only exports",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L1142",
+      "severity": "CONSENSUS-CRITICAL",
+      "threatClass": "EXHAUSTION",
+      "reachableFrom": "the size of any block or header a peer serves.",
+      "behaviour": "two checks are needed and they are in two different places. validateBlockBodySize (inside BBODY) only ties the actual body size to the size claimed in the header — it never compares either against a protocol parameter. The comparison against ccMaxBBSize / ccMaxBHSize is in chainChecks, a plain function in Cardano/Ledger/Chain.hs that is *not* part of any STS rule; in this repository it is only re-exported and used by the test CHAIN rule. Production consensus is expected to call it, and the ledger separately hands the limits over as sfMaxBlockBodySize / sfMaxBlockHeaderSize. Note also that chainChecks takes a fully decoded block, so even it cannot bound the work done by the decoder.",
+      "naiveTrap": "a reimplementation that ports \"the ledger rules\" faithfully gets validateBlockBodySize and believes the size limit is covered. It is not: with only that check, a peer can serve an arbitrarily large block whose header honestly declares its size, and it passes. Both checks are required, and the byte bound that actually protects the decoder has to be applied at the network layer, before decoding.",
+      "evidence": [
+        {
+          "file": "eras/shelley/impl/src/Cardano/Ledger/Chain.hs",
+          "lines": "71-79",
+          "line": 71,
+          "endLine": 79
+        },
+        {
+          "file": "eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Bbody.hs",
+          "lines": "261-265",
+          "line": 261,
+          "endLine": 265
+        }
+      ],
+      "consequence": "an oversized block is accepted where Haskell rejects it — a chain split — and, worse, the reimplementation has no bound at all on the decoder's input, which turns every EXHAUSTION finding above (ADV-L-01, ADV-L-02, ADV-L-06, ADV-L-12) from block-body-bounded into unbounded.",
+      "testVector": "a block whose body is 100 000 bytes and whose header honestly declares bodySize = 100000, at maxBlockBodySize = 90112. Required behaviour: rejected with BlockSizeTooLargeCHAIN, not accepted because the declared size matched.",
+      "alreadyBoundedBy": "chainChecks, if the node calls it. The ledger does not.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-26",
+      "domain": "adversarial-ledger",
+      "title": "the block body's size is obtained by re-serialising the whole body, before the hash check",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L1187",
+      "severity": "COSMETIC",
+      "threatClass": "ASYMMETRY",
+      "reachableFrom": "any block, through BBODY's validateBlockBodySize.",
+      "behaviour": "blockBodySize (ProtVer v _) = BS.length . serialize' v . encCBORGroup, and encCBORGroup for the Alonzo-family body is encodePreEncoded $ BSL.toStrict $ bodyBytes <> witsBytes <> metadataBytes <> invalidBytes. So every BBODY invocation concatenates the four raw segment slices and copies them again through serialize', purely to produce an Int. And per ADV-L-24 this runs even when the body hash is already known to be wrong.",
+      "naiveTrap": "none dangerous — but it is worth noting that the size the rule compares is *this re-serialisation*, not the received byte span. Since the segments are spliced verbatim (CBOR-19, CBOR-21) the two coincide today; an implementation that re-encodes the *decoded* body instead of splicing the received bytes would get a different number and fail WrongBlockBodySizeBBODY on perfectly good blocks.",
+      "evidence": [
+        {
+          "file": "eras/alonzo/impl/src/Cardano/Ledger/Alonzo/BlockBody/Internal.hs",
+          "lines": "102,181",
+          "line": 102
+        }
+      ],
+      "consequence": "two extra copies of the block body per validation attempt. Linear, not quadratic; at 90 KiB it is noise. Listed only so the \"size\" concept is not confused with the wire span or with wireSizeTxF.",
+      "testVector": "assert blockBodySize pv body == length (bodySeg ++ witsSeg ++ auxSeg ++ invalidSeg) for a block with all four segments non-empty.",
+      "alreadyBoundedBy": "maxBlockBodySize, via chainChecks.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-27",
+      "domain": "adversarial-ledger",
+      "title": "totExUnits sums into an arbitrary-precision Natural, and txscriptfee multiplies that sum before the cap is checked",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L1217",
+      "severity": "CONSENSUS-CRITICAL",
+      "threatClass": "INTEGER",
+      "reachableFrom": "the ex_units pair of every entry in the redeemers map (witness-set key 5), through alonzoMinFeeTx and validateExUnitsTooBigUTxO.",
+      "behaviour": "each ExUnits *field* is bounded at decode to maxBound :: Int64 = 2^63−1 (SCR-16). The *sum* is not bounded at all: ExUnits wraps ExUnits' Natural and totExUnits = foldMap snd over the redeemers map, so with ~2 000 redeemers each declaring 2^63−1 the per-transaction total reaches ≈ 2^74. alonzoMinFeeTx then feeds that total to txscriptfee, which multiplies it by an exact Rational price and ceilings into a Coin — an unbounded Integer. Both happen before validateExUnitsTooBigUTxO has any effect on the outcome, because STS predicates do not short-circuit. The block-level sum (foldMap totExUnits txs in BBODY) is larger still.",
+      "naiveTrap": "a long accumulator for totExUnits wraps at 2^64 and can land on a small value that passes the maxTxExUnits pointwise comparison — accepting a transaction the reference rejects. Independently, a long lovelace Coin in txscriptfee overflows and computes a smaller required fee, so feesOK passes where the reference fails. Both errors point the same way: accept-what-Haskell-rejects. Use 128-bit or arbitrary-precision arithmetic for the ExUnits sum and for the fee, and only narrow after the comparison.",
+      "evidence": [
+        {
+          "file": "eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Tx.hs",
+          "lines": "456-460",
+          "line": 456,
+          "endLine": 460
+        },
+        {
+          "file": "libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/ExUnits.hs",
+          "lines": "104",
+          "line": 104
+        },
+        {
+          "file": "ExUnits.hs",
+          "lines": "198-203",
+          "line": 198,
+          "endLine": 203
+        }
+      ],
+      "consequence": "a transaction whose declared execution units are absurd is accepted and forwarded, and its fee is computed as a wrapped small number. That is a chain split *and* a free-execution-budget bug in the same input. The transaction is ~16 KiB of redeemer keys and costs the attacker one submission.",
+      "testVector": "a transaction with 200 redeemers, each declaring ex_units = [9223372036854775807, 9223372036854775807]. Required behaviour: totExUnits = [1844674407370955161400, 1844674407370955161400] exactly, ExUnitsTooBigUTxO fires (pointwise, SCR-14 / UTX-23), and the min-fee is a number no 64-bit integer can hold. The failure list must contain ExUnitsTooBigUTxO, not FeeTooSmallUTxO alone.",
+      "alreadyBoundedBy": "an *ordering* invariant, and only that. validateExUnitsTooBigUTxO runs before trans @(EraRule \"UTXOS\") (eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:582-586), script evaluation is gated by whenFailureFree (eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxos.hs:180-182), and the failure flag is threaded *into* the subrule by runClause (SubTrans …) (libs/small-steps/src/Control/State/Transition/Extended.hs:713-715). Check the cap after running scripts, or run scripts despite an earlier failure, and each script gets a 2^63-step budget.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-28",
+      "domain": "adversarial-ledger",
+      "title": "a redeemer pointer index above 2^31 is a clean SNothing in Haskell and an out-of-bounds access in Java",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L1277",
+      "severity": "CONSENSUS-CRITICAL",
+      "threatClass": "INTEGER",
+      "reachableFrom": "the index component of a redeemer map key (witness-set key 5) — three bytes on the wire — through fromIndex / alonzoRedeemerPointerInverse / conwayRedeemerPointerInverse.",
+      "behaviour": "AsIx carries a Word32 decoded straight from the wire. fromIndex widens it with fromIntegral @Word32 @Int and range-checks against the container size. On a 64-bit Int the widening is lossless and the check is correct, so an out-of-range pointer yields SNothing and becomes an ExtraRedeemers phase-1 failure (SCR-33).",
+      "naiveTrap": "Java's int is 32-bit signed, which is exactly the case the Haskell comment-free fromIntegral silently depends on not being. (int) 0xFFFFFFFFL is -1; -1 < set.size() is *true*; set.get(-1) throws IndexOutOfBoundsException — or, with a different container, silently returns the wrong element and points the redeemer at the wrong script purpose. Widen to long (or use Integer.toUnsignedLong) before the comparison. This is the single cheapest crash input in the sweep: three bytes.",
+      "evidence": [
+        {
+          "file": "eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxBody.hs",
+          "lines": "552-559",
+          "line": 552,
+          "endLine": 559
+        }
+      ],
+      "consequence": "an uncaught exception on an otherwise-ordinary transaction, or — worse — a redeemer silently bound to the wrong purpose, which changes the script arguments and therefore the validation verdict. Either way the Java node diverges from a transaction that Haskell rejects cleanly with ExtraRedeemers.",
+      "testVector": "a transaction with one input and a redeemers map containing the single key [0, 4294967295] (tag 0 = Spend, index 2^32−1). Required behaviour: ExtraRedeemers phase-1 failure, no exception. Second vector: index 2147483648 (2^31) → same.",
+      "alreadyBoundedBy": "the i < Set.size s check — correct only because Haskell's Int is 64-bit on every platform the node runs on.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-29",
+      "domain": "adversarial-ledger",
+      "title": "attacker bytes drive Plutus mkEvaluationContext *inside the CBOR decoder*, before any authorisation, deposit or signature check",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L1318",
+      "severity": "VALIDITY",
+      "threatClass": "ASYMMETRY",
+      "reachableFrom": "the cost_models field of a PParamsUpdate inside a Conway ParameterChange governance action — i.e. ordinary transaction bytes — through DecCBOR CostModels → decodeCostModelsLenient → mkCostModelsLenient.",
+      "behaviour": "the lenient decoder (live from PV 9, CBOR-47/SCR-47) calls mkCostModel for every *known* language key, which calls PV{1,2,3}.mkEvaluationContext. CostModel's cmEvalCtx field is strict, so the evaluation context is built during decoding, not lazily on first use. Per SCR-10, a language entry with *fewer* parameters than expected is accepted from PV 9 (missing ones default to maxBound), so the wire cost of one entry can be a handful of bytes while the work is a full evaluation-context construction. A transaction may carry many proposals, each with a CostModels covering four languages, and none of the proposal's deposit, signatures or governance checks have run yet — decoding happens first.",
+      "naiveTrap": "a Java implementation that stores the raw parameter list and builds the evaluation context lazily is *cheaper* — and diverges, because Haskell fails the decode when Plutus rejects a known language's model (SCR-60). The construction must happen eagerly, at decode time, with a decoder failure on rejection; the cost is part of the specified behaviour.",
+      "evidence": [
+        {
+          "file": "libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/CostModels.hs",
+          "lines": "426-440",
+          "line": 426,
+          "endLine": 440
+        }
+      ],
+      "consequence": "I could not measure mkEvaluationContext's cost in this environment, so the amplification factor is UNVERIFIED — do not quote a number. The verified part is structural, and it is the part that matters for conformance: an expensive Plutus-API call, driven by attacker-chosen bytes, executed during CBOR decoding, whose failure is a *decoder* failure. Also note _costModelsUnknown :: Map Word8 [Int64] retains arbitrary unvalidated Int64 lists for unknown language tags (SCR-12), with no length limit beyond the transaction size, and that cost-model parameters are not range-checked by the ledger — negative values reach Plutus.",
+      "testVector": "a ParameterChange proposal whose cost_models is {0: [1]} (PlutusV1, one parameter). Required behaviour: decodes successfully (missing parameters default to maxBound from PV 9). Second vector: {0: [-1, -1, ...]} with values Plutus rejects → decoder failure, not a MalformedProposal rule failure.",
+      "alreadyBoundedBy": "maxTxSize, and the cost-model parameter counts per language (SCR-13).",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-30",
+      "domain": "adversarial-ledger",
+      "title": "every failing Plutus script materialises and base64-encodes the whole script context — once per script",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L1367",
+      "severity": "VALIDITY",
+      "threatClass": "ASYMMETRY",
+      "reachableFrom": "any transaction with is_valid = True whose scripts fail, through UTXOS's alonzoEvalScriptsTxValid.",
+      "behaviour": "on failure, explainPlutusEvaluationError builds an error string containing the base64 of the whole script and show (pretty pwcArgs) — a pretty-print of the entire ScriptContext (every translated input, output, datum and redeemer). Then scriptFailureToFailureDescription re-serialises the whole PlutusWithContext — script, full context, and the 251-entry cost model — and base64-encodes it. Each script carries its own PlutusWithContext with the whole transaction's context, so N failing scripts cost Θ(N × |context|): quadratic in transaction size. A script that fails immediately consumes essentially no execution units, so the ExUnits cap does not bound N.",
+      "naiveTrap": "a Java implementation will naturally produce a short error message. That is fine for *behaviour* but not for conformance if the predicate-failure encoding is compared — PlutusFailure carries both the message text and the base64 blob, and both are CBOR-encoded in TagMismatchDescription. Decide deliberately whether you are reproducing the failure *bytes* or only the accept/reject verdict, and note that reproducing the bytes reproduces the quadratic cost.",
+      "evidence": [
+        {
+          "file": "eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxos.hs",
+          "lines": "288-290",
+          "line": 288,
+          "endLine": 290
+        }
+      ],
+      "consequence": "the cost is real but self-limiting and the attacker pays for it — a transaction with is_valid = True whose scripts fail is phase-1-invalid, so it never reaches a block, but in the mempool it costs the node the full quadratic work for free. Say it plainly: this is a mempool nuisance, not a consensus break, and it is bounded by maxTxSize. Whether the expensive fields are actually forced depends on the node logging or serialising the predicate failure — scriptFailureMessage is a lazy field — so mark the realised cost UNVERIFIED.",
+      "testVector": "a transaction with 50 trivially-failing PlutusV3 scripts, is_valid = True, and a large context (many reference inputs). Required behaviour: ValidationTagMismatch carrying 50 PlutusFailure entries.",
+      "alreadyBoundedBy": "maxTxSize, and maxTxExUnits only to the extent that scripts consume units — which a fast-failing script does not.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "ADV-L-31",
+      "domain": "adversarial-ledger",
+      "title": "the certificate → Plutus-context translation has a fall-through error, inside the UTXOS rule, on attacker-supplied certificates",
+      "unverified": false,
+      "catalogue": "adversarial/sweep-ledger.md#L1406",
+      "severity": "VALIDITY",
+      "threatClass": "CRASH",
+      "reachableFrom": "any certificate in a transaction whose script context is built for a Plutus script, through transTxCert in the TxInfo translation.",
+      "behaviour": "transTxCert matches the certificate constructors it knows and ends with _ -> error \"Impossible: All certificates should have been accounted for\". The same shape appears in the Conway and Dijkstra translators. This runs *inside* the UTXOS rule, on a peer-supplied certificate, and an error there is an uncaught exception, not a TranslationError predicate failure — even though the surrounding machinery has a perfectly good BadTranslation channel (UTX-30, SCR-19). Totality is guaranteed only by the certificate *decoder* rejecting every tag the translator does not handle. Related fall-throughs with the same property: evalTimelock's and evalMultiSig's _ -> error \"Impossible: All NativeScripts should have been accounted for\", total only because decRaw n = Invalid n rejects native-script tags ≥ 6.",
+      "naiveTrap": "the two halves must be kept in lockstep. A Java implementation that adds a certificate tag to its decoder without adding it to the context translator gets an exception where the reference would too — but a Java implementation whose translator has a default: returning a benign value where Haskell has an error diverges silently the moment the sets drift apart. The defensible shape is a TranslationError (a clean rule failure), which is what the error channel is for — but that is *not* what the reference does, so the behaviours differ if it is ever reached.",
+      "evidence": [
+        {
+          "file": "eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/TxInfo.hs",
+          "lines": "384-392",
+          "line": 384,
+          "endLine": 392
+        }
+      ],
+      "consequence": "UNVERIFIED as reachable — I did not enumerate every ConwayTxCert tag against the translator's cases. What would settle it: a certificate tag that DecCBOR (TxCert era) accepts and that no branch of transTxCert/transTxCertCommon matches. If such a tag exists, the input is one certificate plus one Plutus script and the result is an uncaught exception inside a validation rule.",
+      "testVector": "enumerate the accepted certificate tag range from the decoder, and assert that every one of them translates to a PV1/PV3 certificate without raising, for each Plutus language enabled in the era.",
+      "alreadyBoundedBy": "the certificate decoder's tag rejection, and the native-script decoder's decRaw n = Invalid n. --- | Threat class | Count | IDs (primary class) | |---|---|---| | CRASH | 8 | ADV-L-01, 09, 13, 16, 17, 18, 23, 31 | | INTEGER | 9 | ADV-L-08, 11, 14, 19, 20, 21, 22, 27, 28 | | ASYMMETRY | 7 | ADV-L-05, 10, 15, 24, 26, 29, 30 | | EXHAUSTION | 4 | ADV-L-02, 06, 12, 25 | | DIVERGENCE | 3 | ADV-L-03, 04, 07 | | Total | 31 | | Several findings carry a second class — ADV-L-01 is CRASH with an EXHAUSTION half, ADV-L-04 and ADV-L-05 are DIVERGENCE with an ASYMMETRY tail, ADV-L-23 is CRASH with an integrity tail. Each is counted once, under the class that drives its severity. Reachable from untrusted input, verified: 19 of 31. ADV-L-01, 02, 03, 04, 05, 06, 07, 08, 10, 12, 15, 17, 22, 24, 25, 27, 28, 29, 30 each have a construction I traced from peer-supplied bytes to the code in question. Seven more are reachable only through a channel I could not close in this repository — ADV-L-18, 21 and 23 depend on bounds that live in ouroboros-consensus, and ADV-L-09, 11, 16 and 31 depend on invariants (governance ratification, a dormancy counter, a decoder/translator tag correspondence) that I could not break but also could not prove hold. Those are marked UNVERIFIED in place with the specific evidence that would settle them. The remaining five — ADV-L-13, 14, 19, 20, 26 — are bounded today, and are recorded because the *reason* they are bounded is a constraint a reimplementation has to reproduce. How much of this is genuinely exploitable. Less than the finding count suggests, and it is worth being blunt about which. The three that a hostile peer can use today, cheaply, with no special position and no governance, are ADV-L-03 (a pool-registration margin written as 30([-1,-2])), ADV-L-04 (one junk extra witness), and ADV-L-28 (a three-byte redeemer index). Each is a single ordinary transaction, each splits the chain against a plausible Java implementation, and none of them is in the existing catalogue. ADV-L-01 and ADV-L-27 are nearly as cheap and are the two that would most likely take a Java node down rather than merely disagree. ADV-L-17 and ADV-L-25 need a stake pool, which is a real but purchasable barrier. Against that, several findings are honestly untidy rather than dangerous. ADV-L-02's quadratic MemoBytes copying is a cost the Haskell node already pays, and a Java implementation using byte-array slices is simply *better* — memory usage is not consensus-observable, so this splits nothing. ADV-L-10's DRep-delegation walk costs the attacker thousands of setup transactions to buy one amplified certificate; the arithmetic does not favour them. ADV-L-24's \"bad body hash still validates the whole block\" is gated by consensus checking the KES-signed header first, so it is one wasted block per elected slot, not a flood. ADV-L-14 needs a 3.9 MB transaction to reach an error in a rule that rejects it anyway, and ADV-L-19 is unreachable at any current protocol parameter. I have said so in each entry rather than inflating the severity. The recurring structural lesson, and the reason several of these are worth the space even where the reference is safe: the ledger's safety arguments are frequently orderings and out-of-module invariants, not checks. ADV-L-27 is safe because a cap is tested before a subrule runs and a failure flag is threaded into it. ADV-L-23 is safe because a crypto library compares a derived value against a claimed one. ADV-L-20 is safe because a redundant-looking predicate sits above an overflowing one. ADV-L-13 is safe because one CBOR decoder is decodeWord64. Every one of those is invisible in a rule-by-rule port, and every one of them is the whole defence.",
       "status": "SPEC_ONLY"
     }
   ]

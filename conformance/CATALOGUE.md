@@ -6,16 +6,16 @@ likely to get wrong, and the test vectors that pin them down.
 This file is generated. Edit the catalogue under `catalogue/`, then run
 `python3 conformance/tools/build_manifest.py`.
 
-**857 findings** across 14 domains.
+**918 findings** across 16 domains.
 
 ## By severity
 
 | Severity | Count | Meaning |
 |---|---:|---|
-| CONSENSUS-CRITICAL | 395 | Getting this wrong forks the chain or rejects valid blocks. |
-| VALIDITY | 216 | A transaction or block is wrongly accepted or rejected. |
-| INTEROP | 177 | Peers, clients or operator tooling break; the chain does not fork. |
-| COSMETIC | 47 | Observable but harmless divergence. |
+| CONSENSUS-CRITICAL | 409 | Getting this wrong forks the chain or rejects valid blocks. |
+| VALIDITY | 247 | A transaction or block is wrongly accepted or rejected. |
+| INTEROP | 187 | Peers, clients or operator tooling break; the chain does not fork. |
+| COSMETIC | 53 | Observable but harmless divergence. |
 | REFUTED | 9 | Claim disproved by review. Kept so it is not rediscovered as new. |
 | FOLDED | 13 | Merged into another finding. Kept so nothing is renumbered. |
 
@@ -30,6 +30,7 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 | CORRECTED | 144 |
 | FOLDED | 13 |
 | NEW | 137 |
+| NOT REVIEWED | 61 |
 | REFUTED | 11 |
 | UNVERIFIABLE | 1 |
 
@@ -38,7 +39,7 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 | Status | Count |
 |---|---:|
 | GROUND_TRUTH_PENDING | 193 |
-| SPEC_ONLY | 523 |
+| SPEC_ONLY | 584 |
 | VERIFIED | 141 |
 
 See `VECTORS.md` for what each status means.
@@ -51,6 +52,8 @@ against the Haskell source. An unreviewed domain still rests on a single pass.
 | Domain | Catalogue | Findings | Consensus-critical | Reviewed | Vectors |
 |---|---|---:|---:|---:|---:|
 | `address` | [Addresses, hashes, key encodings](catalogue/07-address-crypto-encodings.md) | 56 | 36 | 100% | 54 |
+| `adversarial-ledger` | adversarial-ledger | 31 | 12 | 0% | 0 |
+| `adversarial-network` | adversarial-network | 30 | 2 | 0% | 0 |
 | `cbor` | [CBOR serialisation and hashing](catalogue/01-cbor-serialisation.md) | 94 | 40 | 100% | 32 |
 | `chainsel` | [Chain selection, HFC, time](catalogue/10-chain-selection-hfc-time.md) | 67 | 31 | 100% | 1 |
 | `config` | [Node config, genesis, topology](catalogue/14-node-config-genesis.md) | 56 | 9 | 100% | 0 |
@@ -109,6 +112,30 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `ADR-48` | The LENIENT pointer varint decoder accumulates into a Word64 and silently WRAPS modulo 2^64 — an eleven-group encoding of 2^70 decodes to slot 0 and is NOT clamped, so the other two fields survive | every path that runs decodePtrLenient — address decoding ... | [GROUND_TRUTH_PENDING](vectors/address/ADR-48.json) |
 | `ADR-49` | Only the Byron address HASH PREIMAGE is decoded canonically — the outer array, the tag-24 bytestring, and the CRC uint all accept non-minimal CBOR, and such an address is accepted with its raw bytes retained | Byron era, and Shelley+ eras wherever a BootstrapAddress ... | [GROUND_TRUTH_PENDING](vectors/address/ADR-49.json) |
 | `ADR-53` | A Byron address's network discriminator feeds the Shelley WrongNetwork UTXO check — a testnet Byron address (attribute key 2 present) in a mainnet TxOut is a validity failure | Byron era (its own check) and Shelley era onward (via the... | [GROUND_TRUTH_PENDING](vectors/address/ADR-53.json) |
+
+### adversarial-ledger
+
+| ID | Finding | Applies to | Vector |
+|---|---|---|---|
+| `ADV-L-01` | CBOR nesting depth is unbounded everywhere; the only limit is the byte budget |  | SPEC_ONLY |
+| `ADV-L-03` | every UnitInterval-family field accepts negative denominators and arbitrary bignums before PV 12, and stops accepting them at PV 12 |  | SPEC_ONLY |
+| `ADV-L-04` | every supplied vkey and bootstrap witness is verified, needed or not — and there is no cap on how many |  | SPEC_ONLY |
+| `ADV-L-09` | ppuWellFormed does not forbid nOpt = 0 below protocol version 11, and a zero nOpt makes the reward calculation error out |  | SPEC_ONLY |
+| `ADV-L-17` | the exact invalid_transactions predicate is "strictly increasing", the only check is a range check, and the failure is an ErrorCall — not a DecoderError |  | SPEC_ONLY |
+| `ADV-L-18` | three block-validation rules call epochInfoPure on the attacker's header slot, and it throws rather than failing |  | SPEC_ONLY |
+| `ADV-L-19` | zip [minBound ..] silently drops everything past index 65535 — in the block's transaction list and in a transaction's outputs |  | SPEC_ONLY |
+| `ADV-L-20` | the operational-certificate KES-window check overflows a Word, and two independent predicates are load-bearing for one bound |  | SPEC_ONLY |
+| `ADV-L-23` | the ledger does no validation of the header's VRF *output* field at all — its safety rests entirely on the crypto layer deriving the output from the proof, an invariant that changed in cardano-base 2.2.1.0 |  | SPEC_ONLY |
+| `ADV-L-25` | maxBlockBodySize and maxBlockHeaderSize are not enforced by any STS rule — they live in chainChecks, which the ledger only exports |  | SPEC_ONLY |
+| `ADV-L-27` | totExUnits sums into an arbitrary-precision Natural, and txscriptfee multiplies that sum before the cap is checked |  | SPEC_ONLY |
+| `ADV-L-28` | a redeemer pointer index above 2^31 is a clean SNothing in Haskell and an out-of-bounds access in Java |  | SPEC_ONLY |
+
+### adversarial-network
+
+| ID | Finding | Applies to | Vector |
+|---|---|---|---|
+| `ADV-N-01` | Chain selection is a fold over *arrival order* of a non-transitive relation; an attacker who controls delivery order picks which of two honest nodes lands on which chain |  | SPEC_ONLY |
+| `ADV-N-02` | Restart is not a fixed point of chain selection — a node can silently switch chains on restart with no new blocks |  | SPEC_ONLY |
 
 ### CBOR serialisation and hashing
 
@@ -605,6 +632,20 @@ is rediscovered as new.
 | `ADR-48` | CONSENSUS-CRITICAL | The LENIENT pointer varint decoder accumulates into a Word64 and silently WRAPS modulo 2^64 — an eleven-group encoding of 2^70 decodes to slot 0 and is NOT clamped, so the other two fields survive | [GROUND_TRUTH_PENDING](vectors/address/ADR-48.json) |
 | `ADR-49` | CONSENSUS-CRITICAL | Only the Byron address HASH PREIMAGE is decoded canonically — the outer array, the tag-24 bytestring, and the CRC uint all accept non-minimal CBOR, and such an address is accepted with its raw bytes retained | [GROUND_TRUTH_PENDING](vectors/address/ADR-49.json) |
 | `ADR-53` | CONSENSUS-CRITICAL | A Byron address's network discriminator feeds the Shelley WrongNetwork UTXO check — a testnet Byron address (attribute key 2 present) in a mainnet TxOut is a validity failure | [GROUND_TRUTH_PENDING](vectors/address/ADR-53.json) |
+| `ADV-L-01` | CONSENSUS-CRITICAL | CBOR nesting depth is unbounded everywhere; the only limit is the byte budget | SPEC_ONLY |
+| `ADV-L-03` | CONSENSUS-CRITICAL | every UnitInterval-family field accepts negative denominators and arbitrary bignums before PV 12, and stops accepting them at PV 12 | SPEC_ONLY |
+| `ADV-L-04` | CONSENSUS-CRITICAL | every supplied vkey and bootstrap witness is verified, needed or not — and there is no cap on how many | SPEC_ONLY |
+| `ADV-L-09` | CONSENSUS-CRITICAL | ppuWellFormed does not forbid nOpt = 0 below protocol version 11, and a zero nOpt makes the reward calculation error out | SPEC_ONLY |
+| `ADV-L-17` | CONSENSUS-CRITICAL | the exact invalid_transactions predicate is "strictly increasing", the only check is a range check, and the failure is an ErrorCall — not a DecoderError | SPEC_ONLY |
+| `ADV-L-18` | CONSENSUS-CRITICAL | three block-validation rules call epochInfoPure on the attacker's header slot, and it throws rather than failing | SPEC_ONLY |
+| `ADV-L-19` | CONSENSUS-CRITICAL | zip [minBound ..] silently drops everything past index 65535 — in the block's transaction list and in a transaction's outputs | SPEC_ONLY |
+| `ADV-L-20` | CONSENSUS-CRITICAL | the operational-certificate KES-window check overflows a Word, and two independent predicates are load-bearing for one bound | SPEC_ONLY |
+| `ADV-L-23` | CONSENSUS-CRITICAL | the ledger does no validation of the header's VRF *output* field at all — its safety rests entirely on the crypto layer deriving the output from the proof, an invariant that changed in cardano-base 2.2.1.0 | SPEC_ONLY |
+| `ADV-L-25` | CONSENSUS-CRITICAL | maxBlockBodySize and maxBlockHeaderSize are not enforced by any STS rule — they live in chainChecks, which the ledger only exports | SPEC_ONLY |
+| `ADV-L-27` | CONSENSUS-CRITICAL | totExUnits sums into an arbitrary-precision Natural, and txscriptfee multiplies that sum before the cap is checked | SPEC_ONLY |
+| `ADV-L-28` | CONSENSUS-CRITICAL | a redeemer pointer index above 2^31 is a clean SNothing in Haskell and an out-of-bounds access in Java | SPEC_ONLY |
+| `ADV-N-01` | CONSENSUS-CRITICAL | Chain selection is a fold over *arrival order* of a non-transitive relation; an attacker who controls delivery order picks which of two honest nodes lands on which chain | SPEC_ONLY |
+| `ADV-N-02` | CONSENSUS-CRITICAL | Restart is not a fixed point of chain selection — a node can silently switch chains on restart with no new blocks | SPEC_ONLY |
 | `CBOR-01` | CONSENSUS-CRITICAL | The 23-element threshold flips definite ↔ indefinite framing | [VERIFIED](vectors/cbor/CBOR-01.json) |
 | `CBOR-02` | CONSENSUS-CRITICAL | Set encoding has THREE regimes, and tag 258 is forbidden in the middle one | [VERIFIED](vectors/cbor/CBOR-02.json) |
 | `CBOR-04` | CONSENSUS-CRITICAL | Map duplicate-key handling changes at PV 2 and again at PV 9 | SPEC_ONLY |
@@ -967,6 +1008,37 @@ is rediscovered as new.
 | `ADR-16` | VALIDITY | The CBOR encoding of NetworkMagic INSIDE an address attribute differs from standalone NetworkMagic encoding | [VERIFIED](vectors/address/ADR-16.json) |
 | `ADR-21` | VALIDITY | AddrType/AddrSpendingData decode canonically and reject unknown tags; tag 1 ("script") is reserved-but-dead | [GROUND_TRUTH_PENDING](vectors/address/ADR-21.json) |
 | `ADR-29` | VALIDITY | AnchorDataHash hashes arbitrary off-chain fetched content, not ledger CBOR — decode path also PV-gated | [GROUND_TRUTH_PENDING](vectors/address/ADR-29.json) |
+| `ADV-L-02` | VALIDITY | a nested native script is copied once per level — quadratic memory at decode time | SPEC_ONLY |
+| `ADV-L-05` | VALIDITY | every script witness and every reference script is fully deserialised, even in a transaction that is already doomed | SPEC_ONLY |
+| `ADV-L-06` | VALIDITY | length-prefixed collections never pre-allocate — and the source says why | SPEC_ONLY |
+| `ADV-L-07` | VALIDITY | indefinite-length text chunks are each decoded as UTF-8 independently, and malformed UTF-8 is a hard failure | SPEC_ONLY |
+| `ADV-L-08` | VALIDITY | the only thing keeping a compact MaryValue's Word16 offsets from wrapping is a decode-time check, and the assert that looks like the guard is compiled out | SPEC_ONLY |
+| `ADV-L-10` | VALIDITY | one UnRegDRep certificate walks that DRep's entire delegator set, and nothing bounds it | SPEC_ONLY |
+| `ADV-L-11` | VALIDITY | computeDRepExpiry subtracts two Word64 epoch numbers with no underflow guard | SPEC_ONLY |
+| `ADV-L-12` | VALIDITY | CERTS and RATIFY recurse once per element, and do work *after* the recursive call | SPEC_ONLY |
+| `ADV-L-13` | VALIDITY | compactCoinOrError is a live error, and the only thing preventing it is that Coin's CBOR decoder is decodeWord64 | SPEC_ONLY |
+| `ADV-L-15` | VALIDITY | a proposal-bearing or UnRegDRep-bearing transaction forces a full rewrite of every DRep or every live proposal | SPEC_ONLY |
+| `ADV-L-16` | VALIDITY | the Proposals forest carries five assert False recovery paths that silently corrupt in a release build | SPEC_ONLY |
+| `ADV-L-21` | VALIDITY | the nonce-update rule wraps a Word64 slot addition, and it has no predicate failures at all | SPEC_ONLY |
+| `ADV-L-24` | VALIDITY | STS predicates do not short-circuit, so a one-byte corruption of the block-body hash buys a full block of validation work | SPEC_ONLY |
+| `ADV-L-29` | VALIDITY | attacker bytes drive Plutus mkEvaluationContext *inside the CBOR decoder*, before any authorisation, deposit or signature check | SPEC_ONLY |
+| `ADV-L-30` | VALIDITY | every failing Plutus script materialises and base64-encodes the whole script context — once per script | SPEC_ONLY |
+| `ADV-L-31` | VALIDITY | the certificate → Plutus-context translation has a fall-through error, inside the UTXOS rule, on attacker-supplied certificates | SPEC_ONLY |
+| `ADV-N-03` | VALIDITY | Within one chainSelection call the *sort key* and the *admission filter* are different relations | SPEC_ONLY |
+| `ADV-N-04` | VALIDITY | Equivocated blocks are stored, never punished, and there is no equivocation detection at all | SPEC_ONLY |
+| `ADV-N-05` | VALIDITY | MsgFindIntersect has no bound on the number of points, and each miss can force a full ImmutableDB chunk-index load | SPEC_ONLY |
+| `ADV-N-06` | VALIDITY | An FsError raised in any peer-driven thread is classified ShutdownNode — file-descriptor exhaustion is therefore a node-kill primitive | SPEC_ONLY |
+| `ADV-N-07` | VALIDITY | The BlockFetch client never enforces the expected block size, and the byte accounting uses a header field the peer chooses | SPEC_ONLY |
+| `ADV-N-08` | VALIDITY | BlockFetch byte and time limits are per *message*, so a batch can be drip-fed indefinitely while holding the only fetch slot | SPEC_ONLY |
+| `ADV-N-09` | VALIDITY | MsgNoBlocks is explicitly not policed — a peer can announce a chain and never deliver it, forever | SPEC_ONLY |
+| `ADV-N-10` | VALIDITY | The per-peer ChainSync candidate fragment is bounded by the *forecast horizon*, not by k | SPEC_ONLY |
+| `ADV-N-11` | VALIDITY | MsgAwaitReply pauses the Limit on Patience and buys 601–911 s; for a IsTrustable peer it buys unbounded time | SPEC_ONLY |
+| `ADV-N-12` | VALIDITY | A remote peer can make the node spend up to mempoolTimeoutHard of exclusive mempool-lock time per transaction, at zero cost to itself, and is never disconnected for it | SPEC_ONLY |
+| `ADV-N-15` | VALIDITY | The mux SDU read timeout does not cover the first byte, and a batched write can hang for 3 000 s | SPEC_ONLY |
+| `ADV-N-17` | VALIDITY | maximalCandidates has no size limit on the block-arrival path, although the startup path was explicitly limited for adversarial reasons | SPEC_ONLY |
+| `ADV-N-18` | VALIDITY | No per-IP or per-subnet connection limiting; one source address can occupy all 512 inbound slots | SPEC_ONLY |
+| `ADV-N-23` | VALIDITY | The TxSubmission2 outbound guard unackedNo - ackNo + reqNo > maxUnacked is Word16 arithmetic and overflows | SPEC_ONLY |
+| `ADV-N-24` | VALIDITY | A rollback past the candidate anchor is a graceful MsgDone, not a disconnect — and zero-depth rollbacks are free and unlimited | SPEC_ONLY |
 | `CBOR-08` | VALIDITY | Shelley ttl (key 3) is mandatory and always written, default SlotNo maxBound | SPEC_ONLY |
 | `CBOR-09` | VALIDITY | Encoder omits empty collections; only Conway+ decoders reject an explicitly-empty field | SPEC_ONLY |
 | `CBOR-10` | VALIDITY | Conway/Dijkstra key 22 (treasury donation) — encoder omits 0, decoder rejects 0 | SPEC_ONLY |
@@ -1194,6 +1266,16 @@ is rediscovered as new.
 | `ADR-54` | INTEROP | AccountAddress has no leniency, but its CONTAINER does have decoding rules this catalogue does not cover — withdrawals are a Map AccountAddress Coin | [GROUND_TRUTH_PENDING](vectors/address/ADR-54.json) |
 | `ADR-55` | INTEROP | The PV-12 decoder swaps in Anchor and Credential are combinator refactors with identical acceptance sets — both go through decodeRecordSum/decodeListLike, resolving the open questions in ADR-29 and ADR-47 | [GROUND_TRUTH_PENDING](vectors/address/ADR-55.json) |
 | `ADR-56` | INTEROP | ADR-12's "real key material" is ASCII, not an Ed25519 point — the golden address vectors are exact, but they do not exercise a key-to-hash pipeline | [VERIFIED](vectors/address/ADR-56.json) |
+| `ADV-L-22` | INTEROP | a header's pvMinor is an unbounded Natural bignum, its VRF output is length-unchecked, and its own pvMajor selects the serialisation used for the KES-signed preimage | SPEC_ONLY |
+| `ADV-N-14` | INTEROP | The mux accepts a declared SDU payload length of up to 65 535 regardless of the negotiated SDU size of 12 288 | SPEC_ONLY |
+| `ADV-N-20` | INTEROP | MsgRequestRange with Origin as an endpoint, or with start after end, throws from the BlockFetch server | SPEC_ONLY |
+| `ADV-N-21` | INTEROP | ChainSync Jumping calls succ on a peer-supplied SlotNo before any validation | SPEC_ONLY |
+| `ADV-N-22` | INTEROP | Unsigned arithmetic in in-flight accounting is guarded by assert, which is compiled out | SPEC_ONLY |
+| `ADV-N-25` | INTEROP | MsgIntersectFound need only name a point on our fragment, not one of the points we offered | SPEC_ONLY |
+| `ADV-N-26` | INTEROP | CandidateTooSparse disconnects an honest peer whose chain has a slot gap larger than a forecast window | SPEC_ONLY |
+| `ADV-N-27` | INTEROP | Byron relaxes both the block-number and the slot-number monotonicity rules, so duplicate-looking headers must be accepted | SPEC_ONLY |
+| `ADV-N-28` | INTEROP | Diffusion pipelining deliberately forgives an invalid block at the candidate tip | SPEC_ONLY |
+| `ADV-N-30` | INTEROP | Node-to-client mini-protocols have a ~4 GiB mux ingress queue | SPEC_ONLY |
 | `CBOR-11` | INTEROP | Allegra key 9 (mint) is () and decodes CBOR null | SPEC_ONLY |
 | `CBOR-15` | INTEROP | Block body segments are serialised at eraProtVerLow, NOT the current protocol version | SPEC_ONLY |
 | `CBOR-23` | INTEROP | MemoBytes equality and ordering compare BYTES first — not just content | SPEC_ONLY |
@@ -1358,6 +1440,12 @@ is rediscovered as new.
 | `UTX-61` | INTEROP | Native-script validation is static in Alonzo and non-static from Babbage | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-61.json) |
 | `UTX-62` | INTEROP | Dijkstra's own checks are split between static and non-static | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-62.json) |
 | `ADR-47` | COSMETIC | Credential CBOR encoding is explicitly documented as UNVERSIONED (needed for node-to-client compat) — with a PV-12 internal decoder-combinator swap that appears wire-format-preserving | [GROUND_TRUTH_PENDING](vectors/address/ADR-47.json) |
+| `ADV-L-14` | COSMETIC | certificates, votes and proposals per transaction are uncapped, and indexedGovProps uses succ on a Word16 | SPEC_ONLY |
+| `ADV-L-26` | COSMETIC | the block body's size is obtained by re-serialising the whole body, before the hash check | SPEC_ONLY |
+| `ADV-N-13` | COSMETIC | The ChainDB addBlock queue is 10 entries node-wide and the fetch client blocks on it while holding in-flight budget | SPEC_ONLY |
+| `ADV-N-16` | COSMETIC | The invalid-block cache is a plain Map bounded only by the GC slot horizon | SPEC_ONLY |
+| `ADV-N-19` | COSMETIC | The PeerSharing server has no rate limit and sorts its whole share set per request | SPEC_ONLY |
+| `ADV-N-29` | COSMETIC | The handshake holds an unauthenticated connection for 20 s in query mode, and the node-to-client handshake has no time limit at all | SPEC_ONLY |
 | `CBOR-50` | COSMETIC | decodeVector chunks allocation to avoid a length-driven DoS | SPEC_ONLY |
 | `CBOR-57` | COSMETIC | UTCTime is a 3-element [year, dayOfYear, picoseconds] record | SPEC_ONLY |
 | `CBOR-68` | COSMETIC | Aux-data key 1 (native scripts) APPENDS instead of replacing | SPEC_ONLY |
