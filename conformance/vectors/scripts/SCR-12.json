@@ -1,0 +1,121 @@
+{
+  "id": "SCR-12",
+  "title": "Cost models for unknown languages round-trip through costModelsUnknown, and an update erases the unknown entry for a language that becomes valid",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": [
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      9,
+      10,
+      11
+    ],
+    "note": "Decoder version >= 9; mkCostModelsLenient keys on Word8."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/CostModels.hs:404-410 (updateCostModels) and :425-440 (mkCostModelsLenient). Corroborating property tests at eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Binary/CostModelsSpec.hs:91-110.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The union expression `CostModels newValid (Map.union modUnk oldUnk Map.\\\\ Map.mapKeys languageToWord8 newValid) where newValid = Map.union modValid oldValid` was read directly; the state transitions below were worked out from it by hand, not executed. Confirm with updateCostModels in a cardano-ledger repl over the three inputs.",
+  "cases": [
+    {
+      "name": "an-unknown-language-round-trips-untouched",
+      "given": {
+        "decoderVersion": 9,
+        "costModels": {
+          "0": "166 entries",
+          "9": [
+            7,
+            7
+          ]
+        }
+      },
+      "expect": {
+        "costModelsValid": {
+          "PlutusV1": "166 entries"
+        },
+        "costModelsUnknown": {
+          "9": [
+            7,
+            7
+          ]
+        },
+        "reSerialised": "flattenCostModels re-emits {0: …, 9: [7,7]} — byte-identical to the input"
+      },
+      "discriminates": "Dropping unknown-language cost models. That breaks the protocol-parameter hash and the ledger-state serialisation immediately, and it is the natural thing to do in a strongly typed reimplementation where the language is an enum. Forward compatibility across a hard fork depends on keeping them."
+    },
+    {
+      "name": "the-update-wins-per-language-and-absent-languages-keep-their-model",
+      "given": {
+        "old": {
+          "valid": {
+            "PlutusV1": "L1"
+          },
+          "unknown": {
+            "9": [
+              7,
+              7
+            ]
+          }
+        },
+        "update": {
+          "valid": {
+            "PlutusV2": "L2"
+          },
+          "unknown": {
+            "9": [
+              1,
+              2
+            ]
+          }
+        }
+      },
+      "expect": {
+        "newValid": {
+          "PlutusV1": "L1",
+          "PlutusV2": "L2"
+        },
+        "newUnknown": {
+          "9": [
+            1,
+            2
+          ]
+        },
+        "unionDirection": "Map.union modValid oldValid — the update is the LEFT argument, so it wins; PlutusV1 is untouched because the update does not mention it"
+      },
+      "discriminates": "Replacing the whole map instead of merging per language — which would silently delete PlutusV1's cost model on an update that only mentions PlutusV2, making every V1 script fail with NoCostModel. Getting the union direction backwards is the other half: the OLD model would then win and the update would be a no-op."
+    },
+    {
+      "name": "a-language-that-becomes-valid-loses-its-unknown-entry",
+      "given": {
+        "old": {
+          "valid": {},
+          "unknown": {
+            "3": "a list stored while PlutusV4 was unknown"
+          }
+        },
+        "update": {
+          "valid": {
+            "PlutusV4": "the same list, now recognised"
+          }
+        },
+        "context": "after a hard fork in which byte 3 becomes a known language"
+      },
+      "expect": {
+        "newValid": {
+          "PlutusV4": "…"
+        },
+        "newUnknown": {},
+        "mechanism": "Map.union modUnk oldUnk Map.\\\\ Map.mapKeys languageToWord8 newValid removes every key that is now valid"
+      },
+      "discriminates": "Keeping the entry in both maps. flattenCostModels would then emit the language twice — or once from the wrong side — and the re-serialised pparams would not match. This is the exact transition a hard fork introducing a new Plutus version performs."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

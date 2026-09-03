@@ -1,0 +1,63 @@
+{
+  "id": "GOV-55",
+  "title": "Dijkstra re-encodes `GOVCERT` deposit/refund mismatches with a different CBOR shape",
+  "domain": "governance",
+  "severity": "INTEROP",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"]
+  },
+  "behaviour": {
+    "conway": "`ConwayGovCertPredFailure` encodes the `Mismatch` fields with `ToGroup` / `FromGroup` — FLATTENED into the sum, so the failure is `[tag, supplied, expected]`  (Rules/GovCert.hs:133)",
+    "dijkstra": "`DijkstraGovCertPredFailure` uses `To` / `From` — a NESTED record, so the failure is `[tag, [supplied, expected]]`  (Dijkstra/Rules/GovCert.hs:81)",
+    "tags": "0-5 are otherwise identical between the two types",
+    "scope": "predicate-failure serialisation only — node-to-client responses, logs and conformance harnesses. Block validity is unaffected.",
+    "relatedDivergence": "the LEDGER treasury-value mismatch has the same class of difference and worse: Conway tag 5 is a SWAPPED group while Dijkstra tag 4 is an unswapped nested record (GOV-67)"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/GovCert.hs:133 and cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/GovCert.hs:81, read directly.",
+    "verifiedAt": "2026-09-03",
+    "note": "The era CBOR round-trip suites (`eras/dijkstra/impl/testlib/.../BinarySpec`) confirm each era's codec is self-consistent, which is exactly what does NOT catch this: a shared encoder round-trips fine within one era and produces the wrong bytes for the other."
+  },
+  "cases": [
+    {
+      "name": "the-same-logical-failure-encodes-differently-per-era",
+      "given": {
+        "logicalFailure": "a DRep registration deposit mismatch with supplied = 1 and expected = 2",
+        "conwayValue": "ConwayDRepIncorrectDeposit (Mismatch { mismatchSupplied = 1, mismatchExpected = 2 })",
+        "dijkstraValue": "DijkstraDRepIncorrectDeposit (Mismatch { mismatchSupplied = 1, mismatchExpected = 2 })"
+      },
+      "expect": {
+        "conwayShape": "the sum's element list continues with the two Coins INLINE: [2, 1, 2] — tag, supplied, expected, as a flat 3-element list",
+        "dijkstraShape": "the sum's element list contains ONE further element, itself a 2-element list: [2, [1, 2]]",
+        "bytesDiffer": true,
+        "tagIsTheSame": 2
+      },
+      "discriminates": "The decisive case. An implementation sharing one encoder across the two eras — the natural choice, since the condition and the tag are identical — produces the Conway bytes in Dijkstra or vice versa. Because both are self-consistent, a round-trip test within either era passes; only a cross-era byte comparison catches it."
+    },
+    {
+      "name": "the-refund-mismatch-behaves-the-same-way",
+      "given": {
+        "logicalFailure": "a DRep unregistration refund mismatch (GOV-39)",
+        "conwayValue": "ConwayDRepIncorrectRefund (Mismatch { mismatchSupplied = 1000, mismatchExpected = 500 })"
+      },
+      "expect": {
+        "conwayShape": "flattened group",
+        "dijkstraShape": "nested record",
+        "note": "the divergence is per-CONSTRUCTOR in the encoder, so every Mismatch-carrying GOVCERT failure is affected"
+      },
+      "discriminates": "Confirms the divergence is systematic rather than a one-off for the deposit constructor. An implementation that special-cases one constructor gets the other wrong."
+    },
+    {
+      "name": "non-mismatch-constructors-are-unaffected",
+      "given": {
+        "logicalFailures": ["ConwayDRepNotRegistered cred", "ConwayCommitteeIsUnknown coldCred", "ConwayCommitteeHasPreviouslyResigned coldCred"]
+      },
+      "expect": { "sameShapeInBothEras": true, "sameTags": true },
+      "discriminates": "Bounds the divergence: only the `Mismatch`-carrying constructors differ. An implementation that switches encoders wholesale per era, rather than per constructor, also changes these — and then EVERY GOVCERT failure differs, not just the two."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Promote to VERIFIED by encoding both values and diffing the bytes: in a cardano-ledger GHCi session, `serialize' (eraProtVerHigh @ConwayEra) (ConwayDRepIncorrectDeposit (Mismatch (Coin 1) (Coin 2)))` against the Dijkstra counterpart, and record both hex strings here. The `ToGroup` vs `To` difference is read straight from the two encoder definitions and is not in doubt; only the exact bytes are unrecorded."
+}

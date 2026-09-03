@@ -27,9 +27,9 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 | Verdict | Count |
 |---|---:|
 | CONFIRMED | 378 |
-| CORRECTED | 99 |
+| CORRECTED | 100 |
 | FOLDED | 8 |
-| NEW | 95 |
+| NEW | 94 |
 | NOT REVIEWED | 227 |
 | REFUTED | 6 |
 | UNVERIFIABLE | 1 |
@@ -38,9 +38,9 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 
 | Status | Count |
 |---|---:|
-| GROUND_TRUTH_PENDING | 44 |
-| SPEC_ONLY | 688 |
-| VERIFIED | 82 |
+| GROUND_TRUTH_PENDING | 62 |
+| SPEC_ONLY | 659 |
+| VERIFIED | 93 |
 
 See `VECTORS.md` for what each status means.
 
@@ -56,15 +56,15 @@ against the Haskell source. An unreviewed domain still rests on a single pass.
 | `chainsel` | [Chain selection, HFC, time](catalogue/10-chain-selection-hfc-time.md) | 57 | 28 | 0% | 1 |
 | `config` | [Node config, genesis, topology](catalogue/14-node-config-genesis.md) | 50 | 12 | 0% | 0 |
 | `fees` | [Fees, value arithmetic, deposits](catalogue/02-fees-value-arithmetic.md) | 54 | 37 | 100% | 3 |
-| `governance` | [Conway/Dijkstra governance](catalogue/04-conway-governance.md) | 70 | 43 | 100% | 60 |
+| `governance` | [Conway/Dijkstra governance](catalogue/04-conway-governance.md) | 70 | 43 | 100% | 67 |
 | `hardfork` | [Era translation and hard fork](catalogue/08-era-translation-hardfork.md) | 46 | 25 | 0% | 1 |
 | `mempool` | [Mempool and block forging](catalogue/12-mempool-forging.md) | 34 | 15 | 0% | 1 |
 | `network` | [Node-to-node/client mini-protocols](catalogue/13-network-mini-protocols.md) | 62 | 6 | 100% | 1 |
 | `praos` | [Praos/TPraos, VRF, nonces, opcerts](catalogue/09-praos-vrf-nonces-opcert.md) | 52 | 33 | 100% | 0 |
 | `rewards` | [Rewards, staking, epoch boundary](catalogue/03-rewards-epoch-boundary.md) | 52 | 37 | 100% | 1 |
-| `scripts` | [Plutus/ledger script integration](catalogue/05-plutus-ledger-integration.md) | 62 | 50 | 100% | 10 |
+| `scripts` | [Plutus/ledger script integration](catalogue/05-plutus-ledger-integration.md) | 62 | 50 | 100% | 24 |
 | `storage` | [Storage: ChainDB and on-disk formats](catalogue/11-storage-chaindb.md) | 40 | 16 | 0% | 1 |
-| `utxo` | [UTxO, witness and certificate rules](catalogue/06-utxo-witness-rules.md) | 85 | 37 | 100% | 15 |
+| `utxo` | [UTxO, witness and certificate rules](catalogue/06-utxo-witness-rules.md) | 85 | 37 | 100% | 23 |
 
 ## Consensus-critical findings
 
@@ -287,8 +287,8 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `GOV-43` | dormancy/voting-expiry updates and withdrawal draining always run before certificates; at PV≥11 they move rule and split the failure | Conway PV9-10 vs PV11+, Dijkstra | [VERIFIED](vectors/governance/GOV-43.json) |
 | `GOV-45` | the DRep voting stake includes account balance + instant stake + proposal deposits, and drops delegations to unregistered credential DReps | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-45.json) |
 | `GOV-46` | SPO voting stake comes from the mark snapshot, not the leader-schedule snapshot | Conway, Dijkstra; the *point* in EPOCH at which the mark ... | [VERIFIED](vectors/governance/GOV-46.json) |
-| `GOV-53` | Dijkstra reuses Conway RATIFY/ENACT verbatim, but sub-transactions get their own GovActionId namespace | Dijkstra | SPEC_ONLY |
-| `GOV-54` | Dijkstra promotes the ref-script parameters and adds Leios parameters — all NetworkGroup + SecurityGroup | Dijkstra | SPEC_ONLY |
+| `GOV-53` | Dijkstra reuses Conway RATIFY/ENACT verbatim, but sub-transactions get their own GovActionId namespace | Dijkstra | [GROUND_TRUTH_PENDING](vectors/governance/GOV-53.json) |
+| `GOV-54` | Dijkstra promotes the ref-script parameters and adds Leios parameters — all NetworkGroup + SecurityGroup | Dijkstra | [GROUND_TRUTH_PENDING](vectors/governance/GOV-54.json) |
 | `GOV-56` | %? returns 0 on a zero denominator — "nobody can vote" is a rejection, not an acceptance | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-56.json) |
 | `GOV-59` | Dijkstra's EPOCH takes the mark snapshot last — after POOLREAP, enactment, refunds and HARDFORK | Dijkstra (Conway orders the same steps differently — see ... | [VERIFIED](vectors/governance/GOV-59.json) |
 | `GOV-60` | HARDFORK runs only when the protocol version changes, and rebuilds every DRep delegation at major 10 | Conway, Dijkstra (EraRule "HARDFORK" DijkstraEra = Conway... | [VERIFIED](vectors/governance/GOV-60.json) |
@@ -448,10 +448,10 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `SCR-05` | the redeemers and datums fed into the hash are the as-received wire bytes (memoised), not a re-encoding | Alonzo onwards | [VERIFIED](vectors/scripts/SCR-05.json) |
 | `SCR-06` | the script integrity hash is absent iff all three of redeemers, datums and languages are empty | Alonzo onwards | [VERIFIED](vectors/scripts/SCR-06.json) |
 | `SCR-08` | a language with no cost model still produces a language view, encoded as CBOR null | Alonzo onwards | [VERIFIED](vectors/scripts/SCR-08.json) |
-| `SCR-09` | cost model parameters are a positional list; the order comes from Plutus, and six PlutusV1 genesis names are legacy aliases | all eras | SPEC_ONLY |
-| `SCR-10` | too few parameters — hard decode failure before PV9, silently accepted from PV9 (missing params default to maxBound) | decodeCostModel/decodeCostModels, split at decoder versio... | SPEC_ONLY |
-| `SCR-11` | extra parameters are stored verbatim, hashed, and ignored by the evaluator | Conway (decoder ≥ 9) onwards | SPEC_ONLY |
-| `SCR-12` | cost models for unknown languages round-trip through costModelsUnknown, and an update erases the unknown entry for a language that becomes valid | Conway (decoder ≥ 9) onwards | SPEC_ONLY |
+| `SCR-09` | cost model parameters are a positional list; the order comes from Plutus, and six PlutusV1 genesis names are legacy aliases | all eras | [VERIFIED](vectors/scripts/SCR-09.json) |
+| `SCR-10` | too few parameters — hard decode failure before PV9, silently accepted from PV9 (missing params default to maxBound) | decodeCostModel/decodeCostModels, split at decoder versio... | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-10.json) |
+| `SCR-11` | extra parameters are stored verbatim, hashed, and ignored by the evaluator | Conway (decoder ≥ 9) onwards | [VERIFIED](vectors/scripts/SCR-11.json) |
+| `SCR-12` | cost models for unknown languages round-trip through costModelsUnknown, and an update erases the unknown entry for a language that becomes valid | Conway (decoder ≥ 9) onwards | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-12.json) |
 | `SCR-14` | ExUnits has no total order; all limit checks are pointwise | Alonzo onwards | SPEC_ONLY |
 | `SCR-15` | totExUnits sums the redeemer-declared budgets, not measured usage; block total includes phase-2-invalid transactions | Alonzo onwards | SPEC_ONLY |
 | `SCR-16` | ExUnits fields are Natural on the wire but bounded by maxBound :: Int64 | decoder, at every protocol version — nothing about ExUnit... | SPEC_ONLY |
@@ -482,15 +482,15 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `SCR-48` | Timelock time predicates are inclusive and are False when the transaction omits the corresponding bound | Allegra onwards (Alonzo/Babbage/Conway reuse validateTime... | SPEC_ONLY |
 | `SCR-49` | RequireMOf takes a signed Int; M <= 0 is vacuously true and M > n is false, with early exit | Shelley (MultiSig) and Allegra onwards (Timelock) | SPEC_ONLY |
 | `SCR-52` | the language set is derived from the needed and provided Plutus scripts, which includes reference scripts | Alonzo onwards (Babbage onwards for the reference-script ... | SPEC_ONLY |
-| `SCR-53` | empty redeemer, datum and script sets cannot appear on the wire from decoder version 9 | the Alonzo transaction witness set (keys 1, 3, 4, 5, 6, 7... | SPEC_ONLY |
-| `SCR-54` | duplicate redeemer keys collapse, last one wins — and the hashed bytes keep both | Alonzo onwards, every protocol version, both the map and ... | SPEC_ONLY |
-| `SCR-55` | TxDats set-tag and duplicate handling changes twice — at PV9 and again at PV12 | witness-set key 4, decoder versions < 9, 9–11, and ≥ 12 | SPEC_ONLY |
-| `SCR-56` | the PV11 block-level reference-script accumulator adds outputs but never removes consumed inputs | Conway, pvMajor >= 11, the BBODY reference-script size check | SPEC_ONLY |
-| `SCR-57` | two different EpochInfo objects govern slot → time, and only one of them is extended | Alonzo onwards | SPEC_ONLY |
-| `SCR-58` | the Redeemer record and the ExUnits pair both accept indefinite-length arrays | Alonzo onwards, every protocol version | SPEC_ONLY |
+| `SCR-53` | empty redeemer, datum and script sets cannot appear on the wire from decoder version 9 | the Alonzo transaction witness set (keys 1, 3, 4, 5, 6, 7... | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-53.json) |
+| `SCR-54` | duplicate redeemer keys collapse, last one wins — and the hashed bytes keep both | Alonzo onwards, every protocol version, both the map and ... | [VERIFIED](vectors/scripts/SCR-54.json) |
+| `SCR-55` | TxDats set-tag and duplicate handling changes twice — at PV9 and again at PV12 | witness-set key 4, decoder versions < 9, 9–11, and ≥ 12 | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-55.json) |
+| `SCR-56` | the PV11 block-level reference-script accumulator adds outputs but never removes consumed inputs | Conway, pvMajor >= 11, the BBODY reference-script size check | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-56.json) |
+| `SCR-57` | two different EpochInfo objects govern slot → time, and only one of them is extended | Alonzo onwards | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-57.json) |
+| `SCR-58` | the Redeemer record and the ExUnits pair both accept indefinite-length arrays | Alonzo onwards, every protocol version | [VERIFIED](vectors/scripts/SCR-58.json) |
 | `SCR-59` | the Voting redeemer index follows Ord Voter — committee, then DRep, then stake pool | Conway onwards, VotingPurpose | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-59.json) |
-| `SCR-60` | the Conway cost-model decoder still fails when Plutus rejects a known language's model | mkCostModelsLenient, decoder version ≥ 9 | SPEC_ONLY |
-| `SCR-61` | the block-level Plutus script cache is a deserialisation cache, never a source of provided scripts | Alonzo onwards, resolveNeededPlutusScriptsWithPurpose | SPEC_ONLY |
+| `SCR-60` | the Conway cost-model decoder still fails when Plutus rejects a known language's model | mkCostModelsLenient, decoder version ≥ 9 | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-60.json) |
+| `SCR-61` | the block-level Plutus script cache is a deserialisation cache, never a source of provided scripts | Alonzo onwards, resolveNeededPlutusScriptsWithPurpose | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-61.json) |
 
 ### Storage: ChainDB and on-disk formats
 
@@ -522,16 +522,16 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `UTX-10` | ValueNotConservedUTxO — the exact consumed/produced split, including the mint-sign convention | all eras (details differ per era) | SPEC_ONLY |
 | `UTX-11` | Key-deregistration refunds use the stored deposit, not the current keyDeposit pparam | Shelley through Conway | SPEC_ONLY |
 | `UTX-12` | Pool deposits — none for a re-registration, and none for a duplicate within one tx | all eras | SPEC_ONLY |
-| `UTX-15` | MaxTxSizeUTxO compares against a size that omits the IsValid flag (Alonzo+) | Alonzo onwards (fee and max-size both use this size) | SPEC_ONLY |
+| `UTX-15` | MaxTxSizeUTxO compares against a size that omits the IsValid flag (Alonzo+) | Alonzo onwards (fee and max-size both use this size) | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-15.json) |
 | `UTX-16` | Min-fee formulas differ per era; Conway adds a tiered, exponentially growing reference-script fee | Shelley (linear), Alonzo/Babbage (+ ExUnits price), Conwa... | SPEC_ONLY |
-| `UTX-19` | InsufficientCollateral uses balance × 100 >= fee × collateralPercentage (no division) | Alonzo onwards | SPEC_ONLY |
-| `UTX-22` | BabbageNonDisjointRefInputs is enforced only at protocol versions 9 and 10 | Conway pv 9 and pv 10 only — not Babbage (pv 7–8), not Co... | SPEC_ONLY |
+| `UTX-19` | InsufficientCollateral uses balance × 100 >= fee × collateralPercentage (no division) | Alonzo onwards | [VERIFIED](vectors/utxo/UTX-19.json) |
+| `UTX-22` | BabbageNonDisjointRefInputs is enforced only at protocol versions 9 and 10 | Conway pv 9 and pv 10 only — not Babbage (pv 7–8), not Co... | [VERIFIED](vectors/utxo/UTX-22.json) |
 | `UTX-26` | On IsValid False in Alonzo, the fee taken is the entire ada content of the collateral inputs | Alonzo (pv 5–6) | SPEC_ONLY |
 | `UTX-27` | On IsValid False in Babbage+, the collateral return becomes a new UTxO entry at index \|outputs\| | Babbage onwards | SPEC_ONLY |
 | `UTX-28` | IsValid False skips the certificate rule and the withdrawal check in every era from Alonzo on; Conway additionally skips GOV, the treasury-value check, the ref-script-size check and the donation | Alonzo onwards. Alonzo/Babbage gate DELEGS and the withdr... | SPEC_ONLY |
 | `UTX-33` | A bootstrap witness's key hash is blake2b-224(SHA3-256(prefix ‖ vkey ‖ chainCode ‖ raw attribute bytes)) | all eras | SPEC_ONLY |
 | `UTX-39` | Redeemer indices for duplicate certificates use the index of the *first* occurrence | Alonzo through Conway (from Conway on a duplicate certifi... | SPEC_ONLY |
-| `UTX-41` | A withdrawal must be exactly the full account balance; 0 from a zero-balance registered account is valid | Shelley through Conway (Dijkstra changes this — UTX-48) | SPEC_ONLY |
+| `UTX-41` | A withdrawal must be exactly the full account balance; 0 from a zero-balance registered account is valid | Shelley through Conway (Dijkstra changes this — UTX-48) | [VERIFIED](vectors/utxo/UTX-41.json) |
 | `UTX-42` | Withdrawals are validated and drained before the certificates, against the pre-CERTS account state | Shelley through Conway | SPEC_ONLY |
 | `UTX-43` | Conway ≥ pv 10 additionally requires every key-hash withdrawal account to be delegated to *some* DRep | Conway pv 10 and 11 (skipped during the pv 9 "bootstrap p... | SPEC_ONLY |
 | `UTX-44` | Certificates are applied in list order via a right-fold, and each one sees the state after all earlier ones | all eras | SPEC_ONLY |
@@ -741,8 +741,8 @@ is rediscovered as new.
 | `GOV-43` | CONSENSUS-CRITICAL | dormancy/voting-expiry updates and withdrawal draining always run before certificates; at PV≥11 they move rule and split the failure | [VERIFIED](vectors/governance/GOV-43.json) |
 | `GOV-45` | CONSENSUS-CRITICAL | the DRep voting stake includes account balance + instant stake + proposal deposits, and drops delegations to unregistered credential DReps | [VERIFIED](vectors/governance/GOV-45.json) |
 | `GOV-46` | CONSENSUS-CRITICAL | SPO voting stake comes from the mark snapshot, not the leader-schedule snapshot | [VERIFIED](vectors/governance/GOV-46.json) |
-| `GOV-53` | CONSENSUS-CRITICAL | Dijkstra reuses Conway RATIFY/ENACT verbatim, but sub-transactions get their own GovActionId namespace | SPEC_ONLY |
-| `GOV-54` | CONSENSUS-CRITICAL | Dijkstra promotes the ref-script parameters and adds Leios parameters — all NetworkGroup + SecurityGroup | SPEC_ONLY |
+| `GOV-53` | CONSENSUS-CRITICAL | Dijkstra reuses Conway RATIFY/ENACT verbatim, but sub-transactions get their own GovActionId namespace | [GROUND_TRUTH_PENDING](vectors/governance/GOV-53.json) |
+| `GOV-54` | CONSENSUS-CRITICAL | Dijkstra promotes the ref-script parameters and adds Leios parameters — all NetworkGroup + SecurityGroup | [GROUND_TRUTH_PENDING](vectors/governance/GOV-54.json) |
 | `GOV-56` | CONSENSUS-CRITICAL | %? returns 0 on a zero denominator — "nobody can vote" is a rejection, not an acceptance | [VERIFIED](vectors/governance/GOV-56.json) |
 | `GOV-59` | CONSENSUS-CRITICAL | Dijkstra's EPOCH takes the mark snapshot last — after POOLREAP, enactment, refunds and HARDFORK | [VERIFIED](vectors/governance/GOV-59.json) |
 | `GOV-60` | CONSENSUS-CRITICAL | HARDFORK runs only when the protocol version changes, and rebuilds every DRep delegation at major 10 | [VERIFIED](vectors/governance/GOV-60.json) |
@@ -872,10 +872,10 @@ is rediscovered as new.
 | `SCR-05` | CONSENSUS-CRITICAL | the redeemers and datums fed into the hash are the as-received wire bytes (memoised), not a re-encoding | [VERIFIED](vectors/scripts/SCR-05.json) |
 | `SCR-06` | CONSENSUS-CRITICAL | the script integrity hash is absent iff all three of redeemers, datums and languages are empty | [VERIFIED](vectors/scripts/SCR-06.json) |
 | `SCR-08` | CONSENSUS-CRITICAL | a language with no cost model still produces a language view, encoded as CBOR null | [VERIFIED](vectors/scripts/SCR-08.json) |
-| `SCR-09` | CONSENSUS-CRITICAL | cost model parameters are a positional list; the order comes from Plutus, and six PlutusV1 genesis names are legacy aliases | SPEC_ONLY |
-| `SCR-10` | CONSENSUS-CRITICAL | too few parameters — hard decode failure before PV9, silently accepted from PV9 (missing params default to maxBound) | SPEC_ONLY |
-| `SCR-11` | CONSENSUS-CRITICAL | extra parameters are stored verbatim, hashed, and ignored by the evaluator | SPEC_ONLY |
-| `SCR-12` | CONSENSUS-CRITICAL | cost models for unknown languages round-trip through costModelsUnknown, and an update erases the unknown entry for a language that becomes valid | SPEC_ONLY |
+| `SCR-09` | CONSENSUS-CRITICAL | cost model parameters are a positional list; the order comes from Plutus, and six PlutusV1 genesis names are legacy aliases | [VERIFIED](vectors/scripts/SCR-09.json) |
+| `SCR-10` | CONSENSUS-CRITICAL | too few parameters — hard decode failure before PV9, silently accepted from PV9 (missing params default to maxBound) | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-10.json) |
+| `SCR-11` | CONSENSUS-CRITICAL | extra parameters are stored verbatim, hashed, and ignored by the evaluator | [VERIFIED](vectors/scripts/SCR-11.json) |
+| `SCR-12` | CONSENSUS-CRITICAL | cost models for unknown languages round-trip through costModelsUnknown, and an update erases the unknown entry for a language that becomes valid | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-12.json) |
 | `SCR-14` | CONSENSUS-CRITICAL | ExUnits has no total order; all limit checks are pointwise | SPEC_ONLY |
 | `SCR-15` | CONSENSUS-CRITICAL | totExUnits sums the redeemer-declared budgets, not measured usage; block total includes phase-2-invalid transactions | SPEC_ONLY |
 | `SCR-16` | CONSENSUS-CRITICAL | ExUnits fields are Natural on the wire but bounded by maxBound :: Int64 | SPEC_ONLY |
@@ -906,15 +906,15 @@ is rediscovered as new.
 | `SCR-48` | CONSENSUS-CRITICAL | Timelock time predicates are inclusive and are False when the transaction omits the corresponding bound | SPEC_ONLY |
 | `SCR-49` | CONSENSUS-CRITICAL | RequireMOf takes a signed Int; M <= 0 is vacuously true and M > n is false, with early exit | SPEC_ONLY |
 | `SCR-52` | CONSENSUS-CRITICAL | the language set is derived from the needed and provided Plutus scripts, which includes reference scripts | SPEC_ONLY |
-| `SCR-53` | CONSENSUS-CRITICAL | empty redeemer, datum and script sets cannot appear on the wire from decoder version 9 | SPEC_ONLY |
-| `SCR-54` | CONSENSUS-CRITICAL | duplicate redeemer keys collapse, last one wins — and the hashed bytes keep both | SPEC_ONLY |
-| `SCR-55` | CONSENSUS-CRITICAL | TxDats set-tag and duplicate handling changes twice — at PV9 and again at PV12 | SPEC_ONLY |
-| `SCR-56` | CONSENSUS-CRITICAL | the PV11 block-level reference-script accumulator adds outputs but never removes consumed inputs | SPEC_ONLY |
-| `SCR-57` | CONSENSUS-CRITICAL | two different EpochInfo objects govern slot → time, and only one of them is extended | SPEC_ONLY |
-| `SCR-58` | CONSENSUS-CRITICAL | the Redeemer record and the ExUnits pair both accept indefinite-length arrays | SPEC_ONLY |
+| `SCR-53` | CONSENSUS-CRITICAL | empty redeemer, datum and script sets cannot appear on the wire from decoder version 9 | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-53.json) |
+| `SCR-54` | CONSENSUS-CRITICAL | duplicate redeemer keys collapse, last one wins — and the hashed bytes keep both | [VERIFIED](vectors/scripts/SCR-54.json) |
+| `SCR-55` | CONSENSUS-CRITICAL | TxDats set-tag and duplicate handling changes twice — at PV9 and again at PV12 | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-55.json) |
+| `SCR-56` | CONSENSUS-CRITICAL | the PV11 block-level reference-script accumulator adds outputs but never removes consumed inputs | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-56.json) |
+| `SCR-57` | CONSENSUS-CRITICAL | two different EpochInfo objects govern slot → time, and only one of them is extended | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-57.json) |
+| `SCR-58` | CONSENSUS-CRITICAL | the Redeemer record and the ExUnits pair both accept indefinite-length arrays | [VERIFIED](vectors/scripts/SCR-58.json) |
 | `SCR-59` | CONSENSUS-CRITICAL | the Voting redeemer index follows Ord Voter — committee, then DRep, then stake pool | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-59.json) |
-| `SCR-60` | CONSENSUS-CRITICAL | the Conway cost-model decoder still fails when Plutus rejects a known language's model | SPEC_ONLY |
-| `SCR-61` | CONSENSUS-CRITICAL | the block-level Plutus script cache is a deserialisation cache, never a source of provided scripts | SPEC_ONLY |
+| `SCR-60` | CONSENSUS-CRITICAL | the Conway cost-model decoder still fails when Plutus rejects a known language's model | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-60.json) |
+| `SCR-61` | CONSENSUS-CRITICAL | the block-level Plutus script cache is a deserialisation cache, never a source of provided scripts | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-61.json) |
 | `SEL-01` | CONSENSUS-CRITICAL | The chain order is blockNo first, and only *then* the protocol tiebreaker | SPEC_ONLY |
 | `SEL-02` | CONSENSUS-CRITICAL | "Strictly better" — equal-preference chains never cause a switch | SPEC_ONLY |
 | `SEL-03` | CONSENSUS-CRITICAL | Ord SelectView is not the same relation as preferCandidate | SPEC_ONLY |
@@ -964,16 +964,16 @@ is rediscovered as new.
 | `UTX-10` | CONSENSUS-CRITICAL | ValueNotConservedUTxO — the exact consumed/produced split, including the mint-sign convention | SPEC_ONLY |
 | `UTX-11` | CONSENSUS-CRITICAL | Key-deregistration refunds use the stored deposit, not the current keyDeposit pparam | SPEC_ONLY |
 | `UTX-12` | CONSENSUS-CRITICAL | Pool deposits — none for a re-registration, and none for a duplicate within one tx | SPEC_ONLY |
-| `UTX-15` | CONSENSUS-CRITICAL | MaxTxSizeUTxO compares against a size that omits the IsValid flag (Alonzo+) | SPEC_ONLY |
+| `UTX-15` | CONSENSUS-CRITICAL | MaxTxSizeUTxO compares against a size that omits the IsValid flag (Alonzo+) | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-15.json) |
 | `UTX-16` | CONSENSUS-CRITICAL | Min-fee formulas differ per era; Conway adds a tiered, exponentially growing reference-script fee | SPEC_ONLY |
-| `UTX-19` | CONSENSUS-CRITICAL | InsufficientCollateral uses balance × 100 >= fee × collateralPercentage (no division) | SPEC_ONLY |
-| `UTX-22` | CONSENSUS-CRITICAL | BabbageNonDisjointRefInputs is enforced only at protocol versions 9 and 10 | SPEC_ONLY |
+| `UTX-19` | CONSENSUS-CRITICAL | InsufficientCollateral uses balance × 100 >= fee × collateralPercentage (no division) | [VERIFIED](vectors/utxo/UTX-19.json) |
+| `UTX-22` | CONSENSUS-CRITICAL | BabbageNonDisjointRefInputs is enforced only at protocol versions 9 and 10 | [VERIFIED](vectors/utxo/UTX-22.json) |
 | `UTX-26` | CONSENSUS-CRITICAL | On IsValid False in Alonzo, the fee taken is the entire ada content of the collateral inputs | SPEC_ONLY |
 | `UTX-27` | CONSENSUS-CRITICAL | On IsValid False in Babbage+, the collateral return becomes a new UTxO entry at index \|outputs\| | SPEC_ONLY |
 | `UTX-28` | CONSENSUS-CRITICAL | IsValid False skips the certificate rule and the withdrawal check in every era from Alonzo on; Conway additionally skips GOV, the treasury-value check, the ref-script-size check and the donation | SPEC_ONLY |
 | `UTX-33` | CONSENSUS-CRITICAL | A bootstrap witness's key hash is blake2b-224(SHA3-256(prefix ‖ vkey ‖ chainCode ‖ raw attribute bytes)) | SPEC_ONLY |
 | `UTX-39` | CONSENSUS-CRITICAL | Redeemer indices for duplicate certificates use the index of the *first* occurrence | SPEC_ONLY |
-| `UTX-41` | CONSENSUS-CRITICAL | A withdrawal must be exactly the full account balance; 0 from a zero-balance registered account is valid | SPEC_ONLY |
+| `UTX-41` | CONSENSUS-CRITICAL | A withdrawal must be exactly the full account balance; 0 from a zero-balance registered account is valid | [VERIFIED](vectors/utxo/UTX-41.json) |
 | `UTX-42` | CONSENSUS-CRITICAL | Withdrawals are validated and drained before the certificates, against the pre-CERTS account state | SPEC_ONLY |
 | `UTX-43` | CONSENSUS-CRITICAL | Conway ≥ pv 10 additionally requires every key-hash withdrawal account to be delegated to *some* DRep | SPEC_ONLY |
 | `UTX-44` | CONSENSUS-CRITICAL | Certificates are applied in list order via a right-fold, and each one sees the state after all earlier ones | SPEC_ONLY |
@@ -1069,9 +1069,9 @@ is rediscovered as new.
 | `GOV-48` | VALIDITY | HardForkInitiation — pvCanFollow and the "too high major" special case | [VERIFIED](vectors/governance/GOV-48.json) |
 | `GOV-49` | VALIDITY | guardrails-script hash must match the constitution's, exactly, for TreasuryWithdrawals and ParameterChange only | [VERIFIED](vectors/governance/GOV-49.json) |
 | `GOV-50` | VALIDITY | ppuWellFormed — the "no zero" list, and its two protocol-version-gated clauses | [VERIFIED](vectors/governance/GOV-50.json) |
-| `GOV-51` | VALIDITY | Conway certificate set — Genesis-delegation and MIR certificates are hard decode failures | SPEC_ONLY |
-| `GOV-52` | VALIDITY | the deposit field on reg/unreg stake certs is optional; the *unregistration* refund must match the recorded deposit, not the parameter | SPEC_ONLY |
-| `GOV-57` | VALIDITY | ensPrevGovActionIds is derived from the proposal-forest roots, not stored independently | SPEC_ONLY |
+| `GOV-51` | VALIDITY | Conway certificate set — Genesis-delegation and MIR certificates are hard decode failures | [GROUND_TRUTH_PENDING](vectors/governance/GOV-51.json) |
+| `GOV-52` | VALIDITY | the deposit field on reg/unreg stake certs is optional; the *unregistration* refund must match the recorded deposit, not the parameter | [VERIFIED](vectors/governance/GOV-52.json) |
+| `GOV-57` | VALIDITY | ensPrevGovActionIds is derived from the proposal-forest roots, not stored independently | [VERIFIED](vectors/governance/GOV-57.json) |
 | `GOV-58` | VALIDITY | all epoch arithmetic is unchecked Word64 — addEpochInterval overflows and binOpEpochNo (-) underflows by wrapping | [GROUND_TRUTH_PENDING](vectors/governance/GOV-58.json) |
 | `GOV-62` | VALIDITY | post-bootstrap, a withdrawal to a key-hash account not delegated to any DRep is rejected — and only in Conway | [VERIFIED](vectors/governance/GOV-62.json) |
 | `GOV-63` | VALIDITY | a vote by a body that is not allowed to vote on that action is a transaction failure, not an ignored vote | [VERIFIED](vectors/governance/GOV-63.json) |
@@ -1164,7 +1164,7 @@ is rediscovered as new.
 | `STO-38` | VALIDITY | Iterator streaming switches between VolatileDB and ImmutableDB, with a "no-progress" rule to avoid infinite switch-thrashing, reporting IteratorBlockGCed only when truly stuck | SPEC_ONLY |
 | `UTX-04` | VALIDITY | whenFailureFree gating means Plutus scripts are not run when an earlier UTXOS predicate failed | SPEC_ONLY |
 | `UTX-09` | VALIDITY | InputSetEmptyUTxO is never relaxed — Conway and Dijkstra both keep it | SPEC_ONLY |
-| `UTX-14` | VALIDITY | OutputBootAddrAttrsTooBig measures only the derivation path + *unknown* attributes, the bound is > 64, and only Shelley reports that constructor | SPEC_ONLY |
+| `UTX-14` | VALIDITY | OutputBootAddrAttrsTooBig measures only the derivation path + *unknown* attributes, the bound is > 64, and only Shelley reports that constructor | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-14.json) |
 | `UTX-18` | VALIDITY | The whole collateral block is skipped when the redeemer map is empty | SPEC_ONLY |
 | `UTX-20` | VALIDITY | Babbage collateral may hold multi-assets iff the collateral return absorbs them | SPEC_ONLY |
 | `UTX-21` | VALIDITY | IncorrectTotalCollateralField compares against the net balance including the return | SPEC_ONLY |
@@ -1241,8 +1241,8 @@ is rediscovered as new.
 | `FEE-21` | INTEROP | Protocol-version-gated predicate-failure constructor swap at PV>=11 for incorrect deposits/refunds (same validation, different error type) | SPEC_ONLY |
 | `FEE-26` | INTEROP | Coin is unbounded signed Integer, but the on-chain CompactForm Coin is Word64 | SPEC_ONLY |
 | `FEE-31` | INTEROP | UnitInterval/NonNegativeInterval/PositiveUnitInterval/PositiveInterval are backed by Ratio Word64, not arbitrary-precision Rational, and construction can fail with Nothing | SPEC_ONLY |
-| `GOV-47` | INTEROP | enacted PParams reach the ledger via FuturePParams, and only when a ParameterChange or HardForkInitiation was enacted | SPEC_ONLY |
-| `GOV-55` | INTEROP | Dijkstra re-encodes GOVCERT deposit/refund mismatches with a different CBOR shape | SPEC_ONLY |
+| `GOV-47` | INTEROP | enacted PParams reach the ledger via FuturePParams, and only when a ParameterChange or HardForkInitiation was enacted | [VERIFIED](vectors/governance/GOV-47.json) |
+| `GOV-55` | INTEROP | Dijkstra re-encodes GOVCERT deposit/refund mismatches with a different CBOR shape | [GROUND_TRUTH_PENDING](vectors/governance/GOV-55.json) |
 | `GOV-69` | INTEROP | the order of GOV's predicate checks fixes which failure a conformance harness sees | [GROUND_TRUTH_PENDING](vectors/governance/GOV-69.json) |
 | `HFK-09` | INTEROP | On mainnet, ShelleyGenesis's initialFunds is empty — the genesisUTxO/initialFundsPseudoTxIn machinery is never exercised by the real Byron→Shelley hard fork | SPEC_ONLY |
 | `HFK-22` | INTEROP | Alonzo's genesis costModels JSON must contain *exactly* the PlutusV1 language — zero or multiple languages is a hard parse failure | SPEC_ONLY |
@@ -1319,10 +1319,10 @@ is rediscovered as new.
 | `RWD-43` | INTEROP | Likelihood/LogWeight use 32-bit Float, applyDecay multiplies by the Float constant 0.9, and <> normalises by subtracting the minimum | SPEC_ONLY |
 | `RWD-44` | INTEROP | leaderProbability for the likelihood uses sigma over TOTAL stake, not the active-stake ratio used for actual leader election | SPEC_ONLY |
 | `RWD-50` | INTEROP | mark/markPoolDistr are deliberately LAZY and are forced only by TICK, never by TICKF | SPEC_ONLY |
-| `SCR-07` | INTEROP | the "hash mismatch" predicate failure changes constructor at PV11 | SPEC_ONLY |
+| `SCR-07` | INTEROP | the "hash mismatch" predicate failure changes constructor at PV11 | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-07.json) |
 | `SCR-35` | INTEROP | PlutusPurpose CBOR group tags are fixed and shared between the redeemer key and the failure encodings | SPEC_ONLY |
 | `SCR-47` | INTEROP | the IsValid field is optional in the transaction CBOR (3- or 4-element record), and excluded from the size computation | SPEC_ONLY |
-| `SCR-62` | INTEROP | Conway renumbers every UTXOW predicate failure, and flattens the Alonzo/Babbage nesting | SPEC_ONLY |
+| `SCR-62` | INTEROP | Conway renumbers every UTXOW predicate failure, and flattens the Alonzo/Babbage nesting | [GROUND_TRUTH_PENDING](vectors/scripts/SCR-62.json) |
 | `SEL-25` | INTEROP | AnnTip is (slotNo, blockNo, tipInfo) in memory but [slotNo, hash, blockNo] on the wire | SPEC_ONLY |
 | `SEL-32` | INTEROP | safeFromTip values, and safeBeforeEpoch no longer exists (but its CBOR does) | SPEC_ONLY |
 | `SEL-34` | INTEROP | Summary decoding truncates to the number of eras the client knows about | SPEC_ONLY |
@@ -1341,11 +1341,11 @@ is rediscovered as new.
 | `UTX-02` | INTEROP | The predicate-failure list is in reverse execution order, and sub-rule failures are re-reversed | SPEC_ONLY |
 | `UTX-05` | INTEROP | Mempool re-application skips every runTestOnSignal ("static") check | SPEC_ONLY |
 | `UTX-06` | INTEROP | Shelley UTXO check order — a tx with several defects fails for a *specific* reason set | SPEC_ONLY |
-| `UTX-13` | INTEROP | Mary/Allegra OutputTooSmallUTxO uses pointwise (<) in the current source, so any multi-asset output escapes the min-UTxO check — but mainnet's Mary ran the strict form | SPEC_ONLY |
-| `UTX-17` | INTEROP | TooManyCollateralInputs is absent from the *current* Alonzo rule — but it was enforced for the whole of mainnet's Alonzo era | SPEC_ONLY |
+| `UTX-13` | INTEROP | Mary/Allegra OutputTooSmallUTxO uses pointwise (<) in the current source, so any multi-asset output escapes the min-UTxO check — but mainnet's Mary ran the strict form | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-13.json) |
+| `UTX-17` | INTEROP | TooManyCollateralInputs is absent from the *current* Alonzo rule — but it was enforced for the whole of mainnet's Alonzo era | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-17.json) |
 | `UTX-29` | INTEROP | Alonzo runs PPUP after script evaluation; Babbage+ runs it before | SPEC_ONLY |
 | `UTX-30` | INTEROP | Alonzo filters BadTranslation out of CollectErrors; Babbage+ does not | SPEC_ONLY |
-| `UTX-38` | INTEROP | PPViewHashesDontMatch becomes ScriptIntegrityHashMismatch at Conway pv 11 | SPEC_ONLY |
+| `UTX-38` | INTEROP | PPViewHashesDontMatch becomes ScriptIntegrityHashMismatch at Conway pv 11 | [VERIFIED](vectors/utxo/UTX-38.json) |
 | `UTX-61` | INTEROP | Native-script validation is static in Alonzo and non-static from Babbage | SPEC_ONLY |
 | `UTX-62` | INTEROP | Dijkstra's own checks are split between static and non-static | SPEC_ONLY |
 | `ADR-47` | COSMETIC | Credential CBOR encoding is explicitly documented as UNVERSIONED (needed for node-to-client compat) — with a PV-12 internal decoder-combinator swap that appears wire-format-preserving | SPEC_ONLY |

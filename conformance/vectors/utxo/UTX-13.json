@@ -1,0 +1,109 @@
+{
+  "id": "UTX-13",
+  "title": "Mary/Allegra OutputTooSmallUTxO uses pointwise (<) in the current source, so any multi-asset output escapes the min-UTxO check — but mainnet's Mary ran the strict form",
+  "domain": "utxo",
+  "severity": "INTEROP",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["allegra", "mary"],
+    "protocolVersions": [3, 4],
+    "note": "The Allegra UTXO rule IS the Mary UTXO rule (eras/mary/impl/src/Cardano/Ledger/Mary/Era.hs:71). Alonzo and Babbage use the strict form and are unaffected."
+  },
+  "historyWarning": {
+    "twoAnswers": "This finding has two correct answers and a vector must say which it is asserting. The CURRENT Haskell source is lenient; the node that validated mainnet's Mary era was strict.",
+    "regression": "Commit 3c1740839c (2022-02-11, PR #2644, 'Switch Utxo rule for ShelleyMA to new reusable Validation style') replaced `not (Val.pointwise (>=) v (inject (scaledMinDeposit v minUTxOValue)))` with `Val.pointwise (<) v (inject (getMinCoinTxOut pp txOut))`. Commit 312d551a34 (2022-04-04, 'Fix UTxO entry too small check') restored the strict form in ALONZO ONLY, one file changed, its message stating the two forms are not equivalent. Allegra/Mary were never fixed.",
+    "mainnetTimeline": "Mary ran on mainnet from 2021-03 to 2021-09, roughly a year BEFORE the regression. Mainnet Mary therefore rejected dust-token outputs.",
+    "replayGuidance": "Both forms replay every historical block identically, because the lenient form is strictly more permissive (`coin < m && all tokens < 0` is a subset of `coin < m || any token < 0`) and no mainnet Mary block contains an output in the difference. For a node replaying the chain, implement either. For DIFFERENTIAL TESTING against the current Haskell node you must reproduce the LENIENT form. Do not record the current source's leniency as what mainnet executed."
+  },
+  "behaviour": {
+    "currentAllegraMary": "filter (\\txOut -> Val.pointwise (<) (txOut ^. valueTxOutL) (Val.inject (getMinCoinTxOut pp txOut))) — flags an output only when coin < minCoin AND every token quantity is < 0",
+    "whyEveryTokenMustBeNegative": "pointwise p (MaryValue c x) (MaryValue d y) = p c d && CM.pointwise (CM.pointwise p) x y. The right-hand MultiAsset y is empty (Tip), and CanonicalMaps.hs:98-111 defines `n p m@Bin{} Tip = all (`p` zeroC) m`, so the asset clause degenerates to `all (< 0) x`. A MultiAsset never holds a negative quantity in a TxOut, so the clause is false whenever any token is present.",
+    "alonzoOnwards": "not (Val.pointwise (>=) v (Val.inject minCoin)) — flags when coin < minCoin OR any token quantity < 0. Babbage uses the same shape against getMinCoinSizedTxOut.",
+    "source": "cardano-ledger/eras/allegra/impl/src/Cardano/Ledger/Allegra/Rules/Utxo.hs:275-284 versus cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:411-418"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/allegra/impl/src/Cardano/Ledger/Allegra/Rules/Utxo.hs:275-284; cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:230-231; cardano-ledger/libs/cardano-data/src/Data/CanonicalMaps.hs:98-111",
+    "verifiedAt": "2026-09-03",
+    "note": "No test covers the escape case. The only Mary-era value-size test is eras/shelley-ma/test-suite/test/Test/Cardano/Ledger/Mary/Examples/MultiAssets.hs:124, which asserts OutputTooBigUTxO, a different predicate. The Shelley golden at eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:546 asserts `OutputTooSmallUTxO [mkBasicTxOut bobAddr (Coin 1)]` for an ADA-ONLY output, which constrains case 2 but says nothing about the multi-asset clause."
+  },
+  "cases": [
+    {
+      "name": "dust-with-a-token-escapes-in-the-current-mary-source",
+      "given": {
+        "era": "mary",
+        "pparams": { "minUTxOValue": 1000000 },
+        "output": "TxOut addr (MaryValue (Coin 1) {policy.tok: 1})",
+        "assertionTarget": "CURRENT Haskell source"
+      },
+      "expect": {
+        "verdict": "accept",
+        "failures": [],
+        "why": "coin 1 < minCoin holds, but the asset clause `all (< 0) {policy.tok: 1}` is False, so the conjunction is False and the output is not flagged"
+      },
+      "discriminates": "The escape case, and the one no test covers. An implementation that writes the natural `coin(v) < minCoin` REJECTS this output; the current Haskell accepts it. This is the only case in the vector where a reasonable implementation and the current source disagree, and it is why the vector exists.",
+      "alternateTarget": {
+        "assertionTarget": "the node that validated mainnet's Mary era (pre-3c1740839c)",
+        "expect": "reject with OutputTooSmallUTxO [that TxOut]"
+      }
+    },
+    {
+      "name": "ada-only-dust-is-rejected-under-both-forms",
+      "given": {
+        "era": "mary",
+        "pparams": { "minUTxOValue": 1000000 },
+        "output": "TxOut addr (MaryValue (Coin 999999) mempty)"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "OutputTooSmallUTxO",
+        "value": "OutputTooSmallUTxO [that TxOut]"
+      },
+      "discriminates": "The control that keeps the vector honest: with an EMPTY MultiAsset both sides of pointwise are Tip, `CM.pointwise p Tip Tip` is True, and the predicate collapses to `coin < minCoin` — identical under both forms. An implementation that 'fixes' Mary by disabling the check entirely passes case 1 and fails here."
+    },
+    {
+      "name": "ada-exactly-at-the-minimum-is-accepted",
+      "given": {
+        "era": "mary",
+        "pparams": { "minUTxOValue": 1000000 },
+        "output": "TxOut addr (MaryValue (Coin 1000000) mempty)"
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "The boundary is strict: the flag is `v < minCoin`, so equality passes. Both forms agree, and both forms are `<` rather than `<=` — an implementation that inverts `not (v >= minCoin)` incorrectly into `v <= minCoin` rejects the exactly-minimum output that every wallet produces when it computes the minimum."
+    },
+    {
+      "name": "the-same-output-in-alonzo-is-rejected",
+      "given": {
+        "era": "alonzo",
+        "pparams": { "minUTxOValue": 1000000, "note": "or coinsPerUTxOWord, whichever getMinCoinTxOut consults for this era" },
+        "output": "TxOut addr (MaryValue (Coin 1) {policy.tok: 1})"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "OutputTooSmallUTxO",
+        "value": "OutputTooSmallUTxO [that TxOut]"
+      },
+      "discriminates": "THE decisive era case. Byte-for-byte the same output as case 1, one era later, opposite verdict — because 312d551a34 restored the strict form in Alonzo and nowhere else. An implementation that shares one min-UTxO routine across Allegra, Mary and Alonzo cannot produce both answers, and will differ from the current Haskell node in exactly one of the two eras."
+    },
+    {
+      "name": "babbage-measures-the-serialised-output-not-the-value",
+      "given": {
+        "era": "babbage",
+        "pparams": { "coinsPerUTxOByte": 4310 },
+        "outputs": [
+          "TxOut addr (Coin X) with a small inline datum",
+          "TxOut addr (Coin X) with a 1500-byte inline datum, same X"
+        ]
+      },
+      "expect": {
+        "firstOutput": "accept if X >= getMinCoinSizedTxOut pp (small output)",
+        "secondOutput": "reject with BabbageOutputTooSmallUTxO [(txOut, getMinCoinTxOut pp txOut)] if X is below the larger minimum",
+        "payloadShape": "Babbage reports the pair (txOut, requiredMinimum), not a bare TxOut list"
+      },
+      "discriminates": "Closes the era axis at the top: the predicate SHAPE is Alonzo's strict form but the required minimum now scales with the serialised size of the whole output, so the same coin amount is sufficient for one output and insufficient for another. The payload also changes to a pair. An implementation carrying the Alonzo minimum forward under-charges every output with a datum or a reference script.",
+      "groundTruth": "The Babbage payload shape is pinned by eras/babbage/impl/testlib/Test/Cardano/Ledger/Babbage/Imp/UtxoSpec.hs:52, `BabbageOutputTooSmallUTxO [(txOut, getMinCoinTxOut pp txOut)]` — note that test is a disableInConformanceIt."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Case 1's ACCEPT verdict is the whole point and is asserted by no test; it is a reading of pointwise composed with CanonicalMaps.pointwise. Confirm by evaluating `Val.pointwise (<) (MaryValue (Coin 1) [(policy, tok, 1)]) (Val.inject (Coin 1000000))` in GHCi — it must return False — and then by applying the Allegra UTXO rule for MaryEra to the output. The historical claim is confirmed by `git show 3c1740839c` and `git show 312d551a34` in cardano-ledger; the mainnet Mary date range is external and is stated, not derived."
+}

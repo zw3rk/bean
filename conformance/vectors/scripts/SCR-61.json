@@ -1,0 +1,83 @@
+{
+  "id": "SCR-61",
+  "title": "The block-level Plutus script cache is a deserialisation cache, never a source of provided scripts",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/UTxO.hs:442-465 (resolveNeededPlutusScriptsWithPurpose; lookupPlutusScriptRunnable looks in plutusScriptsProvided FIRST and only then consults plutusScriptsCache; updatedPlutusScriptCache = plutusScriptsCache `Map.union` plutusScriptsProvided, left-biased). Languages-used set: eras/alonzo/impl/src/Cardano/Ledger/Alonzo.hs:157 (SCR-52). Script hash covers the language prefix tag: SCR-50.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "Read off resolveNeededPlutusScriptsWithPurpose; not executed. Confirm by applying the two-transaction block below through LEDGERS and asserting that transaction B fails with MissingScriptWitnessesUTXOW and that its computed script integrity hash is the one over empty langviews.",
+  "cases": [
+    {
+      "name": "a-cached-script-does-not-satisfy-a-later-transaction",
+      "given": {
+        "era": "conway",
+        "block": [
+          {
+            "tx": "A",
+            "witnesses": "PlutusV2 script s",
+            "spends": "an input locked by hash(s)"
+          },
+          {
+            "tx": "B",
+            "witnesses": "none",
+            "referenceInputs": "none carrying s",
+            "spends": "a DIFFERENT input locked by the same hash(s)"
+          }
+        ]
+      },
+      "expect": {
+        "txBOutcome": "MissingScriptWitnessesUTXOW {hash(s)}",
+        "txBLanguagesUsed": [],
+        "txBLangViewsBytes": "a0",
+        "txBScriptIntegrityPreimage": "<tx B's redeemer bytes> || a0"
+      },
+      "discriminates": "Treating the cache as a block-scoped 'provided scripts' set. That makes transaction B resolve a script it never supplied — so it is accepted where the node rejects it, AND it gains a PlutusV2 language view, so its script integrity hash is computed over `a1 01 <cost model>` instead of `a0`. Both errors are chain divergence, and the second one bites even for a transaction that would otherwise have been valid."
+    },
+    {
+      "name": "the-cache-is-consulted-only-after-a-hit-in-scripts-provided",
+      "given": {
+        "lookupOrder": "Map.lookup sh plutusScriptsProvided <&> \\case … Map.lookup sh plutusScriptsCache"
+      },
+      "expect": {
+        "hashInCacheOnly": "resolves to Nothing",
+        "hashInBoth": "resolves, reusing the cached PlutusRunnable — an optimisation only",
+        "hashInProvidedOnly": "resolves, deserialising afresh and setting plutusRunnableScriptHash = sh"
+      },
+      "discriminates": "Reversing the lookup order — checking the cache first because it is cheaper — produces the same answer whenever the script is provided and a wrong answer whenever it is not. The whole correctness of the cache rests on that order."
+    },
+    {
+      "name": "the-cache-union-is-left-biased",
+      "given": {
+        "updatedCache": "plutusScriptsCache `Map.union` plutusScriptsProvided"
+      },
+      "expect": {
+        "onCollision": "the existing cache entry wins",
+        "consequence": "purely a performance choice — the key is the script hash, so both sides hold the same script"
+      },
+      "discriminates": "Making the union right-biased is merely slower, not wrong; recorded so an implementer does not go hunting for a correctness bug here. The hash covers the language prefix tag (SCR-50), so a cache hit can never change a script's language either."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

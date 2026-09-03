@@ -1,0 +1,118 @@
+{
+  "id": "SCR-53",
+  "title": "Empty redeemer, datum and script sets cannot appear on the wire from decoder version 9",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "The gate is on the DECODER version, not the era: below 9 all five collections accept the empty form, from 9 none does. Since the decoder version equals the protocol major version in practice, the split is Alonzo/Babbage (5-8) versus Conway (9+)."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs — redeemers map form :574-581 (fail \"Expected redeemers map to be non-empty\"), redeemers list form :582-583 (decodeNonEmptyList), PV12 list rejection :561-563, TxDats :337-350 / :352-354, native scripts :689-704, Plutus script keys 3/6/7 via alonzoPlutusScriptDecoder :733-742 and scriptDecoderV9 :745-752 (when (Map.null scriptMap) $ fail \"Empty list of scripts is not allowed\"). Encoder Omit null: :527-546.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "Every decoder branch and every failure string below was read directly out of TxWits.hs at the cited lines, but no decode was executed. Confirm with `decodeFullAnnotator (natVersion @9) \"TxWits\" decCBOR` over each byte string in a cardano-ledger repl, asserting the exact message; and with version 8 asserting success.",
+  "cases": [
+    {
+      "name": "empty-redeemer-map-rejected-at-version-9",
+      "given": {
+        "decoderVersion": 9,
+        "witnessSetCbor": "a105a0",
+        "decomposed": "a1 (map of 1) | 05 (key: redeemers) | a0 (empty map)"
+      },
+      "expect": {
+        "error": "DecoderError",
+        "message": "Expected redeemers map to be non-empty"
+      },
+      "discriminates": "One lenient decoder for all versions admits this, and the reference node rejects it — so a block containing such a transaction is accepted where the network rejects it. The trap is reinforced by SCR-04/SCR-05, which do discuss empty redeemer BYTES (`a0`); those bytes exist only because the ledger constructs them internally for the hash preimage, never because they arrived."
+    },
+    {
+      "name": "empty-datum-set-rejected-at-version-9-tagged-and-untagged",
+      "given": {
+        "decoderVersion": 9,
+        "witnessSetCbor": [
+          "a10480",
+          "a104d9010280"
+        ]
+      },
+      "expect": {
+        "error": "DecoderError",
+        "cause": "decodeNonEmptyList over an empty list",
+        "bothFormsFail": true
+      },
+      "discriminates": "Catches an implementation that handles the 258 set tag but forgets the non-empty requirement, and one that checks emptiness only on the untagged form. At PV9-11 allowTag setTag makes the tag optional, so both shapes reach the same non-empty decoder."
+    },
+    {
+      "name": "empty-plutus-script-list-rejected-at-version-9",
+      "given": {
+        "decoderVersion": 9,
+        "witnessSetCbor": "a10380",
+        "decomposed": "key 3 = PlutusV1 scripts, empty array"
+      },
+      "expect": {
+        "error": "DecoderError",
+        "message": "Empty list of scripts is not allowed"
+      },
+      "discriminates": "Keys 3, 6 and 7 all route through scriptDecoderV9, which has its own explicit emptiness check rather than a non-empty list decoder — a different mechanism from keys 1, 4 and 5, and easy to miss when porting only the collection decoders."
+    },
+    {
+      "name": "empty-native-script-list-rejected-at-version-9",
+      "given": {
+        "decoderVersion": 9,
+        "witnessSetCbor": "a10180",
+        "decomposed": "key 1 = native scripts, empty array"
+      },
+      "expect": {
+        "error": "DecoderError",
+        "cause": "decodeNonEmptyList hashedNativeSciptDecoder over an empty list"
+      },
+      "discriminates": "The fifth collection. An implementation that special-cases only the Plutus keys leaves key 1 lenient."
+    },
+    {
+      "name": "all-four-decode-successfully-at-version-8",
+      "given": {
+        "decoderVersion": 8,
+        "witnessSetCbor": [
+          "a105a0",
+          "a10480",
+          "a10380",
+          "a10180"
+        ]
+      },
+      "expect": {
+        "result": "all decode successfully, to empty collections",
+        "note": "The 258-tagged form a104d9010280 still fails at version 8 — the tag is not allowed before decoder version 9 (SCR-55)."
+      },
+      "discriminates": "The other side of the version gate. An implementation that hard-codes the strict Conway rules rejects historical Alonzo and Babbage transactions on replay. Note the asymmetry inside this case: three of the four become legal at version 8, but the tagged empty datum set does not, because it fails for a different reason."
+    },
+    {
+      "name": "the-encoder-never-produces-an-empty-collection",
+      "given": {
+        "witnessSet": "a TxWits value whose redeemers, datums and script maps are all empty"
+      },
+      "expect": {
+        "encoded": "the keys are ABSENT from the witness map, not present-and-empty",
+        "mechanism": "each field is written under Omit null"
+      },
+      "discriminates": "The round-trip trap: an implementation that models 'absent' and 'present but empty' as the same thing re-encodes a decoded transaction with `{5: a0}` where the original had no key 5. That changes the witness-set bytes, and hence the transaction bytes, and hence the transaction id."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

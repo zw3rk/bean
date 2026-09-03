@@ -1,0 +1,122 @@
+{
+  "id": "SCR-10",
+  "title": "Too few parameters — hard decode failure before PV9, silently accepted from PV9 (missing params default to maxBound)",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "The split is at DECODER version 9. Below it decodeCostModelLegacy requires exactly costModelInitParamCount entries and refuses any language above PlutusV2; from it any [int] list is accepted subject to Plutus (SCR-60).",
+    "plutusVersion": "plutus-ledger-api 1.67.0.0 — the padding behaviour is a property of the linked Plutus release. Both 1.67.0.0 and 1.19.0.0 outcomes are stated below."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/CostModels.hs:105-115 (cmValues retained verbatim; the comment states the maxBound padding). Confirming property test: cardano-ledger/eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Binary/CostModelsSpec.hs:70-80 — expectDeserialiseFailure … (Just \"CostModels\") when eraProtVerHigh < 9, expectRight otherwise. Plutus side read at the 1.67.0.0 tag: PlutusLedgerApi/Common/ParamName.hs tagWithParamNames.",
+    "command": "cd ../plutus && git show 1.67.0.0:plutus-ledger-api/src/PlutusLedgerApi/Common/ParamName.hs | sed -n '106,112p'",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The Plutus half is confirmed by direct reading of both releases (1.67.0.0 pads with `ledgerParams ++ repeat maxBound` and warns; 1.19.0.0 throws CMTooFewParamsError). The ledger decode verdicts are read off CostModels.hs and corroborated by the committed property test at CostModelsSpec.hs:70-80, but no decode was run here. Confirm by decoding a PParamsUpdate carrying {0: [1,2,3]} at decoder versions 8 and 9. Note the ADR docs/adr/2022-12-05_006-cost-model-serialization.md states the OPPOSITE and is stale — the code and the test win.",
+  "cases": [
+    {
+      "name": "three-parameter-plutusv1-model-at-decoder-version-8",
+      "given": {
+        "decoderVersion": 8,
+        "costModels": {
+          "0": [
+            1,
+            2,
+            3
+          ]
+        }
+      },
+      "expect": {
+        "decodes": false,
+        "error": "DecoderError mentioning \"CostModels\"",
+        "why": "decodeCostModelLegacy requires exactly 166 entries for PlutusV1"
+      },
+      "discriminates": "An implementation that ports only the Conway lenient decoder accepts this on Alonzo/Babbage history and diverges on replay."
+    },
+    {
+      "name": "three-parameter-plutusv1-model-at-decoder-version-9",
+      "given": {
+        "decoderVersion": 9,
+        "costModels": {
+          "0": [
+            1,
+            2,
+            3
+          ]
+        }
+      },
+      "expect": {
+        "plutus_1_67_0_0": {
+          "decodes": true,
+          "costModelsValid": {
+            "PlutusV1": [
+              1,
+              2,
+              3
+            ]
+          },
+          "costModelsUnknown": {}
+        },
+        "plutus_1_19_0_0": {
+          "decodes": false,
+          "error": "CostModel construction failure: CMTooFewParamsError …"
+        },
+        "languageViewParams": "459f010203ff — the SUPPLIED short list is hashed, not the padded one",
+        "evaluatorEffect": "the 163 missing builtins' costs are maxBound, i.e. effectively infinite, not an error"
+      },
+      "discriminates": "Assuming a fixed 166/175/251 length forever, or rejecting short lists in Conway. A pparams update that shortens a cost model is VALID from PV9: it changes the language view bytes and makes the affected builtins unaffordable rather than failing. The padding happens inside Plutus and never reaches cmValues, so the hashed bytes are the short list — an implementation that pads before hashing gets a different script integrity hash for every subsequent transaction."
+    },
+    {
+      "name": "pre-pv9-decoder-refuses-languages-above-plutusv2",
+      "given": {
+        "decoderVersion": 8,
+        "costModels": {
+          "2": [
+            "…251 entries…"
+          ]
+        }
+      },
+      "expect": {
+        "decodes": false,
+        "why": "decodeCostModelLegacy refuses any language > PlutusV2 regardless of length"
+      },
+      "discriminates": "A second, independent reason the pre-PV9 decoder rejects. An implementation that only checks the length accepts a PlutusV3 cost model in a Babbage pparams update."
+    },
+    {
+      "name": "an-exact-length-model-decodes-at-both-versions",
+      "given": {
+        "costModels": {
+          "0": "the 166-entry mainnet PlutusV1 list of SCR-09"
+        }
+      },
+      "expect": {
+        "decoderVersion8": {
+          "decodes": true
+        },
+        "decoderVersion9": {
+          "decodes": true
+        },
+        "sameCostModelsValid": true
+      },
+      "discriminates": "The control. Without it a test suite cannot tell 'rejects short lists' from 'rejects everything at version 8'."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

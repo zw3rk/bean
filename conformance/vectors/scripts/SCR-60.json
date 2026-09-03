@@ -1,0 +1,139 @@
+{
+  "id": "SCR-60",
+  "title": "The Conway cost-model decoder still fails when Plutus rejects a known language's model",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      9,
+      10,
+      11
+    ],
+    "note": "mkCostModelsLenient, decoder version >= 9.",
+    "plutusVersion": "plutus-ledger-api 1.67.0.0 — the version cardano-ledger pins (libs/cardano-ledger-core/cardano-ledger-core.cabal:143, plutus-ledger-api >=1.67). The verdicts below MOVE with this version and are stated for both 1.67.0.0 and 1.19.0.0."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/CostModels.hs:425-440 (mkCostModelsLenient; Left err -> fail \"CostModel construction failure: \" ++ show err, aborting the whole CostModels decode). Plutus side read at the 1.67.0.0 tag: plutus-ledger-api/src/PlutusLedgerApi/Common/ParamName.hs tagWithParamNames — GT branch tells CMTooFewParamsWarn and pads with `ledgerParams ++ repeat maxBound`; the same function at the local 1.19.0.0 working tree throws CMTooFewParamsError instead.",
+    "command": "cd ../plutus && git show 1.67.0.0:plutus-ledger-api/src/PlutusLedgerApi/Common/ParamName.hs | sed -n '86,112p'",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The Plutus half IS confirmed: the two tagWithParamNames bodies were read side by side, 1.67.0.0 from the git tag and 1.19.0.0 from the working tree, and they differ exactly as stated (warn-and-pad versus throwError). The LEDGER half — that a Left from mkCostModel aborts the whole CostModels value rather than one language — is read off mkCostModelsLenient and not executed. Confirm with `decodeFull (natVersion @9) (serialize (natVersion @9) (Map.fromList [(0 :: Word8, [1,2,3 :: Int64])]))` at the pinned Plutus version.",
+  "cases": [
+    {
+      "name": "short-cost-model-for-a-known-language",
+      "given": {
+        "decoderVersion": 9,
+        "costModels": {
+          "0": [
+            1,
+            2,
+            3
+          ]
+        },
+        "note": "byte 0 is PlutusV1, a KNOWN language, so mkCostModel is called"
+      },
+      "expect": {
+        "plutus_1_67_0_0": {
+          "decodes": true,
+          "costModelsValid": {
+            "PlutusV1": [
+              1,
+              2,
+              3
+            ]
+          },
+          "costModelsUnknown": {},
+          "warning": "CMTooFewParamsWarn; the missing 163 parameters are filled with maxBound INSIDE Plutus only"
+        },
+        "plutus_1_19_0_0": {
+          "decodes": false,
+          "error": "CostModel construction failure: CMTooFewParamsError …"
+        },
+        "hashedValue": "the SUPPLIED short list is what cmValues holds and what getLanguageView hashes — params = 459f010203ff for V1 (SCR-01)"
+      },
+      "discriminates": "Reading SCR-10 as 'the Conway cost-model decoder never fails' and never modelling a failure for a known language. Which failures remain reachable is a property of the LINKED Plutus release, so a Java implementation must state which parameter-count policy it implements; a vector that does not pin the version is untestable."
+    },
+    {
+      "name": "unknown-language-bypasses-plutus-entirely",
+      "given": {
+        "decoderVersion": 9,
+        "costModels": {
+          "9": [
+            1,
+            2
+          ]
+        },
+        "note": "byte 9 is not a known language — mkLanguageEnum returns Nothing"
+      },
+      "expect": {
+        "plutus_1_67_0_0": {
+          "decodes": true,
+          "costModelsUnknown": {
+            "9": [
+              1,
+              2
+            ]
+          }
+        },
+        "plutus_1_19_0_0": {
+          "decodes": true,
+          "costModelsUnknown": {
+            "9": [
+              1,
+              2
+            ]
+          }
+        },
+        "plutusCalled": false
+      },
+      "discriminates": "The two branches of mkCostModelsLenient. An implementation that validates every entry — including unknown language bytes — rejects a perfectly legal forward-compatible pparams update; one that stores everything unvalidated misses the known-language failure of case 1."
+    },
+    {
+      "name": "one-bad-language-aborts-the-whole-costmodels-value",
+      "given": {
+        "decoderVersion": 9,
+        "costModels": {
+          "0": [
+            1,
+            2,
+            3
+          ],
+          "9": [
+            1,
+            2
+          ]
+        }
+      },
+      "expect": {
+        "plutus_1_67_0_0": {
+          "decodes": true,
+          "costModelsValid": {
+            "PlutusV1": [
+              1,
+              2,
+              3
+            ]
+          },
+          "costModelsUnknown": {
+            "9": [
+              1,
+              2
+            ]
+          }
+        },
+        "plutus_1_19_0_0": {
+          "decodes": false,
+          "note": "the whole value fails; the unknown entry does not survive"
+        }
+      },
+      "discriminates": "Failing only the offending language and keeping the rest — the lenient reading of 'mkCostModelsLenient'. The fold is in the decoder's monad, so one Left aborts everything. Under a Plutus release where the short list errors, an implementation that keeps the unknown entry produces a DIFFERENT protocol-parameter value rather than a decode failure, which diverges at the epoch boundary."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

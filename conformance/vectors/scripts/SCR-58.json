@@ -1,0 +1,92 @@
+{
+  "id": "SCR-58",
+  "title": "The Redeemer record and the ExUnits pair both accept indefinite-length arrays",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "note": "Every protocol version, PV12 included. Only the element COUNT is enforced, never the header form."
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:590-597 (decodeRecordNamed \"Redeemer\" redeemerLen); libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/ExUnits.hs:208-216; decodeRecordNamed -> decodeListLikeT -> decodeListLenOrIndef at libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:644-657 and :681-693.",
+    "command": "python3 conformance/tools/cbor_inspect.py --hex 9f0000d87980821903e81907d0ff --depth 3 && python3 conformance/tools/blake2b.py --raw 256 a182000082d879809f1903e81907d0ffa10183010203",
+    "verifiedAt": "2026-09-03",
+    "note": "The byte strings were checked as well-formed CBOR with the structural inspector and the hash recomputed here. The accept/reject claim itself follows from decodeListLenOrIndef being the only length primitive on the path, which was read at the cited lines."
+  },
+  "cases": [
+    {
+      "name": "indefinite-redeemer-record-list-form",
+      "given": {
+        "protocolVersion": 8,
+        "definiteForm": "840000d87980821903e81907d0",
+        "indefiniteForm": "9f0000d87980821903e81907d0ff"
+      },
+      "expect": {
+        "bothDecode": true,
+        "toTheSameValue": "(AlonzoSpending (AsIx 0), (Constr 0 [], ExUnits 1000 2000))",
+        "enforced": "element count 4 only (listLen purpose + 2); a 3- or 5-element array fails either way"
+      },
+      "discriminates": "A decoder written against the CDDL, which spells `[ tag, index, data, ex_units ]` and reads as definite-length, rejects the indefinite form and therefore rejects transactions the reference node accepts. Every other vector in this catalogue is written in definite form, so this failure mode is invisible unless tested for deliberately."
+    },
+    {
+      "name": "indefinite-exunits-pair",
+      "given": {
+        "definiteForm": "821903e81907d0",
+        "indefiniteForm": "9f1903e81907d0ff"
+      },
+      "expect": {
+        "bothDecode": true,
+        "toTheSameValue": {
+          "mem": 1000,
+          "steps": 2000
+        },
+        "atEveryProtocolVersion": true
+      },
+      "discriminates": "Both the pre-PV12 `RecD ExUnits` path and the PV12+ `decodeRecordNamed \"ExUnits\"` path reach decodeListLenOrIndef; nothing about ExUnits decoding changes at PV12 except the error label (\"RecD\" vs \"ExUnits\"). An implementation that tightens ExUnits at PV12 — a plausible reading of the version split — rejects valid PV12 transactions."
+    },
+    {
+      "name": "indefinite-redeemer-map-header",
+      "given": {
+        "protocolVersion": 9,
+        "definiteForm": "a1…",
+        "indefiniteForm": "bf…ff"
+      },
+      "expect": {
+        "bothDecode": true,
+        "mechanism": "TxWits.hs:552-560 routes TypeMapLenIndef and TypeMapLen to the same decodeMapRedeemers"
+      },
+      "discriminates": "The third place the same permissiveness shows up. Catches a decoder that dispatches on the exact head byte a1..b7 rather than on the token type."
+    },
+    {
+      "name": "accepting-them-is-not-enough-they-must-hash-as-received",
+      "given": {
+        "era": "conway",
+        "redeemersWireBytes": "a182000082d879809f1903e81907d0ff",
+        "langViewsBytes": "a10183010203"
+      },
+      "expect": {
+        "blake2b256": "757511fea91bf594db40944f237b1baca31d6e7a0a8640db5d3307e9a06262b9",
+        "definiteEquivalentHash": "41ec9beb9f8db43e8eca3051e7880fd17d459d82ede97ca16189eb2a0604c253"
+      },
+      "discriminates": "The half-fix. An implementation that accepts the indefinite form but normalises it to definite before hashing passes the decode cases above and still computes the wrong script integrity hash. Only preserving the received byte span gives the first digest."
+    }
+  ],
+  "status": "VERIFIED"
+}

@@ -1,0 +1,112 @@
+{
+  "id": "SCR-55",
+  "title": "TxDats set-tag and duplicate handling changes twice — at PV9 and again at PV12",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "note": "Witness-set key 4. Three decoder regimes: < 9, 9-11, >= 12."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:337-354 (the three-way ifDecoderVersionAtLeast) and :327-335 (noDuplicateNonEmptySetAsMapDecoderAnn). The hash-level consequence is SCR-04 rows 3-4, which ARE computed.",
+    "command": "python3 conformance/tools/blake2b.py --raw 256 a0d9010281d8799f80ffa0 && python3 conformance/tools/blake2b.py --raw 256 a081d8799f80ffa0",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The three decoder branches were read directly at TxWits.hs:337-354; the accept/reject verdicts below have not been executed. Confirm with decodeFullAnnotator at versions 8, 9 and 12 over each byte string. The two script-integrity digests quoted in the last case ARE verified (SCR-04).",
+  "cases": [
+    {
+      "name": "tagged-duplicate-datum-set",
+      "given": {
+        "witnessSetKey4Cbor": "d9010282d87980d87980",
+        "decomposed": "tag 258 | array of 2 | Constr 0 [] twice"
+      },
+      "expect": {
+        "decoderVersion8": {
+          "result": "fail",
+          "why": "the 258 set tag is not accepted before decoder version 9 — the pre-9 branch is a plain decodeList"
+        },
+        "decoderVersion9to11": {
+          "result": "decodes",
+          "txDatsSize": 1,
+          "why": "duplicates collapse in Map.fromElems hashData"
+        },
+        "decoderVersion12": {
+          "result": "fail",
+          "why": "noDuplicateNonEmptySetAsMapDecoderAnn rejects the duplicate"
+        }
+      },
+      "discriminates": "One byte string, three different verdicts across the version axis. An implementation with a single datum decoder is wrong at two of the three versions no matter which behaviour it picks."
+    },
+    {
+      "name": "untagged-duplicate-datum-set",
+      "given": {
+        "witnessSetKey4Cbor": "82d87980d87980"
+      },
+      "expect": {
+        "decoderVersion8": {
+          "result": "decodes",
+          "txDatsSize": 1
+        },
+        "decoderVersion9to11": {
+          "result": "decodes",
+          "txDatsSize": 1
+        },
+        "decoderVersion12": {
+          "result": "fail"
+        }
+      },
+      "discriminates": "Separates the tag axis from the duplicate axis. Compared with the previous case, only the version-8 verdict changes — so an implementation that conflates 'the 258 tag became mandatory' with 'duplicates became illegal' picks the wrong version boundary for one of them."
+    },
+    {
+      "name": "the-258-tag-is-optional-at-pv9-to-11-not-mandatory",
+      "given": {
+        "decoderVersion": 9,
+        "witnessSetKey4Cbor": [
+          "d9010281d8799f80ff",
+          "81d8799f80ff"
+        ]
+      },
+      "expect": {
+        "bothDecode": true,
+        "toTheSameTxDats": true,
+        "mechanism": "allowTag setTag, TxWits.hs:344"
+      },
+      "discriminates": "Requiring the tag at PV9-11 rejects valid transactions; that is the error a reader of the Conway CDDL (which writes `set<plutus_data>`) makes. Accepting it before PV9 is the mirror error."
+    },
+    {
+      "name": "the-two-optional-forms-hash-differently",
+      "given": {
+        "era": "conway",
+        "redeemersBytes": "a0",
+        "datumsWireBytes": [
+          "d9010281d8799f80ff",
+          "81d8799f80ff"
+        ],
+        "langViewsBytes": "a0"
+      },
+      "expect": {
+        "hashWithTag": "01b7c3594db7a3525bd50c7a106cdf42d39749b682b3f3e70bc3700dc8cb9a58",
+        "hashWithoutTag": "988ac3f7bb48cc5e2a963e4d4a895b113d85ea20d6aa2ba6abcfd9595607f27f"
+      },
+      "discriminates": "Why 'optional' is not the same as 'don't care'. Two transactions that decode to the identical TxDats have different script integrity hashes, because TxDats is a MemoBytes. An implementation that normalises the tag on the way in — adding it, or stripping it — breaks whichever half of the traffic it normalised away. A duplicated datum is semantically harmless for the same reason and byte-level fatal for the same reason."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

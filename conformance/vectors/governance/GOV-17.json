@@ -5,9 +5,14 @@
   "severity": "VALIDITY",
   "kind": "predicate",
   "appliesTo": {
-    "eras": ["conway"],
-    "protocolVersions": [9],
-    "note": "Both checks are no-ops from PV10."
+    "eras": [
+      "conway"
+    ],
+    "protocolVersions": [
+      9,
+      10
+    ],
+    "note": "Both checks are no-ops from PV10. The finding's substance applies only at PV9; PV10 is listed so the runner also executes the contrast cases, which must all pass trivially there."
   },
   "formula": {
     "isBootstrapAction": "ParameterChange, HardForkInitiation, InfoAction — and nothing else (Rules/Gov.hs:633-639)",
@@ -29,13 +34,34 @@
       "given": {
         "protocolVersion": 9,
         "proposals": [
-          { "action": "ParameterChange", "expected": "accepted" },
-          { "action": "HardForkInitiation", "expected": "accepted" },
-          { "action": "InfoAction", "expected": "accepted" },
-          { "action": "NoConfidence", "expected": "DisallowedProposalDuringBootstrap" },
-          { "action": "UpdateCommittee", "expected": "DisallowedProposalDuringBootstrap" },
-          { "action": "NewConstitution", "expected": "DisallowedProposalDuringBootstrap" },
-          { "action": "TreasuryWithdrawals", "expected": "DisallowedProposalDuringBootstrap" }
+          {
+            "action": "ParameterChange",
+            "expected": "accepted"
+          },
+          {
+            "action": "HardForkInitiation",
+            "expected": "accepted"
+          },
+          {
+            "action": "InfoAction",
+            "expected": "accepted"
+          },
+          {
+            "action": "NoConfidence",
+            "expected": "DisallowedProposalDuringBootstrap"
+          },
+          {
+            "action": "UpdateCommittee",
+            "expected": "DisallowedProposalDuringBootstrap"
+          },
+          {
+            "action": "NewConstitution",
+            "expected": "DisallowedProposalDuringBootstrap"
+          },
+          {
+            "action": "TreasuryWithdrawals",
+            "expected": "DisallowedProposalDuringBootstrap"
+          }
         ]
       },
       "expect": {
@@ -49,9 +75,21 @@
       "given": {
         "protocolVersion": 9,
         "votes": [
-          { "voter": "DRepVoter d", "action": "InfoAction", "expected": "accepted" },
-          { "voter": "DRepVoter d", "action": "ParameterChange", "expected": "DisallowedVotesDuringBootstrap [(DRepVoter d, gaid)]" },
-          { "voter": "DRepVoter d", "action": "HardForkInitiation", "expected": "DisallowedVotesDuringBootstrap" }
+          {
+            "voter": "DRepVoter d",
+            "action": "InfoAction",
+            "expected": "accepted"
+          },
+          {
+            "voter": "DRepVoter d",
+            "action": "ParameterChange",
+            "expected": "DisallowedVotesDuringBootstrap [(DRepVoter d, gaid)]"
+          },
+          {
+            "voter": "DRepVoter d",
+            "action": "HardForkInitiation",
+            "expected": "DisallowedVotesDuringBootstrap"
+          }
         ]
       },
       "expect": {
@@ -64,10 +102,26 @@
       "given": {
         "protocolVersion": 9,
         "votes": [
-          { "voter": "StakePoolVoter kh", "action": "HardForkInitiation", "expected": "accepted" },
-          { "voter": "CommitteeVoter hot", "action": "ParameterChange", "expected": "accepted" },
-          { "voter": "CommitteeVoter hot", "action": "InfoAction", "expected": "accepted" },
-          { "voter": "StakePoolVoter kh", "action": "NewConstitution (a pre-existing proposal)", "expected": "DisallowedVotesDuringBootstrap" }
+          {
+            "voter": "StakePoolVoter kh",
+            "action": "HardForkInitiation",
+            "expected": "accepted"
+          },
+          {
+            "voter": "CommitteeVoter hot",
+            "action": "ParameterChange",
+            "expected": "accepted"
+          },
+          {
+            "voter": "CommitteeVoter hot",
+            "action": "InfoAction",
+            "expected": "accepted"
+          },
+          {
+            "voter": "StakePoolVoter kh",
+            "action": "NewConstitution (a pre-existing proposal)",
+            "expected": "DisallowedVotesDuringBootstrap"
+          }
         ]
       },
       "expect": {

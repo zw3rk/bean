@@ -1,0 +1,107 @@
+{
+  "id": "UTX-17",
+  "title": "TooManyCollateralInputs is absent from the current Alonzo rule — but it was enforced for the whole of mainnet's Alonzo era",
+  "domain": "utxo",
+  "severity": "INTEROP",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [5, 6, 7, 8, 9, 10, 11, 12],
+    "note": "This finding is about WHERE THE CALL SITE IS, not about the predicate. The predicate itself is UTX-73."
+  },
+  "historyWarning": {
+    "twoAnswers": "The current Alonzo source does not enforce the bound; the node that validated mainnet's Alonzo era did. A vector must say which it asserts.",
+    "whatTheSourceLooksLikeNow": "validateTooManyCollateralInputs is defined at Alonzo/Rules/Utxo.hs:484-495 and the Alonzo transition still carries the spec comment `{- ‖collateral tx‖ ≤ maxCollInputs pp -}` at :584 — with NO runTest under it. The helper is called only from Babbage/Rules/Utxo.hs:427 and Dijkstra/Rules/Utxo.hs:454.",
+    "whenItWasRemoved": "commit 546b83dd5f (2022-12-12, 'Redo how we manage deposits (#3127)') deleted the single line `runTest $ validateTooManyCollateralInputs pp txBody` with no replacement. It had been present since the check was introduced in a1b0edc2d7 (2021-05-06) and survived the refactors ccc9931379 (2022-02-11) and acd88e8a76 (2022-07-06).",
+    "mainnetTimeline": "mainnet entered Alonzo in 2021-09 and Babbage in 2022-09-22, three months BEFORE the deletion. No Alonzo-era block on mainnet, preprod or preview was ever validated without this check.",
+    "replayGuidance": "Both behaviours replay every historical block identically, because every historical Alonzo transaction satisfied the bound. Enforce it in Alonzo if you want to match the node that produced the chain; omit it if you want to match the current Haskell node in differential testing. Do NOT record the current source's leniency as what mainnet executed."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:581-590 (the comment with no runTest) versus cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:426-427 (the call site)",
+    "verifiedAt": "2026-09-03",
+    "note": "No test asserts TooManyCollateralInputs in any era (UTX-73), so neither the presence nor the absence of the call site is covered. The commit history is the only evidence for the historical form and is reproducible with `git log -S 'validateTooManyCollateralInputs'` in cardano-ledger."
+  },
+  "cases": [
+    {
+      "name": "alonzo-over-limit-collateral-against-the-current-source",
+      "given": {
+        "era": "alonzo",
+        "protocolVersion": 6,
+        "assertionTarget": "CURRENT Haskell source",
+        "pparams": { "maxCollateralInputs": 3, "collateralPercentage": 150 },
+        "tx": {
+          "collateralInputs": ["c0", "c1", "c2", "c3"],
+          "redeemers": "one, for a PlutusV1-locked input",
+          "fee": 1000000
+        },
+        "utxo": "all four collateral inputs are distinct, key-locked, ada-only and together hold at least 1500000"
+      },
+      "expect": {
+        "verdict": "accept",
+        "failures": [],
+        "why": "the current Alonzo transition never calls the helper"
+      },
+      "discriminates": "The differential-testing answer. An implementation that enforces the bound uniformly from Alonzo on rejects this transaction where the current node accepts it. This case is only meaningful when it is labelled with its target: as a statement about mainnet it is FALSE.",
+      "alternateTarget": {
+        "assertionTarget": "the node that validated mainnet's Alonzo era (any build before 546b83dd5f)",
+        "expect": "reject with TooManyCollateralInputs (Mismatch {mismatchSupplied = 4, mismatchExpected = 3})"
+      }
+    },
+    {
+      "name": "the-identical-transaction-in-babbage-is-rejected",
+      "given": {
+        "era": "babbage",
+        "protocolVersion": 7,
+        "pparams": { "maxCollateralInputs": 3 },
+        "tx": "the transaction of case 1, unchanged"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "TooManyCollateralInputs",
+        "value": "TooManyCollateralInputs (Mismatch {mismatchSupplied = 4, mismatchExpected = 3})"
+      },
+      "discriminates": "The decisive case for the CURRENT source: one era apart, opposite verdicts, and the difference is a single missing line rather than any deliberate rule change. An implementation that shares one collateral-validation routine across the Alonzo/Babbage boundary cannot produce both answers."
+    },
+    {
+      "name": "conway-inherits-the-babbage-call-site",
+      "given": {
+        "era": "conway",
+        "protocolVersions": [9, 10, 11],
+        "tx": "the transaction of case 1, unchanged"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "TooManyCollateralInputs",
+        "value": "TooManyCollateralInputs (Mismatch 4 3)"
+      },
+      "discriminates": "Conway's UTXO rule runs Babbage.babbageUtxoValidation rather than defining its own list of checks, so the bound is enforced in Conway without Conway containing a call site. An implementation that builds each era's check list by reading that era's own module finds nothing in Conway and drops the check for three protocol majors."
+    },
+    {
+      "name": "dijkstra-has-its-own-call-site",
+      "given": {
+        "era": "dijkstra",
+        "protocolVersion": 12,
+        "tx": "the transaction of case 1, unchanged"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "TooManyCollateralInputs",
+        "value": "TooManyCollateralInputs (Mismatch 4 3)"
+      },
+      "discriminates": "Dijkstra rebuilt its UTXO rule from scratch and re-added the call explicitly (Rules/Utxo.hs:454). Closes the era axis so the accept in case 1 is pinned as a one-era hole rather than an open-ended one."
+    },
+    {
+      "name": "within-the-limit-is-accepted-in-every-era",
+      "given": {
+        "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+        "pparams": { "maxCollateralInputs": 3 },
+        "tx": "the transaction of case 1 with only three collateral inputs"
+      },
+      "expect": { "verdict": "accept in all four eras", "failures": [] },
+      "discriminates": "The control. It also makes case 1 unambiguous: the Alonzo accept there is the MISSING CHECK, not a different limit."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "No test asserts this constructor in any era, so neither branch has Haskell coverage. Confirm the current behaviour by applying the Alonzo and Babbage UTXO rules to the same four-collateral-input body in GHCi and comparing the failure lists. Confirm the historical claim with `git log -S 'validateTooManyCollateralInputs' -- eras/alonzo` in cardano-ledger; the mainnet era dates are external and are stated, not derived."
+}

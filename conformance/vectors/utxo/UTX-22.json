@@ -1,0 +1,122 @@
+{
+  "id": "UTX-22",
+  "title": "BabbageNonDisjointRefInputs is enforced only at protocol versions 9 and 10",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["babbage", "conway", "dijkstra"],
+    "protocolVersions": [7, 8, 9, 10, 11, 12],
+    "enforcedAt": [9, 10],
+    "note": "The guard is a PROTOCOL VERSION window, not an era window, and it is open at both ends: closed below at pv > 8 and above at pv < 11. Conway spans 9, 10 and 11, so the check turns off INSIDE Conway."
+  },
+  "behaviour": {
+    "guard": "when (pvMajor pp > eraProtVerHigh @BabbageEra && pvMajor pp < natVersion @11) $ failureOnNonEmpty (inputs `Set.intersection` referenceInputs) BabbageNonDisjointRefInputs, i.e. 8 < pv < 11",
+    "haddockIsWrong": "the comment above the function reads 'Test that inputs and refInpts are disjoint, in Conway and later Eras', which contradicts both ends of the code",
+    "pv11Successor": "from pv 11 the overlap is legal in UTXO but surfaces as a Plutus CONTEXT error when a script is present: `when (pvMajor ltiProtVer >= natVersion @11) $ checkReferenceInputsNotDisjointFromInputs txBody` (Conway/TxInfo.hs:521), reported as CollectErrors [BadTranslation ReferenceInputsNotDisjointFromInputs]",
+    "dijkstra": "never calls disjointRefInputs at all",
+    "source": "cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:214-229"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/UtxosSpec.hs:107-129 — two branches over the same transaction, gated `whenMajorVersionAtMost @10` (asserting `Babbage.BabbageNonDisjointRefInputs badTxIns` at :123) and `whenMajorVersionAtLeast @11` (asserting the BadTranslation path).",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"reference inputs\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The Conway pv 9/10 and pv 11 cases below are that test's two branches. The BABBAGE case (pv 7-8) has no test — no test anywhere asserts that an overlapping input set is ACCEPTED in Babbage — and is derived from the `pvMajor pp > eraProtVerHigh @BabbageEra` half of the guard. It is the more valuable of the two boundaries, because it is the one an implementation is most likely to get wrong."
+  },
+  "cases": [
+    {
+      "name": "babbage-pv8-overlap-is-legal",
+      "given": {
+        "era": "babbage",
+        "protocolVersion": 8,
+        "tx": {
+          "inputs": ["i"],
+          "referenceInputs": ["i"],
+          "outputs": ["balanced"],
+          "note": "the same TxIn in both sets"
+        },
+        "utxo": { "i": "TxOut addrAlice (Coin 10000000)" }
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "The lower edge of the window, and the case with no Haskell test. The check is named after Babbage and lives in Babbage's module, so the obvious implementation enforces it in Babbage — and then rejects transactions in every mainnet Babbage block that spends and references the same output. `pvMajor pp > eraProtVerHigh @BabbageEra` means it is OFF for the era the constructor is named after."
+    },
+    {
+      "name": "conway-pv9-overlap-is-a-predicate-failure",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 9,
+        "tx": { "inputs": ["i"], "referenceInputs": ["i"] },
+        "utxo": { "i": "TxOut addrAlice (Coin 10000000)" }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "BabbageNonDisjointRefInputs",
+        "value": "BabbageNonDisjointRefInputs [i]",
+        "payload": "the INTERSECTION, as a NonEmpty of TxIn — not the whole input set and not the whole reference set"
+      },
+      "discriminates": "The same transaction body as case 1, one protocol major later, and it is now invalid. An implementation that keys the check on the ERA rather than on pvMajor gets both cases wrong at once, in opposite directions."
+    },
+    {
+      "name": "conway-pv10-still-enforced",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "tx": { "inputs": ["i"], "referenceInputs": ["i"] }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "BabbageNonDisjointRefInputs",
+        "value": "BabbageNonDisjointRefInputs [i]"
+      },
+      "discriminates": "Pins that the window's upper edge is at 11, not at 10. Together with case 4 this fixes the boundary to a single protocol major inside one era."
+    },
+    {
+      "name": "conway-pv11-overlap-is-legal-again-in-UTXO",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 11,
+        "tx": {
+          "inputs": ["i"],
+          "referenceInputs": ["i"],
+          "redeemers": "empty — no Plutus script is needed"
+        }
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "THE decisive case. The check turns off partway through Conway, at the same era, on the same rule, with the same code path — only pvMajor differs. An implementation that reads the haddock ('in Conway and later Eras') enforces it here and at pv 12, and splits the chain at the pv 10 to 11 boundary. The `redeemers: empty` detail matters: it separates this from case 5."
+    },
+    {
+      "name": "conway-pv11-with-a-plutus-script-fails-in-the-context-translation-instead",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 11,
+        "tx": {
+          "inputs": ["i", "s"],
+          "referenceInputs": ["i"],
+          "redeemers": "one, for the PlutusV3-locked input s"
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "CollectErrors",
+        "value": "CollectErrors [BadTranslation ReferenceInputsNotDisjointFromInputs]",
+        "notExpected": "BabbageNonDisjointRefInputs"
+      },
+      "discriminates": "The restriction did not disappear at pv 11 — it MOVED, from a UTXO predicate to a Plutus context translation error, and now depends on whether a script is present. An implementation that simply deletes the check at pv 11 accepts this transaction and runs a script against a context the Haskell node refuses to build. The two failures also live at different levels of the ApplyTxError tree, so a harness comparing only the leaf constructor names still sees a difference."
+    },
+    {
+      "name": "dijkstra-never-checks-it",
+      "given": {
+        "era": "dijkstra",
+        "protocolVersion": 12,
+        "tx": { "inputs": ["i"], "referenceInputs": ["i"] }
+      },
+      "expect": {
+        "verdict": "accept for this predicate",
+        "note": "Dijkstra's UTXO rule does not call disjointRefInputs at all — this is item 2 of UTX-57"
+      },
+      "discriminates": "Closes the version axis at the top. An implementation that reinstates the check for pv >= 9 without the upper bound, having read only the Babbage source, rejects here as well as at pv 11."
+    }
+  ],
+  "status": "VERIFIED"
+}

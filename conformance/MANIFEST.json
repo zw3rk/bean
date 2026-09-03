@@ -27,15 +27,15 @@
       "utxo": 85
     },
     "byStatus": {
-      "GROUND_TRUTH_PENDING": 44,
-      "SPEC_ONLY": 688,
-      "VERIFIED": 82
+      "GROUND_TRUTH_PENDING": 62,
+      "SPEC_ONLY": 659,
+      "VERIFIED": 93
     },
     "byReview": {
       "CONFIRMED": 378,
-      "CORRECTED": 99,
+      "CORRECTED": 100,
       "FOLDED": 8,
-      "NEW": 95,
+      "NEW": 94,
       "NOT REVIEWED": 227,
       "REFUTED": 6,
       "UNVERIFIABLE": 1
@@ -6672,7 +6672,8 @@
       "testVector": "enact only a NewConstitution. Expected: cgsFuturePParams forces to PotentialPParamsUpdate Nothing, and to NoPParamsUpdate once solidifyNextEpochPParams has run; nextEpochPParams == curPParams. Then enact a ParameterChange → the new PParams are visible via nextEpochUpdatedPParams before the boundary. Note the resulting cgsCurPParams is the same either way: nextEpochPParams govState0 equals ensCurPParams whenever a ParameterChange/HardForkInitiation was enacted and curPParams otherwise (Governance.hs:315-323, Epoch.hs:327). What the FuturePParams thunk buys is HFC forecasting, not a different ledger state — hence INTEROP rather than a tally-rule severity.",
       "goldenData": ".../Imp/EnactSpec.hs:274 \"futurePParams\" ---",
       "severityNote": "INTEROP (ledger-state conformance)",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/governance/GOV-47.json"
     },
     {
       "id": "GOV-48",
@@ -6772,7 +6773,8 @@
       "consequence": "transaction-id mismatch → chain divergence.",
       "testVector": "ConwayRegCert c SNothing must serialise to [0, c], not [7, c, deposit]. A certificate with tag 6 must make the whole transaction undecodable.",
       "goldenData": "eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/BinarySpec.hs, the CDDL suite ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/governance/GOV-51.json"
     },
     {
       "id": "GOV-52",
@@ -6795,7 +6797,8 @@
       "consequence": "block validity divergence and a broken deposits pot.",
       "testVector": "ppKeyDeposit = 2 at registration; raise it to 4; unregister with refund = 4 → failure; with refund = 2 → success. Register with tag 0 (SNothing) while ppKeyDeposit = 4 → the account records a deposit of 4.",
       "goldenData": ".../Imp/DelegSpec.hs (PV-gated deposit/refund failure cases) ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/governance/GOV-52.json"
     },
     {
       "id": "GOV-53",
@@ -6818,7 +6821,8 @@
       "consequence": "proposal identity mismatch → chain divergence.",
       "testVector": "a top-level tx T containing sub-transaction S whose body carries one proposal. Expected id GovActionId (txIdTxBody S) 0.",
       "goldenData": "NONE — the Dijkstra testlib has no Gov/SubGov ImpSpec (eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Imp/ holds only CertSpec, EntitiesSpec, LedgerSpec, PoolSpec, SnapSpec, UtxoSpec, UtxowSpec), and there is no nested-proposal test anywhere. ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/governance/GOV-53.json"
     },
     {
       "id": "GOV-54",
@@ -6841,7 +6845,8 @@
       "consequence": "wrong ratification outcome for Dijkstra parameter changes.",
       "testVector": "a Dijkstra ParameterChange setting only maxRefScriptSizePerTx. Expected: SPO threshold pvtPPSecurityGroup applies (an SPO majority is required); DRep threshold is dvtPPNetworkGroup.",
       "goldenData": "NONE located; the Conway analogue is .../Imp/RatifySpec.hs:708. ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/governance/GOV-54.json"
     },
     {
       "id": "GOV-55",
@@ -6867,7 +6872,8 @@
       "consequence": "interop mismatch with node-to-client consumers and with conformance vectors.",
       "testVector": "encode ConwayDRepIncorrectDeposit (Mismatch 1 2) in Conway and its Dijkstra counterpart and diff the CBOR.",
       "goldenData": "eras/dijkstra/impl/testlib/.../BinarySpec (era CBOR round-trips) ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/governance/GOV-55.json"
     },
     {
       "id": "GOV-56",
@@ -6923,7 +6929,8 @@
       "consequence": "proposals become spuriously ratifiable/unratifiable → divergence.",
       "testVector": "after enacting NewConstitution C, assert pRoots ^. grConstitutionL . prRootL == SJust (GovPurposeId C) and getLastEnactedConstitution == SJust (GovPurposeId C).",
       "goldenData": "eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Proposals.hs (forest property tests), .../Imp/GovSpec.hs:243-746 \"Proposals / Consistency\" ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/governance/GOV-57.json"
     },
     {
       "id": "GOV-58",
@@ -7229,9 +7236,9 @@
       "unverified": false,
       "catalogue": "catalogue/04-conway-governance.md#L2543",
       "severity": "INTEROP",
-      "verified": "NEW 2026-09-03, added from review gap analysis",
+      "verified": "CORRECTED 2026-09-03 — the check list omitted MalformedProposal and put the deposit check before the account-existence checks; both fixed against Rules/Gov.hs:483-566",
       "appliesTo": "Conway, Dijkstra",
-      "behaviour": "conwayGovTransition runs its checks in a fixed order, and the STS framework reports every failure that fires — but a harness comparing the *first* failure, or a short-circuiting implementation, must reproduce this order: 1. UnelectedCommitteeVoters, only from PV11 (Rules/Gov.hs:478-481); 2. all per-proposal checks, in processProposal order per proposal and in wire order across proposals (:483-566): bootstrap whitelist, ProposalCantFollow, deposit equality, return- and withdrawal-account existence, return-address network id, withdrawal-address network ids, guardrails hash, zero-withdrawal sum, ConflictingCommitteeUpdate, ExpirationEpochTooSmall, InvalidPrevGovActionId; 3. then, over the votes (:604-608): VotersDoNotExist → GovActionsDoNotExist → DisallowedVotesDuringBootstrap → VotingOnExpiredGovAction → DisallowedVoters. Proposals are therefore fully validated before any vote is looked at, even though a transaction may vote on a proposal it itself introduces (GOV-44).",
+      "behaviour": "conwayGovTransition runs its checks in a fixed order, and the STS framework reports every failure that fires — but a harness comparing the *first* failure, or a short-circuiting implementation, must reproduce this order: 1. UnelectedCommitteeVoters, only from PV11 (Rules/Gov.hs:478-481); 2. all per-proposal checks, in processProposal order per proposal and in wire order across proposals (:483-566): bootstrap whitelist, ProposalCantFollow, MalformedProposal (via actionWellFormed), return-account existence, withdrawal-account existence, deposit equality, return-address network id, withdrawal-address network ids, guardrails hash, zero-withdrawal sum, ConflictingCommitteeUpdate, ExpirationEpochTooSmall, InvalidPrevGovActionId. Two corrections to an earlier reading of this list, both confirmed against :483-566: MalformedProposal was missing entirely, and the deposit check runs *after* the two account-existence checks, not before them; 3. then, over the votes (:604-608): VotersDoNotExist → GovActionsDoNotExist → DisallowedVotesDuringBootstrap → VotingOnExpiredGovAction → DisallowedVoters. Proposals are therefore fully validated before any vote is looked at, even though a transaction may vote on a proposal it itself introduces (GOV-44).",
       "naiveTrap": "validating votes before proposals (which would report GovActionsDoNotExist for a same-transaction proposal that in fact fails a proposal check), or reordering the vote checks — e.g. reporting DisallowedVoters for a voter that does not exist, where the chain reports VotersDoNotExist.",
       "evidence": [
         {
@@ -7241,7 +7248,7 @@
         }
       ],
       "consequence": "interop divergence — a conformance harness comparing predicate-failure identity sees a different failure for the same transaction.",
-      "testVector": "one transaction that (a) votes as an unregistered DRep on (b) a non-existent GovActionId. Expected: VotersDoNotExist, and not GovActionsDoNotExist — the voter is never interned, so its vote does not reach the id check. Second vector: at PV9, a CommitteeVoter voting on a NewConstitution proposal → DisallowedVotesDuringBootstrap (checked before DisallowedVoters), even though the committee is also a disallowed voter there.",
+      "testVector": "one transaction that (a) votes as an unregistered DRep on (b) a non-existent GovActionId. Expected: VotersDoNotExist, and not GovActionsDoNotExist — the voter is never interned, so its vote does not reach the id check. Second vector: a StakePoolVoter voting on an expired TreasuryWithdrawals action → both VotingOnExpiredGovAction and DisallowedVoters fire, in that order, which pins their relative position. (An earlier draft used a CommitteeVoter on a NewConstitution at PV9 as the two-failure case; that does not work, because the committee is allowed to vote on NewConstitution — see GOV-12 — so only one check fires.)",
       "goldenData": ".../Imp/GovSpec.hs:801 \"non-existent gov-actions\" (GovActionsDoNotExist); :809, :823 (DisallowedVoters, GOV-63); :790 \"expired gov-actions\" (VotingOnExpiredGovAction, GOV-21). NONE combines two failing conditions in one transaction. ---",
       "status": "GROUND_TRUTH_PENDING",
       "vector": "vectors/governance/GOV-69.json"
@@ -7251,7 +7258,7 @@
       "domain": "governance",
       "title": "at PV9 the Plutus V3 script context omits the deposit and refund on stake reg/unreg certificates",
       "unverified": false,
-      "catalogue": "catalogue/04-conway-governance.md#L2586",
+      "catalogue": "catalogue/04-conway-governance.md#L2592",
       "severity": "VALIDITY",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "Conway PV9 vs PV≥10; permanent for the Conway era",
@@ -7499,7 +7506,8 @@
       "consequence": "node-to-client protocol divergence (not chain divergence).",
       "testVector": "supplied hash H1, expected hash H2, preimage bytes P, both hashes present (SJust): - Conway PV10 → 83 0d 81 5820<H1> 81 5820<H2> - Conway PV11 → 83 12 82 81 5820<H1> 81 5820<H2> 81 <P> - Alonzo PV6 → 82 04 82 81 5820<H1> 81 5820<H2> - Babbage PV8 → 82 01 82 04 82 81 5820<H1> 81 5820<H2> A missing hash is 80 in place of the 81 5820<…>.",
       "goldenData": "NONE.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/scripts/SCR-07.json"
     },
     {
       "id": "SCR-08",
@@ -7565,7 +7573,8 @@
       "consequence": "wrong script integrity hash and wrong ExUnits accounting → chain divergence.",
       "testVector": "mainnet Alonzo genesis PlutusV1 map → 166-element list beginning [197209, 0, 1, 1, 396231, 621, 0, 1, 150000, 1000, 0, 1, …] (addInteger cpu intercept/slope, addInteger mem intercept/slope, appendByteString cpu intercept/slope, …). Ground truth: costModelFromMap PlutusV1 <map> then getCostModelParams. The *discriminating* vector is beyond the prefix: with plutus 1.67.0.0, V1 position 167 must be serialiseData-cpu-arguments-intercept and V2 position 176 must be integerToByteString-cpu-arguments-c0. Sorting by name puts something else there. Pin the Plutus version in any such vector — see the note at the top of this file.",
       "goldenData": "cardano-ledger/eras/alonzo/test-suite/golden/mainnet-alonzo-genesis.json; positional arrays in cardano-node/cardano-testnet/test/cardano-testnet-test/files/golden/queries/protocolParametersFileOut.json (166/175/251 elements for V1/V2/V3). Note: that node file is a *testnet* parameter dump — its V1 list begins 205665, not the mainnet-genesis 197209 — so use it for lengths and ordering, never as a mainnet value oracle.",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/scripts/SCR-09.json"
     },
     {
       "id": "SCR-10",
@@ -7599,7 +7608,8 @@
       "consequence": "pparams-update rejected/accepted differently → chain divergence at the epoch boundary.",
       "testVector": "assumes plutus-ledger-api 1.67.0.0. {0: [1,2,3]} as costModels in a PParamsUpdate. At decoder version 8 → decode failure \"CostModels\". At decoder version 9 → costModelsValid = {PlutusV1: [1,2,3]}, costModelsUnknown = {}; and getLanguageView for V1 then yields params = 459f010203ff. Under plutus 1.19.0.0 the decoder-version-9 case instead fails with \"CostModel construction failure: CMTooFewParamsError …\".",
       "goldenData": "eras/alonzo/impl/testlib/.../CostModelsSpec.hs (property tests).",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/scripts/SCR-10.json"
     },
     {
       "id": "SCR-11",
@@ -7626,7 +7636,8 @@
       "consequence": "divergent language view after a \"new builtin\" pparams update.",
       "testVector": "PlutusV2 with 176 params → costModelsValid contains all 176; getLanguageView pp PlutusV2 emits 98 B0 <176 ints>, not 98 AF <175 ints> (98 B0 = 176, 98 AF = 175, 98 FB = 251 are the correct 1-byte-length array headers).",
       "goldenData": "NONE.",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/scripts/SCR-11.json"
     },
     {
       "id": "SCR-12",
@@ -7648,7 +7659,8 @@
       "consequence": "divergent protocol parameters after a hard fork that introduces a new Plutus version.",
       "testVector": "old = {0: [..166..], 9: [7,7]}; update = {9: [1,2]} where 9 is not a known language → result unknown = {9: [1,2]}. If 9 later becomes PlutusV…, the update makes it valid and the unknown entry disappears.",
       "goldenData": "eras/alonzo/impl/testlib/.../CostModelsSpec.hs:91-110.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/scripts/SCR-12.json"
     },
     {
       "id": "SCR-13",
@@ -8925,7 +8937,8 @@
       "consequence": "a transaction — and therefore a block — accepted that the reference node rejects: chain divergence.",
       "testVector": "Conway (decoder version 9) witness sets, each of which must fail to decode: - a1 05 a0 → \"Expected redeemers map to be non-empty\" - a1 04 80 and a1 04 d9010280 → non-empty-list failure - a1 03 80 → \"Empty list of scripts is not allowed\" - a1 01 80 → non-empty-list failure The same four at decoder version 8 (Babbage) all decode successfully, to empty collections.",
       "goldenData": "NONE.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/scripts/SCR-53.json"
     },
     {
       "id": "SCR-54",
@@ -8952,7 +8965,8 @@
       "consequence": "divergent totExUnits (hence divergent minimum fee and block ExUnits total), divergent redeemer contents handed to the script, or a transaction rejected that the node accepts.",
       "testVector": "Conway PV9, a 2-entry CBOR map with the same key: a2 820000 82 d87980 82 01 01 820000 82 d87981 82 02 02. Must decode. The resulting Redeemers has exactly one entry, Spending 0 ↦ (d87981, ExUnits {mem = 2, steps = 2}) — the second. totExUnits is {mem 2, steps 2}, not {mem 3, steps 3}. The script integrity preimage is the full 25-byte two-entry wire encoding, not a re-encoded single entry.",
       "goldenData": "NONE.",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/scripts/SCR-54.json"
     },
     {
       "id": "SCR-55",
@@ -8980,7 +8994,8 @@
       "consequence": "transactions accepted or rejected differently across PV9 and PV12 boundaries; or a wrong script integrity hash for a transaction carrying a duplicated datum.",
       "testVector": "d9010282 d87980 d87980 (tagged set, same datum twice): - decoder version 8 → fails (the 258 tag is not allowed) - decoder version 9–11 → decodes to a 1-element TxDats - decoder version 12 → fails (duplicate) 82 d87980 d87980 (untagged) → decodes at versions 8 and 9–11, fails at 12. d9010281 d8799f80ff and 81 d8799f80ff both decode at 9–11 and produce different script integrity hashes (SCR-04 rows 3 and 4).",
       "goldenData": "NONE.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/scripts/SCR-55.json"
     },
     {
       "id": "SCR-56",
@@ -9008,7 +9023,8 @@
       "consequence": "a block accepted or rejected differently at the maxRefScriptSizePerBlock boundary. The specific \"references an already-spent input\" case is invalid in LEDGERS anyway, so there the divergence is only in *which* predicate failure is reported — but the accumulator rule affects every block's total, not only that case. SCR-41 states the per-transaction half of this rule.",
       "testVector": "a PV11 Conway block of two transactions. Tx A spends i, where utxo[i] carries a 1000-byte reference script. Tx B has referenceInputs = {i}. The block total is 2000, not 1000: i is still present in accUtxo when tx B is measured. Second case: tx A creates an output carrying a 1000-byte reference script and *also* names it in its own referenceInputs — it contributes 0 to tx A's own measurement.",
       "goldenData": "NONE.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/scripts/SCR-56.json"
     },
     {
       "id": "SCR-57",
@@ -9035,7 +9051,8 @@
       "consequence": "a transaction wrongly rejected in phase 1 (no collateral taken) or wrongly failing phase 2 (collateral forfeited) — different UTxO outcomes for the same transaction.",
       "testVector": "a transaction with redeemers and invalidHereafter = s, where s lies past the supplied EpochInfo's horizon but inside unsafeLinearExtendEpochInfo slotNo's: phase 1 must pass, and the V1/V2/V3 context translation must still be attempted with the unextended info. The same transaction with the redeemer map removed must skip the phase-1 check altogether.",
       "goldenData": "NONE.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/scripts/SCR-57.json"
     },
     {
       "id": "SCR-58",
@@ -9068,7 +9085,8 @@
       "consequence": "valid transactions rejected; or, for an implementation that normalises to definite length before hashing, a wrong script integrity hash.",
       "testVector": "pre-PV9 list-form redeemer entry 9f 00 00 d87980 82 1903e8 1907d0 ff decodes to the same value as 84 00 00 d87980 82 1903e8 1907d0, and 9f 1903e8 1907d0 ff decodes to the same ExUnits as 82 1903e8 1907d0 — at every protocol version, PV12 included. The two forms of the same transaction hash differently (SCR-05).",
       "goldenData": "NONE.",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/scripts/SCR-58.json"
     },
     {
       "id": "SCR-59",
@@ -9125,7 +9143,8 @@
       "consequence": "a protocol-parameter update decoded where the reference node fails, or the reverse → divergent protocol parameters at the epoch boundary.",
       "testVector": "pin the Plutus version (see the note at the top of this file). - {0: [1,2,3]} at decoder version 9 → decodes under plutus 1.67.0.0 (CMTooFewParamsWarn, padded with maxBound); fails under plutus 1.19.0.0 with \"CostModel construction failure: CMTooFewParamsError …\". - {9: [1,2]} — 9 is not a known language — decodes under both, into costModelsUnknown = {9: [1,2]}, with no Plutus call at all. - {0: [1,2,3], 9: [1,2]} under plutus 1.19.0.0 → the whole value fails to decode; the unknown entry does not survive.",
       "goldenData": "eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Binary/CostModelsSpec.hs.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/scripts/SCR-60.json"
     },
     {
       "id": "SCR-61",
@@ -9148,7 +9167,8 @@
       "consequence": "a wrong \"languages used\" set → wrong script integrity hash → chain divergence; or scripts resolved that the transaction never witnessed.",
       "testVector": "a Conway block of two transactions. Tx A witnesses a PlutusV2 script s and spends an input locked by hash(s). Tx B spends a *different* input locked by the same hash(s) but supplies no script and holds no reference input carrying it. Tx B must fail with MissingScriptWitnessesUTXOW, and tx B's language set must be empty — its script integrity hash is over empty langviews a0 — even though s sits in the block-level cache.",
       "goldenData": "NONE.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/scripts/SCR-61.json"
     },
     {
       "id": "SCR-62",
@@ -9186,7 +9206,8 @@
       "consequence": "node-to-client protocol divergence — a client decodes the wrong failure or none at all. Not chain divergence.",
       "testVector": "the same ExtraRedeemers failure is tag 7 in AlonzoUtxowPredFailure, tag 7 nested under tag 1 in BabbageUtxowPredFailure ([1, [7, …]]), and tag 15 at the top level in ConwayUtxowPredFailure. The same MissingScriptWitnessesUTXOW is a Shelley failure reached through *two* wrappers in Babbage — [1, [0, [2, …]]], because its Shelley tag is 2 — and a top-level tag 3 in Conway.",
       "goldenData": "NONE. --- Every path below was confirmed to exist. Sizes are exact bytes as of the reviewed commit. | Artefact | Path | Contents | |---|---|---| | TxInfo translation goldens | cardano-ledger/eras/alonzo/impl/golden/translations.cbor (2 858 748 B) | 100 × [ProtVer, Language, UTxO, Tx, PlutusPurpose AsIx, VersionedTxInfo]; V1 only. See the appendix for the byte format | | \" | cardano-ledger/eras/babbage/impl/golden/translations.cbor (3 819 818 B) | same shape; V1 ×47 + V2 ×53 | | \" | cardano-ledger/eras/conway/impl/golden/translations.cbor (5 853 264 B) | same shape; V1 ×40 + V2 ×34 + V3 ×26 | | \" — UNUSABLE | cardano-ledger/eras/dijkstra/impl/golden/translations.cbor (5 729 755 B) | stale 5-field copy of the pre-2026 Conway corpus; no TranslatableGen DijkstraEra, no reader, no gen-golden. Do not use (SCR-18) | | Format / decoder | cardano-ledger/eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Translation/TranslationInstance.hs | Codec.Serialise instances for every Plutus type | | Regeneration | cabal run cardano-ledger-{alonzo,babbage,conway}:gen-golden | see eras/*/impl/test/GenerateGoldenFileMain.hs; gen-golden exists for those three eras only | | Whole-tx goldens | cardano-ledger/eras/{alonzo,babbage,conway,dijkstra}/impl/golden/tx.cbor (2 276 / 2 982 / 6 947 / 15 134 B) | script integrity hash field exercised; contents not yet inspected | | Alonzo genesis cost models | cardano-ledger/eras/alonzo/test-suite/golden/mainnet-alonzo-genesis.json (10 405 B) | PlutusV1 (166) + PlutusV2 (175), map form with legacy names | | \" | cardano-node/configuration/cardano/mainnet-alonzo-genesis.json (9 459 B) | PlutusV1 only — its V1 map is byte-identical to the ledger copy's, so either works for the SCR-02/SCR-04 vectors | | Positional cost-model arrays | cardano-node/cardano-testnet/test/cardano-testnet-test/files/golden/queries/protocolParametersFileOut.json (12 081 B) | V1 166, V2 175, V3 251 as lists — testnet values (V1 starts 205665), not a mainnet oracle | | LangDepView canonicity property | cardano-ledger/eras/alonzo/impl/test/Test/Cardano/Ledger/Alonzo/Binary/CanonicalSpec.hs | prints base16 of encodeLangViews; use as an oracle | | Cost model decode/length props | cardano-ledger/eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Binary/CostModelsSpec.hs | too-few / too-many / unknown-language behaviour | | Validity-interval + cert deposit | cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/TxInfoSpec.hs | exact expected POSIXTimeRange, PV9 vs PV10 deposits | | Predicate-failure JSON | cardano-ledger/eras/alonzo/test-suite/golden/{IsValid,TagMismatchDescription,FailureDescription,ValidityInterval}.json | phase-2 failure shapes | --- Not a finding — reference material for anyone reaching for the TxInfo golden files. Established by the adversarial review of 2026-09-03; every statement below was read out of the files themselves or the generator that writes them. Producer: generateGoldenFile (eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Translation/Golden.hs:42-46) = serialize (eraProtVerHigh @era) (translationInstances @era 100 100000), where translationInstances size seed = runGen seed 30 $ vectorOf size genTranslationInstance (…/Translation/TranslatableGen.hs:63-69). Consumer / oracle: assertTranslationResultsMatchGolden (Golden.hs:56-72), driven by eras/{babbage,conway}/impl/test/Test/Cardano/Ledger/{Babbage,Conway}/GoldenTranslation.hs. Serialisation version is eraProtVerHigh — Alonzo 6, Babbage 8, Conway 11 (libs/cardano-ledger-core/internal/Cardano/Ledger/Internal/Definition/Era.hs:115-127). Every field must be decoded with that era's decoder *at that version*: deserializeTranslationInstances = decodeFull (eraProtVerHigh @era) (TranslationInstance.hs:230-239). This matters — at version 11 the Conway file's transactions use PV9+ wire forms (redeemer maps, 258 set tags) that a version-8 decoder would reject. Top level: an indefinite-length CBOR array (9f … ff) of exactly 100 records. Each record is a 6-element array 86 (TranslationInstance.hs:203-210, :220-228): | # | Field | Encoding | Observed in the files | |---|---|---|---| | 0 | ProtVer | 82 <major> <minor> | majors within the era (Alonzo 5–6, Babbage 7–8, Conway 9–11); minors arbitrary 0–30 | | 1 | SupportedLanguage | the Language enum as a uint (Plutus/Context.hs:374-375, Plutus/Language.hs:350-351) | Alonzo 0 ×100; Babbage 0 ×47, 1 ×53; Conway 0 ×40, 1 ×34, 2 ×26 | | 2 | UTxO | CBOR map TxIn → TxOut in the era's encoding | both definite (b4) and indefinite (bf) map headers occur | | 3 | Tx TopTx era | the era's 4-element tx [body, wits, isValid, auxData] | bodies have 11–14 keys; Conway bodies carry d90102 set tags | | 4 | PlutusPurpose AsIx | 82 <tag> <ix> (0 Spending … 3 Withdrawing; Conway adds 4 Voting, 5 Proposing) | e.g. 82 02 197549 | | 5 | VersionedTxInfo | cborg generic Serialise, *not* the ledger encoding (TranslationInstance.hs:70-194) | see below | Field 5 is the expected answer: the corpus stores it, the reader does not recompute it. Codec.Serialise's generic derivation, which is a different encoding scheme from the ledger's. The rules a consumer must implement — all observed in the first record of the Alonzo file: - every constructor value is an array [ctorIndex, field…] — sum types, single-constructor records and newtypes alike. TxId is 82 00 5820<32 bytes>; TxOutRef is 83 00 <TxId> <uint ix>; TxInInfo is 83 00 <TxOutRef> <TxOut>. - outer VersionedTxInfo tag: 0 = TxInfoPV1, 1 = TxInfoPV2, 2 = TxInfoPV3, 3 = TxInfoPV4. A PV1.TxInfo therefore appears as 8b 00 <10 fields>. - lists are indefinite (9f … ff). - Maybe is 80 (Nothing) or 81 <x> (Just). - AssocMap / PV3.Map is [0, <indefinite list of [k, v]>], so a Value is [0, [0, 9f [k, [0, 9f [tok, n] ff]] … ff]]. - BuiltinByteString is a CBOR byte string; Integer is a CBOR int or bignum; POSIXTime and friends are [0, int]. TranslatableGen.hs:120-124 fixes epochInfo = fixedEpochInfo (EpochSize 100) (mkSlotLength 1) and systemStart = posixSecondsToUTCTime 1684445839000. The argument is seconds, not milliseconds — the neighbouring comment \"18/05/2023\" suggests milliseconds were intended — so for these files POSIXTime(slot) = (1684445839000 + slot) * 1000 ltiMemoizedSubTransactions = mempty. The expected value is toPlutusTxInfoForPurpose slang lti (hoistPlutusPurpose toAsPurpose purpose) (TranslatableGen.hs:113-118); in Alonzo–Conway the purpose argument is ignored (Right $ \\_ -> Right txInfo), so field 4 does not affect field 5 in these three files. mkPlutusTxInfo calls error on a translation failure (TranslatableGen.hs:116-118), so every one of the 100 records is a successful translation. The corpus contains no negative cases: no ReferenceInputsNotSupported, no Byron-address failures, no RedeemerPointerPointsToNothing. Everything in SCR-19, SCR-20, SCR-21, SCR-29 and SCR-30 that describes a *failure* must be tested separately — these files cannot cover it. Regeneration: cabal run cardano-ledger-{alonzo,babbage,conway}:gen-golden from the repo root (eras/*/impl/test/GenerateGoldenFileMain.hs). 5 729 755 bytes of stale data. Records are 5-element arrays (85) — the VersionedTxInfo field is missing — ProtVer majors run 0–11 (outside Dijkstra's range) and languages are V1/V2/V3 only. It was generated on 2025-07-11 (b4980a4d6d) in the pre-2026 Conway format and was never regenerated when the sixth field was introduced (13627aba75, 2026-03-08). There is no TranslatableGen DijkstraEra (instances exist for Alonzo, Babbage and Conway only), no Dijkstra gen-golden executable, and no Dijkstra golden-translation test. deserializeTranslationInstances cannot read the file at all. See SCR-18. mainnet-alonzo-genesis.json (either copy — see the artefact table) is the ground truth for the SCR-02 and SCR-04 hashes. Both were recomputed exactly: the V1 params byte string is 472 bytes, 5901d5 9f 1a00030259 00 01 01 1a00060bc7 … ending … 1a00330da7 01 01 ff; encodeLangViews {PlutusV1} is 475 bytes; and the three hashes 06cdc7fb…ad736, e7a07cfc…adb1 and 6c5f384a…7347 all match the values quoted in those findings.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/scripts/SCR-62.json"
     },
     {
       "id": "UTX-01",
@@ -9520,7 +9541,8 @@
       "consequence": "not a replay hazard in either direction — no mainnet Mary block contains a dust-token output, so both forms replay history identically. The divergence is observable only against the current Haskell node on a synthetic transaction, i.e. in differential testing and in ApplyTxError reporting.",
       "testVector": "Mary tx producing TxOut addr (MaryValue (Coin 1) {policy.tok: 1}) with minUTxOValue = 1_000_000. Expected against the current Haskell source: accept (no OutputTooSmallUTxO). A node built before 3c1740839c — i.e. the one that validated mainnet's Mary era — rejects it with OutputTooSmallUTxO; encode both expectations in the harness and select on which behaviour is under test. The ada-only boundary case TxOut addr (MaryValue (Coin 999999) mempty) → reject in both. The same first tx in Alonzo → reject. Ground truth: run the Allegra UTXO rule for MaryEra in GHCi.",
       "goldenData": "NONE for the Mary escape case; eras/shelley-ma/test-suite/test/Test/Cardano/Ledger/Mary/Examples/MultiAssets.hs:653-658 is the only test file naming OutputTooBigUTxO and covers only that failure.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/utxo/UTX-13.json"
     },
     {
       "id": "UTX-14",
@@ -9548,7 +9570,8 @@
       "consequence": "a Byron output wrongly rejected/accepted → chain divergence.",
       "testVector": "output to a Byron address with a 64-byte HD payload and no unknown attributes → accept in every era (the boundary is > 64). 65-byte payload → reject, with the failure named per era: * Shelley: OutputBootAddrAttrsTooBig [txOut] (tag 10); * Allegra/Mary: OutputTooBigUTxO [txOut] (tag 12); * Alonzo: OutputTooBigUTxO [(0, 0, txOut)] (tag 12); * Babbage: the same value, wrapped — AlonzoInBabbageUtxoPredFailure (OutputTooBigUTxO [(0, 0, txOut)]), outer tag 1, inner tag 12; * Conway: OutputTooBigUTxO [(0, 0, txOut)] (tag 11); * Dijkstra: OutputTooBigUTxO [(0, 0, txOut)] (tag 10). On testnet the address also carries a network-magic attribute — it must not count. From Babbage on, run the same vector against the collateral return as well.",
       "goldenData": "NONE — repo-wide grep finds no test asserting either the predicate or the remap (see UTX-71).",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/utxo/UTX-14.json"
     },
     {
       "id": "UTX-15",
@@ -9576,7 +9599,8 @@
       "consequence": "fee and size boundaries shift by a byte or two → chain divergence for txs at the boundary.",
       "testVector": "build an Alonzo tx whose wire size is exactly maxTxSize + 1 but whose 3-element size is maxTxSize → accept. Ground truth: tx ^. sizeTxF in GHCi.",
       "goldenData": "eras/alonzo/test-suite/test/Test/Cardano/Ledger/Alonzo/Golden.hs:232 (\"golden tests - minimum fee calculation\"); no MaxTxSizeUTxO test exists.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/utxo/UTX-15.json"
     },
     {
       "id": "UTX-16",
@@ -9632,7 +9656,8 @@
       "consequence": "not a replay hazard — both behaviours replay every historical block. The difference is observable only against the current Haskell node on a synthetic Alonzo-era chain, i.e. in differential testing.",
       "testVector": "Alonzo tx with maxCollateralInputs = 3 and 4 collateral inputs (all key-locked, ada-only, sufficient) → accept against the current source; a node built before 546b83dd5f — the one that validated mainnet's Alonzo era — rejects it. The identical Babbage tx → reject with TooManyCollateralInputs (Mismatch {mismatchSupplied = 4, mismatchExpected = 3}). Note the count is Set.size over collateralInputsTxBodyL (Alonzo/Rules/Utxo.hs:495), so duplicate TxIns collapse.",
       "goldenData": "NONE — no test in the repo asserts TooManyCollateralInputs (see UTX-73).",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/utxo/UTX-17.json"
     },
     {
       "id": "UTX-18",
@@ -9688,7 +9713,8 @@
       "consequence": "chain divergence at the collateral boundary.",
       "testVector": "collateralPercentage = 150, fee = 2, collateral balance 3 → 300 >= 300 → accept (exact boundary). Balance 2 → reject with InsufficientCollateral (DeltaCoin 2) (Coin 3).",
       "goldenData": "eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Imp/UtxoSpec.hs:92-117; eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Binary/Regression.hs:126-136 (the DeltaCoin may be negative and must round-trip through CBOR).",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/utxo/UTX-19.json"
     },
     {
       "id": "UTX-20",
@@ -9761,7 +9787,8 @@
       "consequence": "chain divergence at the pv 8→9 and pv 10→11 boundaries.",
       "testVector": "Babbage tx with inputs = referenceInputs = {i} → accept. Same tx at Conway pv 9 → reject with BabbageNonDisjointRefInputs [i]. Same tx at Conway pv 11 → accept in UTXO, but a PlutusV2/V3 script in the tx → CollectErrors [BadTranslation ReferenceInputsNotDisjointFromInputs].",
       "goldenData": "eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/UtxosSpec.hs:107-129 — two branches, gated whenMajorVersionAtMost @10 and whenMajorVersionAtLeast @11.",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/utxo/UTX-22.json"
     },
     {
       "id": "UTX-23",
@@ -10157,7 +10184,8 @@
       "consequence": "ApplyTxError decoding failures on clients.",
       "testVector": "Conway tx with a wrong scriptIntegrityHash, run at pv 10 and pv 11.",
       "goldenData": "eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/UtxowSpec.hs:57-97 — the pre-11 case at :57 is a plain it; the pv ≥ 11 case at :74 is disableInConformanceIt, i.e. excluded from the conformance run.",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/utxo/UTX-38.json"
     },
     {
       "id": "UTX-39",
@@ -10231,7 +10259,8 @@
       "consequence": "chain divergence.",
       "testVector": "registered account with balance Coin 0. Withdrawal Coin 0 → accept (and it contributes 0 to consumed). Balance Coin 10: withdrawal Coin 10 → accept; Coin 11 → ShelleyIncompleteWithdrawals {acct → Mismatch 11 10}; Coin 0 → ShelleyIncompleteWithdrawals {acct → Mismatch 0 10}. Unregistered account, any amount → ShelleyWithdrawalsMissingAccounts. Those constructor names hold for Shelley–Babbage (eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:537). Conway pv 9–10 reports every one of these cases from the CERTS base case as a single WithdrawalsNotInRewardsCERTS (Withdrawals {acct → suppliedAmount}) — no Mismatch, so the expected balance is not reported (Conway/Rules/Certs.hs:238-245). Conway pv 11 splits them again into ConwayIncompleteWithdrawals {acct → Mismatch …} and ConwayWithdrawalsMissingAccounts.",
       "goldenData": "eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:514-540; eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/CertsSpec.hs:100-149, which branches on exactly this version split at :123-131.",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/utxo/UTX-41.json"
     },
     {
       "id": "UTX-42",

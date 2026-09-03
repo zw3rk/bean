@@ -1,0 +1,104 @@
+{
+  "id": "UTX-38",
+  "title": "PPViewHashesDontMatch becomes ScriptIntegrityHashMismatch at Conway pv 11",
+  "domain": "utxo",
+  "severity": "INTEROP",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [5, 6, 7, 8, 9, 10, 11, 12],
+    "constructorChangesAt": 11
+  },
+  "behaviour": {
+    "predicateUnchanged": "the supplied scriptIntegrityHash must equal the one recomputed from the redeemers, datums and the cost models of the languages used — including the case where both are SNothing, which passes",
+    "constructorGate": "if pvMajor (pp ^. ppProtocolVersionL) < natVersion @11 then PPViewHashesDontMatch mismatch else ScriptIntegrityHashMismatch mismatch expectedScriptIntegrity",
+    "extraPayload": "the pv-11 constructor carries a second field, the ORIGINAL BYTES of the reconstructed ScriptIntegrity, as a StrictMaybe — for debugging",
+    "cborTags": "13 (PPViewHashesDontMatch) versus 18 (ScriptIntegrityHashMismatch) in ConwayUtxowPredFailure",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxow.hs:294-298"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/UtxowSpec.hs:57 (`it \"Fails with PPViewHashesDontMatch before PV 11\" . whenMajorVersionAtMost @10`, asserting `injectFailure . PPViewHashesDontMatch` at :66) and :74 (`disableInConformanceIt \"Fails with PPViewHashesDontMatchInformative after PV 11\"`, asserting `injectFailure $ ScriptIntegrityHashMismatch mismatch (SJust $ originalBytes scriptIntegrity)` at :97). The Alonzo-era shape is separately pinned at cardano-ledger/eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Imp/UtxowSpec/Invalid.hs:109-121.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"PPViewHashesDontMatch\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "Both branches exist and both were read. Note the pv >= 11 branch is a disableInConformanceIt, so it is EXCLUDED from the conformance run — the test asserts the behaviour but the conformance harness does not check it, which makes it exactly the kind of thing a reimplementation should pin itself."
+  },
+  "cases": [
+    {
+      "name": "wrong-hash-at-pv10-reports-PPViewHashesDontMatch",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "tx": {
+          "scriptIntegrityHash": "SJust badHash",
+          "redeemers": "one, for a PlutusV3-locked input",
+          "datums": "one",
+          "note": "goodHash is the hash the ledger recomputes"
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "PPViewHashesDontMatch",
+        "value": "PPViewHashesDontMatch (Mismatch {mismatchSupplied = SJust badHash, mismatchExpected = SJust goodHash})",
+        "cborTag": 13
+      },
+      "discriminates": "The baseline, and it pins the Mismatch orientation and the StrictMaybe wrapper on BOTH sides — the supplied side is the body's field, which is itself optional, so the failure carries `SJust badHash` and not a bare hash."
+    },
+    {
+      "name": "the-identical-transaction-at-pv11-reports-a-different-constructor",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 11,
+        "tx": "byte-for-byte the transaction of case 1"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "ScriptIntegrityHashMismatch",
+        "value": "ScriptIntegrityHashMismatch (Mismatch {mismatchSupplied = SJust badHash, mismatchExpected = SJust goodHash}) (SJust <originalBytes of the reconstructed ScriptIntegrity>)",
+        "cborTag": 18
+      },
+      "discriminates": "THE decisive case. Same era, same rule, same predicate, same transaction — one protocol major apart, and the ApplyTxError changes both its constructor and its arity. An implementation that emits one constructor for all versions sends CBOR tag 13 where the node sends 18 (or vice versa), and cardano-cli fails to decode the reason on one side of the boundary. The second field is not optional to get right either: it is the ORIGINAL BYTES of the reconstructed ScriptIntegrity, so it can only be produced by an implementation that keeps the reconstructed structure around rather than only its hash."
+    },
+    {
+      "name": "the-predicate-itself-did-not-move",
+      "given": {
+        "era": "conway",
+        "protocolVersions": [10, 11],
+        "tx": "the same transaction with the CORRECT scriptIntegrityHash"
+      },
+      "expect": { "verdict": "accept at both protocol versions", "failures": [] },
+      "discriminates": "The control. Only the reporting is version-gated; the hash computation, the set of languages folded into it and the cost-model selection are identical. An implementation that reads 'something changed at pv 11' and also changes what goes into the hash produces a different goodHash and rejects every script transaction at pv 11."
+    },
+    {
+      "name": "both-sides-absent-passes-at-every-version",
+      "given": {
+        "era": "conway",
+        "protocolVersions": [9, 10, 11],
+        "tx": {
+          "scriptIntegrityHash": "SNothing",
+          "redeemers": "empty",
+          "datums": "empty",
+          "scripts": "no Plutus scripts needed"
+        }
+      },
+      "expect": { "verdict": "accept at 9, 10 and 11", "failures": [] },
+      "discriminates": "The SNothing == SNothing case is a pass, not a skip and not a failure. An implementation that requires the field whenever any script is present, or that computes a hash of the empty structure and compares it against SNothing, rejects the ordinary payment transaction. Because the comparison is on the StrictMaybe and not on the hash, an implementation using a nullable hash with a zero default gets `hash(empty) /= null` and fails here at every version."
+    },
+    {
+      "name": "alonzo-and-babbage-use-the-pre-11-constructor-under-their-own-failure-type",
+      "given": {
+        "eras": ["alonzo", "babbage"],
+        "protocolVersions": [5, 6, 7, 8],
+        "tx": "the transaction of case 1, with a PlutusV1 script"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "PPViewHashesDontMatch",
+        "value": "PPViewHashesDontMatch (Mismatch {mismatchSupplied = SJust badHash, mismatchExpected = SJust goodHash})",
+        "note": "Alonzo's own AlonzoUtxowPredFailure; Babbage's UTXOW type inherits it"
+      },
+      "discriminates": "Closes the version axis downward: the gate is `pvMajor < 11`, so every protocol version from 5 to 10 takes the same branch even though it spans three eras and two failure types. An implementation that ties the constructor choice to the ERA rather than to pvMajor gets Conway pv 9 and 10 wrong."
+    }
+  ],
+  "status": "VERIFIED"
+}

@@ -1,0 +1,121 @@
+{
+  "id": "SCR-54",
+  "title": "Duplicate redeemer keys collapse, last one wins — and the hashed bytes keep both",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "Every protocol version and both encodings. Unchanged at PV12, which rejects the LIST encoding of redeemers, not duplicate keys. Redeemers are the outlier: TxDats rejects duplicates from PV12 (SCR-55) and the witness script maps reject them from PV9 (decodeMapLikeEnforceNoDuplicates)."
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:570-583 — decodeRedeemersWith … (RedeemersRaw . Map.fromList . NE.toList); the map branch accumulates with (:) and reverses, so Map.fromList sees wire order and retains the LAST occurrence of a repeated key. No duplicate check exists on either branch.",
+    "command": "python3 conformance/tools/cbor_inspect.py --hex a282000082d8798082010182000082d87a80820202 --depth 4 && python3 conformance/tools/blake2b.py --raw 256 a282000082d8798082010182000082d87a80820202a10183010203",
+    "verifiedAt": "2026-09-03",
+    "note": "The wire bytes were checked as well-formed CBOR with the structural inspector (21 bytes, a definite map of 2 with two identical keys) and both digests recomputed here. CAVEAT on the catalogue text: its SCR-54 example writes the second datum as `d87981`, which is a truncated CBOR item (tag 121 followed by an array-of-1 header with no element), and states a 25-byte length for a byte string that is 21 bytes long. The second datum is written here as `d87a80` (Constr 1 []), the well-formed Plutus Data value that plays the same role. The BEHAVIOUR the finding states is unaffected."
+  },
+  "cases": [
+    {
+      "name": "two-entries-with-the-same-key-decode-to-one",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 9,
+        "redeemersWireBytes": "a282000082d8798082010182000082d87a80820202",
+        "wireLength": 21,
+        "decomposed": "a2 | 820000 -> 82 d87980 820101 | 820000 -> 82 d87a80 820202  (the key [Spending, 0] appears twice)"
+      },
+      "expect": {
+        "decodes": true,
+        "entryCount": 1,
+        "entry": {
+          "key": "Spending 0",
+          "data": "d87a80",
+          "exUnits": {
+            "mem": 2,
+            "steps": 2
+          }
+        },
+        "totExUnits": {
+          "mem": 2,
+          "steps": 2
+        },
+        "ifFirstOccurrenceWereKept": {
+          "data": "d87980",
+          "exUnits": {
+            "mem": 1,
+            "steps": 1
+          }
+        },
+        "ifSummed": {
+          "mem": 3,
+          "steps": 3
+        }
+      },
+      "discriminates": "Three wrong implementations at once. (a) Rejecting duplicate CBOR map keys as malformed — the node accepts them, so a valid transaction is refused. (b) Keeping the FIRST occurrence, which is the other natural choice and what a `putIfAbsent`-style insert gives. (c) Merging or summing the ExUnits. The declared budgets feed txscriptfee and the block ExUnits total, so (b) and (c) diverge on minimum fee and on block validity."
+    },
+    {
+      "name": "the-script-integrity-hash-covers-both-entries",
+      "given": {
+        "era": "conway",
+        "redeemersWireBytes": "a282000082d8798082010182000082d87a80820202",
+        "datums": "none",
+        "languagesUsed": [
+          "PlutusV2"
+        ],
+        "langViewsBytes": "a10183010203"
+      },
+      "expect": {
+        "preimage": "a282000082d8798082010182000082d87a80820202a10183010203",
+        "preimageLength": 27,
+        "blake2b256": "04d478dcadaf96f455f95c55c20544611668352be1505c9c6099978350bfd133",
+        "ifReEncodedFromTheParsedMap": {
+          "preimage": "a182000082d87a80820202a10183010203",
+          "blake2b256": "645357ed5247bca49b807b96b8a995592a0b698c28f09fa6721e78e8ca70d020"
+        }
+      },
+      "discriminates": "The pointed end of SCR-05 applied to duplicates. The ledger MODEL holds one entry while the MemoBytes hold both, so the preimage is 21 bytes of redeemers, not 11. An implementation that re-serialises the parsed map computes the second digest and rejects a transaction the network accepts. This is the case where 'just re-encode, it is canonical anyway' is most obviously fatal, because no encoder can emit a duplicate key."
+    },
+    {
+      "name": "duplicates-are-legal-in-the-list-form-too",
+      "given": {
+        "era": "babbage",
+        "protocolVersion": 8,
+        "encoding": "the pre-PV9 list form of redeemers",
+        "duplicateKeys": true
+      },
+      "expect": {
+        "decodes": true,
+        "rule": "same Map.fromList, last occurrence wins"
+      },
+      "discriminates": "Both branches funnel into the same Map.fromList. An implementation that adds a duplicate check only to the newer map decoder still diverges on Alonzo/Babbage history."
+    },
+    {
+      "name": "contrast-scripts-and-datums-do-reject-duplicates",
+      "given": {
+        "comparison": "witness script keys 1/3/6/7 at decoder version >= 9; TxDats at decoder version >= 12"
+      },
+      "expect": {
+        "scripts": "decodeMapLikeEnforceNoDuplicates — duplicate script is a decode failure from version 9",
+        "txDats": "noDuplicateNonEmptySetAsMapDecoderAnn — duplicate datum is a decode failure from version 12, and collapses silently before that",
+        "redeemers": "never a failure, at any version"
+      },
+      "discriminates": "Pins that the three collections have three different duplicate policies. An implementation that unifies them — the obvious refactor — is wrong for at least two of the three whichever policy it picks."
+    }
+  ],
+  "status": "VERIFIED"
+}

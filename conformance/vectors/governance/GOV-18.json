@@ -5,9 +5,14 @@
   "severity": "CONSENSUS-CRITICAL",
   "kind": "predicate",
   "appliesTo": {
-    "eras": ["conway"],
-    "protocolVersions": [9],
-    "note": "PV9 only. At PV>=10 the configured `ppDRepVotingThresholds` are used."
+    "eras": [
+      "conway"
+    ],
+    "protocolVersions": [
+      9,
+      10
+    ],
+    "note": "PV9 only. At PV>=10 the configured `ppDRepVotingThresholds` are used. The threshold substitution happens only at PV9; PV10 is listed so the runner also executes the contrast case."
   },
   "formula": {
     "definition": "votingDRepThresholdInternal binds `thresholds | hardforkConwayBootstrapPhase (pp ^. ppProtocolVersionL) = def | otherwise = pp ^. ppDRepVotingThresholdsL`",
@@ -48,10 +53,18 @@
         "protocolVersion": 9,
         "action": "HardForkInitiation",
         "pvtHardForkInitiation": "51/100",
-        "unPoolDistr": { "P1": 50, "P2": 50 },
+        "unPoolDistr": {
+          "P1": 50,
+          "P2": 50
+        },
         "pdTotalActiveStake": 100,
-        "gasStakePoolVotes": { "P1": "VoteYes" },
-        "poolRewardAccountDRepDelegation": { "P1": "none", "P2": "none" }
+        "gasStakePoolVotes": {
+          "P1": "VoteYes"
+        },
+        "poolRewardAccountDRepDelegation": {
+          "P1": "none",
+          "P2": "none"
+        }
       },
       "expect": {
         "votingStakePoolThreshold": "SJust 51/100 — the CONFIGURED value",
@@ -82,9 +95,21 @@
         "protocolVersion": 10,
         "action": "ParameterChange touching txFeePerByte",
         "configuredDvtPPEconomicGroup": "3/4",
-        "reDRepDistr": { "DRepCredential A": 50, "DRepCredential B": 50 },
-        "reDRepState": { "A": { "drepExpiry": 100 }, "B": { "drepExpiry": 100 } },
-        "gasDRepVotes": { "A": "VoteYes" }
+        "reDRepDistr": {
+          "DRepCredential A": 50,
+          "DRepCredential B": 50
+        },
+        "reDRepState": {
+          "A": {
+            "drepExpiry": 100
+          },
+          "B": {
+            "drepExpiry": 100
+          }
+        },
+        "gasDRepVotes": {
+          "A": "VoteYes"
+        }
       },
       "expect": {
         "votingDRepThreshold": "SJust 3/4",

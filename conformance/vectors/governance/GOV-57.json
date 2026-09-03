@@ -1,0 +1,67 @@
+{
+  "id": "GOV-57",
+  "title": "`ensPrevGovActionIds` is derived from the proposal-forest roots, not stored independently",
+  "domain": "governance",
+  "severity": "VALIDITY",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "behaviour": {
+    "derivation": "govStatePrevGovActionIds = view (proposalsGovStateL . pRootsL . to toPrevGovActionIds) — a VIEW over the proposal forest's roots, not a stored record",
+    "seeding": "mkEnactState seeds `ensPrevGovActionIds` from that view at every pulser start",
+    "scratch": "the EnactState copy is mutated during a RATIFY pass (`ensPrevPParamUpdateL .~ SJust ...` and friends) and then DISCARDED; the durable state is the forest roots, updated by `proposalsApplyEnactment`",
+    "assertion": "the two are asserted to agree in the source: `assert (ps ^. pRootsL . govRelationL . prRootL == parent)`",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Governance.hs:285-286 and Governance/Proposals.hs:545-552"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "Forest property tests at cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Proposals.hs; end-to-end consistency at cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovSpec.hs:243-746 (describe \"Proposals\" / \"Consistency\").",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m Proposals'",
+    "verifiedAt": "2026-09-03",
+    "note": "The `getLastEnacted*` helpers used throughout the ImpTests read the forest roots, so every `getLastEnactedConstitution shouldReturn SJust c` assertion in the suite is an assertion about this derivation. The explicit two-sided check below is not itself written anywhere."
+  },
+  "cases": [
+    {
+      "name": "the-root-and-the-last-enacted-id-are-the-same-thing",
+      "given": {
+        "protocolVersion": 10,
+        "sequence": ["a NewConstitution C is proposed and enacted"]
+      },
+      "expect": {
+        "pRoots ^. grConstitutionL . prRootL": "SJust (GovPurposeId C)",
+        "getLastEnactedConstitution": "SJust (GovPurposeId C)",
+        "theyAreTheSameValueByConstruction": true
+      },
+      "discriminates": "Assert BOTH, from the two different access paths, in the same test. An implementation keeping a `PrevGovActionIds` record alongside the forest passes each assertion separately and can still have them drift — at which point `prevActionAsExpected` (GOV-26) and `proposalsAddAction` (GOV-27) consult different values and accept or reject different proposals."
+    },
+    {
+      "name": "the-EnactState-copy-is-scratch-and-is-discarded",
+      "given": {
+        "protocolVersion": 10,
+        "scenario": "a RATIFY pass in which a NewConstitution C enacts, mutating `ensPrevGovActionIds` to name C, and then the pass ends"
+      },
+      "expect": {
+        "durableState": "the forest root, updated by proposalsApplyEnactment at the epoch boundary",
+        "ensPrevGovActionIdsAfterThePass": "not persisted — the next pulser re-seeds it from the forest",
+        "consequenceIfThePassEnactsNothing": "the forest is unchanged and the next pass sees the same roots"
+      },
+      "discriminates": "There is exactly one durable copy. An implementation that writes `ensPrevGovActionIds` back into the governance state at the end of a pass has two, and they agree only as long as nothing else touches the forest — which `proposalsApplyEnactment` does at the same boundary, for expiry as well as enactment (GOV-28). Expiry moves NO root, so an implementation writing back after a pass that only expired things could still be consistent; one that writes back after a pass that both enacted and pruned may not be."
+    },
+    {
+      "name": "four-independent-roots",
+      "given": {
+        "protocolVersion": 10,
+        "note": "`GovRelation` has exactly four fields — grPParamUpdate, grHardFork, grCommittee, grConstitution — and NoConfidence and UpdateCommittee share grCommittee (GOV-26)."
+      },
+      "expect": {
+        "rootCount": 4,
+        "committeeRootUpdatedBy": ["an enacted NoConfidence", "an enacted UpdateCommittee"],
+        "actionsWithNoRoot": ["TreasuryWithdrawals", "InfoAction"]
+      },
+      "discriminates": "Seven action types, four roots, two of them parentless. An implementation with one root per action type gives NoConfidence and UpdateCommittee separate lineages — the error GOV-26's second case catches — and an implementation with one root per proposal-purpose-plus-parentless gives TreasuryWithdrawals a root it must then maintain, which GOV-28's fourth case catches."
+    }
+  ],
+  "status": "VERIFIED"
+}

@@ -5,9 +5,16 @@
   "severity": "VALIDITY",
   "kind": "predicate",
   "appliesTo": {
-    "eras": ["conway"],
-    "protocolVersions": [10, 11],
-    "note": "Skipped during bootstrap (PV9). REMOVED in Dijkstra by CIP-181: `Dijkstra/Rules/Ledger.hs:534` maps the constructor to `error \"Impossible: WdrlNotDelegatedToDRep has been removed in Dijkstra\"`, and no Dijkstra rule calls `validateWithdrawalsDelegated`. The ledger's own test spells the window out as `not (hardforkConwayBootstrapPhase pv) && pvMajor pv < natVersion @12` (LedgerSpec.hs:92)."
+    "eras": [
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      9,
+      10,
+      11
+    ],
+    "note": "Skipped during bootstrap (PV9). REMOVED in Dijkstra by CIP-181: `Dijkstra/Rules/Ledger.hs:534` maps the constructor to `error \"Impossible: WdrlNotDelegatedToDRep has been removed in Dijkstra\"`, and no Dijkstra rule calls `validateWithdrawalsDelegated`. The ledger's own test spells the window out as `not (hardforkConwayBootstrapPhase pv) && pvMajor pv < natVersion @12` (LedgerSpec.hs:92). The check runs only at PV10-11 in Conway; PV9 is listed so the runner also executes the bootstrap-exemption case. Dijkstra removes the check entirely (CIP-181)."
   },
   "formula": {
     "definition": "validateWithdrawalsDelegated accounts tx: collect the key hashes of every withdrawal address (`credKeyHash` — SCRIPT credentials are filtered out here and are exempt); a key hash offends if `lookupAccountState (KeyHashObj kh) accounts` is Nothing OR the account's `dRepDelegationAccountStateL` is Nothing; report the whole offending list as `ConwayWdrlNotDelegatedToDRep (NonEmpty (KeyHash Staking))`",
@@ -31,7 +38,10 @@
         "state": "registered key-hash account A (credential KeyHashObj kh) with a non-zero balance and NO DRep delegation",
         "transaction": "withdraws the full balance of A"
       },
-      "expect": { "error": "ConwayWdrlNotDelegatedToDRep", "errorPayload": "[kh]" },
+      "expect": {
+        "error": "ConwayWdrlNotDelegatedToDRep",
+        "errorPayload": "[kh]"
+      },
       "discriminates": "The baseline. An implementation missing this check accepts a transaction the chain rejects, for the whole PV10-11 window."
     },
     {
@@ -41,7 +51,9 @@
         "state": "as above",
         "transaction": "withdraws the full balance of A"
       },
-      "expect": { "transactionValid": true },
+      "expect": {
+        "transactionValid": true
+      },
       "discriminates": "The bootstrap side of the gate. An implementation applying the check uniformly rejects historical PV9 mainnet blocks."
     },
     {
@@ -51,7 +63,9 @@
         "state": "account A delegated to DRepAlwaysAbstain",
         "transaction": "withdraws the full balance of A"
       },
-      "expect": { "transactionValid": true },
+      "expect": {
+        "transactionValid": true
+      },
       "discriminates": "The predicate is `isNothing (accountState ^. dRepDelegationAccountStateL)` — it never inspects WHICH DRep, only whether there is one. An implementation that requires a registered credential DRep rejects the most common mainnet delegation. LedgerSpec.hs:155-183 makes the stronger point with an EXPIRED DRep, which also passes."
     },
     {
@@ -61,7 +75,9 @@
         "state": "registered SCRIPT-credential account S (ScriptHashObj sh) with a balance and no DRep delegation",
         "transaction": "withdraws the full balance of S"
       },
-      "expect": { "transactionValid": true },
+      "expect": {
+        "transactionValid": true
+      },
       "discriminates": "`credKeyHash` filters the list to key hashes before the check runs, so a script credential can never appear in the failure. An implementation that checks every withdrawal credential blocks every script-controlled staking withdrawal from PV10."
     },
     {
@@ -87,7 +103,10 @@
           "a third transaction withdraws A's full balance"
         ]
       },
-      "expect": { "error": "ConwayWdrlNotDelegatedToDRep", "errorPayload": "[kh of A]" },
+      "expect": {
+        "error": "ConwayWdrlNotDelegatedToDRep",
+        "errorPayload": "[kh of A]"
+      },
       "discriminates": "Ties this check to the `drepDelegs` bookkeeping. An implementation whose `drepDelegs d` is missing A — the PV9 leftover of GOV-61, or a botched HARDFORK rebuild (GOV-60) — does not clear A's delegation when d unregisters, and then accepts this withdrawal. That makes GOV-60/61 a block-validity issue, not merely a state-shape one."
     },
     {

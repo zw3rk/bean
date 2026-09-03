@@ -1,0 +1,150 @@
+{
+  "id": "SCR-56",
+  "title": "The PV11 block-level reference-script accumulator adds outputs but never removes consumed inputs",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": [
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      9,
+      10,
+      11
+    ],
+    "note": "Two regimes. pvMajor <= 10: every transaction is measured against the pre-block UTxO, independently. pvMajor >= 11: a left fold threads an accumulating UTxO. The BBODY consumer is BodyRefScriptsSizeTooBig against ppMaxRefScriptSizePerBlock."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Bbody.hs:366-379 (totalRefScriptSizeInBlock) and :352-364 (the BodyRefScriptsSizeTooBig check). Per-transaction half: eras/conway/impl/src/Cardano/Ledger/Conway/UTxO.hs:160-175 (txNonDistinctRefScriptsSize), SCR-41.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "Read off the accumulator in Bbody.hs:366-379; the two block totals below are arithmetic consequences of that fold, not values produced by running it. Confirm by constructing the two-transaction block described and asserting totalRefScriptSizeInBlock.",
+  "cases": [
+    {
+      "name": "an-already-spent-output-is-still-measured",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 11,
+        "preBlockUtxo": {
+          "i": "an output carrying a 1000-byte reference script"
+        },
+        "block": [
+          {
+            "tx": "A",
+            "inputs": [
+              "i"
+            ],
+            "referenceInputs": [],
+            "isValid": "Phase2Valid"
+          },
+          {
+            "tx": "B",
+            "inputs": [
+              "j"
+            ],
+            "referenceInputs": [
+              "i"
+            ],
+            "isValid": "Phase2Valid"
+          }
+        ]
+      },
+      "expect": {
+        "txASize": 1000,
+        "txBSize": 1000,
+        "blockTotal": 2000,
+        "ifAccUtxoDeletedSpentInputs": {
+          "txBSize": 0,
+          "blockTotal": 1000
+        }
+      },
+      "discriminates": "The accumulator only ever Map.unions outputs in; it never deletes the inputs a transaction consumed. Modelling accUtxo as a faithfully applied UTxO — the obvious thing, and what any reuse of the real UTXO application code gives — produces a strictly smaller block total, so a block the reference node rejects with BodyRefScriptsSizeTooBig is accepted. That is block-validity divergence, not a reporting difference."
+    },
+    {
+      "name": "a-transaction-cannot-see-its-own-outputs",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 11,
+        "block": [
+          {
+            "tx": "A",
+            "createsOutput": "carrying a 1000-byte reference script",
+            "referenceInputs": [
+              "that same new output"
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "txASize": 0,
+        "blockTotal": 0,
+        "why": "the size is computed against accUtxo AS IT STANDS BEFORE the transaction; the union happens afterwards",
+        "ifUnionedFirst": {
+          "txASize": 1000,
+          "blockTotal": 1000
+        }
+      },
+      "discriminates": "Order of operations inside the fold. Performing the union before the measurement lets a transaction reference its own outputs and over-counts. The two errors in this vector push the total in opposite directions, so an implementation that makes both may pass a total-only assertion by accident — measure per transaction."
+    },
+    {
+      "name": "pv10-measures-every-transaction-against-the-pre-block-utxo",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "preBlockUtxo": {
+          "i": "an output carrying a 1000-byte reference script"
+        },
+        "block": [
+          {
+            "tx": "A",
+            "inputs": [
+              "i"
+            ]
+          },
+          {
+            "tx": "B",
+            "referenceInputs": [
+              "i"
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "blockTotal": 2000,
+        "mechanism": "foldMap' over txNonDistinctRefScriptsSize (UTxO utxo) — no accumulator at all",
+        "note": "The total coincides with PV11 here; the two branches differ once a transaction references an output CREATED earlier in the same block, which PV10 cannot see and PV11 can."
+      },
+      "discriminates": "Using one accumulation strategy on both sides of PV11. The failure only shows up on intra-block output references, so a vector that does not create and then reference an output within one block cannot separate the two branches — this case exists to name that gap explicitly."
+    },
+    {
+      "name": "the-accumulator-adds-collateral-outputs-for-invalid-transactions",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 11,
+        "block": [
+          {
+            "tx": "A",
+            "isValid": "Phase2Invalid",
+            "collateralReturn": "carries a reference script"
+          },
+          {
+            "tx": "B",
+            "referenceInputs": [
+              "A's collateral return output"
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "toAdd": "collOuts (tx ^. bodyTxL), not txouts",
+        "txBCanSeeIt": true
+      },
+      "discriminates": "The branch on isPhase2ValidTxL inside the fold. An implementation that always adds txouts makes a phase-2-invalid transaction's ordinary outputs visible to later transactions — outputs that were never created — and simultaneously hides the collateral return that was."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

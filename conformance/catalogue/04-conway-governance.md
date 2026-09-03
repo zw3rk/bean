@@ -2542,17 +2542,20 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 
 ### GOV-69: the order of `GOV`'s predicate checks fixes which failure a conformance harness sees
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Verified**: CORRECTED 2026-09-03 — the check list omitted MalformedProposal and put the deposit check before the account-existence checks; both fixed against Rules/Gov.hs:483-566
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `conwayGovTransition` runs its checks in a fixed order, and the STS framework
   reports every failure that fires — but a harness comparing the *first* failure, or a
   short-circuiting implementation, must reproduce this order:
   1. `UnelectedCommitteeVoters`, only from PV11 (`Rules/Gov.hs:478-481`);
   2. all per-proposal checks, in `processProposal` order per proposal and in wire order across
-     proposals (`:483-566`): bootstrap whitelist, `ProposalCantFollow`, deposit equality, return-
-     and withdrawal-account existence, return-address network id, withdrawal-address network ids,
-     guardrails hash, zero-withdrawal sum, `ConflictingCommitteeUpdate`, `ExpirationEpochTooSmall`,
-     `InvalidPrevGovActionId`;
+     proposals (`:483-566`): bootstrap whitelist, `ProposalCantFollow`, **`MalformedProposal`**
+     (via `actionWellFormed`), return-account existence, withdrawal-account existence, **deposit
+     equality**, return-address network id, withdrawal-address network ids, guardrails hash,
+     zero-withdrawal sum, `ConflictingCommitteeUpdate`, `ExpirationEpochTooSmall`,
+     `InvalidPrevGovActionId`. Two corrections to an earlier reading of this list, both confirmed
+     against `:483-566`: `MalformedProposal` was missing entirely, and the deposit check runs
+     *after* the two account-existence checks, not before them;
   3. then, over the votes (`:604-608`): `VotersDoNotExist` → `GovActionsDoNotExist` →
      `DisallowedVotesDuringBootstrap` → `VotingOnExpiredGovAction` → `DisallowedVoters`.
   Proposals are therefore fully validated **before** any vote is looked at, even though a
@@ -2573,9 +2576,12 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
   identity sees a different failure for the same transaction.
 - **Test vector**: one transaction that (a) votes as an unregistered DRep on (b) a non-existent
   `GovActionId`. Expected: `VotersDoNotExist`, and **not** `GovActionsDoNotExist` — the voter is
-  never interned, so its vote does not reach the id check. Second vector: at PV9, a
-  `CommitteeVoter` voting on a `NewConstitution` proposal → `DisallowedVotesDuringBootstrap`
-  (checked before `DisallowedVoters`), even though the committee is also a disallowed voter there.
+  never interned, so its vote does not reach the id check. Second vector: a `StakePoolVoter`
+  voting on an **expired** `TreasuryWithdrawals` action → both `VotingOnExpiredGovAction` and
+  `DisallowedVoters` fire, in that order, which pins their relative position. (An earlier draft
+  used a `CommitteeVoter` on a `NewConstitution` at PV9 as the two-failure case; that does not
+  work, because the committee **is** allowed to vote on `NewConstitution` — see GOV-12 — so only
+  one check fires.)
 - **Existing golden data**: `.../Imp/GovSpec.hs:801` "non-existent gov-actions"
   (`GovActionsDoNotExist`); `:809`, `:823` (`DisallowedVoters`, GOV-63); `:790` "expired
   gov-actions" (`VotingOnExpiredGovAction`, GOV-21). NONE combines two failing conditions in one

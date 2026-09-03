@@ -1,0 +1,105 @@
+{
+  "id": "SCR-07",
+  "title": "The hash-mismatch predicate failure changes constructor at PV11, and the tag numbering is per era",
+  "domain": "scripts",
+  "severity": "INTEROP",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "Two independent axes. (1) The CONSTRUCTOR switches at pvMajor >= 11: below it PPViewHashesDontMatch, from it ScriptIntegrityHashMismatch with the expected preimage as a third field. (2) The TAG NUMBER and the wire SHAPE depend on which era's failure type carries it — Alonzo, Babbage and Conway do not share a numbering. PV10 exists only inside the Conway era."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "Constructor switch: cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxow.hs:294-300. Tags read directly: Conway eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Utxow.hs:251 (Sum PPViewHashesDontMatch 13 !> ToGroup mm) and :256 (Sum ScriptIntegrityHashMismatch 18 !> To x !> To y); Alonzo eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxow.hs:185 (tag 4, nested) and :188 (tag 8); Babbage eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxow.hs:168 (tag 1 wrapper). EncCBOR (Mismatch) as a 2-element array: libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:861-866; EncCBORGroup (Mismatch) with listLen 2: :875-877. StrictMaybe as 80 / 81 <x>: libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Encoding/Encoder.hs:331-334.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "Every tag number, every Sum/To/ToGroup combinator and the Mismatch and StrictMaybe encoders were opened and read at the cited lines, and the byte strings below were assembled mechanically from them — but no Haskell was run. Confirm with `serialize' (natVersion @10) (PPViewHashesDontMatch (Mismatch (SJust h1) (SJust h2)) :: ConwayUtxowPredFailure ConwayEra)` and the three analogues.",
+  "cases": [
+    {
+      "name": "conway-pv10-ppviewhashesdontmatch-is-group-spliced-tag-13",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "suppliedHash": "1111111111111111111111111111111111111111111111111111111111111111",
+        "expectedHash": "2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      "expect": {
+        "cbor": "830d81582011111111111111111111111111111111111111111111111111111111111111118158202222222222222222222222222222222222222222222222222222222222222222",
+        "shape": "83 0d <supplied> <expected> — a 3-element top-level array; ToGroup splices the Mismatch's two fields into the Sum",
+        "length": 72
+      },
+      "discriminates": "Two traps. Reusing Alonzo's tag 4 in Conway (PV10 only exists in Conway, and Conway renumbers everything — SCR-62), and nesting the Mismatch as `83 0d 82 <s> <e>`, which is what `Sum … !> To mm` would give. Tag 13 is the one Conway UTXOW failure besides tag 7 that splices rather than nests."
+    },
+    {
+      "name": "conway-pv11-scriptintegrityhashmismatch-is-tag-18-with-a-nested-mismatch-and-a-preimage",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 11,
+        "suppliedHash": "1111111111111111111111111111111111111111111111111111111111111111",
+        "expectedHash": "2222222222222222222222222222222222222222222222222222222222222222",
+        "expectedPreimage": "a0"
+      },
+      "expect": {
+        "cbor": "831282815820111111111111111111111111111111111111111111111111111111111111111181582022222222222222222222222222222222222222222222222222222222222222228141a0",
+        "shape": "83 12 [82 <supplied> <expected>] <preimage> — 3 elements, the second of which is a 2-element array",
+        "thirdField": "StrictMaybe ByteString = originalBytes <$> scriptIntegrity, i.e. the preimage of SCR-04",
+        "length": 76
+      },
+      "discriminates": "Tag 13 splices and tag 18 nests: both are 3-element arrays at the top level, so an implementation that gets the shape from the arity alone produces the wrong thing for one of them. Omitting the preimage field entirely gives a 2-element array and breaks any node-to-client consumer decoding by tag."
+    },
+    {
+      "name": "alonzo-pv6-and-babbage-pv8-use-different-nesting",
+      "given": {
+        "eras": [
+          "alonzo",
+          "babbage"
+        ],
+        "suppliedHash": "1111111111111111111111111111111111111111111111111111111111111111",
+        "expectedHash": "2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      "expect": {
+        "alonzoPV6": {
+          "cbor": "82048281582011111111111111111111111111111111111111111111111111111111111111118158202222222222222222222222222222222222222222222222222222222222222222",
+          "shape": "82 04 [82 <s> <e>]"
+        },
+        "babbagePV8": {
+          "cbor": "820182048281582011111111111111111111111111111111111111111111111111111111111111118158202222222222222222222222222222222222222222222222222222222222222222",
+          "shape": "82 01 [82 04 [82 <s> <e>]] — AlonzoInBabbageUtxowPredFailure is tag 1"
+        },
+        "unreachable": "Alonzo's own tag 8 and Babbage's own tag 5 ScriptIntegrityHashMismatch can never appear on chain: those eras end at PV6 and PV8, below the PV11 switch."
+      },
+      "discriminates": "One failure codec reused across eras. Babbage adds a wrapper that Alonzo does not have and Conway removes again; an implementation that emits Alonzo's `82 04 …` from a Babbage node is off by one whole nesting level."
+    },
+    {
+      "name": "a-missing-hash-is-80-not-omitted",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "suppliedHash": "SNothing",
+        "expectedHash": "2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      "expect": {
+        "cbor": "830d808158202222222222222222222222222222222222222222222222222222222222222222",
+        "shape": "83 0d 80 [81 5820<expected>]",
+        "note": "This is the common real case: the transaction carries no scriptIntegrityHash field at all while the ledger computed one."
+      },
+      "discriminates": "StrictMaybe encodes as a 0- or 1-element array, not as CBOR null and not by omission. An implementation that writes f6 for SNothing, or drops the element, changes the arity and the whole failure fails to decode."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

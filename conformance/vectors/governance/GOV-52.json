@@ -1,0 +1,89 @@
+{
+  "id": "GOV-52",
+  "title": "The deposit field on reg/unreg stake certs is optional; the *unregistration* refund must match the recorded deposit, not the parameter",
+  "domain": "governance",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11],
+    "note": "The failure SHAPE changes at PV11, gated on `hardforkConwayDELEGIncorrectDepositsAndRefunds pv = pvMajor pv > natVersion @10` (Era.hs:266-267)."
+  },
+  "formula": {
+    "registration": "ConwayRegCert cred sMayDeposit: `forM_ sMayDeposit checkDepositAgainstPParams` — the check runs ONLY when the field is SJust. With SNothing there is NO check, but the account is still registered with `ppKeyDepositCompact` as its recorded deposit, so the transaction still pays it.",
+    "unregistration": "ConwayUnRegCert cred sMayRefund: when SJust, `suppliedRefund` must equal `fromCompact (accountState ^. depositAccountStateL)` — the amount actually RECORDED — and the account's balance must be zero",
+    "regDelegCert": "ConwayRegDelegCert requires the deposit unconditionally",
+    "failureShapes": {
+      "pv9and10": "IncorrectDepositDELEG Coin (DELEG tag 1) for BOTH the deposit and the refund mismatch",
+      "pv11": "DepositIncorrectDELEG (Mismatch RelEQ Coin) (tag 7) for registration and RefundIncorrectDELEG (Mismatch RelEQ Coin) (tag 8) for unregistration"
+    },
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Deleg.hs:206-262"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/DelegSpec.hs:78-101 (\"With incorrect deposit\"), which reads the protocol version at :80 and branches at :92 on `hardforkConwayDELEGIncorrectDepositsAndRefunds pv` to expect either `DepositIncorrectDELEG (Mismatch ...)` or `IncorrectDepositDELEG wrongDeposit`; and :104-133 (\"With incorrect refund\"), which branches identically at :123 to expect `RefundIncorrectDELEG (Mismatch ...)` or `IncorrectDepositDELEG wrongDeposit`. Also :60-68 (\"With correct deposit\") and :135-... (\"Deregistering returns the deposit\").",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"incorrect deposit\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The parameter-change-between-registration-and-unregistration case is derived from the two checks reading different sources; the cited ImpTests use a static `ppKeyDeposit`."
+  },
+  "cases": [
+    {
+      "name": "the-refund-is-validated-against-the-recorded-deposit",
+      "given": {
+        "sequence": [
+          "ppKeyDeposit = 2; register credential c — the account records a deposit of 2",
+          "a ParameterChange raising ppKeyDeposit to 4 is enacted",
+          "unregister c"
+        ],
+        "attempts": [
+          { "refund": 4, "note": "the CURRENT parameter" },
+          { "refund": 2, "note": "the RECORDED deposit" }
+        ]
+      },
+      "expect": {
+        "refundOf4": "fails — RefundIncorrectDELEG (Mismatch { mismatchSupplied = 4, mismatchExpected = 2 }) at PV11, IncorrectDepositDELEG 4 at PV<=10",
+        "refundOf2": "accepted"
+      },
+      "discriminates": "The decisive case, and the same stored-versus-current distinction as GOV-20 (proposal deposits) and GOV-39 (DRep deposits). An implementation validating against `ppKeyDeposit` pays out 4 for a 2 deposit and rejects the correct refund — breaking the deposits pot in both directions."
+    },
+    {
+      "name": "a-deposit-less-registration-still-charges-the-deposit",
+      "given": {
+        "ppKeyDeposit": 4,
+        "certificate": "ConwayRegCert c SNothing  — the Shelley-shaped, wire tag 0 form (GOV-51)"
+      },
+      "expect": {
+        "transactionValid": true,
+        "noDepositCheckRun": true,
+        "accountRecordedDeposit": 4,
+        "transactionMustBalanceIncluding": "a 4-lovelace deposit"
+      },
+      "discriminates": "The absence of a check does NOT mean the absence of a charge. An implementation that skips the deposit for the short form produces a transaction that the chain considers unbalanced — and an account whose recorded deposit is 0, so a later unregistration with the correct refund of 4 would then fail. Two failures, one omission."
+    },
+    {
+      "name": "an-explicit-deposit-must-match",
+      "given": {
+        "ppKeyDeposit": 4,
+        "certificate": "ConwayRegCert c (SJust (Coin 3))"
+      },
+      "expect": {
+        "atPV10": { "error": "IncorrectDepositDELEG", "errorPayload": "Coin 3" },
+        "atPV11": { "error": "DepositIncorrectDELEG", "errorPayload": "Mismatch { mismatchSupplied = 3, mismatchExpected = 4 }" }
+      },
+      "discriminates": "The PV11 split. Same verdict, different constructor and different payload — at PV<=10 the failure carries only the SUPPLIED value and the expected one is lost. An implementation emitting the richer PV11 shape at PV10 fails a failure-identity comparison at every PV9/PV10 block."
+    },
+    {
+      "name": "RegDelegCert-requires-the-deposit-unconditionally",
+      "given": {
+        "ppKeyDeposit": 4,
+        "certificate": "ConwayRegDelegCert c delegatee (Coin 4)"
+      },
+      "expect": {
+        "transactionValid": true,
+        "note": "there is no SNothing form of this certificate — the deposit is a plain Coin field, and it is always checked"
+      },
+      "discriminates": "Three neighbouring certificate shapes with three different deposit rules: optional-and-unchecked (RegCert SNothing), optional-and-checked (RegCert SJust), mandatory-and-checked (RegDelegCert). An implementation with one shared deposit path gets at least one wrong. Note the mirror in the Plutus script context: RegDelegCert also always carries its deposit there, while RegDepositTxCert loses it at PV9 (GOV-70)."
+    }
+  ],
+  "status": "VERIFIED"
+}

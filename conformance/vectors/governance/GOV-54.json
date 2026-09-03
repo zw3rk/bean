@@ -1,0 +1,93 @@
+{
+  "id": "GOV-54",
+  "title": "Dijkstra promotes the ref-script parameters and adds Leios parameters — all `NetworkGroup` + `SecurityGroup`",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["dijkstra"]
+  },
+  "behaviour": {
+    "promotedFromFixedGetters": [
+      "maxRefScriptSizePerTx — was `ppMaxRefScriptSizePerTxG`, a fixed getter in Conway",
+      "maxRefScriptSizePerBlock — was `ppMaxRefScriptSizePerBlockG`",
+      "refScriptCostMultiplier — was `ppRefScriptCostMultiplierG`",
+      "refScriptCostStride — was `ppRefScriptCostStrideG`"
+    ],
+    "groupTags": {
+      "dppMaxRefScriptSizePerTx": "PPGroups NetworkGroup SecurityGroup",
+      "dppRefScriptCostStride": "PPGroups NetworkGroup SecurityGroup",
+      "dppRefScriptCostMultiplier": "PPGroups NetworkGroup SecurityGroup",
+      "dppMaxPledgeLeverage": "PPGroups TechnicalGroup NoStakePoolGroup",
+      "dppMinPoolMargin": "PPGroups EconomicGroup NoStakePoolGroup"
+    },
+    "consequence": "a ParameterChange touching ANY of the SecurityGroup-tagged new parameters requires an SPO vote at `pvtPPSecurityGroup` (GOV-14) and contributes `dvtPPNetworkGroup` to the DRep threshold max (GOV-15)",
+    "source": "cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:192-232"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:192-232 — each field's `THKD ('PPGroups drepGroup stakePoolGroup)` type annotation IS the table, read directly.",
+    "verifiedAt": "2026-09-03",
+    "note": "NO Dijkstra test exercises the SPO gating for these parameters. The Conway analogue is cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/RatifySpec.hs:708-763 (\"SPO needs to vote on security-relevant parameter changes\"), which uses `txFeePerByte`."
+  },
+  "cases": [
+    {
+      "name": "a-promoted-ref-script-parameter-requires-an-SPO-vote",
+      "given": {
+        "era": "dijkstra",
+        "ppu": { "maxRefScriptSizePerTx": "SJust 200000" },
+        "pvtPPSecurityGroup": "1/2",
+        "spoVotes": "none at all",
+        "unPoolDistr": { "P1": 50, "P2": 50 },
+        "pdTotalActiveStake": 100
+      },
+      "expect": {
+        "modifiedPPGroups": ["PPGroups NetworkGroup SecurityGroup"],
+        "paramChangeThreshold": "VotingThreshold (1/2)",
+        "spoAcceptedRatio": "0",
+        "isSpoAccepted": false,
+        "votingDRepThresholdContribution": "dvtPPNetworkGroup"
+      },
+      "discriminates": "An implementation that ports Conway's SecurityGroup membership table to Dijkstra unchanged returns `NoVotingAllowed`, the SPO body auto-accepts, and the parameter change enacts with no SPO support. Since these parameters govern reference-script cost and therefore block-level resource limits, that is exactly the class of change the SPO gate exists for."
+    },
+    {
+      "name": "the-two-new-non-security-parameters",
+      "given": {
+        "era": "dijkstra",
+        "updates": [
+          { "maxPledgeLeverage": "SJust ..." },
+          { "minPoolMargin": "SJust ..." }
+        ],
+        "pvtPPSecurityGroup": "1/1",
+        "spoVotes": "none"
+      },
+      "expect": {
+        "maxPledgeLeverage": { "stakePoolGroup": "NoStakePoolGroup", "paramChangeThreshold": "NoVotingAllowed", "isSpoAccepted": true, "drepGroup": "TechnicalGroup" },
+        "minPoolMargin": { "stakePoolGroup": "NoStakePoolGroup", "paramChangeThreshold": "NoVotingAllowed", "isSpoAccepted": true, "drepGroup": "EconomicGroup" }
+      },
+      "discriminates": "Not every new Dijkstra parameter is security-relevant, and these two are precisely the ones an implementation would expect to be — they are pool-facing. With `pvtPPSecurityGroup = 1/1` the verdict flips on getting the tag wrong. Their DRep groups also differ from each other and from the ref-script parameters, which matters for GOV-15's max."
+    },
+    {
+      "name": "mixed-update-across-conway-and-dijkstra-parameters",
+      "given": {
+        "era": "dijkstra",
+        "ppu": {
+          "drepDeposit": "SJust ...      (GovGroup, NoStakePoolGroup)",
+          "maxPledgeLeverage": "SJust ...  (TechnicalGroup, NoStakePoolGroup)",
+          "refScriptCostStride": "SJust ... (NetworkGroup, SecurityGroup)"
+        },
+        "dvtPPNetworkGroup": "1/2",
+        "dvtPPTechnicalGroup": "1/2",
+        "dvtPPGovGroup": "3/4",
+        "pvtPPSecurityGroup": "1/2"
+      },
+      "expect": {
+        "paramChangeThreshold": "VotingThreshold (1/2) — `any isSecurityRelevant`, satisfied by refScriptCostStride alone (GOV-14)",
+        "pparamsUpdateThreshold": "3/4 — the max over {NetworkGroup 1/2, TechnicalGroup 1/2, GovGroup 3/4} (GOV-15)"
+      },
+      "discriminates": "Both GOV-14's `any` and GOV-15's `max` evaluated over a Dijkstra-specific field set. An implementation with a stale table gets the SPO gate wrong (no security field found) AND the DRep threshold wrong (a missing NetworkGroup contribution) from the same omission — though here the GovGroup happens to dominate, so only the SPO half is visible; lower `dvtPPGovGroup` to 1/4 to make both observable."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The group tags are read straight from the `DijkstraPParams` record declaration and are not in doubt; what is unconfirmed is that the ratification machinery behaves as expected for them, since no Dijkstra test proposes a change to any of these fields. Promote to VERIFIED by porting RatifySpec.hs:708 to Dijkstra with `maxRefScriptSizePerTx` in place of `txFeePerByte` and asserting that the change does not enact until an SPO votes Yes."
+}

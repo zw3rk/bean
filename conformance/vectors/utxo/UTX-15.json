@@ -1,0 +1,92 @@
+{
+  "id": "UTX-15",
+  "title": "MaxTxSizeUTxO compares against a size that omits the IsValid flag (Alonzo+)",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [5, 6, 7, 8, 9, 10, 11, 12],
+    "note": "Shelley/Allegra/Mary transactions have no IsValid field, so their rule size and wire size coincide and the difference below is zero."
+  },
+  "formula": {
+    "description": "The size the ledger uses for BOTH the max-size predicate and the minimum-fee formula is not the number of bytes the transaction occupies on the wire.",
+    "ruleSize": "sizeAlonzoTxF = originalBytesSize (toCBORForSizeComputation tx), where toCBORForSizeComputation is `encodeListLen 3 <> encCBOR body <> encCBOR wits <> encCBOR auxData`",
+    "wireSize": "the ordinary encoder, a 4-element list [body, wits, isValid, auxData]",
+    "difference": "wireSize - ruleSize == 1, EXACTLY and always: the two list headers (3 and 4 elements) are both one byte because CBOR encodes small array lengths in the head byte, and IsValid encodes as a single byte, 0xf4 (False) or 0xf5 (True)",
+    "genericFallback": "sizeTxForFeeCalculation in Core is originalBytesSize body + originalBytesSize wits + strictMaybe 1 originalBytesSize auxData + 1, with an assertion-only precondition that it agrees with sizeTxF",
+    "consumers": ["validateMaxTxSizeUTxO: txSize <= maxTxSize", "getMinFeeTx: size * txFeePerByte + txFeeFixed + ..."],
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Tx.hs:432-441 and cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Core.hs:203-211"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Tx.hs:432-441 (toCBORForSizeComputation, `encodeListLen 3`); the comment there states the field is dropped 'to keep the size of transactions from Mary unchanged'",
+    "verifiedAt": "2026-09-03",
+    "note": "The min-fee side is exercised by the golden at cardano-ledger/eras/alonzo/test-suite/test/Test/Cardano/Ledger/Alonzo/Golden.hs:232 ('golden tests - minimum fee calculation'), which consumes sizeTxF but does not isolate the one-byte difference. No test asserts MaxTxSizeUTxO at all (UTX-74). The arithmetic below is CBOR encoding arithmetic and can be checked without running a rule."
+  },
+  "cases": [
+    {
+      "name": "the-difference-is-exactly-one-byte",
+      "given": {
+        "era": "alonzo",
+        "anyTransaction": "any Alonzo, Babbage, Conway or Dijkstra transaction whatsoever",
+        "quantities": { "wireSize": "BSL.length (serialize v tx)", "ruleSize": "fromIntegral (tx ^. sizeTxF)" }
+      },
+      "expect": { "invariant": "wireSize == ruleSize + 1" },
+      "discriminates": "The whole finding in one line. An implementation using `tx.serialize().length` over-counts by exactly one byte for every transaction from Alonzo on. It is not an approximation and it is not conditional on the transaction's contents — both the 3- and 4-element list headers occupy one byte (CBOR encodes array lengths 0-23 in the head byte), so the only difference is the IsValid boolean's single byte."
+    },
+    {
+      "name": "the-difference-does-not-depend-on-the-IsValid-value",
+      "given": {
+        "era": "alonzo",
+        "transactions": [
+          "a transaction with IsValid True (encodes as 0xf5)",
+          "the identical transaction with IsValid False (encodes as 0xf4)"
+        ]
+      },
+      "expect": {
+        "ruleSize": "identical for both",
+        "wireSize": "identical for both, and one greater than the rule size"
+      },
+      "discriminates": "Rules out an implementation that subtracts one byte only for phase-2-invalid transactions, or that includes the flag when it is True on the theory that True is the default. Both CBOR simple values 20 and 21 are one byte, and neither is in the size."
+    },
+    {
+      "name": "absent-auxiliary-data-is-still-encoded",
+      "given": {
+        "era": "alonzo",
+        "transaction": "a transaction with auxDataTxL = SNothing"
+      },
+      "expect": {
+        "ruleSize": "includes one byte for the CBOR null that encodes the absent auxiliary data",
+        "genericFallbackTerm": "strictMaybe 1 originalBytesSize (tx ^. auxDataTxL) contributes 1, matching",
+        "invariant": "the two size functions agree; the assertion-only precondition holds"
+      },
+      "discriminates": "The `strictMaybe 1` in the generic fallback is easy to read as 'add nothing when absent'. An implementation that omits the byte under-counts by one for the very common no-metadata transaction, shifting the min fee down and the size boundary up — and, unlike the IsValid byte, in the opposite direction, so the two errors can silently cancel for a transaction with no auxiliary data and both show up for one with."
+    },
+    {
+      "name": "the-size-boundary-and-the-fee-boundary-move-together",
+      "given": {
+        "era": "alonzo",
+        "pparams": { "maxTxSize": 16384, "txFeePerByte": 44, "txFeeFixed": 155381 },
+        "transaction": { "wireSize": 16385, "ruleSize": 16384 }
+      },
+      "expect": {
+        "maxTxSizeVerdict": "accept — 16384 <= 16384",
+        "minFee": "16384 * 44 + 155381 = 876277 (plus any ExUnits and reference-script terms)",
+        "wrongImplementation": { "maxTxSizeVerdict": "reject", "minFee": "876321, 44 lovelace higher" }
+      },
+      "discriminates": "One wrong size, two divergences. The transaction is rejected for being too large AND, if it were accepted, would be rejected for paying too little — so the mistake is doubly self-reinforcing and a harness that only checks the accept/reject verdict of the fee rule still sees it. The 44-lovelace gap is the per-byte parameter, which makes the wrong implementation identifiable rather than merely detectable."
+    },
+    {
+      "name": "shelley-through-mary-have-no-such-difference",
+      "given": {
+        "eras": ["shelley", "allegra", "mary"],
+        "transaction": "any"
+      },
+      "expect": { "invariant": "wireSize == ruleSize" },
+      "discriminates": "The control, and the reason the mistake survives testing: an implementation developed against Shelley vectors gets the right answer everywhere, then goes wrong at exactly the Mary-to-Alonzo boundary. The deliberate intent recorded in the source is that the size of a transaction 'from Mary' should be UNCHANGED by the addition of the IsValid field, which is what forces the 3-element encoding."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The one-byte claim is CBOR arithmetic and can be confirmed in one line in GHCi: for any Alonzo transaction, `BSL.length (serialize v tx) == fromIntegral (tx ^. sizeTxF) + 1`. Do that for a transaction with and without auxiliary data and with IsValid both ways (cases 1-3), then read the min fee off getMinFeeTx for case 4. Until that is run, treat the numbers in case 4 as arithmetic on stated parameters rather than as observed values."
+}

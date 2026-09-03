@@ -1,0 +1,179 @@
+{
+  "id": "SCR-62",
+  "title": "Conway renumbers every UTXOW predicate failure, and flattens the Alonzo/Babbage nesting",
+  "domain": "scripts",
+  "severity": "INTEROP",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "Node-to-client / ledger-state consumers. Alonzo nests the Shelley failure under tag 0; Babbage nests the whole Alonzo failure under tag 1; Conway is flat, with its own constructor for every failure and no wrapper at all."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "Conway encoder and decoder read in full at cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Utxow.hs:236-283; Alonzo at eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxow.hs:180-189 (encoder) and :206-216 (decoder); Babbage at eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxow.hs:166-172; Shelley at eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxow.hs:187-219. Set encoding (tag 258 from encoding version 9): libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Encoding/Encoder.hs:479-491.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The full tag table was read out of the four encoders and cross-checked against the four decoders (they agree, and Alonzo tag 5 is absent from both). The assembled byte strings have not been produced by the Haskell. Confirm with `serialize' v failure` for one failure per era.",
+  "cases": [
+    {
+      "name": "tag-table",
+      "given": {
+        "failureType": "UTXOW predicate failure",
+        "eras": [
+          "shelley",
+          "alonzo",
+          "babbage",
+          "conway"
+        ]
+      },
+      "expect": {
+        "wrapper": {
+          "alonzo": "tag 0 -> Shelley",
+          "babbage": "tag 1 -> Alonzo, tag 2 = its own UtxoFailure",
+          "conway": "none (flat)"
+        },
+        "conwayTags": {
+          "UtxoFailure": 0,
+          "InvalidWitnessesUTXOW": 1,
+          "MissingVKeyWitnessesUTXOW": 2,
+          "MissingScriptWitnessesUTXOW": 3,
+          "ScriptWitnessNotValidatingUTXOW": 4,
+          "MissingTxBodyMetadataHash": 5,
+          "MissingTxMetadata": 6,
+          "ConflictingMetadataHash": 7,
+          "InvalidMetadata": 8,
+          "ExtraneousScriptWitnessesUTXOW": 9,
+          "MissingRedeemers": 10,
+          "MissingRequiredDatums": 11,
+          "NotAllowedSupplementalDatums": 12,
+          "PPViewHashesDontMatch": 13,
+          "UnspendableUTxONoDatumHash": 14,
+          "ExtraRedeemers": 15,
+          "MalformedScriptWitnesses": 16,
+          "MalformedReferenceScripts": 17,
+          "ScriptIntegrityHashMismatch": 18
+        },
+        "shelleyTags": {
+          "InvalidWitnessesUTXOW": 0,
+          "MissingVKeyWitnessesUTXOW": 1,
+          "MissingScriptWitnessesUTXOW": 2,
+          "ScriptWitnessNotValidatingUTXOW": 3,
+          "UtxoFailure": 4,
+          "MIRInsufficientGenesisSigsUTXOW": 5,
+          "MissingTxBodyMetadataHash": 6,
+          "MissingTxMetadata": 7,
+          "ConflictingMetadataHash": 8,
+          "InvalidMetadata": 9,
+          "ExtraneousScriptWitnessesUTXOW": 10
+        },
+        "alonzoOwnTags": {
+          "MissingRedeemers": 1,
+          "MissingRequiredDatums": 2,
+          "NotAllowedSupplementalDatums": 3,
+          "PPViewHashesDontMatch": 4,
+          "UnspendableUTxONoDatumHash": 6,
+          "ExtraRedeemers": 7,
+          "ScriptIntegrityHashMismatch": 8
+        },
+        "alonzoTag5": "unused in both the encoder and the decoder",
+        "conwayHasNo": "MIRInsufficientGenesisSigsUTXOW"
+      },
+      "discriminates": "One failure codec reused across eras. Nearly every number moves, and Conway removes the wrappers rather than renumbering inside them, so a consumer that decodes a Conway failure with the Babbage codec reads tag 3 as MalformedScriptWitnesses where it means MissingScriptWitnessesUTXOW."
+    },
+    {
+      "name": "extra-redeemers-in-three-eras",
+      "given": {
+        "failure": "ExtraRedeemers [Spending (AsIx 1)]",
+        "purposeEncoding": "820001 — the 2-element CBORGroup [tag, index] of SCR-35"
+      },
+      "expect": {
+        "alonzo": {
+          "cbor": "820781820001",
+          "shape": "82 07 [81 [82 00 01]]"
+        },
+        "babbage": {
+          "cbor": "8201820781820001",
+          "shape": "82 01 [82 07 [81 [82 00 01]]]"
+        },
+        "conway": {
+          "cbor": "820f81820001",
+          "shape": "82 0f [81 [82 00 01]]"
+        }
+      },
+      "discriminates": "The same logical failure with three different byte strings. Alonzo and Conway differ only in the tag byte (07 vs 0f), which is exactly the kind of difference a shared codec hides; Babbage differs by a whole level of nesting."
+    },
+    {
+      "name": "missing-script-witnesses-reaches-babbage-through-two-wrappers",
+      "given": {
+        "failure": "MissingScriptWitnessesUTXOW {h}",
+        "scriptHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "expect": {
+        "alonzo": {
+          "cbor": "8200820281581caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "shape": "82 00 [82 02 [81 581c<h>]] — Shelley tag 2 under Alonzo's tag 0 wrapper; set encoded without the 258 tag at encoding versions 2-8"
+        },
+        "babbage": {
+          "cbor": "82018200820281581caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "shape": "82 01 [82 00 [82 02 [81 581c<h>]]] — two wrappers"
+        },
+        "conway": {
+          "cbor": "8203d9010281581caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "shape": "82 03 [d9 0102 81 581c<h>] — flat tag 3, and the set carries tag 258 at encoding version >= 9"
+        }
+      },
+      "discriminates": "A Shelley-era failure reached through two wrappers in Babbage and directly in Conway. It also pins the set-encoding change: from encoding version 9 a Set is prefixed with tag 258, so the payload bytes differ too, not only the framing."
+    },
+    {
+      "name": "two-conway-tags-change-shape-not-just-number",
+      "given": {
+        "failures": [
+          "ConflictingMetadataHash (Mismatch s e)",
+          "PPViewHashesDontMatch (Mismatch s e)"
+        ]
+      },
+      "expect": {
+        "shelleyConflictingMetadataHash": {
+          "tag": 8,
+          "shape": "82 08 [82 <s> <e>] — nested"
+        },
+        "conwayConflictingMetadataHash": {
+          "tag": 7,
+          "shape": "83 07 <s> <e> — group-spliced, 3 elements"
+        },
+        "alonzoPPViewHashesDontMatch": {
+          "tag": 4,
+          "shape": "82 04 [82 <s> <e>] — nested"
+        },
+        "conwayPPViewHashesDontMatch": {
+          "tag": 13,
+          "shape": "83 0d <s> <e> — group-spliced, 3 elements"
+        },
+        "conwayInvalidMetadata": {
+          "tag": 8,
+          "shape": "81 08 — a 1-element array, no payload"
+        }
+      },
+      "discriminates": "Renumbering is not the whole change. `ToGroup` splices the Mismatch's two fields into the enclosing Sum, so the top-level array grows from 2 to 3 elements. An implementation that renumbers correctly but keeps the nesting emits `82 0d [82 <s> <e>]` and a decoder expecting 3 elements fails outright. Conway tag 8 is also a reminder that arity varies within one era: InvalidMetadata has no payload at all."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

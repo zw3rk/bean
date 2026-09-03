@@ -1,0 +1,121 @@
+{
+  "id": "UTX-41",
+  "title": "A withdrawal must be exactly the full account balance; 0 from a zero-balance registered account is valid",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway"],
+    "protocolVersions": [2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+    "note": "Dijkstra relaxes the rule to `amount <= balance` outside legacy mode and renames the failures again (UTX-55). The CONSTRUCTOR names below change three times across Shelley..Conway even though the PREDICATE does not change once."
+  },
+  "behaviour": {
+    "classification": "withdrawalsThatDoNotDrainAccounts categorises each withdrawal as MISSING (wrong network id on the account address, or credential not registered) or INCOMPLETE (amount /= the account's exact balance). Anything else passes.",
+    "predicate": "withdrawalAmount == fromCompact (account ^. balanceAccountStateL) — exact equality, not <=",
+    "noDuplicates": "withdrawals are a Map AccountAddress Coin, so there is at most one entry per account and map ordering is irrelevant",
+    "constructorsByVersion": {
+      "shelley-babbage": "ShelleyWithdrawalsMissingAccounts (Withdrawals map) and ShelleyIncompleteWithdrawals (map of account -> Mismatch supplied expected), raised from LEDGER in that order",
+      "conway pv 9-10": "a SINGLE CertsFailure (WithdrawalsNotInRewardsCERTS (Withdrawals {acct -> suppliedAmount})) raised from the CERTS base case — the two categories are merged and NO expected balance is reported",
+      "conway pv 11": "split again into ConwayWithdrawalsMissingAccounts and ConwayIncompleteWithdrawals (with the Mismatch back), raised from LEDGER"
+    },
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/State/Account.hs:213-217; cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Certs.hs:231-250; cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs:398-407"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/CertsSpec.hs:100-150 (`it \"Withdrawing the wrong amount\"`), which submits balance+1 and then 0 against the same account and branches on `hardforkConwayMoveWithdrawalsAndDRepChecksToLedgerRule pv`, asserting `ConwayIncompleteWithdrawals (NEM.singleton acct (Mismatch (reward1 <+> Coin 1) reward1))` at :126-128 and `Mismatch zero reward1` at :145-147 on the pv-11 side, and `WithdrawalsNotInRewardsCERTS (Withdrawals [(acct, ...)])` on the pv 9-10 side. The Shelley-era shape is pinned at cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:514-540 (`ShelleyIncompleteWithdrawals` at :537).",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Withdrawing the wrong amount\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "Cases 2, 3 and 5 are those two tests' shapes. Case 1 (zero from a zero-balance registered account is ACCEPTED) is the one edge neither test covers, and it is the most likely to be implemented wrongly."
+  },
+  "cases": [
+    {
+      "name": "zero-withdrawal-from-a-zero-balance-registered-account-is-valid",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "accounts": { "c": "registered, balance Coin 0" },
+        "tx": { "withdrawals": { "AccountAddress <net> (AccountId c) -> Coin 0": true } }
+      },
+      "expect": {
+        "verdict": "accept",
+        "contributionToConsumed": 0,
+        "postState": "the account stays registered with balance 0"
+      },
+      "discriminates": "The one uncovered edge. Three plausible implementations reject it: one that rejects zero-amount withdrawals as pointless, one that requires balance > 0 before allowing a withdrawal, and one that models an entry with amount 0 as absent and then drops it during decoding. All three break a real pattern — a wallet that includes a withdrawal unconditionally in every transaction it builds — and the ledger accepts it."
+    },
+    {
+      "name": "one-more-than-the-balance-is-incomplete",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 11,
+        "accounts": { "c": "registered, balance Coin 10" },
+        "tx": { "withdrawals": { "AccountAddress <net> (AccountId c) -> Coin 11": true } }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "ConwayIncompleteWithdrawals",
+        "value": "ConwayIncompleteWithdrawals {acct -> Mismatch {mismatchSupplied = Coin 11, mismatchExpected = Coin 10}}"
+      },
+      "discriminates": "Pins the shape at pv 11: a MAP of account to Mismatch, not a single Mismatch and not a set of accounts. The over-withdrawal direction also rules out an implementation that only guards against over-drawing and permits under-drawing."
+    },
+    {
+      "name": "zero-from-a-non-zero-balance-is-also-incomplete",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 11,
+        "accounts": { "c": "registered, balance Coin 10" },
+        "tx": { "withdrawals": { "AccountAddress <net> (AccountId c) -> Coin 0": true } }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "ConwayIncompleteWithdrawals",
+        "value": "ConwayIncompleteWithdrawals {acct -> Mismatch {mismatchSupplied = Coin 0, mismatchExpected = Coin 10}}"
+      },
+      "discriminates": "THE decisive pair with case 1: the SAME withdrawal amount, Coin 0, is valid against a zero balance and invalid against a balance of 10. Any implementation of `amount <= balance` accepts this — and `<=` is the natural reading of 'withdraw from an account'. It is also what Dijkstra actually does outside legacy mode (UTX-55), so an implementation that reads ahead to Dijkstra and applies it to Conway lands here."
+    },
+    {
+      "name": "the-exact-balance-is-accepted-and-drains-the-account",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 11,
+        "accounts": { "c": "registered, balance Coin 10" },
+        "tx": { "withdrawals": { "AccountAddress <net> (AccountId c) -> Coin 10": true } }
+      },
+      "expect": {
+        "verdict": "accept",
+        "contributionToConsumed": 10,
+        "postState": "balance becomes Coin 0; the account remains registered and keeps its delegations"
+      },
+      "discriminates": "The control, and it pins that draining is not deregistering. An implementation that removes the account when it reaches zero loses the stake and DRep delegations attached to the credential — which then changes the stake distribution rather than merely rejecting a transaction."
+    },
+    {
+      "name": "the-conway-version-split-merges-and-unmerges-the-two-categories",
+      "given": {
+        "era": "conway",
+        "tx": "the balance+1 withdrawal of case 2",
+        "protocolVersions": [9, 10, 11]
+      },
+      "expect": {
+        "pv9": "CertsFailure (WithdrawalsNotInRewardsCERTS (Withdrawals {acct -> Coin 11})) — raised from the CERTS base case, no Mismatch and no expected balance",
+        "pv10": "the same as pv 9",
+        "pv11": "ConwayIncompleteWithdrawals {acct -> Mismatch (Coin 11) (Coin 10)} — raised from LEDGER"
+      },
+      "discriminates": "One predicate, three protocol majors, two different constructors raised from two different RULES. The gate is hardforkConwayMoveWithdrawalsAndDRepChecksToLedgerRule (pv > 10), the same gate that moves the DRep expiry updates (UTX-64). An implementation that emits one constructor across Conway sends the wrong CBOR tag on one side; one that emits the right constructor from the wrong rule nests the failure at the wrong depth in the ApplyTxError tree, which a naive leaf-name comparison would miss."
+    },
+    {
+      "name": "shelley-through-babbage-use-a-third-pair-of-names",
+      "given": {
+        "eras": ["shelley", "babbage"],
+        "accounts": { "c": "registered, balance Coin 10" },
+        "tx": { "withdrawals": { "AccountAddress <net> (AccountId c) -> Coin 11": true } }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "ShelleyIncompleteWithdrawals",
+        "value": "ShelleyIncompleteWithdrawals {acct -> Mismatch {mismatchSupplied = Coin 11, mismatchExpected = Coin 10}}"
+      },
+      "discriminates": "Closes the era axis downward. Together with case 5 this gives three distinct names for one unchanged predicate across Shelley, Conway pv 9-10 and Conway pv 11 — and the Shelley pair is the only one whose 'missing' half has no test at all (UTX-82)."
+    }
+  ],
+  "status": "VERIFIED"
+}

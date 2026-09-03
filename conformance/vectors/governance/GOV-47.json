@@ -1,0 +1,76 @@
+{
+  "id": "GOV-47",
+  "title": "Enacted PParams reach the ledger via `FuturePParams`, and only when a `ParameterChange` or `HardForkInitiation` was enacted",
+  "domain": "governance",
+  "severity": "INTEROP",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "behaviour": {
+    "whatEnactDoes": "ENACT mutates `ensCurPParams` inside the pulser's EnactState",
+    "whatEpochDoes": "EPOCH sets `cgsCurPParams` from `nextEpochPParams govState0` — the `FuturePParams` thunk that `predictFuturePParams` installed at the PREVIOUS boundary — and then clears `cgsFuturePParams` to `PotentialPParamsUpdate Nothing`",
+    "whenTheThunkIsPopulated": "`newFuturePParams = do { guard (any hasChangesToPParams (rsEnacted ratifyState)); pure (ensCurPParams (rsEnactState ratifyState)) }`, where `hasChangesToPParams` matches EXACTLY `ParameterChange {}` and `HardForkInitiation {}`",
+    "committeeAndConstitution": "taken DIRECTLY from the ratify result (`cgsCommitteeL .~ ensCommittee`, `cgsConstitutionL .~ ensConstitution`), not through FuturePParams",
+    "whyItMatters": "the resulting `cgsCurPParams` is the SAME either way — `nextEpochPParams govState0` equals `ensCurPParams` whenever a ParameterChange or HardForkInitiation was enacted, and `curPParams` otherwise. What the FuturePParams thunk buys is HFC FORECASTING: the consensus layer reads it two stability windows before the boundary, and `solidifyNextEpochPParams` publishes it.",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Epoch.hs:322-329 and Governance.hs:315-323"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/EnactSpec.hs:274-295 (\"futurePParams\")",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m futurePParams'",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "enacting-only-a-NewConstitution-leaves-FuturePParams-empty",
+      "given": {
+        "protocolVersion": 10,
+        "scenario": "a NewConstitution is enacted at this boundary; no ParameterChange and no HardForkInitiation"
+      },
+      "expect": {
+        "cgsFuturePParams": "PotentialPParamsUpdate Nothing",
+        "afterSolidifyNextEpochPParams": "NoPParamsUpdate",
+        "nextEpochPParams": "equal to curPParams",
+        "cgsConstitution": "updated directly from the ratify result"
+      },
+      "discriminates": "The guard is on the ACTION TYPE, not on whether the parameters actually changed. An implementation that populates the thunk whenever `ensCurPParams /= curPParams`, or unconditionally, publishes a spurious forecast — and the HFC consumer, which reads it two stability windows ahead, then plans for a parameter change that is not coming."
+    },
+    {
+      "name": "enacting-a-ParameterChange-populates-the-thunk",
+      "given": {
+        "protocolVersion": 10,
+        "scenario": "a ParameterChange is enacted at this boundary"
+      },
+      "expect": {
+        "cgsFuturePParams": "populated with `ensCurPParams (rsEnactState ratifyState)`",
+        "nextEpochUpdatedPParams": "visible BEFORE the boundary at which cgsCurPParams changes",
+        "cgsCurPParamsAtTheNextBoundary": "the new parameters, read from the thunk"
+      },
+      "discriminates": "Two mechanisms, one observable outcome. An implementation assigning `ensCurPParams` straight into `cgsCurPParams` produces the same ledger state and never publishes anything for HFC to read — which changes when the consensus layer learns about a hard fork, not what the ledger ends up with."
+    },
+    {
+      "name": "a-HardForkInitiation-also-populates-it",
+      "given": {
+        "protocolVersion": 10,
+        "scenario": "a HardForkInitiation to (11,0) is enacted at this boundary"
+      },
+      "expect": {
+        "cgsFuturePParams": "populated — HardForkInitiation is the second of the two matched constructors",
+        "consequence": "the new protocol version is forecastable before it takes effect, which is what lets HFC schedule the era transition"
+      },
+      "discriminates": "The `hasChangesToPParams` match covers BOTH constructors. An implementation matching only `ParameterChange` — the obvious reading of 'has changes to PParams' — fails to forecast hard forks specifically, which is the one case the forecasting exists for."
+    },
+    {
+      "name": "TreasuryWithdrawals-and-the-rest-do-not",
+      "given": {
+        "protocolVersion": 10,
+        "scenario": "any mix of NoConfidence, UpdateCommittee, NewConstitution and TreasuryWithdrawals is enacted at this boundary; no ParameterChange and no HardForkInitiation"
+      },
+      "expect": { "cgsFuturePParams": "PotentialPParamsUpdate Nothing" },
+      "discriminates": "Completes the 2-of-7 split. Note the committee and constitution DO update at this boundary, through a different path — an implementation that routes all enacted state through FuturePParams delays those by an epoch."
+    }
+  ],
+  "status": "VERIFIED"
+}

@@ -1,0 +1,127 @@
+{
+  "id": "UTX-14",
+  "title": "OutputBootAddrAttrsTooBig measures only the derivation path plus unknown attributes, the bound is > 64, and only Shelley reports that constructor",
+  "domain": "utxo",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "note": "One predicate, seven reported failures. UTX-71 covers the SIZE and the bound; this vector covers the REPORTING — which constructor, which payload shape, which CBOR tag, per era."
+  },
+  "behaviour": {
+    "onePredicateEverywhere": "every era calls Shelley.validateOutputBootAddrAttrsTooBig (Shelley Rules/Utxo.hs:551-565; Allegra :221; Alonzo :565; Babbage :407; Conway via Babbage.babbageUtxoValidation at Conway/Rules/Utxo.hs:253; Dijkstra :434 and SubUtxo.hs:250)",
+    "remapChain": [
+      "Allegra's shelleyToAllegraUtxoPredFailure ends `Shelley.OutputBootAddrAttrsTooBig outs -> OutputTooBigUTxO outs` (Allegra/Rules/Utxo.hs:394) — the Shelley constructor never escapes Shelley",
+      "Mary reuses Allegra's (Mary/Rules/Utxo.hs:18-19)",
+      "Alonzo composes allegraToAlonzoUtxoPredFailure . shelleyToAllegraUtxoPredFailure (Alonzo/Rules/Utxo.hs:188-189), and `Allegra.OutputTooBigUTxO xs -> OutputTooBigUTxO (fmap (0,0,) xs)` (:763) rewraps each output as an (Int, Int, TxOut) triple with BOTH sizes zero",
+      "Babbage additionally wraps every inherited Alonzo failure in AlonzoInBabbageUtxoPredFailure (Babbage/Rules/Utxo.hs:115-119, tag 1)",
+      "Conway keeps the (0,0,) clause (Conway/Rules/Utxo.hs:441) with its own tag numbering",
+      "Dijkstra likewise (Dijkstra/Rules/Utxo.hs:193-197)"
+    ],
+    "deadConstructors": "the era-specific OutputBootAddrAttrsTooBig constructors still exist (e.g. Alonzo/Rules/Utxo.hs:762) but are UNREACHABLE from this rule",
+    "provenance": "the remap dates from b31c8ac22b (2023-12-06) and aac1381ed5 (2024-02-07)"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/allegra/impl/src/Cardano/Ledger/Allegra/Rules/Utxo.hs:394; cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:188-189 and :763; cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:115-119; cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Utxo.hs:163-166 and :441; cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxo.hs:193-197",
+    "verifiedAt": "2026-09-03",
+    "note": "Neither the predicate nor the remap has a test (UTX-71): `rg -n 'OutputBootAddrAttrsTooBig' eras libs -g '**/*.hs' -g '!**/src/**'` in cardano-ledger returns no match, and the only OutputTooBigUTxO assertion outside src/ is the Allegra-shaped one at eras/shelley-ma/test-suite/test/Test/Cardano/Ledger/Mary/Examples/MultiAssets.hs:124. That absence is why the remap went unnoticed from December 2023 until this review."
+  },
+  "cases": [
+    {
+      "name": "shelley-reports-the-constructor-the-check-is-named-after",
+      "given": {
+        "era": "shelley",
+        "protocolVersion": 2,
+        "output": "TxOut (AddrBootstrap with a 65-byte HDAddressPayload) (Coin 5000000)"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "OutputBootAddrAttrsTooBig",
+        "value": "OutputBootAddrAttrsTooBig [thatTxOut]",
+        "payloadShape": "NonEmpty (TxOut era)",
+        "cborTag": 10
+      },
+      "discriminates": "The baseline, and the ONLY era where the name and the reported constructor agree. Everything after this case is the remap."
+    },
+    {
+      "name": "allegra-and-mary-report-OutputTooBigUTxO-instead",
+      "given": {
+        "eras": ["allegra", "mary"],
+        "protocolVersions": [3, 4],
+        "output": "the same 65-byte-payload Byron output"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "OutputTooBigUTxO",
+        "value": "OutputTooBigUTxO [thatTxOut]",
+        "payloadShape": "NonEmpty (TxOut era) — still a bare list, as for a genuine oversize-value failure in these eras",
+        "cborTag": 12,
+        "notExpected": "Allegra's own OutputBootAddrAttrsTooBig constructor (tag 10), which exists but is unreachable from this rule"
+      },
+      "discriminates": "One predicate, a different name on the wire, from the very next era. An implementation that emits its own OutputBootAddrAttrsTooBig everywhere produces CBOR tag 10 where the node produces 12 — a decodable but WRONG ApplyTxError, which is worse than an undecodable one because nothing notices. It also means an Allegra client cannot distinguish this failure from a genuine oversized value; a Java implementation must not add a distinguishing field."
+    },
+    {
+      "name": "alonzo-rewraps-each-output-as-a-triple-with-both-sizes-zero",
+      "given": {
+        "era": "alonzo",
+        "protocolVersions": [5, 6],
+        "output": "the same 65-byte-payload Byron output, holding an ordinary Coin 5000000 whose serialised value is nowhere near maxValSize"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "OutputTooBigUTxO",
+        "value": "OutputTooBigUTxO [(0, 0, thatTxOut)]",
+        "payloadShape": "NonEmpty (Int, Int, TxOut era)",
+        "cborTag": 12
+      },
+      "discriminates": "THE sharp case. From Alonzo the OutputTooBigUTxO payload is a triple (serialisedSize, maxValSize, txOut), and the remapped boot-address failure fills both numbers with ZERO — they are not sizes, they are placeholders. An implementation that computes the triple honestly emits something like (12, 5000, txOut) and differs from the node on every field but the last. An implementation that emits a bare TxOut list produces an ApplyTxError that does not decode at all. Cross-check with UTX-79 case 5, which approaches the same value from the oversized-value side."
+    },
+    {
+      "name": "babbage-nests-the-alonzo-failure-one-level-deeper",
+      "given": {
+        "era": "babbage",
+        "protocolVersions": [7, 8],
+        "output": "the same 65-byte-payload Byron output"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "AlonzoInBabbageUtxoPredFailure (OutputTooBigUTxO [(0, 0, thatTxOut)])",
+        "cborTags": { "outer": 1, "inner": 12 },
+        "note": "the VALUE is identical to Alonzo's; it is the nesting depth that differs"
+      },
+      "discriminates": "Babbage wraps EVERY inherited Alonzo UTXO failure in one extra constructor. An implementation that flattens the hierarchy — a natural choice, since a flat error enum is easier to work with — emits the Alonzo shape and its ApplyTxError has one fewer level than the node's. Because this affects every inherited failure and not just this one, getting it wrong here means getting it wrong for most Babbage UTXO failures at once."
+    },
+    {
+      "name": "conway-and-dijkstra-renumber-the-tag",
+      "given": {
+        "eras": ["conway", "dijkstra"],
+        "protocolVersions": [9, 10, 11, 12],
+        "output": "the same 65-byte-payload Byron output"
+      },
+      "expect": {
+        "conway": {
+          "value": "OutputTooBigUTxO [(0, 0, thatTxOut)]",
+          "cborTag": 11,
+          "note": "no AlonzoInBabbage wrapper — Conway has its own flat failure type"
+        },
+        "dijkstra": {
+          "value": "OutputTooBigUTxO [(0, 0, thatTxOut)]",
+          "cborTag": 10
+        }
+      },
+      "discriminates": "Same constructor NAME, same payload SHAPE, three different tag numbers across Allegra/Alonzo (12), Conway (11) and Dijkstra (10) — and Dijkstra's 10 is the number Shelley used for the OTHER constructor. An implementation that derives its wire tags from a shared enum, or that reuses one era's numbering, produces valid-looking CBOR that decodes to the wrong failure on the client. Note also that Conway drops the Babbage wrapper: the nesting depth goes back down."
+    },
+    {
+      "name": "the-64-byte-boundary-is-accepted-in-every-era",
+      "given": {
+        "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+        "output": "TxOut (AddrBootstrap with a 64-byte HDAddressPayload and no unknown attributes) (Coin 5000000)"
+      },
+      "expect": { "verdict": "accept in all seven eras", "failures": [] },
+      "discriminates": "The predicate did NOT change with the reporting. An implementation that took the opportunity to adjust the bound while reworking the constructor per era gets a different answer in different eras for the same address, which is a replay hazard on every Byron-funded transaction. See UTX-71 for the size cases this pairs with."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The remap is asserted by no test in any era. Confirm by constructing the 65-byte-payload output once and applying the UTXO rule for each of the seven eras in GHCi, printing the failure with `show` AND round-tripping it through encCBOR/decCBOR to read the actual tags — the tag numbers above are read off the era encoders (Allegra/Rules/Utxo.hs:377-378, Alonzo :680-683, Conway :336-337, Dijkstra :542-543) and are the part most worth confirming on the wire rather than in the source."
+}

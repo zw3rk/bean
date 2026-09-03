@@ -1,0 +1,128 @@
+{
+  "id": "UTX-19",
+  "title": "InsufficientCollateral uses balance x 100 >= fee x collateralPercentage (no division)",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [5, 6, 7, 8, 9, 10, 11, 12]
+  },
+  "behaviour": {
+    "predicate": "Val.scale 100 bal >= Val.scale collPerc (toDeltaCoin txfee) — a comparison of scaled integers, so NO rounding happens in the predicate at all",
+    "reportedValue": "InsufficientCollateral bal (rationalToCoinViaCeiling ((collPerc * unCoin txfee) % 100)) — CEILING is used only to build the number in the failure",
+    "balanceAlonzo": "sum of coin over the resolved collateral UTxOs",
+    "balanceBabbageOnwards": "collAdaBalance = sum coin(collateral) - coin(collateralReturn), a DeltaCoin that CAN BE NEGATIVE",
+    "guard": "only evaluated when the redeemer map is non-empty (UTX-18)",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:356-363 and cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Collateral.hs:36-41"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Imp/UtxoSpec.hs:92-117 (`it \"Insufficient collateral\"`), which builds its expectation as `Coin . ceiling $ fee * percentage % 100` at :115-116 and asserts `InsufficientCollateral (toDeltaCoin collateral) expectedCollateral` at :117. cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Binary/Regression.hs:126-136 pins that the DeltaCoin may be NEGATIVE and must round-trip through CBOR.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-alonzo-test --test-options='-m \"Insufficient collateral\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The ImpTest fixes the reported value's rounding (ceiling) and the failure's shape. The exact-boundary cases below are arithmetic on the cited predicate and are not themselves asserted by any test."
+  },
+  "cases": [
+    {
+      "name": "exact-boundary-is-accepted",
+      "given": {
+        "era": "babbage",
+        "pparams": { "collateralPercentage": 150 },
+        "tx": { "fee": 2, "collateralInputs": ["c0"], "collateralReturn": "SNothing", "redeemers": "one" },
+        "utxo": { "c0": "TxOut addrAlice (Coin 3), key-locked, ada-only" },
+        "arithmetic": "100 * 3 = 300 >= 150 * 2 = 300"
+      },
+      "expect": { "verdict": "accept for this predicate", "failures": [] },
+      "discriminates": "The comparison is `>=` on scaled integers. The unrealistically small numbers are deliberate: at fee 2 and 150% the requirement is exactly 3, so this is the tightest possible boundary and nothing rounds. An implementation using `>` rejects it."
+    },
+    {
+      "name": "one-lovelace-short-is-rejected-and-the-reported-requirement-is-a-ceiling",
+      "given": {
+        "era": "babbage",
+        "pparams": { "collateralPercentage": 150 },
+        "tx": { "fee": 2, "collateralInputs": ["c0"], "redeemers": "one" },
+        "utxo": { "c0": "TxOut addrAlice (Coin 2)" },
+        "arithmetic": "100 * 2 = 200 >= 150 * 2 = 300 is FALSE"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "InsufficientCollateral",
+        "value": "InsufficientCollateral (DeltaCoin 2) (Coin 3)"
+      },
+      "discriminates": "Pairs with case 1 and pins both halves of the failure: the balance is reported as a DeltaCoin (not a Coin) and the requirement as `ceiling (150 * 2 / 100)` = 3, not `floor` = 3 — equal here by coincidence, which is why case 3 exists."
+    },
+    {
+      "name": "floor-based-implementations-accept-what-the-ledger-rejects",
+      "given": {
+        "era": "babbage",
+        "pparams": { "collateralPercentage": 150 },
+        "tx": { "fee": 3, "collateralInputs": ["c0"], "redeemers": "one" },
+        "utxo": { "c0": "TxOut addrAlice (Coin 4)" },
+        "arithmetic": "100 * 4 = 400 >= 150 * 3 = 450 is FALSE; but floor(4.5) = 4 and 4 >= 4 is TRUE"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "InsufficientCollateral",
+        "value": "InsufficientCollateral (DeltaCoin 4) (Coin 5)"
+      },
+      "discriminates": "THE decisive case. `required = floor(fee * pct / 100); balance >= required` ACCEPTS this transaction; the ledger rejects it. The reported requirement is 5, which is `ceiling(4.5)`, so an implementation that computes the requirement by flooring gets both the verdict and the number wrong at once. Note what is NOT a trap: a CEILING-based check is equivalent to the scaled-integer predicate for integral balances (`b >= ceil(x)` iff `100b >= fee*pct`), which is exactly why the ImpTest builds its expectation with ceiling."
+    },
+    {
+      "name": "babbage-subtracts-the-collateral-return-before-comparing",
+      "given": {
+        "era": "babbage",
+        "pparams": { "collateralPercentage": 150 },
+        "tx": {
+          "fee": 2,
+          "collateralInputs": ["c0"],
+          "collateralReturn": "SJust (TxOut addr (Coin 7))",
+          "redeemers": "one"
+        },
+        "utxo": { "c0": "TxOut addrAlice (Coin 10)" },
+        "arithmetic": "bal = 10 - 7 = 3; 100 * 3 = 300 >= 300"
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "contrast": {
+        "collateralReturn": "SJust (TxOut addr (Coin 8))",
+        "arithmetic": "bal = 2; 200 >= 300 is FALSE",
+        "expect": "reject with InsufficientCollateral (DeltaCoin 2) (Coin 3)"
+      },
+      "discriminates": "The balance is NET of the collateral return from Babbage on. An implementation carrying Alonzo's gross sum forward accepts both variants — including the one where the transaction hands back all but 2 lovelace of a 10-lovelace collateral while claiming a 10-lovelace guarantee. In Alonzo, where there is no collateralReturn field, the gross sum IS the balance, so an implementation must not share one routine across the boundary."
+    },
+    {
+      "name": "the-balance-may-be-negative-and-must-serialise-as-such",
+      "given": {
+        "era": "conway",
+        "pparams": { "collateralPercentage": 150 },
+        "tx": {
+          "fee": 2,
+          "collateralInputs": ["c0"],
+          "collateralReturn": "SJust (TxOut addr (Coin 12))",
+          "redeemers": "one"
+        },
+        "utxo": { "c0": "TxOut addrAlice (Coin 10)" },
+        "arithmetic": "bal = 10 - 12 = -2"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "InsufficientCollateral",
+        "value": "InsufficientCollateral (DeltaCoin (-2)) (Coin 3)",
+        "wireRequirement": "the DeltaCoin must encode as a negative CBOR integer and round-trip"
+      },
+      "discriminates": "The reported balance is a DeltaCoin precisely so that it can go negative, and a regression test exists for exactly this round-trip (Conway/Binary/Regression.hs:126-136). An implementation that models the balance as an unsigned Coin either underflows to a huge positive number or clamps to zero; either way the ApplyTxError differs, and an underflowing implementation may even ACCEPT the transaction because the wrapped value exceeds the requirement."
+    },
+    {
+      "name": "the-check-does-not-run-with-an-empty-redeemer-map",
+      "given": {
+        "era": "babbage",
+        "pparams": { "collateralPercentage": 150 },
+        "tx": { "fee": 1000000, "collateralInputs": ["c0"], "redeemers": "empty" },
+        "utxo": { "c0": "TxOut addrAlice (Coin 1)" }
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "Wildly insufficient collateral, accepted, because part 2 of feesOK is guarded on the redeemer map (UTX-18). An implementation that validates collateral whenever the field is present rejects a legal transaction — and one that runs the check only when a SCRIPT is present gets a different answer again for a transaction carrying a redeemer but no Plutus script."
+    }
+  ],
+  "status": "VERIFIED"
+}

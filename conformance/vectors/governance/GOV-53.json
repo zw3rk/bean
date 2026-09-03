@@ -1,0 +1,87 @@
+{
+  "id": "GOV-53",
+  "title": "Dijkstra reuses Conway `RATIFY`/`ENACT` verbatim, but sub-transactions get their own `GovActionId` namespace",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["dijkstra"]
+  },
+  "behaviour": {
+    "reusedVerbatim": {
+      "RATIFY": "Dijkstra/Era.hs:234",
+      "ENACT": "Dijkstra/Era.hs:216",
+      "HARDFORK": "Dijkstra/Era.hs:288",
+      "CERTS": "Dijkstra/Era.hs:236",
+      "DELEG": "Dijkstra/Era.hs:246",
+      "GovState": "`GovState DijkstraEra = ConwayGovState DijkstraEra` (Dijkstra/Governance.hs:28-29)"
+    },
+    "thinWrappers": "GOV, SUBGOV and GOVCERT are Dijkstra rules that run the CONWAY transitions (`Conway.conwayGovTransition` at Dijkstra/Rules/Gov.hs:220 and SubGov.hs:86, `Conway.conwayGovCertTransition` at GovCert.hs:116) and only re-wrap the predicate-failure type",
+    "notReused": "EPOCH is Dijkstra's OWN rule (Dijkstra/Era.hs:214) and differs in ordering — see GOV-59",
+    "subTransactionIds": "in SUBLEDGER, the GovEnv's TxId is `txIdTxBody txBody` of the SUB-TRANSACTION's own body, so proposals inside a nested transaction get `GovActionId (subTxId, ix)`, not the enclosing transaction's id. Both GOV and SUBGOV thread the SAME `Proposals` state.",
+    "source": "cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/SubLedger.hs:277-297"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/SubLedger.hs:277-297 (the GovEnv construction), Dijkstra/Era.hs:214, :216, :234, :236, :246, :288 (the rule instances) and Dijkstra/Governance.hs:28-29, all read directly.",
+    "verifiedAt": "2026-09-03",
+    "note": "NO golden data exists. The Dijkstra testlib has no Gov or SubGov ImpSpec — `eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Imp/` contains only CertSpec, EntitiesSpec, LedgerSpec, PoolSpec, SnapSpec, UtxoSpec and UtxowSpec — and there is no nested-proposal test anywhere in the repository."
+  },
+  "cases": [
+    {
+      "name": "a-proposal-in-a-sub-transaction-takes-the-sub-transactions-id",
+      "given": {
+        "era": "dijkstra",
+        "structure": "a top-level transaction T containing one sub-transaction S; S's body carries exactly one ProposalProcedure and T's body carries none"
+      },
+      "expect": {
+        "govActionId": "GovActionId (txIdTxBody S) (GovActionIx 0)",
+        "notExpected": "GovActionId (txIdTxBody T) (GovActionIx 0)"
+      },
+      "discriminates": "The proposal's IDENTITY differs. Every downstream reference — a `prevGovActionId` naming it (GOV-27), a vote on it, the `rsEnacted` record — resolves against this id, so getting it wrong means the proposal is unreachable and the chain diverges immediately. An implementation that derives the id from the enclosing transaction, which is what every non-nested code path does, gets this wrong by construction."
+    },
+    {
+      "name": "top-level-and-sub-transaction-proposals-share-one-index-space-per-body",
+      "given": {
+        "era": "dijkstra",
+        "structure": "T's body carries proposals [A, B]; S's body carries proposals [C, D]"
+      },
+      "expect": {
+        "ids": {
+          "A": "GovActionId (txIdTxBody T) 0",
+          "B": "GovActionId (txIdTxBody T) 1",
+          "C": "GovActionId (txIdTxBody S) 0",
+          "D": "GovActionId (txIdTxBody S) 1"
+        },
+        "note": "indices restart at 0 per BODY, because `indexedGovProps` enumerates that body's own OSet (GOV-19); the two id sets do not collide because the TxIds differ"
+      },
+      "discriminates": "An implementation that runs one shared counter across the whole top-level transaction gives C index 2 and D index 3 — different ids again. The index is per-body and the TxId disambiguates."
+    },
+    {
+      "name": "both-rules-thread-the-same-Proposals-state",
+      "given": {
+        "era": "dijkstra",
+        "structure": "T's body proposes ParameterChange A with parent SNothing; S's body proposes ParameterChange C with parent `SJust (GovPurposeId (GovActionId (txIdTxBody T) 0))`"
+      },
+      "expect": {
+        "C": "accepted — A is already a node in the shared PParamUpdate tree when SUBGOV runs (GOV-27, clause 2)",
+        "resultingForest": "one tree containing both A and C, with C a child of A"
+      },
+      "discriminates": "GOV and SUBGOV are separate rules over ONE proposal forest. An implementation keeping a separate proposal set per nesting level rejects C with `InvalidPrevGovActionId`, and the two levels' forests then diverge — with separate roots, separate sibling-pruning (GOV-28) and separate `ensPrevGovActionIds` (GOV-57)."
+    },
+    {
+      "name": "the-shared-rules-must-not-be-forked",
+      "given": {
+        "era": "dijkstra",
+        "note": "RATIFY, ENACT, HARDFORK, CERTS and DELEG are the CONWAY rules; GOV, SUBGOV and GOVCERT run the Conway transitions and differ only in the failure type they wrap; EPOCH is Dijkstra's own."
+      },
+      "expect": {
+        "behaviourallyIdenticalToConway": ["RATIFY", "ENACT", "HARDFORK", "CERTS", "DELEG", "GOV (modulo the failure wrapper)", "GOVCERT (modulo the failure wrapper and its CBOR shape — GOV-55)"],
+        "differsFromConway": ["EPOCH — ordering only (GOV-59)"]
+      },
+      "discriminates": "A checklist, and the trap it guards against is the opposite of the usual one: the danger here is DIVERGING where the ledger shares. An implementation that writes a fresh Dijkstra RATIFY, or that ports Conway's EPOCH ordering into Dijkstra, is wrong in one direction or the other — and GOV-59 shows that exactly one of the two is meant to differ."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "No Dijkstra Gov/SubGov test exists, so none of this has been observed in a run. Promote to VERIFIED by writing the first case as a Dijkstra ImpTest: construct a top-level transaction containing a sub-transaction whose body carries one ProposalProcedure, submit it, and assert the resulting GovActionState's `gasId` equals `GovActionId (txIdTxBody subBody) (GovActionIx 0)`. The rule-instance table is read straight from Dijkstra/Era.hs and is not in doubt."
+}

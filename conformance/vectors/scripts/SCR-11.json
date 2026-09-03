@@ -1,0 +1,80 @@
+{
+  "id": "SCR-11",
+  "title": "Extra parameters are stored verbatim, hashed, and ignored by the evaluator",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      9,
+      10,
+      11
+    ],
+    "note": "Decoder version >= 9 only — before that an over-long list is a decode failure (SCR-10).",
+    "plutusVersion": "plutus-ledger-api 1.67.0.0 decides WHEN a list counts as over-long (it warns CMTooManyParamsWarn and truncates by zip). The ledger behaviour — store and re-serialise cmValues verbatim — does not depend on the release."
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/CostModels.hs:446-452 (flattenCostModels re-inserts cmValues, the full supplied list) and :274-281 (\"Note that we always retain the original values that were supplied.\"). Cost model values from cardano-ledger/eras/alonzo/test-suite/golden/mainnet-alonzo-genesis.json costModels.PlutusV2.",
+    "command": "python3 - <<'EOF'\nimport json,hashlib\ndef u(m,n):\n    return bytes([m<<5|24,n]) if n<0x100 else bytes([m<<5|25])+n.to_bytes(2,'big')\nv2=json.load(open('cardano-ledger/eras/alonzo/test-suite/golden/mainnet-alonzo-genesis.json'))['costModels']['PlutusV2']\nci=lambda n: bytes([n]) if n<24 else (bytes([24,n]) if n<0x100 else (bytes([25])+n.to_bytes(2,'big') if n<0x10000 else (bytes([26])+n.to_bytes(4,'big') if n<2**32 else bytes([27])+n.to_bytes(8,'big'))))\nfor vals in (v2, v2+[7]):\n    lv=b'\\xa1\\x01'+u(4,len(vals))+b''.join(ci(v) for v in vals)\n    print(len(vals), lv[:4].hex(), hashlib.blake2b(lv,digest_size=32).hexdigest())\nEOF",
+    "verifiedAt": "2026-09-03",
+    "note": "The 175-entry base list is the committed mainnet PlutusV2 golden; the 176th entry is a synthetic appended value. Both language views were built here with the definite-length V2 encoder of SCR-02 and hashed."
+  },
+  "cases": [
+    {
+      "name": "176-parameter-plutusv2-cost-model",
+      "given": {
+        "decoderVersion": 9,
+        "costModel": "the 175-entry mainnet PlutusV2 list with one extra value 7 appended",
+        "paramCount": 176
+      },
+      "expect": {
+        "costModelsValidEntryLength": 176,
+        "languageViewArrayHeader": "98b0",
+        "languageViewLength": 481,
+        "blake2b256": "1122fe22db5d0a4496402b30d157ec72d130ea21a5b0874624d4d8a890497c3a",
+        "ifTruncatedTo175": {
+          "arrayHeader": "98af",
+          "blake2b256": "54aa136a4395d5acf6f588b787ad5b0bebf886abefe28d10a11c89175277a8bf",
+          "langViewsHex": "a10198af1a000302590001011a00060bc719026d00011a000249f01903e800011a000249f018201a0025cea81971f70419744d186419744d186419744d186419744d186419744d186419744d18641864186419744d18641a000249f018201a000249f018201a000249f018201a000249f01903e800011a000249f018201a000249f01903e800081a000242201a00067e2318760001011a000249f01903e800081a000249f01a0001b79818f7011a000249f0192710011a0002155e19052e011903e81a000249f01903e8011a000249f018201a000249f018201a000249f0182001011a000249f0011a000249f0041a000194af18f8011a000194af18f8011a0002377c190556011a0002bdea1901f1011a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a000242201a00067e23187600010119f04c192bd200011a000249f018201a000242201a00067e2318760001011a000242201a00067e2318760001011a0025cea81971f704001a000141bb041a000249f019138800011a000249f018201a000302590001011a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a00330da70101000000000000000000"
+        },
+        "langViewsHex": "a10198b01a000302590001011a00060bc719026d00011a000249f01903e800011a000249f018201a0025cea81971f70419744d186419744d186419744d186419744d186419744d186419744d18641864186419744d18641a000249f018201a000249f018201a000249f018201a000249f01903e800011a000249f018201a000249f01903e800081a000242201a00067e2318760001011a000249f01903e800081a000249f01a0001b79818f7011a000249f0192710011a0002155e19052e011903e81a000249f01903e8011a000249f018201a000249f018201a000249f0182001011a000249f0011a000249f0041a000194af18f8011a000194af18f8011a0002377c190556011a0002bdea1901f1011a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a000242201a00067e23187600010119f04c192bd200011a000249f018201a000242201a00067e2318760001011a000242201a00067e2318760001011a0025cea81971f704001a000141bb041a000249f019138800011a000249f018201a000302590001011a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a00330da7010100000000000000000007"
+      },
+      "discriminates": "Truncating to the known parameter count when storing, then re-serialising the truncated list. The two language views differ in their very first array-header byte pair (98b0 versus 98af) and in every subsequent hash. Retaining the raw values is exactly why two nodes running different Plutus versions still agree on the script integrity hash — the ledger never normalises them."
+    },
+    {
+      "name": "the-extra-entry-is-invisible-to-the-evaluator",
+      "given": {
+        "costModel": "176 entries where Plutus expects 175",
+        "plutusVersion": "1.67.0.0"
+      },
+      "expect": {
+        "plutusWarning": "CMTooManyParamsWarn",
+        "evaluationUses": "the first 175 entries — zip truncates",
+        "ledgerStores": "all 176",
+        "ledgerHashes": "all 176"
+      },
+      "discriminates": "Two different notions of 'the cost model'. An implementation that keeps one representation — the one Plutus uses — hashes 175 values and diverges; one that keeps only the raw list must still hand Plutus a truncated view."
+    },
+    {
+      "name": "the-pparams-round-trip-must-reproduce-the-supplied-list",
+      "given": {
+        "costModels": {
+          "1": "176 entries"
+        }
+      },
+      "expect": {
+        "flattenCostModels": {
+          "1": "the same 176 entries"
+        },
+        "reSerialisedPParams": "byte-identical to the input"
+      },
+      "discriminates": "The protocol-parameter hash and the ledger-state serialisation both go through flattenCostModels. Truncating on the way in changes the pparams bytes, so nodes disagree about the parameter set itself, not merely about script costs."
+    }
+  ],
+  "status": "VERIFIED"
+}

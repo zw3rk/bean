@@ -5,9 +5,16 @@
   "severity": "VALIDITY",
   "kind": "predicate",
   "appliesTo": {
-    "eras": ["conway", "dijkstra"],
-    "protocolVersions": [10, 11],
-    "note": "Both checks are inside `unless (hardforkConwayBootstrapPhase pv)` and are therefore skipped at PV9."
+    "eras": [
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      9,
+      10,
+      11
+    ],
+    "note": "Both checks are inside `unless (hardforkConwayBootstrapPhase pv)` and are therefore skipped at PV9. The two checks run only post-bootstrap; PV9 is listed so the runner also executes the bootstrap-exemption case."
   },
   "formula": {
     "returnAccount": "isAccountRegistered (refundAddress ^. accountAddressCredentialL) (certDState ^. accountsL) ?! ProposalReturnAccountDoesNotExist AccountAddress  (tag 16)",
@@ -31,7 +38,10 @@
         "proposal": "any action, with a return address whose credential has no account",
         "certificates": "none"
       },
-      "expect": { "error": "ProposalReturnAccountDoesNotExist", "errorPayload": "the offending AccountAddress" },
+      "expect": {
+        "error": "ProposalReturnAccountDoesNotExist",
+        "errorPayload": "the offending AccountAddress"
+      },
       "discriminates": "Baseline. Without this check a proposal can name an account that does not exist, and the deposit's refund then goes to the treasury as unclaimed (GOV-29) rather than back to the proposer — a silent transfer."
     },
     {
@@ -40,7 +50,9 @@
         "protocolVersion": 9,
         "proposal": "a ParameterChange with an unregistered return address"
       },
-      "expect": { "transactionValid": true },
+      "expect": {
+        "transactionValid": true
+      },
       "discriminates": "The bootstrap gate. An implementation applying the check uniformly rejects PV9 blocks the chain accepted — and those blocks' proposals, when they expire, are exactly the ones whose deposits go to the treasury via GOV-29's unclaimed path."
     },
     {

@@ -1,0 +1,68 @@
+{
+  "id": "SCR-57",
+  "title": "Two different EpochInfo objects govern slot to time, and only one of them is extended",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "Phase 1: cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:390-398 (validateOutsideForecast, ei' = unsafeLinearExtendEpochInfo slotNo ei, guarded by a non-empty redeemer map AND an invalidHereafter). Phase 2: ltiEpochInfo at eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/Context.hs:107, used unextended at eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/TxInfo.hs:140,144. The translation arithmetic itself is SCR-26.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "Read off the two call sites; the outcomes below have not been executed. Confirm by constructing an EpochInfo whose horizon lies between the transaction's invalidHereafter and the linear extension of it, then asserting that the UTXO rule passes and the TxInfo translation returns Left TimeTranslationPastHorizon.",
+  "cases": [
+    {
+      "name": "phase-1-passes-and-phase-2-still-fails-on-time",
+      "given": {
+        "transaction": "has a non-empty redeemer map and invalidHereafter = s",
+        "epochInfo": "s lies PAST the supplied EpochInfo's horizon but INSIDE unsafeLinearExtendEpochInfo slotNo's"
+      },
+      "expect": {
+        "phase1OutsideForecast": "passes",
+        "phase2ContextTranslation": "fails with TimeTranslationPastHorizon (AlonzoContextError tag 7)",
+        "outcome": "phase-2 failure — collateral is forfeited"
+      },
+      "discriminates": "Threading one EpochInfo through both checks. If the extended one is used in phase 2 the transaction succeeds and no collateral is taken; if the unextended one is used in phase 1 the transaction is rejected outright and no collateral is taken. Both wrong answers give a different UTxO than the ledger's, and they differ from each other, so the case pins the exact combination."
+    },
+    {
+      "name": "no-redeemers-means-no-phase-1-forecast-check-at-all",
+      "given": {
+        "transaction": "invalidHereafter = s past the extended horizon, but the redeemer map is EMPTY"
+      },
+      "expect": {
+        "phase1OutsideForecast": "not run — the guard requires a non-empty redeemer map",
+        "outcome": "the transaction is not rejected for OutsideForecast"
+      },
+      "discriminates": "Applying the forecast guard to every transaction with an upper bound. The ledger runs it only when the transaction has redeemers, because only then is a time translation going to happen. An implementation that guards on the bound alone rejects ordinary payment transactions with far-future validity intervals."
+    },
+    {
+      "name": "no-upper-bound-means-no-phase-1-forecast-check",
+      "given": {
+        "transaction": "non-empty redeemer map, invalidHereafter absent"
+      },
+      "expect": {
+        "phase1OutsideForecast": "not run — the pattern match requires ValidityInterval _ (SJust ifj)"
+      },
+      "discriminates": "The other half of the guard. Both conditions must hold; an implementation that ORs them instead of ANDing runs the check where the ledger does not."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}
