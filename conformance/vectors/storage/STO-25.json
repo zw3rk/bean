@@ -9,10 +9,11 @@
     "note": "Ledger snapshot metadata (meta.checksum) written and read by the LedgerDB."
   },
   "groundTruth": {
-    "method": "derived-from-source",
-    "source": "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Util/CRC.hs:20-26",
+    "method": "computed-locally",
+    "source": "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Util/CRC.hs:20-26 for the combining rule; fs-api 0.4.0.0 src/System/FS/CRC.hs:24,39-46 for the primitive, which is Data.Digest.CRC32.crc32 from digest-0.0.2.1 \u2014 zlib CRC-32, reflected polynomial 0xEDB88320, init and final xor 0xFFFFFFFF",
+    "command": "python3 -c \"import zlib; print(zlib.crc32(b'3054198962596069104'))\"",
     "verifiedAt": "2026-09-03",
-    "note": "The combining rule is read directly from the source and is not in doubt. The CRC primitive itself comes from System.FS.CRC in the fs-api package, which is not checked out here; the example values below are computed with the standard CRC-32 (zlib / ISO-HDLC: reflected polynomial 0xEDB88320, init 0xFFFFFFFF, final xor 0xFFFFFFFF). CONFIRM THAT VARIANT before treating the example digests as authoritative — the structural claims hold regardless of which CRC-32 variant is used."
+    "note": "The combining rule was read from Util/CRC.hs. The CRC variant was open until the storage review extracted fs-api 0.4.0.0 from the cabal package cache and confirmed the primitive is zlib CRC-32; every digest below reproduces under Python's zlib.crc32. Residual: the digest package's own source is not cached locally, so the identification rests on the package configuration and the compiled interface rather than on reading its C."
   },
   "behaviour": {
     "haskell": "crcOfConcat crc1 crc2 = computeCRC (toLazyByteString (word32Dec (getCRC crc1) <> word32Dec (getCRC crc2)))",
@@ -22,7 +23,10 @@
   "cases": [
     {
       "name": "decimal-ascii-not-raw-bytes",
-      "given": { "crc1": 305419896, "crc2": 2596069104 },
+      "given": {
+        "crc1": 305419896,
+        "crc2": 2596069104
+      },
       "expect": {
         "concatenatedText": "3054198962596069104",
         "concatenatedByteLength": 19,
@@ -32,17 +36,33 @@
     },
     {
       "name": "no-separator-and-no-zero-padding",
-      "given": { "note": "The digit strings are concatenated directly — neither is padded to a fixed width." },
+      "given": {
+        "note": "The digit strings are concatenated directly \u2014 neither is padded to a fixed width."
+      },
       "expect": {
         "collisions": [
-          { "crc1": 12, "crc2": 34, "text": "1234", "checksum": 2615402659 },
-          { "crc1": 1, "crc2": 234, "text": "1234", "checksum": 2615402659 },
-          { "crc1": 123, "crc2": 4, "text": "1234", "checksum": 2615402659 }
+          {
+            "crc1": 12,
+            "crc2": 34,
+            "text": "1234",
+            "checksum": 2615402659
+          },
+          {
+            "crc1": 1,
+            "crc2": 234,
+            "text": "1234",
+            "checksum": 2615402659
+          },
+          {
+            "crc1": 123,
+            "crc2": 4,
+            "text": "1234",
+            "checksum": 2615402659
+          }
         ]
       },
-      "discriminates": "Three different CRC pairs produce byte-identical input and therefore the same checksum. This is a genuine property of the format, not a rounding artefact: an implementation that zero-pads each CRC to ten digits, or inserts a separator, is self-consistent but cannot read a snapshot the Haskell node wrote. The collision also means the checksum is weaker than it looks — do not rely on it to distinguish a state/tables swap."
+      "discriminates": "Three different CRC pairs produce byte-identical input and therefore the same checksum. This is a genuine property of the format, not a rounding artefact: an implementation that zero-pads each CRC to ten digits, or inserts a separator, is self-consistent but cannot read a snapshot the Haskell node wrote. The collision also means the checksum is weaker than it looks \u2014 do not rely on it to distinguish a state/tables swap."
     }
   ],
-  "status": "GROUND_TRUTH_PENDING",
-  "statusNote": "The combining rule and the collision property are read directly from the source and are certain. The three numeric checksums assume the standard zlib CRC-32; confirm the variant used by System.FS.CRC in fs-api, then promote to VERIFIED."
+  "status": "VERIFIED"
 }
