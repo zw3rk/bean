@@ -24,9 +24,19 @@ MANIFEST = ROOT / "MANIFEST.json"
 INDEX = ROOT / "CATALOGUE.md"
 
 HEADING = re.compile(r"^###\s+(?P<id>[A-Z]{3,4}-\d+[A-Za-z]?)\s*[:—-]\s*(?P<title>.+?)\s*$")
-FIELD = re.compile(r"^-\s+\*\*(?P<key>[^*]+)\*\*\s*:\s*(?P<value>.*)$")
-# `path/to/File.hs:123` or `path/to/File.hs:123-456`
-EVIDENCE = re.compile(r"`([^`\s]+\.(?:hs|cddl|json|cbor|md))(?::(\d+)(?:-(\d+))?)?`")
+# A field bullet may carry a parenthetical qualifier between the bold key and the
+# colon — "- **Test vector** (mainnet parameters): …". Without allowing for it the
+# whole field folds into the previous one and vanishes from the manifest.
+FIELD = re.compile(
+    r"^-\s+\*\*(?P<key>[^*]+)\*\*\s*(?P<qualifier>\([^)]*\))?\s*:\s*(?P<value>.*)$"
+)
+# `path/to/File.hs`, `…:123`, `…:123-456`, and the comma-separated form
+# `…:554-561,663-666` (with or without spaces) that several findings use. Anything after the first line
+# number is kept in `lines` rather than discarded, so a multi-range citation is
+# not silently reduced to its first range — or, worse, not matched at all.
+EVIDENCE = re.compile(
+    r"`([^`\s]+\.(?:hs|cddl|json|cbor|md|ksy|txt|cpp|c|h))(?::([\d,\s\-]+))?`"
+)
 
 FIELD_KEYS = {
     "severity": "severity",
@@ -126,7 +136,11 @@ def parse_file(path: Path) -> list[dict]:
                 current_key = None
                 continue
             current_key = key
-            raw.setdefault(key, []).append(field.group("value"))
+            qualifier = field.group("qualifier")
+            value = field.group("value")
+            if qualifier:
+                value = f"{qualifier} {value}".strip()
+            raw.setdefault(key, []).append(value)
             continue
         # Continuation of the previous field (indented text, fenced code, tables).
         if current_key and line.strip() and not line.startswith("#"):
@@ -150,16 +164,19 @@ def extract_evidence(lines: list[str]) -> list[dict]:
     out: list[dict] = []
     seen: set[tuple] = set()
     for match in EVIDENCE.finditer(" ".join(lines)):
-        path, start, end = normalise_path(match.group(1)), match.group(2), match.group(3)
-        key = (path, start, end)
+        path, spec = normalise_path(match.group(1)), match.group(2)
+        key = (path, spec)
         if key in seen:
             continue
         seen.add(key)
         entry: dict = {"file": path}
-        if start:
-            entry["line"] = int(start)
-        if end:
-            entry["endLine"] = int(end)
+        if spec:
+            entry["lines"] = spec
+            first = re.match(r"(\d+)(?:-(\d+))?", spec)
+            if first:
+                entry["line"] = int(first.group(1))
+                if first.group(2):
+                    entry["endLine"] = int(first.group(2))
         out.append(entry)
     return out
 
@@ -226,12 +243,16 @@ def build() -> dict:
         )
 
     seen: dict[str, str] = {}
+    incomplete: list[str] = []
     for finding in findings:
         normalise_severity(finding)
         fid = finding["id"]
         if fid in seen:
             raise SystemExit(f"duplicate finding id {fid} in {finding['catalogue']} and {seen[fid]}")
         seen[fid] = finding["catalogue"]
+        missing = [f for f in ("behaviour", "evidence", "testVector") if not finding.get(f)]
+        if missing and finding["severity"] not in ("REFUTED", "FOLDED"):
+            incomplete.append(f"{fid} ({finding['catalogue']}): missing {', '.join(missing)}")
         status, vector = vector_status(fid, finding["domain"])
         finding["status"] = status
         if vector:
@@ -253,6 +274,12 @@ def build() -> dict:
                 verdict = keyword
                 break
         by_review[verdict] = by_review.get(verdict, 0) + 1
+
+    if incomplete:
+        print("findings missing a field a vector author needs:", file=sys.stderr)
+        for row in incomplete:
+            print(f"  {row}", file=sys.stderr)
+        print(file=sys.stderr)
 
     return {
         "schema": 1,
