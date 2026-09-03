@@ -194,7 +194,7 @@
           "a Babbage block mined at on-chain version 8 still decodes at 7, i.e. tier 2 — a version-driven implementation agrees here as well",
           "a Conway block mined at on-chain version 10 or 11 still decodes at 9, i.e. tier 3 — and a version-driven implementation also lands in tier 3"
         ],
-        "wherTheyDisagree": "the two agree on mainnet's actual history only because every era's on-chain version band happens to sit inside the same tier. They diverge on any chain where an era runs at an on-chain major below its own eraProtVerLow (a testnet started mid-era, or a replay harness that feeds the wrong ProtVer), and they diverge in the code's contract regardless: the reference has no path from the ledger's ProtVer into this decoder."
+        "whereTheyDisagree": "the two agree on mainnet's actual history only because every era's on-chain version band happens to sit inside the same tier. They diverge on any chain where an era runs at an on-chain major below its own eraProtVerLow (a testnet started mid-era, or a replay harness that feeds the wrong ProtVer), and they diverge in the code's contract regardless: the reference has no path from the ledger's ProtVer into this decoder."
       },
       "discriminates": "Names the wire that must be connected. An implementation that threads the ledger's current protocol version into the address decoder passes every case above on mainnet and is still wrong: it has built a mechanism the reference does not have, and it will flip strictness on a chain the reference does not. The correct input is 'which era is this block in', resolved through the eraProtVerLow table."
     }

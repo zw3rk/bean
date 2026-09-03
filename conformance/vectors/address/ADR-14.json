@@ -12,7 +12,7 @@
     "algorithm": "zlib / IEEE 802.3 CRC-32: reflected polynomial 0xEDB88320, init 0xFFFFFFFF, xor-out 0xFFFFFFFF — Hackage `digest`'s Data.Digest.CRC32, imported at CBOR.hs:63. Identical to Python's zlib.crc32 and to java.util.zip.CRC32.",
     "encode": "encodeCrcProtected x = encodeListLen 2 <> encodeUnknownCborDataItem body <> toCBOR (crc32 body) where body = Plain.serialize x (CBOR.hs:106-109). encodeUnknownCborDataItem adds the d8 18 tag-24 and the bytestring header AROUND body; the CRC is taken over body BEFORE that wrapping.",
     "decode": "decodeCrcProtected (CBOR.hs:125-140): enforceSize 2, then decodeUnknownCborDataItem strips the tag-24 and bytestring header and returns the inner bytes, then crc32 of those inner bytes is compared with the decoded expectedCrc; cborError on mismatch.",
-    "crcFieldWidth": "the CRC is written with toCBOR @Word32, i.e. a MINIMAL CBOR unsigned integer. It occupies 1 to 5 bytes depending on magnitude, not a fixed 5-byte 1a xxxxxxxx field. All five committed goldens happen to have CRCs above 0xFFFFFFF so all five use the 5-byte form."
+    "crcFieldWidth": "the CRC is written with toCBOR @Word32, i.e. a MINIMAL CBOR unsigned integer. It occupies 1 to 5 bytes depending on magnitude, not a fixed 5-byte 1a xxxxxxxx field. All five committed goldens happen to have CRCs at or above 0x00010000, so all five use the 5-byte form."
   },
   "groundTruth": {
     "method": "computed-locally",

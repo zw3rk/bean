@@ -1,0 +1,111 @@
+{
+  "id": "ADR-40",
+  "title": "Network derives Enum with Testnet = 0 and Mainnet = 1, and word8ToNetwork rejects anything else",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "byron",
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Era-independent."
+  },
+  "behaviour": {
+    "type": "data Network = Testnet | Mainnet deriving (Eq, Ord, Enum, Bounded, ...) (BaseTypes.hs:885-888) — Testnet is declared FIRST, so Enum assigns it 0",
+    "codec": "networkToWord8 / word8ToNetwork (BaseTypes.hs:890-899) round-trip through the derived Enum and reject any Word8 outside {0, 1}",
+    "addressHeader": "the address header's bit 0 carries the same mapping: headerNetworkId header = if header `testBit` 0 then Mainnet else Testnet (Address.hs:557-561)"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": [
+      "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:128-162 — the ShelleyCrypto goldens, which give the SAME address on both networks and differ only in bit 0: 60/61 for enterprise, 00/01 for base, 40/41 for pointer",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:885-899"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "The mapping is confirmed by golden data rather than only by the Enum derivation: the golden labelled 'network id = 0' has header 60 and is constructed with Testnet, and the one labelled 'network id = 1' has header 61 and is constructed with Mainnet."
+  },
+  "cases": [
+    {
+      "name": "the-mapping",
+      "given": {
+        "values": [
+          0,
+          1,
+          2,
+          255
+        ]
+      },
+      "expect": {
+        "word8ToNetwork 0": "Just Testnet",
+        "word8ToNetwork 1": "Just Mainnet",
+        "word8ToNetwork 2": "Nothing",
+        "word8ToNetwork 255": "Nothing",
+        "networkToWord8 Testnet": 0,
+        "networkToWord8 Mainnet": 1
+      },
+      "discriminates": "Mainnet = 0 is the more common convention elsewhere (the first or default case), and it is the opposite of the truth here. Getting it backwards inverts every address network check in the system at once, which is total but also easy to miss if the implementation is self-consistent and only tested against its own output."
+    },
+    {
+      "name": "the-golden-address-pairs",
+      "given": {
+        "pairs": {
+          "enterprise": [
+            "608a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4",
+            "618a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4"
+          ],
+          "base": [
+            "008a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d408b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4",
+            "018a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d408b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4"
+          ],
+          "pointer": [
+            "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d481000203",
+            "418a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d481000203"
+          ]
+        }
+      },
+      "expect": {
+        "even headers": "Testnet",
+        "odd headers": "Mainnet",
+        "onlyBitZeroDiffers": true,
+        "source": "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:128-162"
+      },
+      "discriminates": "Committed evidence, not just the Enum derivation. An implementation that put the network in a different bit produces the same byte for both members of a pair, or swaps them."
+    },
+    {
+      "name": "the-account-address-header-uses-the-same-bit",
+      "given": {
+        "headers": {
+          "0xe0": "Testnet key",
+          "0xe1": "Mainnet key",
+          "0xf0": "Testnet script",
+          "0xf1": "Mainnet script"
+        }
+      },
+      "expect": {
+        "rule": "bit 0, same mapping, in both address types"
+      },
+      "discriminates": "The two address types have different valid header sets but share the network bit, so an implementation that derived the mapping separately for each has two chances to get it wrong."
+    },
+    {
+      "name": "byron-encodes-the-network-differently",
+      "given": {
+        "byronMainnet": "82d818582183581caa5372095aaa680d19d4ca496983a145709c3be18b0d4c83cb7bdc5ea0001a32dc988e",
+        "byronTestnet": "82d818582883581c823c60afca103d4981978d40b400bdaeb937ae91e2e36f4589d6938ba102451a00a98de7001acd66a453"
+      },
+      "expect": {
+        "mainnet": "no attribute key 2 (ADR-15)",
+        "testnet": "attribute key 2 present with a Word32 magic",
+        "noNetworkBit": "a Byron address has no header nibble at all — getNetwork reads the attribute (ADR-53)"
+      },
+      "discriminates": "The same logical field is encoded three different ways across the system: an Enum value, a header bit, and the presence of a CBOR map key. An implementation that unified them behind one representation must still read each encoding correctly."
+    }
+  ],
+  "status": "VERIFIED"
+}

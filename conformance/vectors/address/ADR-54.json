@@ -1,0 +1,82 @@
+{
+  "id": "ADR-54",
+  "title": "AccountAddress has no leniency, but its CONTAINER has decoding rules this catalogue does not cover — withdrawals are a Map AccountAddress Coin",
+  "domain": "address",
+  "severity": "INTEROP",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "A deliberate scoping note. The container rules belong to the CBOR catalogue (01), not to this one."
+  },
+  "behaviour": {
+    "whatIsSettled": "ADR-10: the 29 bytes of one AccountAddress key are decoded strictly and unconditionally, with no version gate anywhere",
+    "whatIsNot": "newtype Withdrawals = Withdrawals {unWithdrawals :: Map AccountAddress Coin} deriving newtype (..., EncCBOR, DecCBOR) (Address.hs:980-982); likewise newtype DirectDeposits = DirectDeposits {unDirectDeposits :: Map AccountAddress Coin}. The acceptance rules for the MAP — duplicate keys, key ordering, indefinite-length encoding, and whether any of that is version gated — come from the generic Map decoder.",
+    "whyItMatters": "key-level strictness says nothing about container-level acceptance, and a duplicate-key withdrawal map is a real malformed-input case with a real reference answer"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:980-982",
+    "verifiedAt": "2026-09-03",
+    "note": "The newtype and its deriving clause are quoted. The container's behaviour was deliberately NOT re-derived in this catalogue's scope; this vector records the gap so it is explicit rather than assumed closed."
+  },
+  "cases": [
+    {
+      "name": "the-key-is-settled-and-the-container-is-not",
+      "given": {
+        "settled": "each 29-byte AccountAddress key: strict, unconditional, four valid headers (ADR-10)",
+        "notSettled": [
+          "a map containing the same AccountAddress key twice",
+          "a map whose keys are not in canonical CBOR order",
+          "an indefinite-length map",
+          "whether any of the above is decoder-version gated"
+        ]
+      },
+      "expect": {
+        "answersLiveIn": "the CBOR catalogue (01)",
+        "doNotAssume": [
+          "Java Map semantics, i.e. silently last-wins on a duplicate",
+          "iteration order from a hash table",
+          "that a duplicate is rejected"
+        ],
+        "requiredAction": "look the rule up before implementing the withdrawal map, and do not infer it from ADR-10"
+      },
+      "discriminates": "Concluding from ADR-10 that 'reward accounts are fully strict, so withdrawals are fully specified' and then reaching for a java.util.HashMap. Whatever the container rule turns out to be, a HashMap is unlikely to implement it, and the divergence is an accepted-or-rejected transaction traced to a decoder this catalogue does not describe."
+    },
+    {
+      "name": "the-shape-of-the-question",
+      "given": {
+        "example": "a withdrawals map with two entries whose keys are both e0 followed by the same 28-byte hash, with different coin values"
+      },
+      "expect": {
+        "referenceAnswer": "UNKNOWN in this catalogue's scope — determine it before relying on either behaviour",
+        "candidates": [
+          "rejected as a malformed map",
+          "accepted, last value wins",
+          "accepted, first value wins"
+        ],
+        "consequence": "a transaction accepted or rejected differently from the reference, depending which candidate was guessed"
+      },
+      "discriminates": "Names the concrete input whose answer is missing, so the gap is actionable rather than a caveat. A runner should report this vector as pending rather than inventing a verdict."
+    },
+    {
+      "name": "the-same-question-applies-to-DirectDeposits",
+      "given": {
+        "type": "newtype DirectDeposits = DirectDeposits {unDirectDeposits :: Map AccountAddress Coin}"
+      },
+      "expect": {
+        "sameContainer": "Map AccountAddress Coin, same deriving newtype route, same open questions"
+      },
+      "discriminates": "Two fields with the same container type. An implementation that answered the question for withdrawals and hand-rolled a different map for deposits has two behaviours where the reference has one."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "This vector deliberately records an OPEN question rather than an answer: the withdrawal map's duplicate-key, ordering and indefinite-length behaviour was not re-derived in this catalogue's scope. It is closed by the CBOR catalogue (01) answering the three inputs in case 1, at which point this vector should either cite that answer or be folded into it. Until then a runner must report it as pending and must not assert a verdict."
+}

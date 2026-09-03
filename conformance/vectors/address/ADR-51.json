@@ -1,0 +1,110 @@
+{
+  "id": "ADR-51",
+  "title": "Ledger-STATE TxOut decoding is version-independent and always fully lenient — DecShareCBOR uses fromCborBackwardsBothAddr regardless of decoder version",
+  "domain": "address",
+  "severity": "INTEROP",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      7,
+      9,
+      12
+    ],
+    "note": "Matters only for consuming ledger-state snapshots, never for chain data. The Alonzo (Alonzo/TxOut.hs:391-412) and Shelley (Shelley/TxOut.hs:57,159-162) TxOut types have the analogous split."
+  },
+  "behaviour": {
+    "chainPath": "instance DecCBOR (BabbageTxOut era) where decCBOR = decodeBabbageTxOut fromCborBothAddr (Babbage/TxOut.hs:512-514) — version gated exactly as ADR-04 describes",
+    "statePath": "decShareCBOR credsInterns = do { txOut <- peekTokenType >>= \\case { TypeBytes -> decodeMemPack ; TypeBytesIndef -> decodeMemPack ; _ -> decodeBabbageTxOut fromCborBackwardsBothAddr } ; pure $! internBabbageTxOut (interns credsInterns) txOut } (Babbage/TxOut.hs:520-531)",
+    "whatBackwardsMeans": "fromCborBackwardsBothAddr is decodeAddrStateLenientT True True — ADR-04's version-below-7 tier: pointer leniency on, trailing-junk tolerance on, CompactAddr cropped to the consumed prefix",
+    "noGate": "there is no ifDecoderVersionAtLeast anywhere on this branch, so a Conway or Dijkstra snapshot decodes its non-MemPack TxOuts with Shelley-era permissiveness",
+    "shapeDispatch": "a TypeBytes or TypeBytesIndef token selects the MemPack path instead, which is a different encoding entirely"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/TxOut.hs:512-514,520-531",
+      "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxOut.hs:391-412",
+      "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/TxOut.hs:57,159-162"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "Both instances are quoted side by side. No golden or committed test exercises a junk-carrying address through the state path."
+  },
+  "cases": [
+    {
+      "name": "the-state-path-accepts-junk-at-decoder-version-9",
+      "given": {
+        "path": "DecShareCBOR",
+        "decoderVersions": [
+          9,
+          12
+        ],
+        "txOutAddressBytes": "01aa5c8b35a934ed83436abb56cdb44878dac627529d2da0b59cda794405931b935946e9391cabdffded07eb727f94e9e0f23739ff85978905bd460158907c589b9f1a62",
+        "note": "a 57-byte mainnet base address followed by 11 junk bytes"
+      },
+      "expect": {
+        "decode": "accepted",
+        "compactAddrBytes": "01aa5c8b35a934ed83436abb56cdb44878dac627529d2da0b59cda794405931b935946e9391cabdffded07eb727f94e9e0f23739ff85978905",
+        "compactAddrByteLength": 57,
+        "junkDropped": 11
+      },
+      "discriminates": "THE case of this vector. An implementation that applies Conway strictness to a state snapshot rejects entries that are in the snapshot precisely because they were accepted leniently when they arrived on chain years earlier."
+    },
+    {
+      "name": "the-chain-path-rejects-the-same-bytes-at-version-9",
+      "given": {
+        "path": "DecCBOR",
+        "decoderVersions": [
+          9,
+          12
+        ],
+        "txOutAddressBytes": "01aa5c8b35a934ed83436abb56cdb44878dac627529d2da0b59cda794405931b935946e9391cabdffded07eb727f94e9e0f23739ff85978905bd460158907c589b9f1a62"
+      },
+      "expect": {
+        "decode": "rejected",
+        "error": "Decoding Addr: Left over bytes: 11"
+      },
+      "discriminates": "Same era, same bytes, same TxOut type, opposite verdict, selected only by which instance the caller reached for. An implementation that shares one TxOut decoder between the two purposes cannot satisfy both cases."
+    },
+    {
+      "name": "a-malformed-pointer-also-survives-the-state-path",
+      "given": {
+        "path": "DecShareCBOR",
+        "decoderVersions": [
+          9,
+          12
+        ],
+        "txOutAddressBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d481000284a270"
+      },
+      "expect": {
+        "decode": "accepted",
+        "ptr": "Ptr (SlotNo32 0) (TxIx 0) (CertIx 0)",
+        "compactAddrBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4000000",
+        "chainPathAtVersion9": "rejected with 'Decoding CertIx: More than 16bits was supplied'"
+      },
+      "discriminates": "Both halves of the leniency are on, not only the junk tolerance. An implementation that made the state path junk-tolerant but kept the strict pointer decoder still fails to load a snapshot containing a historical clamped pointer."
+    },
+    {
+      "name": "the-token-type-selects-a-different-encoding-entirely",
+      "given": {
+        "firstToken": [
+          "TypeBytes",
+          "TypeBytesIndef",
+          "anything else"
+        ]
+      },
+      "expect": {
+        "TypeBytes": "decodeMemPack — a separate, non-CBOR encoding",
+        "TypeBytesIndef": "decodeMemPack",
+        "otherwise": "decodeBabbageTxOut with the lenient address decoder"
+      },
+      "discriminates": "A shape dispatch on the first CBOR token, before any field is read. An implementation that assumes a state TxOut is always a CBOR record misreads every MemPack-encoded entry as a malformed record."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The two instances are quoted side by side and the difference is a single argument, but nothing committed exercises it. Close it by serialising a BabbageTxOut whose address carries one junk byte, then decoding the same bytes through decShareCBOR and through decCBOR at decoder version 9 and comparing the outcomes."
+}

@@ -1,0 +1,114 @@
+{
+  "id": "ADR-42",
+  "title": "The TxBody-level network-id field is OPTIONAL and Alonzo-onward — absent always passes, and it is independent of the per-address checks",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      7,
+      9,
+      12
+    ],
+    "note": "The field does not exist before Alonzo, so a pre-Alonzo transaction must not be checked for it and must not be expected to carry it."
+  },
+  "behaviour": {
+    "code": "validateWrongNetworkInTxBody netId txBody = case txBody ^. networkIdTxBodyL of { SNothing -> pure () ; SJust bid -> failureUnless (netId == bid) $ WrongNetworkInTxBody Mismatch {mismatchSupplied = bid, mismatchExpected = netId} } (Alonzo/Rules/Utxo.hs:449-459)",
+    "type": "StrictMaybe Network, a distinct field on the TxBody",
+    "independence": "unrelated to any address's embedded network bit (ADR-41); the two checks read different data and raise different failures"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:449-459",
+    "verifiedAt": "2026-09-03",
+    "note": "The five-line function is quoted. No committed test asserting WrongNetworkInTxBody was located."
+  },
+  "cases": [
+    {
+      "name": "absent-always-passes",
+      "given": {
+        "era": "alonzo",
+        "networkIdTxBodyL": "SNothing",
+        "ledgerNetwork": "Mainnet"
+      },
+      "expect": {
+        "verdict": "this check passes",
+        "reason": "SNothing -> pure (), unconditionally",
+        "alsoTrue": "the same for a Testnet ledger — the field's absence carries no default"
+      },
+      "discriminates": "Treating absence as a failure, or defaulting it to the ledger's network and then comparing, rejects the overwhelming majority of real transactions, which omit the field."
+    },
+    {
+      "name": "present-and-mismatched-is-rejected",
+      "given": {
+        "era": "alonzo",
+        "networkIdTxBodyL": "SJust Testnet",
+        "ledgerNetwork": "Mainnet"
+      },
+      "expect": {
+        "verdict": "rejected",
+        "failure": "WrongNetworkInTxBody (Mismatch {mismatchSupplied = Testnet, mismatchExpected = Mainnet})",
+        "payloadCarriesBoth": true
+      },
+      "discriminates": "The failure names both the supplied and the expected value. A runner asserting only 'rejected' passes for a transaction rejected by ADR-41's address check instead, which is a different rule at a different altitude."
+    },
+    {
+      "name": "present-and-matching-passes",
+      "given": {
+        "era": "alonzo",
+        "networkIdTxBodyL": "SJust Mainnet",
+        "ledgerNetwork": "Mainnet"
+      },
+      "expect": {
+        "verdict": "accepted"
+      },
+      "discriminates": "The control."
+    },
+    {
+      "name": "the-field-does-not-exist-before-alonzo",
+      "given": {
+        "eras": [
+          "shelley",
+          "allegra",
+          "mary"
+        ]
+      },
+      "expect": {
+        "check": "not performed at all",
+        "txBodyField": "absent from the TxBody type",
+        "notExpected": "looking for the field and defaulting it when missing"
+      },
+      "discriminates": "An implementation with one TxBody model across all eras will have the field present-but-empty in Shelley and may then run the check there. Since SNothing passes, the bug is invisible — until someone constructs a Shelley TxBody with the field set, which the reference decoder cannot even represent."
+    },
+    {
+      "name": "it-is-independent-of-the-address-checks",
+      "given": {
+        "era": "alonzo",
+        "ledgerNetwork": "Mainnet",
+        "networkIdTxBodyL": "SJust Mainnet",
+        "outputs": [
+          {
+            "address": "008a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d408b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4",
+            "network": "Testnet"
+          }
+        ]
+      },
+      "expect": {
+        "verdict": "rejected",
+        "failure": "WrongNetwork Mainnet {...} — from the ADDRESS check",
+        "thisCheck": "passes",
+        "note": "two independent checks over independent data"
+      },
+      "discriminates": "Conflating the two — for example, deriving the TxBody network id from the outputs, or checking outputs only when the field is present — changes which failure is reported and, in the second variant, accepts a wrong-network output whenever the field is absent."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The predicate is five quoted lines; the era scoping is settled by the field's absence from pre-Alonzo TxBody types. No test asserting WrongNetworkInTxBody was located. Close it by applying the Alonzo UTXO rule to a transaction with networkIdTxBodyL = SJust Testnet on a Mainnet ledger."
+}

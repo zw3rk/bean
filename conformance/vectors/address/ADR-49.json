@@ -1,0 +1,103 @@
+{
+  "id": "ADR-49",
+  "title": "Only the Byron address HASH PREIMAGE is decoded canonically — the outer array, the tag-24 bytestring and the CRC uint all accept non-minimal CBOR, and the raw bytes are retained",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "byron",
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Byron addresses wherever they appear, including inside a Shelley-onward TxOut."
+  },
+  "behaviour": {
+    "canonicalRegion": "Address' — the 3-tuple that is hashed to form addrRoot — decodes with decodeListLenCanonical and canonical component decoders (Byron Common/Address.hs:131-138), justified in source as 'We need to use canonical encodings for Address' so that all implementations agree on the AddressHash.'",
+    "permissiveRegion": [
+      "the outer 2-element array, via enforceSize = decodeListLen >>= matchSize (Decoder.hs:1353-1354), which checks the COUNT and not the encoding of the count",
+      "the tag-24 bytestring, via decodeUnknownCborDataItem = decodeNestedCborBytes (Byron CBOR.hs:97-98), i.e. decodeTag plus decodeBytes",
+      "the CRC, via decCBOR @Word32 (CBOR.hs:135-137)"
+    ],
+    "crcUnaffected": "the CRC preimage is the INNER bytes (ADR-14), which do not change when the wrapper is re-encoded, so a non-minimal wrapper still passes the CRC check",
+    "bytesRetained": "decodeBootstrapAddress keeps the RAW buffer as the CompactAddr (Address.hs:700-703), non-minimal wrapper bytes and all"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/Address.hs:131-138",
+      "cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:1353-1354",
+      "cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/CBOR.hs:97-98,135-137",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0 — the canonical baseline the variants below are built from"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "The variants below were built here by substituting non-minimal CBOR headers into the committed golden's bytes, and the CRC of the unchanged inner 70 bytes remains 0x03F38741. The catalogue marks the acceptance claim UNVERIFIED: it was established by reading the decoders, not by feeding a hand-built address through decodeAddr."
+  },
+  "cases": [
+    {
+      "name": "a-non-minimal-outer-array-length-must-be-ACCEPTED",
+      "given": {
+        "canonical": "82d818584683581cabeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b001a03f38741",
+        "variant": "9802d818584683581cabeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b001a03f38741",
+        "modification": "the leading 82 (array(2)) replaced by 98 02 (array with a one-byte length argument)",
+        "variantLength": 81
+      },
+      "expect": {
+        "decode": "accepted",
+        "addr": "identical to the Address0 golden's",
+        "addrRoot": "abeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7",
+        "crcStillValid": "0x03F38741 — the preimage is the inner 70 bytes and did not change",
+        "compactAddrBytes": "the 81 raw bytes as received, including 98 02"
+      },
+      "discriminates": "THE case of this vector. Reaching for a canonical-only CBOR parser is the obvious choice for Byron — it IS the era with the canonicity requirement, and the source comment says so — but the requirement is scoped to the hash preimage. A canonical-only parser rejects this, and for a Shelley+ TxOut that is a hard block-validation failure."
+    },
+    {
+      "name": "a-non-minimal-bytestring-length-must-be-ACCEPTED",
+      "given": {
+        "variant": "82d81859004683581cabeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b001a03f38741",
+        "modification": "58 46 (bytes(70)) replaced by 59 0046 (bytes with a two-byte length argument)",
+        "variantLength": 81
+      },
+      "expect": {
+        "decode": "accepted",
+        "addrRoot": "abeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7",
+        "innerBytesUnchanged": true
+      },
+      "discriminates": "The second permissive site. An implementation that made the outer array permissive but kept the bytestring header strict passes case 1 and fails here."
+    },
+    {
+      "name": "a-non-minimal-CRC-uint-must-be-ACCEPTED",
+      "given": {
+        "canonicalCrcField": "1a03f38741",
+        "variant": "1b0000000003f38741",
+        "modification": "the CRC encoded as a 64-bit uint instead of the minimal 32-bit form"
+      },
+      "expect": {
+        "decode": "accepted",
+        "crcValue": 66290497,
+        "comparisonIsOnTheValue": true
+      },
+      "discriminates": "decCBOR @Word32 accepts any uint encoding whose value fits. An implementation comparing the CRC's encoded BYTES rather than its value rejects this."
+    },
+    {
+      "name": "the-same-substitution-INSIDE-the-preimage-must-be-REJECTED",
+      "given": {
+        "modification": "the inner 83 (array(3)) replaced by 98 03, leaving the wrapper canonical",
+        "note": "this also changes the inner bytes, so the CRC would have to be recomputed for the address to reach the canonicity check at all"
+      },
+      "expect": {
+        "decode": "rejected",
+        "error": "a decodeListLenCanonical failure inside Address'",
+        "reason": "the hash preimage must be canonical so that every implementation computes the same addrRoot"
+      },
+      "discriminates": "The negative control that stops an over-correction. An implementation that made the WHOLE address permissive computes an addrRoot over non-canonical bytes and so accepts an address whose root no other implementation reproduces. The correct split is: strict inside the tag-24 payload, permissive outside it."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Established by reading the decoders, not by running them — the catalogue marks this finding UNVERIFIED on exactly that point. The variants were constructed here and their CRCs checked to be unaffected. Close it with `cd ../cardano-ledger && nix develop -c cabal repl cardano-ledger-byron` and `decodeFull' byronProtVer (B16.decodeLenient \"9802d818584683...\") :: Either DecoderError Address`, asserting the result equals the Address0 value."
+}

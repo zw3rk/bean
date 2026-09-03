@@ -1,0 +1,125 @@
+{
+  "id": "ADR-52",
+  "title": "Ptr inside ledger STATE has its own decoder-version-9 gate and a completely different encoding — three CBOR uints, not base-128 varints",
+  "domain": "address",
+  "severity": "INTEROP",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      7,
+      9,
+      12
+    ],
+    "note": "Ledger-state serialisation only, never the address wire format."
+  },
+  "behaviour": {
+    "codec": "instance DecCBORGroup Ptr where decCBORGroup = do { let decPtrStrict = Ptr <$> decCBOR <*> decCBOR <*> decCBOR ; decPtrNormalized = mkPtrNormalized <$> decCBOR <*> decCBOR <*> decCBOR in ifDecoderVersionAtLeast (natVersion @9) decPtrStrict decPtrNormalized } (Credential.hs:360-364)",
+    "callSites": [
+      "saPtrs :: !(Map Ptr (Credential Staking)) in ShelleyAccounts (Shelley/State/Account.hs:96, lenses at 175-182)",
+      "sisPtrStake :: !(Map.Map Ptr (CompactForm Coin)) in the Shelley incremental stake (Shelley/State/Stake.hs:59)"
+    ],
+    "encoding": "a CBOR group of three ordinary unsigned integers — NOT the bespoke base-128 varints of ADR-05",
+    "sharedClamp": "below version 9 the same mkPtrNormalized all-or-nothing clamp applies (ADR-08)"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:360-364",
+      "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/State/Account.hs:96",
+      "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/State/Stake.hs:59"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "The instance is quoted and the two call sites were resolved by the review, closing ADR-08's open question. The CBOR byte strings below are the minimal encodings of the stated integers."
+  },
+  "cases": [
+    {
+      "name": "the-state-encoding-is-three-cbor-uints",
+      "given": {
+        "ptr": "Ptr (SlotNo32 100) (TxIx 2) (CertIx 3)"
+      },
+      "expect": {
+        "stateGroupBytes": "186402 03",
+        "stateGroupBytesNormalised": "18640203",
+        "addressVarintBytes": "640203",
+        "note": "100 encodes as 18 64 in CBOR and as the single byte 64 in the address varint scheme; 2 and 3 encode as 02 and 03 in both",
+        "theyDiffer": true
+      },
+      "discriminates": "THE case of this vector. Two shapes for the same logical value, and they coincide for every field below 24 — so an implementation that reused one codec passes every small-pointer test and emits the wrong bytes for slot 100. Pointers are historical, so the wrong bytes surface only when a snapshot is written or read."
+    },
+    {
+      "name": "the-clamp-applies-below-version-9",
+      "given": {
+        "decoderVersions": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "cborGroup": "1864 02 1a00011170",
+        "fields": {
+          "slot": 100,
+          "txIx": 2,
+          "certIx": 70000
+        }
+      },
+      "expect": {
+        "ptr": "Ptr (SlotNo32 0) (TxIx 0) (CertIx 0)",
+        "reason": "mkPtrNormalized, the same all-or-nothing clamp as ADR-08"
+      },
+      "discriminates": "Same clamp, different codec. An implementation that put the clamp inside its varint decoder rather than in a shared normalisation step does not apply it here."
+    },
+    {
+      "name": "version-9-and-above-fails-instead-of-clamping",
+      "given": {
+        "decoderVersions": [
+          9,
+          12
+        ],
+        "cborGroup": "1864 02 1a00011170"
+      },
+      "expect": {
+        "decode": "rejected",
+        "reason": "decPtrStrict decodes each field at its own type (Word32, Word16, Word16) and a value out of range is a decode failure, with no clamp"
+      },
+      "discriminates": "The version-9 threshold is shared with the address path but the two are independent codecs. An implementation that merged them because the thresholds match has one codec emitting the wrong bytes in one of the two contexts."
+    },
+    {
+      "name": "the-in-range-round-trip",
+      "given": {
+        "decoderVersions": [
+          9,
+          12
+        ],
+        "cborGroup": "1864021888",
+        "fields": {
+          "slot": 100,
+          "txIx": 2,
+          "certIx": 136
+        }
+      },
+      "expect": {
+        "ptr": "Ptr (SlotNo32 100) (TxIx 2) (CertIx 136)",
+        "reEncoded": "1864021888"
+      },
+      "discriminates": "certIx 136 is above 127, so it needs two bytes in BOTH encodings — 18 88 in CBOR and 81 08 as an address varint. The two are different bytes of the same length, which is the hardest case for an implementation that shares a codec, since the field widths line up and only the values are wrong."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The instance and both call sites are quoted; the CBOR encodings below are minimal-uint encodings of stated integers and are mechanical. No golden covers a state Ptr. Close it by serialising a ShelleyAccounts value containing one saPtrs entry at decoder version 8 and at 9 and comparing the bytes."
+}

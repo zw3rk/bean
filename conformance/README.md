@@ -23,6 +23,7 @@ one into a test vector.
 | `generators/` | Scripts that regenerate ground truth from the Haskell sources. |
 | `tools/` | The generator and the checking scripts. |
 | `JAVA-TRAPS.md` | Where a faithful port is hard for reasons of language, not specification. |
+| `adversarial/` | The same code read as an attacker would: what a hostile peer can send. |
 
 ## What counts as a finding
 
@@ -140,6 +141,33 @@ python3 conformance/tools/cbor_inspect.py FILE       # dump CBOR structure: defi
 
 Edit `catalogue/*.md` and `vectors/**`; never edit `CATALOGUE.md`, `MANIFEST.json`
 or `PLAN.md` by hand.
+
+## The adversarial pass
+
+The catalogue proper was built by asking *what would a reimplementer get wrong?*
+`adversarial/` asks a different question — *what would an attacker send?* The two
+overlap but are not the same, and the second one was not asked systematically the
+first time through.
+
+| File | What it holds |
+|---|---|
+| `THREAT-INDEX.md` | The existing findings re-cut by threat rather than by subsystem, with an honest split between what is genuinely attacker-reachable and what merely sounds it. |
+| `sweep-ledger.md` | A fresh read of the ledger's decoders and rules from the attacker's side. |
+| `sweep-consensus-network.md` | The same for the mini-protocols, chain selection, the mempool and storage. |
+
+The threat classes are divergence under hostile input, crash rather than reject,
+resource exhaustion, integer behaviour, protocol abuse, and economic asymmetry.
+
+Divergence is the one that matters most here, and it is peculiar to this project:
+a hostile peer wins by finding an input the Haskell accepts and Bean rejects, or
+the reverse. Every leniency the catalogue records — a decoder that tolerates
+trailing bytes, an ordering the specification leaves open but the code depends
+on, a value hashed as received rather than re-encoded — is an input an attacker
+can use to make two honest nodes disagree. That is why *being stricter than the
+Haskell is not safer*; it is a different way of being wrong.
+
+The rule these files exist to enforce: **match the Haskell's acceptance set
+exactly, including where it is more permissive than the specification.**
 
 ## Two rules learned the hard way
 

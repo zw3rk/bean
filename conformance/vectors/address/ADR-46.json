@@ -1,0 +1,89 @@
+{
+  "id": "ADR-46",
+  "title": "decodeFullDecoder — the CBOR strict baseline used almost everywhere — rejects ANY leftover bytes, which makes the address leniency a narrow deliberate exception",
+  "domain": "address",
+  "severity": "INTEROP",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "byron",
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "All CBOR decoding EXCEPT the specific lenient address paths of ADR-04 and ADR-51."
+  },
+  "behaviour": {
+    "code": "decodeFullDecoder version lbl decoder bs = case deserialiseDecoder version decoder bs of { Right (x, leftover) -> if BS.null leftover then pure x else Left $ DecoderErrorLeftover lbl leftover ; Left (e, _) -> Left $ DecoderErrorDeserialiseFailure lbl e } (cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding.hs:107-125)",
+    "consequence": "strictness is the DEFAULT. The known exceptions are narrow and documented: the pre-Babbage address junk tolerance (ADR-04) and the ledger-state TxOut path (ADR-51)."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding.hs:107-125",
+    "verifiedAt": "2026-09-03",
+    "note": "The function is quoted in full. It is exercised implicitly by nearly every golden CBOR test in the repository, but no test asserts DecoderErrorLeftover by name."
+  },
+  "cases": [
+    {
+      "name": "one-trailing-byte-is-a-failure",
+      "given": {
+        "cbor": "01ff",
+        "valuePart": "01",
+        "leftover": "ff",
+        "decodedAs": "Word8"
+      },
+      "expect": {
+        "decode": "rejected",
+        "error": "DecoderErrorLeftover <label> \"\\xff\"",
+        "notExpected": [
+          "a successful decode of 1 with the extra byte ignored"
+        ]
+      },
+      "discriminates": "An implementation whose CBOR reader returns (value, remainingBytes) and whose callers ignore the remainder is silently lenient everywhere. Since the default here is strict and the exceptions are few, that inversion is much worse than the reverse mistake."
+    },
+    {
+      "name": "the-byron-address-path-uses-this-baseline",
+      "given": {
+        "addressBytes": "82d818584683581cabeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b001a03f38741ff",
+        "decoderVersions": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          12
+        ]
+      },
+      "expect": {
+        "decode": "rejected at every version",
+        "reason": "decodeBootstrapAddress passes the whole buffer to decodeFull', which is decodeFullDecoder",
+        "contrast": "a Shelley address with the same one appended byte is ACCEPTED at decoder versions 2 through 6 (ADR-04)"
+      },
+      "discriminates": "Ties the baseline to the one place it visibly conflicts with the address leniency, and shows which of the two wins for Byron."
+    },
+    {
+      "name": "the-exceptions-are-enumerable",
+      "given": {
+        "knownLenientPaths": [
+          "fromCborBackwardsBothAddr, reached at decoder versions below 7 (ADR-04)",
+          "DecShareCBOR for TxOut, at every version (ADR-51)",
+          "decompactAddr, at every version (ADR-11)"
+        ]
+      },
+      "expect": {
+        "everywhereElse": "strict, with no leftover tolerated",
+        "designRule": "implement the strict baseline as the default and apply the three documented exceptions only where they are documented"
+      },
+      "discriminates": "An implementation that assumed leniency is scattered will either build a lenient default (accepting far too much) or try to enumerate leniency by testing (finding only the paths its test data happens to reach)."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The function is quoted in full and its behaviour is not in doubt; what is unrun is the named error constructor in cases 1 and 2. Close it with `decodeFull' (natVersion @9) (B16.decodeLenient \"01ff\") :: Either DecoderError Word8` in any cardano-ledger repl."
+}

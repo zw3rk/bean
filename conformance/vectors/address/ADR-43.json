@@ -1,0 +1,117 @@
+{
+  "id": "ADR-43",
+  "title": "A stake pool's reward-account network id was UNVALIDATED before protocol version 5 — a genuine hard-fork gate on pool registration",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      7,
+      9,
+      12
+    ],
+    "note": "Gated on the ON-CHAIN protocol version (pvMajor pv > 4), not on the era's decoder version — the same style of gate as ADR-30 and the opposite of ADR-04."
+  },
+  "behaviour": {
+    "gate": "hardforkAlonzoValidatePoolAccountAddressNetID pv = pvMajor pv > natVersion @4 (Shelley/Era.hs:246-251), with the comment 'Starting with protocol version 5, we will validate the network ID for the account address listed in stake pool registration certificates.'",
+    "check": "when (hardforkAlonzoValidatePoolAccountAddressNetID pv) $ do { actualNetID <- liftSTS $ asks networkId ; let suppliedNetID = aaNetworkId sppAccountAddress ; actualNetID == suppliedNetID ?! injectFailure (WrongNetworkPOOL Mismatch{mismatchSupplied = suppliedNetID, mismatchExpected = actualNetID} sppId) } (Shelley/Rules/Pool.hs:229-241)",
+    "beforePV5": "the check does not execute at all, so a RegPool certificate carrying a wrong-network account address was accepted on chain"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:246-251",
+      "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Pool.hs:229-241"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "Both the gate and the check are quoted. No test covering the pre-PV-5 side was located."
+  },
+  "cases": [
+    {
+      "name": "accepted-at-protocol-version-4",
+      "given": {
+        "protocolVersion": {
+          "major": 4,
+          "minor": 0
+        },
+        "ledgerNetwork": "Mainnet",
+        "certificate": "RegPool whose sppAccountAddress is e0 followed by a 28-byte hash, i.e. a TESTNET account address"
+      },
+      "expect": {
+        "verdict": "accepted",
+        "reason": "pvMajor 4 > 4 is False, so the check does not run"
+      },
+      "discriminates": "THE case of this vector. An implementation that validates the pool's reward-account network unconditionally rejects historically valid early-Shelley registrations and cannot replay from genesis. This is the validation-rule analogue of ADR-04's decoder leniency."
+    },
+    {
+      "name": "rejected-at-protocol-version-5",
+      "given": {
+        "protocolVersion": {
+          "major": 5,
+          "minor": 0
+        },
+        "ledgerNetwork": "Mainnet",
+        "certificate": "the identical certificate"
+      },
+      "expect": {
+        "verdict": "rejected",
+        "failure": "WrongNetworkPOOL (Mismatch {mismatchSupplied = Testnet, mismatchExpected = Mainnet}) <poolId>",
+        "payloadCarriesThePoolId": true
+      },
+      "discriminates": "Same certificate, later version, opposite verdict, and the failure carries the pool id. A runner asserting only 'rejected' cannot tell this apart from a certificate rejected for a different reason."
+    },
+    {
+      "name": "the-boundary-is-on-the-major-version-only",
+      "given": {
+        "versions": [
+          {
+            "major": 4,
+            "minor": 0
+          },
+          {
+            "major": 4,
+            "minor": 1
+          },
+          {
+            "major": 5,
+            "minor": 0
+          }
+        ]
+      },
+      "expect": {
+        "4.0": "check off",
+        "4.1": "check off — the comparison is on pvMajor alone, so the minor version is irrelevant",
+        "5.0": "check on",
+        "contrastWith": "ADR-30's restrictPoolMetadataHash, which compares the WHOLE ProtVer with `pv > ProtVer 4 0` and so turns on at 4.1"
+      },
+      "discriminates": "Two gates in the same rule file, one on pvMajor and one on the whole ProtVer, differing exactly at version 4.1. An implementation that used one helper for both is wrong about one of them at that version."
+    },
+    {
+      "name": "the-positive-control-at-both-versions",
+      "given": {
+        "ledgerNetwork": "Mainnet",
+        "certificate": "RegPool whose account address is e1 followed by a 28-byte hash, i.e. MAINNET"
+      },
+      "expect": {
+        "atPV4": "accepted",
+        "atPV5": "accepted"
+      },
+      "discriminates": "The control that stops an implementation from passing case 1 by never checking at all."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The gate and the check are quoted; the boundary comparison in case 3 is the difference between `pvMajor pv > 4` here and `pv > ProtVer 4 0` in ADR-30, read from the two sources side by side. No test covering either side was located. Close it by applying the Shelley POOL rule to a wrong-network RegPool certificate at ProtVer 4 0, 4 1 and 5 0."
+}

@@ -37,9 +37,9 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 
 | Status | Count |
 |---|---:|
-| GROUND_TRUTH_PENDING | 181 |
-| SPEC_ONLY | 539 |
-| VERIFIED | 137 |
+| GROUND_TRUTH_PENDING | 193 |
+| SPEC_ONLY | 523 |
+| VERIFIED | 141 |
 
 See `VECTORS.md` for what each status means.
 
@@ -50,7 +50,7 @@ against the Haskell source. An unreviewed domain still rests on a single pass.
 
 | Domain | Catalogue | Findings | Consensus-critical | Reviewed | Vectors |
 |---|---|---:|---:|---:|---:|
-| `address` | [Addresses, hashes, key encodings](catalogue/07-address-crypto-encodings.md) | 56 | 36 | 100% | 38 |
+| `address` | [Addresses, hashes, key encodings](catalogue/07-address-crypto-encodings.md) | 56 | 36 | 100% | 54 |
 | `cbor` | [CBOR serialisation and hashing](catalogue/01-cbor-serialisation.md) | 94 | 40 | 100% | 32 |
 | `chainsel` | [Chain selection, HFC, time](catalogue/10-chain-selection-hfc-time.md) | 67 | 31 | 100% | 1 |
 | `config` | [Node config, genesis, topology](catalogue/14-node-config-genesis.md) | 56 | 9 | 100% | 0 |
@@ -102,13 +102,13 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `ADR-35` | VRF is ALWAYS PraosVRF (IETF draft-03, 80-byte proof) in every era — there is NO era or protocol-version selection; the draft-13 batch-compat variant (128-byte proof) ships and is tested but has no on-chain use | all eras, uniformly — PraosVRF, IETF draft-03, 80-byte pr... | [VERIFIED](vectors/address/ADR-35.json) |
 | `ADR-36` | KES VerKey (public-key) derivation at each tree level = plain byte-concatenation hash, NO tag/index byte to distinguish left/right children | all eras (KES is used for block-issuer operational keys t... | [VERIFIED](vectors/address/ADR-36.json) |
 | `ADR-37` | KES Sum/CompactSum signature-size growth formulas — mainnet is Sum6KES Ed25519DSIGN Blake2b_256 (448-byte signatures) in EVERY era; CompactSum's base case is 96 bytes, so CompactSum6 = 288 and CompactSum7 = 320 | all eras using KES (Shelley onward). Mainnet uses Sum6KES... | [GROUND_TRUTH_PENDING](vectors/address/ADR-37.json) |
-| `ADR-40` | Network = {Testnet, Mainnet} derives Enum giving Testnet=0, Mainnet=1 — matches the CIP-19 address-header network-id nibble | all eras | SPEC_ONLY |
-| `ADR-41` | TxOut address network-id and withdrawal-account network-id are validated per-output/per-withdrawal in the Shelley UTXO rule, not just once globally | all eras from Shelley onward (inherited unchanged through... | SPEC_ONLY |
-| `ADR-42` | Separate, OPTIONAL TxBody-level network-id field (WrongNetworkInTxBody) — Alonzo era onward only, defaults to "always passes" when absent | Alonzo era onward | SPEC_ONLY |
-| `ADR-43` | Stake-pool reward-account network-id was UNVALIDATED before protocol version 5 — a genuine consensus-relevant hard-fork gate on pool registration certificates | Shelley era, protocol-version-gated (pvMajor pv > 4, i.e.... | SPEC_ONLY |
+| `ADR-40` | Network = {Testnet, Mainnet} derives Enum giving Testnet=0, Mainnet=1 — matches the CIP-19 address-header network-id nibble | all eras | [VERIFIED](vectors/address/ADR-40.json) |
+| `ADR-41` | TxOut address network-id and withdrawal-account network-id are validated per-output/per-withdrawal in the Shelley UTXO rule, not just once globally | all eras from Shelley onward (inherited unchanged through... | [GROUND_TRUTH_PENDING](vectors/address/ADR-41.json) |
+| `ADR-42` | Separate, OPTIONAL TxBody-level network-id field (WrongNetworkInTxBody) — Alonzo era onward only, defaults to "always passes" when absent | Alonzo era onward | [GROUND_TRUTH_PENDING](vectors/address/ADR-42.json) |
+| `ADR-43` | Stake-pool reward-account network-id was UNVALIDATED before protocol version 5 — a genuine consensus-relevant hard-fork gate on pool registration certificates | Shelley era, protocol-version-gated (pvMajor pv > 4, i.e.... | [GROUND_TRUTH_PENDING](vectors/address/ADR-43.json) |
 | `ADR-48` | The LENIENT pointer varint decoder accumulates into a Word64 and silently WRAPS modulo 2^64 — an eleven-group encoding of 2^70 decodes to slot 0 and is NOT clamped, so the other two fields survive | every path that runs decodePtrLenient — address decoding ... | [GROUND_TRUTH_PENDING](vectors/address/ADR-48.json) |
-| `ADR-49` | Only the Byron address HASH PREIMAGE is decoded canonically — the outer array, the tag-24 bytestring, and the CRC uint all accept non-minimal CBOR, and such an address is accepted with its raw bytes retained | Byron era, and Shelley+ eras wherever a BootstrapAddress ... | SPEC_ONLY |
-| `ADR-53` | A Byron address's network discriminator feeds the Shelley WrongNetwork UTXO check — a testnet Byron address (attribute key 2 present) in a mainnet TxOut is a validity failure | Byron era (its own check) and Shelley era onward (via the... | SPEC_ONLY |
+| `ADR-49` | Only the Byron address HASH PREIMAGE is decoded canonically — the outer array, the tag-24 bytestring, and the CRC uint all accept non-minimal CBOR, and such an address is accepted with its raw bytes retained | Byron era, and Shelley+ eras wherever a BootstrapAddress ... | [GROUND_TRUTH_PENDING](vectors/address/ADR-49.json) |
+| `ADR-53` | A Byron address's network discriminator feeds the Shelley WrongNetwork UTXO check — a testnet Byron address (attribute key 2 present) in a mainnet TxOut is a validity failure | Byron era (its own check) and Shelley era onward (via the... | [GROUND_TRUTH_PENDING](vectors/address/ADR-53.json) |
 
 ### CBOR serialisation and hashing
 
@@ -598,13 +598,13 @@ is rediscovered as new.
 | `ADR-35` | CONSENSUS-CRITICAL | VRF is ALWAYS PraosVRF (IETF draft-03, 80-byte proof) in every era — there is NO era or protocol-version selection; the draft-13 batch-compat variant (128-byte proof) ships and is tested but has no on-chain use | [VERIFIED](vectors/address/ADR-35.json) |
 | `ADR-36` | CONSENSUS-CRITICAL | KES VerKey (public-key) derivation at each tree level = plain byte-concatenation hash, NO tag/index byte to distinguish left/right children | [VERIFIED](vectors/address/ADR-36.json) |
 | `ADR-37` | CONSENSUS-CRITICAL | KES Sum/CompactSum signature-size growth formulas — mainnet is Sum6KES Ed25519DSIGN Blake2b_256 (448-byte signatures) in EVERY era; CompactSum's base case is 96 bytes, so CompactSum6 = 288 and CompactSum7 = 320 | [GROUND_TRUTH_PENDING](vectors/address/ADR-37.json) |
-| `ADR-40` | CONSENSUS-CRITICAL | Network = {Testnet, Mainnet} derives Enum giving Testnet=0, Mainnet=1 — matches the CIP-19 address-header network-id nibble | SPEC_ONLY |
-| `ADR-41` | CONSENSUS-CRITICAL | TxOut address network-id and withdrawal-account network-id are validated per-output/per-withdrawal in the Shelley UTXO rule, not just once globally | SPEC_ONLY |
-| `ADR-42` | CONSENSUS-CRITICAL | Separate, OPTIONAL TxBody-level network-id field (WrongNetworkInTxBody) — Alonzo era onward only, defaults to "always passes" when absent | SPEC_ONLY |
-| `ADR-43` | CONSENSUS-CRITICAL | Stake-pool reward-account network-id was UNVALIDATED before protocol version 5 — a genuine consensus-relevant hard-fork gate on pool registration certificates | SPEC_ONLY |
+| `ADR-40` | CONSENSUS-CRITICAL | Network = {Testnet, Mainnet} derives Enum giving Testnet=0, Mainnet=1 — matches the CIP-19 address-header network-id nibble | [VERIFIED](vectors/address/ADR-40.json) |
+| `ADR-41` | CONSENSUS-CRITICAL | TxOut address network-id and withdrawal-account network-id are validated per-output/per-withdrawal in the Shelley UTXO rule, not just once globally | [GROUND_TRUTH_PENDING](vectors/address/ADR-41.json) |
+| `ADR-42` | CONSENSUS-CRITICAL | Separate, OPTIONAL TxBody-level network-id field (WrongNetworkInTxBody) — Alonzo era onward only, defaults to "always passes" when absent | [GROUND_TRUTH_PENDING](vectors/address/ADR-42.json) |
+| `ADR-43` | CONSENSUS-CRITICAL | Stake-pool reward-account network-id was UNVALIDATED before protocol version 5 — a genuine consensus-relevant hard-fork gate on pool registration certificates | [GROUND_TRUTH_PENDING](vectors/address/ADR-43.json) |
 | `ADR-48` | CONSENSUS-CRITICAL | The LENIENT pointer varint decoder accumulates into a Word64 and silently WRAPS modulo 2^64 — an eleven-group encoding of 2^70 decodes to slot 0 and is NOT clamped, so the other two fields survive | [GROUND_TRUTH_PENDING](vectors/address/ADR-48.json) |
-| `ADR-49` | CONSENSUS-CRITICAL | Only the Byron address HASH PREIMAGE is decoded canonically — the outer array, the tag-24 bytestring, and the CRC uint all accept non-minimal CBOR, and such an address is accepted with its raw bytes retained | SPEC_ONLY |
-| `ADR-53` | CONSENSUS-CRITICAL | A Byron address's network discriminator feeds the Shelley WrongNetwork UTXO check — a testnet Byron address (attribute key 2 present) in a mainnet TxOut is a validity failure | SPEC_ONLY |
+| `ADR-49` | CONSENSUS-CRITICAL | Only the Byron address HASH PREIMAGE is decoded canonically — the outer array, the tag-24 bytestring, and the CRC uint all accept non-minimal CBOR, and such an address is accepted with its raw bytes retained | [GROUND_TRUTH_PENDING](vectors/address/ADR-49.json) |
+| `ADR-53` | CONSENSUS-CRITICAL | A Byron address's network discriminator feeds the Shelley WrongNetwork UTXO check — a testnet Byron address (attribute key 2 present) in a mainnet TxOut is a validity failure | [GROUND_TRUTH_PENDING](vectors/address/ADR-53.json) |
 | `CBOR-01` | CONSENSUS-CRITICAL | The 23-element threshold flips definite ↔ indefinite framing | [VERIFIED](vectors/cbor/CBOR-01.json) |
 | `CBOR-02` | CONSENSUS-CRITICAL | Set encoding has THREE regimes, and tag 258 is forbidden in the middle one | [VERIFIED](vectors/cbor/CBOR-02.json) |
 | `CBOR-04` | CONSENSUS-CRITICAL | Map duplicate-key handling changes at PV 2 and again at PV 9 | SPEC_ONLY |
@@ -1185,15 +1185,15 @@ is rediscovered as new.
 | `ADR-20` | INTEROP | Byron address golden test vector, fully decoded (ground truth for CBOR shape + hash + CRC) | [VERIFIED](vectors/address/ADR-20.json) |
 | `ADR-23` | INTEROP | Full hash-type inventory, with one inconsistency (VRF key hash uses HASH not ADDRHASH) and one non-typed exception (PoolMetadataHash) | [GROUND_TRUTH_PENDING](vectors/address/ADR-23.json) |
 | `ADR-32` | INTEROP | MemoBytes Eq/Ord compare BOTH cached bytes AND decoded value — a structural-equality trap distinct from the hashing trap | [GROUND_TRUTH_PENDING](vectors/address/ADR-32.json) |
-| `ADR-39` | INTEROP | Byron addresses ARE base58-encoded inside cardano-ledger itself (not just in cardano-cli), using the Bitcoin alphabet, over the FULL CBOR-serialized (tag-24+CRC) address | SPEC_ONLY |
-| `ADR-44` | INTEROP | Shelley-onward CDDL specs define address = bytes — fully opaque, ZERO structural checking; the header-byte bit layout exists ONLY as a prose comment, not a machine-checkable rule | SPEC_ONLY |
-| `ADR-46` | INTEROP | decodeFullDecoder (the CBOR strict baseline used almost everywhere) rejects ANY leftover bytes — makes address-decoder leniency (researched separately) a deliberate, narrow exception rather than general codebase policy | SPEC_ONLY |
-| `ADR-50` | INTEROP | isBootstrapCompactAddr and isPayCredScriptCompactAddr are single-BIT tests on byte 0, not decoders — safe only on an already-validated CompactAddr | SPEC_ONLY |
-| `ADR-51` | INTEROP | Ledger-STATE TxOut decoding is version-independent and always fully lenient — DecShareCBOR uses fromCborBackwardsBothAddr regardless of decoder version | SPEC_ONLY |
-| `ADR-52` | INTEROP | Ptr in ledger STATE has its own decoder-version-9 gate, independent of the address path — resolves ADR-08's open call-site question | SPEC_ONLY |
-| `ADR-54` | INTEROP | AccountAddress has no leniency, but its CONTAINER does have decoding rules this catalogue does not cover — withdrawals are a Map AccountAddress Coin | SPEC_ONLY |
-| `ADR-55` | INTEROP | The PV-12 decoder swaps in Anchor and Credential are combinator refactors with identical acceptance sets — both go through decodeRecordSum/decodeListLike, resolving the open questions in ADR-29 and ADR-47 | SPEC_ONLY |
-| `ADR-56` | INTEROP | ADR-12's "real key material" is ASCII, not an Ed25519 point — the golden address vectors are exact, but they do not exercise a key-to-hash pipeline | SPEC_ONLY |
+| `ADR-39` | INTEROP | Byron addresses ARE base58-encoded inside cardano-ledger itself (not just in cardano-cli), using the Bitcoin alphabet, over the FULL CBOR-serialized (tag-24+CRC) address | [VERIFIED](vectors/address/ADR-39.json) |
+| `ADR-44` | INTEROP | Shelley-onward CDDL specs define address = bytes — fully opaque, ZERO structural checking; the header-byte bit layout exists ONLY as a prose comment, not a machine-checkable rule | [VERIFIED](vectors/address/ADR-44.json) |
+| `ADR-46` | INTEROP | decodeFullDecoder (the CBOR strict baseline used almost everywhere) rejects ANY leftover bytes — makes address-decoder leniency (researched separately) a deliberate, narrow exception rather than general codebase policy | [GROUND_TRUTH_PENDING](vectors/address/ADR-46.json) |
+| `ADR-50` | INTEROP | isBootstrapCompactAddr and isPayCredScriptCompactAddr are single-BIT tests on byte 0, not decoders — safe only on an already-validated CompactAddr | [GROUND_TRUTH_PENDING](vectors/address/ADR-50.json) |
+| `ADR-51` | INTEROP | Ledger-STATE TxOut decoding is version-independent and always fully lenient — DecShareCBOR uses fromCborBackwardsBothAddr regardless of decoder version | [GROUND_TRUTH_PENDING](vectors/address/ADR-51.json) |
+| `ADR-52` | INTEROP | Ptr in ledger STATE has its own decoder-version-9 gate, independent of the address path — resolves ADR-08's open call-site question | [GROUND_TRUTH_PENDING](vectors/address/ADR-52.json) |
+| `ADR-54` | INTEROP | AccountAddress has no leniency, but its CONTAINER does have decoding rules this catalogue does not cover — withdrawals are a Map AccountAddress Coin | [GROUND_TRUTH_PENDING](vectors/address/ADR-54.json) |
+| `ADR-55` | INTEROP | The PV-12 decoder swaps in Anchor and Credential are combinator refactors with identical acceptance sets — both go through decodeRecordSum/decodeListLike, resolving the open questions in ADR-29 and ADR-47 | [GROUND_TRUTH_PENDING](vectors/address/ADR-55.json) |
+| `ADR-56` | INTEROP | ADR-12's "real key material" is ASCII, not an Ed25519 point — the golden address vectors are exact, but they do not exercise a key-to-hash pipeline | [VERIFIED](vectors/address/ADR-56.json) |
 | `CBOR-11` | INTEROP | Allegra key 9 (mint) is () and decodes CBOR null | SPEC_ONLY |
 | `CBOR-15` | INTEROP | Block body segments are serialised at eraProtVerLow, NOT the current protocol version | SPEC_ONLY |
 | `CBOR-23` | INTEROP | MemoBytes equality and ordering compare BYTES first — not just content | SPEC_ONLY |
@@ -1357,7 +1357,7 @@ is rediscovered as new.
 | `UTX-38` | INTEROP | PPViewHashesDontMatch becomes ScriptIntegrityHashMismatch at Conway pv 11 | [VERIFIED](vectors/utxo/UTX-38.json) |
 | `UTX-61` | INTEROP | Native-script validation is static in Alonzo and non-static from Babbage | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-61.json) |
 | `UTX-62` | INTEROP | Dijkstra's own checks are split between static and non-static | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-62.json) |
-| `ADR-47` | COSMETIC | Credential CBOR encoding is explicitly documented as UNVERSIONED (needed for node-to-client compat) — with a PV-12 internal decoder-combinator swap that appears wire-format-preserving | SPEC_ONLY |
+| `ADR-47` | COSMETIC | Credential CBOR encoding is explicitly documented as UNVERSIONED (needed for node-to-client compat) — with a PV-12 internal decoder-combinator swap that appears wire-format-preserving | [GROUND_TRUTH_PENDING](vectors/address/ADR-47.json) |
 | `CBOR-50` | COSMETIC | decodeVector chunks allocation to avoid a length-driven DoS | SPEC_ONLY |
 | `CBOR-57` | COSMETIC | UTCTime is a 3-element [year, dayOfYear, picoseconds] record | SPEC_ONLY |
 | `CBOR-68` | COSMETIC | Aux-data key 1 (native scripts) APPENDS instead of replacing | SPEC_ONLY |

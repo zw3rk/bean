@@ -1,0 +1,104 @@
+{
+  "id": "ADR-56",
+  "title": "ADR-12's \"real key material\" is ASCII, not an Ed25519 point — the golden addresses are exact but exercise no key-to-hash pipeline",
+  "domain": "address",
+  "severity": "INTEROP",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "A caveat on ADR-12's reference data, plus a replacement vector built on a genuine curve point."
+  },
+  "behaviour": {
+    "whatTheGoldenDoes": "paymentKey = keyBlake2b224 $ B16.encode \"1a2a3a4a5a6a7a8a\" (Golden/Address.hs:189). B16.encode HEX-ENCODES the 16-byte ASCII string 1a2a3a4a5a6a7a8a, producing the 32-byte ASCII string 31613261336134613561366137613861, which is then hashed as if it were a verification key. The staking key at line 191 is the same construction over 1c2c3c4c5c6c7c8c.",
+    "whyItMatters": "that 32-byte value is not a point on Curve25519 and no signature can ever be produced for it. The vectors are exact for Blake2b-224 and address framing, and prove nothing about key handling."
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": [
+      "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:141,189-191",
+      "cardano-base/cardano-crypto-class/src/Cardano/Crypto/DSIGN/Ed25519.hs — the 32-byte seed convention (ADR-34)"
+    ],
+    "command": "python3 conformance/tools/blake2b.py --raw 224 3331363133323631333336313334363133353631333636313337363133383631 ; python3 conformance/tools/blake2b.py --raw 224 3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29",
+    "verifiedAt": "2026-09-03",
+    "note": "The first digest reproduces the payment key hash embedded in the committed golden addresses, confirming the ASCII reading. The zero-seed public key was derived here with an independent RFC 8032 scalar-multiplication implementation and matches the widely published value; its Blake2b-224 was then computed with hashlib."
+  },
+  "cases": [
+    {
+      "name": "the-golden-preimage-is-text",
+      "given": {
+        "haskellExpression": "B16.encode \"1a2a3a4a5a6a7a8a\"",
+        "resultAsText": "31613261336134613561366137613861",
+        "resultAsBytes": "3331363133323631333336313334363133353631333636313337363133383631",
+        "byteLength": 32
+      },
+      "expect": {
+        "blake2b224": "8a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4",
+        "appearsIn": "the golden addresses at cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:132-162",
+        "warning": "hex-decoding the 64-character text 31613261336134613561366137613861 before hashing feeds DIFFERENT bytes and gives a different digest"
+      },
+      "discriminates": "A runner that reads the catalogue's shorthand as hex feeds 16 bytes instead of 32 and gets a hash that matches nothing, then has no way to tell whether its Blake2b or its preimage is at fault. Stating both forms removes the ambiguity."
+    },
+    {
+      "name": "the-same-for-the-staking-key",
+      "given": {
+        "haskellExpression": "B16.encode \"1c2c3c4c5c6c7c8c\"",
+        "resultAsText": "31633263336334633563366337633863"
+      },
+      "expect": {
+        "blake2b224": "08b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4",
+        "appearsIn": "e008b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4 and the base-address goldens"
+      },
+      "discriminates": "A second instance of the same construction, so the reading is confirmed rather than fitted to one value."
+    },
+    {
+      "name": "a-replacement-vector-with-a-genuine-key",
+      "given": {
+        "seed": "0000000000000000000000000000000000000000000000000000000000000000",
+        "seedLength": 32,
+        "derivation": "Ed25519 public key of that seed, per RFC 8032"
+      },
+      "expect": {
+        "publicKey": "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29",
+        "publicKeyLength": 32,
+        "keyHash": "cb9358529df4729c3246a2a033cb9821abbfd16de4888005904abc41",
+        "keyHashLength": 28,
+        "mainnetEnterpriseAddress": "61cb9358529df4729c3246a2a033cb9821abbfd16de4888005904abc41",
+        "mainnetEnterpriseAddressLength": 29,
+        "testnetEnterpriseAddress": "60cb9358529df4729c3246a2a033cb9821abbfd16de4888005904abc41",
+        "crossCheck": "this same public key appears as one of the two witness keys in cardano-ledger/eras/conway/impl/golden/tx.cbor, at byte offset 6021"
+      },
+      "discriminates": "THE case of this vector: a real curve point, so the whole pipeline is exercised — seed to public key, public key to 28-byte hash (ADR-26), hash to address. Every real bug in that path — deserialising a 32-byte point, rejecting a 33-byte input (ADR-34), hashing the raw key rather than its CBOR encoding — is invisible to a test whose key is an arbitrary 32-byte string no deserialiser ever validates."
+    },
+    {
+      "name": "what-the-golden-vectors-do-and-do-not-prove",
+      "given": {
+        "vectors": "ADR-12's golden address hexes"
+      },
+      "expect": {
+        "proven": [
+          "Blake2b-224 over a stated 32-byte preimage",
+          "address header bits and payload layout",
+          "the network bit",
+          "pointer varint encoding at value 128"
+        ],
+        "notProven": [
+          "Ed25519 key deserialisation",
+          "the exact-32-byte length check",
+          "that the hashed value is a valid public key",
+          "any signature verification"
+        ],
+        "action": "keep ADR-12 for framing and use case 3 for the key pipeline"
+      },
+      "discriminates": "Passing ADR-12 and concluding the key-to-credential path is correct. The vectors are exact; trusting them to test more than they do is the error, and it is the kind that produces confident, wrong coverage numbers."
+    }
+  ],
+  "status": "VERIFIED"
+}

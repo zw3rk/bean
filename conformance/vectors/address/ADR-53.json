@@ -1,0 +1,102 @@
+{
+  "id": "ADR-53",
+  "title": "A Byron address's network attribute feeds the Shelley WrongNetwork UTXO check — a testnet Byron address in a mainnet TxOut is a validity failure",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "byron",
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Byron era via its own stricter check; Shelley onward via the UTXO rule, for any TxOut holding a BootstrapAddress."
+  },
+  "behaviour": {
+    "link": "getNetwork (AddrBootstrap (BootstrapAddress byronAddr)) = case Byron.aaNetworkMagic . Byron.attrData . Byron.addrAttributes $ byronAddr of { Byron.NetworkMainOrStage -> Mainnet ; Byron.NetworkTestnet _ -> Testnet } (Address.hs:173-178)",
+    "consumer": "the same getNetwork that validateWrongNetwork filters on (Shelley/Rules/Utxo.hs:481-492, ADR-41)",
+    "magicValueIsDiscarded": "the Shelley rule reduces the Byron NetworkMagic (a Word32) to a two-valued Network and compares that, so a testnet Byron address with ANY magic fails identically on mainnet",
+    "byronEraWasStricter": "validateTxOutNM (Byron Validation.hs:293-295) compared the full NetworkMagic VALUE against the expected one, raising TxValidationNetworkMagicMismatch"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:173-178",
+      "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:481-492",
+      "cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/UTxO/Validation.hs:293-295",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0 (mainnet)",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address3 (testnet, magic 9973261)",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address4 (testnet, magic 11111911)"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "getNetwork is quoted in full and the three golden addresses' network attributes were read out of their committed bytes and confirmed by CRC (ADR-14, ADR-15). No UTXO-rule test pairing them with WrongNetwork was located."
+  },
+  "cases": [
+    {
+      "name": "a-testnet-byron-output-is-rejected-on-mainnet",
+      "given": {
+        "ledgerNetwork": "Mainnet",
+        "era": "shelley",
+        "txOutAddress": "82d818584d83581cbc89030e8b697017d0725b2c68c3623d77b6a061f46a3d4192604e80a20158225820744e6f756958657a4379456a4b63337447346a61306b466a4f38717a6169323602451a00982e0d001a159aca79",
+        "addressNetworkAttribute": "key 2 present, magic 9973261"
+      },
+      "expect": {
+        "getNetwork": "Testnet",
+        "verdict": "rejected",
+        "failure": "WrongNetwork Mainnet {the Address3 bytes}"
+      },
+      "discriminates": "THE case of this vector. Treating the Byron network attribute as Byron-only metadata that stops mattering after the hard fork — and defaulting getNetwork for bootstrap addresses to the ledger's network, or to Mainnet — makes the check vacuously pass for every bootstrap output and accepts transactions the reference rejects."
+    },
+    {
+      "name": "a-mainnet-byron-output-is-accepted-on-mainnet",
+      "given": {
+        "ledgerNetwork": "Mainnet",
+        "txOutAddress": "82d818584683581cabeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b001a03f38741",
+        "addressNetworkAttribute": "key 2 ABSENT"
+      },
+      "expect": {
+        "getNetwork": "Mainnet",
+        "verdict": "accepted"
+      },
+      "discriminates": "The control, and it depends on ADR-15's absence rule: an implementation that requires an explicit mainnet marker classifies this as testnet and rejects every real Byron output on mainnet."
+    },
+    {
+      "name": "the-magic-value-is-irrelevant-in-shelley",
+      "given": {
+        "ledgerNetwork": "Mainnet",
+        "addresses": {
+          "Address3": "magic 9973261",
+          "Address4": "magic 11111911"
+        }
+      },
+      "expect": {
+        "bothGetNetwork": "Testnet",
+        "bothVerdicts": "rejected with WrongNetwork",
+        "notCompared": "the numeric magic"
+      },
+      "discriminates": "The inverse trap: carrying the Byron behaviour forward and comparing the magic NUMBER in Shelley. That rejects nothing extra on mainnet but changes the failure surface on a custom testnet, where a Byron address with a foreign magic is Testnet and passes."
+    },
+    {
+      "name": "the-byron-era-compared-the-magic-itself",
+      "given": {
+        "era": "byron",
+        "expectedMagic": 9973261,
+        "txOutAddress": "82d818582883581c823c60afca103d4981978d40b400bdaeb937ae91e2e36f4589d6938ba102451a00a98de7001acd66a453",
+        "addressMagic": 11111911
+      },
+      "expect": {
+        "verdict": "rejected",
+        "failure": "TxValidationNetworkMagicMismatch",
+        "contrastWithShelley": "in Shelley the same pair both reduce to Testnet and either both pass or both fail together"
+      },
+      "discriminates": "The rule genuinely changed at the hard fork: a value comparison became a two-valued one. An implementation with one network check across both eras is wrong in whichever era it did not model."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "getNetwork and both consumers are quoted, and the three golden addresses' attributes are confirmed. What is unrun is the UTXO-rule verdict; the review located no test pairing a Byron address with WrongNetwork. Close it by applying the Shelley UTXO rule on a Mainnet ledger to a transaction with one Address3-addressed output."
+}

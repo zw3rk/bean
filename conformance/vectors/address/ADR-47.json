@@ -1,0 +1,110 @@
+{
+  "id": "ADR-47",
+  "title": "Credential CBOR is explicitly UNVERSIONED, and the decoder-version-12 combinator swap changes nothing observable",
+  "domain": "address",
+  "severity": "COSMETIC",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      7,
+      9,
+      12
+    ],
+    "note": "The wire format is deliberately stable at every version; only the internal Haskell decoder differs at 12."
+  },
+  "behaviour": {
+    "comment": "'Credential serialization is unversioned, because it is needed for node-to-client communication. It would be ok to change it in the future, but that will require change in consensus' (Credential.hs:319-336)",
+    "encoder": "KeyHashObj kh -> encodeListLen 2 <> encCBOR (0 :: Word8) <> encCBOR kh; ScriptHashObj hs -> encodeListLen 2 <> encCBOR (1 :: Word8) <> encCBOR hs",
+    "decoder": "ifDecoderVersionAtLeast (natVersion @12) decodeCredential (decode $ Summands \"Credential\" ...) — and Summands is IMPLEMENTED as decodeRecordSum (Coders.hs:479,514), the same function decodeCredential calls (Decoder.hs:660-665), so both branches share the decodeListLike plus matchSize machinery"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:319-336",
+      "cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:660-665",
+      "cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Coders.hs:479,514"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "The equality of the two branches is established at the level of 'same combinator, same arity, same components' by following Summands to decodeRecordSum. It is not a differential fuzz. See ADR-55."
+  },
+  "cases": [
+    {
+      "name": "the-two-valid-encodings",
+      "given": {
+        "keyHash": "01020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+        "scriptHash": "05060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f4"
+      },
+      "expect": {
+        "KeyHashObj": "8200581c01020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+        "ScriptHashObj": "8201581c05060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f4",
+        "shape": "array(2) of [tag, bytes(28)]",
+        "byteLength": 32,
+        "sameAtEveryVersion": true
+      },
+      "discriminates": "Pins that the hash IS length-prefixed here (581c), unlike inside an address where the 28 bytes are raw. An implementation that reuses its address credential writer emits 4 bytes too few."
+    },
+    {
+      "name": "the-tag-order-is-keyhash-first",
+      "given": {
+        "tags": {
+          "0": "KeyHashObj",
+          "1": "ScriptHashObj"
+        }
+      },
+      "expect": {
+        "0": "KeyHashObj",
+        "1": "ScriptHashObj",
+        "contrastWithOrd": "Credential's derived Ord puts the SCRIPT constructor first, which is the opposite order — see JAVA-TRAPS entry 8"
+      },
+      "discriminates": "The wire tag order and the Ord order disagree. An implementation that derived one from the other sorts credential-keyed maps wrongly, which changes serialised ledger state."
+    },
+    {
+      "name": "an-unknown-tag-is-rejected-identically-at-11-and-12",
+      "given": {
+        "cbor": "8202581c01020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+        "decoderVersions": [
+          11,
+          12
+        ]
+      },
+      "expect": {
+        "decode": "rejected at both",
+        "error": "invalid key 2",
+        "sameAtBothVersions": true
+      },
+      "discriminates": "The differential. An implementation that built two version-gated decoders has two chances to make them differ; the reference's two branches are the same function underneath."
+    },
+    {
+      "name": "a-wrong-arity-is-rejected-identically",
+      "given": {
+        "cbor": "8300581c01020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c400",
+        "decoderVersions": [
+          11,
+          12
+        ],
+        "shape": "a 3-element array where 2 is expected"
+      },
+      "expect": {
+        "decode": "rejected at both",
+        "error": "a matchSize failure naming the expected size 2",
+        "sameAtBothVersions": true
+      },
+      "discriminates": "The second half of the differential, covering the arity check rather than the tag dispatch. A reimplementation needs ONE Credential decoder, not two."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The encoder is quoted so the two positive encodings are certain; the two negative cases restate the shared matchSize and tag dispatch. What is not established is a differential fuzz of every malformed input across the two branches. Close it by decoding the four inputs at simulated decoder versions 11 and 12 and comparing the results pairwise, as ADR-55 describes."
+}

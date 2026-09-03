@@ -1,0 +1,103 @@
+{
+  "id": "ADR-44",
+  "title": "Shelley-onward CDDL defines address = bytes, so a CDDL-driven harness validates everything — while the Byron CDDL genuinely is structural",
+  "domain": "address",
+  "severity": "INTEROP",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "byron",
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "A spec-tooling property, not a ledger rule. Folded in from the former ADR-45."
+  },
+  "behaviour": {
+    "shelleyGrammar": "address = bytes and reward_account = bytes (shelley.cddl:77-108,178), with the entire header-bit layout present only as a prose comment above the rule. The same block is repeated verbatim in the allegra, mary, alonzo, babbage, conway and dijkstra cddl files.",
+    "byronGrammar": "addressid = blake2b-224 and address = [ #6.24(bytes .cbor ([addressid, addrattr, addrtype])), u64 ] (byron.cddl:34,56) — the tag-24 wrapper, the inner 3-tuple, the 28-byte id and the CRC field are all machine-checkable",
+    "whatByronStillMisses": "the CRC VALUE check (ADR-14) and the canonical-CBOR requirement on the hash preimage (ADR-17) live only in Haskell"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": [
+      "cardano-ledger/eras/shelley/impl/cddl/data/shelley.cddl:77-108,178",
+      "cardano-ledger/eras/byron/ledger/impl/cddl-spec/byron.cddl:34,56"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "Both grammar rules are quoted from the committed .cddl files. The claim is about what those files say, so the files are the ground truth."
+  },
+  "cases": [
+    {
+      "name": "any-byte-string-satisfies-the-shelley-grammar",
+      "given": {
+        "cddlRule": "address = bytes",
+        "candidates": [
+          "ff",
+          "028a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d408b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4",
+          "8001020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "the empty byte string",
+          "a 10000-byte string"
+        ]
+      },
+      "expect": {
+        "cddlVerdict": "all valid",
+        "ledgerVerdict": "all rejected by decodeAddr (ADR-01, ADR-02)",
+        "gap": "complete — the grammar constrains nothing about addresses"
+      },
+      "discriminates": "A reimplementer building a CDDL-driven conformance or fuzzing harness — a very natural approach for byte-exact work — will believe it has address coverage and have none. Every finding in this catalogue's section 1 is invisible to such a harness."
+    },
+    {
+      "name": "the-byron-grammar-does-constrain-the-shape",
+      "given": {
+        "cddlRule": "address = [ #6.24(bytes .cbor ([addressid, addrattr, addrtype])), u64 ]",
+        "candidates": [
+          "the Address0 golden",
+          "the same with tag 25 instead of 24",
+          "the same with the CRC element removed"
+        ]
+      },
+      "expect": {
+        "golden": "valid",
+        "tag25": "INVALID per the grammar — the tag is written into the rule",
+        "missingCrc": "INVALID — the outer array must have two elements"
+      },
+      "discriminates": "The asymmetry is the point. A harness that treats CDDL coverage as uniform across the repository believes its Shelley address checking is as good as its Byron address checking. It is not: one is complete-looking and empty, the other genuinely catches ADR-13 and ADR-20 shape errors."
+    },
+    {
+      "name": "even-the-byron-grammar-stops-short-of-the-value-checks",
+      "given": {
+        "candidate": "the Address0 golden with the last CRC byte changed from 41 to 40"
+      },
+      "expect": {
+        "cddlVerdict": "valid — u64 says nothing about the value",
+        "ledgerVerdict": "rejected, CRC mismatch (ADR-14)"
+      },
+      "discriminates": "Marks the ceiling of what CDDL can do here, so an implementation does not stop at grammar conformance for Byron either."
+    },
+    {
+      "name": "the-future-formats-comment-is-not-a-permission",
+      "given": {
+        "comment": "; 1001-1101: future formats",
+        "headers": [
+          "0x90",
+          "0xa0",
+          "0xb0",
+          "0xc0",
+          "0xd0"
+        ]
+      },
+      "expect": {
+        "ledgerVerdict": "all rejected — bit 7 is set and none is 0x82",
+        "cddlVerdict": "all valid, since the rule is `bytes`",
+        "reading": "'future formats' means currently invalid, not currently tolerated"
+      },
+      "discriminates": "The comment reads as an extension point and a reimplementer may reserve behaviour for it. There is none: the decoder rejects every one of these today."
+    }
+  ],
+  "status": "VERIFIED"
+}

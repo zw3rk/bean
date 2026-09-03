@@ -27,9 +27,9 @@
       "utxo": 85
     },
     "byStatus": {
-      "GROUND_TRUTH_PENDING": 181,
-      "SPEC_ONLY": 539,
-      "VERIFIED": 137
+      "GROUND_TRUTH_PENDING": 193,
+      "SPEC_ONLY": 523,
+      "VERIFIED": 141
     },
     "byReview": {
       "CONFIRMED": 551,
@@ -38,7 +38,8 @@
       "NEW": 137,
       "REFUTED": 11,
       "UNVERIFIABLE": 1
-    }
+    },
+    "byThreatClass": {}
   },
   "findings": [
     {
@@ -13358,7 +13359,8 @@
       "consequence": "Byron addresses rendered/parsed with the wrong alphabet or wrong byte scope produce strings incompatible with every real Byron wallet/explorer.",
       "testVector": "Address0 golden hex (ADR-20) base58-encoded with the Bitcoin alphabet is the reference string; ground truth obtainable by running cardano-ledger's own addrToBase58 on the golden CBOR bytes, or cross-checking against any known Byron mainnet address string.",
       "goldenData": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0 (bytes only; no golden base58 STRING located in this pass — worth generating one for a test suite).",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/address/ADR-39.json"
     },
     {
       "id": "ADR-40",
@@ -13382,7 +13384,8 @@
       "consequence": "Swapped mainnet/testnet classification -> every address network check inverted -> catastrophic misclassification of every address in a reimplementation.",
       "testVector": "word8ToNetwork 0 == Just Testnet, word8ToNetwork 1 == Just Mainnet, word8ToNetwork 2 == Nothing (must be REJECTED — any value beyond the two-element enum).",
       "goldenData": "NONE specific; trivially re-derivable from the Enum instance.",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/address/ADR-40.json"
     },
     {
       "id": "ADR-41",
@@ -13406,7 +13409,8 @@
       "consequence": "Accepting a transaction with a wrong-network output/withdrawal (funds sent to a testnet-formatted address included in a mainnet block, or vice versa) -> block validation divergence from reference nodes.",
       "testVector": "A transaction with two TxOuts, one correct-network and one wrong-network, on a Mainnet-configured ledger, must be rejected with WrongNetwork naming the wrong-network address specifically (not silently accepting the correct one and only flagging the first).",
       "goldenData": "NONE located in this pass; check eras/shelley/test-suite UTXO rule property tests for WrongNetwork.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-41.json"
     },
     {
       "id": "ADR-42",
@@ -13430,7 +13434,8 @@
       "consequence": "Rejecting a valid transaction that omits this optional field (treating absence as failure instead of automatic pass), or applying the check to pre-Alonzo eras where the field doesn't exist.",
       "testVector": "A TxBody with networkIdTxBodyL = SNothing must ALWAYS pass this specific check regardless of the ledger's configured network. A TxBody with SJust Testnet submitted to a Mainnet-configured ledger must be REJECTED with WrongNetworkInTxBody.",
       "goldenData": "NONE located in this pass.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-42.json"
     },
     {
       "id": "ADR-43",
@@ -13460,7 +13465,8 @@
       "consequence": "Chain-sync failure (rejecting historically-valid blocks containing pre-PV-5 pool registrations with mismatched network ids) if replaying from genesis without this exact gate.",
       "testVector": "A RegPool certificate with aaNetworkId sppAccountAddress = Testnet submitted to a Mainnet-configured ledger at PV 4.x must be ACCEPTED; the identical certificate at PV 5.0+ must be REJECTED with WrongNetworkPOOL.",
       "goldenData": "NONE located in this pass; check eras/shelley/test-suite POOL rule tests for WrongNetworkPOOL / pre/post-PV-5 coverage.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-43.json"
     },
     {
       "id": "ADR-44",
@@ -13490,7 +13496,8 @@
       "testVector": "Any byte string of any length (e.g. a single 0xFF byte) passes CDDL address = bytes validation trivially, while being rejected by the real ledger decoder for having an invalid header nibble — demonstrating the gap directly.",
       "goldenData": "cardano-ledger/eras/shelley/impl/cddl/data/shelley.cddl (and identical blocks in allegra/mary/alonzo/babbage/conway/dijkstra cddl files); cardano-ledger/eras/byron/ledger/impl/cddl-spec/byron.cddl for the structural contrast",
       "severityNote": "INTEROP (spec-tooling trap, not a ledger bug)",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/address/ADR-44.json"
     },
     {
       "id": "ADR-45",
@@ -13532,7 +13539,8 @@
       "testVector": "Any valid CBOR value followed by one extra trailing byte, decoded via the generic decodeFullDecoder path, must be REJECTED with DecoderErrorLeftover.",
       "goldenData": "NONE specific; this is a general-purpose decoder behavior, exercised implicitly by nearly every golden CBOR test in the repo.",
       "severityNote": "INTEROP (context-setting finding)",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-46.json"
     },
     {
       "id": "ADR-47",
@@ -13557,7 +13565,8 @@
       "testVector": "Malformed Credential CBOR (e.g. [0, <keyhash>, <extra-element>], a 3-element list where 2 is expected; or a third summand tag [2, <hash>]) decoded under simulated decoder versions 11 and 12 must reject identically — the differential is expected to show no difference, since both branches are the same function (ADR-55). A reimplementation needs one Credential decoder, not two.",
       "goldenData": "NONE located in either pass specific to this boundary.",
       "severityNote": "COSMETIC (flagged for completeness; likely not behaviorally divergent, but touches a pvMajor-gated code path in credential decoding)",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-47.json"
     },
     {
       "id": "ADR-48",
@@ -13624,7 +13633,8 @@
       "consequence": "A canonical-only Byron decoder rejects any historically-recorded address whose wrapper used a non-minimal length — a decode failure inside block validation, i.e. chain-sync failure. Conversely, a decoder that is permissive *inside* the preimage computes a different addrRoot and rejects legitimate addresses for a CRC/root mismatch.",
       "testVector": "Take Address0 (ADR-20) and rewrite only the wrapper: replace the leading 82 with 98 02, and/or 58 46 with 59 0046, leaving the 70 inner bytes and the CRC 1a03f38741 untouched. Each variant must be ACCEPTED and must decode to the identical Address value as Address0, with the identical addrRoot abeaaa8f…decea1b7. Negative control: making the same non-minimal substitution *inside* the inner 3-tuple (e.g. 98 03 for the inner 83) must be REJECTED, because decodeListLenCanonical refuses it.",
       "goldenData": "NONE — the goldens are all canonical. The variants above must be synthesised from eras/byron/ledger/impl/golden/cbor/common/Address0.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-49.json"
     },
     {
       "id": "ADR-50",
@@ -13654,7 +13664,8 @@
       "consequence": "A UTxO index or filter that classifies raw bytes with a bit-7 test treats 0x80-prefixed and 0xE0/0xF0-prefixed data as Byron addresses — wrong bucketing, and, if it then attempts a Byron decode, wrong error paths. Not consensus-breaking on validated data, hence INTEROP, but a silent corruption source on any path where the validation invariant is not actually held.",
       "testVector": "isBootstrapCompactAddr over byte 0 = 0x82 must be true and over 0x00,0x40,0x60,0x70 must be false — that much is shared with a correct implementation. The discriminating inputs are byte 0 = 0x80, 0x81, 0x8F, 0xE0, 0xF1: the bit-7 predicate says \"Byron\" for all five, while decodeAddr rejects the first three outright (ADR-01/ADR-02) and routes the last two to AccountAddress (ADR-10). Document which of the two answers your implementation gives, and never feed it unvalidated bytes.",
       "goldenData": "NONE; derivable from the header tables in ADR-01 and ADR-10.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-50.json"
     },
     {
       "id": "ADR-51",
@@ -13684,7 +13695,8 @@
       "consequence": "Failure to load a reference-produced ledger state or snapshot, or a silently different CompactAddr for entries whose original bytes carried junk. No effect on block validity, hence INTEROP — but it blocks bootstrapping a reimplementation from a reference snapshot, which is the usual way one gets started.",
       "testVector": "A serialised BabbageTxOut whose address carries one trailing junk byte, decoded via the DecShareCBOR path at decoder version 9 or 12: must SUCCEED, with the junk dropped and the CompactAddr cropped to the address proper. The same bytes through the DecCBOR path at version 9: must FAIL. An implementation that shares one decoder between the two cannot satisfy both.",
       "goldenData": "NONE located; the Alonzo (eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxOut.hs:391-412) and Shelley (eras/shelley/impl/src/Cardano/Ledger/Shelley/TxOut.hs:57,159-162) TxOut types have the analogous split.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-51.json"
     },
     {
       "id": "ADR-52",
@@ -13718,7 +13730,8 @@
       "consequence": "Unreadable or wrongly-read ledger-state snapshots for any state containing registered pointer credentials. Pointers are a deprecated feature and no new ones are created, but historical state retains them, so this is a snapshot-compatibility concern rather than a validity one.",
       "testVector": "A Ptr encoded as a 3-element CBOR group with certIx = 70000 (out of Word16 range) must, at decoder version < 9, decode to Ptr (SlotNo32 0) (TxIx 0) (CertIx 0) — the same all-or-nothing clamp as ADR-08 — and at version >= 9 must FAIL to decode. Note the encoding: three plain CBOR uints, e.g. 18 64 02 03 for Ptr 100 2 3, and NOT the Address.hs varint form 64 02 03.",
       "goldenData": "NONE located; mkPtrNormalized's doc comment (ADR-08) is the specification for the clamp, and the instance above for the shape.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-52.json"
     },
     {
       "id": "ADR-53",
@@ -13754,7 +13767,8 @@
       "consequence": "Accepting a mainnet transaction with a testnet Byron output (or rejecting a legitimate one on a testnet) -> block-validation divergence, in the same class as ADR-41.",
       "testVector": "On a Mainnet-configured ledger, a TxOut whose address is the Address3 golden (testnet, attribute 02 45 1a00982e0d, ADR-16) must be REJECTED with WrongNetwork; the same TxOut with the Address0 golden (mainnet, no key 2) must be ACCEPTED. Address4 (testnet, magic 11111911, no HD payload) must also be REJECTED on mainnet, confirming that the magic's value is irrelevant to the Shelley-era decision.",
       "goldenData": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0 (mainnet), Address3 and Address4 (testnet) — the address halves of the vector exist; no UTXO-rule test pairing them with WrongNetwork was located.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-53.json"
     },
     {
       "id": "ADR-54",
@@ -13778,7 +13792,8 @@
       "consequence": "Divergent acceptance of a malformed withdrawal map — a transaction accepted or rejected differently from the reference — traced to a decoder this catalogue does not describe. Recorded here so the gap is explicit rather than assumed closed.",
       "testVector": "Deferred to catalogue 01. The cases to answer there: a withdrawal map with the same AccountAddress key twice; a map whose keys are not in canonical CBOR order; an indefinite-length map. For each, does the reference accept, and with which value?",
       "goldenData": "NONE in this catalogue's scope.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-54.json"
     },
     {
       "id": "ADR-55",
@@ -13819,7 +13834,8 @@
       "consequence": "None expected. Recorded to close two open items and to stop a reimplementation from spending effort on a version gate that carries no behaviour.",
       "testVector": "Differential, and expected to show no difference: decode [0, <28-byte keyhash>], [1, <28-byte scripthash>], [2, <28-byte hash>] (invalid tag), [0, <keyhash>, <extra>] (arity 3), and the indefinite-length forms of each, under simulated decoder versions 11 and 12. Every input must produce the same accept/reject on both sides. The same exercise for Anchor with a 1-, 2-, and 3-element record.",
       "goldenData": "NONE located; the test above is a differential property, not a golden.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/address/ADR-55.json"
     },
     {
       "id": "ADR-56",
@@ -13842,7 +13858,8 @@
       "consequence": "A false sense of coverage. No divergence follows from the vectors themselves — they are exact — only from trusting them to test more than they do.",
       "testVector": "Keep ADR-12's vectors for the framing, and add one with a genuine key. The Ed25519 public key of the all-zero 32-byte seed is pubkey 3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29 KeyHash cb9358529df4729c3246a2a033cb9821abbfd16de4888005904abc41 (both computed independently for this entry; Blake2b-224 of the raw 32 pubkey bytes, no CBOR wrapping, per ADR-26). Wrapped as a mainnet enterprise address that is header 61 followed by the 28 hash bytes. This key also appears as one of the two witness keys in eras/conway/impl/golden/tx.cbor (ADR-25), which is a convenient cross-check.",
       "goldenData": "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs (exact, but ASCII-keyed); the zero-seed vector above is in no repository golden.",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/address/ADR-56.json"
     },
     {
       "id": "HFK-01",

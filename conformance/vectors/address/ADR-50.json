@@ -1,0 +1,110 @@
+{
+  "id": "ADR-50",
+  "title": "isBootstrapCompactAddr and isPayCredScriptCompactAddr are single-BIT tests on byte 0, not decoders — safe only on an already-validated CompactAddr",
+  "domain": "address",
+  "severity": "INTEROP",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Any code classifying compact address bytes without decoding them, typically a UTxO index."
+  },
+  "behaviour": {
+    "code": [
+      "isPayCredScriptCompactAddr (UnsafeCompactAddr bytes) = testBit (SBS.index bytes 0) payCredIsScript — bit 4 only (Address.hs:967-969)",
+      "isBootstrapCompactAddr (UnsafeCompactAddr bytes) = testBit (SBS.index bytes 0) byron — bit 7 only (Address.hs:971-973)"
+    ],
+    "whyTheyAreCorrect": "the argument is a CompactAddr, a type whose values can only be produced by a successful decode, so byte 0 is already known to be one of the 16 valid Shelley headers or exactly 0x82",
+    "whyTheyAreNotClassifiers": "the real Byron discriminator is equality with 0x82 (ADR-02), and bit 4 is meaningless for a Byron address"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:967-973",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:546-552 — the real test, isByronAddress = (== headerByron)"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "Both one-liners are quoted. The predicate values below are bit tests on the stated bytes, evaluated here."
+  },
+  "cases": [
+    {
+      "name": "agreement-on-valid-headers",
+      "given": {
+        "bytes": [
+          "0x82",
+          "0x00",
+          "0x40",
+          "0x60",
+          "0x70",
+          "0x10"
+        ]
+      },
+      "expect": {
+        "isBootstrapCompactAddr": {
+          "0x82": true,
+          "0x00": false,
+          "0x40": false,
+          "0x60": false,
+          "0x70": false,
+          "0x10": false
+        },
+        "isPayCredScriptCompactAddr": {
+          "0x00": false,
+          "0x10": true,
+          "0x70": true,
+          "0x40": false
+        }
+      },
+      "discriminates": "The behaviour a correct implementation shares. Everything below is where the shortcut and a real classifier part company."
+    },
+    {
+      "name": "the-discriminating-inputs",
+      "given": {
+        "bytes": [
+          "0x80",
+          "0x81",
+          "0x8f",
+          "0xe0",
+          "0xf1"
+        ]
+      },
+      "expect": {
+        "bitSevenPredicate": "says Byron for all five",
+        "decodeAddr": {
+          "0x80": "rejected (ADR-01, ADR-02)",
+          "0x81": "rejected",
+          "0x8f": "rejected",
+          "0xe0": "rejected as an Addr; valid as an AccountAddress (ADR-10)",
+          "0xf1": "same as 0xe0"
+        },
+        "requirement": "document which of the two answers your implementation gives, and never feed it unvalidated bytes"
+      },
+      "discriminates": "The shortcut answers 'Byron' for five byte values that are not Byron addresses, two of which are valid REWARD-account headers. Lifting these one-liners out as general-purpose classifiers for raw bytes — which is exactly what they look like, and exactly the fast path a UTxO index wants — misbuckets silently, with no error to notice."
+    },
+    {
+      "name": "the-invariant-is-not-free-in-java",
+      "given": {
+        "javaRisks": [
+          "a byte-array field that can be assigned arbitrary bytes",
+          "a deserialised cache entry",
+          "a MemPack-decoded value",
+          "a value reconstructed from a snapshot without re-validation"
+        ]
+      },
+      "expect": {
+        "requiredDesign": "either keep an 'only constructible by a successful decode' invariant on the compact type, or make the classifiers do the real header check (byte == 0x82 for Byron)",
+        "notAcceptable": "copying the bit tests onto a type that any byte array can inhabit"
+      },
+      "discriminates": "In Haskell the invariant is carried by the constructor being unexported. In Java it has to be built deliberately. An implementation that copies the fast path without the invariant has a silent corruption source on every path where validation was skipped — see ADR-11, whose decompaction crashes rather than misclassifying, on the same assumption."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The two predicates are quoted one-liners and the bit tests are evaluated here, so the values are not in doubt; what makes this pending is that the important claim — that the invariant holds for every CompactAddr the reference produces — is an argument about constructors rather than a runnable assertion. Close case 1 by evaluating both predicates over compactAddr of each golden address in a repl."
+}

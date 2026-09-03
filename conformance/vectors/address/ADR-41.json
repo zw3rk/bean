@@ -1,0 +1,125 @@
+{
+  "id": "ADR-41",
+  "title": "TxOut address and withdrawal-account network ids are validated per entry, and ALL violations are collected into one failure",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "Introduced in Shelley and inherited unchanged. There is no protocol-version gate on either check."
+  },
+  "behaviour": {
+    "outputs": "validateWrongNetwork netId outputs = failureOnNonEmptySet addrsWrongNetwork (WrongNetwork netId) where addrsWrongNetwork = filter (\\a -> getNetwork a /= netId) (view addrTxOutL <$> toList outputs) (Shelley/Rules/Utxo.hs:481-492)",
+    "withdrawals": "validateWrongNetworkWithdrawal netId txb = failureOnNonEmptySet withdrawalsWrongNetwork (WrongNetworkWithdrawal netId) where withdrawalsWrongNetwork = filter (\\a -> aaNetworkId a /= netId) (Map.keys . unWithdrawals $ txb ^. withdrawalsTxBodyL) (Utxo.hs:493-507)",
+    "twoIndependentChecks": "different failures over different data structures; a transaction can fail one, the other, or both",
+    "byronOutputsToo": "getNetwork reads a bootstrap address's attribute (ADR-53), so Byron outputs are in scope for the output check"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:481-507",
+    "verifiedAt": "2026-09-03",
+    "note": "Both functions are quoted in full. The review located no test asserting WrongNetwork or WrongNetworkWithdrawal in the Shelley test-suite."
+  },
+  "cases": [
+    {
+      "name": "all-mismatching-outputs-are-reported-together",
+      "given": {
+        "ledgerNetwork": "Mainnet",
+        "outputs": [
+          {
+            "address": "018a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d408b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4",
+            "network": "Mainnet"
+          },
+          {
+            "address": "008a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d408b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4",
+            "network": "Testnet"
+          },
+          {
+            "address": "608a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4",
+            "network": "Testnet"
+          }
+        ]
+      },
+      "expect": {
+        "verdict": "rejected",
+        "failure": "WrongNetwork Mainnet {the SET of both offending addresses}",
+        "setSize": 2,
+        "notExpected": [
+          "a failure naming only the first offending output",
+          "a failure naming the ledger network only"
+        ]
+      },
+      "discriminates": "The filter collects every mismatch. An implementation that short-circuits on the first one produces a failure with a smaller set, which is a different value even though the accept/reject verdict agrees — and callers may depend on the full set."
+    },
+    {
+      "name": "withdrawals-are-a-separate-check-with-a-separate-failure",
+      "given": {
+        "ledgerNetwork": "Mainnet",
+        "outputs": "all Mainnet",
+        "withdrawals": {
+          "e008b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4": "1000000"
+        }
+      },
+      "expect": {
+        "verdict": "rejected",
+        "failure": "WrongNetworkWithdrawal Mainnet {e0-prefixed account}",
+        "notFailure": "WrongNetwork — that constructor belongs to the output check"
+      },
+      "discriminates": "Two independent functions over two independent structures. An implementation that checks only outputs accepts a mainnet transaction withdrawing to a testnet reward account; one that reports the wrong constructor fails a runner that asserts the named failure rather than merely 'rejected'."
+    },
+    {
+      "name": "both-checks-can-fail-at-once",
+      "given": {
+        "ledgerNetwork": "Mainnet",
+        "outputs": [
+          {
+            "address": "008a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d408b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4",
+            "network": "Testnet"
+          }
+        ],
+        "withdrawals": {
+          "e008b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4": "1000000"
+        }
+      },
+      "expect": {
+        "failures": [
+          "WrongNetwork Mainnet {...}",
+          "WrongNetworkWithdrawal Mainnet {...}"
+        ],
+        "note": "the UTXO rule accumulates predicate failures rather than stopping at the first"
+      },
+      "discriminates": "Catches an implementation that returns on the first failing predicate. The observable difference is the failure list a client receives over node-to-client."
+    },
+    {
+      "name": "the-positive-control",
+      "given": {
+        "ledgerNetwork": "Mainnet",
+        "outputs": [
+          {
+            "address": "018a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d408b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4"
+          },
+          {
+            "address": "618a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4"
+          }
+        ],
+        "withdrawals": {
+          "e108b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4": "1000000"
+        }
+      },
+      "expect": {
+        "verdict": "accepted for both checks"
+      },
+      "discriminates": "An implementation that compares the header BYTE rather than the network BIT rejects 61 against 01 here, since the two headers differ."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Both predicates are quoted verbatim; the risk is the collect-all-versus-first behaviour and the failure payloads, neither of which any located test asserts. Close it by applying the Shelley UTXO rule to a two-bad-output transaction on a Mainnet ledger and inspecting the failure set."
+}

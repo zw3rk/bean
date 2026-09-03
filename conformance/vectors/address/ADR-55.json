@@ -1,0 +1,101 @@
+{
+  "id": "ADR-55",
+  "title": "The decoder-version-12 swaps in Anchor and Credential are combinator refactors with identical acceptance sets — both route through decodeRecordSum / decodeListLike",
+  "domain": "address",
+  "severity": "INTEROP",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": [
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      9,
+      10,
+      11,
+      12
+    ],
+    "note": "The decoder-version-12 boundary specifically. Resolves the open questions left by ADR-29 and ADR-47."
+  },
+  "behaviour": {
+    "anchor": "instance DecCBOR Anchor where decCBOR = ifDecoderVersionAtLeast (natVersion @12) decodeAnchor (decode $ RecD Anchor <! From <! From) where decodeAnchor = decodeRecordNamed \"Anchor\" (const 2) $ Anchor <$> decCBOR <*> decCBOR (BaseTypes.hs:1003-1011). Both branches are a fixed 2-element record over the same two component decoders, in the same order.",
+    "credential": "the pre-12 branch uses Summands, which Coders implements AS decodeRecordSum (Coders.hs:479,514) — the very function the post-12 decodeCredential calls directly (Decoder.hs:660-665). Both route through the same decodeListLike plus matchSize machinery, with the same tag dispatch and the same declared size of 2.",
+    "conclusion": "a reimplementation needs ONE decoder for each of these types, with no version gate"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:1003-1011",
+      "cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:660-665",
+      "cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Coders.hs:479,514",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:319-344"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "The equality is established at the level of 'same combinator, same arity, same components' by following Summands to decodeRecordSum. It is NOT a differential fuzz of every malformed input; the residual risk would have to come from decodeListLike's handling of indefinite-length encodings, which both branches share anyway."
+  },
+  "cases": [
+    {
+      "name": "credential-differential",
+      "given": {
+        "decoderVersions": [
+          11,
+          12
+        ],
+        "inputs": {
+          "validKeyHash": "8200581c01020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "validScriptHash": "8201581c05060708b5b6b7b8d5d6d7d8d9e0e1e2e3e4e5e6e7e8e9f0f1f2f3f4",
+          "invalidTag": "8202581c01020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4",
+          "wrongArity": "8300581c01020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c400",
+          "indefiniteValid": "9f00581c01020304a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4ff"
+        }
+      },
+      "expect": {
+        "validKeyHash": "accepted at both versions, as KeyHashObj",
+        "validScriptHash": "accepted at both versions, as ScriptHashObj",
+        "invalidTag": "rejected at both versions",
+        "wrongArity": "rejected at both versions",
+        "indefiniteValid": "the same verdict at both versions",
+        "everyInputAgrees": true
+      },
+      "discriminates": "The point is the AGREEMENT. A runner that finds a disagreement here has found either a bug in its own two implementations or a real divergence the review missed; either is worth knowing. Building a version-gated dispatch because the reference has an ifDecoderVersionAtLeast is two chances to make two paths differ."
+    },
+    {
+      "name": "anchor-differential",
+      "given": {
+        "decoderVersions": [
+          11,
+          12
+        ],
+        "inputs": {
+          "oneElement": "81 <url>",
+          "twoElements": "82 <url> <32-byte hash>",
+          "threeElements": "83 <url> <hash> <extra>"
+        }
+      },
+      "expect": {
+        "oneElement": "rejected at both",
+        "twoElements": "accepted at both",
+        "threeElements": "rejected at both",
+        "arity": 2,
+        "everyInputAgrees": true
+      },
+      "discriminates": "Same shape of differential for the other type. RecD Anchor <! From <! From compiles to a record decode of arity 2, and decodeRecordNamed \"Anchor\" (const 2) is a record decode of arity 2 — same shape, same arity check, same components."
+    },
+    {
+      "name": "one-decoder-each",
+      "given": {
+        "types": [
+          "Anchor",
+          "Credential"
+        ]
+      },
+      "expect": {
+        "requiredDesign": "exactly one decoder per type, no version parameter",
+        "notExpected": "a version-gated dispatch mirroring the reference's ifDecoderVersionAtLeast"
+      },
+      "discriminates": "States the design conclusion, which is the actionable content: the gate is an artefact of an in-progress combinator migration, not a specification. Effort spent replicating it can only introduce a divergence."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The claim is an equality between two code paths, established by following the combinators to a shared implementation. It is not a differential run. Close it by decoding each listed input under simulated decoder versions 11 and 12 in a repl and asserting the pairwise results are identical — the exercise is cheap and settles ADR-29 and ADR-47 at the same time."
+}

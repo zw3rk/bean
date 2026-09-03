@@ -1,0 +1,101 @@
+{
+  "id": "ADR-39",
+  "title": "Byron addresses are base58-encoded inside cardano-ledger itself, with the Bitcoin alphabet, over the FULL CBOR-serialised address including tag 24 and CRC",
+  "domain": "address",
+  "severity": "INTEROP",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": [
+      "byron"
+    ],
+    "note": "Byron only. Shelley-onward bech32 rendering is defined entirely outside cardano-ledger — `rg -n 'bech32|Bech32' cardano-ledger/libs/cardano-ledger-core/src` returns nothing."
+  },
+  "behaviour": {
+    "code": "addrAlphabet = bitcoinAlphabet (Byron Common/Address.hs:220); addrToBase58 = encodeBase58 addrAlphabet . serialize' byronProtVer (Address.hs:222-223)",
+    "scope": "the COMPLETE wire bytes — outer array, tag 24, inner bytestring and CRC — not the inner 3-tuple",
+    "alphabet": "the Bitcoin alphabet 123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz, which omits 0, O, I and l",
+    "decode": "decodeAddressBase58 (Address.hs:233-243) base58-decodes then decodeFull's the result, failing with DecoderErrorCustom \"Address\" \"Invalid base58 representation of address\" at either stage"
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": [
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address1",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address3",
+      "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address4",
+      "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:167-185 — the Shelley test-suite's bootstrap address",
+      "cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/Address.hs:218-248"
+    ],
+    "command": "python3 -c \"import binascii;A='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';\\ndef b58(b):\\n n=int.from_bytes(b,'big');s=''\\n while n: n,r=divmod(n,58); s=A[r]+s\\n return '1'*(len(b)-len(b.lstrip(b'\\\\x00')))+s\\nprint(b58(binascii.unhexlify('82d818582183581caa5372095aaa680d19d4ca496983a145709c3be18b0d4c83cb7bdc5ea0001a32dc988e')))\"",
+    "verifiedAt": "2026-09-03",
+    "note": "Each string was produced here from the committed golden bytes with a plain big-integer base58 encoder over the Bitcoin alphabet. Address1 and the Shelley bootstrap golden both render with the prefix Ae2tdPwUPEZ, the well-known mainnet Byron address prefix, which independently confirms both the alphabet and the byte scope: no other scope produces that prefix."
+  },
+  "cases": [
+    {
+      "name": "address1-renders-with-the-familiar-mainnet-prefix",
+      "given": {
+        "goldenFile": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address1",
+        "hex": "82d818582183581caa5372095aaa680d19d4ca496983a145709c3be18b0d4c83cb7bdc5ea0001a32dc988e",
+        "byteLength": 43
+      },
+      "expect": {
+        "base58": "Ae2tdPwUPEZDoUnyXuAgqzhkjNXNJeiZ5nqwprg9sArZmRNjySfJ5uz4FjB",
+        "length": 59,
+        "prefix": "Ae2tdPwUPEZ"
+      },
+      "discriminates": "The prefix is the check. Every 43-byte mainnet Byron address of this shape renders as Ae2tdPwUPEZ..., which is why real Byron addresses are recognisable on sight. An implementation that base58-encodes the inner 3-tuple, or that omits the CRC, produces a string with a different prefix and no wallet recognises it."
+    },
+    {
+      "name": "the-shelley-golden-bootstrap-address",
+      "given": {
+        "source": "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:167-185",
+        "hex": "82d818582183581c4bf3c2ee56bfef278d65f7388c46efa12a1069698e474f77adf0cf6aa0001ab4aad9a5",
+        "byteLength": 43
+      },
+      "expect": {
+        "base58": "Ae2tdPwUPEZ4PKL7S8HvYU94o9SA3ZcnTQV9ubMCcU7EhkZUvkUqDEouUyA"
+      },
+      "discriminates": "A second address from a different repository with the same prefix, so the first case is not a coincidence of that particular byte string."
+    },
+    {
+      "name": "the-longer-goldens",
+      "given": {
+        "addresses": {
+          "Address0": "82d818584683581cabeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b001a03f38741",
+          "Address3": "82d818584d83581cbc89030e8b697017d0725b2c68c3623d77b6a061f46a3d4192604e80a20158225820744e6f756958657a4379456a4b63337447346a61306b466a4f38717a6169323602451a00982e0d001a159aca79",
+          "Address4": "82d818582883581c823c60afca103d4981978d40b400bdaeb937ae91e2e36f4589d6938ba102451a00a98de7001acd66a453"
+        }
+      },
+      "expect": {
+        "Address0": "2RhQhCGqYPDpFgTsnBTbnvPvCwpqAkjwLqQkWpkqXbLRmNxd4xNd262nGsr8JiynyKRUeMLSJ9Ntho9i76uvBTrVXdJJG5yiNLb8frmUe5qX7E",
+        "Address3": "EqGAuA8vHnP7SX5x2Hfg3RoZ1NBKMXmUD4Xb2cuCUXrUTsjygD2z1m2gqH424vMJqJVd2BjGNVMJPYsHDwyAAAbVhS8vgwxq7SakzaD3nMdx81mX1ftMN32",
+        "Address4": "2cWKMJemoBajJUiNitJqprhZ3Ladi6QKWwAAnuvvQCmRFZU1xzpsPNCewNRp8zWu5jAm8"
+      },
+      "discriminates": "Addresses with an HD payload (Address0) and with a testnet magic (Address3, Address4) render without the Ae2 prefix, so an implementation that special-cased the prefix rather than implementing base58 is caught."
+    },
+    {
+      "name": "the-alphabet-must-be-the-bitcoin-one",
+      "given": {
+        "input": "82d818584683581cabeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b001a03f38741",
+        "wrongAlphabet": "Flickr's 123456789abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ"
+      },
+      "expect": {
+        "bitcoin": "2RhQhCGqYPDpFgTsnBTbnvPvCwpqAkjwLqQkWpkqXbLRmNxd4xNd262nGsr8JiynyKRUeMLSJ9Ntho9i76uvBTrVXdJJG5yiNLb8frmUe5qX7E",
+        "flickr": "2qGpGcgQxodPfFsSMbsAMVoVcWPQaKJWkQpKvPKQwAkqLnXC4XnC262MgSR8iHYMYjqtDmkri9nTGN9H76UVbsRuwCiig5YHnkA8ERLtD5Qw7e",
+        "differ": true
+      },
+      "discriminates": "Both strings are valid base58 of the same bytes and only the alphabet differs. Some libraries default to a different alphabet; the concrete alternative here makes the mistake fail on a value rather than on a shrug."
+    },
+    {
+      "name": "leading-zero-bytes-would-become-leading-ones",
+      "given": {
+        "rule": "each leading 0x00 byte is rendered as the character 1"
+      },
+      "expect": {
+        "note": "no committed golden begins with 0x00 — every Byron address starts with 0x82 — so this rule is untested by the goldens, but a general base58 implementation must still have it, because decodeAddressBase58 is applied to arbitrary user input"
+      },
+      "discriminates": "A big-integer-only base58 implementation loses leading zero bytes and so is not a bijection. It happens to be correct for every real Byron address and wrong for the general decoder, which is exactly the kind of gap a golden-driven test cannot find."
+    }
+  ],
+  "status": "VERIFIED"
+}

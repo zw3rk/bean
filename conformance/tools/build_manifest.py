@@ -19,11 +19,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOGUE = ROOT / "catalogue"
+ADVERSARIAL = ROOT / "adversarial"
 VECTORS = ROOT / "vectors"
 MANIFEST = ROOT / "MANIFEST.json"
 INDEX = ROOT / "CATALOGUE.md"
 
-HEADING = re.compile(r"^###\s+(?P<id>[A-Z]{3,4}-\d+[A-Za-z]?)\s*[:—-]\s*(?P<title>.+?)\s*$")
+HEADING = re.compile(
+    r"^###\s+(?P<id>[A-Z]{3,4}(?:-[A-Z])?-\d+[A-Za-z]?)\s*[:—-]\s*(?P<title>.+?)\s*$"
+)
 # A field bullet may carry a parenthetical qualifier between the bold key and the
 # colon — "- **Test vector** (mainnet parameters): …". Without allowing for it the
 # whole field folds into the previous one and vanishes from the manifest.
@@ -41,6 +44,9 @@ EVIDENCE = re.compile(
 FIELD_KEYS = {
     "severity": "severity",
     "verified": "verified",
+    "threat class": "threatClass",
+    "reachable from": "reachableFrom",
+    "already bounded by": "alreadyBoundedBy",
     "compatibility class": "compatibilityClass",
     "applies to": "appliesTo",
     "behaviour": "behaviour",
@@ -85,6 +91,8 @@ DOMAIN_BY_PREFIX = {
     "MEM": "mempool",
     "NET": "network",
     "CFG": "config",
+    "ADV-L": "adversarial-ledger",
+    "ADV-N": "adversarial-network",
 }
 
 
@@ -119,10 +127,11 @@ def parse_file(path: Path) -> list[dict]:
             title = heading.group("title")
             current = {
                 "id": fid,
-                "domain": DOMAIN_BY_PREFIX.get(fid.split("-")[0], "unknown"),
+                "domain": DOMAIN_BY_PREFIX.get("-".join(fid.split("-")[:2]))
+                          or DOMAIN_BY_PREFIX.get(fid.split("-")[0], "unknown"),
                 "title": strip_md(title),
                 "unverified": "UNVERIFIED" in title,
-                "catalogue": f"catalogue/{path.name}#L{lineno}",
+                "catalogue": f"{path.parent.name}/{path.name}#L{lineno}",
             }
             raw = {}
             current_key = None
@@ -224,7 +233,10 @@ def vector_status(fid: str, domain: str) -> tuple[str, str | None]:
 def build() -> dict:
     findings: list[dict] = []
     unparsed: list[str] = []
-    for path in sorted(CATALOGUE.glob("*.md")):
+    sources = sorted(CATALOGUE.glob("*.md"))
+    if ADVERSARIAL.is_dir():
+        sources += sorted(p for p in ADVERSARIAL.glob("*.md") if p.name.startswith("sweep-"))
+    for path in sources:
         parsed = parse_file(path)
         findings.extend(parsed)
         # A heading that looks like a finding but does not parse would be dropped
@@ -233,7 +245,7 @@ def build() -> dict:
         for line in path.read_text(encoding="utf-8").splitlines():
             if not line.startswith("### "):
                 continue
-            candidate = re.match(r"^###\s+([A-Z]{3,4}-\d+)", line)
+            candidate = re.match(r"^###\s+([A-Z]{3,4}(?:-[A-Z])?-\d+)", line)
             if candidate and candidate.group(1) not in ids:
                 unparsed.append(f"{path.name}: {line[:100]}")
     if unparsed:
@@ -259,6 +271,7 @@ def build() -> dict:
             finding["vector"] = vector
 
     by_review: dict[str, int] = {}
+    by_threat: dict[str, int] = {}
     by_severity: dict[str, int] = {}
     by_domain: dict[str, int] = {}
     by_status: dict[str, int] = {}
@@ -268,6 +281,10 @@ def build() -> dict:
         by_status[finding["status"]] = by_status.get(finding["status"], 0) + 1
         # The verdict bullet carries a full sentence; index on its leading keyword only.
         raw_verdict = (finding.get("verified") or "NOT REVIEWED").strip()
+        threat = finding.get("threatClass")
+        if threat:
+            key = threat.split()[0].strip(".,;")
+            by_threat[key] = by_threat.get(key, 0) + 1
         verdict = "NOT REVIEWED"
         for keyword in ("CONFIRMED", "CORRECTED", "REFUTED", "FOLDED", "UNVERIFIABLE", "NEW"):
             if raw_verdict.upper().startswith(keyword):
@@ -289,6 +306,7 @@ def build() -> dict:
             "byDomain": dict(sorted(by_domain.items())),
             "byStatus": dict(sorted(by_status.items())),
             "byReview": dict(sorted(by_review.items())),
+            "byThreatClass": dict(sorted(by_threat.items())),
         },
         "findings": findings,
     }
