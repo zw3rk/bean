@@ -52,7 +52,26 @@ public enum ClosureFetchOutcome {
    */
   NO_EB_REPLY("no EB-body reply within the deadline: peer missing it, or unresponsive"),
   /**
-   * The peer served an EB body whose hash does not match the announced point (corrupt/mispaired).
+   * The peer answered with an <b>empty</b> EB body — it does not hold this EB (yet).
+   *
+   * <p>This is the prototype's way of saying "I don't have it", and it is the single most common
+   * in-window outcome on magic-164. It is NOT the {@code #126 skip} semantics the {@link
+   * #NO_EB_REPLY} doc describes: rather than sending nothing, the responder sends a well-formed EB
+   * body carrying zero transaction references, whose hash is therefore {@code Blake2b256(0xa0)} —
+   * the same twelve leading hex digits, {@code d36a2619a672}, on every peer and every slot
+   * (measured: 90 of 90 records, then 148 of 148). Reporting it as {@link #EB_MISMATCH} conflated a
+   * routine negative with a corrupt one and split a single event across two labels, which made
+   * every exhaustion measurement read as two unrelated problems.
+   *
+   * <p>Peers answer this in LOCKSTEP: for one announced EB all thirteen sources return it inside
+   * the same wave, so it carries no information about the peer, only about the EB. Treat it as
+   * cheap (~230 ms) and definitive-for-now, never as a reason to drop a source — the same peer that
+   * answers absent nine times serves two hundred more.
+   */
+  EB_ABSENT("peer answered with an empty EB body: it does not hold this EB yet"),
+  /**
+   * The peer served a NON-EMPTY EB body whose hash does not match the announced point
+   * (corrupt/mispaired). Genuinely anomalous — {@link #EB_ABSENT} covers the routine negative.
    */
   EB_MISMATCH("EB body served but its hash does not match the announced point"),
   /** The peer served the EB body but the tx closure could not be completed from it. */

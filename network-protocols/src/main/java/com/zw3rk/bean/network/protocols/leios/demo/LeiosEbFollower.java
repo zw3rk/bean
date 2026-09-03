@@ -909,11 +909,18 @@ public final class LeiosEbFollower {
         return ClosureFetchOutcome.NO_EB_REPLY;
       }
       byte[] served = eb.computeEbHash();
+      if (!Arrays.equals(served, point.ebHash()) && eb.references().isEmpty()) {
+        // The prototype answers "I don't hold this EB" with an EMPTY body rather than with silence
+        // (see ClosureFetchOutcome.EB_ABSENT). An EB that really were empty would hash to what we
+        // asked for and never reach here, so an empty body under a non-matching hash is always the
+        // sentinel. It is a routine negative, not a corrupt peer: the caller keeps the source.
+        return ClosureFetchOutcome.EB_ABSENT;
+      }
       if (!Arrays.equals(served, point.ebHash())) {
-        // A peer whose responder keys on the EXACT point cannot answer with a different body, so
-        // every mismatch is evidence about the prototype responder we cannot read. Record BOTH
-        // hashes and the body shape: a served hash that is stable across peers means they agree on
-        // some other EB for this slot; one that differs per peer means each served its own.
+        // A NON-EMPTY body under the wrong hash is genuinely anomalous — the routine "not yet"
+        // negative is EB_ABSENT above. Keep the full record: a served hash stable across peers
+        // means they agree on some other EB for this slot, one that differs per peer means each
+        // served its own, and either would be a protocol finding rather than a timing one.
         LOG.log(
             System.Logger.Level.INFO,
             () ->
