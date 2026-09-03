@@ -1,12 +1,17 @@
 # Storage layer conformance findings (ChainDB / ImmutableDB / VolatileDB / LedgerDB)
 
 Scope: `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Storage/**`
-at commit `0ce94ef215312633d44d049ea1a7e30eb4b3deb6` (ouroboros-consensus `4.0.0.0`, checked out
-2026-09-03). All `repo/path:LINE` citations below are relative to
-`/Users/angerman/Projects/iohk/ouroboros-consensus/` unless stated otherwise. A few findings cite
-one file just outside the `Storage/` tree (`Peras/Weight.hs`, `MiniProtocol/.../InFutureCheck.hs`,
-`Util/CBOR.hs`, `Util/Versioned.hs`) because the Storage code directly imports and depends on it in
-a way that changes on-disk/observable behaviour; each such case is flagged explicitly.
+at commit `0ce94ef215312633d44d049ea1a7e30eb4b3deb6` (136 commits past the
+`release-ouroboros-consensus-4.0.0.0` tag — the cabal `version:` line still says `4.0.0.0`,
+which is the *last released* number and not this tree; see Review status below). Checked out
+2026-09-03. All `repo/path:LINE` citations below are relative to
+`/Users/angerman/Projects/iohk/ouroboros-consensus/` unless stated otherwise. A number of findings
+cite files outside the `Storage/` tree — `Peras/Weight.hs`, `MiniProtocol/.../InFutureCheck.hs`,
+`Util/CBOR.hs`, `Util/Versioned.hs`, `Ledger/Tables.hs`, the era instances in
+`ouroboros-consensus-cardano`, the node startup path in `ouroboros-consensus-diffusion`, and (for
+`k` and the operator-facing knobs) `cardano-node` — because the Storage code directly imports and
+depends on them in a way that changes on-disk or observable behaviour; each such case is flagged
+explicitly.
 
 ## Review status (read this first)
 

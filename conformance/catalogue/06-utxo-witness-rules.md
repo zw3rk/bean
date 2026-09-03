@@ -1425,7 +1425,12 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 - **Test vector**: Alonzo tx with certs `[regCert(scriptCred), regCert(scriptCred)]`
   (identical) → the redeemer map must contain **only** `CertifyingPurpose (AsIx 0)`;
   supplying `AsIx 1` too → `ExtraRedeemers [CertifyingPurpose (AsIx 1)]`.
-- **Existing golden data**: `eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Imp/UtxowSpec/Invalid.hs:264-285`
+- **Existing golden data**: `eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Imp/UtxowSpec/Invalid.hs:264-285`.
+  Corrected 2026-09-03 while writing the vector: that test's certificate list is
+  `[RegTxCert scriptCred, DelegStakeTxCert, DelegStakeTxCert]` — one registration and two
+  identical delegations — not two identical registrations. A registration needs no script
+  witness even for a script credential, so the purpose the test exercises is `AsIx 1`, not
+  `AsIx 0`. See `conformance/vectors/utxo/UTX-39.json`, whose cases are built on the real shape.
   ("Multiple equal plutus-locked certs" → `ExtraRedeemers [CertifyingPurpose (AsIx 2)]`).
 
 ### UTX-40: Genesis-key witnesses are only required for update proposals whose key is **already** a known genesis delegate
@@ -1944,6 +1949,11 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 - **Test vector**: top-level tx and a sub-tx that both spend `i` → `BadInputsUTxO {i}` reported
   twice (once per check).
 - **Existing golden data**: `eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Imp/LedgerSpec.hs:25-71`.
+  Corrected 2026-09-03: the sub-to-sub case **is** tested there, and it asserts
+  `SubBadInputsUTxO`, not `BadInputsUTxO`. SUBUTXO has its own failure type
+  `DijkstraSubUtxoPredFailure` (`eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/SubUtxo.hs:71-73`)
+  with `Sub`-prefixed constructors and its own CBOR tag numbering. An implementation that
+  reuses the top-level constructors reports the wrong failure for every sub-transaction..
 
 ### UTX-54: Dijkstra value conservation is **batch-wide**, plus a second "legacy mode" top-level check
 - **Severity**: CONSENSUS-CRITICAL
@@ -2837,7 +2847,12 @@ and they are where a Java implementation must generate its own ground truth.
   `UnRegDepositTxCert c d` with no withdrawal → `StakeKeyHasNonZeroAccountBalanceDELEG (Coin 10)`.
   Add `withdrawals = {acct → 10}` to the same transaction → accept. Submit with a wrong refund
   *and* a non-zero balance → both failures, refund first.
-- **Existing golden data**: NONE.
+- **Existing golden data**: the *constructor* is untested by name, but the **behaviour** is
+  covered — `eras/shelley/impl/testlib/Test/Cardano/Ledger/Shelley/Imp/DelegSpec.hs:190-207`
+  asserts `StakeKeyNonZeroAccountBalanceDELEG` and runs in Conway through the `injectFailure`
+  at `eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/ImpTest.hs:1919`. Corrected
+  2026-09-03: what is genuinely untested is this check's **position in the order**, not the
+  check itself. See `conformance/vectors/utxo/UTX-81.json`.
 
 ### UTX-82: `ShelleyWithdrawalsMissingAccounts` has no test
 - **Severity**: VALIDITY

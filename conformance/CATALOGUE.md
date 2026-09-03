@@ -38,8 +38,8 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 | Status | Count |
 |---|---:|
 | GROUND_TRUTH_PENDING | 138 |
-| SPEC_ONLY | 619 |
-| VERIFIED | 97 |
+| SPEC_ONLY | 618 |
+| VERIFIED | 98 |
 
 See `VECTORS.md` for what each status means.
 
@@ -50,7 +50,7 @@ against the Haskell source. An unreviewed domain still rests on a single pass.
 
 | Domain | Catalogue | Findings | Consensus-critical | Reviewed | Vectors |
 |---|---|---:|---:|---:|---:|
-| `address` | [Addresses, hashes, key encodings](catalogue/07-address-crypto-encodings.md) | 56 | 36 | 100% | 3 |
+| `address` | [Addresses, hashes, key encodings](catalogue/07-address-crypto-encodings.md) | 56 | 36 | 100% | 4 |
 | `cbor` | [CBOR serialisation and hashing](catalogue/01-cbor-serialisation.md) | 94 | 40 | 100% | 32 |
 | `chainsel` | [Chain selection, HFC, time](catalogue/10-chain-selection-hfc-time.md) | 67 | 31 | 100% | 1 |
 | `config` | [Node config, genesis, topology](catalogue/14-node-config-genesis.md) | 53 | 9 | 100% | 0 |
@@ -84,7 +84,7 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `ADR-09` | CompactAddr's "preserves original bytes" invariant is BROKEN specifically for pointer (StakeRefPtr) addresses — always canonically re-serialized, discarding the original (possibly overlong or garbage-laden) wire bytes, regardless of protocol version | all eras, specifically any address with StakeRefPtr | SPEC_ONLY |
 | `ADR-10` | AccountAddress (reward/withdrawal-map-key address) has an entirely SEPARATE decoder from Addr — always strict, never protocol-version-gated, exact 4-value header set | all eras | SPEC_ONLY |
 | `ADR-13` | Byron address outer CBOR wrapper requires tag(24), strictly, everywhere | Byron era; and Shelley+ era whenever a BootstrapAddress a... | SPEC_ONLY |
-| `ADR-14` | Byron address CRC32 is verified unconditionally on every decode (no lenient skip), and it covers the INNER serialised 3-tuple only — never the tag-24/bytestring wrapper | Byron era; Shelley+ BootstrapAddress decode | SPEC_ONLY |
+| `ADR-14` | Byron address CRC32 is verified unconditionally on every decode (no lenient skip), and it covers the INNER serialised 3-tuple only — never the tag-24/bytestring wrapper | Byron era; Shelley+ BootstrapAddress decode | [VERIFIED](vectors/address/ADR-14.json) |
 | `ADR-15` | AddrAttributes CBOR map keys — 1=derivation path, 2=network magic; mainnet OMITS key 2 entirely | Byron era addresses (and Shelley+ BootstrapAddress) | SPEC_ONLY |
 | `ADR-17` | AddressHash preimage = Blake2b-224(SHA3-256(canonical CBOR of (AddrType, AddrSpendingData, Attributes))) | Byron era; and any code deriving a Byron address root has... | SPEC_ONLY |
 | `ADR-18` | bootstrapKeyHash reinterprets the 28-byte Byron root hash directly as a Shelley KeyHash (size coincidence, not a re-hash) | Shelley+ eras, wherever a bootstrap-address payment crede... | SPEC_ONLY |
@@ -594,7 +594,7 @@ is rediscovered as new.
 | `ADR-09` | CONSENSUS-CRITICAL | CompactAddr's "preserves original bytes" invariant is BROKEN specifically for pointer (StakeRefPtr) addresses — always canonically re-serialized, discarding the original (possibly overlong or garbage-laden) wire bytes, regardless of protocol version | SPEC_ONLY |
 | `ADR-10` | CONSENSUS-CRITICAL | AccountAddress (reward/withdrawal-map-key address) has an entirely SEPARATE decoder from Addr — always strict, never protocol-version-gated, exact 4-value header set | SPEC_ONLY |
 | `ADR-13` | CONSENSUS-CRITICAL | Byron address outer CBOR wrapper requires tag(24), strictly, everywhere | SPEC_ONLY |
-| `ADR-14` | CONSENSUS-CRITICAL | Byron address CRC32 is verified unconditionally on every decode (no lenient skip), and it covers the INNER serialised 3-tuple only — never the tag-24/bytestring wrapper | SPEC_ONLY |
+| `ADR-14` | CONSENSUS-CRITICAL | Byron address CRC32 is verified unconditionally on every decode (no lenient skip), and it covers the INNER serialised 3-tuple only — never the tag-24/bytestring wrapper | [VERIFIED](vectors/address/ADR-14.json) |
 | `ADR-15` | CONSENSUS-CRITICAL | AddrAttributes CBOR map keys — 1=derivation path, 2=network magic; mainnet OMITS key 2 entirely | SPEC_ONLY |
 | `ADR-17` | CONSENSUS-CRITICAL | AddressHash preimage = Blake2b-224(SHA3-256(canonical CBOR of (AddrType, AddrSpendingData, Attributes))) | SPEC_ONLY |
 | `ADR-18` | CONSENSUS-CRITICAL | bootstrapKeyHash reinterprets the 28-byte Byron root hash directly as a Shelley KeyHash (size coincidence, not a re-hash) | SPEC_ONLY |
@@ -1044,8 +1044,8 @@ is rediscovered as new.
 | `CFG-43` | VALIDITY | The opcert.counter file's human-readable description text is *not* authoritative — the real counter value lives only in the CBOR payload | SPEC_ONLY |
 | `CFG-44` | VALIDITY | VRF private-key file permission check — "other" permissions are a hard startup error, "group" permissions are only a warning | SPEC_ONLY |
 | `CFG-47` | VALIDITY | KES signing key supplied via --shelley-kes-key must hash-match the hot key hash embedded in the operational certificate — checked by cardano-node itself, before consensus ever sees it | SPEC_ONLY |
-| `CFG-56` | VALIDITY | Byron block-producer credentials are NOT TextEnvelopes — a raw-CBOR XPrv file plus a canonical-JSON delegation certificate | SPEC_ONLY |
-| `CFG-57` | VALIDITY | --bulk-credentials-file is a JSON array of [opcert, vrf, kes] envelope triples, performs no KES/opcert cross-check, and is capped at one entry on mainnet | SPEC_ONLY |
+| `CFG-55` | VALIDITY | Byron block-producer credentials are NOT TextEnvelopes — a raw-CBOR XPrv file plus a canonical-JSON delegation certificate | SPEC_ONLY |
+| `CFG-56` | VALIDITY | --bulk-credentials-file is a JSON array of [opcert, vrf, kes] envelope triples, performs no KES/opcert cross-check, and is capped at one entry on mainnet | SPEC_ONLY |
 | `FEE-17` | VALIDITY | Conway DRep deposit is validated with EXACT equality, not "at least" | SPEC_ONLY |
 | `FEE-18` | VALIDITY | DRep deposit is never auto-refunded on expiry/inactivity — requires an explicit UnRegDRep cert whose refund value must exactly match the stored deposit | SPEC_ONLY |
 | `FEE-20` | VALIDITY | Conway stake-key registration/deregistration deposit fields are OPTIONAL (StrictMaybe Coin) for Shelley-cert backward compatibility — only checked when present | SPEC_ONLY |
@@ -1245,7 +1245,7 @@ is rediscovered as new.
 | `CFG-49` | INTEROP | KES-expiry metric names and severity thresholds — Info above 7 periods remaining, Warning at 2–7, Alert at ≤1 | SPEC_ONLY |
 | `CFG-50` | INTEROP | cardano-node can expose Prometheus metrics *directly* on its own port (PrometheusSimple) without any external cardano-tracer process | SPEC_ONLY |
 | `CFG-51` | INTEROP | Every uncaught startup/runtime failure maps to exit code 1 with a message on stderr; only SIGTERM and the --shutdown-on-* flags map to exit code 0 | SPEC_ONLY |
-| `CFG-58` | INTEROP | The node reads exactly three envelope files — opcert.cert, kes.skey, vrf.skey; it never reads a .vkey, and the envelope type string is <Prefix>_<algorithm name> | SPEC_ONLY |
+| `CFG-57` | INTEROP | The node reads exactly three envelope files — opcert.cert, kes.skey, vrf.skey; it never reads a .vkey, and the envelope type string is <Prefix>_<algorithm name> | SPEC_ONLY |
 | `FEE-04` | INTEROP | Word<->byte coinsPerUTxOWord/coinsPerUTxOByte conversion floors on the era upgrade — and the *other* conversion does no division at all | SPEC_ONLY |
 | `FEE-21` | INTEROP | Protocol-version-gated predicate-failure constructor swap at PV>=11 for incorrect deposits/refunds (same validation, different error type) | SPEC_ONLY |
 | `FEE-26` | INTEROP | Coin is unbounded signed Integer, but the on-chain CompactForm Coin is Word64 | SPEC_ONLY |

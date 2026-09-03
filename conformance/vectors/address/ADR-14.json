@@ -1,0 +1,141 @@
+{
+  "id": "ADR-14",
+  "title": "Byron address CRC32 is verified unconditionally on every decode, and it covers the INNER serialised 3-tuple only — never the tag-24/bytestring wrapper, never the whole address",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": ["byron", "shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "note": "Byron era, and every Shelley-onward era wherever a BootstrapAddress appears in a TxOut. There is no protocol-version gate and no lenient skip anywhere on this path."
+  },
+  "behaviour": {
+    "algorithm": "zlib / IEEE 802.3 CRC-32: reflected polynomial 0xEDB88320, init 0xFFFFFFFF, xor-out 0xFFFFFFFF — Hackage `digest`'s Data.Digest.CRC32, imported at CBOR.hs:63. Identical to Python's zlib.crc32 and to java.util.zip.CRC32.",
+    "encode": "encodeCrcProtected x = encodeListLen 2 <> encodeUnknownCborDataItem body <> toCBOR (crc32 body) where body = Plain.serialize x (CBOR.hs:106-109). encodeUnknownCborDataItem adds the d8 18 tag-24 and the bytestring header AROUND body; the CRC is taken over body BEFORE that wrapping.",
+    "decode": "decodeCrcProtected (CBOR.hs:125-140): enforceSize 2, then decodeUnknownCborDataItem strips the tag-24 and bytestring header and returns the inner bytes, then crc32 of those inner bytes is compared with the decoded expectedCrc; cborError on mismatch.",
+    "crcFieldWidth": "the CRC is written with toCBOR @Word32, i.e. a MINIMAL CBOR unsigned integer. It occupies 1 to 5 bytes depending on magnitude, not a fixed 5-byte 1a xxxxxxxx field. All five committed goldens happen to have CRCs above 0xFFFFFFF so all five use the 5-byte form."
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0, Address1, Address2, Address3, Address4 (each file is a text hexdump of the address bytes), plus the bootstrapAddr golden hex at cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:167-185",
+    "command": "python3 -c \"import zlib,binascii;a=binascii.unhexlify('82d818584683581cabeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b001a03f38741');n=a[4];print('inner 0x%08X'%zlib.crc32(a[5:5+n]),'wrapped 0x%08X'%zlib.crc32(a[1:5+n]),'whole 0x%08X'%zlib.crc32(a))\"",
+    "verifiedAt": "2026-09-03",
+    "note": "Every CRC below was recomputed with zlib.crc32 over bytes read out of the committed golden files, and each matches the CRC field those same files carry. The wrong-scope and wrong-polynomial values were computed the same way and match nothing on chain, which is what makes them usable as negative expectations."
+  },
+  "cases": [
+    {
+      "name": "address0-crc-covers-the-inner-tuple",
+      "given": {
+        "goldenFile": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0",
+        "fullAddressHex": "82d818584683581cabeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b001a03f38741",
+        "fullAddressLength": 80,
+        "byteSpans": {
+          "outerArrayHeader": { "offset": 0, "length": 1, "bytes": "82" },
+          "tag24": { "offset": 1, "length": 2, "bytes": "d818" },
+          "bytestringHeader": { "offset": 3, "length": 2, "bytes": "5846" },
+          "crcPreimage": { "offset": 5, "length": 70 },
+          "crcField": { "offset": 75, "length": 5, "bytes": "1a03f38741" }
+        },
+        "crcPreimageHex": "83581cabeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b00",
+        "algorithm": "crc32 (zlib / IEEE 802.3)"
+      },
+      "expect": {
+        "crc": "0x03F38741",
+        "crcAsUnsignedDecimal": 66290497,
+        "encodedCrcField": "1a03f38741",
+        "preimageLength": 70,
+        "notExpected": {
+          "0x0036A6EA": "crc32 over d818 5846 || inner, i.e. including the tag-24 and bytestring wrapper — the natural wrong reading",
+          "0xFA6B1AA9": "crc32 over all 80 bytes of the address",
+          "0x3692F7F3": "CRC-32C / Castagnoli over the correct 70 bytes — right scope, wrong polynomial",
+          "0x519FC253": "CRC-32/BZIP2 (unreflected 0x04C11DB7) over the correct 70 bytes"
+        }
+      },
+      "discriminates": "Four wrong answers, all concrete, all from the same input. The scope error is the one that survives casual testing: the tag-24-wrapped bytestring is the thing sitting in the outer array, so 'CRC of the address body' most naturally means those bytes — and it gives 0x0036A6EA, which matches nothing on chain. The polynomial errors catch an implementation that reached for CRC-32C (common in modern libraries) or for an unreflected variant."
+    },
+    {
+      "name": "address3-testnet-confirms-the-rule-on-a-second-shape",
+      "given": {
+        "goldenFile": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address3",
+        "fullAddressHex": "82d818584d83581cbc89030e8b697017d0725b2c68c3623d77b6a061f46a3d4192604e80a20158225820744e6f756958657a4379456a4b63337447346a61306b466a4f38717a6169323602451a00982e0d001a159aca79",
+        "fullAddressLength": 87,
+        "crcPreimage": { "offset": 5, "length": 77 },
+        "crcField": { "offset": 82, "length": 5, "bytes": "1a159aca79" },
+        "shape": "testnet: the attributes map is a2 with BOTH key 1 (HD payload) and key 2 (network magic 0x00982E0D)"
+      },
+      "expect": { "crc": "0x159ACA79", "preimageLength": 77 },
+      "discriminates": "A different inner length (77, so the bytestring header is 58 4d rather than 58 46) and a two-entry attribute map. Catches an implementation that hardcoded the 70-byte preimage length or that assumed the bytestring header is always two bytes."
+    },
+    {
+      "name": "address1-has-an-empty-attribute-map",
+      "given": {
+        "goldenFile": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address1",
+        "fullAddressHex": "82d818582183581caa5372095aaa680d19d4ca496983a145709c3be18b0d4c83cb7bdc5ea0001a32dc988e",
+        "fullAddressLength": 43,
+        "crcPreimageHex": "83581caa5372095aaa680d19d4ca496983a145709c3be18b0d4c83cb7bdc5ea000",
+        "crcPreimage": { "offset": 5, "length": 33 },
+        "crcField": { "offset": 38, "length": 5, "bytes": "1a32dc988e" }
+      },
+      "expect": { "crc": "0x32DC988E", "preimageLength": 33 },
+      "discriminates": "The shortest committed Byron address: mainnet, no HD payload, attributes are the empty map a0. Catches an implementation that skips or special-cases an empty attribute map when rebuilding the CRC preimage — the a0 byte is inside the preimage and removing it changes the CRC."
+    },
+    {
+      "name": "address4-testnet-without-an-hd-payload",
+      "given": {
+        "goldenFile": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address4",
+        "fullAddressHex": "82d818582883581c823c60afca103d4981978d40b400bdaeb937ae91e2e36f4589d6938ba102451a00a98de7001acd66a453",
+        "fullAddressLength": 50,
+        "crcPreimage": { "offset": 5, "length": 40 },
+        "crcField": { "offset": 45, "length": 5, "bytes": "1acd66a453" }
+      },
+      "expect": { "crc": "0xCD66A453", "preimageLength": 40 },
+      "discriminates": "Attributes are a1 with key 2 only. Together with Address1 and Address3 this pins that the CRC preimage is whatever attribute map is actually present, in whatever shape."
+    },
+    {
+      "name": "the-shelley-golden-bootstrap-address-uses-the-same-rule",
+      "given": {
+        "source": "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:167-185 — the bootstrapAddr golden, a Byron address embedded in an Addr",
+        "fullAddressHex": "82d818582183581c4bf3c2ee56bfef278d65f7388c46efa12a1069698e474f77adf0cf6aa0001ab4aad9a5",
+        "fullAddressLength": 43,
+        "crcPreimageHex": "83581c4bf3c2ee56bfef278d65f7388c46efa12a1069698e474f77adf0cf6aa000",
+        "crcPreimage": { "offset": 5, "length": 33 }
+      },
+      "expect": { "crc": "0xB4AAD9A5", "encodedCrcField": "1ab4aad9a5" },
+      "discriminates": "Ground truth from a second, independent repository — the Shelley test-suite rather than the Byron goldens — for the same rule. Confirms a BootstrapAddress reaching a Shelley TxOut is CRC-checked identically, with no era-dependent relaxation."
+    },
+    {
+      "name": "a-flipped-crc-byte-must-be-rejected",
+      "given": {
+        "fullAddressHex": "82d818584683581cabeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b001a03f38740",
+        "modification": "Address0 with the last byte changed from 41 to 40, i.e. the encoded CRC is 0x03F38740",
+        "decoderVersions": [2, 3, 4, 5, 6, 7, 8, 9, 12]
+      },
+      "expect": {
+        "decode": "rejected",
+        "error": "decodeCrcProtected, expected CRC 66290496 was not the computed one, which was 66290497 (CBOR.hs:130-140)",
+        "computedCrc": "0x03F38741",
+        "noVersionException": true
+      },
+      "discriminates": "There is no lenient skip: the CRC is checked on every decode at every decoder version, unlike the trailing-junk and pointer rules (ADR-04). An implementation that treats the CRC as advisory, or that verifies it only when producing addresses, accepts corrupt bootstrap outputs the reference rejects."
+    },
+    {
+      "name": "the-crc-field-is-a-minimal-uint-not-a-fixed-five-byte-field",
+      "given": {
+        "encoder": "toCBOR @Word32 (CBOR.hs:109)",
+        "examples": [
+          { "crcValue": 0, "encodedField": "00", "fieldLength": 1 },
+          { "crcValue": 23, "encodedField": "17", "fieldLength": 1 },
+          { "crcValue": 24, "encodedField": "1818", "fieldLength": 2 },
+          { "crcValue": 255, "encodedField": "18ff", "fieldLength": 2 },
+          { "crcValue": 65535, "encodedField": "19ffff", "fieldLength": 3 },
+          { "crcValue": 66290497, "encodedField": "1a03f38741", "fieldLength": 5 }
+        ]
+      },
+      "expect": {
+        "rule": "minimal CBOR unsigned-integer encoding, so the address's total length depends on the CRC's magnitude",
+        "totalAddressLengthIsNotFixed": true
+      },
+      "discriminates": "Catches an implementation that parses a Byron address by fixed offsets from the end, or that always writes 1a followed by four bytes. Roughly one address in 65536 has a CRC below 2^16 and so encodes in three bytes rather than five; producing the non-minimal five-byte form for such an address yields bytes that no reference encoder would emit, and parsing by fixed offset misreads it. Note also that CBOR has no four-byte unsigned form, so the field is 1, 2, 3 or 5 bytes and never 4."
+    }
+  ],
+  "status": "VERIFIED"
+}

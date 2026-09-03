@@ -23,7 +23,7 @@ author) and the config-field appendix were adversarially re-checked on 2026-09-0
 | CORRECTED | 9 | CFG-01, 02, 06, 07, 20, 22, 31, 32, 38 |
 | REFUTED | 2 | CFG-16 (the accepted `ConsensusMode` strings), CFG-25 (the `3k/f` check does not run in a release build) |
 | FOLDED | 3 | CFG-19 (into CFG-35), CFG-45 (catalogue 09), CFG-46 (catalogue 07) |
-| NEW | 7 | CFG-52 .. CFG-58, from the review's gap analysis |
+| NEW | 7 | CFG-52 .. CFG-57, from the review's gap analysis |
 
 Severities were re-graded for six findings: CFG-01 and CFG-06 up to VALIDITY; CFG-11 down to
 COSMETIC; CFG-33 down to VALIDITY; CFG-38 down to INTEROP; CFG-16 and CFG-25 now carry REFUTED.
@@ -1733,8 +1733,8 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
   must not require the `StakePool*` type string on the cold key.
 
   Two things this list does **not** cover: Byron block-producer credentials, which are not
-  TextEnvelopes at all (CFG-56), and which of these files the node actually opens at startup —
-  only three of them (CFG-58).
+  TextEnvelopes at all (CFG-55), and which of these files the node actually opens at startup —
+  only three of them (CFG-57).
 - **Naive-implementation trap**: hard-coding a `type` string that omits the KES-depth suffix
   (e.g. just `"KesSigningKey_ed25519"`), or treating `type` as freely reformattable — real
   cardano-node/cardano-cli round-tripping expects these exact strings.
@@ -1925,7 +1925,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 - **Applies to**: all current node versions
 - **Behaviour**: the KES key source is chosen by which of two mutually exclusive CLI flags is
   given: `--shelley-kes-key <FILEPATH>` → `KESKeyFilePath`, or `--shelley-kes-agent-socket
-  <SOCKET_FILEPATH>` → `KESAgentSocketPath` (`Parsers.hs:388-403`, the `KESSource` sum at
+  <SOCKET_FILEPATH>` → `KESAgentSocketPath` (`Parsers.hs:387-403`, the `KESSource` sum at
   `Types.hs:171-173`). When the KES key source is a plain file (as opposed to a KES agent socket),
   cardano-node cross-checks `verificationKeyHash (getHotKey opCert)` against
   `verificationKeyHash (getVerificationKey kesSKey)` derived from the *supplied* KES signing key
@@ -1968,7 +1968,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 - **Existing golden data**: `cardano-bean/devnet/data/delegate-keys/delegate1/{kes.skey,opcert.cert}`
   vs `delegate2/{kes.skey,opcert.cert}` (any cross-pairing is a negative test vector)
 
-### CFG-56: Byron block-producer credentials are NOT TextEnvelopes — a raw-CBOR `XPrv` file plus a canonical-JSON delegation certificate
+### CFG-55: Byron block-producer credentials are NOT TextEnvelopes — a raw-CBOR `XPrv` file plus a canonical-JSON delegation certificate
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
 - **Applies to**: all current node versions, whenever Byron-era block production is configured
@@ -2054,7 +2054,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 - **Existing golden data**: NONE (the `cardano-bean/devnet` fixtures are Shelley-onward only; a
   Byron `XPrv` + delegation-certificate pair would have to be produced with `cardano-cli byron`)
 
-### CFG-57: `--bulk-credentials-file` is a JSON array of `[opcert, vrf, kes]` envelope triples, performs no KES/opcert cross-check, and is capped at one entry on mainnet
+### CFG-56: `--bulk-credentials-file` is a JSON array of `[opcert, vrf, kes]` envelope triples, performs no KES/opcert cross-check, and is capped at one entry on mainnet
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
 - **Applies to**: all current node versions
@@ -2131,7 +2131,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 - **Existing golden data**: `cardano-bean/devnet/data/delegate-keys/delegate{1,2}/{opcert.cert,vrf.skey,kes.skey}`
   (the envelopes to assemble a bulk file from, and the cross-pairing negative case)
 
-### CFG-58: The node reads exactly three envelope files — `opcert.cert`, `kes.skey`, `vrf.skey`; it never reads a `.vkey`, and the envelope `type` string is `<Prefix>_<algorithm name>`
+### CFG-57: The node reads exactly three envelope files — `opcert.cert`, `kes.skey`, `vrf.skey`; it never reads a `.vkey`, and the envelope `type` string is `<Prefix>_<algorithm name>`
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
 - **Applies to**: all current node/cardano-cli versions
