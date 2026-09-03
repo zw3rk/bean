@@ -28,7 +28,7 @@ METHODS = {"haskell-golden", "haskell-run", "computed-locally", "derived-from-so
 METHODS_ALLOWING_VERIFIED = {"haskell-golden", "haskell-run", "computed-locally"}
 
 
-def check(path: Path, known: dict[str, str]) -> list[str]:
+def check(path: Path, known: dict[str, str], severities: dict[str, str]) -> list[str]:
     rel = path.relative_to(ROOT)
     problems: list[str] = []
     try:
@@ -51,6 +51,13 @@ def check(path: Path, known: dict[str, str]) -> list[str]:
         )
     if path.stem != vid:
         problems.append(f"{rel}: filename does not match id '{vid}'")
+    catalogue_severity = severities.get(vid)
+    if catalogue_severity and vector["severity"] != catalogue_severity:
+        problems.append(
+            f"{rel}: severity '{vector['severity']}' but the catalogue grades {vid} "
+            f"'{catalogue_severity}'. The catalogue is authoritative — a vector that disagrees "
+            f"misreports how bad a failure is."
+        )
     if path.parent.name != vector["domain"]:
         problems.append(f"{rel}: sits in vectors/{path.parent.name}/ but declares domain '{vector['domain']}'")
 
@@ -96,6 +103,7 @@ def main() -> int:
         return 1
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     known = {f["id"]: f["domain"] for f in manifest["findings"]}
+    severities = {f["id"]: f["severity"] for f in manifest["findings"]}
 
     files = sorted(VECTORS.rglob("*.json"))
     # Extracted corpora are data, not vectors, and carry no id.
@@ -103,7 +111,7 @@ def main() -> int:
 
     problems: list[str] = []
     for path in files:
-        problems.extend(check(path, known))
+        problems.extend(check(path, known, severities))
 
     print(f"checked {len(files)} vectors")
     if problems:

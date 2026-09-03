@@ -2,7 +2,7 @@
   "id": "STO-25",
   "title": "The ledger snapshot checksum combines two CRCs by concatenating their DECIMAL ASCII digits, not their bytes",
   "domain": "storage",
-  "severity": "VALIDITY",
+  "severity": "INTEROP",
   "compatibilityClass": "BYTE-FORMAT",
   "kind": "hash",
   "appliesTo": {
@@ -64,5 +64,6 @@
       "discriminates": "Three different CRC pairs produce byte-identical input and therefore the same checksum. This is a genuine property of the format, not a rounding artefact: an implementation that zero-pads each CRC to ten digits, or inserts a separator, is self-consistent but cannot read a snapshot the Haskell node wrote. The collision also means the checksum is weaker than it looks \u2014 do not rely on it to distinguish a state/tables swap."
     }
   ],
-  "status": "VERIFIED"
+  "status": "VERIFIED",
+  "severityNote": "Re-graded from VALIDITY on 2026-09-03 to match the catalogue. A wrong snapshot checksum means the node cannot read a snapshot the Haskell wrote \u2014 or one distributed by Mithril \u2014 and falls back to replaying. That is an interop failure and a slow start, not a wrong answer about the chain."
 }

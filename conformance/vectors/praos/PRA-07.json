@@ -1,0 +1,88 @@
+{
+  "id": "PRA-07",
+  "title": "certNatMax is 2^512 in TPraos but 2^256 in Praos",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "TPraos = Shelley..Alonzo (majors 2-6): 64-byte raw VRF output, certNatMax = 2^512. Praos = Babbage+ (majors 7+): 32-byte range-extended hash, certNatMax = 2^256."
+  },
+  "relatedFindings": [
+    "PRA-01",
+    "PRA-10",
+    "PRA-11",
+    "PRA-52"
+  ],
+  "groundTruth": {
+    "method": "computed-locally",
+    "command": "python3 conformance/tools/blake2b.py --raw 256 4c000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "verifiedAt": "2026-09-03",
+    "source": "cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:344-348 (checkLeaderValue) and cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/Praos/VRF.hs:110-118 (vrfLeaderValue)",
+    "note": "The Praos value is blake2b256(\"L\" || out64) read big-endian; the TPraos value is out64 read big-endian. Both are plain byte arithmetic over the stated 64 bytes."
+  },
+  "cases": [
+    {
+      "name": "tpraos-uses-the-raw-64-byte-output",
+      "given": {
+        "protocol": "TPraos",
+        "vrfOutput64Hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"
+      },
+      "expect": {
+        "certNatMax": "2^512",
+        "sizeOutputVRF": 64,
+        "certNat": "206194662513534749705098423655607014647894899201728464094172417435167459132234478689763541686534462555786726000561108048500636413870766166035119554111",
+        "derivation": "getOutputVRFNatural = big-endian unsigned integer of the 64 raw output bytes; no hashing"
+      },
+      "discriminates": "TPraos does no range extension at all. An implementation that hashes the output first (i.e. reuses the Praos path) normalises a 32-byte value by 2^512 and produces a leader value about 2^256 times too small, so every Shelley-Alonzo pool leads in every slot."
+    },
+    {
+      "name": "praos-hashes-first-then-uses-32-bytes",
+      "given": {
+        "protocol": "Praos",
+        "vrfOutput64Hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+        "domainTag": "L (0x4c)"
+      },
+      "expect": {
+        "certNatMax": "2^256",
+        "hashSizeHASH": 32,
+        "leaderValueHashHex": "5ac759eb0e7c23c36ce750660cfef3fc461f3d973202b094b7e45d435adc30ab",
+        "certNat": "41060379530922644769937137305613421138016001788085101095142105769850366079147"
+      },
+      "discriminates": "Pins both the hash and the normalising constant for Praos. Reusing 2^512 here (one shared constant for both protocols) divides by 2^256 too much and no Babbage+ pool ever leads."
+    },
+    {
+      "name": "the-divisor-is-two-to-the-n-not-two-to-the-n-minus-one",
+      "given": {
+        "note": "certNatMax = 2 ^ (8 * size), not 2 ^ (8 * size) - 1"
+      },
+      "expect": {
+        "praos": "2^256 = 115792089237316195423570985008687907853269984665640564039457584007913129639936",
+        "tpraos": "2^512",
+        "consequence": "p = certNat / certNatMax lies in [0, 1) and can never reach 1; assertBoundedNatural therefore guarantees certNat < certNatMax and makes the degenerate branch of PRA-52 unreachable"
+      },
+      "discriminates": "Using 2^n - 1 as the divisor makes p reach exactly 1 for the maximal VRF output, which makes certNatMax - certNat zero and takes the degenerate PRA-52 branch (or divides by zero). It also shifts every leader value by one ulp of a 256-bit number."
+    }
+  ],
+  "status": "VERIFIED"
+}

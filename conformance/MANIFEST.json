@@ -1,20 +1,20 @@
 {
   "schema": 1,
   "summary": {
-    "findings": 854,
+    "findings": 857,
     "bySeverity": {
-      "CONSENSUS-CRITICAL": 408,
+      "CONSENSUS-CRITICAL": 395,
       "COSMETIC": 47,
       "FOLDED": 13,
-      "INTEROP": 165,
-      "REFUTED": 10,
-      "VALIDITY": 211
+      "INTEROP": 177,
+      "REFUTED": 9,
+      "VALIDITY": 216
     },
     "byDomain": {
       "address": 56,
       "cbor": 94,
       "chainsel": 67,
-      "config": 53,
+      "config": 56,
       "fees": 54,
       "governance": 70,
       "hardfork": 59,
@@ -27,15 +27,15 @@
       "utxo": 85
     },
     "byStatus": {
-      "GROUND_TRUTH_PENDING": 138,
-      "SPEC_ONLY": 618,
-      "VERIFIED": 98
+      "GROUND_TRUTH_PENDING": 139,
+      "SPEC_ONLY": 611,
+      "VERIFIED": 107
     },
     "byReview": {
       "CONFIRMED": 551,
       "CORRECTED": 144,
       "FOLDED": 13,
-      "NEW": 134,
+      "NEW": 137,
       "REFUTED": 11,
       "UNVERIFIABLE": 1
     }
@@ -12930,7 +12930,8 @@
       "consequence": "Wrong TxId -> wrong TxIn references in downstream transactions fail to resolve -> UTxO-set divergence -> chain-halting bug for a reimplementation node, or funds appearing unspendable.",
       "testVector": "cardano-ledger/eras/conway/impl/golden/tx.cbor is 6947 bytes and begins 84 b4 00 d9 0102 …: the outer 84 is the 4-element transaction array, so the TxBody occupies bytes [1, 5911) — 5910 bytes, starting at the b4 map header. Blake2b-256 over exactly that span, with no prefix, gives b5380ee4e37f4a0099113855696b2c4f883a9cf66325b8b0e1df9487c965bd65 recomputed here and reproducible with hashlib.blake2b(data[1:5911], digest_size=32). Two warnings about this vector. First, the repository states no id for this transaction, so the value above holds *by definition* rather than by an independent golden: the file is produced by cborAnnGoldenSpec … \"golden/tx.cbor\" (eraProtVerLow @era) (exampleTx @era) (libs/cardano-ledger-core/testlib/Test/Cardano/Ledger/Era.hs:164-168) and no test asserts its id. The definition it satisfies is itself confirmed from code (Core.hs:667, MemoBytes/Internal.hs:302-304), so the digest is the right cross-check for \"did I slice and hash the body correctly\", but it is not independent confirmation of the *definition*. Second, the golden's two vkey witnesses do not sign that body, so this file must NOT be reused as a signature-verification vector: exampleShelleyBasedTx signs the base body (eras/shelley/impl/testlib/Test/Cardano/Ledger/Shelley/Examples.hs:374) and exampleConwayTx then mutates it (eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Examples.hs:116-121, e.g. feeTxBodyL .~ Coin 3), so the signatures are over a superseded body. Verified: neither witness key (8a88e3dd…, and 3b6a27bc…, the all-zero-seed key) verifies over b5380ee4…. Treat it as a serialization vector only. Malformed-but-must-still-hash-correctly case: any valid-but-non-canonical CBOR TxBody (e.g. using an indefinite-length array where canonical form would use definite-length) must hash to a DIFFERENT TxId than its canonically-re-encoded counterpart — i.e., \"malformed but decodable\" here is about CBOR canonicity, not validity; both variants are individually valid inputs producing correctly-different outputs, which is itself the trap.",
       "goldenData": "cardano-ledger/eras/conway/impl/golden/tx.cbor (6947 bytes; body span and digest above), cardano-ledger/eras/alonzo/impl/golden/tx.cbor, cardano-ledger/eras/alonzo/test-suite/golden/hex-block-node-issue-4228.cbor (139,322 bytes; named after a specific node issue — plausibly a historical decode/hash regression vector, worth follow-up by whoever picks this up). No recorded TxId accompanies any of them.",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/address/ADR-25.json"
     },
     {
       "id": "ADR-26",
@@ -15683,7 +15684,8 @@
       "consequence": "test networks with f = 1 diverge; ledger conformance tests fail.",
       "testVector": "checkLeaderValue (mkTestOutputVRF 0) (1%2) (mkActiveSlotCoeff 1) == True (this exact case is a committed unit test); additionally sigma = 0, certNat = 0, f = 1 ⇒ True, while sigma = 0, certNat = 0, f = 1/20 ⇒ False.",
       "goldenData": "cl/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:130-136 (testVRFCheckWithActiveSlotCoeffOne). ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-05.json"
     },
     {
       "id": "PRA-06",
@@ -15706,7 +15708,8 @@
       "consequence": "invalid block accepted (unregistered/zero-stake issuer).",
       "testVector": "certNat = 0, certNatMax = 2^256, sigma = 0, f = 1/20 ⇒ False. Also asserted by the property \"With a stake of 0, cannot lead\" (cl/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:153-155).",
       "goldenData": "same file. ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-06.json"
     },
     {
       "id": "PRA-07",
@@ -15734,7 +15737,8 @@
       "consequence": "total divergence of the leader schedule in one of the two protocol families.",
       "testVector": "VRF output = 000102...3f (64 bytes 0x00..0x3f). TPraos certNat = int(bytes,'big'); Praos certNat = 0x5ac759eb0e7c23c36ce750660cfef3fc461f3d973202b094b7e45d435adc30ab = 41060379530922644769937137305613421138016001788085101095142105769850366079147.",
       "goldenData": "NONE. ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-07.json"
     },
     {
       "id": "PRA-08",
@@ -15763,7 +15767,8 @@
       "consequence": "valid block rejected / invalid block accepted.",
       "testVector": "see PRA-09 for the seeds.",
       "goldenData": "ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_Shelley (15-element body, two vrf_certs) vs .../Header_Babbage (10-element body, one vrf_cert). ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/praos/PRA-08.json"
     },
     {
       "id": "PRA-09",
@@ -15791,7 +15796,8 @@
       "consequence": "every VRF proof fails to verify ⇒ every block rejected; cannot forge.",
       "testVector": "(slot = 42, eta0 = Nonce 1e39d102e52bfe9a37ef5e415f5da5f40c83465aa4c7d013f43c95f79f2f969f) - preimage = 000000000000002a1e39d102e52bfe9a37ef5e415f5da5f40c83465aa4c7d013f43c95f79f2f969f - mkInputVRF = 84cf4a082ffa7dc949c50355bf52f56437491a2e2711541978f69a5109fed260 - mkSeed seedEta = 052b3011c948e6c32c7c5a42dd9ca427da79ca08394c70ba58e1c80162de233c - mkSeed seedL = 9612406252f45fe3de576ef58589af135f9a06e9e2d3e9715017d02c2c04e800 - mkInputVRF 42 NeutralNonce: preimage = 000000000000002a (8 bytes) ⇒ f3b5159bfc1a0af693fd21af8c8f3ffb8a71be9b236a3383e96f8339606ba32b Ground truth: hashToBytes . unInputVRF $ mkInputVRF 42 (Nonce …) in GHCi.",
       "goldenData": "NONE (no committed seed vectors). ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-09.json"
     },
     {
       "id": "PRA-10",
@@ -15814,7 +15820,8 @@
       "consequence": "chain divergence (wrong leader value ⇒ wrong acceptance; wrong nonce ⇒ wrong epoch nonce a few epochs later, then total divergence).",
       "testVector": "(VRF output = the 64 bytes 00 01 … 3f) - blake2b256(\"L\"||out) = 5ac759eb0e7c23c36ce750660cfef3fc461f3d973202b094b7e45d435adc30ab - blake2b256(\"N\"||out) = b1b5e04a37194304fe4c9b17730fc9c66eba188ceda47a566fe41c6515ac47c0 - vrfNonceValue = blake2b256(that) = b19e65495ab5916dcb696eef8173ebe40aec344a1a4f627d64c8fd0738399248 - (for contrast) TPraos mkNonceFromOutputVRF out = 10d8e6d534b00939843fe9dcc4dae48cdf008f6b8b2b82b156f5404d874887f5",
       "goldenData": "NONE. ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-10.json"
     },
     {
       "id": "PRA-11",
@@ -15842,7 +15849,8 @@
       "consequence": "chain divergence at the next epoch boundary.",
       "testVector": "see PRA-10 last line.",
       "goldenData": "NONE. ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-11.json"
     },
     {
       "id": "PRA-12",
@@ -15865,7 +15873,8 @@
       "consequence": "chain divergence at the first epoch boundary.",
       "testVector": "a = 8928aae63c84d87ea098564d1e03ad813f107add474e56aedd286349c0c03ea4, b = 6e5c1f45cbaf19f94230ba3501c378a5335af71a331b5b5aed62792332288dc3 ⇒ a ⭒ b = 43145816c4f1efa1c8bda6dc342028e63cec088c591dfebac0ef70b4825b3c71. Also a ⭒ NeutralNonce = a and NeutralNonce ⭒ NeutralNonce = NeutralNonce.",
       "goldenData": "NONE for ⭒ itself; nonce CBOR appears in ol/ouroboros-consensus-cardano/golden/cardano/disk/ChainDepState_*. ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-12.json"
     },
     {
       "id": "PRA-13",
@@ -15896,7 +15905,8 @@
       "testVector": "the two hex values above. Cross-validated: 12dd0a6a7d0e222a97926da03adb5a7768d31cc7c5c2bd6828e14a7d25fa3a60 appears verbatim as the nonce value in the committed golden ol/ouroboros-consensus-cardano/golden/cardano/disk/ChainDepState_Shelley (and _Babbage, _Conway), where the test fixture uses mkNonceFromNumber 1 as the initial nonce.",
       "goldenData": "ol/ouroboros-consensus-cardano/golden/cardano/disk/ChainDepState_{Shelley,Babbage,Conway,…}. ---",
       "severityNote": "CONSENSUS-CRITICAL (re-graded from INTEROP by review 2026-09-03: a wrong constant makes every TPraos VRF proof fail, which is chain-level, not interop)",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/praos/PRA-13.json"
     },
     {
       "id": "PRA-14",
@@ -19105,7 +19115,7 @@
       "title": "Primary index (.primary) file format: 1-byte version + Word32BE offsets, first offset always 0",
       "unverified": false,
       "catalogue": "catalogue/11-storage-chaindb.md#L105",
-      "severity": "CONSENSUS-CRITICAL",
+      "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "compatibilityClass": "BYTE-FORMAT",
       "appliesTo": "all node versions (currentVersionNumber = 1, unchanged since introduction)",
@@ -19122,6 +19132,7 @@
       "consequence": "data corruption detected on read (offsets non-monotonic or wrong length) or silently wrong block-offset lookups (serves wrong/garbage block bytes).",
       "testVector": "ChunkSize True 2 (three relative slots), EBB at relative slot 0, one regular block at relative slot 1, relative slot 2 empty, chunk finalised. Entries are 56 bytes each (STO-03/STO-13), so the file is 17 bytes: 01 00000000 00000038 00000070 00000070 — version, then offsets 0, 56, 112, 112 (0x38 = 56, 0x70 = 112). Two preconditions the original vector omitted: an offset for a *trailing* empty slot exists only once a later slot is written or the chunk is finalised (ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Storage/ImmutableDB/Impl/Index/Primary.hs:625-655), and in an EBB-capable chunk relative slot 0 is the EBB slot, not a regular block (ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Storage/ImmutableDB/Chunks/Layout.hs:74-80, 193-204). Since every chunk of a Cardano ImmutableDB is EBB-capable (STO-04), every finalised mainnet .primary is exactly 1 + 4·21602 = 86409 bytes. Ground truth: write a tiny synthetic DB with db-analyser --db <dir> store-ledger-stats or inspect via the Test.Ouroboros.Storage.ImmutableDB.Primary test suite.",
       "goldenData": "ouroboros-consensus/test/storage-test/Test/Ouroboros/Storage/ImmutableDB/Primary.hs (round-trip write/load property tests, not fixed golden bytes). ---",
+      "severityNote": "INTEROP (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)",
       "status": "SPEC_ONLY"
     },
     {
@@ -19130,7 +19141,7 @@
       "title": "Secondary index (.secondary) entry byte layout",
       "unverified": false,
       "catalogue": "catalogue/11-storage-chaindb.md#L133",
-      "severity": "CONSENSUS-CRITICAL",
+      "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "compatibilityClass": "BYTE-FORMAT",
       "appliesTo": "all node versions",
@@ -19147,6 +19158,7 @@
       "consequence": "cannot read existing DB; every entry after a hash-width mismatch is garbage, corrupting block offsets/sizes/checksums for the whole chunk.",
       "testVector": "Every Cardano entry is exactly 8+2+2+4+32+8 = 56 bytes (STO-13 settles the 32). Within one entry: bytes 0-7 blockOffset, 8-9 headerOffset (= 00 03 for every Cardano block, see STO-39), 10-11 headerSize, 12-15 CRC, 16-47 hash, 48-55 slot-or-epoch. For mainnet 00000.secondary entry 0 (the genesis EBB): bytes 0-7 = 00 00 00 00 00 00 00 00, bytes 8-9 = 00 03, bytes 48-55 = 00 00 00 00 00 00 00 00 (EpochNo 0). Ground truth: entrySize assertion in the same file, secondary.ksy, or a hex dump of any real .secondary file.",
       "goldenData": "ouroboros-consensus/test/storage-test/Test/Ouroboros/Storage/ImmutableDB/Primary.hs and the ChunkFileError/parser tests exercise entries but no fixed golden byte file was found in-tree. ---",
+      "severityNote": "INTEROP (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)",
       "status": "SPEC_ONLY"
     },
     {
@@ -19155,7 +19167,7 @@
       "title": "EBB occupies RelativeSlot 0; every regular block's relative slot is shifted by +1 within an EBB-capable chunk",
       "unverified": false,
       "catalogue": "catalogue/11-storage-chaindb.md#L160",
-      "severity": "CONSENSUS-CRITICAL",
+      "severity": "INTEROP",
       "verified": "CORRECTED by review 2026-09-03 — the shift applies to every chunk, not only chunks that hold an actual EBB, because simpleChunkInfo marks all chunks EBB-capable; the class is BYTE-FORMAT only",
       "compatibilityClass": "BYTE-FORMAT",
       "appliesTo": "all node versions; the +1 shift applies to every chunk of a Cardano ImmutableDB, because simpleChunkInfo marks all chunks EBB-capable (simpleChunkInfo (EpochSize sz) = UniformChunkSize (ChunkSize True sz)) and getChunkSize ignores the chunk number. Byron chunks (mainnet 0..207) have an actual EBB at relative slot 0; every later chunk reserves relative slot 0 and leaves it empty. The original claim that \"only chunk 0 is affected\" was wrong and changes every file offset that follows from it.",
@@ -19202,6 +19214,7 @@
       "consequence": "wrong block served for a SlotNo query in an EBB chunk, corrupted primary/secondary index once cross-checked at startup validation, or AppendBlockNotNewerThanTipError thrown if append ordering is violated.",
       "testVector": "Chunk 0, numRegularBlocks=21600, EBB present. Regular block for SlotNo 0 → RelativeSlot 1; the genesis EBB → RelativeSlot 0; both entries have blockOrEBB encoding SlotNo 0/EpochNo 0 respectively (see STO-03), i.e. they compare equal on slot but the EBB sorts first. Because the reservation is universal: every finalised mainnet .primary file is 1 + 4·21602 = 86409 bytes regardless of era; the first regular block of chunk n is at relative slot 1, not 0; and the secondary entry for SlotNo 21600·n starts at byte 56·(1 if an EBB is present in that chunk else 0). Ground truth: any real mainnet 00000.secondary (Byron era) has exactly this pattern for the genesis EBB, and any post-Byron .primary has offset[1] == offset[0] == 0.",
       "goldenData": "NONE found as a checked-in binary fixture; ouroboros-consensus/test/storage-test/Test/Ouroboros/Storage/ImmutableDB/Model.hs encodes the same rules in its model (InSlotEBB/InSlotBlock/InSlotBoth, CompareTip). ---",
+      "severityNote": "INTEROP (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)",
       "status": "SPEC_ONLY"
     },
     {
@@ -19266,7 +19279,7 @@
       "title": "ValidateMostRecentChunk does not check hash continuity across chunk boundaries",
       "unverified": false,
       "catalogue": "catalogue/11-storage-chaindb.md#L239",
-      "severity": "CONSENSUS-CRITICAL",
+      "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "compatibilityClass": "INTERNAL — startup validation depth is local recovery policy. Validating *more* than the real node is conformant; nothing on disk or on the wire distinguishes the two. Reclassified from OBSERVABLE-BEHAVIOUR by the review of 2026-09-03. The one part of this finding that is not a free choice is the destructive side effect noted under Behaviour.",
       "appliesTo": "all node versions; ValidateMostRecentChunk is the default policy on a clean shutdown (see docs/website/contents/references/consensus_configuration.md:176). The default is selected in code, not only in prose: ouroboros-consensus-diffusion/src/ouroboros-consensus-diffusion/Ouroboros/Consensus/Node.hs:482, 514-520 picks ValidateMostRecentChunk (and VolatileDB NoValidation, STO-42) when the clean marker is present (STO-41), and calls ensureValidateAll when it is absent or when --validate-db was given (cardano-node/src/Cardano/Node/Run.hs:493).",
@@ -19283,6 +19296,7 @@
       "consequence": "cannot correctly emulate cardano-node's fast-startup behaviour: a reimplementation that always fully validates will start slower but be \"more correct\"; one that skips validation for older chunks entirely (rather than skipping just the cross-chunk hash check) risks missing a truncation the real node's own default policy would also miss — the exact silent-corruption envelope must match to be a faithful reimplementation.",
       "testVector": "Corrupt (truncate) chunk 3 of a 5-chunk DB such that chunk 4 no longer fits onto it, but chunk 4 itself is internally valid, and shut down cleanly. On restart with ValidateMostRecentChunk: the DB opens successfully with tip = end of chunk 4 (corruption undetected). With ValidateAllChunks: ChunkFileDoesntFit is traced and the DB truncates back to the end of chunk 3.",
       "goldenData": "ouroboros-consensus/test/storage-test/Test/Ouroboros/Storage/ImmutableDB/StateMachine.hs and .../ImmutableDB/Model.hs (property-based, not fixed bytes). ---",
+      "severityNote": "VALIDITY (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)",
       "status": "SPEC_ONLY"
     },
     {
@@ -19316,7 +19330,7 @@
       "title": "Chunk validation truncates the file at the first corrupt block or broken previous-hash link",
       "unverified": false,
       "catalogue": "catalogue/11-storage-chaindb.md#L290",
-      "severity": "CONSENSUS-CRITICAL",
+      "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "compatibilityClass": "INTERNAL for the *truncation policy* (where a recovering node chooses to cut is local), with one BYTE-FORMAT reading requirement that survives: a .chunk file written by a node that crashed mid-append may end with a partial CBOR item, and any implementation reading a real node's ImmutableDB must tolerate that rather than treating the file as corrupt (.../ImmutableDB/Impl/Validation.hs:436-442). Reclassified from OBSERVABLE-BEHAVIOUR by the review of 2026-09-03.",
       "appliesTo": "all node versions",
@@ -19339,6 +19353,7 @@
       "consequence": "a reimplementation that tries to preserve valid blocks *after* a corrupt one within the same chunk ends up with a different (and non-standard) tip after recovery than a real node would compute — divergent chain state after crash recovery.",
       "testVector": "Chunk with 3 valid blocks then a garbage byte sequence: truncation lands exactly at the end of block 3; tip becomes block 3. Ground truth: ouroboros-consensus/test/storage-test/Test/Ouroboros/Storage/ImmutableDB/StateMachine.hs's corruption-injection tests (FileCorruption).",
       "goldenData": "property-based only; no fixed golden bytes in-tree. ---",
+      "severityNote": "VALIDITY (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)",
       "status": "SPEC_ONLY"
     },
     {
@@ -19372,7 +19387,7 @@
       "title": "ChunkSize is the Byron epoch size 10·k read from the network's Byron genesis, frozen for the whole chain independent of later eras' epoch length",
       "unverified": false,
       "catalogue": "catalogue/11-storage-chaindb.md#L322",
-      "severity": "CONSENSUS-CRITICAL",
+      "severity": "INTEROP",
       "verified": "CORRECTED by review 2026-09-03 — the chunk size is not the literal 21,600 but 10·k taken from the network's Byron genesis (21,600 only because mainnet has k = 2160), and the vector's relative slot was off by one",
       "compatibilityClass": "BYTE-FORMAT (it determines chunk-file boundaries and therefore every file offset)",
       "appliesTo": "all node versions running the Cardano HFC block. The value is per network, not a constant: a network whose Byron genesis carries a different k has a different chunk size and an incompatible ImmutableDB layout.",
@@ -19411,6 +19426,7 @@
       "consequence": "completely wrong chunk/slot mapping for every block after the Byron era — cannot read existing mainnet ImmutableDB data at all.",
       "testVector": "mainnet (k = 2160, chunk size 10·k = 21600). SlotNo 4492800 → ChunkNo 4492800 / 21600 = 208, relative slot 1, not 0 — because chunk 208 is EBB-capable like every other chunk and reserves relative slot 0 (STO-04). Its offset therefore sits at .primary byte position 1 + 4·1 = 5. (Whether a block exists at exactly slot 4492800 on mainnet is not verifiable in-tree; the arithmetic is what the vector pins.) Ground truth: mainnet immutable/00208.chunk and 00208.primary on a real synced node.",
       "goldenData": "NONE checked in; verifiable against a real synced mainnet node's immutable/ directory. The Byron k — and therefore the chunk size — of preprod and preview is not verifiable offline: only the mainnet Byron genesis is present in the cardano-node tree. ---",
+      "severityNote": "INTEROP (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)",
       "status": "SPEC_ONLY"
     },
     {
@@ -19419,9 +19435,9 @@
       "title": "Only one EBB is permitted per chunk and it must be the first entry in the secondary index file",
       "unverified": false,
       "catalogue": "catalogue/11-storage-chaindb.md#L352",
-      "severity": "CONSENSUS-CRITICAL",
+      "severity": "INTEROP",
       "verified": "CORRECTED by review 2026-09-03 — entries carry no EBB flag at all, so nothing is \"mis-decoded\"; EBB-ness of entry 0 is decided by the *primary* index, and the original vector was non-discriminating because the bytes are identical either way",
-      "compatibilityClass": "BYTE-FORMAT and OBSERVABLE-BEHAVIOUR",
+      "compatibilityClass": "BYTE-FORMAT (narrowed 2026-09-03: the review adjudicated neither way, but the rule that narrowed STO-04 applies here too — the index is on disk, not visible to a peer)",
       "appliesTo": "all node versions",
       "behaviour": "A secondary-index entry carries no EBB flag — the 56 bytes are identical whether the trailing Word64 means SlotNo or EpochNo (secondary.ksy has only block_or_ebb: u8). The interpretation is supplied entirely from outside the entry: an entry is read as an EBB iff it is entry 0 of a chunk that can contain an EBB *and* the primary index marks relative slot 0 as filled (ImmutableDB/Impl/Index/Cache.hs:519-527). readAllEntries decodes the first entry with the caller-supplied IsEBB and every later entry as IsNotEBB — \"Pass 'IsNotEBB' because there can only be one EBB and that must be the first one in the file\" — which is a consequence of that rule, not an independent decoding decision. During validation the chunk parser reads entry 0 speculatively as an EBB and fixupEBB flips it back to Block (SlotNo n) iff the decoded epoch number does not equal the chunk number (Validation.hs:401, 547-553).",
       "naiveTrap": "Writing a general-purpose secondary-index reader that tries to decide EBB-vs-regular *per entry* — from the bytes, or by looking the hash up. There is nothing in the entry to decide it from. The rule is positional and cross-file: entry 0 only, EBB-capable chunk only, and only when the primary index says relative slot 0 is occupied.",
@@ -19450,6 +19466,7 @@
       "consequence": "an implementation that decides EBB-ness from the entry itself has no signal to decide it from and will pick wrongly for entry 0 of every Byron chunk — reporting SlotNo n where the real node reports EpochNo n — with the chunk/slot arithmetic and every streaming bound derived from it wrong in turn.",
       "testVector": "Take one 56-byte entry whose trailing Word64 is 00 00 00 00 00 00 00 00. Placed at entry 0 of chunk 0 with offset[1] > offset[0] in 00000.primary, it is EpochNo 0; the same bytes anywhere else in the file are SlotNo 0. The one input the recovery heuristic cannot separate is a *regular* block at slot 0 of chunk 0, where epoch 0 == chunk 0 and fixupEBB cannot tell them apart; validation resolves that case by rewriting the index from the chunk file (STO-08).",
       "goldenData": "NONE as a fixture; the \"no flag byte\" half is pinned by ouroboros-consensus/ouroboros-consensus-cardano/cddl/disk/immutable/secondary.ksy. ---",
+      "severityNote": "INTEROP (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)",
       "status": "SPEC_ONLY"
     },
     {
@@ -19506,7 +19523,7 @@
       "title": "headerOffset/headerSize are Word16 — a hard 65,535-byte ceiling on block header size for the ImmutableDB/VolatileDB on-disk format",
       "unverified": false,
       "catalogue": "catalogue/11-storage-chaindb.md#L391",
-      "severity": "VALIDITY",
+      "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "compatibilityClass": "BYTE-FORMAT",
       "appliesTo": "all node versions",
@@ -19529,6 +19546,7 @@
       "consequence": "format incompatibility (different entry byte width) if a reimplementation widens these fields; on the real implementation, a hypothetical >64KB header would corrupt the stored size silently.",
       "testVector": "A header exactly 65,536 bytes long would encode headerSize as 0 (Word16 wraparound) — not exercised in practice since no Cardano era's header currently approaches this size.",
       "goldenData": "NONE. ---",
+      "severityNote": "INTEROP (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)",
       "status": "SPEC_ONLY"
     },
     {
@@ -19537,7 +19555,7 @@
       "title": "VolatileDB blob file naming: blocks-<N>.dat, unpadded decimal (unlike ImmutableDB's zero-padded chunk naming)",
       "unverified": false,
       "catalogue": "catalogue/11-storage-chaindb.md#L413",
-      "severity": "COSMETIC",
+      "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "compatibilityClass": "BYTE-FORMAT",
       "appliesTo": "all node versions",
@@ -19559,6 +19577,7 @@
       "consequence": "cannot read existing VolatileDB directory (FileId extraction from filename fails), or produces files a real node wouldn't recognise as VolatileDB blob files.",
       "testVector": "FileId 0 → blocks-0.dat (not blocks-00000.dat). FileId 42 → blocks-42.dat.",
       "goldenData": "NONE. ---",
+      "severityNote": "INTEROP (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)",
       "status": "SPEC_ONLY"
     },
     {
@@ -19567,7 +19586,7 @@
       "title": "VolatileDB blob files have no per-block framing/header record at all — pure concatenated block CBOR",
       "unverified": false,
       "catalogue": "catalogue/11-storage-chaindb.md#L432",
-      "severity": "CONSENSUS-CRITICAL",
+      "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "compatibilityClass": "BYTE-FORMAT",
       "appliesTo": "all node versions",
@@ -19590,6 +19609,7 @@
       "consequence": "cannot parse existing VolatileDB blob files, or (if a reimplementation invents its own framing) produces files a real cardano-node cannot read.",
       "testVector": "A blocks-0.dat with two back-to-back valid block CBOR encodings and nothing else parses as exactly two blocks, at offsets 0 and len(block0).",
       "goldenData": "ouroboros-consensus/test/storage-test/Test/Ouroboros/Storage/VolatileDB/ (model/state-machine tests; no fixed golden bytes found). ---",
+      "severityNote": "INTEROP (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)",
       "status": "SPEC_ONLY"
     },
     {
@@ -19598,7 +19618,7 @@
       "title": "VolatileDB garbage collection deletes whole files, gated by the *maximum* slot in the file, never a per-block decision",
       "unverified": false,
       "catalogue": "catalogue/11-storage-chaindb.md#L447",
-      "severity": "CONSENSUS-CRITICAL",
+      "severity": "COSMETIC",
       "verified": "CONFIRMED by review 2026-09-03",
       "compatibilityClass": "INTERNAL — the granularity at which a node reclaims its own volatile storage is a local policy. No peer and no on-disk consumer depends on it: which blocks remain retrievable is bounded by the ChainDB contract (blocks on the selected chain stay retrievable; fork blocks may vanish after GC, STO-38), not by the file-at-a-time rule. Reclassified from OBSERVABLE-BEHAVIOUR by the review of 2026-09-03; \"observable via disk usage\" is explicitly not observability under the rule at the top of this file.",
       "appliesTo": "all node versions",
@@ -19621,6 +19641,7 @@
       "consequence": "reimplementation retains/discards different sets of blocks than a real node after GC — observable via getIsMember/getBlockInfo for blocks that should (or shouldn't) still be present, and via disk usage.",
       "testVector": "maxBlocksPerFile = 3; file 0 holds blocks at slots {10, 11, 5000}; garbageCollect 100 does not delete file 0 (because 5000 >= 100), even though two of its three blocks are far older than the cutoff.",
       "goldenData": "ouroboros-consensus/test/storage-test/Test/Ouroboros/Storage/VolatileDB/ model tests (Model.hs mirrors this exact rule); no fixed byte fixtures. ---",
+      "severityNote": "COSMETIC (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)",
       "status": "SPEC_ONLY"
     },
     {
@@ -19887,7 +19908,7 @@
       "title": "Ledger snapshot meta.checksum is crcOfConcat(state-CRC, tables-CRC) — CRC-32 of the decimal ASCII concatenation of the two CRC values, not a byte-concatenation hash or a proper CRC-combine",
       "unverified": false,
       "catalogue": "catalogue/11-storage-chaindb.md#L612",
-      "severity": "CONSENSUS-CRITICAL",
+      "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "compatibilityClass": "BYTE-FORMAT",
       "appliesTo": "all node versions using the current (post-UTxO-HD) meta JSON format",
@@ -19919,6 +19940,7 @@
       "consequence": "every snapshot a reimplementation writes will fail a real node's checksum verification (and vice versa) even if the state/tables file contents are byte-identical — a subtle, high-severity interop bug that would only surface as mysterious ReadSnapshotDataCorruption errors.",
       "testVector": "conformance/vectors/storage/STO-25.json, now VERIFIED: all four digests reproduce under zlib.crc32 — crc32(\"3054198962596069104\") = 2516804925 (the true answer for crc1 = 305419896, crc2 = 2596069104), against the big-endian raw-byte distractor 2824484003 and the little-endian one 2256707051, plus crc32(\"1234\") = 2615402659. Worked by hand: crc1 = 0x00000042 (decimal 66), crc2 = 0x00000007 (decimal 7) → ASCII bytes \"667\" (no padding — 66 then 7 as text, not \"0000006600000007\") → snapshotChecksum = crc32(\"667\") = 3993400394. Ground truth: python3 -c \"import zlib; print(zlib.crc32(b'667'))\".",
       "goldenData": "conformance/vectors/storage/STO-25.json (status VERIFIED, computed locally). No checked-in binary snapshot fixture exists. ouroboros-consensus-cardano/src/unstable-snapshot-conversion/Ouroboros/Consensus/Cardano/SnapshotConversion.hs:208-222 uses the identical crcOfConcat function for snapshot-converter, confirming this is the one true algorithm across all tooling, not an accident of one backend. ---",
+      "severityNote": "INTEROP (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)",
       "status": "VERIFIED",
       "vector": "vectors/storage/STO-25.json"
     },
@@ -20134,7 +20156,7 @@
       "title": "ChainDB addBlock decision ladder: older-than-immutable-tip → already-in-VolatileDB → known-invalid → else write+select, each with distinct disk/no-disk and punish/no-punish effects",
       "unverified": false,
       "catalogue": "catalogue/11-storage-chaindb.md#L780",
-      "severity": "CONSENSUS-CRITICAL",
+      "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "compatibilityClass": "INTERNAL, except the punishment branch. AddBlockPromise and deliverWrittenToDisk are in-process values — nothing outside the node sees whether a block was written this time or was already there. The one externally visible effect is InvalidBlockPunishment.enact ... BlockItself on branch (3) (ChainSel.hs:430-434), which disconnects the sending peer; that half is OBSERVABLE-BEHAVIOUR and properly belongs with the ChainSync-client findings. Reclassified from a blanket OBSERVABLE-BEHAVIOUR by the review of 2026-09-03.",
       "appliesTo": "all node versions",
@@ -20151,6 +20173,7 @@
       "consequence": "wrong AddBlockPromise results (blockWrittenToDisk/whether chain selection even ran) observable by callers, and wrong peer-punishment behaviour for resent-known-invalid blocks vs. other ignored cases.",
       "testVector": "Resend a block hash already recorded invalid (from a prior chain-selection failure): promise resolves with blockWrittenToDisk = False, no new chain selection, and the punishment action fires exactly once per resend (not once total).",
       "goldenData": "ouroboros-consensus/test/storage-test/Test/Ouroboros/Storage/ChainDB/StateMachine.hs (model covers addBlock outcomes at a high level). ---",
+      "severityNote": "VALIDITY (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)",
       "status": "SPEC_ONLY"
     },
     {
@@ -20159,7 +20182,7 @@
       "title": "olderThanImmTip compares BlockNo, not SlotNo — with an explicit EBB carve-out for the \"shares block number with predecessor\" case",
       "unverified": false,
       "catalogue": "catalogue/11-storage-chaindb.md#L812",
-      "severity": "CONSENSUS-CRITICAL",
+      "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "compatibilityClass": "INTERNAL — olderThanImmTip decides only what a node keeps in its own volatile storage; peers cannot observe the decision. Reclassified from OBSERVABLE-BEHAVIOUR by the review of 2026-09-03. The EBB carve-out affects local recovery, not agreement about the chain.",
       "appliesTo": "all node versions",
@@ -20176,6 +20199,7 @@
       "consequence": "either rejecting a legitimate EBB re-add after VolatileDB corruption (stalling recovery), or accepting genuinely-too-old blocks (unbounded VolatileDB growth from re-added ancient blocks) if the wrong field/direction is used.",
       "testVector": "Immutable tip is regular block with BlockNo 41 (whatever SlotNo); an EBB with BlockNo 41 (by convention) arrives: accepted (False from olderThanImmTip). A regular block with BlockNo 41 arrives: rejected (NotOrigin 41 <= NotOrigin 41 is True).",
       "goldenData": "ouroboros-consensus/test/storage-test/Test/Ouroboros/Storage/ChainDB/StateMachine.hs (model-level). ---",
+      "severityNote": "VALIDITY (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)",
       "status": "SPEC_ONLY"
     },
     {
@@ -20184,7 +20208,7 @@
       "title": "Invalid-block \"poisoning\" of descendants is implicit (candidate-chain truncation), not an explicit transitive mark of every descendant hash",
       "unverified": false,
       "catalogue": "catalogue/11-storage-chaindb.md#L835",
-      "severity": "CONSENSUS-CRITICAL",
+      "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "compatibilityClass": "INTERNAL — the shape and size of the invalid-block cache is a local data-structure choice; the finding's own \"consequence\" (a differently-sized cdbInvalid) is visible only through a diagnostic surface. Reclassified from OBSERVABLE-BEHAVIOUR by the review of 2026-09-03.",
       "appliesTo": "all node versions",
@@ -20207,6 +20231,7 @@
       "consequence": "a reimplementation using eager transitive marking would grow cdbInvalid far larger than a real node's for the same input sequence (observable via any diagnostic/introspection surface exposing the invalid-block set size), and would prune it differently under STO-22's slot-based GC (since it now contains many more, possibly much-older-slotted, entries).",
       "testVector": "Chain A -> B(invalid) -> C -> D, delivered as one candidate. Only B's hash lands in cdbInvalid after validation fails at B; C and D's hashes are never inserted. If C is later resent as the tip of a *different*, otherwise-valid candidate that doesn't include B (e.g. a differently-built block at the same height with C's exact bytes reused as a sibling — contrived, but illustrates the mechanism) it would be validated fresh, not short-circuited by a stale poisoned mark.",
       "goldenData": "ouroboros-consensus/test/storage-test/Test/Ouroboros/Storage/ChainDB/StateMachine.hs. ---",
+      "severityNote": "VALIDITY (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)",
       "status": "SPEC_ONLY"
     },
     {
@@ -20335,7 +20360,7 @@
       "title": "REFUTED — the [depIx, bytes]-versus-bare-#6.24 envelope is the node-to-node ChainSync header format, not an on-disk format; on disk a header is only a byte sub-range, and headerOffset = 3 for every Cardano era",
       "unverified": false,
       "catalogue": "catalogue/11-storage-chaindb.md#L958",
-      "severity": "REFUTED",
+      "severity": "INTEROP",
       "verified": "REFUTED by review 2026-09-03",
       "compatibilityClass": "BYTE-FORMAT for the surviving half — the headerOffset/headerSize byte range and the 2-byte era prefix inside the stored block. The envelope half is node-to-node WIRE format and out of this catalogue's scope; it is owned by NET-22 in 13-network-mini-protocols.md (\"ChainSync headers on the wire are [eraIndex, CBOR-in-CBOR(header)] — and the era index is not the block era tag\").",
       "appliesTo": "all node versions. The refutation is not version-specific.",
@@ -20412,6 +20437,7 @@
       "consequence": "reading the byte range wrongly means a served header is garbage that the whole-block CRC will not catch, because the CRC is never checked on a header-only read (STO-06). Believing the refuted claim instead costs a reimplementation an on-disk envelope it must not write — producing chunk files no real node can parse — and sends it looking for a compile-time TrivialDependency distinction that has no bearing on any Cardano network.",
       "testVector": "On disk, for every era, headerOffset = 3. Byron regular block bytes begin 82 01 83 …, Byron EBB 82 00 82 …, Babbage 82 06 …; take bytes 0-1 as the nested-context prefix, dispatch on byte 1, and decode the range [3, 3 + headerSize) with decodeDiskDep for that context. The wire shapes the original vector described — [[0|1, word32], #6.24(…)] for Byron and #6.24(…) for the Shelley family, wrapped by the HFC in ns8 — are correct *as a ChainSync vector* and belong to NET-22; they never appear in a .chunk or blocks-N.dat file.",
       "goldenData": "no on-disk fixture. The wire side has exact golden bytes for every era at ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/ (see NET-22); those are wire bytes, not disk bytes, and must not be used to validate a chunk file. ---",
+      "severityNote": "INTEROP (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)",
       "status": "SPEC_ONLY"
     },
     {
@@ -23874,7 +23900,7 @@
       "domain": "config",
       "title": "Protocol defaults to Cardano when omitted, and any other value is a hard parse failure before any genesis key is read",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L38",
+      "catalogue": "catalogue/14-node-config-genesis.md#L42",
       "severity": "VALIDITY",
       "verified": "CORRECTED by review 2026-09-03 — the old test vector claimed Protocol: Byron still built the Cardano block type; it is in fact a parse failure, and the severity rises from COSMETIC to VALIDITY",
       "appliesTo": "all current node versions",
@@ -23904,7 +23930,7 @@
       "domain": "config",
       "title": "ByronGenesisFile/ShelleyGenesisFile alias to legacy GenesisFile, mutually exclusive (covers what would have been CFG-03)",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L83",
+      "catalogue": "catalogue/14-node-config-genesis.md#L87",
       "severity": "VALIDITY",
       "verified": "CORRECTED by review 2026-09-03 — the quoted \"both present\" error text was wrong; the real string has no space between the key name and or (ByronGenesisFileor), a ++ concatenation bug in the source",
       "appliesTo": "all current node versions",
@@ -23928,7 +23954,7 @@
       "domain": "config",
       "title": "AlonzoGenesisFile/ConwayGenesisFile/DijkstraGenesisFile are strictly required — no GenesisFile fallback",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L123",
+      "catalogue": "catalogue/14-node-config-genesis.md#L127",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -23952,7 +23978,7 @@
       "domain": "config",
       "title": "RequiresNetworkMagic defaults to RequiresNoMagic when omitted",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L149",
+      "catalogue": "catalogue/14-node-config-genesis.md#L153",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -23976,7 +24002,7 @@
       "domain": "config",
       "title": "LastKnownBlockVersion-Major, -Minor and -Alt must all be present (-Alt does not default), and none of the three gates the post-Byron protocol version",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L174",
+      "catalogue": "catalogue/14-node-config-genesis.md#L178",
       "severity": "VALIDITY",
       "verified": "CORRECTED by review 2026-09-03 — -Alt does not default to 0 when omitted; .: fails on an absent key, so the key is required and only an explicit null yields 0. Severity rises from INTEROP to VALIDITY because config acceptance differs",
       "appliesTo": "all current node versions",
@@ -24006,7 +24032,7 @@
       "domain": "config",
       "title": "the legacy TestEnableDevelopmentNetworkProtocols key, present without the new ExperimentalProtocolsEnabled, is a parse failure — it never supplies a value",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L231",
+      "catalogue": "catalogue/14-node-config-genesis.md#L235",
       "severity": "INTEROP",
       "verified": "CORRECTED by review 2026-09-03 — the old key alone is a parse failure (Just True /= Nothing), not a silently-discarded value followed by a \"Missing ExperimentalProtocolsEnabled\" error; that error is unreachable from the config file",
       "appliesTo": "all current node versions",
@@ -24030,7 +24056,7 @@
       "domain": "config",
       "title": "ExperimentalHardForksEnabled gates whether Dijkstra genesis/hard-fork keys are parsed at all",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L284",
+      "catalogue": "catalogue/14-node-config-genesis.md#L288",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions with a Dijkstra era defined",
@@ -24060,7 +24086,7 @@
       "domain": "config",
       "title": "ConwayGenesisFile is *actually* required — the \"optional Conway genesis\" code path is dead",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L325",
+      "catalogue": "catalogue/14-node-config-genesis.md#L329",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24097,7 +24123,7 @@
       "domain": "config",
       "title": "LedgerDB.Snapshots block vs flat SnapshotInterval/NumOfDiskSnapshots — now a hard config error if both present (changed in 11.1.0)",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L355",
+      "catalogue": "catalogue/14-node-config-genesis.md#L359",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "node ≥ 11.1.0 (August 2026); behaviour changed from earlier versions",
@@ -24127,7 +24153,7 @@
       "domain": "config",
       "title": "Default ledger-snapshot interval is 40 × securityParam slots, resolved dynamically — not a fixed slot count",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L389",
+      "catalogue": "catalogue/14-node-config-genesis.md#L393",
       "severity": "COSMETIC",
       "verified": "CONFIRMED by review 2026-09-03 — severity re-graded down from VALIDITY: snapshot cadence affects neither config acceptance nor chain validity, it is operational tuning",
       "appliesTo": "all current node versions",
@@ -24157,7 +24183,7 @@
       "domain": "config",
       "title": "LedgerDB.Backend defaults to \"V2InMemory\"; unrecognized backend is a hard parse error",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L426",
+      "catalogue": "catalogue/14-node-config-genesis.md#L430",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24181,7 +24207,7 @@
       "domain": "config",
       "title": "MempoolCapacityBytesOverride is a tagged union: byte count *or* the literal string \"NoOverride\"",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L452",
+      "catalogue": "catalogue/14-node-config-genesis.md#L456",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24205,7 +24231,7 @@
       "domain": "config",
       "title": "Mempool timeouts (MempoolTimeoutSoft/Hard/Capacity) must be all-set or all-unset; defaults are 1 / 1.5 / 5 seconds",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L483",
+      "catalogue": "catalogue/14-node-config-genesis.md#L487",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24229,7 +24255,7 @@
       "domain": "config",
       "title": "PeerSharing default depends on whether the node is a block producer, and the field is a bare JSON boolean, not an enum string",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L509",
+      "catalogue": "catalogue/14-node-config-genesis.md#L513",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "node ≥ 8.0.0 (feature introduced), default logic as of node ≥ 10.6",
@@ -24265,7 +24291,7 @@
       "domain": "config",
       "title": "REFUTED — ConsensusMode does NOT accept \"Genesis\"/\"Praos\", and LowLevelGenesisOptions is NOT required in GenesisMode",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L550",
+      "catalogue": "catalogue/14-node-config-genesis.md#L554",
       "severity": "REFUTED",
       "verified": "REFUTED by review 2026-09-03",
       "appliesTo": "node ≥ 10.2 (ConsensusMode/Genesis config introduced) — recorded here as a disproved claim, so the wrong string set is not reimplemented as an accepted alias",
@@ -24316,7 +24342,7 @@
       "domain": "config",
       "title": "Peer-selection deadline targets default differently for a block producer vs a relay",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L633",
+      "catalogue": "catalogue/14-node-config-genesis.md#L637",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24352,7 +24378,7 @@
       "domain": "config",
       "title": "MaxKnownMajorProtocolVersion and MinNodeVersion are present in every shipped config file but are completely unparsed and have zero effect",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L673",
+      "catalogue": "catalogue/14-node-config-genesis.md#L677",
       "severity": "COSMETIC",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24383,7 +24409,7 @@
       "domain": "config",
       "title": "Folded into CFG-35",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L710",
+      "catalogue": "catalogue/14-node-config-genesis.md#L714",
       "severity": "FOLDED",
       "verified": "FOLDED by review 2026-09-03 — merged into CFG-35; nothing in it was wrong",
       "appliesTo": "n/a — see CFG-35",
@@ -24400,7 +24426,7 @@
       "domain": "config",
       "title": "ForkPolicy is a deprecated alias for ResponderCoreAffinityPolicy, and the deprecated key wins when both are present",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L726",
+      "catalogue": "catalogue/14-node-config-genesis.md#L730",
       "severity": "COSMETIC",
       "verified": "CORRECTED by review 2026-09-03 — the \"which key wins\" prose contradicted itself; the resolved answer is that ForkPolicy, the deprecated key, wins",
       "appliesTo": "node ≥ 10.3.1",
@@ -24424,7 +24450,7 @@
       "domain": "config",
       "title": "TxSubmissionLogicVersion defaults to TxSubmissionLogicV1",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L758",
+      "catalogue": "catalogue/14-node-config-genesis.md#L762",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24447,7 +24473,7 @@
       "domain": "config",
       "title": "Peer-selection target sanity check — the node's own error message names only three of the inequalities it actually enforces",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L779",
+      "catalogue": "catalogue/14-node-config-genesis.md#L783",
       "severity": "VALIDITY",
       "verified": "CORRECTED by review 2026-09-03 — sanePeerSelectionTargets also enforces 0 ≤ root ≤ known and hard upper bounds (active ≤ 100, established ≤ 1000, known ≤ 10000) for both peer groups; the catalogue repeated only the three inequalities the error message names",
       "appliesTo": "all current node versions",
@@ -24477,7 +24503,7 @@
       "domain": "config",
       "title": "ShelleyGenesis.systemStart is ISO-8601 UTC text; Byron's startTime is a raw Unix-epoch-seconds integer",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L849",
+      "catalogue": "catalogue/14-node-config-genesis.md#L853",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24506,7 +24532,7 @@
       "domain": "config",
       "title": "Bounded-rational genesis fields (activeSlotsCoeff, protocol-param ratios) accept either a decimal number or a {\"numerator\":…,\"denominator\":…} object, with a hard-coded max-decimals cap on the decimal form",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L874",
+      "catalogue": "catalogue/14-node-config-genesis.md#L878",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24536,7 +24562,7 @@
       "domain": "config",
       "title": "REFUTED — the Shelley genesis epochLength ≥ 3k/f check is NOT executed by a release node; the node-level validator is dead code and the consensus-side call is a stripped assertion",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L920",
+      "catalogue": "catalogue/14-node-config-genesis.md#L924",
       "severity": "REFUTED",
       "verified": "REFUTED by review 2026-09-03",
       "appliesTo": "all current node versions — recorded here as a disproved trap, so the check is not reimplemented as a validation the network does not perform",
@@ -24584,7 +24610,7 @@
       "domain": "config",
       "title": "securityParam is a NonZero Word64 — a genesis with securityParam: 0 fails to parse, not just fails validation",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1028",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1032",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24607,7 +24633,7 @@
       "domain": "config",
       "title": "Alonzo costModels accepts either a parameter-name-keyed JSON object or a plain JSON array of integers, per language",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1052",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1056",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24640,7 +24666,7 @@
       "domain": "config",
       "title": "The Alonzo (PlutusV1) cost-model parameter *names* used in genesis JSON differ from Plutus's own ParamName names for 6 parameters — this fixes the canonical array ordering",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1098",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1102",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24664,7 +24690,7 @@
       "domain": "config",
       "title": "Conway's plutusV3CostModel must be a plain JSON array — the object/map form legal for Alonzo's costModels is *not* accepted here",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1143",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1147",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24691,7 +24717,7 @@
       "domain": "config",
       "title": "The Alonzo genesis JSON field \"lovelacePerUTxOWord\" does not match its Haskell record name (agCoinsPerUTxOWord)",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1178",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1182",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24715,7 +24741,7 @@
       "domain": "config",
       "title": "Genesis hash algorithm differs by era: Byron hashes *re-serialized canonical JSON*; Shelley/Alonzo/Conway/Dijkstra hash the *raw file bytes* — neither is \"hash the parsed value\"",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1204",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1208",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CORRECTED by review 2026-09-03 — the quoted mainnet Byron hash was 63 hex characters, one digit short; and mainnet-config.yaml:6-15 holds four *GenesisHash values plus CheckpointsFileHash, not \"all five\". The vectors now live in HFK-36/HFK-37; this entry keeps the node-side loader citations",
       "appliesTo": "all current node versions",
@@ -24757,7 +24783,7 @@
       "domain": "config",
       "title": "Byron genesis numeric values are encoded as JSON *strings*, not numbers — the rule is per Haskell type in cardano-prelude's canonical-JSON instances, not per magnitude",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1281",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1285",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CORRECTED by review 2026-09-03 — the mechanism was mis-attributed to Lovelace.hs and to canonical-json's Int54 bound; the actual rule lives in cardano-prelude's per-type ToJSON/FromJSON instances, and the list of bare-number fields was incomplete",
       "appliesTo": "all current node versions",
@@ -24799,7 +24825,7 @@
       "domain": "config",
       "title": "Genesis hash checking is opt-in per file — a *GenesisHash key omitted entirely means no verification at all, not \"compute and trust\"",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1385",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1389",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03 — severity re-graded down from CONSENSUS-CRITICAL: opt-in verification is an operator-safety property of startup, and the hash *value* (which is also the Praos initial nonce seed) is covered by CFG-31 / HFK-37",
       "appliesTo": "all current node versions",
@@ -24829,7 +24855,7 @@
       "domain": "config",
       "title": "No cardano-node-level cross-check ties Byron's protocolMagic to Shelley's networkMagic — they are read, hashed, and validated completely independently",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1413",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1417",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24865,7 +24891,7 @@
       "domain": "config",
       "title": "Legacy topology format (Producers: [{addr, port, valency}]) vs current P2P format (localRoots/publicRoots/bootstrapPeers) — only the latter is read by any current node",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1454",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1458",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions (legacy format fixtures still ship, but are dead)",
@@ -24904,7 +24930,7 @@
       "domain": "config",
       "title": "Local-root group valency/hotValency are aliases (either key name accepted, valency tried first); warmValency defaults to the resolved hot-valency value",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1504",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1508",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -24934,7 +24960,7 @@
       "domain": "config",
       "title": "trustable defaults to false; bootstrapPeers absent (or explicit JSON null) means \"don't use bootstrap peers\" — an empty array [] is a *different*, still-\"enabled\" state",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1540",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1544",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "node ≥ 1.35.x (bootstrap-peers feature)",
@@ -24958,7 +24984,7 @@
       "domain": "config",
       "title": "useLedgerAfterSlot is a single JSON number whose *sign/value* selects a three-way enum: negative → never use ledger peers, 0 → always, positive → use after that slot",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1577",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1581",
       "severity": "INTEROP",
       "verified": "CORRECTED by review 2026-09-03 — both shipped-fixture line citations were stale (mainnet-topology.json:15 → :27, testnet-template-topology-empty-p2p.json:11 → :15); added the floor behaviour on a fractional slot and the type-mismatch message; severity re-graded down from VALIDITY to INTEROP because nothing here changes config acceptance",
       "appliesTo": "all current node versions",
@@ -24992,7 +25018,7 @@
       "domain": "config",
       "title": "A relay/root access point with an address but a missing or malformed port is silently reinterpreted as a DNS SRV domain, not rejected",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1621",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1625",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -25016,7 +25042,7 @@
       "domain": "config",
       "title": "Genesis-mode syncing is incompatible with a non-empty bootstrapPeers list — the node *downgrades* to DontUseBootstrapPeers with a warning, it does not refuse to start",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1664",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1668",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "node ≥ 10.2 (ConsensusMode/Genesis introduced)",
@@ -25046,7 +25072,7 @@
       "domain": "config",
       "title": "TextEnvelope type strings — exact catalogue, cross-checked against real cardano-cli-produced files",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1712",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1716",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node/cardano-cli versions",
@@ -25063,7 +25089,7 @@
       "domain": "config",
       "title": "The operational certificate's CBOR payload is a nested 2-array: [[hot_kes_vkey, counter, kes_period, cold_signature], cold_vkey]",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1755",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1759",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -25087,7 +25113,7 @@
       "domain": "config",
       "title": "The opcert.counter file's human-readable description text is *not* authoritative — the real counter value lives only in the CBOR payload",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1816",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1820",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node/cardano-cli versions",
@@ -25104,7 +25130,7 @@
       "domain": "config",
       "title": "VRF private-key file permission check — \"other\" permissions are a hard startup error, \"group\" permissions are only a warning",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1859",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1863",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions (Unix)",
@@ -25128,7 +25154,7 @@
       "domain": "config",
       "title": "Covered by catalogue 09",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1891",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1895",
       "severity": "FOLDED",
       "verified": "FOLDED by review 2026-09-03 — merged into PRA-21 in conformance/catalogue/09-praos-vrf-nonces-opcert.md; nothing in it was wrong",
       "appliesTo": "n/a — see PRA-21",
@@ -25145,7 +25171,7 @@
       "domain": "config",
       "title": "Covered by catalogue 07",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1907",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1911",
       "severity": "FOLDED",
       "verified": "FOLDED by review 2026-09-03 — merged into ADR-38 in conformance/catalogue/07-address-crypto-encodings.md; nothing in it was wrong",
       "appliesTo": "n/a — see ADR-38",
@@ -25162,7 +25188,7 @@
       "domain": "config",
       "title": "KES signing key supplied via --shelley-kes-key must hash-match the hot key hash embedded in the operational certificate — checked by cardano-node itself, before consensus ever sees it",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1922",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1926",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -25186,7 +25212,7 @@
       "domain": "config",
       "title": "Byron block-producer credentials are NOT TextEnvelopes — a raw-CBOR XPrv file plus a canonical-JSON delegation certificate",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L1971",
+      "catalogue": "catalogue/14-node-config-genesis.md#L1975",
       "severity": "VALIDITY",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "all current node versions, whenever Byron-era block production is configured",
@@ -25228,7 +25254,7 @@
       "domain": "config",
       "title": "--bulk-credentials-file is a JSON array of [opcert, vrf, kes] envelope triples, performs no KES/opcert cross-check, and is capped at one entry on mainnet",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L2057",
+      "catalogue": "catalogue/14-node-config-genesis.md#L2061",
       "severity": "VALIDITY",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "all current node versions",
@@ -25270,7 +25296,7 @@
       "domain": "config",
       "title": "The node reads exactly three envelope files — opcert.cert, kes.skey, vrf.skey; it never reads a .vkey, and the envelope type string is <Prefix>_<algorithm name>",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L2134",
+      "catalogue": "catalogue/14-node-config-genesis.md#L2138",
       "severity": "INTEROP",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "all current node/cardano-cli versions",
@@ -25321,7 +25347,7 @@
       "domain": "config",
       "title": "EKG/Forwarder metric names are exposed under the fixed prefix \"cardano.node.metrics.\"",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L2218",
+      "catalogue": "catalogue/14-node-config-genesis.md#L2222",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions (new tracing system)",
@@ -25345,7 +25371,7 @@
       "domain": "config",
       "title": "KES-expiry metric names and severity thresholds — Info above 7 periods remaining, Warning at 2–7, Alert at ≤1",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L2244",
+      "catalogue": "catalogue/14-node-config-genesis.md#L2248",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions",
@@ -25369,7 +25395,7 @@
       "domain": "config",
       "title": "cardano-node can expose Prometheus metrics *directly* on its own port (PrometheusSimple) without any external cardano-tracer process",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L2286",
+      "catalogue": "catalogue/14-node-config-genesis.md#L2290",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "node ≥ 11.x (new tracing system, TraceOptions backend list)",
@@ -25386,7 +25412,7 @@
       "domain": "config",
       "title": "Every uncaught startup/runtime failure maps to exit code 1 with a message on stderr; only SIGTERM and the --shutdown-on-* flags map to exit code 0",
       "unverified": false,
-      "catalogue": "catalogue/14-node-config-genesis.md#L2319",
+      "catalogue": "catalogue/14-node-config-genesis.md#L2323",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all current node versions (SIGTERM→0 behaviour since node 10.5.0)",
@@ -25411,7 +25437,123 @@
       ],
       "consequence": "process supervisors (systemd, k8s, etc.) that key restart/alerting policy off exit codes will misbehave against a reimplementation using differentiated exit codes, or one that still exits non-zero on a clean SIGTERM shutdown.",
       "testVector": "start with a config missing AlonzoGenesisFile → process exits with status 1, stderr contains the rendered AlonzoProtocolInstantiationError/Aeson key-not-found text. Send SIGTERM to a running (already-started) node → process exits with status 0. Run with --shutdown-on-slot-synced N and let it reach slot N → exits with status 0.",
-      "goldenData": "cardano-node/cardano-node/ChangeLog.md (10.5.0 and 1.35.0 entries) --- Source: FromJSON PartialNodeConfiguration in cardano-node/cardano-node/src/Cardano/Node/Configuration/POM.hs:322-473, defaults in defaultPartialNodeConfiguration (:726-796) and role-dependent overrides in makeNodeConfiguration (:804-999), cross-referenced with ouroboros-network's Diffusion/Configuration.hs for concrete default numbers. \"Required\" = parse fails if absent and no default fills it in. | JSON field | Type | Default when omitted | file:line | |---|---|---|---| | Protocol | string enum (\"Cardano\" only) | CardanoProtocol | POM.hs:348 | | SocketPath | string (path) | — (CLI/env alternative exists) | POM.hs:328 | | DatabasePath | string (path) | \"mainnet/db/\" | POM.hs:329, 730 | | DiffusionMode | \"InitiatorOnly\" \\| \"InitiatorAndResponder\" | InitiatorAndResponderDiffusionMode | POM.hs:330-331, 732 | | ExperimentalProtocolsEnabled (was TestEnableDevelopmentNetworkProtocols) | bool | False | POM.hs:332-341, 733 | | MaxConcurrencyBulkSync | int | unset (Nothing) | POM.hs:344 | | MaxConcurrencyDeadline | int | unset (Nothing) | POM.hs:345 | | ByronGenesisFile / GenesisFile | string (path) | required (one of the two) | POM.hs:585-595 | | ByronGenesisHash | hex string (blake2b-256) | unset (no hash check, CFG-33) | POM.hs:596 | | RequiresNetworkMagic | \"RequiresMagic\" \\| \"RequiresNoMagic\" | RequiresNoMagic | POM.hs:598-599 | | PBftSignatureThreshold | double | unset | POM.hs:600 | | LastKnownBlockVersion-Major | int (Word16) | required | POM.hs:601 | | LastKnownBlockVersion-Minor | int (Word16) | required | POM.hs:602 | | LastKnownBlockVersion-Alt | int (Word8) | 0 | POM.hs:603 | | MaxKnownMajorProtocolVersion | int | *unparsed — no effect* (CFG-18) | n/a | | MinNodeVersion | string | *unparsed — no effect* (CFG-18) | n/a | | EnableP2P | bool | *unparsed — no effect* (CFG-19) | n/a | | ShelleyGenesisFile / GenesisFile | string (path) | required (one of the two) | POM.hs:615-625 | | ShelleyGenesisHash | hex string | unset (no hash check) | POM.hs:626 | | AlonzoGenesisFile | string (path) | required | POM.hs:634 | | AlonzoGenesisHash | hex string | unset | POM.hs:635 | | ConwayGenesisFile | string (path) | required (CFG-09) | POM.hs:642 | | ConwayGenesisHash | hex string | unset | POM.hs:643 | | DijkstraGenesisFile | string (path) | required only if ExperimentalHardForksEnabled (CFG-08) | POM.hs:650 | | DijkstraGenesisHash | hex string | unset | POM.hs:651 | | ExperimentalHardForksEnabled (was TestEnableDevelopmentHardForkEras) | bool | False | POM.hs:659-668 | | TestShelleyHardForkAtEpoch | int | unset | POM.hs:670 | | TestShelleyHardForkAtVersion | int | unset | POM.hs:671 | | TestAllegraHardForkAtEpoch/Version | int | unset | POM.hs:673-674 | | TestMaryHardForkAtEpoch/Version | int | unset | POM.hs:676-677 | | TestAlonzoHardForkAtEpoch/Version | int | unset | POM.hs:679-680 | | TestBabbageHardForkAtEpoch/Version | int | unset | POM.hs:682-683 | | TestConwayHardForkAtEpoch/Version | int | unset | POM.hs:685-686 | | TestDijkstraHardForkAtEpoch/Version | int | unset; only read if ExperimentalHardForksEnabled | POM.hs:688-690 | | CheckpointsFile | string (path) | unset (no checkpoints) | POM.hs:718 | | CheckpointsFileHash | hex string | unset | POM.hs:719 | | MempoolCapacityBytesOverride | int \\| \"NoOverride\" | unset (2-block default, consensus-side) | POM.hs:475-487 | | SnapshotInterval (top-level, deprecated) | int (slots) | see LedgerDB.Snapshots.SnapshotInterval | POM.hs:494-497 | | NumOfDiskSnapshots (top-level, deprecated) | int | see LedgerDB.Snapshots.NumOfDiskSnapshots | POM.hs:498 | | LedgerDB.QueryBatchSize | int | DefaultQueryBatchSize | POM.hs:544 | | LedgerDB.Backend | \"V2InMemory\" \\| \"V2LSM\" | \"V2InMemory\" | POM.hs:545-552 | | LedgerDB.LSMDatabasePath/LSMExportPath | string (path) | unset | POM.hs:549-550 | | LedgerDB.Snapshots | \"Mithril\" \\| object | flat/legacy fields (CFG-11) | POM.hs:565-581 | | LedgerDB.Snapshots.SnapshotInterval | int (slots) | 40 × securityParam (dynamic, CFG-11) | Snapshots.hs:639-676 | | LedgerDB.Snapshots.NumOfDiskSnapshots | int | 2 | Snapshots.hs:675 | | LedgerDB.Snapshots.SlotOffset | int (slots) | 0 | Snapshots.hs:671 | | LedgerDB.Snapshots.RateLimit | int (seconds) | 600 (10 min) | Snapshots.hs:672 | | LedgerDB.Snapshots.MinDelay/MaxDelay | int (seconds) | 300/600 (must set both or neither) | POM.hs:526-535 | | ProtocolIdleTimeout | seconds (DiffTime) | 5 | POM.hs:751, DiffConfig defaultProtocolIdleTimeout=5 | | TimeWaitTimeout | seconds (DiffTime) | 60 | POM.hs:753, DiffConfig defaultTimeWaitTimeout=60 | | EgressPollInterval | seconds (DiffTime) | 0 | POM.hs:755, DiffConfig defaultEgressPollInterval=0 | | ChainSyncIdleTimeout | seconds | NoTimeoutOverride → consensus default 3373s | POM.hs:398, 759, 883-887 | | MempoolTimeoutSoft | seconds | 1.0 (all-or-nothing with the other two, CFG-14) | POM.hs:889-897 | | MempoolTimeoutHard | seconds | 1.5 | POM.hs:889-897 | | MempoolTimeoutCapacity | seconds | 5.0 | POM.hs:889-897 | | AcceptedConnectionsLimit | object {hardLimit,softLimit,delay} | hard 512/soft 384/delay 5s | POM.hs:757, DiffConfig:76-81 | | TargetNumberOfRootPeers | int | 100 (BP) / 60 (relay) (CFG-17) | POM.hs:378, 817-823 | | TargetNumberOfKnownPeers | int | 100 (BP) / 150 (relay) | POM.hs:379 | | TargetNumberOfEstablishedPeers | int | 30 | POM.hs:380 | | TargetNumberOfActivePeers | int | 20 | POM.hs:381 | | TargetNumberOfKnownBigLedgerPeers | int | 15 | POM.hs:382 | | TargetNumberOfEstablishedBigLedgerPeers | int | 10 | POM.hs:383 | | TargetNumberOfActiveBigLedgerPeers | int | 5 | POM.hs:384 | | SyncTargetNumberOfRootPeers | int | 0 | POM.hs:385, 774 | | SyncTargetNumberOfKnownPeers | int | 150 | POM.hs:386, 775 | | SyncTargetNumberOfEstablishedPeers | int | 10 | POM.hs:387, 776 | | SyncTargetNumberOfActivePeers | int | 5 | POM.hs:388, 777 | | SyncTargetNumberOfKnownBigLedgerPeers | int | 100 | POM.hs:389, 778 | | SyncTargetNumberOfEstablishedBigLedgerPeers | int | 40 | POM.hs:390, 779 | | SyncTargetNumberOfActiveBigLedgerPeers | int | 30 | POM.hs:391, 780 | | MinBigLedgerPeersForTrustedState | int | 5 | POM.hs:394, 783 | | ConsensusMode | \"Genesis\" \\| \"Praos\" | PraosMode (CFG-16) | POM.hs:396, 785 | | PeerSharing | bool (bare, not enum string) | role-dependent (CFG-15) | POM.hs:405, 899-905 | | LowLevelGenesisOptions | object (GenesisConfigFlags) | required only in GenesisMode (CFG-16) | POM.hs:408, 789, 907-913 | | ResponderCoreAffinityPolicy / ForkPolicy (deprecated alias) | \"NoResponderCoreAffinity\" \\| \"ResponderCoreAffinity\" | NoResponderCoreAffinity | POM.hs:410-413, 791 | | EnableRpc | bool | unset | POM.hs:417 | | RpcSocketPath | string (path) | unset | POM.hs:418 | | TxSubmissionLogicVersion | \"TxSubmissionLogicV1\" \\| \"TxSubmissionLogicV2\" | TxSubmissionLogicV1 (CFG-21) | POM.hs:421, 794 | | TxSubmissionInitDelay | seconds | consensus default (defaultTxSubmissionInitDelay) | POM.hs:422-425, 795 | | StartAsNonProducingNode | bool | False | POM.hs:325, 738 | | TraceOptionMetricsPrefix | string | \"cardano.node.metrics.\" (CFG-48) | DefaultTraceConfig.hs:14 | | TraceOptionResourceFrequency | int (ms) | trace-dispatcher default | mainnet-config.yaml:132 | | TraceOptionForwarder | object | trace-dispatcher default | mainnet-config.yaml:145-148 | | TraceOptions | object (per-namespace tracer config) | defaultCardanoConfig (DefaultTraceConfig.hs) | DefaultTraceConfig.hs:12-68 | Note: TraceOption*/TraceOptions are not parsed by PartialNodeConfiguration's FromJSON instance at all — they are parsed independently, from the same YAML/JSON file, by Cardano.Logging's own TraceConfig decoder (outside this repo's scope). Aeson tolerates the same file being decoded twice by two different partial records, each ignoring keys it doesn't recognize, which is how these two independently-defined config surfaces coexist in one file.",
+      "goldenData": "cardano-node/cardano-node/ChangeLog.md (10.5.0 and 1.35.0 entries) ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "CFG-52",
+      "domain": "config",
+      "title": "ChainSyncIdleTimeout: 0 disables the chain-sync idle timeout entirely — it does not mean \"time out immediately\"",
+      "unverified": false,
+      "catalogue": "catalogue/14-node-config-genesis.md#L2377",
+      "severity": "INTEROP",
+      "verified": "NEW 2026-09-03, added from review gap analysis",
+      "appliesTo": "all current node versions",
+      "behaviour": "ChainSyncIdleTimeout is parsed as an optional DiffTime and turned into a three-way value at startup: - key absent → NoTimeoutOverride → the diffusion-layer default, Cardano.Network.Diffusion.Configuration.defaultChainSyncIdleTimeout (3373 seconds). Note this constant lives in cardano-diffusion, not in consensus, contrary to how the appendix used to describe it. - 0 → ChainSyncNoIdleTimeout — the timeout is switched off. An idle chain-sync peer is never disconnected on this account. - any other value t → ChainSyncIdleTimeout t. The 0 case is a sentinel, not a duration. Nothing in the config file or its comments says so; it is visible only in the case at the wiring site.",
+      "naiveTrap": "treating the number as a plain duration and honouring 0 literally. A reimplementation that does so disconnects every chain-sync peer the instant it goes idle, which on a quiet network is every peer — a self-inflicted partition that looks like a networking fault rather than a config misreading.",
+      "evidence": [
+        {
+          "file": "cardano-node/cardano-node/src/Cardano/Node/Run.hs",
+          "lines": "513-517",
+          "line": 513,
+          "endLine": 517
+        },
+        {
+          "file": "Run.hs",
+          "lines": "501",
+          "line": 501
+        },
+        {
+          "file": "Run.hs",
+          "lines": "88",
+          "line": 88
+        },
+        {
+          "file": "cardano-node/cardano-node/src/Cardano/Node/Configuration/POM.hs",
+          "lines": "398",
+          "line": 398
+        }
+      ],
+      "consequence": "an operator who sets ChainSyncIdleTimeout: 0 to disable the timeout — the documented-by-code meaning — gets the opposite behaviour from a reimplementation, and the node cannot hold a chain-sync peer long enough to sync.",
+      "testVector": "key absent → 3373 s. {\"ChainSyncIdleTimeout\": 0} → ChainSyncNoIdleTimeout, no idle disconnection ever. {\"ChainSyncIdleTimeout\": 120} → ChainSyncIdleTimeout 120.",
+      "goldenData": "NONE (no shipped config sets the key)",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "CFG-53",
+      "domain": "config",
+      "title": "Test*HardForkAtVersion keys are parsed but never reach a hard-fork trigger — only Test*HardForkAtEpoch does",
+      "unverified": false,
+      "catalogue": "catalogue/14-node-config-genesis.md#L2424",
+      "severity": "VALIDITY",
+      "verified": "NEW 2026-09-03, added from review gap analysis",
+      "appliesTo": "all current node versions",
+      "behaviour": "for each of Shelley, Allegra, Mary, Alonzo, Babbage, Conway and Dijkstra the config parser reads a pair of keys, Test<Era>HardForkAtEpoch and Test<Era>HardForkAtVersion. Only the first half is wired to anything. mkSomeConsensusProtocolCardano destructures NodeHardForkProtocolConfiguration and binds only the seven …AtEpoch fields; every cardanoHardForkTriggers entry is npcTest<Era>HardForkAtEpoch & maybe CardanoTriggerHardForkAtDefaultVersion CardanoTriggerHardForkAtEpoch. No …AtVersion value appears anywhere in that function. The …AtVersion fields have exactly one consumer in the source, npcTestStartingEra, which uses them (alongside the …AtEpoch fields) to pick which era's rules decode the Alonzo genesis — and grepping the cardano-node repository finds no caller of npcTestStartingEra either: its export and its definition are its only occurrences. As of a38eac60b, therefore, setting a Test*HardForkAtVersion key has no observable effect at all.",
+      "naiveTrap": "reading the key names as a symmetric pair and wiring …AtVersion to a \"trigger the hard fork when the protocol major version reaches N\" rule. That is a plausible and even useful semantics — it is simply not what the reference does, so a testnet configured with …AtVersion forks on the reimplementation and does not fork on cardano-node. That is a chain split on a testnet, produced by a config key the real node silently ignores.",
+      "evidence": [
+        {
+          "file": "cardano-node/cardano-node/src/Cardano/Node/Configuration/POM.hs",
+          "lines": "670-690",
+          "line": 670,
+          "endLine": 690
+        },
+        {
+          "file": "cardano-node/cardano-node/src/Cardano/Node/Protocol/Cardano.hs",
+          "lines": "101-108",
+          "line": 101,
+          "endLine": 108
+        },
+        {
+          "file": "Protocol/Cardano.hs",
+          "lines": "204-260",
+          "line": 204,
+          "endLine": 260
+        },
+        {
+          "file": "cardano-node/cardano-node/src/Cardano/Node/Types.hs",
+          "lines": "399-427",
+          "line": 399,
+          "endLine": 427
+        }
+      ],
+      "consequence": "divergent era transitions on any testnet whose config sets …AtVersion — the two implementations enter the new era at different points, which is a hard fork of the test chain. On mainnet the keys are absent and nothing happens.",
+      "testVector": "{\"TestShelleyHardForkAtVersion\": 1} with no TestShelleyHardForkAtEpoch → the Byron→Shelley trigger is CardanoTriggerHardForkAtDefaultVersion, exactly as if neither key were present. {\"TestShelleyHardForkAtEpoch\": 0} → CardanoTriggerHardForkAtEpoch (EpochNo 0). Setting both → the epoch wins and the version is ignored.",
+      "goldenData": "cardano-node/configuration/cardano/testnet-template-config.json (a template that carries the Test*HardFork* shape)",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "CFG-54",
+      "domain": "config",
+      "title": "MempoolCapacityBytesOverride is rounded up to a whole number of max-block-size units, minimum one — the mempool never holds exactly the byte count configured",
+      "unverified": false,
+      "catalogue": "catalogue/14-node-config-genesis.md#L2483",
+      "severity": "INTEROP",
+      "verified": "NEW 2026-09-03, added from review gap analysis",
+      "appliesTo": "all current node versions",
+      "behaviour": "the config value (CFG-13) is not used as a byte capacity. Consensus converts it to a block count: ceiling(override / maxBlockBodySize), clamped to at least 1, and then the actual capacity is that many whole blockCapacityTxMeasure units. With no override the block count is 2 — that is where the familiar \"two blocks' worth\" default comes from. So for a chain whose current maxBlockBodySize is B, an override of N bytes yields a capacity of max 1 (ceiling(N/B)) × B bytes, never N. With B = 65536 (the value the mainnet Shelley genesis ships, mainnet-shelley-genesis.json protocolParams.maxBlockBodySize) an override of 1000000 gives ceiling(1000000/65536) = 16 blocks = 1,048,576 bytes. An override of 1 byte gives one whole block, not one byte. And because the arithmetic is Word32, an override close to maxBound wraps: the code detects the overflow (x + oneBlockBytes < x) and rounds down instead, x div oneBlockBytes. B is the *live* protocol parameter, so the same config value yields a different capacity after any block-size update proposal. The unit is TxMeasure, not bytes alone — on eras with multi-dimensional block capacity, every dimension is multiplied by the same block count, so a byte-oriented override also scales the script-execution-unit capacity.",
+      "naiveTrap": "implementing the override as a literal byte budget and admitting transactions until that many bytes are held. The reimplementation then accepts a different set of transactions into its mempool than the reference under the same config — visible to clients as spurious MempoolFull rejections (or the absence of expected ones) and, for a block producer, as a different transaction set offered to the forge.",
+      "evidence": [
+        {
+          "file": "cardano-node/cardano-node/src/Cardano/Node/Configuration/POM.hs",
+          "lines": "475-487",
+          "line": 475,
+          "endLine": 487
+        },
+        {
+          "file": "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Mempool/Capacity.hs",
+          "lines": "56-79",
+          "line": 56,
+          "endLine": 79
+        },
+        {
+          "file": "ouroboros-consensus/…/Ouroboros/Consensus/Ledger/SupportsMempool.hs",
+          "lines": "468",
+          "line": 468
+        }
+      ],
+      "consequence": "mempool admission diverges from the reference under any explicit override — a client that submits a transaction the real node accepts gets MempoolFull from the reimplementation, or the reverse.",
+      "testVector": "with maxBlockBodySize = 65536: {\"MempoolCapacityBytesOverride\": 1000000} → capacity is 16 × oneBlock, i.e. 1,048,576 bytes, not 1,000,000. {\"MempoolCapacityBytesOverride\": 65536} → exactly 1 × oneBlock. {\"MempoolCapacityBytesOverride\": 65537} → 2 × oneBlock, i.e. the capacity more than doubles for one extra configured byte. {\"MempoolCapacityBytesOverride\": 1} → 1 × oneBlock (the max 1 floor), not a one-byte mempool. {\"MempoolCapacityBytesOverride\": \"NoOverride\"} → 2 × oneBlock, the same as omitting the key.",
+      "goldenData": "cardano-node/configuration/cardano/mainnet-config.yaml:265-277 (the commented documentation of the field, which describes it purely in bytes and does not mention the rounding) --- Source: FromJSON PartialNodeConfiguration in cardano-node/cardano-node/src/Cardano/Node/Configuration/POM.hs:322-473, defaults in defaultPartialNodeConfiguration (:726-796) and role-dependent overrides in makeNodeConfiguration (:804-999), cross-referenced with ouroboros-network's Diffusion/Configuration.hs for concrete default numbers. \"Required\" = parse fails if absent and no default fills it in. | JSON field | Type | Default when omitted | file:line | |---|---|---|---| | Protocol | string enum (\"Cardano\" only) | CardanoProtocol | POM.hs:348 | | SocketPath | string (path) | — (CLI/env alternative exists) | POM.hs:328 | | DatabasePath | string (path) | \"mainnet/db/\" | POM.hs:329, 730 | | DiffusionMode | \"InitiatorOnly\" \\| \"InitiatorAndResponder\" | InitiatorAndResponderDiffusionMode | POM.hs:330-331, 732 | | ExperimentalProtocolsEnabled (was TestEnableDevelopmentNetworkProtocols) | bool | False | POM.hs:332-341, 733 | | MaxConcurrencyBulkSync | int | unset (Nothing) | POM.hs:344 | | MaxConcurrencyDeadline | int | unset (Nothing) | POM.hs:345 | | ByronGenesisFile / GenesisFile | string (path) | required (one of the two) | POM.hs:585-595 | | ByronGenesisHash | hex string (blake2b-256) | unset (no hash check, CFG-33) | POM.hs:596 | | RequiresNetworkMagic | \"RequiresMagic\" \\| \"RequiresNoMagic\" | RequiresNoMagic | POM.hs:598-599 | | PBftSignatureThreshold | double | unset | POM.hs:600 | | LastKnownBlockVersion-Major | int (Word16) | required | POM.hs:601 | | LastKnownBlockVersion-Minor | int (Word16) | required | POM.hs:602 | | LastKnownBlockVersion-Alt | int (Word8) | 0 | POM.hs:603 | | MaxKnownMajorProtocolVersion | int | *unparsed — no effect* (CFG-18) | n/a | | MinNodeVersion | string | *unparsed — no effect* (CFG-18) | n/a | | EnableP2P | bool | *unparsed — no effect* (CFG-19) | n/a | | ShelleyGenesisFile / GenesisFile | string (path) | required (one of the two) | POM.hs:615-625 | | ShelleyGenesisHash | hex string | unset (no hash check) | POM.hs:626 | | AlonzoGenesisFile | string (path) | required | POM.hs:634 | | AlonzoGenesisHash | hex string | unset | POM.hs:635 | | ConwayGenesisFile | string (path) | required (CFG-09) | POM.hs:642 | | ConwayGenesisHash | hex string | unset | POM.hs:643 | | DijkstraGenesisFile | string (path) | required only if ExperimentalHardForksEnabled (CFG-08) | POM.hs:650 | | DijkstraGenesisHash | hex string | unset | POM.hs:651 | | ExperimentalHardForksEnabled (was TestEnableDevelopmentHardForkEras) | bool | False | POM.hs:659-668 | | TestShelleyHardForkAtEpoch | int | unset | POM.hs:670 | | TestShelleyHardForkAtVersion | int | unset | POM.hs:671 | | TestAllegraHardForkAtEpoch/Version | int | unset | POM.hs:673-674 | | TestMaryHardForkAtEpoch/Version | int | unset | POM.hs:676-677 | | TestAlonzoHardForkAtEpoch/Version | int | unset | POM.hs:679-680 | | TestBabbageHardForkAtEpoch/Version | int | unset | POM.hs:682-683 | | TestConwayHardForkAtEpoch/Version | int | unset | POM.hs:685-686 | | TestDijkstraHardForkAtEpoch/Version | int | unset; only read if ExperimentalHardForksEnabled | POM.hs:688-690 | | CheckpointsFile | string (path) | unset (no checkpoints) | POM.hs:718 | | CheckpointsFileHash | hex string | unset | POM.hs:719 | | MempoolCapacityBytesOverride | int \\| \"NoOverride\" | unset (2-block default, consensus-side) | POM.hs:475-487 | | SnapshotInterval (top-level, deprecated) | int (slots) | see LedgerDB.Snapshots.SnapshotInterval | POM.hs:494-497 | | NumOfDiskSnapshots (top-level, deprecated) | int | see LedgerDB.Snapshots.NumOfDiskSnapshots | POM.hs:498 | | LedgerDB.QueryBatchSize | int | DefaultQueryBatchSize | POM.hs:544 | | LedgerDB.Backend | \"V2InMemory\" \\| \"V2LSM\" | \"V2InMemory\" | POM.hs:545-552 | | LedgerDB.LSMDatabasePath/LSMExportPath | string (path) | unset | POM.hs:549-550 | | LedgerDB.Snapshots | \"Mithril\" \\| object | flat/legacy fields (CFG-11) | POM.hs:565-581 | | LedgerDB.Snapshots.SnapshotInterval | int (slots) | 40 × securityParam (dynamic, CFG-11) | Snapshots.hs:639-676 | | LedgerDB.Snapshots.NumOfDiskSnapshots | int | 2 | Snapshots.hs:675 | | LedgerDB.Snapshots.SlotOffset | int (slots) | 0 | Snapshots.hs:671 | | LedgerDB.Snapshots.RateLimit | int (seconds) | 600 (10 min) | Snapshots.hs:672 | | LedgerDB.Snapshots.MinDelay/MaxDelay | int (seconds) | 300/600 (must set both or neither) | POM.hs:526-535 | | ProtocolIdleTimeout | seconds (DiffTime) | 5 | POM.hs:751, DiffConfig defaultProtocolIdleTimeout=5 | | TimeWaitTimeout | seconds (DiffTime) | 60 | POM.hs:753, DiffConfig defaultTimeWaitTimeout=60 | | EgressPollInterval | seconds (DiffTime) | 0 | POM.hs:755, DiffConfig defaultEgressPollInterval=0 | | ChainSyncIdleTimeout | seconds | NoTimeoutOverride → consensus default 3373s | POM.hs:398, 759, 883-887 | | MempoolTimeoutSoft | seconds | 1.0 (all-or-nothing with the other two, CFG-14) | POM.hs:889-897 | | MempoolTimeoutHard | seconds | 1.5 | POM.hs:889-897 | | MempoolTimeoutCapacity | seconds | 5.0 | POM.hs:889-897 | | AcceptedConnectionsLimit | object {hardLimit,softLimit,delay} | hard 512/soft 384/delay 5s | POM.hs:757, DiffConfig:76-81 | | TargetNumberOfRootPeers | int | 100 (BP) / 60 (relay) (CFG-17) | POM.hs:378, 817-823 | | TargetNumberOfKnownPeers | int | 100 (BP) / 150 (relay) | POM.hs:379 | | TargetNumberOfEstablishedPeers | int | 30 | POM.hs:380 | | TargetNumberOfActivePeers | int | 20 | POM.hs:381 | | TargetNumberOfKnownBigLedgerPeers | int | 15 | POM.hs:382 | | TargetNumberOfEstablishedBigLedgerPeers | int | 10 | POM.hs:383 | | TargetNumberOfActiveBigLedgerPeers | int | 5 | POM.hs:384 | | SyncTargetNumberOfRootPeers | int | 0 | POM.hs:385, 774 | | SyncTargetNumberOfKnownPeers | int | 150 | POM.hs:386, 775 | | SyncTargetNumberOfEstablishedPeers | int | 10 | POM.hs:387, 776 | | SyncTargetNumberOfActivePeers | int | 5 | POM.hs:388, 777 | | SyncTargetNumberOfKnownBigLedgerPeers | int | 100 | POM.hs:389, 778 | | SyncTargetNumberOfEstablishedBigLedgerPeers | int | 40 | POM.hs:390, 779 | | SyncTargetNumberOfActiveBigLedgerPeers | int | 30 | POM.hs:391, 780 | | MinBigLedgerPeersForTrustedState | int | 5 | POM.hs:394, 783 | | ConsensusMode | \"Genesis\" \\| \"Praos\" | PraosMode (CFG-16) | POM.hs:396, 785 | | PeerSharing | bool (bare, not enum string) | role-dependent (CFG-15) | POM.hs:405, 899-905 | | LowLevelGenesisOptions | object (GenesisConfigFlags) | required only in GenesisMode (CFG-16) | POM.hs:408, 789, 907-913 | | ResponderCoreAffinityPolicy / ForkPolicy (deprecated alias) | \"NoResponderCoreAffinity\" \\| \"ResponderCoreAffinity\" | NoResponderCoreAffinity | POM.hs:410-413, 791 | | EnableRpc | bool | unset | POM.hs:417 | | RpcSocketPath | string (path) | unset | POM.hs:418 | | TxSubmissionLogicVersion | \"TxSubmissionLogicV1\" \\| \"TxSubmissionLogicV2\" | TxSubmissionLogicV1 (CFG-21) | POM.hs:421, 794 | | TxSubmissionInitDelay | seconds | consensus default (defaultTxSubmissionInitDelay) | POM.hs:422-425, 795 | | StartAsNonProducingNode | bool | False | POM.hs:325, 738 | | TraceOptionMetricsPrefix | string | \"cardano.node.metrics.\" (CFG-48) | DefaultTraceConfig.hs:14 | | TraceOptionResourceFrequency | int (ms) | trace-dispatcher default | mainnet-config.yaml:132 | | TraceOptionForwarder | object | trace-dispatcher default | mainnet-config.yaml:145-148 | | TraceOptions | object (per-namespace tracer config) | defaultCardanoConfig (DefaultTraceConfig.hs) | DefaultTraceConfig.hs:12-68 | Note: TraceOption*/TraceOptions are not parsed by PartialNodeConfiguration's FromJSON instance at all — they are parsed independently, from the same YAML/JSON file, by Cardano.Logging's own TraceConfig decoder (outside this repo's scope). Aeson tolerates the same file being decoded twice by two different partial records, each ignoring keys it doesn't recognize, which is how these two independently-defined config surfaces coexist in one file.",
       "status": "SPEC_ONLY"
     }
   ]

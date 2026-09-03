@@ -1,0 +1,93 @@
+{
+  "id": "PRA-10",
+  "title": "Praos domain separation is a single ASCII byte prefix, \"L\" (0x4C) / \"N\" (0x4E)",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "Praos only. TPraos has no domain tags — see PRA-11."
+  },
+  "relatedFindings": [
+    "PRA-07",
+    "PRA-08",
+    "PRA-11"
+  ],
+  "groundTruth": {
+    "method": "computed-locally",
+    "command": "python3 conformance/tools/blake2b.py --raw 256 4c000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f ; python3 conformance/tools/blake2b.py --raw 256 4e000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "verifiedAt": "2026-09-03",
+    "source": "cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/Praos/VRF.hs:100-134 (hashVRF, vrfLeaderValue, vrfNonceValue)",
+    "note": "Blake2b-256 over stated bytes. The nonce value needs two invocations of blake2b.py: hash the tagged string, then hash the resulting 32 bytes."
+  },
+  "layout": {
+    "leader": {
+      "offset0": "the single byte 0x4c ('L')",
+      "offset1": "the 64 raw bytes of getOutputVRFBytes (certifiedOutput cert)",
+      "totalLength": 65
+    },
+    "nonce": {
+      "offset0": "the single byte 0x4e ('N')",
+      "offset1": "the same 64 raw bytes",
+      "totalLength": 65
+    },
+    "notIncluded": "the 80-byte VRF proof; any CBOR framing; any length prefix"
+  },
+  "cases": [
+    {
+      "name": "leader-value-is-one-hash-of-L-plus-output",
+      "given": {
+        "tagHex": "4c",
+        "tagAscii": "L",
+        "vrfOutput64Hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+        "preimageLength": 65
+      },
+      "expect": {
+        "hash": "5ac759eb0e7c23c36ce750660cfef3fc461f3d973202b094b7e45d435adc30ab",
+        "asNatural": "41060379530922644769937137305613421138016001788085101095142105769850366079147",
+        "hashCount": 1
+      },
+      "discriminates": "One byte of tag, one hash. A UTF-8 or length-prefixed tag (0x41 0x4c for a CBOR text string \"L\", say) changes the digest; so does hashing the whole CertifiedVRF (output plus proof) instead of just the output."
+    },
+    {
+      "name": "nonce-value-is-two-hashes-of-N-plus-output",
+      "given": {
+        "tagHex": "4e",
+        "tagAscii": "N",
+        "vrfOutput64Hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+        "preimageLength": 65
+      },
+      "expect": {
+        "firstHash": "b1b5e04a37194304fe4c9b17730fc9c66eba188ceda47a566fe41c6515ac47c0",
+        "secondHashPreimage": "b1b5e04a37194304fe4c9b17730fc9c66eba188ceda47a566fe41c6515ac47c0",
+        "vrfNonceValue": "b19e65495ab5916dcb696eef8173ebe40aec344a1a4f627d64c8fd0738399248",
+        "hashCount": 2
+      },
+      "discriminates": "The double hash. 'Range extension' naturally reads as one hash, and the source comment flags the second one as deliberate. Stopping after the first gives b1b5e04a..., which is a perfectly plausible-looking nonce that diverges the epoch nonce a few epochs later — long after the block that caused it is buried."
+    },
+    {
+      "name": "the-two-tags-must-not-be-interchanged",
+      "given": {
+        "vrfOutput64Hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"
+      },
+      "expect": {
+        "L_hash": "5ac759eb0e7c23c36ce750660cfef3fc461f3d973202b094b7e45d435adc30ab",
+        "N_hash": "b1b5e04a37194304fe4c9b17730fc9c66eba188ceda47a566fe41c6515ac47c0",
+        "areDifferent": true
+      },
+      "discriminates": "States both digests over the same output so a runner can assert the domain separation actually separates. An implementation with a single untagged hash produces the TPraos value 10d8e6d5... for both (PRA-11), which is neither of these."
+    }
+  ],
+  "status": "VERIFIED"
+}

@@ -1,0 +1,77 @@
+{
+  "id": "PRA-13",
+  "title": "seedEta / seedL constants and their derivation mkNonceFromNumber",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    "note": "TPraos only — Praos has no universal seed constants. mkNonceFromNumber itself is also used to seed initial UPDN/TICKN state in test fixtures."
+  },
+  "relatedFindings": [
+    "PRA-08",
+    "PRA-09",
+    "PRA-43"
+  ],
+  "groundTruth": {
+    "method": "computed-locally",
+    "command": "python3 conformance/tools/blake2b.py --raw 256 0000000000000000 ; python3 conformance/tools/blake2b.py --raw 256 0000000000000001",
+    "verifiedAt": "2026-09-03",
+    "source": "cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:404-408; cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:622-626",
+    "note": "Cross-validated: the seedL value below appears verbatim inside the committed golden ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/disk/ChainDepState_Shelley (and _Babbage, _Conway), whose fixture uses mkNonceFromNumber 1 as its initial nonce. Confirmed by decoding that golden."
+  },
+  "layout": {
+    "preimage": "putWord64be n — exactly 8 bytes, unsigned big-endian, then blake2b256"
+  },
+  "cases": [
+    {
+      "name": "seedEta-is-mkNonceFromNumber-0",
+      "given": {
+        "n": 0,
+        "preimageHex": "0000000000000000",
+        "preimageLength": 8
+      },
+      "expect": {
+        "hash": "81e47a19e6b29b0a65b9591762ce5143ed30d0261e5d24a3201752506b20f15c"
+      },
+      "discriminates": "Pins the encoding of the number. Hashing the ASCII '0' gives 0fd923ca5e7218c4ba3c3801c26a617ecdbfdaebb9c76ce2eca166e7855efbb8; hashing a minimal one-byte 0x00 gives 03170a2e7597b7b7e3d84c05391d139a62b157e78786d8c082f29dcf4c111314; a CBOR uint 0x00 gives the same wrong value. Any of them makes every Shelley-Alonzo VRF proof fail, so a from-genesis sync stops at the first Shelley block."
+    },
+    {
+      "name": "seedL-is-mkNonceFromNumber-1",
+      "given": {
+        "n": 1,
+        "preimageHex": "0000000000000001",
+        "preimageLength": 8
+      },
+      "expect": {
+        "hash": "12dd0a6a7d0e222a97926da03adb5a7768d31cc7c5c2bd6828e14a7d25fa3a60",
+        "alsoAppearsIn": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/disk/ChainDepState_Shelley as 8201 5820 12dd0a6a...3a60"
+      },
+      "discriminates": "The eight-byte encoding again, and the one value in this finding that is independently corroborated by a committed golden. A minimal-length integer encoding (single byte 0x01) gives ee155ace9c40292074cb6aff8c9ccdd273c81648ff1149ef36bcea6ebb8a3e25."
+    },
+    {
+      "name": "the-two-constants-are-not-interchangeable",
+      "given": {
+        "note": "seedEta feeds the nonce VRF check, seedL the leader VRF check (PRA-08)"
+      },
+      "expect": {
+        "seedEta": "81e47a19e6b29b0a65b9591762ce5143ed30d0261e5d24a3201752506b20f15c",
+        "seedL": "12dd0a6a7d0e222a97926da03adb5a7768d31cc7c5c2bd6828e14a7d25fa3a60"
+      },
+      "discriminates": "Both stated together so a runner can assert they are used the right way round. Swapping them makes both mkSeed results wrong and both proofs fail, with the misleading error VRFKeyBadNonce (the first check in order)."
+    }
+  ],
+  "status": "VERIFIED"
+}

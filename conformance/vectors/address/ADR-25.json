@@ -1,0 +1,100 @@
+{
+  "id": "ADR-25",
+  "title": "TxId = Blake2b-256 of the EXACT wire bytes of the TxBody, taken from the cached annotator slice — not a canonical re-encoding",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "note": "Shelley onward. Byron has its own TxId — also a plain Blake2b-256 over the transaction's original CBOR bytes, with no SHA3 step — and the two hash spaces are byte-identical, which is what makes the Byron-to-Shelley translation a pure reinterpretation (ADR-31)."
+  },
+  "crossReference": {
+    "primary": "conformance/vectors/cbor/CBOR-06.json, case `transaction-id-is-blake2b-256-over-the-body-bytes-as-received` — the same golden, the same body span [1, 5911), the same digest. That vector owns the value; this one owns the RULE and the caveats. Do not duplicate the computation in two runners; assert it once and let this vector's cases 2-4 add the discriminating negatives.",
+    "corroboration": "conformance/vectors/cbor/CBOR-21.json — the method is confirmed against real mainnet chain data: in cardano-ledger/eras/alonzo/test-suite/golden/hex-block-node-issue-4228.cbor, transaction 1 spends an output of transaction 0 of the same block, and Blake2b-256 over transaction 0's received body span [1010, 1442) reproduces exactly the 32 bytes in transaction 1's input set (5fde6536f622b0be2f911250d313d6b03d76c204c7ca7372a30f30b7b0795c97).",
+    "javaTrap": "JAVA-TRAPS entry 6 — bytes as received, not bytes as re-encoded."
+  },
+  "behaviour": {
+    "chain": "txIdTxBody = TxId . hashAnnotated (Core.hs:667) -> hashAnnotated uses originalBytes on the MemoBytes-backed TxBody -> mbBytes, populated at decode time by decodeMemoized: `Annotated rawType lazyBytes <- decodeAnnotated rawTypeDecoder; pure $! mkMemoBytesForce rawType lazyBytes` (MemoBytes/Internal.hs:302-304), where lazyBytes is the exact consumed byte range captured by withSlice (MemoBytes/Internal.hs:172-177).",
+    "noPrefix": "makeHashWithExplicitProxys prepends nothing — no tag byte, no domain separator, no era marker (Hashes.hs:341-352). See ADR-24.",
+    "hashSize": "32 bytes. TxId is a SafeHash over HASH = Blake2b_256 (Hashes.hs:119, TxIn.hs:64). Using ADDRHASH (28 bytes, the key/script-hash width) here produces a plausible-looking wrong answer.",
+    "twoByteStores": "ADR-09 says a pointer address's bytes are replaced by a canonical re-serialisation. That happens in the CompactAddr the TxOut stores — a separate value. The TxBody's MemoBytes slice keeps the transmitted bytes untouched, so overlong pointer varints and pre-Babbage trailing junk are all INSIDE the TxId preimage. Model the two stores separately."
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": "cardano-ledger/eras/conway/impl/golden/tx.cbor — a committed Conway transaction, 6947 bytes, produced by cborAnnGoldenSpec … (eraProtVerLow @era) (exampleTx @era) at libs/cardano-ledger-core/testlib/Test/Cardano/Ledger/Era.hs:164-168",
+    "command": "python3 -c \"import hashlib;d=open('../cardano-ledger/eras/conway/impl/golden/tx.cbor','rb').read();print(len(d), d[:8].hex());print(hashlib.blake2b(d[1:5911],digest_size=32).hexdigest())\"",
+    "verifiedAt": "2026-09-03",
+    "note": "Recomputed here, independently of CBOR-06 and of the address review, and the three agree. The digest is plain unkeyed Blake2b-256 over a stated byte span, so it needs no Haskell toolchain. See statusNote-equivalent warning in case 4: the repository states NO recorded id for this transaction, so the value holds by DEFINITION (Core.hs:667 plus MemoBytes/Internal.hs:302-304); the definition itself is corroborated against real mainnet data by CBOR-21."
+  },
+  "cases": [
+    {
+      "name": "the-hash-covers-exactly-the-body-span",
+      "given": {
+        "file": "cardano-ledger/eras/conway/impl/golden/tx.cbor",
+        "fileLength": 6947,
+        "outerShape": "definite-length array of 4, head byte 0x84 at offset 0",
+        "txBodyByteSpan": { "offset": 1, "length": 5910 },
+        "firstBytes": "b400d90102818258",
+        "lastBytes": "0220161a000f4240",
+        "algorithm": "blake2b-256, unkeyed, no prefix"
+      },
+      "expect": {
+        "txId": "b5380ee4e37f4a0099113855696b2c4f883a9cf66325b8b0e1df9487c965bd65",
+        "digestLength": 32,
+        "preimageLength": 5910
+      },
+      "discriminates": "Pins both edges of the span. Including the outer 0x84 array header, or hashing the whole 6947-byte file, or stopping at the wrong offset, all give a different id. This is the reference value; assert it once, in CBOR-06's runner."
+    },
+    {
+      "name": "the-preimage-carries-no-prefix-and-no-domain-separator",
+      "given": {
+        "sameSpan": { "offset": 1, "length": 5910 },
+        "variants": [
+          "hash(0x00 || body) — a one-byte domain tag, the natural cryptographic-hygiene addition",
+          "hash(cbor_bytes_header(5910) || body) — hashing the body re-wrapped as a CBOR bytestring",
+          "hash(body) with digest_size 28 — the ADDRHASH width"
+        ]
+      },
+      "expect": {
+        "correct": "b5380ee4e37f4a0099113855696b2c4f883a9cf66325b8b0e1df9487c965bd65",
+        "everyVariantDiffers": true,
+        "rule": "originalBytes is fed to hashWith directly; nothing is prepended, appended or re-wrapped (Hashes.hs:341-352)"
+      },
+      "discriminates": "A reimplementer with a cryptography background will expect a domain-separation tag, because prepending one is standard practice. Cardano does not, anywhere in the SafeHash family. This case also catches the 28-versus-32 byte mistake, which produces a well-formed hash of the right preimage and the wrong width."
+    },
+    {
+      "name": "two-encodings-of-the-same-logical-body-have-different-ids",
+      "given": {
+        "scenario": "take any TxBody that decodes successfully, and re-encode it the way your own encoder would",
+        "examples": [
+          "a definite-length map where the wire used indefinite length, or the reverse",
+          "TxBody field keys emitted in ascending order rather than in the encoder's program order (CBOR-06)",
+          "a set encoded as a bare array rather than tag 258 wrapping a definite array",
+          "an integer encoded non-minimally on the wire"
+        ]
+      },
+      "expect": {
+        "rule": "the id is over the bytes that arrived, so the re-encoded body has a DIFFERENT id whenever the wire form was not byte-identical to what the local encoder produces",
+        "requiredDesign": "retain the original byte span alongside the decoded structure and hash the span",
+        "notExpected": "an implementation that computes the id by re-serialising its parsed model"
+      },
+      "discriminates": "The parse-into-a-model, re-encode-from-the-model pipeline is the natural Java design and is wrong here. It happens to give the right answer for every transaction whose wire encoding matches the local encoder byte-for-byte, which on a modern mempool is nearly all of them — so the bug appears only during historical replay or on hand-crafted transactions, and then it breaks input resolution for everything downstream."
+    },
+    {
+      "name": "this-golden-must-not-be-used-as-a-signature-vector",
+      "given": {
+        "file": "cardano-ledger/eras/conway/impl/golden/tx.cbor",
+        "witnesses": "two vkey witnesses in the witness set, keys 8a88e3dd… and 3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29 (the latter is the public key of the all-zero Ed25519 seed, see ADR-56); the second appears at file offset 6021, preceded by the CBOR header 5820, and its 64-byte signature follows at offset 6055 preceded by 5840"
+      },
+      "expect": {
+        "txId": "b5380ee4e37f4a0099113855696b2c4f883a9cf66325b8b0e1df9487c965bd65",
+        "signaturesVerifyOverThisBody": false,
+        "reason": "exampleShelleyBasedTx signs the BASE body (eras/shelley/impl/testlib/Test/Cardano/Ledger/Shelley/Examples.hs:374) and exampleConwayTx then mutates it (eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Examples.hs:116-121, e.g. feeTxBodyL .~ Coin 3), so the witnesses are over a superseded body",
+        "usableAs": "a serialisation and transaction-id vector only",
+        "noRecordedIdExists": "no test in cardano-ledger asserts an id for this file; the value above holds by definition and is corroborated by CBOR-21 against real chain data"
+      },
+      "discriminates": "A conformance suite that wires this golden into an Ed25519 witness test will see both signatures fail and will 'fix' its verifier until they pass — building a broken verifier to satisfy a broken expectation. The witness shapes here are still good evidence for the 32-byte key and 64-byte signature widths (ADR-34); the signatures themselves are not."
+    }
+  ],
+  "status": "VERIFIED"
+}

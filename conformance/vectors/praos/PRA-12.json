@@ -1,0 +1,98 @@
+{
+  "id": "PRA-12",
+  "title": "The nonce combine operator is blake2b256(a || b) with NeutralNonce as a two-sided identity, left-associative",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos and Praos"
+  },
+  "relatedFindings": [
+    "PRA-15",
+    "PRA-16",
+    "PRA-18",
+    "PRA-19",
+    "PRA-26"
+  ],
+  "groundTruth": {
+    "method": "computed-locally",
+    "command": "python3 conformance/tools/blake2b.py --raw 256 8928aae63c84d87ea098564d1e03ad813f107add474e56aedd286349c0c03ea46e5c1f45cbaf19f94230ba3501c378a5335af71a331b5b5aed62792332288dc3",
+    "verifiedAt": "2026-09-03",
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:606-610"
+  },
+  "layout": {
+    "preimage": "hashToBytes a (32 bytes) || hashToBytes b (32 bytes) = 64 bytes, bare concatenation",
+    "identities": [
+      "x <> NeutralNonce = x (returns x unchanged, no hashing)",
+      "NeutralNonce <> x = x",
+      "NeutralNonce <> NeutralNonce = NeutralNonce"
+    ],
+    "fixity": "no fixity declaration, so Haskell's default infixl 9 applies: a <> b <> c means (a <> b) <> c"
+  },
+  "cases": [
+    {
+      "name": "combine-two-nonces",
+      "given": {
+        "a": "8928aae63c84d87ea098564d1e03ad813f107add474e56aedd286349c0c03ea4",
+        "b": "6e5c1f45cbaf19f94230ba3501c378a5335af71a331b5b5aed62792332288dc3",
+        "preimageHex": "8928aae63c84d87ea098564d1e03ad813f107add474e56aedd286349c0c03ea46e5c1f45cbaf19f94230ba3501c378a5335af71a331b5b5aed62792332288dc3",
+        "preimageLength": 64
+      },
+      "expect": {
+        "result": "43145816c4f1efa1c8bda6dc342028e63cec088c591dfebac0ef70b4825b3c71"
+      },
+      "discriminates": "Rules out the two obvious alternatives: XOR of the two nonces gives e774b5a3f72bc187e2a8ec781fc0d5240c4a8dc774550df4304a1a6af2e8b367, and hashing a 2-element CBOR array gives something else again. Both would still produce a 32-byte nonce and a chain that validates until the first epoch boundary."
+    },
+    {
+      "name": "the-operator-is-not-commutative",
+      "given": {
+        "a": "8928aae63c84d87ea098564d1e03ad813f107add474e56aedd286349c0c03ea4",
+        "b": "6e5c1f45cbaf19f94230ba3501c378a5335af71a331b5b5aed62792332288dc3"
+      },
+      "expect": {
+        "aThenB": "43145816c4f1efa1c8bda6dc342028e63cec088c591dfebac0ef70b4825b3c71",
+        "bThenA": "e4a89351b8233cf105a5b3219c78503c858a1783fcd5ee0f0fb217d79becf323"
+      },
+      "discriminates": "Argument order is load-bearing everywhere the operator is used: etaV <> eta in the evolving nonce, candidate <> lastEpochBlock in the Praos epoch nonce, and the three-way TPraos combine. Both digests are stated so a runner can assert the wrong one is not produced."
+    },
+    {
+      "name": "neutral-is-an-identity-not-thirty-two-zero-bytes",
+      "given": {
+        "a": "8928aae63c84d87ea098564d1e03ad813f107add474e56aedd286349c0c03ea4",
+        "b": "NeutralNonce"
+      },
+      "expect": {
+        "aCombineNeutral": "8928aae63c84d87ea098564d1e03ad813f107add474e56aedd286349c0c03ea4",
+        "neutralCombineA": "8928aae63c84d87ea098564d1e03ad813f107add474e56aedd286349c0c03ea4",
+        "neutralCombineNeutral": "NeutralNonce",
+        "zeroBytesTrap": "blake2b256(8928aae63c84d87ea098564d1e03ad813f107add474e56aedd286349c0c03ea4 || 0000...00) is NOT the answer; no hash is computed at all"
+      },
+      "discriminates": "Treating NeutralNonce as 32 zero bytes and hashing changes the epoch nonce of every chain whose extraEntropy or prevHashNonce is neutral — which on mainnet is every epoch (extraEntropy is NeutralNonce in mainnet-shelley-genesis.json) and on a fresh chain is the first two epochs."
+    },
+    {
+      "name": "three-way-combine-is-left-associative",
+      "given": {
+        "a": "8928aae63c84d87ea098564d1e03ad813f107add474e56aedd286349c0c03ea4",
+        "b": "6e5c1f45cbaf19f94230ba3501c378a5335af71a331b5b5aed62792332288dc3",
+        "c": "ed5402299a6208014e0f5f25ae6ca3badddc95db67dce164cb8aa086bd48978a",
+        "cNote": "c = blake2b256(0x63), i.e. of the single ASCII byte 'c'"
+      },
+      "expect": {
+        "leftAssociative_aTHENbTHENc": "350bf288b7179755b0d6f6e91f8e6fa5b2ac2d8bcf6d0b3882b81a2d3171bc8c",
+        "rightAssociativeTrap": "1a51916a5ee8085a21f7ccb8cc9c996a16823f962da0e78ec273013494b871e5",
+        "correct": "leftAssociative_aTHENbTHENc"
+      },
+      "discriminates": "The TPraos epoch nonce is etaC <> etaH <> extraEntropy (PRA-19). With no fixity declaration the default infixl 9 makes it ((etaC <> etaH) <> extraEntropy). Right-associating it produces the second digest. This is invisible while extraEntropy is neutral and becomes a hard fork the epoch a governance update sets it."
+    }
+  ],
+  "status": "VERIFIED"
+}

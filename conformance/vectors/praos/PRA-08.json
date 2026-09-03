@@ -1,0 +1,107 @@
+{
+  "id": "PRA-08",
+  "title": "TPraos evaluates the VRF twice with two different seeds; Praos evaluates it once",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "TPraos (Shelley-Alonzo) versus Praos (Babbage+)"
+  },
+  "relatedFindings": [
+    "PRA-09",
+    "PRA-10",
+    "PRA-11",
+    "PRA-13",
+    "PRA-28",
+    "PRA-46",
+    "PRA-47"
+  ],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Overlay.hs:172-188 (vrfChecks); ouroboros-consensus/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos.hs:584-600 (validateVRFSignature). Header shapes cross-checked against the committed goldens ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/Header_Shelley (15-element body, two vrf_certs) and /Header_Babbage (10-element body, one vrf_result).",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "tpraos-verifies-two-proofs-against-two-seeds",
+      "given": {
+        "protocol": "TPraos",
+        "headerFields": {
+          "bheaderEta": "vrf_cert at body index 5",
+          "bheaderL": "vrf_cert at body index 6"
+        },
+        "slot": 42,
+        "eta0": "Nonce 1e39d102e52bfe9a37ef5e415f5da5f40c83465aa4c7d013f43c95f79f2f969f"
+      },
+      "expect": {
+        "checks": [
+          "verifyCertified vrfK (mkSeed seedEta slot eta0) bheaderEta, else VRFKeyBadNonce",
+          "verifyCertified vrfK (mkSeed seedL   slot eta0) bheaderL,   else VRFKeyBadLeaderValue"
+        ],
+        "seedEtaBytes": "052b3011c948e6c32c7c5a42dd9ca427da79ca08394c70ba58e1c80162de233c",
+        "seedLBytes": "9612406252f45fe3de576ef58589af135f9a06e9e2d3e9715017d02c2c04e800",
+        "leaderCheckUses": "certifiedOutput bheaderL",
+        "nonceContributionUses": "certifiedOutput bheaderEta"
+      },
+      "discriminates": "The two seeds are different and the two outputs have different jobs. Swapping them still verifies both proofs (each is checked against its own seed) but computes the leader value from the nonce VRF and the epoch nonce from the leader VRF — a divergence that only surfaces at the next epoch boundary."
+    },
+    {
+      "name": "praos-verifies-one-proof-and-derives-both-values",
+      "given": {
+        "protocol": "Praos",
+        "headerFields": {
+          "hbVrfRes": "vrf_result at body index 5"
+        },
+        "slot": 42,
+        "eta0": "Nonce 1e39d102e52bfe9a37ef5e415f5da5f40c83465aa4c7d013f43c95f79f2f969f"
+      },
+      "expect": {
+        "checks": [
+          "verifyCertified vrfK (mkInputVRF slot eta0) hbVrfRes"
+        ],
+        "inputVrfBytes": "84cf4a082ffa7dc949c50355bf52f56437491a2e2711541978f69a5109fed260",
+        "leaderValueFrom": "blake2b256(\"L\" || certifiedOutput) — PRA-10",
+        "nonceValueFrom": "blake2b256(blake2b256(\"N\" || certifiedOutput)) — PRA-10",
+        "note": "mkInputVRF has no seedEta/seedL XOR step; it is the inner hash on its own"
+      },
+      "discriminates": "The two schemes do not share a seed derivation. An implementation that XORs seedEta into the Praos VRF input (by analogy with mkSeed) fails every Babbage+ proof; one that omits the XOR in TPraos fails every Shelley-Alonzo proof."
+    },
+    {
+      "name": "header-shape-follows-the-protocol",
+      "given": {
+        "goldens": [
+          "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/Header_Shelley",
+          "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/Header_Babbage"
+        ]
+      },
+      "expect": {
+        "Header_Shelley": "body is a 15-element array carrying two vrf_certs (indices 5 and 6)",
+        "Header_Babbage": "body is a 10-element array carrying one vrf_result (index 5)"
+      },
+      "discriminates": "A single decoder for both families mis-parses every field after index 5 in one of them. Verified by decoding both committed goldens."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The header shapes are confirmed byte for byte against the committed goldens and the seed/input bytes are confirmed by PRA-09 and PRA-13, both of which are VERIFIED. What is read off the source and not executed is the pairing (which proof is checked against which seed, and which output feeds which consumer). Confirm by running vrfChecks on a Shelley header with bheaderEta and bheaderL swapped and checking that it fails with VRFKeyBadNonce."
+}

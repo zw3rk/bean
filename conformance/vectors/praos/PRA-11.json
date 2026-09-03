@@ -1,0 +1,64 @@
+{
+  "id": "PRA-11",
+  "title": "TPraos nonce contribution is blake2b256(rawVRFOutput) with no tag",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      6
+    ]
+  },
+  "relatedFindings": [
+    "PRA-08",
+    "PRA-10",
+    "PRA-13",
+    "PRA-15"
+  ],
+  "groundTruth": {
+    "method": "computed-locally",
+    "command": "python3 conformance/tools/blake2b.py --raw 256 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "verifiedAt": "2026-09-03",
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:615-618 (mkNonceFromOutputVRF), used at cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:465 (bnonce)"
+  },
+  "cases": [
+    {
+      "name": "untagged-single-hash-of-the-64-byte-output",
+      "given": {
+        "protocol": "TPraos",
+        "vrfOutput64Hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+        "preimageLength": 64,
+        "source": "certifiedOutput (bheaderEta bhb) — the NONCE vrf cert, body index 5"
+      },
+      "expect": {
+        "nonce": "10d8e6d534b00939843fe9dcc4dae48cdf008f6b8b2b82b156f5404d874887f5",
+        "hashCount": 1
+      },
+      "discriminates": "No tag, no second hash. Contrast the three other values derivable from the same 64 bytes: Praos leader 5ac759eb..., Praos nonce first hash b1b5e04a..., Praos nonce value b19e6549... (PRA-10). All four are 32 bytes and all four look equally plausible in a debugger."
+    },
+    {
+      "name": "it-comes-from-the-nonce-vrf-not-the-leader-vrf",
+      "given": {
+        "protocol": "TPraos",
+        "headerBodyIndex5": "bheaderEta (nonce vrf_cert)",
+        "headerBodyIndex6": "bheaderL (leader vrf_cert)"
+      },
+      "expect": {
+        "bnonce": "mkNonceFromOutputVRF (certifiedOutput (bheaderEta bhb))",
+        "leaderCheckInput": "certifiedOutput (bheaderL bhb)"
+      },
+      "discriminates": "TPraos is the only protocol with two outputs to choose between (PRA-08). Taking the leader output here still produces a well-formed nonce and a chain that validates every header — until the epoch boundary, where the epoch nonce differs and the fork is permanent."
+    }
+  ],
+  "status": "VERIFIED"
+}

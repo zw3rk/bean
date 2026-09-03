@@ -1,0 +1,106 @@
+{
+  "id": "PRA-09",
+  "title": "mkSeed / mkInputVRF byte preimage — and NeutralNonce contributes nothing",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "mkSeed in TPraos (Shelley-Alonzo), mkInputVRF in Praos (Babbage+). Identical inner preimage; only TPraos applies the trailing XOR."
+  },
+  "relatedFindings": [
+    "PRA-08",
+    "PRA-12",
+    "PRA-13",
+    "PRA-18"
+  ],
+  "groundTruth": {
+    "method": "computed-locally",
+    "command": "python3 conformance/tools/blake2b.py --raw 256 000000000000002a1e39d102e52bfe9a37ef5e415f5da5f40c83465aa4c7d013f43c95f79f2f969f",
+    "verifiedAt": "2026-09-03",
+    "source": "cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:418-424 (mkSeed); cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/Praos/VRF.hs:69-76 (mkInputVRF)",
+    "note": "Blake2b-256 over an explicitly stated byte string, plus a bytewise XOR with the PRA-13 constants. Reproducible with tools/blake2b.py and 32 bytes of XOR."
+  },
+  "layout": {
+    "field0": {
+      "name": "slotNo",
+      "offset": 0,
+      "length": 8,
+      "encoding": "unsigned big-endian Word64 (BS.word64BE), NOT CBOR"
+    },
+    "field1": {
+      "name": "eta0 hash",
+      "offset": 8,
+      "length": 32,
+      "encoding": "the 32 raw bytes of the Nonce's Blake2b-256 hash; ABSENT ENTIRELY when eta0 is NeutralNonce"
+    },
+    "totalLength": "40 bytes with a real nonce, 8 bytes with NeutralNonce",
+    "then": "inner = blake2b256(preimage)",
+    "mkInputVRF": "inner (32 bytes). Its SignableRepresentation is those raw 32 bytes.",
+    "mkSeed": "uc_hash XOR inner, bytewise over 32 bytes; the XOR step is skipped when uc is NeutralNonce. SignableRepresentation is the raw 32 bytes of the result.",
+    "bufferHint": "runByteBuilder (8 + 32) is a buffer size hint only (cardano-ledger-binary Encoding.hs:103); it does not pad."
+  },
+  "cases": [
+    {
+      "name": "mkInputVRF-slot-42-with-a-real-nonce",
+      "given": {
+        "slot": 42,
+        "eta0": "Nonce 1e39d102e52bfe9a37ef5e415f5da5f40c83465aa4c7d013f43c95f79f2f969f",
+        "preimageHex": "000000000000002a1e39d102e52bfe9a37ef5e415f5da5f40c83465aa4c7d013f43c95f79f2f969f",
+        "preimageLength": 40
+      },
+      "expect": {
+        "hash": "84cf4a082ffa7dc949c50355bf52f56437491a2e2711541978f69a5109fed260",
+        "signableRepresentation": "the 32 raw hash bytes, not CBOR"
+      },
+      "discriminates": "Pins the slot encoding. A little-endian slot gives a completely different digest; so does CBOR-encoding the slot as 0x18 0x2a (two bytes) instead of eight big-endian bytes. Both are silent: the VRF proof simply fails to verify and every block is rejected."
+    },
+    {
+      "name": "mkSeed-seedEta-is-the-xor-not-a-second-hash",
+      "given": {
+        "universalConstant": "seedEta = 81e47a19e6b29b0a65b9591762ce5143ed30d0261e5d24a3201752506b20f15c",
+        "innerHash": "84cf4a082ffa7dc949c50355bf52f56437491a2e2711541978f69a5109fed260"
+      },
+      "expect": {
+        "seed": "052b3011c948e6c32c7c5a42dd9ca427da79ca08394c70ba58e1c80162de233c",
+        "operation": "bytewise XOR of the two 32-byte strings"
+      },
+      "discriminates": "The universal constant is XOR-ed into the digest; it is not concatenated and re-hashed, and it is not prepended to the preimage. An implementation that hashes (seedEta || inner) produces a valid-looking 32-byte seed that fails every proof."
+    },
+    {
+      "name": "mkSeed-seedL",
+      "given": {
+        "universalConstant": "seedL = 12dd0a6a7d0e222a97926da03adb5a7768d31cc7c5c2bd6828e14a7d25fa3a60",
+        "innerHash": "84cf4a082ffa7dc949c50355bf52f56437491a2e2711541978f69a5109fed260"
+      },
+      "expect": {
+        "seed": "9612406252f45fe3de576ef58589af135f9a06e9e2d3e9715017d02c2c04e800"
+      },
+      "discriminates": "The leader seed differs from the nonce seed only by the universal constant. Using one for both verifies neither proof (PRA-08)."
+    },
+    {
+      "name": "neutral-nonce-shortens-the-preimage-it-does-not-zero-pad",
+      "given": {
+        "slot": 42,
+        "eta0": "NeutralNonce",
+        "preimageHex": "000000000000002a",
+        "preimageLength": 8
+      },
+      "expect": {
+        "hash": "f3b5159bfc1a0af693fd21af8c8f3ffb8a71be9b236a3383e96f8339606ba32b",
+        "zeroPaddedTrapPreimageLength": 40,
+        "zeroPaddedTrapHash": "6d2365c484c9508994e72ed920cb0ec016b83af6af229e7f2ace5b6a52ec9627"
+      },
+      "discriminates": "The stated trap. `case eNonce of NeutralNonce -> mempty` appends nothing, so the hashed string is 8 bytes long. Modelling NeutralNonce as 32 zero bytes gives the second digest and breaks every VRF proof on a chain whose epoch nonce is neutral — which is exactly the state of a freshly started test network."
+    }
+  ],
+  "status": "VERIFIED"
+}

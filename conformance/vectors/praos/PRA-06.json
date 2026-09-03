@@ -1,0 +1,81 @@
+{
+  "id": "PRA-06",
+  "title": "sigma == 0 yields ABOVE because recip_q >= 1 == acc' (>=, not >)",
+  "domain": "praos",
+  "severity": "VALIDITY",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos and Praos"
+  },
+  "relatedFindings": [
+    "PRA-04",
+    "PRA-05",
+    "PRA-44",
+    "PRA-51"
+  ],
+  "groundTruth": {
+    "method": "computed-locally",
+    "verifiedAt": "2026-09-03",
+    "source": "cardano-ledger/libs/non-integral/src/Cardano/Ledger/NonIntegral.hs:201 (cmp >= acc' + errorTerm = ABOVE); corroborated by the committed property 'With a stake of 0, cannot lead' at cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:153-155",
+    "note": "All three values below are exact integer arithmetic in the E34 model. Computed with an exact-integer model of GHC's Data.Fixed E34 instances and of Cardano.Ledger.NonIntegral (ln', exp', lncf, cf, findE, taylorExpCmp), evaluated in Python Fractions/ints with no floating point anywhere. The model is cross-validated three ways: (1) it reproduces the three unActiveSlotLog constants the catalogue and the independent review model both report; (2) it reproduces line 1 of the C reference corpus at cardano-ledger/libs/non-integral/reference/golden_tests_result.txt; (3) mkNonceFromNumber 1 computed the same way matches the committed golden ChainDepState_Shelley byte for byte. It has NOT been run against GHC; if a value here is wrong, the algorithm port is wrong, not the arithmetic."
+  },
+  "cases": [
+    {
+      "name": "zero-sigma-zero-certnat",
+      "given": {
+        "certNat": "0",
+        "certNatMax": "2^256",
+        "sigma": "0",
+        "f": "1/20"
+      },
+      "expect": {
+        "xRaw": "0",
+        "recipQRaw": "10000000000000000000000000000000000",
+        "firstErrRaw": "0",
+        "firstErrorTermRaw": "0",
+        "firstAccRaw": "10000000000000000000000000000000000",
+        "verdict": "ABOVE",
+        "iterations": 1,
+        "isLeader": false
+      },
+      "discriminates": "The degenerate case where cmp, acc' and 1 are all bit-identical and errorTerm is zero. The verdict is decided entirely by the comparison being `>=` rather than `>`. An implementation with `>` makes this BELOW, i.e. a pool with no stake at all leads in every slot with a zero VRF value — and PRA-51 shows that on an f = 1 network the pool distribution's domain is then the only thing standing between such an issuer and a valid block."
+    },
+    {
+      "name": "zero-sigma-nonzero-certnat",
+      "given": {
+        "certNat": "1",
+        "certNatMax": "2^256",
+        "sigma": "0",
+        "f": "1/20"
+      },
+      "expect": {
+        "verdict": "ABOVE",
+        "iterations": 1,
+        "isLeader": false,
+        "why": "recip_q = fromRational (2^256 % (2^256 - 1)) rounds down to exactly 1.0000000000000000000000000000000000 in E34, so cmp == acc' again"
+      },
+      "discriminates": "Shows that recip_q's floor conversion collapses the entire low end of the certNat range onto exactly 1. An implementation that keeps more precision in recip_q gets cmp slightly above 1 and still says ABOVE — but for the wrong reason, and it will disagree elsewhere."
+    },
+    {
+      "name": "zero-sigma-any-f",
+      "given": {
+        "sigma": "0",
+        "f": "any f < 1"
+      },
+      "expect": {
+        "isLeader": false
+      },
+      "discriminates": "The committed property test. Note the exception: f = 1 makes this True (PRA-05), because the short-circuit runs before sigma is consulted."
+    }
+  ],
+  "status": "VERIFIED"
+}

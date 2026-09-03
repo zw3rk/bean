@@ -1,0 +1,75 @@
+{
+  "id": "PRA-05",
+  "title": "f == 1 short-circuits to \"always leader\", even with zero stake",
+  "domain": "praos",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos and Praos",
+    "note": "Reachable only on networks whose genesis sets activeSlotsCoeff = 1. Mainnet is 0.05, so this branch never fires there — but conformance and devnet configurations commonly use f = 1."
+  },
+  "relatedFindings": [
+    "PRA-02",
+    "PRA-06",
+    "PRA-51"
+  ],
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:130-136 (testVRFCheckWithActiveSlotCoeffOne), asserted by the committed test 'VRF checks when the activeSlotCoeff is one' at :142",
+    "verifiedAt": "2026-09-03",
+    "note": "The first case below is verbatim the committed assertion. The second and third are the same branch evaluated on other inputs, and are marked as such."
+  },
+  "behaviour": "checkLeaderNatValue bn sigma f = if activeSlotVal f == maxBound then True else <taylor comparison>. The short-circuit reads neither sigma nor the VRF value.",
+  "cases": [
+    {
+      "name": "committed-unit-test-f-one",
+      "given": {
+        "vrfOutput": "mkTestOutputVRF 0",
+        "sigma": "1/2",
+        "f": "1/1"
+      },
+      "expect": {
+        "isLeader": true
+      },
+      "discriminates": "Copied from the Haskell test suite. An implementation that computes 1 - (1-1)^(1/2) = 1 - 0 = 1 happens to agree here; the next case is the one that separates them."
+    },
+    {
+      "name": "f-one-with-zero-stake-still-leads",
+      "given": {
+        "certNat": "0",
+        "certNatMax": "2^256",
+        "sigma": "0",
+        "f": "1/1"
+      },
+      "expect": {
+        "isLeader": true
+      },
+      "discriminates": "The decisive case. Closed-form 1 - (1-f)^sigma with f = 1 and sigma = 0 evaluates to 1 - 0^0 = 1 - 1 = 0, so a naive implementation concludes 'never leader'. The ledger never evaluates it: the short-circuit fires before sigma is looked at. An implementation that instead throws on log(0) or pow(0,0) cannot start an f = 1 network."
+    },
+    {
+      "name": "same-inputs-with-mainnet-f-do-not-lead",
+      "given": {
+        "certNat": "0",
+        "certNatMax": "2^256",
+        "sigma": "0",
+        "f": "1/20"
+      },
+      "expect": {
+        "isLeader": false,
+        "verdict": "ABOVE",
+        "iterations": 1
+      },
+      "discriminates": "The control. It shows that the previous case's True comes from the f == 1 branch and not from the arithmetic, so an implementation cannot pass the pair by making zero-stake pools lead everywhere."
+    }
+  ],
+  "status": "VERIFIED"
+}

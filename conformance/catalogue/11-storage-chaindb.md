@@ -103,7 +103,7 @@ naming (STO-01/STO-15), and the ChainDB root marker files (STO-41).
 ---
 
 ### STO-02: Primary index (`.primary`) file format: 1-byte version + `Word32BE` offsets, first offset always 0
-- **Severity**: CONSENSUS-CRITICAL
+- **Severity**: INTEROP (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)
 - **Verified**: CONFIRMED by review 2026-09-03
 - **Compatibility class**: BYTE-FORMAT
 - **Specified by**: `ouroboros-consensus/ouroboros-consensus-cardano/cddl/disk/immutable/primary.ksy` — `current_version: u1, valid: 0x01` then `secondary_offsets: u4, repeat: eos`, `endian: be`. The specification does **not** pin the "repeated offset means empty slot" rule (STO-10) or the number of offsets; both remain derived from the Haskell.
@@ -131,7 +131,7 @@ naming (STO-01/STO-15), and the ChainDB root marker files (STO-41).
 ---
 
 ### STO-03: Secondary index (`.secondary`) entry byte layout
-- **Severity**: CONSENSUS-CRITICAL
+- **Severity**: INTEROP (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)
 - **Verified**: CONFIRMED by review 2026-09-03
 - **Compatibility class**: BYTE-FORMAT
 - **Specified by**: `ouroboros-consensus/ouroboros-consensus-cardano/cddl/disk/immutable/secondary.ksy` — `entry` is `block_offset u8, header_offset u2, header_size u2, crc u4, header_hash size: 32, block_or_ebb u8`, big-endian, `repeat: eos`, with no file header and no version byte. Field order and every width are therefore specified, not inferred.
@@ -158,7 +158,7 @@ naming (STO-01/STO-15), and the ChainDB root marker files (STO-41).
 ---
 
 ### STO-04: EBB occupies `RelativeSlot 0`; every regular block's relative slot is shifted by +1 within an EBB-capable chunk
-- **Severity**: CONSENSUS-CRITICAL
+- **Severity**: INTEROP (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)
 - **Verified**: CORRECTED by review 2026-09-03 — the shift applies to **every** chunk, not only chunks that hold an actual EBB, because `simpleChunkInfo` marks all chunks EBB-capable; the class is BYTE-FORMAT only
 - **Compatibility class**: BYTE-FORMAT
 - **Applies to**: all node versions; the +1 shift applies to **every** chunk of a Cardano ImmutableDB, because `simpleChunkInfo` marks all chunks EBB-capable (`simpleChunkInfo (EpochSize sz) = UniformChunkSize (ChunkSize True sz)`) and `getChunkSize` ignores the chunk number. Byron chunks (mainnet 0..207) have an actual EBB at relative slot 0; every later chunk reserves relative slot 0 and leaves it empty. The original claim that "only chunk 0 is affected" was wrong and changes every file offset that follows from it.
@@ -237,7 +237,7 @@ naming (STO-01/STO-15), and the ChainDB root marker files (STO-41).
 ---
 
 ### STO-07: `ValidateMostRecentChunk` does not check hash continuity across chunk boundaries
-- **Severity**: CONSENSUS-CRITICAL
+- **Severity**: VALIDITY (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)
 - **Verified**: CONFIRMED by review 2026-09-03
 - **Compatibility class**: INTERNAL — startup validation depth is local recovery policy. Validating *more* than the real node is conformant; nothing on disk or on the wire distinguishes the two. Reclassified from OBSERVABLE-BEHAVIOUR by the review of 2026-09-03. The one part of this finding that is not a free choice is the destructive side effect noted under Behaviour.
 - **Applies to**: all node versions; `ValidateMostRecentChunk` is the default policy on a clean shutdown (see `docs/website/contents/references/consensus_configuration.md:176`). The default is selected in code, not only in prose: `ouroboros-consensus-diffusion/src/ouroboros-consensus-diffusion/Ouroboros/Consensus/Node.hs:482, 514-520` picks `ValidateMostRecentChunk` (and VolatileDB `NoValidation`, STO-42) when the `clean` marker is present (STO-41), and calls `ensureValidateAll` when it is absent or when `--validate-db` was given (`cardano-node/src/Cardano/Node/Run.hs:493`).
@@ -288,7 +288,7 @@ naming (STO-01/STO-15), and the ChainDB root marker files (STO-41).
 ---
 
 ### STO-09: Chunk validation truncates the file at the first corrupt block or broken previous-hash link
-- **Severity**: CONSENSUS-CRITICAL
+- **Severity**: VALIDITY (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)
 - **Verified**: CONFIRMED by review 2026-09-03
 - **Compatibility class**: INTERNAL for the *truncation policy* (where a recovering node chooses to cut is local), with one BYTE-FORMAT reading requirement that survives: a `.chunk` file written by a node that crashed mid-append may end with a **partial CBOR item**, and any implementation reading a real node's ImmutableDB must tolerate that rather than treating the file as corrupt (`.../ImmutableDB/Impl/Validation.hs:436-442`). Reclassified from OBSERVABLE-BEHAVIOUR by the review of 2026-09-03.
 - **Applies to**: all node versions
@@ -320,7 +320,7 @@ naming (STO-01/STO-15), and the ChainDB root marker files (STO-41).
 ---
 
 ### STO-11: `ChunkSize` is the Byron epoch size `10·k` read from the network's Byron genesis, frozen for the whole chain independent of later eras' epoch length
-- **Severity**: CONSENSUS-CRITICAL
+- **Severity**: INTEROP (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)
 - **Verified**: CORRECTED by review 2026-09-03 — the chunk size is not the literal 21,600 but `10·k` taken from the network's Byron genesis (21,600 only because mainnet has `k = 2160`), and the vector's relative slot was off by one
 - **Compatibility class**: BYTE-FORMAT (it determines chunk-file boundaries and therefore every file offset)
 - **Applies to**: all node versions running the Cardano HFC block. The value is **per network**, not a constant: a network whose Byron genesis carries a different `k` has a different chunk size and an incompatible ImmutableDB layout.
@@ -350,9 +350,9 @@ naming (STO-01/STO-15), and the ChainDB root marker files (STO-41).
 ---
 
 ### STO-12: Only one EBB is permitted per chunk and it must be the first entry in the secondary index file
-- **Severity**: CONSENSUS-CRITICAL
+- **Severity**: INTEROP (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)
 - **Verified**: CORRECTED by review 2026-09-03 — entries carry no EBB flag at all, so nothing is "mis-decoded"; EBB-ness of entry 0 is decided by the *primary* index, and the original vector was non-discriminating because the bytes are identical either way
-- **Compatibility class**: BYTE-FORMAT and OBSERVABLE-BEHAVIOUR
+- **Compatibility class**: BYTE-FORMAT (narrowed 2026-09-03: the review adjudicated neither way, but the rule that narrowed STO-04 applies here too — the index is on disk, not visible to a peer)
 - **Applies to**: all node versions
 - **Behaviour**: A secondary-index entry carries **no EBB flag** — the 56 bytes are identical whether the trailing `Word64` means `SlotNo` or `EpochNo` (`secondary.ksy` has only `block_or_ebb: u8`). The interpretation is supplied entirely from outside the entry: an entry is read as an EBB iff it is entry **0** of a chunk that can contain an EBB *and* the primary index marks relative slot 0 as filled (`ImmutableDB/Impl/Index/Cache.hs:519-527`). `readAllEntries` decodes the first entry with the caller-supplied `IsEBB` and every later entry as `IsNotEBB` — "Pass 'IsNotEBB' because there can only be one EBB and that must be the first one in the file" — which is a consequence of that rule, not an independent decoding decision. During validation the chunk parser reads entry 0 speculatively as an EBB and `fixupEBB` flips it back to `Block (SlotNo n)` iff the decoded epoch number does not equal the chunk number (`Validation.hs:401, 547-553`).
 - **Naive-implementation trap**: Writing a general-purpose secondary-index reader that tries to decide EBB-vs-regular *per entry* — from the bytes, or by looking the hash up. There is nothing in the entry to decide it from. The rule is positional and cross-file: entry 0 only, EBB-capable chunk only, and only when the primary index says relative slot 0 is occupied.
@@ -389,7 +389,7 @@ naming (STO-01/STO-15), and the ChainDB root marker files (STO-41).
 ---
 
 ### STO-14: `headerOffset`/`headerSize` are `Word16` — a hard 65,535-byte ceiling on block header size for the ImmutableDB/VolatileDB on-disk format
-- **Severity**: VALIDITY
+- **Severity**: INTEROP (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)
 - **Verified**: CONFIRMED by review 2026-09-03
 - **Compatibility class**: BYTE-FORMAT
 - **Specified by**: `ouroboros-consensus/ouroboros-consensus-cardano/cddl/disk/immutable/secondary.ksy` — `header_offset` and `header_size` are both declared `type: u2`, so the 16-bit width is specified rather than inferred from the Haskell newtypes.
@@ -411,7 +411,7 @@ naming (STO-01/STO-15), and the ChainDB root marker files (STO-41).
 ---
 
 ### STO-15: VolatileDB blob file naming: `blocks-<N>.dat`, unpadded decimal (unlike ImmutableDB's zero-padded chunk naming)
-- **Severity**: COSMETIC
+- **Severity**: INTEROP (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)
 - **Verified**: CONFIRMED by review 2026-09-03
 - **Compatibility class**: BYTE-FORMAT
 - **Applies to**: all node versions
@@ -430,7 +430,7 @@ naming (STO-01/STO-15), and the ChainDB root marker files (STO-41).
 ---
 
 ### STO-16: VolatileDB blob files have no per-block framing/header record at all — pure concatenated block CBOR
-- **Severity**: CONSENSUS-CRITICAL
+- **Severity**: INTEROP (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)
 - **Verified**: CONFIRMED by review 2026-09-03
 - **Compatibility class**: BYTE-FORMAT
 - **Specified by**: `ouroboros-consensus/ouroboros-consensus-cardano/cddl/disk/volatile/blocksDatFile.cddl` — `blockDatFile = bytes .cborseq block.cardanoBlock`, the identical rule the chunk file gets from `cddl/disk/immutable/chunkFile.cddl`. The "no framing" claim is specified for both files, not inferred.
@@ -445,7 +445,7 @@ naming (STO-01/STO-15), and the ChainDB root marker files (STO-41).
 ---
 
 ### STO-17: VolatileDB garbage collection deletes whole files, gated by the *maximum* slot in the file, never a per-block decision
-- **Severity**: CONSENSUS-CRITICAL
+- **Severity**: COSMETIC (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)
 - **Verified**: CONFIRMED by review 2026-09-03
 - **Compatibility class**: INTERNAL — the granularity at which a node reclaims its own volatile storage is a local policy. No peer and no on-disk consumer depends on it: which blocks remain retrievable is bounded by the ChainDB contract (blocks on the selected chain stay retrievable; fork blocks may vanish after GC, STO-38), not by the file-at-a-time rule. Reclassified from OBSERVABLE-BEHAVIOUR by the review of 2026-09-03; "observable via disk usage" is explicitly not observability under the rule at the top of this file.
 - **Applies to**: all node versions
@@ -610,7 +610,7 @@ naming (STO-01/STO-15), and the ChainDB root marker files (STO-41).
 ---
 
 ### STO-25: Ledger snapshot `meta.checksum` is `crcOfConcat(state-CRC, tables-CRC)` — CRC-32 of the **decimal ASCII concatenation** of the two CRC values, not a byte-concatenation hash or a proper CRC-combine
-- **Severity**: CONSENSUS-CRITICAL
+- **Severity**: INTEROP (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)
 - **Verified**: CONFIRMED by review 2026-09-03
 - **Compatibility class**: BYTE-FORMAT
 - **Applies to**: all node versions using the current (post-UTxO-HD) `meta` JSON format
@@ -778,7 +778,7 @@ naming (STO-01/STO-15), and the ChainDB root marker files (STO-41).
 ---
 
 ### STO-32: ChainDB `addBlock` decision ladder: older-than-immutable-tip → already-in-VolatileDB → known-invalid → else write+select, each with distinct disk/no-disk and punish/no-punish effects
-- **Severity**: CONSENSUS-CRITICAL
+- **Severity**: VALIDITY (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)
 - **Verified**: CONFIRMED by review 2026-09-03
 - **Compatibility class**: INTERNAL, **except** the punishment branch. `AddBlockPromise` and `deliverWrittenToDisk` are in-process values — nothing outside the node sees whether a block was written this time or was already there. The one externally visible effect is `InvalidBlockPunishment.enact ... BlockItself` on branch (3) (`ChainSel.hs:430-434`), which disconnects the sending peer; that half is OBSERVABLE-BEHAVIOUR and properly belongs with the ChainSync-client findings. Reclassified from a blanket OBSERVABLE-BEHAVIOUR by the review of 2026-09-03.
 - **Applies to**: all node versions
@@ -810,7 +810,7 @@ naming (STO-01/STO-15), and the ChainDB root marker files (STO-41).
 ---
 
 ### STO-33: `olderThanImmTip` compares `BlockNo`, not `SlotNo` — with an explicit EBB carve-out for the "shares block number with predecessor" case
-- **Severity**: CONSENSUS-CRITICAL
+- **Severity**: VALIDITY (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)
 - **Verified**: CONFIRMED by review 2026-09-03
 - **Compatibility class**: INTERNAL — `olderThanImmTip` decides only what a node keeps in its own volatile storage; peers cannot observe the decision. Reclassified from OBSERVABLE-BEHAVIOUR by the review of 2026-09-03. The EBB carve-out affects local recovery, not agreement about the chain.
 - **Applies to**: all node versions
@@ -833,7 +833,7 @@ naming (STO-01/STO-15), and the ChainDB root marker files (STO-41).
 ---
 
 ### STO-34: Invalid-block "poisoning" of descendants is implicit (candidate-chain truncation), not an explicit transitive mark of every descendant hash
-- **Severity**: CONSENSUS-CRITICAL
+- **Severity**: VALIDITY (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)
 - **Verified**: CONFIRMED by review 2026-09-03
 - **Compatibility class**: INTERNAL — the shape and size of the invalid-block cache is a local data-structure choice; the finding's own "consequence" (a differently-sized `cdbInvalid`) is visible only through a diagnostic surface. Reclassified from OBSERVABLE-BEHAVIOUR by the review of 2026-09-03.
 - **Applies to**: all node versions
@@ -956,7 +956,7 @@ naming (STO-01/STO-15), and the ChainDB root marker files (STO-41).
 ---
 
 ### STO-39: REFUTED — the `[depIx, bytes]`-versus-bare-`#6.24` envelope is the node-to-node ChainSync header format, not an on-disk format; on disk a header is only a byte sub-range, and `headerOffset = 3` for every Cardano era
-- **Severity**: REFUTED
+- **Severity**: INTEROP (re-graded on 2026-09-03 per the review and the severity rule in conformance/README.md: a storage-format error means the node cannot read its own database, or one another tool wrote — a local or interop failure, not a chain divergence.)
 - **Verified**: REFUTED by review 2026-09-03
 - **Compatibility class**: BYTE-FORMAT for the surviving half — the `headerOffset`/`headerSize` byte range and the 2-byte era prefix inside the stored block. The envelope half is **node-to-node WIRE format** and out of this catalogue's scope; it is owned by `NET-22` in `13-network-mini-protocols.md` ("ChainSync headers on the wire are `[eraIndex, CBOR-in-CBOR(header)]` — and the era index is **not** the block era tag").
 - **Specified by**: `ouroboros-consensus/ouroboros-consensus-cardano/cddl/disk/immutable/chunkFile.cddl` with `cddl/node-to-node/blockfetch/block.cddl` for the on-disk era tag (`cardanoBlock = byron.block / [2, shelley.block] / … / [8, dijkstra.block]`), and `cddl/node-to-node/chainsync/header.cddl` **negatively**: it shows the `[[0|1, word32], #6.24(…)]` and `#6.24(…)` shapes belong to ChainSync, not to any disk file.

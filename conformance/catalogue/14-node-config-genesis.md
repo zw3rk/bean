@@ -23,7 +23,11 @@ author) and the config-field appendix were adversarially re-checked on 2026-09-0
 | CORRECTED | 9 | CFG-01, 02, 06, 07, 20, 22, 31, 32, 38 |
 | REFUTED | 2 | CFG-16 (the accepted `ConsensusMode` strings), CFG-25 (the `3k/f` check does not run in a release build) |
 | FOLDED | 3 | CFG-19 (into CFG-35), CFG-45 (catalogue 09), CFG-46 (catalogue 07) |
-| NEW | 7 | CFG-52 .. CFG-57, from the review's gap analysis |
+| NEW | 6 | CFG-52 .. CFG-57, from the review's gap analysis |
+
+The review also named `sanePeerSelectionTargets`' unstated root and upper-bound inequalities as a
+gap; that fact is the CFG-22 correction itself, so it is recorded there rather than duplicated as
+a new finding.
 
 Severities were re-graded for six findings: CFG-01 and CFG-06 up to VALIDITY; CFG-11 down to
 COSMETIC; CFG-33 down to VALIDITY; CFG-38 down to INTEROP; CFG-16 and CFG-25 now carry REFUTED.
@@ -2365,6 +2369,181 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
   Send `SIGTERM` to a running (already-started) node → process exits with status `0`. Run with
   `--shutdown-on-slot-synced N` and let it reach slot `N` → exits with status `0`.
 - **Existing golden data**: `cardano-node/cardano-node/ChangeLog.md` (10.5.0 and 1.35.0 entries)
+
+---
+
+## Configuration behaviours added from the review's gap analysis
+
+### CFG-52: `ChainSyncIdleTimeout: 0` disables the chain-sync idle timeout entirely — it does not mean "time out immediately"
+- **Severity**: INTEROP
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: all current node versions
+- **Behaviour**: `ChainSyncIdleTimeout` is parsed as an optional `DiffTime` and turned into a
+  three-way value at startup:
+  - key absent → `NoTimeoutOverride` → the diffusion-layer default,
+    `Cardano.Network.Diffusion.Configuration.defaultChainSyncIdleTimeout` (3373 seconds). Note
+    this constant lives in **cardano-diffusion**, not in consensus, contrary to how the appendix
+    used to describe it.
+  - `0` → `ChainSyncNoIdleTimeout` — the timeout is switched **off**. An idle chain-sync peer is
+    never disconnected on this account.
+  - any other value `t` → `ChainSyncIdleTimeout t`.
+
+  The `0` case is a sentinel, not a duration. Nothing in the config file or its comments says so;
+  it is visible only in the `case` at the wiring site.
+- **Naive-implementation trap**: treating the number as a plain duration and honouring `0`
+  literally. A reimplementation that does so disconnects every chain-sync peer the instant it goes
+  idle, which on a quiet network is every peer — a self-inflicted partition that looks like a
+  networking fault rather than a config misreading.
+- **Evidence**: `cardano-node/cardano-node/src/Cardano/Node/Run.hs:513-517`
+  ```haskell
+  customizeChainSyncTimeout :: ChainSyncIdleTimeout
+  customizeChainSyncTimeout = case ncChainSyncIdleTimeout nc of
+    NoTimeoutOverride -> Configuration.defaultChainSyncIdleTimeout
+    TimeoutOverride t | t == 0    -> ChainSyncNoIdleTimeout
+                      | otherwise -> ChainSyncIdleTimeout t
+  ```
+  used at `Run.hs:501` (`srnChainSyncIdleTimeout = customizeChainSyncTimeout`), with
+  `Configuration` imported from `Cardano.Network.Diffusion.Configuration` at `Run.hs:88`. The
+  config side is `cardano-node/cardano-node/src/Cardano/Node/Configuration/POM.hs:398`
+  (`pncChainSyncIdleTimeout <- Last <$> v .:? "ChainSyncIdleTimeout"`), `:759` (`mempty` default)
+  and `:883-887`
+  ```haskell
+  ncChainSyncIdleTimeout <-
+    Right
+    $ maybe NoTimeoutOverride TimeoutOverride
+    $ getLast
+    $ pncChainSyncIdleTimeout pnc
+  ```
+- **Consequence if wrong**: an operator who sets `ChainSyncIdleTimeout: 0` to disable the timeout
+  — the documented-by-code meaning — gets the opposite behaviour from a reimplementation, and the
+  node cannot hold a chain-sync peer long enough to sync.
+- **Test vector**: key absent → 3373 s. `{"ChainSyncIdleTimeout": 0}` → `ChainSyncNoIdleTimeout`,
+  no idle disconnection ever. `{"ChainSyncIdleTimeout": 120}` → `ChainSyncIdleTimeout 120`.
+- **Existing golden data**: NONE (no shipped config sets the key)
+
+### CFG-53: `Test*HardForkAtVersion` keys are parsed but never reach a hard-fork trigger — only `Test*HardForkAtEpoch` does
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: all current node versions
+- **Behaviour**: for each of Shelley, Allegra, Mary, Alonzo, Babbage, Conway and Dijkstra the
+  config parser reads a pair of keys, `Test<Era>HardForkAtEpoch` and `Test<Era>HardForkAtVersion`.
+  Only the first half is wired to anything. `mkSomeConsensusProtocolCardano` destructures
+  `NodeHardForkProtocolConfiguration` and binds **only** the seven `…AtEpoch` fields; every
+  `cardanoHardForkTriggers` entry is `npcTest<Era>HardForkAtEpoch & maybe
+  CardanoTriggerHardForkAtDefaultVersion CardanoTriggerHardForkAtEpoch`. No `…AtVersion` value
+  appears anywhere in that function.
+
+  The `…AtVersion` fields have exactly one consumer in the source, `npcTestStartingEra`, which
+  uses them (alongside the `…AtEpoch` fields) to pick which era's rules decode the Alonzo genesis
+  — and grepping the cardano-node repository finds **no caller of `npcTestStartingEra`** either:
+  its export and its definition are its only occurrences. As of `a38eac60b`, therefore, setting a
+  `Test*HardForkAtVersion` key has no observable effect at all.
+- **Naive-implementation trap**: reading the key names as a symmetric pair and wiring
+  `…AtVersion` to a "trigger the hard fork when the protocol major version reaches N" rule. That
+  is a plausible and even useful semantics — it is simply not what the reference does, so a
+  testnet configured with `…AtVersion` forks on the reimplementation and does not fork on
+  cardano-node. That is a chain split on a testnet, produced by a config key the real node
+  silently ignores.
+- **Evidence**: the parse sites,
+  `cardano-node/cardano-node/src/Cardano/Node/Configuration/POM.hs:670-690` (both halves of each
+  pair are read); the destructuring that takes only the epochs,
+  `cardano-node/cardano-node/src/Cardano/Node/Protocol/Cardano.hs:101-108`
+  ```haskell
+   npcTestShelleyHardForkAtEpoch,
+   npcTestAllegraHardForkAtEpoch,
+   npcTestMaryHardForkAtEpoch,
+   npcTestAlonzoHardForkAtEpoch,
+   npcTestBabbageHardForkAtEpoch,
+   npcTestConwayHardForkAtEpoch,
+   npcTestDijkstraHardForkAtEpoch,
+   npcExperimentalHardForksEnabled
+  ```
+  and the triggers built from them alone, `Protocol/Cardano.hs:204-260`
+  ```haskell
+  , Consensus.cardanoHardForkTriggers =
+    Consensus.CardanoHardForkTriggers' {
+      triggerHardForkShelley =
+        npcTestShelleyHardForkAtEpoch & maybe
+           Consensus.CardanoTriggerHardForkAtDefaultVersion
+           Consensus.CardanoTriggerHardForkAtEpoch
+    , triggerHardForkAllegra = ...
+  ```
+  and the sole (itself uncalled) consumer,
+  `cardano-node/cardano-node/src/Cardano/Node/Types.hs:399-427`.
+- **Consequence if wrong**: divergent era transitions on any testnet whose config sets
+  `…AtVersion` — the two implementations enter the new era at different points, which is a hard
+  fork of the test chain. On mainnet the keys are absent and nothing happens.
+- **Test vector**: `{"TestShelleyHardForkAtVersion": 1}` with no `TestShelleyHardForkAtEpoch` →
+  the Byron→Shelley trigger is `CardanoTriggerHardForkAtDefaultVersion`, exactly as if neither key
+  were present. `{"TestShelleyHardForkAtEpoch": 0}` → `CardanoTriggerHardForkAtEpoch (EpochNo 0)`.
+  Setting both → the epoch wins and the version is ignored.
+- **Existing golden data**: `cardano-node/configuration/cardano/testnet-template-config.json`
+  (a template that carries the `Test*HardFork*` shape)
+
+### CFG-54: `MempoolCapacityBytesOverride` is rounded **up to a whole number of max-block-size units**, minimum one — the mempool never holds exactly the byte count configured
+- **Severity**: INTEROP
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: all current node versions
+- **Behaviour**: the config value (CFG-13) is not used as a byte capacity. Consensus converts it
+  to a **block count**: `ceiling(override / maxBlockBodySize)`, clamped to at least `1`, and then
+  the actual capacity is that many whole `blockCapacityTxMeasure` units. With no override the
+  block count is `2` — that is where the familiar "two blocks' worth" default comes from.
+
+  So for a chain whose current `maxBlockBodySize` is `B`, an override of `N` bytes yields a
+  capacity of `max 1 (ceiling(N/B)) × B` bytes, never `N`. With `B = 65536` (the value the mainnet
+  Shelley genesis ships, `mainnet-shelley-genesis.json` `protocolParams.maxBlockBodySize`) an
+  override of `1000000` gives `ceiling(1000000/65536) = 16` blocks = 1,048,576 bytes. An override
+  of `1` byte gives one whole block, not one byte. And because the arithmetic is `Word32`, an
+  override close to `maxBound` wraps: the code detects the overflow (`x + oneBlockBytes < x`) and
+  rounds **down** instead, `x div oneBlockBytes`. `B` is the *live* protocol parameter, so the
+  same config value yields a different capacity after any block-size update proposal.
+
+  The unit is `TxMeasure`, not bytes alone — on eras with multi-dimensional block capacity, every
+  dimension is multiplied by the same block count, so a byte-oriented override also scales the
+  script-execution-unit capacity.
+- **Naive-implementation trap**: implementing the override as a literal byte budget and admitting
+  transactions until that many bytes are held. The reimplementation then accepts a different set
+  of transactions into its mempool than the reference under the same config — visible to clients
+  as spurious `MempoolFull` rejections (or the absence of expected ones) and, for a block producer,
+  as a different transaction set offered to the forge.
+- **Evidence**: the config side,
+  `cardano-node/cardano-node/src/Cardano/Node/Configuration/POM.hs:475-487` (CFG-13); the
+  conversion,
+  `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Mempool/Capacity.hs:56-79`
+  ```haskell
+  computeMempoolCapacity cfg st override = capacity
+   where
+    oneBlock = blockCapacityTxMeasure cfg st
+    ByteSize32 oneBlockBytes = txMeasureByteSize oneBlock
+
+    blockCount = case override of
+      NoMempoolCapacityBytesOverride -> 2
+      MempoolCapacityBytesOverride (ByteSize32 x) ->
+        -- This calculation is happening at Word32. If it was to overflow, it
+        -- will round down instead.
+        max 1 $
+          if x + oneBlockBytes < x
+            then x `div` oneBlockBytes
+            else (x + oneBlockBytes - 1) `div` oneBlockBytes
+
+    SemigroupViaMeasure capacity =
+      stimes blockCount (SemigroupViaMeasure oneBlock)
+  ```
+  with `ByteSize32` a `Word32`
+  (`ouroboros-consensus/…/Ouroboros/Consensus/Ledger/SupportsMempool.hs:468`).
+- **Consequence if wrong**: mempool admission diverges from the reference under any explicit
+  override — a client that submits a transaction the real node accepts gets `MempoolFull` from the
+  reimplementation, or the reverse.
+- **Test vector**: with `maxBlockBodySize = 65536`: `{"MempoolCapacityBytesOverride": 1000000}` →
+  capacity is `16 × oneBlock`, i.e. 1,048,576 bytes, **not** 1,000,000.
+  `{"MempoolCapacityBytesOverride": 65536}` → exactly `1 × oneBlock`.
+  `{"MempoolCapacityBytesOverride": 65537}` → `2 × oneBlock`, i.e. the capacity more than doubles
+  for one extra configured byte. `{"MempoolCapacityBytesOverride": 1}` → `1 × oneBlock` (the
+  `max 1` floor), not a one-byte mempool. `{"MempoolCapacityBytesOverride": "NoOverride"}` →
+  `2 × oneBlock`, the same as omitting the key.
+- **Existing golden data**: `cardano-node/configuration/cardano/mainnet-config.yaml:265-277`
+  (the commented documentation of the field, which describes it purely in bytes and does not
+  mention the rounding)
 
 ---
 
