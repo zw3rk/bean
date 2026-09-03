@@ -1,0 +1,111 @@
+{
+  "id": "UTX-53",
+  "title": "Dijkstra checks inputs against the UTxO twice — original and current",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["dijkstra"],
+    "protocolVersions": [12],
+    "rule": "UTXO (and SUBUTXO, which repeats the pair per sub-transaction — UTX-68)"
+  },
+  "behaviour": {
+    "firstCheck": "validateBadInputsUTxO originalUtxo allInputs, where allInputs = spend inputs UNION reference inputs UNION collateral inputs, and originalUtxo is the UTxO as it stood BEFORE any sub-transaction ran",
+    "secondCheck": "validateBadInputsUTxO (utxosUtxo utxos) inputs — only the SPEND inputs, against the UTxO AFTER the sub-transactions have been applied",
+    "purpose": "the first admits reference and collateral inputs that a sub-transaction may since have spent; the second prevents the top-level transaction from double-spending an input a sub-transaction already consumed, and from spending an output a sub-transaction created",
+    "bothAreNonStatic": "both are plain runTest, so both re-run on mempool re-application (UTX-62)",
+    "source": "cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxo.hs:388-392"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Imp/LedgerSpec.hs:25-71 — the double-failure case is at :25-45, where a top-level transaction and a sub-transaction spend the same input and BadInputsUTxO is reported twice, once per check.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-dijkstra-test --test-options='-m \"LEDGER\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "Dijkstra is still in flux — re-verify Rules/Utxo.hs:388-392 against the tree before relying on this. Cases 3 and 5 are derived from the two call sites rather than from the cited ImpTest."
+  },
+  "cases": [
+    {
+      "name": "double-spend-between-a-sub-tx-and-the-top-level-tx-is-reported-twice",
+      "given": {
+        "era": "dijkstra",
+        "batch": {
+          "subTransactions": [{ "inputs": ["i"] }],
+          "topLevelTx": { "inputs": ["i"] }
+        },
+        "originalUtxo": { "i": "TxOut addrAlice (Coin 10000000)" }
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureList": ["BadInputsUTxO {i}", "BadInputsUTxO {i}"],
+        "why": "the sub-transaction's SUBUTXO reports one (i is gone from the current UTxO by the time the top-level check runs) and the top-level second check reports the other"
+      },
+      "discriminates": "The duplicate is the observable. An implementation with a single input-existence check reports ONE failure where the ledger reports two — same verdict, different failure list. Because the two are byte-identical, a set-based comparison also misses it and only an ordered-list comparison catches it (UTX-02)."
+    },
+    {
+      "name": "the-top-level-tx-cannot-spend-an-output-created-by-its-own-sub-transaction",
+      "given": {
+        "era": "dijkstra",
+        "batch": {
+          "subTransactions": [{ "inputs": ["i0"], "outputs": ["one output, which would be TxIn subTxId 0"] }],
+          "topLevelTx": { "inputs": ["TxIn subTxId 0"] }
+        },
+        "originalUtxo": { "i0": "TxOut addrAlice (Coin 10000000)" }
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureList": ["BadInputsUTxO {TxIn subTxId 0}", "BadInputsUTxO {TxIn subTxId 0}"],
+        "why": "the input is absent from originalUtxo (first check) AND, because sub-transaction outputs are not added to the UTxO until the batch completes, absent from the current UTxO too (second check)"
+      },
+      "discriminates": "A batch is not a mini-chain. The natural mental model — 'sub-transactions run first, so their outputs are available to the top-level transaction' — makes this ACCEPT, which is the most tempting single mistake in the whole Dijkstra design. Both checks catch it, and both must be present to get the failure count right."
+    },
+    {
+      "name": "a-reference-input-consumed-by-a-sub-transaction-is-still-legal",
+      "given": {
+        "era": "dijkstra",
+        "batch": {
+          "subTransactions": [{ "inputs": ["r"] }],
+          "topLevelTx": { "inputs": ["i0"], "referenceInputs": ["r"] }
+        },
+        "originalUtxo": { "i0": "TxOut addrAlice (Coin 10000000)", "r": "TxOut addrRef (Coin 5000000) with a reference script" }
+      },
+      "expect": {
+        "verdict": "accept for these two checks",
+        "why": "the FIRST check runs against originalUtxo, where r still exists; the SECOND check covers only the SPEND inputs, and r is not one"
+      },
+      "discriminates": "THE case that shows why there are two checks rather than one stricter one. An implementation that uses the current UTxO for all inputs rejects this batch — a reference input consumed elsewhere in the same batch is legal, because the reference is a read of the pre-batch state. An implementation that uses the original UTxO for all inputs accepts case 1's double-spend. Neither single check is sufficient.",
+      "groundTruth": "DERIVED from the two call sites at Rules/Utxo.hs:388-392."
+    },
+    {
+      "name": "collateral-inputs-are-in-the-first-check-only",
+      "given": {
+        "era": "dijkstra",
+        "batch": {
+          "subTransactions": [{ "inputs": ["c0"] }],
+          "topLevelTx": { "inputs": ["i0"], "collateralInputs": ["c0"], "redeemers": "one" }
+        },
+        "originalUtxo": { "i0": "...", "c0": "TxOut addrAlice (Coin 5000000)" }
+      },
+      "expect": {
+        "verdictForBadInputs": "no BadInputsUTxO — c0 exists in originalUtxo and is not a spend input",
+        "note": "whether the batch is accepted overall depends on the collateral checks, which resolve collateral against the UTxO"
+      },
+      "discriminates": "`allInputs` is spend UNION reference UNION collateral for the FIRST check, and spend only for the second. An implementation that uses the same input set for both rejects this; one that omits collateral from the first misses a nonexistent collateral input entirely."
+    },
+    {
+      "name": "a-nonexistent-input-fails-both-checks",
+      "given": {
+        "era": "dijkstra",
+        "batch": { "subTransactions": [], "topLevelTx": { "inputs": ["iGhost"] } },
+        "originalUtxo": { "note": "iGhost is not present, and no sub-transaction ran" }
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureList": ["BadInputsUTxO {iGhost}", "BadInputsUTxO {iGhost}"]
+      },
+      "discriminates": "Even with no sub-transactions at all, an ordinary bad input is reported TWICE in Dijkstra where every earlier era reports it once. That is the simplest possible transaction shape and it already differs from Conway — an implementation that ports Conway's single check gives a one-element list for the most common failure in the system.",
+      "groundTruth": "DERIVED. The cited ImpTest covers the sub-transaction conflict, not the empty-batch case."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Cases 1 and 2 correspond to LedgerSpec.hs:25-71. Cases 3, 4 and 5 are read off the two call sites and are asserted by nothing. Dijkstra is still in flux: re-read Rules/Utxo.hs:388-392 before cutting these into a harness, and confirm the duplicate-failure counts by printing the ordered failure list rather than a set."
+}

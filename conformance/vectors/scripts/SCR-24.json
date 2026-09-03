@@ -1,0 +1,93 @@
+{
+  "id": "SCR-24",
+  "title": "txInfoMint carries an explicit zero-lovelace entry for PlutusV1/V2 and not for PlutusV3",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "languages": [
+      "PlutusV1",
+      "PlutusV2",
+      "PlutusV3"
+    ],
+    "note": "V1/V2 use transMintValue with the zero-ada prefix. V3 builds a MintValue from PV1.getValue of the multi-asset alone — no ada entry."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/TxInfo.hs:369-373 (transMintValue m = transCoinToValue zero <> transMultiAsset m, with the 'Hysterical raisins' comment) and eras/conway/impl/src/Cardano/Ledger/Conway/TxInfo.hs:573-574 (V3: PV3.UnsafeMintValue . PV1.getValue . Alonzo.transMultiAsset).",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The ledger side is read directly and is unambiguous. The PLUTUS side is not fully pinned: the claim that the resulting association list keeps the zero entry and puts it first depends on Plutus Value's <> being unionWith (+) over an order-preserving AssocMap, which the 2026-09-03 review checked at plutus 1.19.0.0 only and did not diff against the pinned 1.67.0.0. Confirm by reading PlutusLedgerApi/V1/Value.hs and PlutusTx/AssocMap.hs at the 1.67.0.0 tag, or by inspecting field txInfoMint of a minting record in eras/*/impl/golden/translations.cbor.",
+  "cases": [
+    {
+      "name": "v1-and-v2-see-a-zero-ada-entry",
+      "given": {
+        "mint": {
+          "policy P": {
+            "token T": 5
+          }
+        },
+        "languages": [
+          "PlutusV1",
+          "PlutusV2"
+        ]
+      },
+      "expect": {
+        "txInfoMint": "Value [(\"\", [(\"\", 0)]), (P, [(T, 5)])]",
+        "flattenValueLength": 2,
+        "assocMapSize": 2,
+        "why": "the ledger mint field is a MultiAsset with no ada component; the Plutus Value is prefixed with an ada entry of quantity 0 because the field used to be a MaryValue"
+      },
+      "discriminates": "Building the mint Value from the multi-asset map alone. Real minting policies inspect the map — `length (flattenValue (txInfoMint ctx)) == 1` is a common 'mint exactly one asset' check, and it reads 2 here. An implementation without the zero entry makes such a policy succeed where the node fails it."
+    },
+    {
+      "name": "v3-has-no-zero-ada-entry",
+      "given": {
+        "mint": {
+          "policy P": {
+            "token T": 5
+          }
+        },
+        "language": "PlutusV3"
+      },
+      "expect": {
+        "txInfoMint": "MintValue [(P, [(T, 5)])]",
+        "assocMapSize": 1
+      },
+      "discriminates": "Carrying the V1/V2 quirk into V3. The two languages genuinely differ here, so one shared translation is wrong for one of them."
+    },
+    {
+      "name": "an-empty-mint-field",
+      "given": {
+        "mint": "empty MultiAsset",
+        "languages": [
+          "PlutusV1",
+          "PlutusV2"
+        ]
+      },
+      "expect": {
+        "txInfoMint": "Value [(\"\", [(\"\", 0)])]",
+        "assocMapSize": 1,
+        "isNotEmpty": true
+      },
+      "discriminates": "The zero entry is unconditional, so even a transaction that mints nothing hands V1/V2 scripts a one-entry Value. An implementation that emits an empty Value here breaks `txInfoMint ctx == mempty` checks."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

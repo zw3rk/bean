@@ -1,0 +1,116 @@
+{
+  "id": "UTX-08",
+  "title": "Allegra+ ValidityInterval — inclusive lower bound, exclusive upper bound; SNothing is plus/minus infinity",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "note": "UTX-72 covers the same predicate as an untested-coverage finding with a per-era matrix. This vector covers the SEMANTIC MODEL: the asymmetry between the two bounds, the meaning of SNothing, the empty interval, and the contrast with the Shelley ttl it replaced."
+  },
+  "behaviour": {
+    "definition": "inInterval slot (ValidityInterval lo hi): SNothing/SNothing is always True; SNothing/SJust top is `slot < top`; SJust bottom/SNothing is `bottom <= slot`; SJust/SJust is `bottom <= slot && slot < top`",
+    "asymmetry": "the lower bound is INCLUSIVE and the upper bound is EXCLUSIVE. The field names say so — invalidBefore and invalidHereafter — but the neighbouring Shelley ttl (UTX-07) is inclusive on its upper bound, so the convention FLIPPED at the Allegra hard fork.",
+    "noWellFormedness": "an interval with lo > hi is simply empty. There is no dedicated failure, no decode check, and no normalisation.",
+    "sameFieldDrivesTimelocks": "the same ValidityInterval is what RequireTimeStart / RequireTimeExpire native scripts are evaluated against, so an off-by-one here also changes which timelock scripts validate",
+    "source": "cardano-ledger/eras/allegra/impl/src/Cardano/Ledger/Allegra/Scripts.hs:502-509 and cardano-ledger/eras/allegra/impl/src/Cardano/Ledger/Allegra/Rules/Utxo.hs:242-244"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/allegra/impl/src/Cardano/Ledger/Allegra/Scripts.hs:504-509 (the four-clause definition of inInterval)",
+    "verifiedAt": "2026-09-03",
+    "note": "`rg -n 'OutsideValidityIntervalUTxO' eras libs -g '**/*.hs' -g '!**/src/**'` in cardano-ledger returns no match, in any era. Every case below is read off the four clauses. The source's own comment at Scripts.hs:502-503 — 'a ValidityInterval is a half Open interval, that is why we use (slot < top)' — is the only in-tree statement of the intent and it agrees with the code, unlike the Shelley ttl comment."
+  },
+  "cases": [
+    {
+      "name": "the-two-bounds-use-opposite-strictness",
+      "given": {
+        "era": "allegra",
+        "validityInterval": { "invalidBefore": 100, "invalidHereafter": 200 },
+        "slots": { "99": "?", "100": "?", "199": "?", "200": "?" }
+      },
+      "expect": {
+        "slot99": "reject with OutsideValidityIntervalUTxO (ValidityInterval (SJust 100) (SJust 200)) (SlotNo 99)",
+        "slot100": "accept",
+        "slot199": "accept",
+        "slot200": "reject with OutsideValidityIntervalUTxO (ValidityInterval (SJust 100) (SJust 200)) (SlotNo 200)"
+      },
+      "discriminates": "The whole model in one case. The interval is [100, 200) — 100 slots wide, not 101. An implementation that makes both bounds inclusive is valid for one extra slot; one that makes both exclusive loses the first slot. Both mistakes are a single character and neither is caught by anything in cardano-ledger."
+    },
+    {
+      "name": "the-convention-is-the-reverse-of-the-shelley-ttl-it-replaced",
+      "given": {
+        "comparison": [
+          "Shelley: tx with ttl = 1000 at slot 1000 -> ACCEPT (the bound is inclusive, UTX-07)",
+          "Allegra: tx with invalidHereafter = 1000 at slot 1000 -> REJECT (the bound is exclusive)"
+        ]
+      },
+      "expect": {
+        "shelley": "accept",
+        "allegra": "reject with OutsideValidityIntervalUTxO (ValidityInterval SNothing (SJust 1000)) (SlotNo 1000)"
+      },
+      "discriminates": "THE decisive case of this vector: the same number, the same intent, adjacent eras, opposite answers. A reimplementation that treats invalidHereafter as 'the new name for ttl' is off by one slot from Allegra onwards — for eight years of chain history and counting. A reimplementation that back-ports the Allegra semantics into Shelley is off by one slot in the other direction for the Shelley era."
+    },
+    {
+      "name": "an-empty-interval-is-not-a-malformedness-error",
+      "given": {
+        "era": "allegra",
+        "validityInterval": { "invalidBefore": 200, "invalidHereafter": 100 }
+      },
+      "expect": {
+        "everySlot": "reject with OutsideValidityIntervalUTxO (ValidityInterval (SJust 200) (SJust 100)) (SlotNo <current>)",
+        "notExpected": ["a decode error", "a dedicated malformed-interval failure", "acceptance between 100 and 200 after swapping the bounds"]
+      },
+      "discriminates": "Three wrong behaviours in one case. Rejecting at DECODE time changes the error class over node-to-client — a decoder error is not an ApplyTxError and clients handle the two differently. Normalising the bounds ACCEPTS a transaction that can never be valid. Only 'evaluate the conjunction as written, which is always false' matches."
+    },
+    {
+      "name": "SNothing-removes-the-bound-rather-than-defaulting-it",
+      "given": {
+        "era": "allegra",
+        "intervals": {
+          "bothAbsent": { "invalidBefore": "SNothing", "invalidHereafter": "SNothing" },
+          "lowerOnly": { "invalidBefore": 100, "invalidHereafter": "SNothing" },
+          "upperOnly": { "invalidBefore": "SNothing", "invalidHereafter": 200 }
+        },
+        "slots": [0, 99, 100, 199, 200, 18446744073709551615]
+      },
+      "expect": {
+        "bothAbsent": "accept at every slot, including 0 and maxBound",
+        "lowerOnly": "reject below 100, accept at 100 and everything above, forever",
+        "upperOnly": "accept below 200, reject at 200 and above"
+      },
+      "discriminates": "SNothing is a removed clause, not a sentinel value. Defaulting the lower bound to 0 happens to agree; defaulting the UPPER bound to anything finite does not, and an implementation that substitutes maxBound gets the upper-only case wrong at exactly slot maxBound, where `slot < maxBound` is false but 'unbounded' is true. The both-absent case is the most common transaction shape on the chain and must never fail."
+    },
+    {
+      "name": "the-failure-carries-the-declared-interval-not-the-violated-bound",
+      "given": {
+        "era": "conway",
+        "validityInterval": { "invalidBefore": 100, "invalidHereafter": 200 },
+        "currentSlot": 250
+      },
+      "expect": {
+        "verdict": "reject",
+        "value": "OutsideValidityIntervalUTxO (ValidityInterval (SJust 100) (SJust 200)) (SlotNo 250)",
+        "notExpected": ["OutsideValidityIntervalUTxO (SlotNo 200) (SlotNo 250)", "a failure naming only the bound that was violated"]
+      },
+      "discriminates": "The payload is the whole ValidityInterval as declared plus the current slot — both bounds, including the one that was satisfied. An implementation that reports only the offending bound, or that reports the interval normalised or with SNothing filled in, emits a different value. The failure shape is unchanged from Allegra to Dijkstra, so this is one payload to get right once."
+    },
+    {
+      "name": "the-same-interval-drives-timelock-scripts",
+      "given": {
+        "era": "allegra",
+        "validityInterval": { "invalidBefore": "SNothing", "invalidHereafter": 200 },
+        "witnessScript": "RequireTimeExpire 200",
+        "currentSlot": 150
+      },
+      "expect": {
+        "utxoVerdict": "accept — 150 < 200",
+        "scriptVerdict": "the RequireTimeExpire 200 clause is satisfied, because the transaction's own invalidHereafter is <= 200",
+        "note": "the timelock is evaluated against the transaction's declared interval, not against the current slot"
+      },
+      "discriminates": "The interval has two consumers and they must agree. An implementation that evaluates timelocks against the CURRENT SLOT rather than against the declared interval gets the same answer at slot 150 here and a different one for a transaction whose interval is wider than its timelock permits — which is exactly the case timelocks exist to prevent, since the interval is what the signer commits to and the slot is not."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "No test asserts OutsideValidityIntervalUTxO in any era. Confirm cases 1, 3 and 4 by applying the Allegra UTXO rule at the listed slots in GHCi. Case 2's Shelley half is pinned by UnitTests.hs:449 (see UTX-07); its Allegra half is not. Case 6's timelock claim is a separate code path (Allegra/Scripts.hs evalTimelock) and should be confirmed independently before it is relied on."
+}

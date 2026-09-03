@@ -1,0 +1,112 @@
+{
+  "id": "UTX-56",
+  "title": "Dijkstra certificate refunds come from the certificate, not the ledger state",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": { "eras": ["dijkstra"], "protocolVersions": [12] },
+  "behaviour": {
+    "fold": "dijkstraTotalRefundsTxCerts = foldMap' (\\case UnRegDepositTxCert _ deposit -> deposit; UnRegDRepTxCert _ deposit -> deposit; _ -> zero)",
+    "whatIsGone": [
+      "no lookupDeposit — `dijkstraConsumed pp = getConsumedValue pp (const Nothing)`",
+      "no within-transaction register-then-unregister netting, unlike shelleyTotalRefundsTxCerts (UTX-11)",
+      "no legacy no-deposit certificate forms: Dijkstra's lookupRegStakeTxCert and lookupUnRegStakeTxCert match only the deposit-carrying constructors"
+    ],
+    "depositsUnchanged": "still conwayTotalDepositsTxCerts, charging the CURRENT ppKeyDeposit",
+    "whatKeepsItHonest": "the (Conway-shared) DELEG rule validates the stated refund against the account's stored deposit (UTX-45, UTX-84). The fold trusts the certificate; the rule makes the certificate trustworthy.",
+    "source": "cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxCert.hs:260-271"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxCert.hs:260-271, with the comment 'Unlike previous eras, we no longer need to lookup refunds from the ledger state, since all of the certificates specify the actual refund and ledger rules will validate that they are accurate.'",
+    "verifiedAt": "2026-09-03",
+    "note": "The two tests that would confirm this are both xit-pending: cardano-ledger/eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Imp/CertSpec.hs:22 and :53 (UTX-84). Nothing currently runs. Dijkstra is still in flux."
+  },
+  "cases": [
+    {
+      "name": "the-refund-term-is-read-off-the-certificate",
+      "given": {
+        "era": "dijkstra",
+        "pparams": { "keyDeposit": 4000000 },
+        "accounts": { "c": "registered with stored deposit Coin 2000000" },
+        "tx": { "certs": ["UnRegDepositTxCert c (Coin 2000000)"] }
+      },
+      "expect": {
+        "refundsTerm": 2000000,
+        "verdict": "accept — the DELEG rule agrees, because 2000000 is what the account stored"
+      },
+      "discriminates": "Three sources of truth are in play and only one is right: the certificate says 2000000, the account stores 2000000, the parameter says 4000000. An implementation using ppKeyDeposit computes 4000000 and reports a conservation Mismatch of exactly 2000000 on a legal certificate."
+    },
+    {
+      "name": "a-stale-certificate-refund-is-caught-by-DELEG-not-by-the-fold",
+      "given": {
+        "era": "dijkstra",
+        "accounts": { "c": "registered with stored deposit Coin 2000000" },
+        "tx": { "certs": ["UnRegDepositTxCert c (Coin 4000000)"] }
+      },
+      "expect": {
+        "refundsTermUsedByTheEquation": 4000000,
+        "verdict": "reject",
+        "error": "RefundIncorrectDELEG",
+        "value": "RefundIncorrectDELEG (Mismatch {mismatchSupplied = Coin 4000000, mismatchExpected = Coin 2000000})"
+      },
+      "discriminates": "THE case, and the reason the two mechanisms must both be implemented. The FOLD happily uses 4000000 — it does not consult the state — so an implementation that omits the DELEG comparison balances the transaction against a refund of 4 ada for a 2 ada deposit and creates 2 ada. An implementation that instead makes the fold consult the state gets the right verdict here and the wrong Mismatch, because the conservation equation would then have used 2000000."
+    },
+    {
+      "name": "register-then-unregister-does-not-go-through-a-tracking-set",
+      "given": {
+        "era": "dijkstra",
+        "pparams": { "keyDeposit": 2000000 },
+        "accounts": "c is NOT registered before this transaction",
+        "tx": { "certs": ["RegDepositTxCert c (Coin 2000000)", "UnRegDepositTxCert c (Coin 2000000)"] }
+      },
+      "expect": {
+        "depositsTerm": 2000000,
+        "refundsTerm": 2000000,
+        "netEffect": 0,
+        "verdict": "accept"
+      },
+      "discriminates": "The same arithmetic as Shelley (UTX-11 case 3) reached by a different mechanism: Shelley tracks credentials registered within the transaction and refunds ppKeyDeposit for them; Dijkstra just reads the number. An implementation that ports the Shelley fold passes THIS case and fails case 2, because the Shelley fold would never use the certificate's number."
+    },
+    {
+      "name": "an-unregistered-credential-still-contributes-its-stated-refund",
+      "given": {
+        "era": "dijkstra",
+        "accounts": "c is NOT registered",
+        "tx": { "certs": ["UnRegDepositTxCert c (Coin 2000000)"] }
+      },
+      "expect": {
+        "refundsTerm": 2000000,
+        "verdict": "reject",
+        "error": "StakeKeyNotRegisteredDELEG",
+        "note": "the transaction must be BALANCED as if the refund happened, or ValueNotConservedUTxO appears alongside"
+      },
+      "discriminates": "The deliberate consequence of `getConsumedValue pp (const Nothing)`: the equation is state-free, so an unusable certificate still contributes. Shelley contributes ZERO in the same situation (UTX-11 case 4), so the two eras genuinely disagree and an implementation cannot share the fold. Both reject the transaction, but with different failure lists — the difference is only visible in an ordered-list comparison."
+    },
+    {
+      "name": "the-legacy-no-deposit-certificate-forms-are-gone",
+      "given": {
+        "era": "dijkstra",
+        "tx": { "certs": ["a certificate in the Shelley-compatible RegTxCert / UnRegTxCert form, with no deposit field"] }
+      },
+      "expect": {
+        "contributionToRefunds": "zero — the fold's `_ -> zero` branch, since lookupUnRegStakeTxCert matches only deposit-carrying constructors",
+        "note": "whether such a certificate can be built at all in Dijkstra should be confirmed against the tree; if it can, it refunds nothing"
+      },
+      "discriminates": "In Conway the legacy form still refunds the stored deposit and merely skips the CHECK (UTX-45 case 5). In Dijkstra it refunds nothing at all. An implementation that carries the Conway handling forward computes a refund the Dijkstra equation does not, on a certificate shape wallets may still emit."
+    },
+    {
+      "name": "drep-refunds-follow-the-same-rule",
+      "given": {
+        "era": "dijkstra",
+        "pparams": { "dRepDeposit": 500000000 },
+        "dRepState": { "d": "registered with stored deposit Coin 500000000" },
+        "tx": { "certs": ["UnRegDRepTxCert d (Coin 500000000)"] }
+      },
+      "expect": { "refundsTerm": 500000000 },
+      "discriminates": "The fold has exactly two productive branches and the DRep one is the second. An implementation that ports the stake-credential branch and leaves the DRep refund on a state lookup gets the same answer here and diverges as soon as ppDRepDeposit has changed — for 500 ada per certificate, the largest single deposit in the system."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Both tests that would confirm this are xit-pending (CertSpec.hs:22 and :53). Enabling them is the cheapest confirmation for cases 1 and 2. Cases 3-6 need fresh tests. Dijkstra is still in flux: re-read TxCert.hs:260-271 and the Dijkstra TxCert pattern synonyms before relying on case 5, which depends on whether the legacy forms can be constructed at all."
+}

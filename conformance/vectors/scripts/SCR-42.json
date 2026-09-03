@@ -1,0 +1,99 @@
+{
+  "id": "SCR-42",
+  "title": "Phase-2 failure keeps different state in Alonzo versus Babbage/Conway, and the PPUP/GOV rule is never run",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "ERA-GATED: Alonzo has no collateral return; Babbage and Conway do."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:489-500 (the Phase2Invalid branch: extractKeys, collOuts, collAdaBalance, the three NEW-to-Babbage lines) versus eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:789-797. Governance state passthrough: eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxos.hs:230-245 (pure pup), eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxos.hs:104-127, eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Utxos.hs:228-231.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The three era branches were read side by side; not executed. Confirm by applying a Phase2Invalid transaction through the Babbage and Alonzo UTXO rules and comparing the resulting UTxO and fee pot.",
+  "cases": [
+    {
+      "name": "babbage-collateral-return",
+      "given": {
+        "era": "babbage",
+        "isValid": "Phase2Invalid",
+        "collateralInput": "worth 10 ada",
+        "collateralReturn": "7 ada",
+        "totalCollateral": 3,
+        "outputs": 3
+      },
+      "expect": {
+        "utxoRemoves": [
+          "the collateral input"
+        ],
+        "utxoAdds": {
+          "(txid, 3)": "7 ada"
+        },
+        "feePotGrowsBy": 3,
+        "ordinaryOutputs": "NOT created",
+        "certificatesWithdrawalsDeposits": "NOT applied",
+        "governanceState": "unchanged — the GOV rule is not run at all"
+      },
+      "discriminates": "Crediting the FULL collateral value as fee in Babbage. collAdaBalance subtracts the return, so the fee pot grows by 3, not 10, and the 7 ada must reappear as a UTxO entry. Getting this wrong permanently diverges both the UTxO set and the fee pot."
+    },
+    {
+      "name": "alonzo-has-no-collateral-return",
+      "given": {
+        "era": "alonzo",
+        "isValid": "Phase2Invalid",
+        "collateralInput": "worth 10 ada"
+      },
+      "expect": {
+        "utxoRemoves": [
+          "the collateral input"
+        ],
+        "utxoAdds": {},
+        "feePotGrowsBy": 10
+      },
+      "discriminates": "Applying the collateral return in Alonzo, where the field does not exist. The entire collateral value becomes fee."
+    },
+    {
+      "name": "the-ppup-gov-rule-is-not-run-on-the-invalid-path",
+      "given": {
+        "isValid": "Phase2Invalid",
+        "transaction": "carries a protocol-parameter update / governance actions"
+      },
+      "expect": {
+        "governanceState": "passes straight through unchanged",
+        "sideEffects": "no events and no failures from PPUP/GOV may appear either",
+        "inEveryEra": true
+      },
+      "discriminates": "Running the rule and then discarding its result. It is never run, so its side effects — events and predicate failures — must not appear. An implementation that runs it and throws away the state still emits the events, and a ledger-state consumer sees them."
+    },
+    {
+      "name": "the-instant-stake-is-adjusted-in-babbage",
+      "given": {
+        "era": "babbage",
+        "isValid": "Phase2Invalid"
+      },
+      "expect": {
+        "instantStake": "collateral inputs deleted, collateral output added"
+      },
+      "discriminates": "Forgetting the stake adjustment. The UTxO changes, so the stake distribution derived from it must change with it, or the next epoch's rewards diverge."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

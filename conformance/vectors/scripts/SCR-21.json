@@ -1,0 +1,111 @@
+{
+  "id": "SCR-21",
+  "title": "PlutusV1/V2 in Conway reject Conway-only body fields, with one error each and a fixed check order",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      9,
+      10,
+      11
+    ],
+    "languages": [
+      "PlutusV1",
+      "PlutusV2"
+    ]
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxInfo.hs:376-390 (guardConwayFeaturesForPlutusV1V2, in order), :406-413 (transTxCertV1V2 -> CertificateNotSupported), :765-770 (transPlutusPurposeV1V2 -> PlutusPurposeNotSupported), :248-250 (Babbage-level context errors are wrapped under Conway tag 8). Conway ContextError tags read at eras/conway/impl/src/Cardano/Ledger/Conway/TxInfo.hs:246-265 (BabbageContextError 8 … ReferenceInputsNotDisjointFromInputs 15).",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "Constructors, tag numbers and the guard order were read at the cited lines; not executed. Confirm by translating a Conway transaction with two of these fields set at once and asserting which error is reported.",
+  "cases": [
+    {
+      "name": "treasury-donation",
+      "given": {
+        "era": "conway",
+        "language": "PlutusV2",
+        "treasuryDonation": 1
+      },
+      "expect": {
+        "result": "Left (TreasuryDonationFieldNotSupported (Coin 1))",
+        "tag": 14,
+        "collectErrorFraming": "[3, [14, 1]]",
+        "utxosFraming": "[1, [[3, [14, 1]]]]",
+        "utxosFailureCbor": "8201818203820e01",
+        "cborDecomposed": "82 01 | 81 | 82 03 | 82 0e 01 — CollectErrors(1) [ BadTranslation(3) ( TreasuryDonationFieldNotSupported(14) (Coin 1) ) ]"
+      },
+      "discriminates": "One generic 'Conway feature not supported' error. Each field has its own constructor and its own tag, and node-to-client consumers decode by tag."
+    },
+    {
+      "name": "the-guard-order-decides-which-error-is-reported",
+      "given": {
+        "era": "conway",
+        "language": "PlutusV1",
+        "votingProcedures": "non-empty",
+        "proposalProcedures": "non-empty",
+        "treasuryDonation": 1,
+        "currentTreasuryValue": "SJust 5"
+      },
+      "expect": {
+        "reported": "VotingProceduresFieldNotSupported (tag 12) — the first check",
+        "order": [
+          "votingProcedures (12)",
+          "proposalProcedures (13)",
+          "treasuryDonation (14)",
+          "currentTreasuryValue (11)"
+        ],
+        "note": "Either short-circuits, so only the first failure is produced. Note the tag numbers are NOT in check order: currentTreasuryValue is checked last but tagged 11."
+      },
+      "discriminates": "Reporting the checks in a different order, or accumulating them. With all four fields set, four different implementations report four different errors and only one matches. The tag/order mismatch makes 'check them in tag order' a plausible and wrong rule."
+    },
+    {
+      "name": "conway-only-certificates-fail-separately",
+      "given": {
+        "era": "conway",
+        "language": "PlutusV2",
+        "certificate": "a Conway-only certificate, e.g. RegDRepTxCert"
+      },
+      "expect": {
+        "result": "Left (CertificateNotSupported txCert)",
+        "tag": 9,
+        "raisedBy": "transTxCertV1V2, not guardConwayFeaturesForPlutusV1V2"
+      },
+      "discriminates": "A different code path from the body-field guard, reached later. An implementation that folds the certificate check into the guard reports it before a voting-procedures failure, inverting the order of case 2."
+    },
+    {
+      "name": "reg-and-unreg-deposit-certificates-ARE-translated-for-v1-v2",
+      "given": {
+        "era": "conway",
+        "language": "PlutusV2",
+        "certificate": "RegDepositTxCert cred (Coin 2000000)"
+      },
+      "expect": {
+        "result": "translated as DCertDelegRegKey cred — the deposit is DROPPED, not an error",
+        "sameFor": "UnRegDepositTxCert -> DCertDelegDeRegKey"
+      },
+      "discriminates": "Treating every certificate with a Conway-era representation as unsupported. These two are deliberately mapped onto the legacy shape so existing V1/V2 scripts keep working; rejecting them breaks live dapps. Contrast SCR-22, which is about the same deposit field in the V3 context."
+    },
+    {
+      "name": "conway-only-purposes-fail",
+      "given": {
+        "era": "conway",
+        "language": "PlutusV2",
+        "redeemerPurpose": "Voting or Proposing"
+      },
+      "expect": {
+        "result": "Left (PlutusPurposeNotSupported …)",
+        "tag": 10
+      },
+      "discriminates": "A V1/V2 script can never be invoked for a governance purpose. An implementation that maps the purpose onto the nearest legacy constructor hands the script a plausible-looking but wrong ScriptPurpose."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

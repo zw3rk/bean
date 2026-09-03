@@ -1,0 +1,112 @@
+{
+  "id": "UTX-64",
+  "title": "Conway pv 11 moves the DRep expiry updates out of CERTS along with the withdrawals",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway"],
+    "protocolVersions": [9, 10, 11],
+    "gateAt": 11
+  },
+  "behaviour": {
+    "whatMoves": "updateDormantDRepExpiries and updateVotingDRepExpiries, applied to the certState BEFORE the certificates run",
+    "pv9And10": "in the CERTS base case, next to the withdrawal drain (Conway/Rules/Certs.hs:246-250)",
+    "pv11": "in LEDGER, inside the hardforkConwayMoveWithdrawalsAndDRepChecksToLedgerRule branch, still before the CERTS sub-transition is entered (Conway/Rules/Ledger.hs:398-407)",
+    "sameGateAsTheWithdrawals": "hardforkConwayMoveWithdrawalsAndDRepChecksToLedgerRule, the same predicate that moves the withdrawal validation and drain (UTX-42) and renames the failures (UTX-41)",
+    "invariant": "in BOTH placements the updates run before every certificate of the transaction; the move must not change that",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs:398-407 and cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Certs.hs:246-250"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs:398-407 (the pv-11 branch applying `updateDormantDRepExpiries tx curEpochNo` and `updateVotingDRepExpiries tx curEpochNo (pp ^. ppDRepActivityL)` before draining) versus cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Certs.hs:246-250 (the same two applied in the CERTS base case)",
+    "verifiedAt": "2026-09-03",
+    "note": "No test isolates the move. The WITHDRAWAL half of the same gate is covered by cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/CertsSpec.hs:100-150, which branches on the same hardfork predicate at :123-131 — so an implementation can lean on Haskell for half of the port and on nothing for the other half."
+  },
+  "cases": [
+    {
+      "name": "expiries-must-be-identical-at-pv-10-and-pv-11",
+      "given": {
+        "era": "conway",
+        "protocolVersions": [10, 11],
+        "pparams": { "dRepActivity": 20 },
+        "currentEpoch": 100,
+        "tx": {
+          "votingProcedures": ["a vote cast by an existing DRep dOld"],
+          "certs": ["RegDRepTxCert dNew (Coin 500000000) anchor"]
+        }
+      },
+      "expect": {
+        "invariant": "drepExpiry for dOld and for dNew must be the SAME at pv 10 and pv 11",
+        "why": "at both versions the expiry updates are applied to the certState BEFORE the certificate rule registers dNew"
+      },
+      "discriminates": "THE case, and it is a differential one rather than an absolute one: the two versions must agree. An implementation that ports only the withdrawal half of the gate at pv 11 leaves the expiry updates in the CERTS base case, where at pv 11 they now run AFTER the LEDGER-level block — so a DRep registered or voting in this very transaction gets a different expiry, off by one transaction. That difference propagates into DRep activity, ratification and every governance outcome afterwards."
+    },
+    {
+      "name": "a-drep-registered-in-this-transaction-is-not-touched-by-the-updates",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 11,
+        "pparams": { "dRepActivity": 20 },
+        "currentEpoch": 100,
+        "tx": { "certs": ["RegDRepTxCert dNew (Coin 500000000) anchor"] }
+      },
+      "expect": {
+        "dNewExpiry": "set by the registration itself, from the epoch and ppDRepActivity as the CERT rule computes it — the updates ran before dNew existed and could not have seen it"
+      },
+      "discriminates": "The ordering is observable through the state, not through a failure. An implementation that runs the updates after CERTS applies updateVotingDRepExpiries to a DRep that did not exist when the transaction was validated, producing a different expiry for a brand-new DRep — silently, with no failure anywhere."
+    },
+    {
+      "name": "a-vote-in-this-transaction-refreshes-the-voters-expiry-through-the-update-not-through-CERTS",
+      "given": {
+        "era": "conway",
+        "protocolVersions": [10, 11],
+        "pparams": { "dRepActivity": 20 },
+        "currentEpoch": 100,
+        "dRepState": { "dOld": "registered, drepExpiry 105" },
+        "tx": { "votingProcedures": ["a vote by dOld"] }
+      },
+      "expect": {
+        "dOldExpiryAfter": "recomputed by updateVotingDRepExpiries from the CURRENT epoch and ppDRepActivity, i.e. 120, at BOTH protocol versions"
+      },
+      "discriminates": "updateVotingDRepExpiries reads the transaction's voting procedures directly — it is not a side effect of the GOV rule. An implementation that refreshes the expiry inside vote processing gets the same answer for a transaction that only votes and a different one for a transaction that both votes and registers, because the two run at different points."
+    },
+    {
+      "name": "the-two-halves-of-the-gate-must-be-ported-together",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 11,
+        "tx": {
+          "withdrawals": { "AccountAddress <net> (AccountId c) -> Coin 10": true },
+          "votingProcedures": ["a vote by dOld"],
+          "certs": ["UnRegDepositTxCert c (Coin 2000000)"]
+        },
+        "accounts": { "c": "registered, balance Coin 10, stored deposit Coin 2000000" }
+      },
+      "expect": {
+        "verdict": "accept",
+        "postState": {
+          "account": "removed — the drain happened before the certificate (UTX-42)",
+          "dOldExpiry": "refreshed by the same pre-CERTS block"
+        }
+      },
+      "discriminates": "One transaction exercising both halves of one gate. An implementation that moved the withdrawals but not the expiries still ACCEPTS this transaction — the verdict is unaffected — and produces a different drepExpiry. That is why a pass/fail harness cannot catch this finding and a state comparison can."
+    },
+    {
+      "name": "at-pv-9-and-10-the-updates-live-in-the-certificate-rule",
+      "given": {
+        "era": "conway",
+        "protocolVersions": [9, 10],
+        "tx": "the transaction of case 4"
+      },
+      "expect": {
+        "verdict": "accept",
+        "whereTheUpdatesRun": "the CERTS base case, which the right-fold reaches before every certificate (UTX-44)",
+        "resultingExpiries": "identical to pv 11"
+      },
+      "discriminates": "Closes the version axis downward and pins that the CERTS base case really does run first. An implementation that treats the base case as a terminator reached AFTER the certificates — which is what 'base case' suggests, and what a left-fold would give — applies the expiry updates and the withdrawal drain last, breaking case 4's accept as well as the expiries."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "No test isolates the expiry half of the move. Confirm by submitting the case-4 transaction at pv 10 and pv 11 in an ImpTest and comparing `drepExpiry` for both DReps across the two versions — they must be equal. The withdrawal half can be leaned on: CertsSpec.hs:100-150 already branches on the same hardfork predicate."
+}

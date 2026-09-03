@@ -1,0 +1,118 @@
+{
+  "id": "UTX-46",
+  "title": "The Conway DRep-delegation bug is deliberately preserved below pv 10",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11, 12],
+    "buggyAt": [9]
+  },
+  "behaviour": {
+    "flag": "processDelegationInternal takes preserveIncorrectDelegation = pvMajor pv < natVersion @10, passed at the two delegation call sites Conway/Rules/Deleg.hs:290 and :301",
+    "whatItPreserves": "when the flag is true, re-delegating an ALREADY-DELEGATED account to a new DRep inserts the stake credential into the new DRep's drepDelegs WITHOUT removing it from the old DRep's. The old DRep keeps a stale delegator.",
+    "forwardReference": "documented at Conway/Rules/Deleg.hs:325 and https://github.com/IntersectMBO/cardano-ledger/issues/4772",
+    "secondPv9Gate": "hardforkConwayBootstrapPhase disables the DelegateeDRepNotRegisteredDELEG check entirely (Deleg.hs:228-229), so during pv 9 an account may be delegated to a DRep that was never registered",
+    "consequence": "drepDelegs feeds the DRep stake distribution, which decides ratification thresholds",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Deleg.hs:290, :301, :325, :358-368 and :228-229"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/DelegSpec.hs:311-377 (\"Redelegate vote\") and :273-295 (delegation to an unregistered DRep).",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Redelegate vote\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The re-delegation test covers both sides of the pv 10 gate. The stake-distribution CONSEQUENCE of case 3 — that the stale delegator actually inflates the old DRep's counted stake — is a further step that the DelegSpec test does not take."
+  },
+  "cases": [
+    {
+      "name": "pv9-re-delegation-leaves-the-old-drep-holding-the-delegator",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 9,
+        "sequence": [
+          "register stake credential c and DReps d1 and d2",
+          "delegate c to d1",
+          "delegate c to d2"
+        ]
+      },
+      "expect": {
+        "accountState": "c's dRepDelegation is d2 — the FORWARD mapping is updated correctly",
+        "d1_drepDelegs": "STILL CONTAINS c",
+        "d2_drepDelegs": "contains c"
+      },
+      "discriminates": "THE case, and it is deliberately wrong. The forward and reverse mappings disagree: the account says d2, and both DReps claim c. An implementation that keeps the two in sync — which is what any sane data structure does — removes c from d1 and diverges from the pv 9 chain. Since this shipped on mainnet, the incorrect behaviour is now consensus and can never be removed."
+    },
+    {
+      "name": "pv10-the-same-sequence-is-clean",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "sequence": "the same three steps as case 1"
+      },
+      "expect": {
+        "accountState": "c's dRepDelegation is d2",
+        "d1_drepDelegs": "does NOT contain c",
+        "d2_drepDelegs": "contains c"
+      },
+      "discriminates": "The decisive pair with case 1: the same certificates, one protocol major later, a different resulting state — inside one era, with no era transition to signal the change. An implementation that hard-codes either behaviour is wrong on one side of pv 9/10."
+    },
+    {
+      "name": "the-stale-entry-inflates-the-old-dreps-counted-stake-at-pv9",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 9,
+        "state": "the post-state of case 1, with 1000 ada of stake delegated to credential c",
+        "question": "what does the DRep stake distribution attribute to d1 and to d2?"
+      },
+      "expect": {
+        "note": "the drepDelegs sets are what the distribution is computed from, so d1 retains a claim on c's stake that a corrected implementation would not give it",
+        "consequence": "DRep voting thresholds computed against a different denominator, and therefore different ratification outcomes"
+      },
+      "discriminates": "Explains why case 1 is CONSENSUS-CRITICAL rather than cosmetic: the divergence does not stop at a map, it reaches governance outcomes and therefore protocol parameters and hard-fork timing. An implementation that fixes the map 'because the fix is obviously right' produces a different governance history from pv 9 onwards.",
+      "groundTruth": "DERIVED. DelegSpec.hs:311-377 asserts the drepDelegs contents but does not follow through to the stake distribution."
+    },
+    {
+      "name": "pv9-permits-delegating-to-an-unregistered-drep",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 9,
+        "dRepState": "dX is NOT in the DRep map",
+        "tx": { "certs": ["a certificate delegating c to DRep dX"] }
+      },
+      "expect": {
+        "verdict": "accept",
+        "notExpected": "DelegateeDRepNotRegisteredDELEG"
+      },
+      "discriminates": "A SECOND, independent pv 9 gate — hardforkConwayBootstrapPhase — with a different name and a different mechanism from the preserveIncorrectDelegation flag. An implementation that finds one gate and assumes it covers the other rejects this certificate. Note the consequence for UTX-43: accounts delegated to unregistered DReps genuinely exist on the chain, and they still satisfy the pv 10 withdrawal-delegation requirement."
+    },
+    {
+      "name": "pv10-rejects-delegation-to-an-unregistered-drep",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "dRepState": "dX is NOT in the DRep map",
+        "tx": { "certs": ["a certificate delegating c to DRep dX"] }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "DelegateeDRepNotRegisteredDELEG",
+        "value": "DelegateeDRepNotRegisteredDELEG dX"
+      },
+      "discriminates": "The control for case 4, at the same gate. Together they fix both pv 9 gates as ending at the same boundary, which is a coincidence worth pinning: an implementation that ties the bootstrap phase to a different version than the delegation-bug flag gets one of the two wrong."
+    },
+    {
+      "name": "a-first-delegation-behaves-identically-at-both-versions",
+      "given": {
+        "era": "conway",
+        "protocolVersions": [9, 10],
+        "sequence": ["register c and d1", "delegate c to d1 — c had no prior delegation"]
+      },
+      "expect": {
+        "bothVersions": "c's dRepDelegation is d1; d1's drepDelegs contains c; no other DRep is affected"
+      },
+      "discriminates": "The control. The flag only affects RE-delegation — the guard is `isNothing mAccountState || preserveIncorrectDelegation`, and a first delegation takes the same branch either way. An implementation that applies the buggy path to all pv 9 delegations, rather than only to re-delegations, would still pass case 1 and would corrupt this case."
+    }
+  ],
+  "status": "VERIFIED"
+}

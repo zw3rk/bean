@@ -60,15 +60,15 @@
         "era": "conway",
         "votingProcedures": {
           "keys": [
-            "DRepVoter (KeyHashObj 0x00..00)",
-            "DRepVoter (ScriptHashObj 0xff..ff)"
+            "DRepVoter (KeyHashObj 00000000000000000000000000000000000000000000000000000000)",
+            "DRepVoter (ScriptHashObj ffffffffffffffffffffffffffffffffffffffffffffffffffffffff)"
           ]
         }
       },
       "expect": {
         "indexOrder": [
-          "DRepVoter (ScriptHashObj 0xff..ff)",
-          "DRepVoter (KeyHashObj 0x00..00)"
+          "DRepVoter (ScriptHashObj ffffffffffffffffffffffffffffffffffffffffffffffffffffffff)",
+          "DRepVoter (KeyHashObj 00000000000000000000000000000000000000000000000000000000)"
         ],
         "votingPurposes": {
           "Voting 0": "the script-credentialled DRep",

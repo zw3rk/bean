@@ -1,0 +1,129 @@
+{
+  "id": "UTX-25",
+  "title": "Network-ID checks are three separate predicates, and an absent txNetworkId is always fine",
+  "domain": "utxo",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    "note": "WrongNetwork and WrongNetworkWithdrawal exist from Shelley; WrongNetworkInTxBody only from Alonzo, when the body field was added. UTX-78 covers the first two as a coverage gap; this vector covers the THREE-WAY split and the version-gated LEDGER-side companion."
+  },
+  "behaviour": {
+    "threePredicates": [
+      "WrongNetwork netId <addrs>: every OUTPUT address whose getNetwork differs. AddrBootstrap included. Babbage+ runs it over all outputs INCLUDING the collateral return.",
+      "WrongNetworkWithdrawal netId <accts>: every WITHDRAWAL account address whose aaNetworkId differs.",
+      "WrongNetworkInTxBody (Mismatch supplied expected): only when the BODY FIELD txNetworkId is SJust. SNothing never fails."
+    ],
+    "doubleFailureForWithdrawals": "a wrong-network withdrawal fails twice — WrongNetworkWithdrawal in UTXO and a missing-account failure in LEDGER, because lookupAccount filters on network id before consulting the credential map (State/Account.hs:262-264)",
+    "ledgerSideConstructorByVersion": {
+      "shelley-babbage": "ShelleyWithdrawalsMissingAccounts (Shelley/Rules/Ledger.hs:366-374)",
+      "conway pv 9-10": "CertsFailure (WithdrawalsNotInRewardsCERTS ...) raised from the CERTS base case, which also swallows the incomplete-amount case (Conway/Rules/Certs.hs:232-245)",
+      "conway pv 11": "ConwayWithdrawalsMissingAccounts, the check having moved back into LEDGER (Conway/Rules/Ledger.hs:398-407)"
+    },
+    "staticness": "the three UTXO-side checks are runTestOnSignal from Alonzo on, so they are skipped on mempool re-application (UTX-05) while the LEDGER-side failure still fires",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:454-459"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Imp/UtxoSpec.hs:40-44 (`it \"Wrong network ID\"`, asserting `WrongNetworkInTxBody Mismatch {mismatchSupplied = Mainnet, mismatchExpected = Testnet}`) for the third predicate; cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/CertsSpec.hs:100-150 for the version split of the LEDGER-side withdrawal failure, which branches on hardforkConwayMoveWithdrawalsAndDRepChecksToLedgerRule at :123-131.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-alonzo-test --test-options='-m \"Wrong network ID\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "Only the third predicate has a test. `rg -n 'WrongNetworkWithdrawal' eras libs -g '**/*.hs' -g '!**/src/**'` in cardano-ledger returns no match, and the only WrongNetwork-family assertion outside src/ before Dijkstra is that Alonzo one — which is the BODY FIELD check, a different predicate from the output check despite the similar name (UTX-78)."
+  },
+  "cases": [
+    {
+      "name": "an-absent-txNetworkId-never-fails",
+      "given": {
+        "era": "alonzo",
+        "network": "Mainnet",
+        "tx": { "networkId": "SNothing", "outputs": ["a Mainnet address output"] }
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "SNothing is a skip. An implementation that decodes the optional field into a default — Mainnet, or the node's own network, or a zero byte meaning Testnet — either agrees by luck on mainnet and rejects everything on testnet, or rejects everything on mainnet. Since almost no transaction sets the field, this is the highest-blast-radius mistake of the three predicates."
+    },
+    {
+      "name": "a-present-and-wrong-txNetworkId-fails-with-a-Mismatch",
+      "given": {
+        "era": "alonzo",
+        "network": "Testnet",
+        "tx": { "networkId": "SJust Mainnet", "outputs": ["Testnet address outputs only"] }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "WrongNetworkInTxBody",
+        "value": "WrongNetworkInTxBody (Mismatch {mismatchSupplied = Mainnet, mismatchExpected = Testnet})",
+        "notExpected": "WrongNetwork — the OUTPUT addresses are all correct"
+      },
+      "discriminates": "The body field and the output addresses are checked INDEPENDENTLY, so a transaction can fail one and pass the other. An implementation that derives the body-field check from the output addresses, or that treats the field as documentation, reports nothing here. The Mismatch orientation — supplied is the body's claim, expected is the node's network — is pinned by the cited golden."
+    },
+    {
+      "name": "a-wrong-network-output-with-no-body-field-fails-only-WrongNetwork",
+      "given": {
+        "era": "alonzo",
+        "network": "Mainnet",
+        "tx": {
+          "networkId": "SNothing",
+          "outputs": ["TxOut (Addr Mainnet ...) 5000000", "TxOut (Addr Testnet ...) 5000000"]
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureList": ["WrongNetwork Mainnet {the Testnet address}"],
+        "notExpected": ["WrongNetworkInTxBody"]
+      },
+      "discriminates": "The complement of case 2: one failure, from the other predicate. An implementation that folds the two into one check reports the wrong constructor for one of the two cases, and the CBOR tags differ."
+    },
+    {
+      "name": "a-wrong-network-withdrawal-fails-in-two-rules-at-once",
+      "given": {
+        "era": "babbage",
+        "network": "Mainnet",
+        "accounts": "the credential IS registered on Mainnet with balance Coin 0",
+        "tx": { "withdrawals": { "AccountAddress Testnet (AccountId cred) -> Coin 0": true } }
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureList": [
+          "WrongNetworkWithdrawal Mainnet {AccountAddress Testnet (AccountId cred)} — from UTXO",
+          "ShelleyWithdrawalsMissingAccounts (Withdrawals {that account -> Coin 0}) — from LEDGER"
+        ]
+      },
+      "discriminates": "One malformed field, two failures, from two rules, because the network filter is applied for two independent reasons: an explicit predicate in UTXO and an implicit filter inside lookupAccount. An implementation that resolves the account by credential alone finds it, sees a matching balance, and reports only the UTXO failure. Reporting only one of the two is the trap the catalogue names."
+    },
+    {
+      "name": "the-ledger-side-constructor-has-three-names-across-the-eras",
+      "given": {
+        "tx": "the wrong-network withdrawal of case 4",
+        "targets": [
+          { "eras": ["shelley", "allegra", "mary", "alonzo", "babbage"] },
+          { "era": "conway", "protocolVersions": [9, 10] },
+          { "era": "conway", "protocolVersions": [11] }
+        ]
+      },
+      "expect": {
+        "shelleyThroughBabbage": "ShelleyWithdrawalsMissingAccounts (Withdrawals {acct -> Coin 0})",
+        "conwayPv9And10": "CertsFailure (WithdrawalsNotInRewardsCERTS (Withdrawals {acct -> Coin 0})) — raised from the CERTS base case, at a different depth in the ApplyTxError tree",
+        "conwayPv11": "ConwayWithdrawalsMissingAccounts"
+      },
+      "discriminates": "The UTXO-side failure is stable across every era while its LEDGER-side companion changes name twice and RULE once. An implementation that emits one constructor produces the wrong CBOR tag in two of the three ranges; one that emits the right constructor from the wrong rule nests the failure at the wrong depth, which a leaf-name comparison misses entirely."
+    },
+    {
+      "name": "the-utxo-side-checks-vanish-on-mempool-reapplication-from-alonzo",
+      "given": {
+        "sequence": [
+          "validate the case-4 transaction: two failures",
+          "hypothetically re-apply an already-validated transaction with the same defect using defaultReapplyValidatedTx"
+        ]
+      },
+      "expect": {
+        "alonzoOnwards": "the UTXO-side WrongNetworkWithdrawal is NOT re-raised (runTestOnSignal, skipped by ValidateSuchThat (notElem lblStatic)); the LEDGER-side missing-account failure still fires",
+        "shelleyAllegraMary": "both are re-raised — the same helpers run under a plain runTest there"
+      },
+      "discriminates": "The failure SET for one transaction differs between first application and re-application, and differs again by era. An implementation with a single validation policy reports both failures in both modes; one that skips all checks on re-application reports neither. Both diverge from the node's mempool behaviour in ways that show up as transactions surviving in one node's mempool and not another's.",
+      "groundTruth": "DERIVED from the runTestOnSignal call sites (Alonzo/Rules/Utxo.hs:565-579, Babbage/Rules/Utxo.hs:407-415) and Shelley/API/Mempool.hs:313-323. No test exercises it."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Only the third predicate (cases 1 and 2) is backed by a test, and the Conway version split of case 5 is backed by CertsSpec.hs:100-150 for the WRONG-AMOUNT path rather than the wrong-network path. Cases 3, 4 and 6 are asserted by nothing. Confirm case 4 by applying the Babbage LEDGER rule with networkId = Mainnet to a testnet-account withdrawal in GHCi and printing the whole ordered failure list."
+}

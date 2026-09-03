@@ -1,0 +1,135 @@
+{
+  "id": "UTX-26",
+  "title": "On IsValid False in Alonzo, the fee taken is the entire ada content of the collateral inputs",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["alonzo"],
+    "protocolVersions": [5, 6],
+    "note": "Babbage changes this: the collateral return is subtracted and becomes a new UTxO entry (UTX-27)."
+  },
+  "behaviour": {
+    "stateUpdate": "extractKeys removes the collateral inputs from the UTxO; utxosFees gains sumAllCoin of the REMOVED entries in full; the instant stake has those entries deleted",
+    "whatIsNotApplied": "the transaction's declared fee is NOT added; its own inputs are not consumed; its outputs are not created; its withdrawals, deposits, certificates and PPUP update are all discarded",
+    "noCollateralReturn": "Alonzo has no collateralReturn field, so the entire collateral is burnt into the fee pot regardless of how much the fee actually was",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:789-798"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:789-798 (the Phase2Invalid branch of updateUTxOState)",
+    "verifiedAt": "2026-09-03",
+    "note": "The path is exercised by cardano-ledger/eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Imp/UtxosSpec.hs:182 (`submitFailingTx tx [injectFailure (ValidationTagMismatch Phase2Invalid PassedUnexpectedly)]`) and by the phase-2-invalid helpers, but the helper impAlonzoExpectTxSuccess at cardano-ledger/eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/ImpTest.hs:545-561 only checks UTxO MEMBERSHIP of the collateral, inputs and outputs. The fee-pot claim — utxosFees += sumAllCoin collateral — is asserted by no test."
+  },
+  "cases": [
+    {
+      "name": "the-whole-collateral-becomes-fee-not-the-declared-fee",
+      "given": {
+        "era": "alonzo",
+        "protocolVersion": 6,
+        "tx": {
+          "isValid": false,
+          "fee": 1000000,
+          "inputs": ["i0"],
+          "outputs": ["TxOut addr (Coin 8000000)"],
+          "collateralInputs": ["c0"],
+          "redeemers": "one, for a script that fails"
+        },
+        "utxo": {
+          "i0": "TxOut addrAlice (Coin 9000000)",
+          "c0": "TxOut addrAlice (Coin 10000000), key-locked, ada-only"
+        },
+        "utxosFeesBefore": 500000
+      },
+      "expect": {
+        "utxosFeesAfter": 10500000,
+        "delta": "+10000000, the FULL ada content of c0",
+        "utxoAfter": { "i0": "still present", "c0": "removed", "txOutputs": "not created" }
+      },
+      "discriminates": "Three plausible wrong answers, all of which look reasonable: taking the declared fee (1000000), taking collateralPercentage of the fee (1500000 at 150%), or taking the minimum of the collateral and the required amount. The ledger takes ALL of it — 10 ada for a 1 ada fee — because Alonzo has no mechanism to hand any back. Every one of the wrong answers leaves the fee pot and the UTxO in a state no other node shares, which is chain divergence at the next epoch boundary when the fee pot is distributed."
+    },
+    {
+      "name": "multiple-collateral-inputs-are-summed",
+      "given": {
+        "era": "alonzo",
+        "tx": { "isValid": false, "fee": 1000000, "collateralInputs": ["c0", "c1", "c2"], "redeemers": "one" },
+        "utxo": {
+          "c0": "TxOut addrAlice (Coin 3000000)",
+          "c1": "TxOut addrBob (Coin 4000000)",
+          "c2": "TxOut addrAlice (Coin 5000000)"
+        }
+      },
+      "expect": {
+        "utxosFeesDelta": 12000000,
+        "utxoAfter": "c0, c1 and c2 all removed",
+        "instantStake": "all three entries deleted from the stake distribution"
+      },
+      "discriminates": "All collateral inputs are consumed, not just enough of them to cover the requirement. An implementation that spends collateral greedily until the requirement is met leaves c2 in the UTxO — a real ada difference of 5 ada AND a UTxO entry other nodes have deleted, so the next transaction spending it is valid on one node and a BadInputsUTxO on another."
+    },
+    {
+      "name": "the-transactions-own-effects-are-all-discarded",
+      "given": {
+        "era": "alonzo",
+        "tx": {
+          "isValid": false,
+          "inputs": ["i0"],
+          "outputs": ["two outputs"],
+          "withdrawals": { "acct -> Coin 10": true },
+          "certs": ["RegTxCert c"],
+          "collateralInputs": ["c0"],
+          "redeemers": "one"
+        }
+      },
+      "expect": {
+        "utxo": "i0 remains; neither output is created",
+        "accounts": "the withdrawal is not drained; the balance is unchanged",
+        "certState": "c is NOT registered; the deposit pot is unchanged",
+        "note": "Alonzo.ledgerTransition gates both testIncompleteAndMissingWithdrawals and DELEGS on Phase2Valid and returns the untouched certState otherwise (UTX-28, UTX-66)"
+      },
+      "discriminates": "A phase-2-invalid transaction is not 'a transaction that partially applied' — nothing but the collateral moves. An implementation that applies the certificates 'because they are phase-1 checks' registers a credential and charges a deposit that no other node has, and reports StakeKeyNotRegisteredDELEG-class failures the Haskell node never reports."
+    },
+    {
+      "name": "phase-1-validation-still-runs-and-can-reject-the-transaction-outright",
+      "given": {
+        "era": "alonzo",
+        "tx": {
+          "isValid": false,
+          "inputs": ["iGhost"],
+          "collateralInputs": ["c0"],
+          "redeemers": "one"
+        },
+        "utxo": { "c0": "TxOut addrAlice (Coin 10000000)", "note": "iGhost is not present" }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "BadInputsUTxO",
+        "value": "BadInputsUTxO {iGhost}",
+        "note": "the transaction is not applied at all; no collateral is taken"
+      },
+      "discriminates": "IsValid False does not exempt a transaction from UTXO and UTXOW — it only changes WHICH state update runs at the end. An implementation that short-circuits to 'take the collateral' as soon as it sees IsValid False accepts a transaction with a nonexistent input, takes collateral for it, and puts the fee pot out of step with every other node."
+    },
+    {
+      "name": "conservation-is-still-checked-for-an-invalid-transaction",
+      "given": {
+        "era": "alonzo",
+        "tx": {
+          "isValid": false,
+          "inputs": ["i0"],
+          "outputs": ["TxOut addr (Coin 50000000)"],
+          "fee": 1000000,
+          "collateralInputs": ["c0"],
+          "redeemers": "one"
+        },
+        "utxo": { "i0": "TxOut addrAlice (Coin 9000000)", "c0": "TxOut addrAlice (Coin 10000000)" }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "ValueNotConservedUTxO",
+        "value": "ValueNotConservedUTxO (Mismatch {mismatchSupplied = Coin 9000000, mismatchExpected = Coin 51000000})"
+      },
+      "discriminates": "The body must balance even though the body is never applied. An implementation that skips the conservation check for IsValid False — a natural optimisation, since the outputs are discarded anyway — accepts a body that no honest wallet would produce, and, more importantly, diverges from the node on which transactions may be included in a block at all."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The fee-pot delta is the claim and no test asserts it — the ImpTest helper only checks UTxO membership. Confirm by submitting a phase-2-invalid Alonzo transaction and reading utxosFees out of the resulting UTxOState before and after, e.g. in an ImpTest that wraps UtxosSpec.hs:182. Cases 4 and 5 are read off the ordering of the UTXO predicates relative to updateUTxOState and should be confirmed with the same harness."
+}

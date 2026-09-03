@@ -88,5 +88,6 @@
       "discriminates": "The half-fix. An implementation that accepts the indefinite form but normalises it to definite before hashing passes the decode cases above and still computes the wrong script integrity hash. Only preserving the received byte span gives the first digest."
     }
   ],
-  "status": "VERIFIED"
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The BYTES and the DIGEST are confirmed: 9f0000d87980821903e81907d0ff was checked as well-formed CBOR with the structural inspector and the indefinite-ExUnits preimage was hashed here. NOT confirmed: that these forms DECODE — that follows from decodeRecordNamed reaching decodeListLenOrIndef (Decoder.hs:644-657, :681-693) but was not executed. Confirm by decoding each form at protocol versions 8, 11 and 12."
 }

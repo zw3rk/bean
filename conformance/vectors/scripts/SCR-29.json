@@ -1,0 +1,112 @@
+{
+  "id": "SCR-29",
+  "title": "PlutusV2/V3 txInfoRedeemers is built from all redeemers, and an unresolvable pointer fails the whole context",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "languages": [
+      "PlutusV2",
+      "PlutusV3"
+    ],
+    "note": "PlutusV1 has no redeemer map in its context — transRedeemerPointerV1 returns Right () unconditionally — so the same transaction can translate fine for V1 and fail for V2/V3."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/TxInfo.hs:211-218 (transRedeemerPointerV2V3; SNothing -> Left (RedeemerPointerPointsToNothing ptr), Babbage tag 2) and :232-236 (transTxRedeemers maps over Map.toList of ALL redeemers). Purpose Ord: eras/conway/impl/src/Cardano/Ledger/Conway/Scripts.hs:202-208.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "Read at the cited lines; not executed, and the golden corpus is positive-only so it cannot carry this failure. Confirm by translating the Babbage transaction below for PlutusV2 and asserting Left (RedeemerPointerPointsToNothing (AlonzoSpending (AsIx 5))).",
+  "cases": [
+    {
+      "name": "an-out-of-range-pointer-fails-the-whole-v2-context",
+      "given": {
+        "era": "babbage",
+        "inputs": 1,
+        "redeemers": {
+          "Spending 5": "…"
+        },
+        "language": "PlutusV2"
+      },
+      "expect": {
+        "result": "Left (RedeemerPointerPointsToNothing (AlonzoSpending (AsIx 5)))",
+        "babbageContextErrorTag": 2,
+        "scope": "the context fails for EVERY V2/V3 script in the transaction, not just the one the pointer names"
+      },
+      "discriminates": "Skipping unresolvable pointers, or only translating the redeemers that correspond to a needed script. Both let the transaction's other scripts run; the ledger fails the whole context construction, so the transaction fails phase 2 and forfeits collateral."
+    },
+    {
+      "name": "the-same-transaction-is-fine-for-v1",
+      "given": {
+        "era": "babbage",
+        "inputs": 1,
+        "redeemers": {
+          "Spending 5": "…"
+        },
+        "language": "PlutusV1"
+      },
+      "expect": {
+        "contextTranslation": "succeeds",
+        "butStillRejected": "phase 1, ExtraRedeemers [AlonzoSpending (AsIx 5)] (SCR-33)"
+      },
+      "discriminates": "The language gate. An implementation that validates redeemer pointers once, for the transaction, reports a phase-2 failure where a V1-only transaction gets a phase-1 one — different collateral outcome for the same bytes."
+    },
+    {
+      "name": "the-plutus-redeemer-map-is-in-purpose-order",
+      "given": {
+        "redeemers": [
+          "Withdrawing 0",
+          "Spending 3",
+          "Minting 1",
+          "Spending 0"
+        ]
+      },
+      "expect": {
+        "txInfoRedeemersOrder": [
+          "Spending 0",
+          "Spending 3",
+          "Minting 1",
+          "Withdrawing 0"
+        ],
+        "purposeOrd": {
+          "Spending": 0,
+          "Minting": 1,
+          "Certifying": 2,
+          "Withdrawing": 3,
+          "Voting": 4,
+          "Proposing": 5
+        },
+        "then": "by index within a purpose"
+      },
+      "discriminates": "Emitting the map in wire order, or sorting by index first and purpose second. Scripts that scan txInfoRedeemers positionally see a different list."
+    },
+    {
+      "name": "all-redeemers-are-included-even-unneeded-ones",
+      "given": {
+        "redeemers": {
+          "Spending 0": "for a Plutus input",
+          "Minting 0": "for a NATIVE-script policy"
+        }
+      },
+      "expect": {
+        "txInfoRedeemersSize": 2,
+        "note": "the Minting 0 entry is an ExtraRedeemers failure in phase 1 (SCR-33), but the context still contains it if the pointer resolves"
+      },
+      "discriminates": "Filtering to the redeemers a Plutus script actually needs. The context is built from the whole map; filtering changes what every V2/V3 script sees."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

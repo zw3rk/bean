@@ -1,0 +1,108 @@
+{
+  "id": "UTX-39",
+  "title": "Redeemer indices for duplicate certificates use the index of the first occurrence",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage"],
+    "protocolVersions": [5, 6, 7, 8],
+    "note": "The CODE is shared with Conway and Dijkstra, but from Conway a duplicate certificate makes the body undecodable (UTX-69), so the behaviour is only reachable pre-Conway."
+  },
+  "behaviour": {
+    "counter": "getAlonzoScriptsNeeded folds over the certificate list with a counter `ix` that ALWAYS advances, and a Map from certificate to the index at which it was first seen",
+    "duplicateHandling": "when a certificate equal to an earlier one is seen, the CertifyingPurpose is emitted with the EARLIER index, while ix still advances",
+    "workedExample": "certs [c0,c1,c2,c3,c4,c5] with c1 == c4 and c3 key-locked gives purposes [(0,c0),(1,c1),(2,c2),(1,c4),(5,c5)] — note index 3 is skipped (key-locked, no script) and index 4 never appears",
+    "consequences": "the redeemer pointer set changes, which changes ExtraRedeemers/MissingRedeemers AND the scriptIntegrityHash",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/UTxO.hs:351-361"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Imp/UtxowSpec/Invalid.hs:264-285 (\"Multiple equal plutus-locked certs\"), asserting ExtraRedeemers [CertifyingPurpose (AsIx 2)].",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-alonzo-test --test-options='-m \"Multiple equal plutus-locked certs\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "That ImpTest pins the ExtraRedeemers consequence. The scriptIntegrityHash consequence of case 4 and the counter-advances-anyway detail of case 3 are read off UTxO.hs:351-361."
+  },
+  "cases": [
+    {
+      "name": "two-identical-script-locked-certificates-need-one-redeemer-at-index-0",
+      "given": {
+        "era": "alonzo",
+        "tx": {
+          "certs": ["RegTxCert (ScriptHashObj sh)", "RegTxCert (ScriptHashObj sh) — byte-identical"],
+          "redeemers": { "CertifyingPurpose (AsIx 0)": "present" }
+        }
+      },
+      "expect": {
+        "scriptsNeeded": "one CertifyingPurpose, at AsIx 0",
+        "verdict": "accept for the redeemer checks"
+      },
+      "discriminates": "The baseline. An implementation using the positional index needs redeemers at both 0 and 1, so it reports MissingRedeemers [CertifyingPurpose (AsIx 1)] on a transaction the ledger accepts."
+    },
+    {
+      "name": "supplying-the-second-index-as-well-is-an-error",
+      "given": {
+        "era": "alonzo",
+        "tx": {
+          "certs": ["RegTxCert (ScriptHashObj sh)", "RegTxCert (ScriptHashObj sh)"],
+          "redeemers": { "CertifyingPurpose (AsIx 0)": "present", "CertifyingPurpose (AsIx 1)": "present" }
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "ExtraRedeemers",
+        "value": "ExtraRedeemers [CertifyingPurpose (AsIx 1)]"
+      },
+      "discriminates": "The mirror of case 1, and the direction the ledger's own test asserts. Between them they pin the needed-purpose set exactly: index 0 required, index 1 forbidden. An implementation using positional indices gets both cases wrong in opposite directions."
+    },
+    {
+      "name": "the-counter-advances-past-non-script-and-past-duplicates",
+      "given": {
+        "era": "alonzo",
+        "tx": {
+          "certs": [
+            "c0 — script-locked, script A",
+            "c1 — script-locked, script B",
+            "c2 — script-locked, script C",
+            "c3 — KEY-locked",
+            "c4 — byte-identical to c1",
+            "c5 — script-locked, script D"
+          ]
+        }
+      },
+      "expect": {
+        "certifyingPurposes": ["AsIx 0 for c0", "AsIx 1 for c1", "AsIx 2 for c2", "AsIx 1 for c4", "AsIx 5 for c5"],
+        "indicesNeverUsed": [3, 4]
+      },
+      "discriminates": "THE case, and it is the source's own worked example. Two separate things must be right: the counter advances for the KEY-locked c3 (so c5 is at 5, not 4 or 3), and it also advances for the duplicate c4 even though c4 is emitted at index 1. An implementation that advances only for script-locked certificates puts c5 at 3; one that does not advance for duplicates puts c5 at 4. Both are wrong, and both look correct on a certificate list with no duplicates and no key-locked entries — which is every test in the repository except the cited one.",
+      "groundTruth": "DERIVED. The cited ImpTest uses a simpler list; this is the example written out in the source comment at UTxO.hs:344-350."
+    },
+    {
+      "name": "a-wrong-index-set-also-changes-the-scriptIntegrityHash",
+      "given": {
+        "era": "alonzo",
+        "tx": "the transaction of case 3, with redeemers keyed by the correct purpose set"
+      },
+      "expect": {
+        "consequence": "the scriptIntegrityHash is computed over the redeemer map, so a redeemer map keyed by the WRONG indices hashes differently",
+        "failure": "PPViewHashesDontMatch (Mismatch {mismatchSupplied = <the builder's hash>, mismatchExpected = <the ledger's>}) at pv < 11; ScriptIntegrityHashMismatch at pv 11 (UTX-38)"
+      },
+      "discriminates": "The blast radius. This is not only a redeemer-set disagreement: an implementation that builds transactions with positional indices produces a scriptIntegrityHash the ledger does not recompute, so the transaction fails the witness check as well. An implementation that only VALIDATES gets ExtraRedeemers or MissingRedeemers; one that also BUILDS gets a hash mismatch and cannot construct a valid transaction with a duplicate certificate at all.",
+      "groundTruth": "DERIVED from the composition of getAlonzoScriptsNeeded with hashScriptIntegrity."
+    },
+    {
+      "name": "from-conway-the-shape-is-a-decode-error-instead",
+      "given": {
+        "era": "conway",
+        "body": "hand-encoded with certs containing the same RegTxCert twice"
+      },
+      "expect": {
+        "result": "CBOR DECODE FAILURE — ctbrCerts is an OSet and decodeOSet enforces no duplicates (UTX-69)",
+        "notExpected": "any ApplyTxError; the transaction never reaches the LEDGER rule"
+      },
+      "discriminates": "Closes the era axis and stops an implementation from building this vector in the wrong era. It also matters for the failure CLASS: a Java implementation that keeps the pre-Conway StrictSeq model into Conway decodes the body, applies the first-occurrence indexing, and reports an ApplyTxError where the node reports a deserialisation error — two different responses over node-to-client, only one of which a client will understand."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Cases 1 and 2 correspond to UtxowSpec/Invalid.hs:264-285. Case 3 is the source's own worked example but is asserted by no test; confirm it by evaluating getAlonzoScriptsNeeded on the six-certificate list in GHCi and printing the resulting purposes. Case 4 follows from that and case 5 is UTX-69."
+}

@@ -1,0 +1,126 @@
+{
+  "id": "UTX-55",
+  "title": "Dijkstra relaxes withdrawals from drain exactly to <= balance (except in legacy mode), and adds a batch-wide cap",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": { "eras": ["dijkstra"], "protocolVersions": [12], "rules": ["ENTITIES", "UTXO"] },
+  "behaviour": {
+    "normalMode": "withdrawalsThatExceedAccountBalance — `amount <= balance` — failing with ExceededBalancesInWithdrawals",
+    "legacyMode": "withdrawalsThatDoNotDrainAccounts — `amount == balance`, the Conway rule — failing with IncompleteWithdrawals",
+    "missingAlways": "an unregistered credential or a wrong-network account address gives MissingAccountsInWithdrawals in both modes",
+    "applyNotDrain": "the account is updated with applyWithdrawals (SUBTRACT) instead of drainAccounts (ZERO), so a partial withdrawal leaves a balance",
+    "batchCap": "UTXO adds validateBatchWithdrawals: for each account, the SUM of the withdrawals across the top-level transaction and every sub-transaction must not exceed the ORIGINAL balance, failing with WithdrawalsExceedAccountBalance. Unregistered accounts count as balance 0.",
+    "networkCheckMoved": "WrongNetworkWithdrawal moved out of UTXO into ENTITIES and was renamed WrongNetworkInWithdrawals; the Conway-to-Dijkstra translation function ERRORS on the UTXO constructor",
+    "source": "cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Entities.hs:336-354 and cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxo.hs:273-294, :610"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Imp/EntitiesSpec.hs:116-190, asserting WithdrawalsExceedAccountBalance at :51, :67 and :133 and ExceededBalancesInWithdrawals at :137.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-dijkstra-test --test-options='-m \"ENTITIES\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The two constructors and the batch cap are pinned by that spec. The legacy-mode branch of case 2 and the partial-drain post-state of case 1 are derived from Entities.hs:336-354. Dijkstra is still in flux — re-verify before cutting."
+  },
+  "cases": [
+    {
+      "name": "a-partial-withdrawal-is-legal-in-normal-mode-and-leaves-a-balance",
+      "given": {
+        "era": "dijkstra",
+        "legacyMode": false,
+        "accounts": { "c": "registered, balance Coin 10" },
+        "batch": { "topLevelTx": { "withdrawals": { "acct(c) -> Coin 4": true } } }
+      },
+      "expect": {
+        "verdict": "accept",
+        "postState": "c's balance becomes Coin 6",
+        "consumedTerm": 4
+      },
+      "discriminates": "The rule that every era from Shelley to Conway got the other way round (UTX-41). An implementation carrying the exact-drain rule forward rejects this with the Conway constructor, which does not even exist in Dijkstra. The POST-STATE matters as much as the verdict: applyWithdrawals subtracts, so an implementation that zeroes the account after a partial withdrawal destroys 6 lovelace."
+    },
+    {
+      "name": "the-same-withdrawal-in-legacy-mode-is-rejected",
+      "given": {
+        "era": "dijkstra",
+        "legacyMode": true,
+        "note": "legacy mode is on because a Plutus script <= V3 is needed by the TOP-LEVEL transaction (UTX-54)",
+        "accounts": { "c": "registered, balance Coin 10" },
+        "batch": { "topLevelTx": { "withdrawals": { "acct(c) -> Coin 4": true } } }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "IncompleteWithdrawals",
+        "value": "IncompleteWithdrawals {acct(c) -> Mismatch {mismatchSupplied = Coin 4, mismatchExpected = Coin 10}}"
+      },
+      "discriminates": "THE decisive pair with case 1: the same withdrawal, the same balance, and whether it is legal depends on whether the top-level transaction needs a Plutus script. Legacy mode exists so that a V1-to-V3 script sees the world it was written against. An implementation that applies one withdrawal rule unconditionally gets one of the two cases wrong — and the failure constructors differ too, so even a harness that only compares names notices.",
+      "groundTruth": "DERIVED from the legacyMode branch at Entities.hs:336-345; EntitiesSpec.hs asserts the normal-mode constructor."
+    },
+    {
+      "name": "the-batch-wide-cap-catches-what-per-transaction-checks-miss",
+      "given": {
+        "era": "dijkstra",
+        "legacyMode": false,
+        "accounts": { "c": "registered, balance Coin 10" },
+        "batch": {
+          "topLevelTx": { "withdrawals": { "acct(c) -> Coin 6": true } },
+          "subTransactions": [{ "withdrawals": { "acct(c) -> Coin 6": true } }]
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "WithdrawalsExceedAccountBalance",
+        "value": "WithdrawalsExceedAccountBalance {acct(c) -> Mismatch {mismatchSupplied = Coin 12, mismatchExpected = Coin 10}}"
+      },
+      "discriminates": "THE case the relaxation makes necessary. Each withdrawal alone satisfies `amount <= balance` against the ORIGINAL balance of 10, so per-transaction checking accepts both and the batch withdraws 12 from an account holding 10 — ada created from nothing. An implementation that checks each level independently, or that checks against a running balance in an order the ledger does not fix, gets a different answer. The cap is a separate predicate in UTXO, not a consequence of the ENTITIES checks."
+    },
+    {
+      "name": "the-cap-is-against-the-original-balance-not-a-running-one",
+      "given": {
+        "era": "dijkstra",
+        "legacyMode": false,
+        "accounts": { "c": "registered, balance Coin 10" },
+        "batch": {
+          "topLevelTx": { "withdrawals": { "acct(c) -> Coin 6": true } },
+          "subTransactions": [{ "withdrawals": { "acct(c) -> Coin 4": true } }]
+        }
+      },
+      "expect": {
+        "verdict": "accept",
+        "postState": "c's balance becomes Coin 0",
+        "batchSum": 10
+      },
+      "discriminates": "The control for case 3, one lovelace inside the cap. Together they fix the boundary at exactly the original balance. It also rules out an implementation that applies the sub-transaction's withdrawal first and then checks the top-level one against the reduced balance — that also accepts, but it accepts case 3 too if the order happens to work out, and it makes the verdict depend on sub-transaction ordering, which the sum does not."
+    },
+    {
+      "name": "an-unregistered-account-counts-as-balance-zero-for-the-cap-and-is-reported-separately",
+      "given": {
+        "era": "dijkstra",
+        "legacyMode": false,
+        "accounts": "c is NOT registered",
+        "batch": { "topLevelTx": { "withdrawals": { "acct(c) -> Coin 1": true } } }
+      },
+      "expect": {
+        "verdict": "reject",
+        "errors": ["MissingAccountsInWithdrawals (Withdrawals {acct(c) -> Coin 1})"],
+        "note": "the batch cap treats an unregistered account as balance 0, so the cap is also violated"
+      },
+      "discriminates": "MissingAccountsInWithdrawals is raised in BOTH modes and is separate from the amount checks. An implementation that reports a zero-balance exceedance instead of a missing account emits the wrong constructor for a withdrawal from an account that does not exist — the case where getting it right matters most, since accepting it creates ada."
+    },
+    {
+      "name": "the-wrong-network-withdrawal-failure-has-moved-rules-and-changed-name",
+      "given": {
+        "era": "dijkstra",
+        "network": "Mainnet",
+        "batch": { "topLevelTx": { "withdrawals": { "AccountAddress Testnet (AccountId c) -> Coin 0": true } } }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "WrongNetworkInWithdrawals",
+        "raisedBy": "ENTITIES, not UTXO",
+        "notExpected": "WrongNetworkWithdrawal — the Conway-to-Dijkstra translation function ERRORS on that constructor, so it can never appear in a Dijkstra ApplyTxError"
+      },
+      "discriminates": "The check did not disappear, it moved and was renamed. An implementation that keeps the Conway UTXO-side check emits a constructor that Dijkstra's failure type cannot represent — in Haskell that is a runtime `error`, which tells you how firmly it is excluded. Compare UTX-25 and UTX-78, where the same check lives in UTXO for every earlier era."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Cases 3, 4 and 5 correspond to EntitiesSpec.hs:116-190 and its assertions at :51, :67, :133 and :137. Cases 1, 2 and 6 are derived from Entities.hs:336-354 and Rules/Utxo.hs:610. Dijkstra is still in flux: re-read both files before relying on this, and confirm case 2 by running the case-1 batch with a top-level PlutusV3 input added."
+}

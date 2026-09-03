@@ -1,0 +1,101 @@
+{
+  "id": "SCR-36",
+  "title": "A datum witness is required only for PlutusV1/V2 spending scripts; PlutusV3 needs none (CIP-69) and an inline datum satisfies the requirement",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "The `lang < PlutusV3` condition only becomes reachable in Conway, where V3 spending scripts exist. Inline datums only exist from Babbage."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/UTxO.hs:266-278 (getInputDataHashesTxBody — the three-way case on datumTxOutF with the CIP-69 comment).",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The accumulator's case analysis was read at UTxO.hs:266-278; not executed. Confirm by running the Conway UTXOW rule over the four inputs below.",
+  "cases": [
+    {
+      "name": "plutusv3-spending-input-with-no-datum-is-fine",
+      "given": {
+        "era": "conway",
+        "input": "at a PlutusV3 script address",
+        "datum": "NoDatum"
+      },
+      "expect": {
+        "verdict": "accepted",
+        "scriptInfo": "SpendingScript ref Nothing"
+      },
+      "discriminates": "Requiring a datum for every script input. That rejects every CIP-69 V3 spending transaction — the whole point of the change."
+    },
+    {
+      "name": "plutusv2-spending-input-with-no-datum-is-unspendable",
+      "given": {
+        "era": "conway",
+        "input": "at a PlutusV2 script address",
+        "datum": "NoDatum"
+      },
+      "expect": {
+        "verdict": "UnspendableUTxONoDatumHash {txIn}"
+      },
+      "discriminates": "The other side of the `lang < PlutusV3` gate, in the SAME era. An implementation that keys the rule on the era rather than on the spending script's language gets one of the two wrong."
+    },
+    {
+      "name": "an-inline-datum-requires-no-witness",
+      "given": {
+        "era": "babbage",
+        "input": "at a PlutusV2 script address",
+        "datum": "Datum (inline)",
+        "txdats": "empty"
+      },
+      "expect": {
+        "verdict": "accepted",
+        "requiredDatumHashes": []
+      },
+      "discriminates": "Requiring a witness datum whose hash matches the inline datum. The inline case falls into the catch-all `_ -> ans` branch and requires nothing at all; demanding the witness rejects the standard inline-datum spending pattern."
+    },
+    {
+      "name": "a-datum-hash-on-a-plutus-input-is-required",
+      "given": {
+        "era": "babbage",
+        "input": "at a PlutusV2 script address",
+        "datum": "DatumHash dh",
+        "txdats": "does not contain dh"
+      },
+      "expect": {
+        "verdict": "MissingRequiredDatums {dh} <received>"
+      },
+      "discriminates": "The positive requirement, so a test suite can tell 'requires nothing' from 'requires nothing correctly'."
+    },
+    {
+      "name": "a-native-or-key-locked-input-with-a-datum-hash-requires-nothing",
+      "given": {
+        "era": "babbage",
+        "input": "at a NATIVE script address carrying DatumHash dh",
+        "txdats": "empty"
+      },
+      "expect": {
+        "verdict": "accepted",
+        "requiredDatumHashes": [],
+        "note": "isSpendingPlutusScript is false, so the DatumHash branch is not taken"
+      },
+      "discriminates": "Requiring the datum for any input that has a datum hash. The source calls allowing it 'somewhat odd' and keeps it deliberately, because dapp developers use it. An implementation that requires it rejects valid transactions."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

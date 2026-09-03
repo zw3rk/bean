@@ -1,0 +1,95 @@
+{
+  "id": "SCR-45",
+  "title": "totalCollateral, when present, must equal the balance exactly, and the percentage check is 100 * balance >= collPerc * fee",
+  "domain": "scripts",
+  "severity": "VALIDITY",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "totalCollateral exists from Babbage; the percentage check from Alonzo."
+  },
+  "formula": {
+    "balance": "bal = sum(collateral inputs' ada) - collateralReturn ada, a DeltaCoin (signed)",
+    "equality": "SJust tc requires bal == toDeltaCoin tc, else IncorrectTotalCollateralField bal tc",
+    "percentage": "Val.scale 100 bal >= Val.scale collPerc (toDeltaCoin txfee); the amount REPORTED in the failure is ceiling (collPerc * fee / 100)",
+    "source": "cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:312-318 and eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:356-362"
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": "Formulas read at the two cited sites; the arithmetic below evaluated here.",
+    "command": "python3 -c \"from fractions import Fraction as F; import math; print(100*300000 >= 150*200000, 100*299999 >= 150*200000, math.ceil(F(150*200000,100)))\"",
+    "verifiedAt": "2026-09-03",
+    "note": "Both comparisons and the reported requirement were evaluated exactly here. The PREDICATE shapes (== versus >=, and which value goes in the failure) are read off the source."
+  },
+  "cases": [
+    {
+      "name": "the-percentage-boundary-is-inclusive",
+      "given": {
+        "collateralPercentage": 150,
+        "fee": 200000,
+        "collateralBalance": 300000
+      },
+      "expect": {
+        "leftHandSide": 30000000,
+        "rightHandSide": 30000000,
+        "verdict": "passes"
+      },
+      "discriminates": "Strict > rejects a transaction that exactly meets the requirement — and exactly meeting it is what a wallet computing ceiling(fee * pct / 100) will produce, so this is the common case, not an edge case."
+    },
+    {
+      "name": "one-lovelace-short",
+      "given": {
+        "collateralPercentage": 150,
+        "fee": 200000,
+        "collateralBalance": 299999
+      },
+      "expect": {
+        "verdict": "InsufficientCollateral",
+        "reportedRequirement": 300000,
+        "computedAs": "ceiling (150 * 200000 / 100) — rationalToCoinViaCeiling, NOT the left-hand side of the comparison"
+      },
+      "discriminates": "The comparison is done by scaling both sides by 100 (exact integer arithmetic, no division), but the value REPORTED in the failure is computed by a separate ceiling division. Arithmetically equivalent for the verdict, different for the message — an implementation that reports its own left-hand side, or floors, emits a different number."
+    },
+    {
+      "name": "totalCollateral-must-match-exactly",
+      "given": {
+        "era": "babbage",
+        "collateralBalance": 3,
+        "totalCollateral": 5
+      },
+      "expect": {
+        "verdict": "IncorrectTotalCollateralField (DeltaCoin 3) (Coin 5)"
+      },
+      "discriminates": "`>=` instead of `==`. Declaring more collateral than the balance would then pass, and the fee pot would be credited with a number that does not match the UTxO movement."
+    },
+    {
+      "name": "the-balance-is-signed",
+      "given": {
+        "era": "babbage",
+        "collateralInputs": "2 ada",
+        "collateralReturn": "5 ada"
+      },
+      "expect": {
+        "balance": "DeltaCoin (-3)",
+        "comparison": "performed on signed values — a negative balance fails the percentage check for any positive fee"
+      },
+      "discriminates": "Using an unsigned Coin for the balance. A collateral return larger than the collateral inputs underflows and wraps to a huge positive value, which then passes every check."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The ARITHMETIC is confirmed: 100*300000 >= 150*200000 (equal, so it passes), 100*299999 < 150*200000, and ceiling(150*200000/100) = 300000 were all evaluated here exactly. NOT confirmed: the predicate shapes — that totalCollateral uses == rather than >=, that the reported requirement comes from rationalToCoinViaCeiling rather than from the comparison's left-hand side, and that the balance is a signed DeltaCoin — all read off Babbage/Rules/Utxo.hs:312-318 and Alonzo/Rules/Utxo.hs:356-362. Confirm by running both eras' UTXO rules."
+}

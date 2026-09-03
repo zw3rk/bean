@@ -1,0 +1,106 @@
+{
+  "id": "SCR-28",
+  "title": "txInfoData and txInfoWdrl are ordered by ledger Ord, not wire order — and the withdrawal order differs between PlutusV1/V2 and PlutusV3",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "txInfoData: all eras and languages. txInfoWdrl: LANGUAGE-GATED — PlutusV1 and PlutusV2 in every era use the Plutus StakingCredential order (PubKeyCredential first); PlutusV3 in Conway uses the ledger AccountAddress order (ScriptHashObj first). The two are exact reverses for a mixed script/key withdrawal set."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "V1/V2: cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/TxInfo.hs:332-340 (an intermediate Map PV1.StakingCredential Integer, then Map.toList), reused by eras/babbage/impl/src/Cardano/Ledger/Babbage/TxInfo.hs:366,411 and eras/conway/impl/src/Cardano/Ledger/Conway/TxInfo.hs:443,489. V3: eras/conway/impl/src/Cardano/Ledger/Conway/TxInfo.hs:577-579 with transMap at :726-728 (PV3.unsafeFromList . map … . Map.toList — the LEDGER map's order, nothing re-sorts on the Plutus side). Orderings: libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:98-101 (ScriptHashObj first) versus plutus 1.67.0.0 plutus-ledger-api/src/PlutusLedgerApi/V1/Credential.hs:30-37 (PubKeyCredential first). Datums: Alonzo/Plutus/TxInfo.hs:348-349 (Map.toList of the datum map, keyed by datum hash).",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "Both constructor orders and both code paths were read at the cited lines; not executed. This is the finding the 2026-09-03 review CORRECTED (the previous version applied the V1/V2 order to V3 as well), so it is worth pinning against a golden: check field txInfoWdrl of a Conway PlutusV3 record with a mixed withdrawal set in eras/conway/impl/golden/translations.cbor.",
+  "cases": [
+    {
+      "name": "v1-and-v2-list-key-credentials-first",
+      "given": {
+        "withdrawals": {
+          "S": "a script-credentialled reward account",
+          "K": "a key-credentialled reward account, same network"
+        },
+        "languages": [
+          "PlutusV1",
+          "PlutusV2"
+        ]
+      },
+      "expect": {
+        "txInfoWdrl": [
+          "K (PubKeyCredential)",
+          "S (ScriptCredential)"
+        ],
+        "orderedBy": "Plutus StakingCredential Ord — PubKeyCredential is declared before ScriptCredential"
+      },
+      "discriminates": "Reusing the LEDGER withdrawal ordering (which puts scripts first, SCR-32) for the V1/V2 context. The redeemer index and the context list genuinely disagree here: Withdrawing 0 refers to S while txInfoWdrl[0] is K. A script that uses its own redeemer index to look up its withdrawal in txInfoWdrl reads the wrong element."
+    },
+    {
+      "name": "v3-lists-script-credentials-first",
+      "given": {
+        "withdrawals": {
+          "S": "script-credentialled",
+          "K": "key-credentialled"
+        },
+        "language": "PlutusV3"
+      },
+      "expect": {
+        "txInfoWdrl": [
+          "S",
+          "K"
+        ],
+        "orderedBy": "ledger AccountAddress Ord — ScriptHashObj first",
+        "agreesWithRedeemerIndex": true
+      },
+      "discriminates": "Applying the V1/V2 Plutus ordering to V3 — the exact error the 2026-09-03 review found in the previous catalogue text. In V3 the context order and the redeemer index order coincide, which is what makes the withdraw-zero pattern work there and not in V1/V2."
+    },
+    {
+      "name": "the-redeemer-index-is-the-same-in-every-language",
+      "given": {
+        "withdrawals": {
+          "S": "script-credentialled",
+          "K": "key-credentialled"
+        }
+      },
+      "expect": {
+        "Withdrawing 0": "S",
+        "inEveryLanguage": true,
+        "crossReference": "SCR-32 owns this"
+      },
+      "discriminates": "Separates the two questions. An implementation that makes the redeemer index follow the context order gets V1/V2 wrong; one that makes the V1/V2 context follow the redeemer index gets the context wrong."
+    },
+    {
+      "name": "txInfoData-is-ordered-by-datum-hash",
+      "given": {
+        "txdats": "two datums whose WIRE order is the reverse of their hash order",
+        "languages": [
+          "PlutusV1",
+          "PlutusV2",
+          "PlutusV3"
+        ]
+      },
+      "expect": {
+        "txInfoData": "ascending by datum hash, in every era and language",
+        "orderedBy": "Map.toList of the Map DataHash (Data era)"
+      },
+      "discriminates": "Emitting datums in witness-set order. The witness set is a list on the wire and its order is arbitrary; the context list is sorted by hash, which is unrelated to it."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

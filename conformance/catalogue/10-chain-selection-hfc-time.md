@@ -31,6 +31,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-01: The chain order is `blockNo` first, and only *then* the protocol tiebreaker
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all protocols, all eras
 - **Behaviour**: `SelectView` is a pair of the tip's `BlockNo` and the protocol's
   `TiebreakerView`. `preferCandidate` compares `svBlockNo` first; only on `EQ` does it
@@ -58,6 +59,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-02: "Strictly better" — equal-preference chains never cause a switch
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all protocols
 - **Behaviour**: `preferCandidate` returns `ShouldSwitch` only when the candidate is
   *strictly* preferable. Any `ShouldNotSwitch _` (including `ShouldNotSwitch EQ`) means we
@@ -76,12 +78,21 @@ noted here so the mapping is unambiguous.
   ```
 - **Consequence if wrong**: gratuitous chain switching, block loss, divergence from the
   Frankfurt-problem mitigation the VRF tiebreaker was introduced for.
-- **Test vector**: two Byron headers at the same block number, one an EBB and one not,
-  compared as `ours = EBB`, `cand = EBB` → `ShouldNotSwitch EQ` → keep ours.
+- **Test vector**: three pairs, each of which must yield `ShouldNotSwitch EQ` — an
+  implementation that switches on `compare <= 0` fails all three.
+  (a) Byron: `ours = SelectView 100 (PBftTiebreakerView IsEBB)`, `cand` identical.
+  (b) Praos, `UnrestrictedVRFTiebreaker`: `ours = SelectView 500 (tb slot=100 issuerP n=3
+      vrf=0x10)`, `cand` identical.
+  (c) Praos, `RestrictedVRFTiebreaker 5`: `ours = SelectView 500 (tb slot=100 issuerA n=1
+      vrf=0x30)`, `cand = SelectView 500 (tb slot=110 issuerB n=1 vrf=0x01)` →
+      `ShouldNotSwitch EQ` **even though `cand < ours` under `Ord`** (SEL-03): the slots are 10
+      apart, so the VRF tiebreaker is not armed. A "switch when `Ord` says `LT`"
+      implementation switches here and is wrong.
 - **Existing golden data**: NONE.
 
 ### SEL-03: `Ord SelectView` is **not** the same relation as `preferCandidate`
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Praos/TPraos with `RestrictedVRFTiebreaker` (Conway onwards)
 - **Behaviour**: the class only requires `ours ⊏ cand ⇒ ours < cand`, not the converse.
   `Ord (PraosTiebreakerView c)` is defined by running `comparePraos` with
@@ -113,6 +124,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-04: The opcert-issue-number tiebreaker is armed **only** when *both* the slot and the issuer are identical
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Praos and TPraos, all Shelley-based eras; behaviour changed in
   `ouroboros-consensus-protocol-0.9.0.0`
 - **Behaviour**: `issueNoArmed v1 v2 = ptvSlotNo v1 == ptvSlotNo v2 && ptvIssuer v1 ==
@@ -125,7 +137,8 @@ noted here so the mapping is unambiguous.
   number") — that is the **pre-0.9.0.0** behaviour and is non-transitive. Also: comparing
   issuer by key *hash* vs. by raw `VKey` — the reference compares the `SL.VKey BlockIssuer`
   value itself.
-- **Evidence**: `ouroboros-consensus/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos/Common.hs:152`
+- **Evidence**: `ouroboros-consensus/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos/Common.hs:154`
+  (the two comment lines below are `:152`–`:153`)
   ```haskell
   -- Only compare the issue numbers when the issuers and slots are identical.
   -- Note that this case implies the VRFs also coincide.
@@ -145,16 +158,24 @@ noted here so the mapping is unambiguous.
       `ShouldNotSwitch GT`.
   (c) `ours = (slot 100, issuer P, n=3, vrf=0x10)`, `cand = (slot 101, issuer P, n=9,
       vrf=0x20)` → issue number **ignored**; decided by VRF: `0x20 > 0x10` so ours has the
-      lower (better) VRF → `ShouldNotSwitch GT` (do **not** switch despite `n=9`).
+      lower (better) VRF → `ShouldNotSwitch GT` (do **not** switch despite `n=9`). The slot
+      distance is 1, so this outcome holds under **both** flavours —
+      `UnrestrictedVRFTiebreaker` and `RestrictedVRFTiebreaker 5`.
   Ground truth: `comparePraos` at `Common.hs:130`.
 - **Existing golden data**: NONE (property tests only).
 
 ### SEL-05: The VRF tiebreaker prefers the **lower** VRF output
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Praos and TPraos, all Shelley-based eras
 - **Behaviour**: the comparison is `compare `on` Down . ptvTieBreakVRF`, i.e. the candidate
   wins when its VRF output is numerically **smaller**. `OutputVRF` compares as an unsigned
-  big-endian byte string of fixed length.
+  big-endian byte string of fixed length. (UNVERIFIABLE as at 2026-09-03 from the two
+  ground-truth trees: the `Ord OutputVRF` instance lives in `cardano-base`, outside them.
+  Checked there anyway — `cardano-base/cardano-crypto-class/src/Cardano/Crypto/VRF/Class.hs:213-214`
+  derives `Ord` on the wrapped `ByteString`, i.e. lexicographic unsigned `memcmp` order. What
+  would settle it in-tree: a committed golden pair of `OutputVRF` values straddling a leading
+  `0x80` byte, with the expected `Ordering`.)
 - **Naive-implementation trap**: preferring the higher VRF (the "more lucky" value), or
   comparing the VRF bytes as signed values / as a `BigInteger` sign-extended from a leading
   `0x80` byte. In Java, `new BigInteger(bytes)` is **signed**; you must use
@@ -172,10 +193,18 @@ noted here so the mapping is unambiguous.
   `ours.vrf = 0x80 00 … 00`, `cand.vrf = 0x7F FF … FF` → candidate's VRF is smaller →
   **switch**. (A signed-BigInteger implementation gets this backwards, because
   `0x80…` reads as negative.)
-- **Existing golden data**: NONE.
+- **Existing golden data**: NONE, and note what the one existing property test does *not* cover.
+  `ouroboros-consensus-protocol/test/protocol-test/Test/Consensus/Protocol/Praos/SelectView.hs`
+  runs only `tests_chainOrder`, i.e. `prop_lawfulEqAndTotalOrd` plus
+  `shouldSwitch (preferCandidate cfg a b) ==> a < b`
+  (`ouroboros-consensus/src/unstable-consensus-testlib/Test/Ouroboros/Consensus/Protocol.hs:30-32`):
+  the ordering is a lawful `Ord` and is consistent with itself. A **consistently reversed**
+  `Ord` together with a reversed `preferCandidate` passes both properties, so the test does
+  **not** pin the direction of the VRF comparison. That direction has to be pinned by a vector.
 
 ### SEL-06: `RestrictedVRFTiebreaker 5` — the exact bound, and that it is symmetric and inclusive
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Conway and later Shelley-based eras (the flavour is chosen per-era by
   `isBeforeConway`); Babbage and earlier use `UnrestrictedVRFTiebreaker`
 - **Behaviour**: the VRF comparison happens only when
@@ -218,10 +247,16 @@ noted here so the mapping is unambiguous.
       `ShouldNotSwitch EQ`.
   (c) `ours.slot = 106`, `cand.slot = 100` → distance 6 (not `SlotNo` underflow) →
       `ShouldNotSwitch EQ`.
-- **Existing golden data**: NONE.
+- **Existing golden data**: NONE, and the existing property test pins neither constant.
+  `…/Test/Consensus/Protocol/Praos/SelectView.hs:86-99` draws the flavour as
+  `UnrestrictedVRFTiebreaker` or `RestrictedVRFTiebreaker (1..size)`, so it never pins
+  `maxDist = 5`, never generates `maxDist = 0`, and — because `prop_lawfulEqAndTotalOrd` and
+  the `Ord`-consistency property hold for `<` just as they do for `<=` — never distinguishes
+  `<=` from `<` at a distance of exactly `maxDist`. Both must be pinned by a vector.
 
 ### SEL-07: The restricted tiebreaker makes the chain order **non-transitive** — deliberately
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Conway+
 - **Behaviour**: with `maxDist = 5`, three views `a(slot 0, vrf 3)`, `b(slot 3, vrf 2)`,
   `c(slot 6, vrf 1)` (pairwise different issuers) satisfy `preferCandidate a b` and
@@ -232,6 +267,13 @@ noted here so the mapping is unambiguous.
   violates its general contract!` or silently mis-sorts. Sorting must use the *`Ord`*
   relation (SEL-03), which **is** a total order; only the final "should I switch?" decision
   uses `preferCandidate`.
+  Stated as a prohibition, because this is what the non-transitivity forbids: **an
+  implementation must never use `preferCandidate` as a `java.util.Comparator`** — not in
+  `Collections.sort`/`List.sort`, not in `TreeSet`/`TreeMap`, not in a `PriorityQueue`, not
+  behind `Comparator.comparing`. Every one of those contracts requires a transitive order, and
+  this order is deliberately not transitive. Candidates are compared **pairwise against the
+  current chain** and never sorted by `preferCandidate`; where the reference does sort
+  candidates it sorts by `Ord` (SEL-58), which is total.
 - **Evidence**: `ouroboros-consensus/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos/Common.hs:213`
   ```haskell
   -- === Non-transitivity of 'RestrictedVRFTiebreaker'
@@ -242,13 +284,28 @@ noted here so the mapping is unambiguous.
   -- __not__ @'preferCandidate' a c@ (despite @a < c@).
   ```
 - **Consequence if wrong**: crash (`TimSort` contract violation) or wrong chain chosen.
-- **Test vector**: exactly the table in the Haddock above; assert the three outcomes.
-- **Existing golden data**: NONE.
+- **Test vector**: `cfg = RestrictedVRFTiebreaker 5`, equal `svBlockNo`, three pairwise
+  distinct issuers A/B/C, `ptvIssueNo = 1` throughout:
+  `a = (slot 0, A, vrf 3)`, `b = (slot 3, B, vrf 2)`, `c = (slot 6, C, vrf 1)`.
+  - `preferCandidate cfg a b` → `ShouldSwitch (VRFTiebreak (Comparing 3 2))` (distance 3, armed)
+  - `preferCandidate cfg b c` → `ShouldSwitch (VRFTiebreak (Comparing 2 1))` (distance 3, armed)
+  - `preferCandidate cfg a c` → `ShouldNotSwitch EQ` (distance 6, **not** armed)
+  - `compare a c` (the `Ord` relation of SEL-03) → `LT`, and sorting `[c, a, b]` by `Ord`
+    gives `[a, b, c]` — the total order a Java `Comparator` may legitimately use.
+  The same triple is already worked out in `conformance/vectors/chainsel/SEL-06.json`, case
+  `the-order-is-deliberately-non-transitive`; keep the two in step.
+- **Existing golden data**: NONE, and the existing property test cannot reach this case.
+  `SelectView.hs:71-83` derives each generated VRF deterministically from `(issuer, slot)`, and
+  neither `prop_lawfulEqAndTotalOrd` (a property of `Ord`, which *is* transitive) nor the
+  `Ord`-consistency property is falsified by `preferCandidate` being non-transitive. The
+  non-transitivity is untested in the reference tree.
 
 ### SEL-08: There is **no** self-issued tiebreaker any more — but there used to be
 - **Severity**: CONSENSUS-CRITICAL
-- **Applies to**: all Shelley-based eras from `ouroboros-network` PR 3688 (2022-04)
-  onwards; historically present from 2020-07
+- **Verified**: CORRECTED by review 2026-09-03 — the self-issued tiebreaker was introduced 2020-07-01 (PR #2348) and removed 2022-04-20 (PR #3688, authored 2022-03-23)
+- **Applies to**: all Shelley-based eras from `ouroboros-network` PR #3688 (merged
+  **2022-04-20**) onwards; the rule was present from PR #2348 (merged **2020-07-01**) until
+  then
 - **Behaviour**: the current `PraosTiebreakerView` has **no** self-issued field. The
   `isSelfIssued` / `WhetherSelfIssued` machinery that survives in the tree is used purely
   for *metrics* (`BlockSupportsMetrics`), never for chain selection. The rule was removed
@@ -264,7 +321,7 @@ noted here so the mapping is unambiguous.
   -- For example, we use 'isSelfIssued' to help Stake Pool Operators monitor how
   ```
   and the rationale at
-  `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Block/SupportsDiffusionPipelining.hs:132`
+  `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Block/SupportsDiffusionPipelining.hs:131`
   ```haskell
   -- The 'TentativeHeaderState' must have bounded size, and
   -- 'applyTentativeHeaderView' must be efficient and /objective/ (different nodes
@@ -274,30 +331,58 @@ noted here so the mapping is unambiguous.
   -- isSelfIssued tiebreaker in the chain order](…/pull/3688/commits/6bfeaf687…).
   ```
   Removal commit in this repo's history: `6bfeaf687 "Shelley: remove isSelfIssued
-  tiebreaker"` (2022-04-20); it deleted `SelfIssued`, `csvSelfIssued` and
-  `whenSame csvSlotNo (compare `on` csvSelfIssued)` from `TPraosChainSelectView`.
+  tiebreaker"`, **authored 2022-03-23** (Alexander Esgen) and **merged 2022-04-20** as part of
+  ouroboros-network PR #3688 (`1f6433d0d Merge #3688`); the 2022-04-20 committer date on
+  `6bfeaf687` is the rebase, not the authorship. The diff deletes `SelfIssued`/`NotSelfIssued`,
+  the field `csvSelfIssued` and `whenSame csvSlotNo (compare `on` csvSelfIssued)` from
+  `TPraosChainSelectView`. The rule had been **introduced** by `6ea23ff84 "Shelley: prefer
+  self-produced blocks during chain selection"`, authored 2020-06-30 and merged **2020-07-01**
+  as `3f54b95df Merge #2348`.
 - **Consequence if wrong**: network partition; the node's selection is not reproducible by
   its peers.
-- **Test vector**: equal block numbers, `ours` minted by *this* node's key, `cand` from a
-  peer, same slot, same issuer key, `cand` has a higher opcert issue number → **switch**
-  (self-issuance must not save `ours`). Ground truth: absence of any self-issued field in
-  `PraosTiebreakerView` (`…/Praos/Common.hs:83`).
+- **Test vector**: equal `svBlockNo = 500`. The harness marks `ours` with a
+  `selfIssued = true` flag that a conforming implementation must **ignore**:
+  `ours = (slot 100, issuer A, n=1, vrf=0x40, selfIssued)`,
+  `cand = (slot 100, issuer B, n=1, vrf=0x20)` → **switch** (`VRFTiebreak`; `0x20 < 0x40`).
+  This is the discriminating case: the 2020–2022 order — `whenSame csvSlotNo (compare `on`
+  csvSelfIssued)` ahead of the ocert and VRF steps — keeps `ours` here, while the current
+  order switches. SEL-04 (a) cannot tell the two implementations apart, because there the two
+  issuers are equal; keep it as the same-issuer variant.
+  Ground truth: absence of any self-issued field in `PraosTiebreakerView`
+  (`…/Praos/Common.hs:83`).
 - **Existing golden data**: NONE.
 
 ### SEL-09: TPraos and Praos tiebreak on **different** VRF values
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — TPraos's `bheaderL` is a separate VRF evaluation, not a range-extended value; range extension exists only in Praos
 - **Applies to**: TPraos (Shelley, Allegra, Mary, Alonzo) vs Praos (Babbage, Conway,
   Dijkstra)
 - **Behaviour**: the tiebreaker VRF is `pTieBreakVRFValue`, and it is a *different field of
   a differently-shaped header* in each protocol:
-  - TPraos: `certifiedOutput . bheaderL . bhbody` — the **leader** VRF output (the value
-    used for slot election, after range extension).
-  - Praos: `certifiedOutput . hbVrfRes . headerBody` — the **unified** VRF output, *before*
-    range extension.
+  - TPraos (Shelley..Alonzo): `certifiedOutput . bheaderL . bhbody` — the **leader** VRF
+    output. In these headers that is a **separate VRF evaluation**, not a derivative of any
+    other field: the header carries two independent certified VRF values, `bheaderEta ::
+    CertifiedVRF (VRF c) Nonce` over the seed `mkSeed seedEta slot epochNonce` and `bheaderL ::
+    CertifiedVRF (VRF c) Natural` over `mkSeed seedL slot epochNonce`, with
+    `seedEta = mkNonceFromNumber 0` and `seedL = mkNonceFromNumber 1`. **Nothing is
+    range-extended in TPraos**; `bheaderL` *is* the value compared against the leader
+    threshold.
+  - Praos (Babbage+): `certifiedOutput . hbVrfRes . headerBody` — the single **unified** VRF
+    output, taken **before** range extension. A Babbage+ header carries exactly one certified
+    VRF value, `hbVrfRes :: CertifiedVRF (VRF crypto) InputVRF`, from which range extension
+    derives `vrfLeaderValue` (used by `meetsLeaderThreshold`) and `vrfNonceValue` (the evolving
+    nonce). The tiebreak value is the raw `hbVrfRes` output — it is **not**
+    `vrfLeaderValue hbVrfRes`.
+  Range extension is therefore a Praos-only construction, and the two protocols tiebreak on
+  values that are not merely different fields but different *kinds* of value: a second VRF
+  evaluation in TPraos, an un-extended first one in Praos.
 - **Naive-implementation trap**: using one "the VRF in the header" accessor for both header
-  formats, or extracting the leader VRF from a Babbage/Conway header by re-deriving it from
-  `hbVrfRes` (that is a different byte string). The TPraos choice was also unintentional
-  (it biases small pools) but is now consensus-relevant history.
+  formats; range-extending the Babbage/Conway `hbVrfRes` and tiebreaking on
+  `vrfLeaderValue` (that is a different byte string — the leader value is a hash *of* the VRF
+  output); or, in the other direction, assuming TPraos's `bheaderL` can be recovered from
+  `bheaderEta` by some extension (it cannot: they are two independent VRF evaluations over
+  different seeds). The TPraos choice was also unintentional (it biases small pools) but is now
+  consensus-relevant history.
 - **Evidence**:
   `ouroboros-consensus/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Protocol/TPraos.hs:139`
   ```haskell
@@ -312,17 +397,39 @@ noted here so the mapping is unambiguous.
   -- the leader VRF value used for slot election.
   pTieBreakVRFValue = certifiedOutput . hbVrfRes . headerBody
   ```
+  The two header shapes, in the ledger:
+  `cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:151-153`
+  (`bheaderEta` and `bheaderL` as two separate `CertifiedVRF` fields), `:406-409`
+  (`seedEta`/`seedL`) and `:410-430` (`mkSeed`), with the leader evaluation itself at
+  `cardano-ledger/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/API.hs:632`
+  (`VRF.evalCertified () (mkSeed seedL slotNo epochNonce) key`) and the corresponding check at
+  `cardano-ledger/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Overlay.hs:177`
+  and `:185`; versus
+  `cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/Praos/BlockHeader.hs:98`
+  (the single `hbVrfRes`). Range extension is defined only for Praos:
+  `cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/Praos/VRF.hs:10-17` (module
+  header) with `vrfLeaderValue` at `:110-117` and `vrfNonceValue` at `:121-134`; consensus uses
+  them at
+  `ouroboros-consensus/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos.hs:535`
+  (nonce) and `:553-554` (leader threshold).
 - **Consequence if wrong**: network partition on every Shelley..Alonzo replay tie and on
   every Babbage+ tie.
-- **Test vector**: take a real Alonzo header and a real Babbage header from mainnet; assert
-  the tiebreak VRF equals `bheaderL.certifiedOutput` for the former and
-  `hbVrfRes.certifiedOutput` for the latter. Ground truth: the two definitions above plus
-  the golden headers in `ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_{Alonzo,Babbage}`.
+- **Test vector**: decode the two golden headers that already exist in the tree —
+  `ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_Alonzo`
+  (begins `82 04 d8 18 59 03 e4 …`) and `…/Header_Babbage` (begins `82 05 d8 18 59 03 51 …`)
+  — and assert:
+  - Alonzo: `tiebreakVRF(hdr) == certifiedOutput (bheaderL (bhbody hdr))`, **and** that it is
+    *not* `certifiedOutput (bheaderEta (bhbody hdr))`;
+  - Babbage: `tiebreakVRF(hdr) == certifiedOutput (hbVrfRes (headerBody hdr))`, **and** that it
+    differs from both `vrfLeaderValue (hbVrfRes …)` and `vrfNonceValue (hbVrfRes …)`.
+  The four expected byte strings are not golden today; generate them once with the Haskell
+  decoder and commit them.
 - **Existing golden data**: `ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_*`
   (headers only; the extracted VRF values are not themselves golden).
 
 ### SEL-10: Cross-era ties between **Byron and any Shelley-based era** are always `EQ`
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: the Byron/Shelley boundary of `CardanoBlock`
 - **Behaviour**: `hardForkChainSel` for Cardano pairs Byron with every Shelley-based era
   using `NoTiebreakerAcrossEras`, which short-circuits to `EQ` / `ShouldNotSwitch EQ`
@@ -350,12 +457,18 @@ noted here so the mapping is unambiguous.
   ```
 - **Consequence if wrong**: wrong chain chosen right at the Byron→Shelley hard fork
   (mainnet epoch 208, slot 4492800) — the most-replayed boundary in the chain.
-- **Test vector**: `ours = Byron header, blockNo 4490000`, `cand = Shelley header,
-  blockNo 4490000` → `ShouldNotSwitch EQ` regardless of slot/VRF.
+- **Test vector**: `ours = SelectView 4490000 (PBftTiebreakerView IsNotEBB)` (a Byron tip),
+  `cand = SelectView 4490000 (PraosTiebreakerView { ptvSlotNo = 4492800, ptvIssuer = P,
+  ptvIssueNo = 1, ptvTieBreakVRF = 0x00… })` (a Shelley tip) → `ShouldNotSwitch EQ`. Swap the
+  roles → `ShouldNotSwitch EQ` again, and `compare` → `EQ` in both directions
+  (`…/HardFork/Combinator/Protocol/ChainSel.hs:144-149`). The candidate's VRF is the smallest
+  representable value and its slot is far ahead of ours: any implementation that reaches for a
+  tiebreaker across the Byron boundary switches here.
 - **Existing golden data**: NONE.
 
 ### SEL-11: Cross-era Shelley ties use the **newer** era's `ChainOrderConfig`
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: the Babbage/Conway boundary (the only place where the flavour differs
   between two Shelley-based eras)
 - **Behaviour**: when the two tips are in different eras, `acrossEras` uses the
@@ -387,6 +500,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-12: The `FlipArgs` path must preserve `ours`/`cand` orientation
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: HFC cross-era selection
 - **Behaviour**: when `ours` is in a later era than `cand`, the SOP walk reaches the pair
   with the arguments swapped, and `maybeFlip` restores the orientation before calling
@@ -395,7 +509,8 @@ noted here so the mapping is unambiguous.
 - **Naive-implementation trap**: writing `compare(a, b)` in a symmetric helper and forgetting
   which of the two arguments is "ours"; or assuming `ShouldNotSwitch GT` and `ShouldSwitch`
   are mirror images.
-- **Evidence**: `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HardFork/Combinator/Protocol/ChainSel.hs:158`
+- **Evidence**: `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HardFork/Combinator/Protocol/ChainSel.hs:159`
+  (`:158` is the `where` shown below)
   ```haskell
    where
     maybeFlip :: (b -> b -> r) -> b -> b -> r
@@ -404,13 +519,16 @@ noted here so the mapping is unambiguous.
       FlipArgs -> flip
   ```
 - **Consequence if wrong**: wrong chain chosen exactly at era boundaries.
-- **Test vector**: `ours = Conway (slot 100, issuer P, n=4)`, `cand = Babbage (slot 100,
-  issuer P, n=3)` → `ShouldNotSwitch GT` (ours is better). Swapping the roles must give
+- **Test vector**: a *unit* vector for the SOP plumbing, not a reachable chain state — two
+  blocks in the same slot cannot be in different eras on a real chain. `ours = Conway
+  (slot 100, issuer P, n=4)`, `cand = Babbage (slot 100, issuer P, n=3)` →
+  `ShouldNotSwitch GT` (ours is better). Swapping the roles must give
   `ShouldSwitch (HigherOCert …)`.
 - **Existing golden data**: NONE.
 
 ### SEL-13: Byron's tiebreaker is "EBB beats non-EBB at equal block number"
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Byron (PBFT)
 - **Behaviour**: `PBftTiebreakerView` carries only `IsEBB`. Because an EBB shares its block
   number with its predecessor, a chain ending in an EBB with block number `n` is *longer*
@@ -437,7 +555,8 @@ noted here so the mapping is unambiguous.
   and `Block_Byron_regular`.
 
 ### SEL-14: `compareHeadBlockNo` on fragments is knowingly wrong for EBBs
-- **Severity**: VALIDITY
+- **Severity**: COSMETIC (the review graded this "INFO"; it is a warning, not a conformance requirement)
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Byron
 - **Behaviour**: `compareHeadBlockNo = compare `on` AF.headBlockNo` compares only the head
   block numbers and therefore reports `EQ` for an EBB-tipped fragment versus a
@@ -462,6 +581,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-15: Empty-fragment cases in `preferAnchoredCandidate` are not "length 0 vs length n"
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: ChainDB chain selection, all eras
 - **Behaviour**: fragments are *anchored*; comparing them requires the precondition that
   they intersect. The four cases are:
@@ -497,6 +617,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-16: `k` counts **blocks**, never slots, and the immutable tip is the anchor of a fragment of length ≤ `k`
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — the `k`-block fragment is anchored at block #0, and the ImmutableDB copy is asynchronous
 - **Applies to**: all eras
 - **Behaviour**: `SecurityParam { maxRollbacks :: NonZero Word64 }`; `k = 1` means "we can
   roll back at most one block". The ChainDB's *current chain* is the suffix of the selection
@@ -519,15 +640,24 @@ noted here so the mapping is unambiguous.
   -- when doing chain selection, etc.
   assert (fromIntegral (AF.length curChain) <= unNonZero k) pure ()
   ```
+  `getCurrentChain` is `takeVolatileSuffix weights k` applied to the in-memory chain
+  (`…/Storage/ChainDB/Impl/Query.hs:155-159`), which with Peras disabled is exactly
+  `AF.anchorNewest k` (`…/Peras/Weight.hs:369-372`). Copying the blocks that fall off the
+  front into the ImmutableDB is done by a **background thread**, not by chain selection
+  (`…/Storage/ChainDB/Impl/ChainSel.hs:687-690`).
 - **Consequence if wrong**: either an unbounded VolatileDB / unsafe deep rollbacks, or
   refusing legitimate rollbacks (stall).
-- **Test vector**: build a selection of 2161 blocks with `k = 2160`. `getCurrentChain`
-  must return a 2160-block fragment anchored at block #1 (0-indexed: the block at height
-  `tipHeight - 2160`), and block #0 must have been copied to the ImmutableDB.
+- **Test vector**: a selection of 2161 blocks #0..#2160 with `k = 2160`. `getCurrentChain` must
+  return the 2160-block fragment **#1..#2160 anchored at #0** — assert
+  `AF.length == 2160` and `AF.anchorBlockNo == 0`. ("Anchored at block #1" is wrong; the anchor
+  is the immutable tip, which is the block at height `tipHeight − 2160`.) Block #0 is
+  *eventually* present in the ImmutableDB, because the copy is asynchronous: assert it with a
+  wait, never synchronously after the `addBlock` returns.
 - **Existing golden data**: NONE.
 
 ### SEL-17: A block whose block number is **weakly** ≤ the immutable tip's is ignored — except for an EBB at equality
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras (the EBB carve-out matters for Byron)
 - **Behaviour**: `olderThanImmTip hdr immBlockNo` returns `True` (ignore) when
   `NotOrigin bNo <= immBlockNo`, i.e. equality also counts as too old — *unless* the header
@@ -553,7 +683,8 @@ noted here so the mapping is unambiguous.
 - **Existing golden data**: NONE.
 
 ### SEL-18: A candidate is discarded when the rollback is heavier than the new suffix — the check is `>`, not `>=`
-- **Severity**: VALIDITY
+- **Severity**: CONSENSUS-CRITICAL (re-graded from VALIDITY by the review of 2026-09-03)
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `rollbackExceedsSuffix weights curChain (ChainDiff nbRollback suffix)` is
   `weightOf (AF.anchorNewest nbRollback curChain) > weightOf suffix`. With Peras disabled,
@@ -578,25 +709,55 @@ noted here so the mapping is unambiguous.
 - **Existing golden data**: NONE.
 
 ### SEL-19: `switchTo` is allowed to roll back only within the current fragment; deeper is a hard error
-- **Severity**: VALIDITY
+- **Severity**: CONSENSUS-CRITICAL (re-graded from VALIDITY by the review of 2026-09-03)
+- **Verified**: CORRECTED by review 2026-09-03 — the cited `error` is an unreachable-case guard; an unreachable block yields no candidate and is traced `StoreButDontChange`
 - **Applies to**: all eras
-- **Behaviour**: the current-chain fragment is capped at `k` blocks, so any `ChainDiff`
-  whose `nbRollback` exceeds the fragment length cannot be applied. Initial chain selection
-  errors out with an explicit message rather than silently truncating.
+- **Behaviour**: a rollback past the immutable tip is prevented **by construction**, not by a
+  rejection. Candidates are only ever built from
+  `Paths.isReachable lookupBlockInfo curChain p`, where `curChain` is the current-chain
+  fragment — capped at `k` blocks and anchored at the immutable tip (SEL-16). `isReachable`
+  returns a `ChainDiff` **iff** the block is on that fragment; a block whose ancestry leaves the
+  fragment produces **no candidates** (`| otherwise -> pure []`), so `TrySwitchToAFork` is never
+  traced, no `ChainDiff` is built, and the block is traced `StoreButDontChange` and simply stays
+  in the VolatileDB. Nothing is "rejected" and no rollback is attempted.
+  The `error` further down `validateCandidate` is an **unreachable-case guard**, not the
+  rejection path: it sits under `ValidateExceededRollBack{}` with the comment "Impossible: …
+  the candidates we construct must connect to the immutable tip".
 - **Naive-implementation trap**: allowing a rollback past the immutable tip because the
-  ImmutableDB still has the blocks.
-- **Evidence**: `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Storage/ChainDB/Impl/ChainSel.hs:1311`
+  ImmutableDB still has the blocks; or building candidates first and *then* checking the
+  rollback depth, which turns an impossible state into a reachable error path (and, if the
+  check is wrong, into a deep rollback).
+- **Evidence**: `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Storage/ChainDB/Impl/ChainSel.hs:751-766`
   ```haskell
+        -- The block is reachable from the current selection and it doesn't fit
+        -- after the current selection
+        | Just diff <- Paths.isReachable lookupBlockInfo curChain p -> do
+            lift $ traceWith addBlockTracer $ TrySwitchToAFork p diff
+            …
+        -- We cannot reach the block from the current selection.
+        | otherwise -> pure []
+  ```
+  with `isReachable`'s contract at
+  `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Storage/ChainDB/Impl/Paths.hs:385-393`
+  ("A 'ChainDiff' is returned iff @P@ is on the chain fragment") and the `StoreButDontChange`
+  trace at `…/ChainSel.hs:671` and `:685`. The unreachable-case guard is at
+  `…/ChainSel.hs:1308-1312`
+  ```haskell
+      ValidateExceededRollBack{} ->
+        -- Impossible: we asked the LedgerDB to roll back past the immutable
+        -- tip, which is impossible, since the candidates we construct must
         -- connect to the immutable tip.
         error "found candidate requiring rolling back past the immutable tip"
   ```
-  and the ChainSync client's analogous invariant at
-  `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/MiniProtocol/ChainSync/Client.hs:1808`
-  (`"intersection not within last k blocks: "`).
+  and the ChainSync client's analogous peer-facing invariant at
+  `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/MiniProtocol/ChainSync/Client.hs:1807-1809`
+  (`"intersection not within last k blocks: "`); see SEL-60 for the peer-facing rule itself.
 - **Consequence if wrong**: catastrophic — immutable history rewritten.
-- **Test vector**: with `k = 5` and a selection of 10 blocks, offer a fork intersecting 6
-  blocks back → the candidate must be rejected (no intersection within the current chain
-  fragment), not applied.
+- **Test vector**: `k = 5`, a selection of 10 blocks #0..#9, so the current fragment is
+  #5..#9 anchored at #4. Add a block whose predecessor is #3 (i.e. a fork intersecting 6 blocks
+  back). Expected: **no** `ChainDiff` is built, `TrySwitchToAFork` is **not** traced, the trace
+  is `StoreButDontChange`, the selection is unchanged, and the block remains in the VolatileDB
+  (it may become reachable later). Do **not** expect an exception or a "rejected" verdict.
 - **Existing golden data**: NONE.
 
 ---
@@ -605,6 +766,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-20: `validateEnvelope` check order is blockNo, then slotNo, then prevHash, then checkpoints, then era-specific
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: exactly this order, short-circuiting on the first failure:
   1. `actualBlockNo == expectedBlockNo` else `UnexpectedBlockNo expected actual`
@@ -626,6 +788,17 @@ noted here so the mapping is unambiguous.
     validateIfCheckpoint (topLevelConfigCheckpoints cfg) hdr
     withExcept OtherHeaderEnvelopeError $ additionalEnvelopeChecks cfg ledgerView hdr
   ```
+  The envelope-before-protocol ordering is `validateHeader` itself, at
+  `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HeaderValidation.hs:521-535`:
+  ```haskell
+  validateHeader cfg ledgerView hdr st = do
+    withExcept HeaderEnvelopeError $
+      validateEnvelope cfg ledgerView (untickedHeaderStateTip st) hdr
+    chainDepState' <-
+      withExcept HeaderProtocolError $
+        updateChainDepState … (validateView (configBlock cfg) hdr) (blockSlot hdr) …
+  ```
+  Step 4 is conditional; see SEL-64 for when it fires at all.
 - **Consequence if wrong**: differing error classification → wrong peer punishment; tests
   disagree.
 - **Test vector**: header with `blockNo = tip.blockNo + 2` *and* `prevHash = 0x00…` →
@@ -634,6 +807,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-21: Slot monotonicity is **not strict** in general — it is `>= minimumNextSlotNo`, and Byron EBBs make it non-strict in practice
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras; the EBB carve-out is Byron-only
 - **Behaviour**: the check is `actualSlotNo >= expectedSlotNo`, where `expectedSlotNo` is
   `minimumNextSlotNo p oldTipInfo newTipInfo (annTipSlotNo tip)`. The **default**
@@ -670,6 +844,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-22: Byron additionally rejects an EBB in a non-epoch-boundary slot
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Byron
 - **Behaviour**: `additionalEnvelopeChecks` throws `UnexpectedEBBInSlot slot` when the
   header is an EBB and `slot mod epochSlots /= 0`, where `epochSlots` comes from the Byron
@@ -690,6 +865,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-23: HFC envelope: a header from an era other than the ledger view's era is `HardForkEnvelopeErrWrongEra`
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: `CardanoBlock`
 - **Behaviour**: the HFC's `additionalEnvelopeChecks` matches the header's era index against
   the era of the *ticked* `HardForkLedgerView`'s tip. A mismatch is
@@ -715,6 +891,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-24: Cross-era block/slot continuity falls back to `succ` — a documented gap
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: HFC era boundaries
 - **Behaviour**: when the old tip and the new header are in *different* eras, the HFC cannot
   match the two `TipInfo`s and simply uses `succ b` / `succ s`. This is correct today
@@ -733,7 +910,10 @@ noted here so the mapping is unambiguous.
       Left _mismatch -> succ b
   ```
 - **Consequence if wrong**: rejecting the first Shelley block (mainnet slot 4492800,
-  block 4490511) or accepting an invalid one.
+  block 4490511) or accepting an invalid one. (UNVERIFIABLE as at 2026-09-03: `4490511` is an
+  external chain fact, present in neither ground-truth tree. What would settle it: a mainnet
+  ImmutableDB or explorer lookup of the block at slot 4492800. The rule itself — `succ b` /
+  `succ s` across an era mismatch — is confirmed.)
 - **Test vector**: Byron tip = last Byron block (a regular block, not an EBB) at
   `blockNo N`, slot 4492799. First Shelley header must be accepted with
   `blockNo = N + 1` and any slot `>= 4492800`.
@@ -741,6 +921,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-25: `AnnTip` is `(slotNo, blockNo, tipInfo)` in memory but `[slotNo, hash, blockNo]` on the wire
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: on-disk `HeaderState`, `AnnTip` serialisation
 - **Behaviour**: `defaultEncodeAnnTip` writes a 3-element list `[slotNo, hash, blockNo]` —
   slot, **hash**, block, not the record order. Byron uses `encodeAnnTipIsEBB`, a 4-element
@@ -758,14 +939,17 @@ noted here so the mapping is unambiguous.
       , encode annTipBlockNo
       ]
   ```
-  Golden bytes confirm: `golden/cardano/disk/AnnTip_Shelley` = `82 01 83 0e 5820 … 14 06`
-  (era 1, `[slot=14, hash, blockNo=6]`); `AnnTip_Conway` = `82 06 83 …` (era 6);
+  Golden bytes confirm: `golden/cardano/disk/AnnTip_Shelley` = `82 01 83 0e 5820 … 06` —
+  era 1, then the 3-element list `[slot = 0x0e = 14, hash, blockNo = 6]`. (The trailing `06` is
+  the block number and the `14` before it is the *last byte of the 32-byte hash*; an earlier
+  draft read `14 06` as a pair, which it is not.) `AnnTip_Conway` = `82 06 83 …` (era 6);
   `AnnTip_Byron` = `82 00 84 18 25 5820 … ` (era 0, 4-element with `IsEBB`).
 - **Consequence if wrong**: on-disk `HeaderState` unreadable → full replay or crash.
 - **Existing golden data**: `ouroboros-consensus-cardano/golden/cardano/disk/AnnTip_*`.
 
 ### SEL-26: The "obsolete node" protocol-version check reads a *different* version in TPraos and Praos
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos (Shelley..Alonzo) vs Praos (Babbage+)
 - **Behaviour**: `envelopeCheck maxpv ccd EnvelopeHeaderView{ehvProtVer, …}` runs three
   checks in order — `ObsoleteNode`, then `HeaderSizeTooLarge`, then `BlockSizeTooLarge` —
@@ -786,7 +970,11 @@ noted here so the mapping is unambiguous.
 - **Consequence if wrong**: node fails to shut itself out of a hard fork it does not
   support, or spuriously rejects valid headers.
 - **Test vector**: Babbage header declaring `protVer = (99, 0)` on a ledger view with
-  `protVer = (8, 0)` and `maxpv = 10` → **valid** (Praos ignores the header's version).
+  `protVer = (8, 0)` and `maxpv = 10` → **passes `envelopeChecks`** (Praos reads
+  `plvProtocolVersion` from the ledger view, never the header's `hbProtVer`). Say "passes
+  `envelopeChecks`", not "valid": consensus reads `hbProtVer` nowhere else except when
+  *forging* the header view (`…/shelley/Ouroboros/Consensus/Shelley/Protocol/Praos.hs:118`),
+  and the block body still has to pass the ledger rules.
   The same header in an Alonzo (TPraos) context → `ObsoleteNode 99 10`.
 - **Existing golden data**: NONE.
 
@@ -796,6 +984,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-27: Era bounds — lower inclusive, upper exclusive — but the *query* guards treat the upper bound as inclusive for the four "pure" translations
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `EraSummary { eraStart :: Bound (inclusive), eraEnd :: EraEnd (exclusive) }`.
   Yet `evalExprInEra`'s guards for the relative→absolute conversions deliberately admit the
@@ -806,6 +995,8 @@ noted here so the mapping is unambiguous.
   The lower-bound guards are `>=` on `boundTime`/`boundSlot`/`boundEpoch` of `eraStart`.
   The *era-parameter* lookups (`ESlotLength`, `EEpochSize`, `EGenesisWindow`) use a strict
   `<` upper bound, because returning the wrong era's parameters would be incorrect.
+  SEL-29 is the **normative list** of every guard; this finding is the rationale and the
+  worked vector for the inclusive/strict split. Fix guards in SEL-29, not here.
 - **Naive-implementation trap**: using a single half-open `[start, end)` interval test for
   every query. Then `epochToSlot (first epoch of the next era)` — a completely normal
   ledger query — raises `PastHorizon` when the safe zone happens to end exactly at that
@@ -843,6 +1034,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-28: A `Qry` must be answered **entirely within one era**, and the first era that can answer it wins
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all queries
 - **Behaviour**: `runQueryEraIndexed` walks the `Summary` **oldest first** and returns the
   result from the *first* `EraSummary` in which **every** `Expr` of the query evaluates.
@@ -879,6 +1071,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-29: The complete list of `PastHorizon` conditions
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — the five Peras expressions do not share one guard; item 9 replaced
 - **Applies to**: all eras
 - **Behaviour**: an `Expr` fails in an `EraSummary` iff any of:
   1. `EAbsToRelTime`: `t < boundTime eraStart`
@@ -892,8 +1085,20 @@ noted here so the mapping is unambiguous.
   7. `ESlotLength` / `EGenesisWindow`: `s < boundSlot eraStart` or
      (`eraEnd = EraEnd b` and `s >= boundSlot b`)
   8. `EEpochSize`: `e < boundEpoch eraStart` or (`eraEnd = EraEnd b` and `e >= boundEpoch b`)
-  9. (Peras only) the era has `NoPerasEnabled`, or the round number is outside
-     `[boundNextPerasRound eraStart, boundNextPerasRound end)`.
+  9. (Peras only) the five Peras expressions do **not** share one rule — each has its own:
+     - `EAbsToRelPerasRoundNo` (`Qry.hs:313-318`): fails if the era has `NoPerasEnabled`, or if
+       `r < boundNextPerasRound eraStart`.
+     - `ERelToAbsPerasRoundNo` (`Qry.hs:344-355`): fails if `NoPerasEnabled`, or if **not**
+       (`r < boundNextPerasRound end` or (`r == boundNextPerasRound end` and
+       `slotInPerasRound == 0`)) — the same *inclusive-at-zero-offset* shape as conditions
+       5 and 6, **not** a half-open interval.
+     - `EPerasRoundLength` (`Qry.hs:418-423`): fails if `NoPerasEnabled`, or outside
+       `[boundNextPerasRound eraStart, boundNextPerasRound end)` — a strict `<` upper bound,
+       like `ESlotLength`, because it is an era parameter (condition 7).
+     - `ERelPerasRoundNoToSlot` (`Qry.hs:378-382`): fails **only** on `NoPerasEnabled`; it is
+       a relative→relative conversion and carries no bound guards.
+     - `ERelSlotToPerasRoundNo` (`Qry.hs:386-396`): **never** fails on `NoPerasEnabled` — it
+       returns `NoPerasEnabled` as a *value*, deliberately (see the comment at `:383-385`).
   When `eraEnd = EraUnbounded`, **all** upper-bound guards pass unconditionally
   (`guardEnd` returns `()`).
   The relative↔relative conversions (`ERelTimeToSlot`, `ERelSlotToTime`, `ERelSlotToEpoch`,
@@ -916,15 +1121,33 @@ noted here so the mapping is unambiguous.
   --
   -- It may seems paradoxical, but no guards are strictly necessary here: …
   ```
+  **The comment immediately below that one is stale.** `…/Qry.hs:359-364` says the
+  `RelToAbs___` conversions "implement a strict upper bound check"; the code (`:325-343`) and
+  the proof comment it points at (`:322-323`, `:147-161`) are **inclusive**. Implement the
+  code, not the comment — see SEL-67.
 - **Consequence if wrong**: crash (ledger rules throw on `PastHorizon`) or, worse, silently
   answering with the wrong era's parameters.
-- **Test vector**: for each of the nine conditions, one query that must throw and one
-  neighbouring query that must succeed (see SEL-27's vector for 5/6/7).
+- **Test vector**: single era, `eraStart = (t = 0 s, slot 0, epoch 0)`, `epochSize = 100`,
+  `slotLength = 1 s`, `eraEnd = (t = 500 s, slot 500, epoch 5)`. The minimum concrete set:
+  | query | expected | pins condition |
+  |---|---|---|
+  | `slotToEpoch' 500` | `(EpochNo 5, 0)` | 6 (inclusive at zero offset) |
+  | `epochToSlot' 5` | `SlotNo 500` | 5 (inclusive at zero offset) |
+  | `epochToSlot' 6` | `PastHorizon` | 5 |
+  | `slotToSlotLength 500` | `PastHorizon` | 7 (strict) |
+  | `epochToSize 5` | `PastHorizon` | 8 (strict) |
+  | `wallclockToSlot 500 s` | `PastHorizon` | 7 — the composite query needs `ESlotLength 500`, which this era refuses, and there is no later era to answer it (SEL-28) |
+  | `slotToWallclock 499` | `(499 s, SlotLength 1 s)` | the neighbouring success |
+  | `slotToEpoch' 0`, `slotToWallclock 0` | succeed | lower bound is inclusive |
+  With the same era shifted to start at slot 100: `slotToEpoch' 99` → `PastHorizon` (conditions
+  1/2/3). Add the two-era case from SEL-28 for the "first era that can answer wins" rule, and
+  an `EraUnbounded` variant in which every one of 4–8's upper-bound failures becomes a success.
 - **Existing golden data**: `ouroboros-consensus/test/consensus-test/Test/Consensus/HardFork/History.hs:161`
   (`isPastHorizonIf (not $ eventIsPreHorizon arbitraryEventIx) …`).
 
 ### SEL-30: `slotToEpoch` / `epochToSlot` arithmetic "lines up all slots" across eras with different epoch sizes
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Byron (21600 slots/epoch) → Shelley (432000 slots/epoch)
 - **Behaviour**: given `EraSummary { eraStart = Bound{boundTime=t, boundSlot=s, boundEpoch=e}, eraParams = { eraEpochSize = sz, eraSlotLength = len } }`:
   - `slotToEpoch' S` = `(e + (S - s) / sz, (S - s) mod sz)`
@@ -958,7 +1181,7 @@ noted here so the mapping is unambiguous.
   ```
 - **Consequence if wrong**: every epoch-dependent ledger rule (rewards, nonces, governance
   deadlines) fires in the wrong epoch → complete divergence.
-- **Test vector** (mainnet): Byron era `eraStart = (t=0, s=0, e=0)`, `epochSize=21600`,
+- **Test vector**: (mainnet) Byron era `eraStart = (t=0, s=0, e=0)`, `epochSize=21600`,
   `slotLength=20s`; Shelley era `eraStart = (t=89 856 000 s, s=4 492 800, e=208)`,
   `epochSize=432000`, `slotLength=1s`.
   - `slotToEpoch' 4492800` → `(208, 0)`
@@ -966,19 +1189,26 @@ noted here so the mapping is unambiguous.
   - `epochToSlot' 209` → `4 492 800 + 432 000 = 4 924 800`
   - `slotToWallclock 4492800` → `systemStart + 89 856 000 s`
   - `slotToWallclock 4492801` → `systemStart + 89 856 001 s` (1 s, not 20 s)
-  Ground truth: `cardano-cli query slot-number` / the node's `QueryInterpreter` on mainnet.
+  Ground truth: the arithmetic above applied to the mainnet era summary. (UNVERIFIABLE as at
+  2026-09-03: `cardano-cli query slot-number` is an external tool, in neither ground-truth
+  tree. What would settle it: running that command, or `QueryHardForkInterpreter` against a
+  synced mainnet node, and diffing the five numbers above.)
 - **Existing golden data**: NONE for the numbers; the property test at
   `ouroboros-consensus/test/consensus-test/Test/Consensus/HardFork/History.hs:165` covers
   the relations.
 
 ### SEL-31: `mkUpperBound` and `slotToEpochBound` — the exact safe-zone arithmetic
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — the `max (next ledgerTip) (boundSlot lo)` formula belongs to `summarize`, which the node never calls; the node uses `applySafeZone`
 - **Applies to**: all eras with `StandardSafeZone`
-- **Behaviour**: for the final (unknown-transition) era the end bound is
+- **Behaviour**: the end bound the node computes is `applySafeZone`:
   ```
-  end = mkUpperBound params lo (slotToEpochBound params lo (max (next ledgerTip) (boundSlot lo) + safeFromTip))
+  end = EraEnd . mkUpperBound params start . slotToEpochBound params start . addSlots safeFromTip $ from
   ```
-  where `next Origin = SlotNo 0`, `next (NotOrigin s) = succ s`, and
+  There is **no `max`** in it. `start` is the era's own start bound, and `from` is chosen by the
+  transition state (SEL-37): `next ledgerTip` under `TransitionUnknown`, `boundSlot nextStart`
+  for the next era appended under `TransitionKnown`, `boundSlot currentStart` under
+  `TransitionImpossible`; `next Origin = SlotNo 0`, `next (NotOrigin s) = succ s`. And
   ```
   slotToEpochBound params lo hiSlot =
     let (epochs, inEpoch) = (hiSlot - boundSlot lo) divMod epochSize
@@ -988,14 +1218,41 @@ noted here so the mapping is unambiguous.
   when it is already exactly on one), because era transitions happen only at epoch
   boundaries. `mkUpperBound` then converts that epoch back to a slot and a time using the
   *current* era's parameters.
-  The `max (next ledgerTip) (boundSlot lo)` handles the two documented cases: the ledger tip
-  is inside this era (case i, safe zone from `tip + 1`) or still in the previous era while
-  the transition into this one is known (case iii, safe zone from this era's first slot).
+  The formula `max (next ledgerTip) (boundSlot lo) + safeFromTip` — which handles cases (i) and
+  (iii) in one expression — belongs to `summarize` (`Summary.hs:454`), and **the hard fork
+  combinator never calls `summarize`**: "In practice, when using the hard fork combinator, we
+  never ever call `summarize`, and instead read off a summary from the `HardForkState`. In that
+  case, this serves primarily as a reference implementation" (`Summary.hs:380-382`). The node
+  runs `reconstructSummary`/`applySafeZone`, which dispatches on the transition state instead.
+  The two agree whenever `next ledgerTip + safeFromTip >= boundSlot currentStart`; they differ
+  otherwise, because `ledgerTip` here is `ledgerTipSlot` of the *current-era* state
+  (`…/HardFork/Combinator/State.hs:124-140`), which right after a tick across an era boundary is
+  still the last block of the **previous** era and so can be `< boundSlot currentStart` — and
+  then `countSlots` (`…/HardFork/History/Util.hs:36`) is an assert-only subtraction. On mainnet
+  that needs a 129600-slot block gap at the end of an era, so it is academic; it is still two
+  different functions. **Port `applySafeZone`, not `summarize`.**
 - **Naive-implementation trap**: (a) rounding *down* to the epoch boundary, or not rounding
   at all; (b) using `ledgerTip` rather than `ledgerTip + 1` (the upper bound is exclusive);
-  (c) forgetting the `max` with the era start, which makes the horizon land *before* the era
-  begins when the ledger tip is in the previous era.
-- **Evidence**: `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HardFork/History/Summary.hs:164`
+  (c) copying `summarize`'s `max (next ledgerTip) (boundSlot lo)` into the node's path. It is
+  not a harmless extra guard: under `TransitionKnown` the node applies the safe zone from
+  `boundSlot nextStart` and never consults the ledger tip at all, so the `max` is a different
+  function of a different input (SEL-37).
+- **Evidence**: the operative arithmetic is
+  `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HardFork/Combinator/State/Infra.hs:291-300`
+  ```haskell
+  applySafeZone :: EraParams -> Bound -> SlotNo -> EraEnd
+  applySafeZone params@EraParams{..} start =
+    case eraSafeZone of
+      UnsafeIndefiniteSafeZone -> const EraUnbounded
+      StandardSafeZone safeFromTip ->
+        EraEnd
+          . History.mkUpperBound params start
+          . History.slotToEpochBound params start
+          . History.addSlots safeFromTip
+  ```
+  applied from `next ledgerTip` (`:258-270`), `boundSlot nextStart` (`:226-235`) or
+  `boundSlot currentStart` (`:276-286`). The rounding rule itself is
+  `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HardFork/History/Summary.hs:164`
   ```haskell
   slotToEpochBound EraParams{eraEpochSize = EpochSize epochSize} lo hiSlot =
     addEpochs (if inEpoch == 0 then epochs else epochs + 1) (boundEpoch lo)
@@ -1023,12 +1280,15 @@ noted here so the mapping is unambiguous.
   - `ledgerTip = NotOrigin 7` → `8 + 2 = 10` → `10 divMod 10 = (1, 0)` → `inEpoch == 0` →
     `eraEnd.boundEpoch = 1` → `boundSlot = 10`. (Note the discontinuity: rounding *up* only
     when not already on a boundary.)
-  - `ledgerTip = Origin` → `max 0 0 + 2 = 2` → epoch 1 → `boundSlot = 10`.
+  - `ledgerTip = Origin` → `next Origin = 0`, `0 + 2 = 2` → epoch 1 → `boundSlot = 10`.
+  (SEL-37 is the normative state machine for *which* slot the safe zone is applied from; this
+  finding pins the `slotToEpochBound` rounding and `mkUpperBound` conversion.)
 - **Existing golden data**: `ouroboros-consensus/test/consensus-test/Test/Consensus/HardFork/History.hs`
   and `…/Test/Consensus/HardFork/Summary.hs`.
 
 ### SEL-32: `safeFromTip` values, and `safeBeforeEpoch` no longer exists (but its CBOR does)
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `SafeZone` has exactly two constructors today:
   `StandardSafeZone !Word64` (the number of slots from the tip) and
@@ -1074,6 +1334,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-33: `UnsafeIndefiniteSafeZone` is only legal for the **final** era, and `EraUnbounded` disables *all* horizon checks
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: single-era configurations (`ProtocolShelley`, Byron-only) and
   `unsafeExtendSafeZone`
 - **Behaviour**: `invariantSummary` rejects "Unbounded non-final era". `neverForksSummary`
@@ -1104,6 +1365,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-34: `Summary` decoding **truncates** to the number of eras the client knows about
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: `QueryHardForkInterpreter` over node-to-client
 - **Behaviour**: `decode` for `Summary xs` reads a plain CBOR list and does
   `take |xs|`, silently discarding era summaries for eras the client does not know. It then
@@ -1129,6 +1391,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-35: `Bound` gained a fourth field (`boundNextPerasRound`); its decoder accepts 3 **or** 4 elements
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: this tree onwards (Peras scaffolding)
 - **Behaviour**: `Bound` encodes as a 4-element list
   `[boundTime, boundSlot, boundEpoch, boundNextPerasRound]`; the decoder accepts a legacy
@@ -1162,6 +1425,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-36: `countSlots`/`countEpochs`/`subSlots` are *asserted* non-negative, not clamped
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all history arithmetic
 - **Behaviour**: `countSlots to fr = assert (to >= fr) $ to - fr` on `Word64`. In a release
   build the assertion is compiled out and the subtraction **wraps**. The reference relies on
@@ -1184,6 +1448,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-37: `reconstructSummary` — three transition states, and the "known transition, unknown next era" corner
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: HFC
 - **Behaviour**: the summary the node actually uses is not `summarize` but
   `reconstructSummary shape transitionInfo hardForkState`. For the *current* (tip) era:
@@ -1220,14 +1485,22 @@ noted here so the mapping is unambiguous.
   ```
 - **Consequence if wrong**: stall at every hard fork (cannot forecast into the new era) or
   wrong wall-clock times around the boundary.
-- **Test vector**: Babbage tip at slot `S`, `TransitionKnown (EpochNo E)` where Conway's
-  first slot is `F`. The summary must contain two entries: Babbage `[.., F)` and Conway
-  `[F, F + roundUpToEpoch(129600))`. With `TransitionUnknown (NotOrigin S)` it must contain
-  one entry ending at `roundUpToEpoch(S + 1 + 129600)`.
+- **Test vector**: Babbage tip at slot `S`; Conway's first slot `F`, an epoch boundary; Conway
+  `epochSize = 432000` and `safeFromTip = stabilityWindow = 129600`.
+  - `TransitionKnown (EpochNo E)` → **two** entries. Babbage ends exactly at
+    `mkUpperBound babbageParams babbageStart E`, which is `F`. Conway starts at `F` and its
+    safe zone is applied from `boundSlot nextStart = F`, so
+    `slotToEpochBound conwayParams F (F + 129600)` = `129600 divMod 432000` = `(0, 129600)` →
+    `inEpoch /= 0` → `epochs + 1 = 1` → Conway's end is `boundEpoch F + 1`, i.e. slot
+    **`F + 432000`** — a whole Conway epoch, **not** `F + 129600`.
+  - `TransitionUnknown (NotOrigin S)` in Babbage starting at `B` (an epoch boundary) → **one**
+    entry, ending at epoch `boundEpoch B + ceil((S + 1 + 129600 − B) / 432000)`.
+  - `TransitionImpossible` → **one** entry, safe zone applied from `boundSlot currentStart`.
 - **Existing golden data**: NONE.
 
 ### SEL-38: A hard fork transition only becomes *known* once the update is `k` blocks deep
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Shelley-based eras with `TriggerHardForkAtVersion`
 - **Behaviour**: `shelleyTransition` returns `Just epoch` only when the scheduled
   `pparams` bump matches the next era's major version **and**
@@ -1267,6 +1540,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-39: The forecast range is `[tipSlot+1, tipSlot+1+stabilityWindow)` — with the tip slot itself always answerable
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — Byron's `Origin` branch is unreachable, and SEL-40 is folded in here
 - **Applies to**: all Shelley-based eras (TPraos and Praos are identical here)
 - **Behaviour**:
   ```
@@ -1279,8 +1553,18 @@ noted here so the mapping is unambiguous.
   ```
   `succWithOrigin Origin = SlotNo 0`, so from Origin the range is `[0, stabilityWindow)`.
   Byron is the same shape with `2k` instead of `stabilityWindow`, and its "tip" case is
-  `for == lastSlot` (Byron's `cvsLastSlot`), with `maxFor = lastSlot + 1 + 2k`
-  (or `2k` from Origin).
+  `for == lastSlot` (Byron's `cvsLastSlot`), with `maxFor = lastSlot + 1 + 2k`. Byron sets
+  `at = NotOrigin lastSlot` **unconditionally**, and `cvsLastSlot` of a genesis Byron state is
+  slot 0, so `at` is never `Origin` and the `Origin -> SlotNo (2 * k)` alternative in the source
+  is **dead code**. From a genesis Byron state the forecast is `at = NotOrigin 0`,
+  `maxFor = 0 + 1 + 4320 = 4321`, and `forecastFor 0` takes the `for == lastSlot` branch. Note
+  the asymmetry: `ledgerTipSlot` of that same state *is* `Origin` — see SEL-66.
+  The generic `constantForecastInRange` (test/mock protocols) has the same shape:
+  `outsideForecastMaxFor = succWithOrigin at + range`, and the error fires when
+  `for >= outsideForecastMaxFor`. The field is documented as the *exclusive* upper bound and
+  clients compare against it, so it must never be reported inclusive. The `Forecast` record
+  also carries a precondition that is documented but **not enforced**: `At s >= forecastAt`.
+  (Both folded in from SEL-40.)
 - **Naive-implementation trap**: (a) using `<=` (off by one — one slot too far);
   (b) computing `maxFor = tipSlot + stabilityWindow` (off by one the other way);
   (c) forgetting the `for == at` special case, so you cannot even get the *current* ledger
@@ -1299,41 +1583,58 @@ noted here so the mapping is unambiguous.
     -- Exclusive upper bound
     maxFor = addSlots swindow $ succWithOrigin at
   ```
-  Byron: `ouroboros-consensus/ouroboros-consensus-cardano/src/byron/Ouroboros/Consensus/Byron/Ledger/Ledger.hs:300`–`:323`.
-- **Consequence if wrong**: the ChainSync client stalls one slot early (sync grinds to a
-  halt at every horizon) or validates a header against an unstable ledger view (accepting
-  invalid headers).
-- **Test vector** (mainnet, `stabilityWindow = 129600`): ledger tip at slot 100 000 000.
-  - `forecastFor 100 000 000` → OK (the `for == at` case).
-  - `forecastFor 100 129 600` → OK (`100000001 + 129600 - 1`).
-  - `forecastFor 100 129 601` → `OutsideForecastRange { at = 100000000, maxFor = 100129601, for = 100129601 }`.
-  From `Origin`: `forecastFor 129 599` OK, `forecastFor 129 600` → outside.
-- **Existing golden data**: NONE.
-
-### SEL-40: `constantForecastInRange` uses `>=` on the *exclusive* bound and `succWithOrigin at + range`
-- **Severity**: VALIDITY
-- **Applies to**: test/mock protocols, and the shape of `OutsideForecastRange`
-- **Behaviour**: `outsideForecastMaxFor = succWithOrigin at + range`; the error fires when
-  `for >= outsideForecastMaxFor`. The `Forecast` record also carries a documented but
-  unenforced precondition: `At s >= forecastAt`.
-- **Naive-implementation trap**: reporting `maxFor` inclusive in the error (the field is
-  documented as "Exclusive upper bound on the range of the forecast" and clients compare
-  against it).
-- **Evidence**: `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Forecast.hs:66`
+  Byron: `ouroboros-consensus/ouroboros-consensus-cardano/src/byron/Ouroboros/Consensus/Byron/Ledger/Ledger.hs:300`–`:323`
+  ```haskell
+    lastSlot = fromByronSlotNo $ CC.cvsLastSlot st
+    at = NotOrigin lastSlot                     -- :316-317, never Origin
+    maxFor = case at of
+      Origin -> SlotNo $ 2 * k                  -- :322, unreachable
+      NotOrigin s -> SlotNo $ unSlotNo s + 1 + (2 * k)
+  ```
+  The generic shape and the unenforced precondition (folded in from SEL-40):
+  `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Forecast.hs:26`
+  (`-- Precondition: @At s >= forecastAt@`) and `…/Forecast.hs:66`
   ```haskell
   forecastForWithRange (Just range) = \for ->
     let outsideForecastMaxFor = succWithOrigin at + range
      in if for >= outsideForecastMaxFor
-          then throwError $ OutsideForecastRange { outsideForecastAt = at, outsideForecastMaxFor, outsideForecastFor = for }
+          then throwError $ OutsideForecastRange { … }
           else forecastForWithRange Nothing for
   ```
-- **Consequence if wrong**: off-by-one stalls in the ChainSync client.
-- **Test vector**: `at = NotOrigin 10`, `range = 5` → `maxFor = 16`; `for = 15` OK,
-  `for = 16` outside.
+- **Consequence if wrong**: the ChainSync client stalls one slot early (sync grinds to a
+  halt at every horizon) or validates a header against an unstable ledger view (accepting
+  invalid headers).
+- **Test vector**: (mainnet, `stabilityWindow = 129600`) ledger tip at slot 100 000 000.
+  - `forecastFor 100 000 000` → OK (the `for == at` case).
+  - `forecastFor 100 129 600` → OK (`100000001 + 129600 - 1`).
+  - `forecastFor 100 129 601` → `OutsideForecastRange { at = 100000000, maxFor = 100129601, for = 100129601 }`.
+  From `Origin`: `forecastFor 129 599` OK, `forecastFor 129 600` → outside.
+  Byron, from a **genesis** state (`k = 2160`, `2k = 4320`): `at = NotOrigin 0` (not `Origin`),
+  `maxFor = 4321`; `forecastFor 0` → OK via the `for == lastSlot` branch, `forecastFor 4320`
+  → OK, `forecastFor 4321` → `OutsideForecastRange { at = NotOrigin 0, maxFor = 4321,
+  for = 4321 }`.
+  Generic shape (folded in from SEL-40): `at = NotOrigin 10`, `range = 5` → `maxFor = 16`;
+  `for = 15` OK, `for = 16` outside.
 - **Existing golden data**: NONE.
+
+### SEL-40: Folded into SEL-39
+- **Severity**: FOLDED
+- **Verified**: FOLDED by review 2026-09-03 — merged into SEL-39; nothing in it was wrong
+- **Applies to**: n/a — see SEL-39.
+- **Behaviour**: The `succWithOrigin at + range` bound, the `>=`-on-an-exclusive-bound test and
+  the documented-but-unenforced `At s >= forecastAt` precondition are the same forecast-range
+  shape SEL-39 already pins; they now live there. (The review's alternative to folding was to
+  re-grade this "INFO", because `constantForecastInRange` is "primarily useful for tests" and
+  mainnet never runs it; folding keeps the one true statement in one place instead.)
+- **Naive-implementation trap**: see SEL-39.
+- **Evidence**: see SEL-39.
+- **Consequence if wrong**: see SEL-39.
+- **Test vector**: see SEL-39.
+- **Existing golden data**: see SEL-39.
 
 ### SEL-41: Cross-era forecast bound is `min` of two independent constraints — and drops the current era's when the tip is at the boundary
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Shelley→Shelley era transitions
 - **Behaviour**:
   ```
@@ -1371,6 +1672,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-42: Byron→Shelley forecasting throws away the Byron view and starts the window at the Shelley era's **first slot**
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: the Byron→Shelley boundary only
 - **Behaviour**: `crossEraForecastByronToShelleyWrapper` ignores the Byron ledger view
   entirely, returns `mkInitialShelleyForecast` from the Shelley genesis, and uses
@@ -1400,6 +1702,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-43: The HFC picks the era for a forecast by comparing against the era's **known end**, and `PNil` means "past the last era we know"
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: HFC
 - **Behaviour**: `oneForecast` decides:
   - `annForecastEnd = Nothing` (transition not yet known) → delegate to the current era,
@@ -1435,6 +1738,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-44: There are **two** era-index numberings on the wire, and they differ
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: `CardanoBlock`, all node-to-node/node-to-client versions with the HFC
   enabled, and the on-disk databases
 - **Behaviour**:
@@ -1490,6 +1794,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-45: Shelley-era payloads are CBOR-in-CBOR (`tag 24` byte string); Byron is not
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: `CardanoBlock` headers over node-to-node
 - **Behaviour**: a Shelley+ header on the wire is `[eraIndex, tag24(bytes(realHeader))]`;
   a Byron header is `[0, byronHeaderEncoding]` where the Byron encoding itself is
@@ -1510,6 +1815,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-46: `HardForkNodeToNodeDisabled` removes the era envelope entirely — and *throws* for non-first-era values
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: legacy node-to-node/client versions (Byron-only `CardanoNodeToNodeVersion1`)
 - **Behaviour**: when the negotiated version disables the HFC, the payload is the **bare
   first-era encoding** with no `[index, …]` wrapper. Encoding a value from any later era
@@ -1523,11 +1829,18 @@ noted here so the mapping is unambiguous.
         (_, HardForkNodeToNodeEnabled _ versions, _) -> encodeNS (hczipWith pSHFC aux ccfgs versions) ns
   ```
 - **Consequence if wrong**: cannot interoperate with legacy peers.
+- **Test vector**: with `HardForkNodeToNodeDisabled v0`, encoding a **Shelley** header must
+  throw `HardForkEncoderFutureEra`
+  (`…/HardFork/Combinator/Serialisation/SerialiseNodeToNode.hs:65-66`), encoding a **Byron**
+  header must produce the bare Byron encoding with no `[index, …]` wrapper, and decoding any
+  payload must always yield the `Z` (first-era) branch (`…/SerialiseNodeToNode.hs:95-96`) —
+  including a payload that would decode as Shelley under the enabled variant.
 - **Existing golden data**: `ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/*`
   (the enabled variant); the disabled variant is exercised by the byron-only golden dirs.
 
 ### SEL-47: `HardForkState` (telescope) is encoded as a CBOR list whose **length encodes the current era index**
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: on-disk `LedgerState`/`ChainDepState` for `HardForkBlock`
 - **Behaviour**: `encodeTelescope` writes `encodeListLen (1 + nsToIndex tip)` followed by
   one `Past` encoding per completed era and finally one `Current`. So a ledger state in
@@ -1551,6 +1864,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-48: `NestedCtxt` framing: `reconstructPrefixLen = 2` for Cardano, and byte 1 is the tag
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: ImmutableDB/VolatileDB header extraction
 - **Behaviour**: to slice a header out of a stored block without decoding it, the storage
   layer reads the first `PrefixLen` bytes and reconstructs a `NestedCtxt`. Cardano fixes
@@ -1579,6 +1893,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-49: `OneEraHash` erases the era — hashes are compared as raw bytes across eras
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: `HardForkBlock` points, prev-hashes, `HeaderHash`
 - **Behaviour**: `HeaderHash (HardForkBlock xs) = OneEraHash xs`, a bare `ShortByteString`
   with newtype-derived `Eq`/`Ord`/`Serialise`. `getHeaderFields` and `headerPrevHash` both
@@ -1609,11 +1924,18 @@ noted here so the mapping is unambiguous.
 
 ### SEL-50: Ticking to a slot at or past the next era's first slot performs the era transition — and can cross several eras at once
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: HFC
 - **Behaviour**: `applyChainTick` on `HardForkBlock` first calls
   `State.extendToSlot cfg slot st`, whose per-era predicate is
   `guard (slot >= History.boundSlot endBound)` — **`>=`, not `>`**. The telescope extension
-  is iterated, so a single tick can cross more than one era boundary. Only *after* all
+  is iterated, so a single tick can cross more than one era boundary. (That last clause is
+  UNVERIFIABLE as at 2026-09-03 from the two ground-truth trees: `Telescope.extend` lives in
+  `sop-extras`, a CHaP dependency that is not vendored here. The in-tree documentation at
+  `…/HardFork/Combinator/State.hs:203-218` does describe a single tick translating
+  era1 → era2 → era3, so the claim is documented but not provable from in-tree code. What would
+  settle it: reading `sop-extras`' `Telescope.extend`, or a test that ticks a two-boundary
+  span in one call.) Only *after* all
   translations does it run one `applyChainTickLedgerResult` in the resulting era.
   The `TransitionInfo` recorded in the ticked state is derived from the *extended* state.
 - **Naive-implementation trap**: using `>` (the first slot of the new era is then still
@@ -1641,6 +1963,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-51: `tickChainDepState` rotates the Praos nonces **exactly once**, no matter how many epochs are skipped
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Praos (Babbage+); TPraos has the analogous single `TICKN`
 - **Behaviour**: `isNewEpoch ei lastSlot slot` is a *boolean*; if true, exactly one rotation
   is performed:
@@ -1680,6 +2003,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-52: `isNewEpoch` deliberately avoids `epochInfoEpoch newSlot` — the target slot may be past the horizon
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Praos/TPraos ticking near an era boundary
 - **Behaviour**: instead of asking the `EpochInfo` for the *target* slot's epoch (which
   could throw `PastHorizon`), it computes
@@ -1701,6 +2025,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-53: Ticking preserves the ledger tip; the `LedgerView` may only be projected from a *ticked* state
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `Ticked` is a data family enforcing the alternation tick → apply-block.
   `ledgerTipPoint (applyChainTick cfg slot st) == ledgerTipPoint st`. Ticking is total (it
@@ -1734,6 +2059,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-54: The LoE caps the selection at `k` blocks past the LoE tip — and the trim is a *prefix* operation
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: nodes running Ouroboros Genesis (syncing); disabled when caught up
 - **Behaviour**: the LoE fragment is the youngest header present on *all* candidate
   fragments. `trimToLoE` intersects the candidate with the (immutable-tip-anchored) LoE
@@ -1774,6 +2100,7 @@ noted here so the mapping is unambiguous.
 
 ### SEL-55: The genesis density rule: window is `succWithOrigin(loeTip) + sgen`, ties lose, and `>= k` blocks are required to compete
 - **Severity**: VALIDITY
+- **Verified**: CORRECTED by review 2026-09-03 — an idling peer's `ub` is 2, not 0, and header-less peers are skipped by the density rule entirely
 - **Applies to**: Genesis-enabled syncing
 - **Behaviour**: `firstSlotAfterGenesisWindow = succWithOrigin (AF.headSlot loeFrag) + SlotNo sgen`.
   Each peer's candidate suffix is clipped at that slot. Then:
@@ -1782,19 +2109,37 @@ noted here so the mapping is unambiguous.
     already has a header at or beyond the window's end, else the number of unknown trailing
     slots `firstSlotAfterGenesisWindow - succWithOrigin(headSlot clippedFragment)`;
   - `offersMoreThanK` = the peer's *total* suffix length `> k` (strictly).
-  Peer0 is disconnected iff there is a peer1 such that: peer0 has sent something (or is
-  idling); the two fragments' last points differ; (`peer1.offersMoreThanK` or
+  A peer whose `csLatestSlot` is `Nothing` — one that has sent **no headers at all** — is
+  dropped from `densityBounds` before any of this ("Skip peers that haven't sent any headers
+  yet. They should be disconnected by timeouts instead"), so such a peer can never be
+  GDD-disconnected; that is the timeouts' job, not the density rule's.
+  Peer0 is then disconnected iff there is a peer1 such that: `idling0 || not (AF.null frag0)
+  || hasBlockAfter0`; the two fragments' last points differ; (`peer1.offersMoreThanK` or
   `peer0.lowerBound == peer0.upperBound`); and `peer1.lowerBound >= (idling0 ? lb0 : ub0)`.
   **Equal density is enough to disconnect peer0** — the honest chain is expected to be
-  strictly denser.
+  strictly denser. Note that idling does **not** zero peer0's `ub`: `ub0` is always
+  `lb0 + potentialSlots`; idling only changes *which* of `lb0`/`ub0` the last guard compares
+  against.
 - **Naive-implementation trap**: requiring peer1 to be *strictly* denser (adversarial dynamo
   and objector then both survive); or using `>= k` for `offersMoreThanK`; or measuring the
-  window from the LoE tip's slot rather than its successor.
+  window from the LoE tip's slot rather than its successor; or assuming an idling peer's upper
+  bound collapses to its lower bound (it does not — see the vector); or including
+  header-less peers in the density computation, which lets the rule disconnect a peer the
+  reference leaves to the timeouts.
 - **Evidence**: `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Genesis/Governor.hs:500`
   ```haskell
   firstSlotAfterGenesisWindow = succWithOrigin loeIntersectionSlot + SlotNo sgen
   ```
-  `…/Governor.hs:433` (`offersMoreThanK = totalBlockCount > unNonZero k`) and
+  `…/Governor.hs:395-397`
+  ```haskell
+    -- Skip peers that haven't sent any headers yet.
+    -- They should be disconnected by timeouts instead.
+    latestSlot <- toList (csLatestSlot state)
+  ```
+  `…/Governor.hs:400-425` (`hasBlockAfter`, `potentialSlots`, `unknownTrailingSlots`,
+  `lowerBound`, `upperBound = lowerBound + potentialSlots`), `…/Governor.hs:433`
+  (`offersMoreThanK = totalBlockCount > unNonZero k`), `…/Governor.hs:467`
+  (`guard $ idling0 || not (AF.null frag0) || hasBlockAfter0`) and
   `…/Governor.hs:476`
   ```haskell
               guard $ offersMoreThanK || lb0 == ub0
@@ -1808,15 +2153,25 @@ noted here so the mapping is unambiguous.
   eras, 4320 for Byron).
 - **Consequence if wrong**: honest peers disconnected (loss of connectivity) or adversarial
   peers retained (eclipse during sync).
-- **Test vector**: `sgen = 2`, `k = 1`, LoE tip at `Origin`. Peer1 sends 2 headers in slots
-  0 and 1; peer2 sends none and is idling. `firstSlotAfterGenesisWindow = 0 + 2 = 2`.
-  peer2: `lb = 0`, `ub = 0` (idling), fragments differ → `lb1 (=2) >= lb0 (=0)` → peer2 is
-  disconnected. Ground truth: the worked example in `Note [Chain disagreement]` at
-  `…/Governor.hs:503`.
+- **Test vector**: `sgen = 2`, `k = 1`, LoE tip at `Origin`, so
+  `firstSlotAfterGenesisWindow = succWithOrigin Origin + 2 = 2`.
+  - peer1: headers at slots 0 and 1 → `lb1 = 2`, `ub1 = 2`, and `offersMoreThanK` holds
+    (`2 > 1`).
+  - peer2: `csLatestSlot = Just …` (it *must* have one — a peer with `Nothing` is skipped
+    entirely), empty clipped fragment, `idling = True` → `lb0 = 0` and
+    `ub0 = 0 + (2 − succWithOrigin Origin) = 2`. **`ub0` is 2, not 0.**
+  Guards: `idling0` ✓; last points differ ✓; `offersMoreThanK` ✓; `lb1 (2) >= lb0 (0)` because
+  peer0 is idling ✓ → peer2 is disconnected.
+  Two variants that pin the rest of the rule: peer2 **not** idling → the last guard becomes
+  `lb1 (2) >= ub0 (2)` ✓, still disconnected; and with `sgen = 3` and peer2 not idling,
+  `ub0 = 3` and `2 >= 3` fails → peer2 is **kept**.
+  Ground truth: the worked example in `Note [Chain disagreement]` at `…/Governor.hs:502-523`,
+  which says in as many words that "the upperbound of the density of peer1 is also 2".
 - **Existing golden data**: `ouroboros-consensus-diffusion/test/consensus-test/Test/Consensus/Genesis/Tests/*`.
 
 ### SEL-56: A candidate that has no intersection with the current selection is treated as *empty*, not skipped
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: GDD with ChainSync Jumping
 - **Behaviour**: `sharedCandidatePrefix`'s `splitAfterImmutableTip` returns
   `AF.takeOldest 0 curChain` (the empty fragment anchored at the immutable tip) when a
@@ -1846,7 +2201,8 @@ noted here so the mapping is unambiguous.
 ## Configuration invariants
 
 ### SEL-57: `k` must be identical in every era
-- **Severity**: CONSENSUS-CRITICAL
+- **Severity**: VALIDITY (re-graded from CONSENSUS-CRITICAL by the review of 2026-09-03: a start-up configuration check, not a runtime chain rule)
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: `CardanoBlock`
 - **Behaviour**: the HFC's `protocolSecurityParam` is a single `hardForkConsensusConfigK`,
   not a per-era projection. Byron's `protocolConsts.k` and Shelley's `securityParam` must
@@ -1858,11 +2214,451 @@ noted here so the mapping is unambiguous.
     -- Security parameter must be equal across /all/ eras
     protocolSecurityParam = hardForkConsensusConfigK
   ```
+  The enforcement is a **start-up** check, not a runtime chain rule: `configAllSecurityParams`
+  for a `HardForkBlock` is `hardForkConsensusConfigK :| perEraConsensusConfigSecurityParams …`
+  (`ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HardFork/Combinator/Node/SanityCheck.hs:21-25`),
+  and `checkSecurityParamConsistency` reports `InconsistentSecurityParam` when those are not all
+  equal (`ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Block/SupportsSanityCheck.hs:35`
+  and `:155-163`, run from `sanityCheckConfig` at `:169-174`). At runtime the node uses the
+  single `hardForkConsensusConfigK` regardless — which is why this is graded VALIDITY rather
+  than CONSENSUS-CRITICAL.
   Mainnet values: `cardano-node/configuration/cardano/mainnet-byron-genesis.json`
   `protocolConsts.k = 2160`; `mainnet-shelley-genesis.json` `securityParam = 2160`.
 - **Consequence if wrong**: inconsistent rollback limits across the hard fork.
 - **Test vector**: a config with Byron `k = 2160` and Shelley `securityParam = 432` must be
   rejected at startup.
+- **Existing golden data**: NONE.
+
+---
+
+## Behaviours the catalogue did not state (added by the review of 2026-09-03)
+
+### SEL-58: When several candidates are preferable, the ChainDB validates them in **`Ord` order** — not `preferCandidate` order
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: ChainDB chain selection, all eras
+- **Behaviour**: `chainSelection` receives *all* the candidate `ChainDiff`s that
+  `preferAnchoredCandidate` already judged preferable to the current chain, and then decides
+  between them in a completely different way: it **sorts** them with
+  `sortBy ((flip $ compareChainDiffs bcfg weights curChain) `on` fst)` — i.e. best first — and
+  validates the head of the list. If only a proper prefix of that candidate is valid, the
+  prefix is re-tested against the current chain with `preferAnchoredCandidate`, put back into
+  the list if it still wins, and the list is **re-sorted**; then the loop repeats. The first
+  fully valid candidate is selected.
+  `compareChainDiffs` applies both diffs to the current chain (they all share its anchor, which
+  is how the intersection precondition is met) and compares the resulting fragments with
+  `compareAnchoredFragments`, which — with Peras disabled — bottoms out in
+  `compare (selectView cfg tip) (selectView cfg tip')`, i.e. the **`Ord` relation of SEL-03**,
+  never `preferCandidate`.
+  **How this coexists with SEL-07.** The two relations have different jobs and different
+  requirements. `preferCandidate` answers one question — "is this candidate strictly better
+  than *the chain I am on*?" — and is only ever applied pairwise against the current chain, so
+  its non-transitivity is harmless there. Ranking several candidates *against each other*
+  requires a transitive order, and that is exactly what `Ord` is: `Ord (PraosTiebreakerView c)`
+  runs `comparePraos` with `UnrestrictedVRFTiebreaker` unconditionally (SEL-03), which restores
+  transitivity by ignoring the slot-distance restriction. So the reference never sorts with the
+  non-transitive relation, and never switches with the transitive one. A port must keep the
+  same split.
+- **Naive-implementation trap**: (a) validating candidates in arrival order, or in the order a
+  `HashMap` iterates them — with two candidates that tie under `Ord` this silently selects a
+  different chain from the reference; (b) sorting with `preferCandidate` (SEL-07 — the sort
+  contract is violated); (c) forgetting the **re-sort** after a candidate is truncated to a
+  valid prefix, which can select a worse chain than the reference when the truncated prefix is
+  no longer the best; (d) dropping the truncated prefix unconditionally instead of re-testing
+  it with `preferAnchoredCandidate` (or keeping it unconditionally — an empty truncation must
+  be dropped).
+- **Evidence**: `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Storage/ChainDB/Impl/ChainSel.hs:1137-1143`
+  ```haskell
+    $ go (sortCandidates (NE.toList chainDiffs))
+   where
+    sortCandidates = sortBy ((flip $ compareChainDiffs bcfg weights curChain) `on` fst)
+  ```
+  the truncate/re-sort loop at `…/ChainSel.hs:1160-1183`
+  ```haskell
+            candidates1 <- truncateRejectedBlocks candidates0
+            let newReason = preferAnchoredCandidate bcfg weights curChain (Diff.getSuffix candidate')
+            let candidates2 = case newReason of
+                  ShouldSwitch reason' -> (candidate', reason') : candidates1
+                  ShouldNotSwitch{} -> candidates1
+            go (sortCandidates candidates2)
+  ```
+  and `compareChainDiffs` at `…/ChainSel.hs:1420-1438`, which delegates to
+  `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Util/AnchoredFragment.hs:101-149`.
+- **Consequence if wrong**: two honest nodes given the same set of candidate chains select
+  different ones — a fork with no invalid block anywhere in it.
+- **Test vector**: `k = 10`, current chain `… A`; two candidates that both extend `A` by one
+  block, equal `blockNo`, different issuers, slots 100 and 103, VRFs `0x20` and `0x10`, Conway
+  config. Both are preferable to the current chain. `Ord` ranks the `0x10` candidate first, so
+  it must be the one validated first and — being valid — selected, *whatever order the two were
+  added in*. Repeat with the arrival order swapped and assert the same selection. Second case:
+  make the `0x10` candidate's second block invalid so it truncates to a prefix that is no
+  longer preferable, and assert the `0x20` candidate is then selected.
+- **Existing golden data**: NONE (`ouroboros-consensus/test/storage-test/Test/Ouroboros/Storage/ChainDB/*`
+  has model-based tests of the ChainDB, but nothing pins this ordering as a golden).
+
+### SEL-59: `compareAnchoredFragments`' empty cases mirror `preferAnchoredCandidate`'s but return an `Ordering`
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: candidate sorting (SEL-58) and BlockFetch priority, all eras
+- **Behaviour**: the `Ord`-side twin of SEL-15, with the same intersect precondition and the
+  same four cases, but yielding `LT`/`EQ`/`GT` instead of `ShouldSwitch`/`ShouldNotSwitch`:
+  - both empty → `EQ` (the fragments intersect and are both empty, so their anchors are equal
+    and they denote the same chain);
+  - `frag1` empty, `frag2` non-empty → `EQ` if `frag2`'s tip **is** `frag1`'s anchor point
+    (same chain), otherwise `LT` (a strict extension);
+  - the symmetric case → `EQ` or `GT`;
+  - both non-empty → `compare (selectView tip1) (selectView tip2)`.
+- **Naive-implementation trap**: comparing fragment lengths, or returning `LT`/`GT` in the
+  "candidate's tip is exactly our anchor" case. Both make two representations of *the same
+  chain* compare unequal, which perturbs the candidate sort of SEL-58 and can select a
+  different chain.
+- **Evidence**: `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Util/AnchoredFragment.hs:114-149`
+  ```haskell
+          (Empty _, Empty _) -> EQ
+          (Empty anchor, _ :> tip') ->
+            if blockPoint tip' == AF.castPoint (AF.anchorToPoint anchor) then EQ else LT
+          (_ :> tip, Empty anchor') ->
+            if blockPoint tip == AF.castPoint (AF.anchorToPoint anchor') then EQ else GT
+          (_ :> tip, _ :> tip') ->
+            compare (selectView cfg (getHeader1 tip)) (selectView cfg (getHeader1 tip'))
+  ```
+  with the precondition documented at `:92-100` ("the fragments must intersect"; the ChainDB
+  establishes it by enlarging every candidate to the immutable-tip anchor).
+- **Consequence if wrong**: a different candidate is validated first (SEL-58), or BlockFetch
+  prioritises the wrong peer.
+- **Test vector**: `ours = Empty (anchor = point P)`, `cand` a fragment whose tip is exactly
+  `P` → `EQ` in both argument orders. Same `ours`, `cand` tip = the successor of `P` → `LT`
+  one way and `GT` the other. Both empty at the same anchor → `EQ`.
+- **Existing golden data**: NONE.
+
+### SEL-60: The ChainSync client only ever offers intersection points **within its current fragment**, and terminates with `ForkTooDeep` when none matches
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: the ChainSync client, all eras
+- **Behaviour**: SEL-19 is the ChainDB side of "no rollback past the immutable tip"; this is the
+  peer-facing side. When the client looks for an intersection it sends
+  `MsgFindIntersect` with `AF.selectPoints (mkOffsets k maxOffset) ourFrag`, where `ourFrag` is
+  `getCurrentChain` — at most `k` blocks (SEL-16) — and
+  `mkOffsets k maxOffset = [0] ++ takeWhile (< l) [fib n | n <- [2..]] ++ [l]` with
+  `l = min k maxOffset`. So every offered point is within the last `k` blocks *and* the offsets
+  are Fibonacci-spaced, ending with the fragment's anchor. If the server finds none of them on
+  its chain, `recvMsgIntersectNotFound` fires and the client **terminates the protocol** with
+  `ForkTooDeep intersection ourTip theirTip` — the peer forked more than `k` blocks back and is
+  useless to us. Once an intersection is known, a later change to our own chain that destroys it
+  yields `NoMoreIntersection` instead.
+- **Naive-implementation trap**: (a) offering points from the whole ImmutableDB, which invites a
+  deep rollback the ChainDB will then refuse to apply (SEL-19) and keeps a peer that can never
+  serve us; (b) disconnecting at a depth `< k`, which drops honest peers that are legitimately
+  `k` blocks behind; (c) offering a dense list of every point in the fragment (correct, but
+  `k = 2160` points per intersection round-trip); (d) treating "no intersection" as a
+  *protocol violation* to be punished rather than a normal termination.
+- **Evidence**: `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/MiniProtocol/ChainSync/Client.hs:1053-1078`
+  ```haskell
+    let maxOffset = fromIntegral (AF.length ourFrag)
+        k = protocolSecurityParam (configConsensus cfg)
+        offsets = mkOffsets k maxOffset
+        points = map castPoint $ AF.selectPoints (map fromIntegral offsets) ourFrag
+    …
+          , recvMsgIntersectNotFound = \theirTip' ->
+              terminate $ mkResult (ourTipFromChain ourFrag) (Their theirTip')
+  ```
+  `mkOffsets` at `…/Client.hs:2039-2043`, the initial `mkResult = ForkTooDeep GenesisPoint` at
+  `…/Client.hs:869-874`, and the result type at `…/Client.hs:2196-2210`. Note that
+  `forksAtMostKWeight`
+  (`ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Util/AnchoredFragment.hs:70-89`)
+  states the same "at most `k` weight of rollback" property but is used **only** by the ChainDB
+  model tests, not by the client; the client enforces it by *which points it offers*.
+- **Consequence if wrong**: an eclipse-prone node that keeps peers it can never follow, or one
+  that disconnects honest peers a few blocks behind.
+- **Test vector**: `k = 5`, our chain #0..#9 so `ourFrag` is #5..#9 anchored at #4.
+  `maxOffset = 5`, `l = 5`, `mkOffsets` = `[0, 1, 2, 3, 5]` (`fib 2..fib 5` = 1,2,3,5, taking
+  those `< 5`, then `5`) → the offered points are the tip and its 1st, 2nd, 3rd and 5th
+  ancestors, i.e. #9, #8, #7, #6 and the anchor #4. A server whose chain forks at #3 matches
+  none → the client terminates with `ForkTooDeep`. A server forking at #6 matches → sync
+  proceeds.
+- **Existing golden data**: NONE.
+
+### SEL-61: A header from the wrong era fails **twice**, with two different error types in two different layers
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: `CardanoBlock`
+- **Behaviour**: SEL-23 covers the ledger/envelope side (`HardForkEnvelopeErrWrongEra`, raised
+  by matching the header against the ticked `HardForkLedgerView`). The **protocol** side is
+  separate: `update` for `HardForkProtocol` matches the `OneEraValidateView` against the ticked
+  `HardForkChainDepState` and throws `HardForkValidationErrWrongEra (MismatchEraInfo …)` on a
+  mismatch. Different error constructor, different type
+  (`HardForkValidationErr` vs `HardForkEnvelopeErr`), different wrapper in `HeaderError`
+  (`HeaderProtocolError` vs `HeaderEnvelopeError`), and — because `validateHeader` runs the
+  envelope first (SEL-20) — the envelope error is the one a node actually reports for a
+  well-formed wrong-era header. The protocol-side check is the backstop.
+- **Naive-implementation trap**: implementing one "wrong era" error and reporting it from
+  whichever check happens to run first. The two are distinguishable on the wire in traces and
+  in tests, and a port that collapses them will disagree with a conformance harness that
+  asserts the error classification (SEL-20's concern).
+- **Evidence**: `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HardFork/Combinator/Protocol.hs:315-340`
+  ```haskell
+    | -- | We tried to apply a block from the wrong era
+      HardForkValidationErrWrongEra (MismatchEraInfo xs)
+  …
+      case State.match view chainDepState of
+        Left mismatch ->
+          throwError $ HardForkValidationErrWrongEra . MismatchEraInfo $ …
+  ```
+- **Consequence if wrong**: misclassified errors → wrong peer punishment, and a test suite that
+  cannot tell the two layers apart.
+- **Test vector**: tick a Babbage `ExtLedgerState` to a slot before the Conway transition and
+  offer a Conway header: the reported error must be `HeaderEnvelopeError
+  (HardForkEnvelopeErrWrongEra …)` (SEL-23), **not** the protocol one. Then call
+  `updateChainDepState` directly with a Conway `ValidateView` against a ticked Babbage
+  `HardForkChainDepState` → `HardForkValidationErrWrongEra`.
+- **Existing golden data**: NONE.
+
+### SEL-62: Crossing Alonzo→Babbage **translates the `ChainDepState`**, and the two nonce fields do not map one-to-one
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: the Alonzo→Babbage boundary (mainnet epoch 365) — the TPraos→Praos protocol
+  change
+- **Behaviour**: this is the only era boundary in Cardano's history at which the *protocol*
+  changes, so the `ChainDepState` itself is translated by `TranslateProto (TPraos c) (Praos c)`.
+  The mapping is:
+  - `praosStateLastSlot = tpraosStateLastSlot`
+  - `praosStateOCertCounters = Map.mapKeysMonotonic coerce certCounters` (the counters from
+    `PrtclState`, re-keyed by coercing the key hashes — same bytes, different phantom type)
+  - `praosStateEvolvingNonce = evolvingNonce` and `praosStateCandidateNonce = candidateNonce`
+    (the second and third fields of `PrtclState`)
+  - `praosStateEpochNonce = ticknStateEpochNonce csTickn`
+  - `praosStatePreviousEpochNonce = ticknStateEpochNonce csTickn` **as well** — the source
+    comments it "same as current epoch nonce", because TPraos's `TicknState` has no
+    previous-epoch field to carry over
+  - `praosStateLabNonce = csLabNonce`
+  - `praosStateLastEpochBlockNonce = ticknStatePrevHashNonce csTickn` — note the **crossed**
+    naming: Praos's *last epoch block* nonce comes from TPraos's *prev hash* nonce.
+  The ledger view is translated in the same instance: `plvPoolDistr` from `tplvPoolDistr`, and
+  `plvMaxHeaderSize`/`plvMaxBodySize`/`plvProtocolVersion` out of `tplvChainChecks` — which is
+  what makes SEL-26's "Praos reads the version from the ledger view" work at the boundary.
+- **Naive-implementation trap**: (a) initialising `praosStatePreviousEpochNonce` to
+  `NeutralNonce` or to `ticknStatePrevHashNonce` instead of duplicating the epoch nonce;
+  (b) matching the two nonce fields by name (`lastEpochBlockNonce` ← `labNonce`) rather than by
+  the mapping above; (c) rebuilding the state from the ledger instead of translating it, which
+  loses the in-flight `evolvingNonce`/`candidateNonce`; (d) dropping the opcert counters, which
+  makes every pool's next block fail the counter check.
+- **Evidence**: `ouroboros-consensus/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos.hs:760-785`
+  ```haskell
+  instance TranslateProto (TPraos c) (Praos c) where
+    …
+    translateChainDepState _ tpState =
+      PraosState
+        { praosStateLastSlot = tpraosStateLastSlot tpState
+        , praosStateOCertCounters = Map.mapKeysMonotonic coerce certCounters
+        , praosStateEvolvingNonce = evolvingNonce
+        , praosStateCandidateNonce = candidateNonce
+        , praosStateEpochNonce = epochNonce
+        , praosStatePreviousEpochNonce = epochNonce -- same as current epoch nonce
+        , praosStateLabNonce = csLabNonce
+        , praosStateLastEpochBlockNonce = SL.ticknStatePrevHashNonce csTickn
+        }
+     where
+      SL.ChainDepState{SL.csProtocol, SL.csTickn, SL.csLabNonce} = tpraosStateChainDepState tpState
+      SL.PrtclState certCounters evolvingNonce candidateNonce = csProtocol
+      epochNonce = SL.ticknStateEpochNonce csTickn
+  ```
+- **Consequence if wrong**: every VRF leader check disagrees from the first Babbage epoch
+  boundary onwards — a total partition at mainnet epoch 365, unrecoverable without a resync.
+- **Test vector**: take the golden `ChainDepState_Alonzo` (a TPraos state), run
+  `translateChainDepState`, and assert field-by-field against the eight-way mapping above; in
+  particular assert `praosStatePreviousEpochNonce == praosStateEpochNonce` and
+  `praosStateLastEpochBlockNonce == ticknStatePrevHashNonce` of the source, and that the opcert
+  counter map is byte-identical after the key coercion. Then tick the translated state across
+  an epoch boundary (SEL-51) and check the rotation produces the same `epochNonce` as the
+  Haskell node.
+- **Existing golden data**: `ouroboros-consensus-cardano/golden/cardano/disk/ChainDepState_*`
+  (the per-era states; the *translation* between two of them is not golden).
+
+### SEL-63: When the interpreter cannot answer, the wall clock reports `CurrentSlotUnknown` and backs off — it never guesses
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: `BlockchainTime` on a `HardForkBlock`
+- **Behaviour**: the catalogue's time section stops at the query layer; this is what the node
+  does with a `PastHorizon` at the *top* of that layer. `getCurrentSlot'` runs
+  `HF.wallclockToSlot now` against the cached summary and, on `Left ex`, traces
+  `TraceCurrentSlotUnknown now ex`, waits a `BackoffDelay`, and returns `CurrentSlotUnknown` —
+  it does **not** extrapolate a slot number. Separately, when the slot recomputed after a delay
+  is not greater than the previous one, the clock is treated as having moved back: a rewind
+  within `maxClockRewind` traces `TraceSystemClockMovedBack` and **re-reports the previous
+  slot** (the slot number never goes backwards), while a larger rewind throws
+  `SystemClockMovedBack m n`.
+- **Naive-implementation trap**: (a) extrapolating "current slot" from the last known era's
+  slot length when the interpreter refuses — the node then forges in a slot it has no right to
+  compute, and its blocks are rejected as from the future; (b) letting the reported slot number
+  decrease after an NTP adjustment; (c) treating any backwards clock movement as fatal (small
+  rewinds are tolerated) or none of them as fatal.
+- **Evidence**: `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/BlockchainTime/WallClock/HardFork.hs:166-176`
+  ```haskell
+  getCurrentSlot' tracer SystemTime{..} run getBackoffDelay = do
+    now <- systemTimeCurrent
+    mSlot <- atomically $ HF.cachedRunQuery run $ HF.wallclockToSlot now
+    case mSlot of
+      Left ex -> do
+        traceWith tracer $ TraceCurrentSlotUnknown now ex
+        BackoffDelay delay <- getBackoffDelay
+        return (CurrentSlotUnknown, now, delay)
+      Right (slot, _inSlot, timeLeft) -> return (CurrentSlot slot, now, timeLeft)
+  ```
+  and the clock-rewind handling at `…/WallClock/HardFork.hs:140-151`.
+- **Consequence if wrong**: blocks forged in the wrong slot (rejected by every peer), or a node
+  that stalls permanently instead of backing off and retrying after the horizon moves.
+- **Test vector**: an `Interpreter` whose last era ends at slot 500 with a bounded safe zone;
+  ask for the current slot at a wall-clock time corresponding to slot 600 → `CurrentSlotUnknown`
+  plus one `TraceCurrentSlotUnknown`, never `CurrentSlot 600`. Then: read slot `n`, move the
+  system clock back by less than `maxClockRewind`, read again → the same slot `n` and a
+  `TraceSystemClockMovedBack`; move it back by more → `SystemClockMovedBack`.
+- **Existing golden data**: NONE.
+
+### SEL-64: The checkpoint check fires **only** for block numbers present in the checkpoint map
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: all eras; mainnet ships a non-empty checkpoint map
+- **Behaviour**: step 4 of SEL-20 is conditional. `validateIfCheckpoint` looks the header's
+  **`blockNo`** up in the `CheckpointsMap`; if there is no entry it does nothing at all, and if
+  there is one it throws `CheckpointMismatch blockNo expectedHash actualHash` unless the header
+  hash matches exactly. The key is the block number, not the slot and not the hash, and an
+  empty map disables the check entirely.
+- **Naive-implementation trap**: (a) keying the map by slot number; (b) rejecting any header
+  whose block number is *between* two checkpoints (the map is sparse — only listed block
+  numbers are checked); (c) treating a missing checkpoint as a failure; (d) running the check
+  before the prev-hash check and so reporting `CheckpointMismatch` where the reference reports
+  `UnexpectedPrevHash` (SEL-20 fixes the order).
+- **Evidence**: `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HeaderValidation.hs:431-441`
+  ```haskell
+  validateIfCheckpoint checkpointsMap hdr =
+    whenJust (Map.lookup (blockNo hdr) $ unCheckpointsMap checkpointsMap) $
+      \checkpoint ->
+        when (headerHash hdr /= checkpoint) $
+          throwError $ CheckpointMismatch (blockNo hdr) checkpoint (headerHash hdr)
+  ```
+- **Consequence if wrong**: either every header is rejected once a checkpoint map is
+  configured, or the long-range-attack protection checkpoints exist for is silently absent.
+- **Test vector**: `CheckpointsMap = { BlockNo 100 ↦ H }`. Header with `blockNo = 100` and hash
+  `H` → passes. Header with `blockNo = 100` and hash `H'` → `CheckpointMismatch 100 H H'`.
+  Header with `blockNo = 101` and any hash → passes (no entry). Header with `blockNo = 100`,
+  hash `H'` **and** a wrong prev-hash → `UnexpectedPrevHash`, because the prev-hash check runs
+  first (SEL-20).
+- **Existing golden data**: NONE in the consensus tree; mainnet's checkpoints ship in the
+  `cardano-node` configuration.
+
+### SEL-65: With Peras enabled, selection compares **weights of the suffixes after the intersection**, not fragments
+- **Severity**: VALIDITY (becomes CONSENSUS-CRITICAL if Peras is ever activated)
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: `PerasWeightSnapshot` non-empty; **not live on mainnet today**
+- **Behaviour**: every comparison in SEL-15, SEL-18, SEL-58 and SEL-59 has a second branch that
+  the catalogue's "with Peras disabled, weight is just length" shorthand hides. When the weight
+  snapshot is non-empty, `preferAnchoredCandidate` and `compareAnchoredFragments` **intersect**
+  the two fragments and compare `weightedSelectView cfg weights` of the two *suffixes after the
+  intersection* — there is no empty-fragment case analysis at all, and a non-intersecting pair
+  is an `error`, not an `EQ`. `takeVolatileSuffix` likewise stops being `AF.anchorNewest k` and
+  becomes `takeLongestSuffix (totalWeightOfFragment snap) (<= k)`, i.e. `k` is interpreted as a
+  **weight** budget, so the current chain fragment is no longer bounded by `k` *blocks*
+  (SEL-16). The `ReasonForSwitch'` type is correspondingly an `Either`: `Left` for the weighted
+  path, `Right` for the unweighted one.
+- **Naive-implementation trap**: modelling weight as `int length` — writing
+  `fragment.size()` where the reference writes `weightOf`, or typing the security parameter as
+  "number of blocks" in a way that cannot later carry a weight. The two paths agree today
+  (every block has weight 1), so the mistake is invisible until Peras activates and then forks
+  the chain.
+- **Evidence**: `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Util/AnchoredFragment.hs:204-213`
+  ```haskell
+    | otherwise =
+        case AF.intersect ours cand of
+          Nothing -> error "precondition violated: fragments must intersect"
+          Just (_oursPrefix, _candPrefix, oursSuffix, candSuffix) ->
+            case preferCandidate (projectChainOrderConfig cfg)
+                   (weightedSelectView cfg weights oursSuffix)
+                   (weightedSelectView cfg weights candSuffix) of …
+  ```
+  the same shape for `compareAnchoredFragments` at `…/Util/AnchoredFragment.hs:143-149`, and
+  `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Peras/Weight.hs:369-376`
+  ```haskell
+  takeVolatileSuffix snap secParam
+    | Map.null $ getPerasWeightSnapshot snap = AF.anchorNewest (unPerasWeight k)
+    | otherwise = takeLongestSuffix (totalWeightOfFragment snap) (<= k)
+  ```
+- **Consequence if wrong**: nothing today; a fork on the day Peras activates, plus a type
+  system that cannot express the fix.
+- **Test vector**: assert the disabled path first — with an empty `PerasWeightSnapshot`, every
+  vector in SEL-15/SEL-18/SEL-58 must go through the `AF.anchorNewest`/length branch. Then, with
+  a snapshot giving one block weight 2, assert that `takeVolatileSuffix` with `k = 3` keeps a
+  *shorter* fragment than three blocks, and that a 2-block candidate suffix can beat a 3-block
+  one. Keep this vector marked "not exercised on mainnet".
+- **Existing golden data**: NONE.
+
+### SEL-66: Byron's forecast `at` is `NotOrigin 0` at genesis while its `ledgerTipSlot` is `Origin` — they must not be assumed equal
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: Byron, at genesis (and any Byron state before the first block)
+- **Behaviour**: two things that look like "the tip" disagree for Byron.
+  `ledgerViewForecastAt` builds `Forecast at` with `at = NotOrigin (fromByronSlotNo
+  (cvsLastSlot st))`, and `cvsLastSlot` of a genesis Byron state is slot 0 — so `at` is
+  `NotOrigin 0` (SEL-39). `ledgerTipSlot` of the same state is `Origin`, because no block has
+  been applied. Consumers that compare the two must not assume they agree: the ticking lemma's
+  own guard is `NotOrigin for >= ledgerTipSlot st`, which is satisfied by every `for` at
+  genesis, while the forecast's own `for == at` fast path needs `for == 0`.
+- **Naive-implementation trap**: writing `forecastAt = ledgerTipSlot state` for Byron "because
+  that is what Shelley does" (Shelley's `at` *is* `ledgerTipSlot`, SEL-39). For Byron that
+  changes `maxFor` from `0 + 1 + 2k` to `0 + 2k` and moves the `for == at` special case from
+  slot 0 to nothing at all — an off-by-one at the very first slot of the chain.
+- **Evidence**: `ouroboros-consensus/ouroboros-consensus-cardano/src/byron/Ouroboros/Consensus/Byron/Ledger/Ledger.hs:300-323`
+  (`at = NotOrigin lastSlot`, `lastSlot = fromByronSlotNo $ CC.cvsLastSlot st`) against the
+  lemma that relates the two, `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Ledger/SupportsProtocol.hs:85-96`
+  ```haskell
+  _lemma_ledgerViewForecastAt_applyChainTick cfg st forecast for
+    | NotOrigin for >= ledgerTipSlot st
+    , let lhs = forecastFor forecast for
+          rhs = protocolLedgerView cfg . applyChainTick OmitLedgerEvents cfg for … $ st
+  ```
+- **Consequence if wrong**: the first Byron slot cannot be forecast (stall at genesis), or the
+  forecast range is one slot short for the whole Byron era.
+- **Test vector**: a genesis Byron ledger state. Assert `ledgerTipSlot st == Origin` **and**
+  `forecastAt (ledgerViewForecastAt cfg st) == NotOrigin 0` — the two differ. Then
+  `forecastFor 0` succeeds via the `for == lastSlot` branch, `forecastFor 4320` succeeds, and
+  `forecastFor 4321` is outside (`k = 2160`).
+- **Existing golden data**: NONE.
+
+### SEL-67: The "strict upper bound" comment in `Qry.hs` is stale — implement the code, not the comment
+- **Severity**: COSMETIC (a source-comment hazard: implementing the comment reproduces a CONSENSUS-CRITICAL bug — see SEL-27)
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: anyone porting `evalExprInEra`
+- **Behaviour**: the comment introducing the relative→relative conversions justifies their
+  absence of guards by asserting that "All the `RelToAbs___` conversions implement a **strict**
+  upper bound check". They do not. `ERelToAbsTime` uses `<=`, and `ERelToAbsSlot` /
+  `ERelToAbsEpoch` / `ERelToAbsPerasRoundNo` use the inclusive-at-zero-offset form
+  (`x < end || (x == end && offset == 0)`) — which is the whole point of SEL-27, and is what
+  the *other* comment, twenty lines above, says: "As justified by the proof above, the guards
+  treat the upper bound as inclusive". The conclusion the stale comment draws (that the
+  relative conversions need no guards of their own) is still correct; only its stated reason is
+  wrong.
+- **Naive-implementation trap**: a port that reads the comment first and "implements the spec"
+  writes a strict `<` upper bound into the three `RelToAbs` conversions, reintroducing exactly
+  the spurious `PastHorizonException` SEL-27 exists to prevent — and the ledger *throws* on
+  those.
+- **Evidence**: the stale comment,
+  `ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HardFork/History/Qry.hs:357-364`
+  ```haskell
+  -- Convert between relative values
+  --
+  -- It may seems paradoxical, but no guards are strictly necessary here:
+  -- All the RelToAbs___ conversions implement a strict upper bound check, and
+  -- relative values are only used internally in this module. …
+  ```
+  against the code at `…/Qry.hs:325-343` (`absSlot < boundSlot end || absSlot == boundSlot end
+  && getTimeInSlot t == 0`), the accurate comment at `…/Qry.hs:320-323` ("As justified by the
+  proof above, the guards treat the upper bound as inclusive") and the proof at
+  `…/Qry.hs:147-161`.
+- **Consequence if wrong**: `PastHorizonException` on ordinary ledger queries at era
+  boundaries — see SEL-27's consequence.
+- **Test vector**: SEL-27's and SEL-29's vectors already discriminate; this finding exists so a
+  reader who hits the comment does not "fix" the code to match it. Assert
+  `epochToSlot' 5 == SlotNo 500` where `boundEpoch eraEnd == 5` — a strict implementation
+  raises `PastHorizon` here.
 - **Existing golden data**: NONE.
 
 ---

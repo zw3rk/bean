@@ -1,0 +1,87 @@
+{
+  "id": "SCR-39",
+  "title": "Reference scripts are resolved from spending union reference inputs, keyed by recomputed hashScript",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/UTxO.hs:143-147 (getBabbageScriptsProvided: ins = referenceInputs `Set.union` inputs; ans = getReferenceScripts utxo ins `Map.union` witnessScripts). Hashing and prefix tags: SCR-50.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The union expression was read at UTxO.hs:143-147; not executed. Confirm by running the Babbage UTXOW rule over the three transactions below and inspecting ScriptsProvided.",
+  "cases": [
+    {
+      "name": "a-reference-script-on-the-input-being-spent",
+      "given": {
+        "era": "babbage",
+        "input": "i, locked by hash(s)",
+        "utxo[i]": "carries referenceScript s",
+        "witnessScripts": []
+      },
+      "expect": {
+        "scriptResolves": true,
+        "verdict": "accepted",
+        "witnessNeeded": false
+      },
+      "discriminates": "Only looking at reference inputs. The union is over referenceInputs AND inputs, so a script sitting on the very output being spent resolves — a real and useful pattern, and MissingScriptWitnessesUTXOW if you miss it."
+    },
+    {
+      "name": "collateral-inputs-are-not-consulted",
+      "given": {
+        "era": "babbage",
+        "collateralInputs": [
+          "c"
+        ],
+        "utxo[c]": "carries referenceScript s",
+        "input": "locked by hash(s)",
+        "witnessScripts": []
+      },
+      "expect": {
+        "scriptResolves": false,
+        "verdict": "MissingScriptWitnessesUTXOW"
+      },
+      "discriminates": "Adding collateral inputs to the union. They are deliberately excluded; including them accepts a transaction the reference node rejects."
+    },
+    {
+      "name": "a-reference-script-whose-bytes-do-not-hash-to-the-credential-never-resolves",
+      "given": {
+        "era": "babbage",
+        "utxo[r]": "carries a script whose hash is not the input's payment credential"
+      },
+      "expect": {
+        "scriptResolves": false,
+        "mechanism": "the map is keyed by the RECOMPUTED hashScript (prefix tag || original bytes), so a mismatched script simply is not found"
+      },
+      "discriminates": "Trusting the address's credential as the key instead of recomputing the hash. The prefix tag is part of the preimage (SCR-50), so a script stored with the wrong language byte hashes differently and must not resolve."
+    },
+    {
+      "name": "the-union-is-left-biased-toward-reference-scripts",
+      "given": {
+        "era": "babbage",
+        "sameHash": "supplied both as a reference script and in scriptTxWits"
+      },
+      "expect": {
+        "scriptsProvided": "the reference script instance wins — immaterial, since the key is the hash",
+        "butTheTransactionIsRejected": "ExtraneousScriptWitnessesUTXOW (SCR-40)"
+      },
+      "discriminates": "Pins that the bias is harmless while the DUPLICATION is not. An implementation that only models scriptsProvided misses that supplying both is itself a failure."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

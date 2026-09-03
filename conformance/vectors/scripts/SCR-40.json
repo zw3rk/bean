@@ -1,0 +1,89 @@
+{
+  "id": "SCR-40",
+  "title": "A script supplied both as a reference script and as a witness is an ExtraneousScriptWitnessesUTXOW failure",
+  "domain": "scripts",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxow.hs:215-225 (babbageMissingScripts: neededNonRefs = sNeeded \\ sRefs; missing = neededNonRefs \\ sReceived; extra = sReceived \\ neededNonRefs).",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The three set differences were read at Utxow.hs:215-225; not executed. Confirm by running the Babbage UTXOW rule over the transaction below.",
+  "cases": [
+    {
+      "name": "the-same-script-twice",
+      "given": {
+        "era": "babbage",
+        "input": "locked by hash(s)",
+        "referenceInput": "carries s",
+        "scriptTxWits": {
+          "hash(s)": "s"
+        }
+      },
+      "expect": {
+        "verdict": "ExtraneousScriptWitnessesUTXOW {hash(s)}"
+      },
+      "discriminates": "`extra = sReceived \\ sNeeded`, which treats the duplication as harmless and ACCEPTS a transaction the reference node rejects — chain divergence. The subtraction is against neededNonRefs, from which the hash has already been removed because a reference script covers it."
+    },
+    {
+      "name": "a-reference-script-alone-is-fine",
+      "given": {
+        "era": "babbage",
+        "input": "locked by hash(s)",
+        "referenceInput": "carries s",
+        "scriptTxWits": {}
+      },
+      "expect": {
+        "verdict": "accepted",
+        "missing": "empty — hash(s) is in sRefs so it is not in neededNonRefs"
+      },
+      "discriminates": "The positive control. An implementation that computes missing = sNeeded \\ sReceived (forgetting sRefs) reports MissingScriptWitnessesUTXOW here."
+    },
+    {
+      "name": "an-unneeded-witness-script-is-still-extra",
+      "given": {
+        "era": "babbage",
+        "scriptTxWits": {
+          "hash(u)": "u"
+        },
+        "neededScripts": []
+      },
+      "expect": {
+        "verdict": "ExtraneousScriptWitnessesUTXOW {hash(u)}"
+      },
+      "discriminates": "Separates 'extra because a reference covers it' from 'extra because nothing needs it'. Both go through the same subtraction, so an implementation must not special-case one."
+    },
+    {
+      "name": "sRefs-is-computed-over-inputs-union-reference-inputs",
+      "given": {
+        "era": "babbage",
+        "input": "i, locked by hash(s)",
+        "utxo[i]": "carries s itself",
+        "scriptTxWits": {
+          "hash(s)": "s"
+        }
+      },
+      "expect": {
+        "verdict": "ExtraneousScriptWitnessesUTXOW {hash(s)}"
+      },
+      "discriminates": "sRefs uses the same set as getBabbageScriptsProvided (SCR-39): reference inputs UNION spending inputs. An implementation that computes sRefs from reference inputs alone does not remove hash(s) from neededNonRefs, so the witness looks needed and the transaction is wrongly accepted."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

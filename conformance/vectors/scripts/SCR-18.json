@@ -1,0 +1,152 @@
+{
+  "id": "SCR-18",
+  "title": "Alonzo PlutusV1 silently drops Byron inputs and Byron outputs from the context; every later era raises a translation error",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "The FILTERING is AlonzoEra + PlutusV1 only. Babbage and Conway raise ByronTxOutInContext instead, for every language. The type family records the difference: PlutusTxInInfo AlonzoEra PlutusV1 = Maybe PV1.TxInInfo."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/{alonzo,babbage,conway}/impl/golden/translations.cbor — 100 records each, format read here with conformance/tools/cbor_inspect.py. Behaviour: eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/TxInfo.hs:151-155 (catMaybes / mapMaybe with the in-source comment); type family eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/Context.hs:277-284; Babbage eras/babbage/impl/src/Cardano/Ledger/Babbage/TxInfo.hs:126-133.",
+    "command": "python3 conformance/tools/cbor_inspect.py ../cardano-ledger/eras/alonzo/impl/golden/translations.cbor --depth 2",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The corpus-format case below IS confirmed — every number in it was read out of the three committed files here with the structural inspector. The Byron filtering/erroring behaviour is read off TxInfo.hs and NOT confirmed: the corpus is positive-only (mkPlutusTxInfo calls error on a translation failure), so it can contain no ByronTxOutInContext record, and no committed golden pins the Alonzo filtering either. Confirm the behaviour by translating an Alonzo transaction spending one Byron and one Shelley UTxO and asserting length txInfoInputs == 1.",
+  "cases": [
+    {
+      "name": "alonzo-plutusv1-drops-byron-inputs-and-outputs",
+      "given": {
+        "era": "alonzo",
+        "language": "PlutusV1",
+        "transaction": "spends one Byron (bootstrap-address) UTxO and one Shelley UTxO; the Shelley one is locked by a PlutusV1 spending script",
+        "outputs": "one Byron output and one Shelley output"
+      },
+      "expect": {
+        "txInfoInputsLength": 1,
+        "txInfoOutputsLength": 1,
+        "translationSucceeds": true,
+        "consequence": "the indices the script sees SHIFT — a script indexing txInfoInputs reads a different element than the redeemer pointer's index would suggest"
+      },
+      "discriminates": "Raising an error in Alonzo. The filtering is a preserved bug, and Alonzo history contains transactions that depend on it, so a reimplementation that 'fixes' it fails to replay the chain. The index shift is the second half: the ledger's redeemer indices (SCR-32) are computed over the UNFILTERED input set, so txInfoInputs and the Spending index disagree in exactly these transactions."
+    },
+    {
+      "name": "babbage-and-conway-raise-instead-of-filtering",
+      "given": {
+        "eras": [
+          "babbage",
+          "conway"
+        ],
+        "transaction": "spends a Byron UTxO with any Plutus script present"
+      },
+      "expect": {
+        "result": "Left (ByronTxOutInContext txOutSource) — BabbageContextError tag 0",
+        "phase": "phase 2 — the whole context construction fails, so the transaction fails and collateral is forfeited",
+        "wireFraming": "[1, [[3, [0, <TxOutSource>]]]] — UTXOS CollectErrors (tag 1) wrapping a list of CollectError BadTranslation (tag 3) wrapping the context error"
+      },
+      "discriminates": "Filtering in Babbage. That makes a transaction pass phase 2 which the reference node fails, so the UTxO diverges by the whole transaction rather than by the collateral."
+    },
+    {
+      "name": "the-golden-corpus-format",
+      "given": {
+        "files": "cardano-ledger/eras/{alonzo,babbage,conway}/impl/golden/translations.cbor"
+      },
+      "expect": {
+        "topLevel": "an INDEFINITE-length CBOR array (9f … ff) of exactly 100 records",
+        "record": "a 6-element definite array 86: [ProtVer, SupportedLanguage, UTxO, Tx, PlutusPurpose AsIx, VersionedTxInfo]",
+        "serialisationVersion": {
+          "alonzo": 6,
+          "babbage": 8,
+          "conway": 11,
+          "rule": "eraProtVerHigh @era — every field must be decoded at that version"
+        },
+        "languageCounts": {
+          "alonzo": {
+            "PlutusV1": 100
+          },
+          "babbage": {
+            "PlutusV1": 47,
+            "PlutusV2": 53
+          },
+          "conway": {
+            "PlutusV1": 40,
+            "PlutusV2": 34,
+            "PlutusV3": 26
+          }
+        },
+        "protocolMajorCounts": {
+          "alonzo": {
+            "5": 53,
+            "6": 47
+          },
+          "babbage": {
+            "7": 53,
+            "8": 47
+          },
+          "conway": {
+            "9": 36,
+            "10": 34,
+            "11": 30
+          }
+        },
+        "fileSizes": {
+          "alonzo": 2858748,
+          "babbage": 3819818,
+          "conway": 5853264
+        },
+        "firstAlonzoRecord": {
+          "byteSpan": [
+            1,
+            35949
+          ],
+          "protVer": "82 05 0b = ProtVer 5 11",
+          "language": "00 = PlutusV1",
+          "utxo": "b4 — a DEFINITE map of 20 entries",
+          "txSpan": [
+            4429,
+            25998
+          ],
+          "purpose": "8202197549 = Certifying (AsIx 6473)",
+          "versionedTxInfoSpan": [
+            26003,
+            35949
+          ],
+          "versionedTxInfoHead": "82008b009f = [0, [0, 9f…"
+        },
+        "firstBabbageRecord": {
+          "language": "01 = PlutusV2",
+          "utxoHeader": "bf — an INDEFINITE map",
+          "versionedTxInfoHead": "82018d00 = [1, [0, …13-element PV2.TxInfo record…]]"
+        },
+        "firstConwayRecord": {
+          "protVer": "82 0b 0b",
+          "purpose": "8204197549 = Voting (AsIx 6473)"
+        },
+        "field5Encoding": "cborg generic Serialise, NOT the ledger encoding: every constructor value is [ctorIndex, field…], lists are indefinite 9f…ff, Maybe is 80 / 81 <x>, AssocMap is [0, <indefinite list of [k, v]>]",
+        "generatorEnvironment": {
+          "epochInfo": "fixedEpochInfo (EpochSize 100) (mkSlotLength 1)",
+          "systemStart": "posixSecondsToUTCTime 1684445839000 — the argument is SECONDS, so POSIXTime(slot) = (1684445839000 + slot) * 1000"
+        },
+        "doNotUse": "eras/dijkstra/impl/golden/translations.cbor — a stale 5-element-record copy with no VersionedTxInfo field and no reader"
+      },
+      "discriminates": "This is the reusable oracle for the whole TxInfo section — 300 positive translation records with their expected answers stored, not recomputed. The facts that will silently break a consumer: the top-level array is indefinite; the UTxO map is definite in some records and indefinite in others, so a decoder must accept both; field 5 is cborg generic encoding rather than the ledger's, so it needs a second decoder; and the corpus is positive-only, so nothing in SCR-19, SCR-20, SCR-21, SCR-29 or SCR-30 that describes a FAILURE can be tested from it."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

@@ -117,5 +117,6 @@
       "discriminates": "Pins that the three collections have three different duplicate policies. An implementation that unifies them — the obvious refactor — is wrong for at least two of the three whichever policy it picks."
     }
   ],
-  "status": "VERIFIED"
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The BYTES and DIGESTS are confirmed: the 21-byte duplicate-key map was checked as well-formed CBOR with the structural inspector and both preimages were hashed here. NOT confirmed: that the decoder ACCEPTS a duplicate key and that Map.fromList retains the LAST occurrence — read off TxWits.hs:570-583, where no duplicate check exists on either branch. Confirm by decoding the byte string at decoder version 9 and asserting a one-entry Redeemers holding (d87a80, ExUnits 2 2)."
 }

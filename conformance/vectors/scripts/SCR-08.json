@@ -71,5 +71,6 @@
       "discriminates": "Two different code paths that an implementation is tempted to merge. getLanguageView never fails; the rejection happens during script collection (Alonzo/Plutus/Evaluate.hs:159) and is a phase-2 UTXOS failure with collateral consequences. An implementation that refuses to build the language view raises the wrong failure at the wrong phase."
     }
   ],
-  "status": "VERIFIED"
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The BYTES and DIGESTS are confirmed — a1410041f6 and a101f6 were hashed here. What is NOT confirmed is the third case's claim that a missing cost model surfaces as CollectError NoCostModel during script collection rather than as a language-view failure; that is read off PParams.hs:570-575 and Alonzo/Plutus/Evaluate.hs:159. Confirm with getLanguageView over a pparams whose costModelsValid omits the language."
 }

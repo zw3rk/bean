@@ -1,0 +1,95 @@
+{
+  "id": "SCR-50",
+  "title": "MultiSig and Timelock share tags 0-3 and the native prefix tag 0x00, so a Shelley script hashes identically in every later era",
+  "domain": "scripts",
+  "severity": "VALIDITY",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": "Prefix tag: cardano-ledger/eras/allegra/impl/src/Cardano/Ledger/Allegra/Scripts.hs:336 (scriptPrefixTag _script = nativeMultiSigTag) and eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Scripts.hs:578-583. Hash function: libs/cardano-ledger-core/src/Cardano/Ledger/Core.hs:609-614 (hashWith (\\x -> scriptPrefixTag @era x <> originalBytes x)) with ADDRHASH = Blake2b_224 (libs/cardano-ledger-core/src/Cardano/Ledger/Keys/Internal.hs:132). Shared tags: Allegra/Scripts.hs:220-231 with the load-bearing comment.",
+    "command": "python3 conformance/tools/blake2b.py --raw 224 008200581c00000000000000000000000000000000000000000000000000000000",
+    "verifiedAt": "2026-09-03",
+    "note": "The digest 9dcfe5a661b6bc3af0999d06416d95842ba7c693dc0e246f5e0a5e33 was recomputed here and matches the value the 2026-09-03 review computed independently. The script bytes were checked with the structural inspector: 32 bytes, a 2-element array whose second element is a 28-byte string with its own 581c header."
+  },
+  "cases": [
+    {
+      "name": "requiresignature-over-the-all-zero-key-hash",
+      "given": {
+        "script": "RequireSignature 0x00…00 (28 bytes)",
+        "memoisedScriptBytes": "8200581c00000000000000000000000000000000000000000000000000000000",
+        "scriptByteLength": 32
+      },
+      "expect": {
+        "prefixTag": "00",
+        "preimage": "008200581c00000000000000000000000000000000000000000000000000000000",
+        "preimageLength": 33,
+        "hashScript": "9dcfe5a661b6bc3af0999d06416d95842ba7c693dc0e246f5e0a5e33",
+        "identicalIn": [
+          "shelley (MultiSig)",
+          "allegra onwards (Timelock)"
+        ]
+      },
+      "discriminates": "Two byte-level traps. (a) The key hash is a CBOR byte string, so the `58 1c` length header is PART of the memoised script bytes — the preimage is 33 bytes, not 31. An implementation that hashes the raw 28-byte hash plus the array header gets a different script hash and the UTxO becomes unspendable. (b) There is no CBOR wrapper around the concatenation: the prefix byte is simply prepended."
+    },
+    {
+      "name": "the-prefix-tag-table",
+      "given": {
+        "scriptKinds": [
+          "native",
+          "PlutusV1",
+          "PlutusV2",
+          "PlutusV3",
+          "PlutusV4"
+        ]
+      },
+      "expect": {
+        "prefixTags": {
+          "native": "0x00",
+          "PlutusV1": "0x01",
+          "PlutusV2": "0x02",
+          "PlutusV3": "0x03",
+          "PlutusV4": "0x04"
+        },
+        "hash": "Blake2b-224 of (prefix || originalBytes)"
+      },
+      "discriminates": "Giving Timelock a different prefix from MultiSig, which would make every Shelley-era script UTxO unspendable after the Allegra fork. Also note these tags coincide with the standalone [tag, bytes] script tags of SCR-13 — the same numbering, a different purpose — while the LANGUAGE enum of SCR-01 is offset by one."
+    },
+    {
+      "name": "a-shelley-ledger-must-reject-tags-4-and-5",
+      "given": {
+        "era": "shelley",
+        "script": "a native script using tag 4 or 5 (the time bounds)"
+      },
+      "expect": {
+        "result": "rejected at DECODE time",
+        "why": "Shelley's evaluator has no time constructors and ends with `error \"Impossible: All NativeScripts should have been accounted for\"`"
+      },
+      "discriminates": "Accepting tags 4/5 in a Shelley-era script because the Timelock decoder handles them. The shared tag space runs one way only: a MultiSig deserialises as a Timelock, not the reverse."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The DIGEST is confirmed: blake2b-224(00 || 8200581c00…00) = 9dcfe5a661b6bc3af0999d06416d95842ba7c693dc0e246f5e0a5e33 was recomputed here and matches the value the 2026-09-03 review computed independently, and the 33-byte preimage was checked with the structural inspector. NOT confirmed: that Shelley and Allegra really produce the SAME hash for this script (it follows from both using nativeMultiSigTag = \"\\x00\", read at Shelley/Scripts.hs:152 and Allegra/Scripts.hs:336, but was not executed), and that a Shelley ledger rejects tags 4/5 at decode time. Confirm with hashScript over the same script in both eras."
+}

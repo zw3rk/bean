@@ -22,7 +22,7 @@
     "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/CostModels.hs:446-452 (flattenCostModels re-inserts cmValues, the full supplied list) and :274-281 (\"Note that we always retain the original values that were supplied.\"). Cost model values from cardano-ledger/eras/alonzo/test-suite/golden/mainnet-alonzo-genesis.json costModels.PlutusV2.",
     "command": "python3 - <<'EOF'\nimport json,hashlib\ndef u(m,n):\n    return bytes([m<<5|24,n]) if n<0x100 else bytes([m<<5|25])+n.to_bytes(2,'big')\nv2=json.load(open('cardano-ledger/eras/alonzo/test-suite/golden/mainnet-alonzo-genesis.json'))['costModels']['PlutusV2']\nci=lambda n: bytes([n]) if n<24 else (bytes([24,n]) if n<0x100 else (bytes([25])+n.to_bytes(2,'big') if n<0x10000 else (bytes([26])+n.to_bytes(4,'big') if n<2**32 else bytes([27])+n.to_bytes(8,'big'))))\nfor vals in (v2, v2+[7]):\n    lv=b'\\xa1\\x01'+u(4,len(vals))+b''.join(ci(v) for v in vals)\n    print(len(vals), lv[:4].hex(), hashlib.blake2b(lv,digest_size=32).hexdigest())\nEOF",
     "verifiedAt": "2026-09-03",
-    "note": "The 175-entry base list is the committed mainnet PlutusV2 golden; the 176th entry is a synthetic appended value. Both language views were built here with the definite-length V2 encoder of SCR-02 and hashed."
+    "note": "The 175-entry base list is the committed mainnet PlutusV2 golden; the 176th entry is a synthetic appended value. Both language views were built here with the definite-length V2 encoder of SCR-02 and hashed. CAVEAT on scope: the byte strings and digests are computed and are what a runner compares. The surrounding verdicts — that a 176-entry list is ACCEPTED at decoder version >= 9, and that flattenCostModels re-emits it verbatim — are read off CostModels.hs:446-452 and :274-281 and were not executed."
   },
   "cases": [
     {
@@ -76,5 +76,6 @@
       "discriminates": "The protocol-parameter hash and the ledger-state serialisation both go through flattenCostModels. Truncating on the way in changes the pparams bytes, so nodes disagree about the parameter set itself, not merely about script costs."
     }
   ],
-  "status": "VERIFIED"
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The BYTES and DIGESTS are confirmed: both 176- and 175-entry language views were built here from the committed mainnet PlutusV2 golden and hashed, and 98b0 versus 98af is arithmetic. NOT confirmed: that a 176-entry list is ACCEPTED at decoder version >= 9, that Plutus truncates by zip with CMTooManyParamsWarn, and that flattenCostModels re-emits cmValues verbatim — all read off CostModels.hs:446-452 and :274-281. Confirm by decoding a CostModels value carrying 176 PlutusV2 entries at decoder version 9."
 }

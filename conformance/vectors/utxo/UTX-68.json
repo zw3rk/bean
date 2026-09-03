@@ -1,0 +1,122 @@
+{
+  "id": "UTX-68",
+  "title": "Dijkstra SUBUTXO repeats the empty-input and both bad-input checks per sub-transaction",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": { "eras": ["dijkstra"], "protocolVersions": [12], "rule": "SUBUTXO" },
+  "behaviour": {
+    "repeatedPerSubTransaction": [
+      "Shelley.validateInputSetEmptyUTxO (SubUtxo.hs:243)",
+      "validateBadInputsUTxO originalUtxo (inputs UNION refInputs) (:247)",
+      "validateBadInputsUTxO (utxosUtxo utxoState) inputs (:248)",
+      "validateOutsideForecast (:237)",
+      "validateOutputTooBigUTxO (:241)",
+      "validateOutputBootAddrAttrsTooBig (:250)",
+      "validateOutputTooSmallUTxO (:252)",
+      "validateWrongNetwork (:255)"
+    ],
+    "consequence": "every sub-transaction must have a non-empty spend input set of its OWN, and each sub-transaction's inputs must still be unspent at the point it runs",
+    "note": "the second bad-input check uses the utxoState AS IT STANDS WHEN THIS SUB-TRANSACTION RUNS, so sub-transactions later in the OMap see the effects of earlier ones",
+    "source": "cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/SubUtxo.hs:237-255"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/SubUtxo.hs:243-248",
+    "verifiedAt": "2026-09-03",
+    "note": "cardano-ledger/eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Imp/LedgerSpec.hs:25-71 covers the top-level/sub-transaction input conflict (UTX-53). The sub-to-sub conflict and the empty-sub-transaction case are covered by nothing. Dijkstra is still in flux."
+  },
+  "cases": [
+    {
+      "name": "a-sub-transaction-with-an-empty-input-set-fails-even-when-the-batch-has-inputs",
+      "given": {
+        "era": "dijkstra",
+        "batch": {
+          "topLevelTx": { "inputs": ["i0"] },
+          "subTransactions": [{ "inputs": [], "outputs": [], "referenceInputs": ["r0"] }]
+        },
+        "originalUtxo": { "i0": "...", "r0": "..." }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "InputSetEmptyUTxO",
+        "raisedBy": "SUBUTXO for that sub-transaction",
+        "note": "reference inputs do not satisfy the check (UTX-09)"
+      },
+      "discriminates": "The check is per LEVEL, not per batch. An implementation that reads UTX-09 and UTX-53 as statements about the top-level transaction checks the inputs once for the whole batch and accepts a batch containing an input-less sub-transaction. A sub-transaction with no inputs and some outputs is a transaction that creates value from nothing, so this is not a formality."
+    },
+    {
+      "name": "two-sub-transactions-cannot-spend-the-same-input",
+      "given": {
+        "era": "dijkstra",
+        "batch": {
+          "topLevelTx": { "inputs": ["i0"] },
+          "subTransactions": [{ "inputs": ["i"] }, { "inputs": ["i"] }]
+        },
+        "originalUtxo": { "i0": "...", "i": "TxOut addrAlice (Coin 10000000)" }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "BadInputsUTxO",
+        "value": "BadInputsUTxO {i}",
+        "raisedBy": "the SECOND sub-transaction's CURRENT-UTxO check (SubUtxo.hs:248); its ORIGINAL-UTxO check (:247) passes, because i existed before the batch",
+        "failureCount": "one, from the second sub-transaction — not two"
+      },
+      "discriminates": "THE case with no coverage. A double-spend between two SUB-transactions is caught only by the per-sub-transaction current-UTxO check; the original-UTxO check passes for both, and the top-level checks of UTX-53 never see it. An implementation that validates each sub-transaction against the pre-batch UTxO — which is what 'sub-transactions all see the same starting state' would give — accepts a batch that spends one output twice."
+    },
+    {
+      "name": "a-sub-transaction-cannot-spend-an-earlier-sub-transactions-output",
+      "given": {
+        "era": "dijkstra",
+        "batch": {
+          "topLevelTx": { "inputs": ["i0"] },
+          "subTransactions": [
+            { "inputs": ["i1"], "outputs": ["one output, which would be TxIn sub1Id 0"] },
+            { "inputs": ["TxIn sub1Id 0"] }
+          ]
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureList": ["BadInputsUTxO {TxIn sub1Id 0}", "BadInputsUTxO {TxIn sub1Id 0}"],
+        "why": "the input is absent from originalUtxo (:247) AND absent from the current UTxO (:248), because sub-transaction outputs are not inserted until the batch completes"
+      },
+      "discriminates": "Rules out the 'batch as a mini-chain' model at the sub-to-sub level, where it is most tempting: sub-transactions are ordered in an OMap, so chaining them looks like the intended use. It is not. Note the failure count is TWO here and ONE in case 2 — the difference is whether the input ever existed in the original UTxO."
+    },
+    {
+      "name": "a-reference-input-consumed-by-an-earlier-sub-transaction-is-still-legal",
+      "given": {
+        "era": "dijkstra",
+        "batch": {
+          "topLevelTx": { "inputs": ["i0"] },
+          "subTransactions": [{ "inputs": ["r"] }, { "inputs": ["i2"], "referenceInputs": ["r"] }]
+        },
+        "originalUtxo": { "i0": "...", "i2": "...", "r": "TxOut addrRef (Coin 5000000) with a reference script" }
+      },
+      "expect": {
+        "verdict": "accept for these checks",
+        "why": "the second sub-transaction's ORIGINAL-UTxO check includes r and passes; its CURRENT-UTxO check covers only spend inputs, and r is not one"
+      },
+      "discriminates": "The same asymmetry as UTX-53 case 3, repeated per level. An implementation that resolves reference inputs against the current UTxO rejects this batch; one that resolves spend inputs against the original UTxO accepts case 2's double-spend. The two checks have different input sets AND different UTxOs, and both differences matter."
+    },
+    {
+      "name": "output-checks-are-repeated-per-sub-transaction-too",
+      "given": {
+        "era": "dijkstra",
+        "batch": {
+          "topLevelTx": { "inputs": ["i0"], "outputs": ["well-formed outputs"] },
+          "subTransactions": [{ "inputs": ["i1"], "outputs": ["TxOut (AddrBootstrap with a 65-byte HDAddressPayload) (Coin 5000000)"] }]
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "OutputTooBigUTxO",
+        "value": "OutputTooBigUTxO [(0, 0, thatTxOut)]",
+        "raisedBy": "SUBUTXO's validateOutputBootAddrAttrsTooBig (SubUtxo.hs:250), remapped as in UTX-14"
+      },
+      "discriminates": "SUBUTXO repeats the output checks — too-big, too-small, boot-address attributes and wrong-network — not only the input checks. An implementation that validates only the top-level outputs lets a sub-transaction produce an output that the top-level rule would have rejected, and the resulting UTxO entry is one no other node has."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The sub-to-sub double-spend (case 2) and the empty sub-transaction (case 1) are the two shapes with no coverage; LedgerSpec.hs:25-71 covers only the top-level/sub conflict. Confirm by extending that ImpTest with a second sub-transaction spending the same input, and by submitting a batch whose sub-transaction has an empty input set. Dijkstra is still in flux: re-read SubUtxo.hs:237-255 first."
+}

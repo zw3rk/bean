@@ -1,0 +1,88 @@
+{
+  "id": "UTX-48",
+  "title": "Pointer addresses stop contributing stake in Conway, but remain spendable",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "note": "Pointer stake is tracked through Babbage and dropped from Conway on."
+  },
+  "behaviour": {
+    "shelleyThroughBabbage": "ShelleyInstantStake has TWO maps, sisCredentialStake and sisPtrStake. A StakeRefPtr output's coin goes into sisPtrStake and is resolved at snapshot time through saPtrs, the Ptr -> Credential map that RegTxCert builds in DELEG.",
+    "conwayOnwards": "ConwayInstantStake has ONLY cisCredentialStake. A StakeRefPtr output falls into the `_other -> ans` branch and contributes NOTHING.",
+    "spendability": "the PAYMENT credential is unaffected in every era, so pointer-address UTxOs remain spendable everywhere",
+    "noNewPtrs": "Conway's ConwayRegCert does not take a Ptr, so no new pointers are created",
+    "source": "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/State/Stake.hs:134-145 versus cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/State/Stake.hs:113-120"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/State/Stake.hs:113-120 (the two-branch accumulator with `_other -> ans`)",
+    "verifiedAt": "2026-09-03",
+    "note": "No rule-level test covers this. The nearest material is cardano-ledger/libs/ledger-state/src/Cardano/Ledger/State/UTxO.hs:642 and :761. Because the observable is a stake distribution rather than a predicate failure, a conformance harness must compare state, not verdicts."
+  },
+  "cases": [
+    {
+      "name": "babbage-counts-pointer-stake-toward-the-pool",
+      "given": {
+        "era": "babbage",
+        "state": "credential c is registered and delegated to pool P; a Ptr p resolves to c through saPtrs",
+        "utxo": { "u0": "TxOut (Addr <net> (KeyHashObj pay) (StakeRefPtr p)) (Coin 100000000)" }
+      },
+      "expect": {
+        "instantStake": "sisPtrStake gains p -> 100000000",
+        "atSnapshot": "the 100 ada is resolved through saPtrs to c and counted toward pool P's stake"
+      },
+      "discriminates": "The baseline for the era comparison. It also pins the TWO-STAGE model: the coin is stored against the Ptr and only resolved to a credential at snapshot time, so a Ptr that does not yet resolve contributes nothing and starts contributing once the registration that creates it is applied."
+    },
+    {
+      "name": "conway-drops-the-same-stake-entirely",
+      "given": {
+        "era": "conway",
+        "state": "the same registration and delegation carried across the hard fork",
+        "utxo": { "u0": "the same pointer-address output holding Coin 100000000" }
+      },
+      "expect": {
+        "instantStake": "unchanged — the output contributes NOTHING to cisCredentialStake or anywhere else",
+        "atSnapshot": "pool P's stake does NOT include the 100 ada"
+      },
+      "discriminates": "THE case. A Java implementation that keeps one InstantStake model across the eras carries the pointer map into Conway and attributes 100 ada of stake the Haskell node does not. The consequence is not a rejected transaction — nothing is rejected — but a different stake distribution, which means a different leader schedule and different rewards two epochs later. That is the hardest class of divergence to diagnose, because nothing fails at the point of the mistake."
+    },
+    {
+      "name": "the-output-stays-spendable-in-conway",
+      "given": {
+        "era": "conway",
+        "utxo": { "u0": "TxOut (Addr <net> (KeyHashObj pay) (StakeRefPtr p)) (Coin 100000000)" },
+        "tx": { "inputs": ["u0"], "witnesses": "a vkey witness by pay" }
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "Dropping the STAKE is not dropping the UTXO. An implementation that treats pointer addresses as retired — refusing to spend them, or failing to derive the required witness from the payment credential — strands every pointer-address UTxO on the chain and reports MissingVKeyWitnessesUTXOW or BadInputsUTxO on a legal transaction. witsVKeyNeeded matches on `Addr _ (KeyHashObj pay) _`, which is agnostic to the staking reference."
+    },
+    {
+      "name": "spending-a-pointer-output-in-babbage-removes-its-pointer-stake",
+      "given": {
+        "era": "babbage",
+        "utxo": { "u0": "the pointer-address output holding Coin 100000000" },
+        "tx": { "inputs": ["u0"], "outputs": ["TxOut (a base address) (Coin 99800000)"], "fee": 200000 }
+      },
+      "expect": {
+        "instantStakeAfter": "sisPtrStake loses p -> 100000000; the base address's credential gains 99800000 in sisCredentialStake"
+      },
+      "discriminates": "The deletion path must handle pointer entries too. An implementation that only removes credential-stake entries when consuming an input leaves the 100 ada attributed to p forever, so the pointer map grows monotonically and the stake distribution is wrong from that block onward — in the opposite direction from case 2's mistake."
+    },
+    {
+      "name": "conway-creates-no-new-pointers",
+      "given": {
+        "era": "conway",
+        "tx": { "certs": ["ConwayRegCert c (SJust deposit)"] }
+      },
+      "expect": {
+        "ptrMap": "no Ptr is created — ConwayRegCert carries no Ptr, unlike Shelley's RegTxCert which is applied with `Ptr (SlotNo32 slot) txIx certIx`",
+        "note": "existing Ptrs from earlier eras remain in the state but resolve nothing new"
+      },
+      "discriminates": "The two halves of the retirement are independent: pointer OUTPUTS stop contributing stake, and pointer-creating REGISTRATIONS stop existing. An implementation that keeps building Ptrs in Conway — because the DELEG rule it ported does so — grows a map the Haskell node does not have, which then differs on any state hash or serialisation of the ledger state."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "No rule-level test covers this in either era. Confirm by funding a pointer address in Babbage and in Conway, passing two epochs, and comparing the pool's stake in the resulting SnapShots — the Babbage run must include the coin and the Conway run must not. Case 3 can be confirmed independently by submitting a spend of the pointer output in Conway."
+}

@@ -1,0 +1,106 @@
+{
+  "id": "SCR-48",
+  "title": "Timelock time predicates are inclusive and are False when the transaction omits the corresponding bound",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "Introduced in Allegra; Alonzo, Babbage and Conway reuse validateTimelock unchanged."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/allegra/impl/src/Cardano/Ledger/Allegra/Scripts.hs:467-478 (lteNegInfty / ltePosInfty, both returning False for SNothing) and :490-492 (RequireTimeStart lockStart -> lockStart `lteNegInfty` txStart; RequireTimeExpire lockExp -> txExp `ltePosInfty` lockExp). Encoding tags 4 and 5 at Scripts.hs:223-231, read here.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The two helper functions and their two call sites were read at the cited lines; not executed. Confirm with evalTimelock over the six transaction/script pairs below.",
+  "cases": [
+    {
+      "name": "requiretimestart-boundary-and-missing-bound",
+      "given": {
+        "script": "RequireTimeStart 100 (CBOR tag 4, the CDDL's invalid_before)"
+      },
+      "expect": {
+        "txValidityInterval_SJust100_SNothing": true,
+        "txValidityInterval_SJust99_SNothing": false,
+        "txValidityInterval_SNothing_SNothing": false
+      },
+      "discriminates": "Two errors. (a) Strict < rejects the boundary slot 100. (b) Treating a missing transaction lower bound as 'unconstrained, therefore satisfied' — the intuitive reading, and the exact opposite of lteNegInfty, which returns False because a finite lockStart is greater than -infinity. A time-locked script with no transaction bound must NOT validate."
+    },
+    {
+      "name": "requiretimeexpire-boundary-and-missing-bound",
+      "given": {
+        "script": "RequireTimeExpire 200 (CBOR tag 5, invalid_hereafter)"
+      },
+      "expect": {
+        "txValidityInterval_SNothing_SJust200": true,
+        "txValidityInterval_SNothing_SJust201": false,
+        "txValidityInterval_SNothing_SNothing": false
+      },
+      "discriminates": "Same two errors on the other bound. Note the naming inversion: RequireTimeStart constrains the transaction's LOWER bound and RequireTimeExpire its UPPER bound, so an implementation that maps the constructor names onto the interval fields by intuition swaps them."
+    },
+    {
+      "name": "ininterval-is-a-different-relation",
+      "given": {
+        "comparison": "the phase-1 validity check inInterval versus the timelock predicates"
+      },
+      "expect": {
+        "inInterval": "half-open [bottom, top)",
+        "timelockPredicates": "non-strict <= on each side"
+      },
+      "discriminates": "Reusing the phase-1 interval containment for the native-script evaluation. They are genuinely different relations, and the difference shows at the top boundary."
+    },
+    {
+      "name": "encoding-tags",
+      "given": {
+        "constructors": [
+          "RequireSignature",
+          "RequireAllOf",
+          "RequireAnyOf",
+          "RequireMOf",
+          "RequireTimeStart",
+          "RequireTimeExpire"
+        ]
+      },
+      "expect": {
+        "tags": {
+          "RequireSignature": 0,
+          "RequireAllOf": 1,
+          "RequireAnyOf": 2,
+          "RequireMOf": 3,
+          "RequireTimeStart": 4,
+          "RequireTimeExpire": 5
+        },
+        "shapes": {
+          "0": "82 00 <keyhash>",
+          "1": "82 01 <list>",
+          "2": "82 02 <list>",
+          "3": "83 03 <m> <list>",
+          "4": "82 04 <slot>",
+          "5": "82 05 <slot>"
+        }
+      },
+      "discriminates": "Swapping tags 4 and 5, which is easy given the inverted naming and produces a script that validates on the wrong bound. Note tag 3 is a 3-element array while the others are 2-element."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

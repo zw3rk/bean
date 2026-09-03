@@ -1,0 +1,88 @@
+{
+  "id": "SCR-30",
+  "title": "Reference inputs are in the V2/V3 context but their outputs go through the V2 translator, so a Byron reference input is a failure",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "languages": [
+      "PlutusV2",
+      "PlutusV3"
+    ]
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/TxInfo.hs:393 (txInfoReferenceInputs = mapM (transTxInInfoV2 ltiUTxO) …) and :161 (transTxInInfoV2 -> transTxOutV2, which rejects a bootstrap address); Conway V3 at eras/conway/impl/src/Cardano/Ledger/Conway/TxInfo.hs:520. Missing-input failure: Alonzo tag 1 TranslationLogicMissingInput.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "Read at the cited lines; not executed, and the corpus is positive-only. Confirm by translating a Babbage V2 transaction with a reference input resolving to a Byron output.",
+  "cases": [
+    {
+      "name": "a-byron-reference-input-fails-the-v2-context",
+      "given": {
+        "era": "babbage",
+        "language": "PlutusV2",
+        "referenceInputs": [
+          "TxIn (txId = 0x11…11 (32 bytes), ix = 0)"
+        ],
+        "utxo[r]": "a bootstrap (Byron) address"
+      },
+      "expect": {
+        "result": "Left (ByronTxOutInContext (TxOutFromInput r))",
+        "collectErrorFraming": "[3, [0, [0, <txIn>]]]",
+        "utxosFraming": "[1, [[3, [0, [0, <txIn>]]]]]",
+        "outcome": "phase-2 failure, collateral forfeited",
+        "utxosFailureCbor": "820181820382008200825820111111111111111111111111111111111111111111111111111111111111111100",
+        "cborDecomposed": "82 01 | 81 | 82 03 | 82 00 | 82 00 | 82 5820<txid> 00  — the inner 82 00 is ByronTxOutInContext, the next 82 00 is TxOutFromInput"
+      },
+      "discriminates": "Assuming reference inputs are read-only and therefore exempt from validation. The consequence is a UTxO difference, not just a wrong error: a script that was expected to pass instead fails phase 2 and the collateral is taken."
+    },
+    {
+      "name": "a-missing-reference-input-is-a-different-error",
+      "given": {
+        "era": "babbage",
+        "language": "PlutusV2",
+        "referenceInputs": [
+          "r"
+        ],
+        "utxo": "does not contain r"
+      },
+      "expect": {
+        "result": "Left (TranslationLogicMissingInput r)",
+        "alonzoContextErrorTag": 1,
+        "utxosFailureCbor": "82018182038201825820111111111111111111111111111111111111111111111111111111111111111100"
+      },
+      "discriminates": "Conflating 'not in the UTxO' with 'unusable in the context'. They are different constructors with different tags, and phase 1 normally pre-empts the first (BadInputsUTxO) — so seeing it at all means something upstream is wrong."
+    },
+    {
+      "name": "reference-inputs-are-exposed-to-v2-and-v3",
+      "given": {
+        "era": "babbage",
+        "language": "PlutusV2",
+        "referenceInputs": [
+          "r"
+        ],
+        "utxo[r]": "an ordinary Shelley output"
+      },
+      "expect": {
+        "txInfoReferenceInputs": "contains r",
+        "contrastWithV1": "PV1.TxInfo has no such field; in Conway V1 they are validated but not exposed (SCR-20)"
+      },
+      "discriminates": "The positive control that separates this finding from SCR-20."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

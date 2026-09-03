@@ -1,0 +1,105 @@
+{
+  "id": "SCR-49",
+  "title": "RequireMOf takes a signed Int; M <= 0 is vacuously true and M > n is false, with early exit",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "Shelley MultiSig and Allegra-onwards Timelock share the rule and the tag."
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": "cardano-ledger/eras/allegra/impl/src/Cardano/Ledger/Allegra/Scripts.hs:183-185 (the in-source note that a negative Int makes the script always True) and :487-489 (isValidMOf n SSeq.Empty = n <= 0; isValidMOf n (ts :<| tss) = n <= 0 || …). Shelley equivalent: eras/shelley/impl/src/Cardano/Ledger/Shelley/Scripts.hs:305-307. Encoding: Scripts.hs:223-231 (Sum TimelockMOf 3 !> To m !> To xs) with StrictSeq encoded definite-length for 23 or fewer elements (libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Encoding/Encoder.hs:458-468).",
+    "command": "python3 conformance/tools/cbor_inspect.py --hex 83030080 --depth 3 && python3 conformance/tools/cbor_inspect.py --hex 830320818200581c00000000000000000000000000000000000000000000000000000000 --depth 4",
+    "verifiedAt": "2026-09-03",
+    "note": "Both byte strings were assembled from the encoder and checked here with the structural inspector: [3, 0, []] is 83 03 00 80 and [3, -1, [[0, kh]]] encodes the -1 as the CBOR negative integer 0x20. The EVALUATION outcomes are read off isValidMOf."
+  },
+  "cases": [
+    {
+      "name": "m-zero-over-an-empty-list-is-true",
+      "given": {
+        "script": "RequireMOf 0 []",
+        "cbor": "83030080",
+        "signatures": []
+      },
+      "expect": {
+        "validates": true
+      },
+      "discriminates": "Returning False for an empty requirement list. `isValidMOf n Empty = n <= 0` makes this vacuously true, which is what any 'at least 0 of these' should mean but is easy to get wrong when the base case is written as False."
+    },
+    {
+      "name": "a-negative-m-is-unconditionally-true",
+      "given": {
+        "script": "RequireMOf (-1) [RequireSignature 0x00…00]",
+        "cbor": "83032081820000000000000000000000000000000000000000000000000000000000",
+        "signatures": []
+      },
+      "expect": {
+        "validates": true,
+        "encodingOfM": "20 — the CBOR encoding of -1"
+      },
+      "discriminates": "Parsing M as an unsigned integer and rejecting or misreading negatives. The field decodes as a Haskell Int, so 0x20 is a legal M, and such a script is an always-true script that must be ACCEPTED at decode time and must EVALUATE to true. An implementation using a uint reads -1 as a huge number and evaluates to false."
+    },
+    {
+      "name": "m-greater-than-the-list-length-is-false",
+      "given": {
+        "script": "RequireMOf 2 [RequireSignature kh]",
+        "signatures": [
+          "kh"
+        ]
+      },
+      "expect": {
+        "validates": false
+      },
+      "discriminates": "The obvious case, included so a test suite can tell 'always true' from 'never evaluates'."
+    },
+    {
+      "name": "the-evaluator-stops-early",
+      "given": {
+        "script": "RequireMOf 1 [s1, s2, s3] where s1 is satisfied"
+      },
+      "expect": {
+        "validates": true,
+        "subScriptsEvaluated": "s1 only — the `n <= 0 ||` short-circuits on the next call"
+      },
+      "discriminates": "Irrelevant to the RESULT but relevant to anything counting evaluations or to a sub-script with an expensive check. Recorded so an implementation that eagerly evaluates all sub-scripts knows it is diverging in effort, not in outcome."
+    },
+    {
+      "name": "nesting-depth-is-unbounded-in-the-evaluator",
+      "given": {
+        "script": "deeply nested RequireAllOf/RequireMOf"
+      },
+      "expect": {
+        "boundedBy": [
+          "the script size limit",
+          "the CBOR decoder's own recursion limit"
+        ],
+        "notBoundedBy": "any evaluator depth check"
+      },
+      "discriminates": "Adding a nesting-depth limit to the evaluator rejects scripts the ledger accepts. The bound belongs in the decoder, if anywhere."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The BYTES are confirmed: 83030080 and 830320818200581c00…00 were assembled from the encoder and checked as well-formed CBOR with the structural inspector, and the CBOR encoding of -1 is 0x20. NOT confirmed: the EVALUATION outcomes, which are read off isValidMOf at Allegra/Scripts.hs:487-489. Confirm with evalTimelock over the four scripts, and by decoding 830320… to assert a negative M is accepted."
+}

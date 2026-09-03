@@ -1,0 +1,111 @@
+{
+  "id": "SCR-25",
+  "title": "validityInterval to POSIX range: the upper bound is inclusive when there is no lower bound, in Alonzo and Babbage only",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "ERA-GATED, all languages. Alonzo and Babbage share one function; Conway replaces it. The difference shows up ONLY in the (no lower bound, upper bound present) case."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/TxInfo.hs:291-302 (transValidityInterval, the SNothing/SJust case uses PV1.to) versus eras/conway/impl/src/Cardano/Ledger/Conway/TxInfo.hs:834-838 (PV1.Interval (PV1.LowerBound PV1.NegInf True) (PV1.strictUpperBound t)). Babbage reuses the Alonzo function: eras/babbage/impl/src/Cardano/Ledger/Babbage/TxInfo.hs:349,391. Committed test for the Conway side: eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/TxInfoSpec.hs:83-99.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The four-case table was read out of the two functions; the POSIX values follow from SCR-26's arithmetic. Not executed. Confirm the Conway row with TxInfoSpec.hs:83-99, which states the expected interval exactly, and the Alonzo/Babbage row against eras/{alonzo,babbage}/impl/golden/translations.cbor field 5.",
+  "cases": [
+    {
+      "name": "upper-bound-only-alonzo-and-babbage-closed",
+      "given": {
+        "eras": [
+          "alonzo",
+          "babbage"
+        ],
+        "systemStart": 0,
+        "slotLength": "1s",
+        "validityInterval": {
+          "invalidBefore": "SNothing",
+          "invalidHereafter": "SJust 40"
+        }
+      },
+      "expect": {
+        "posixRange": "Interval (LowerBound NegInf True) (UpperBound (Finite (POSIXTime 40000)) True)",
+        "upperBoundInclusive": true
+      },
+      "discriminates": "The half of the pair that is a preserved bug. Any script doing `contains (to deadline) txInfoValidRange` or `before deadline range` flips at exactly POSIXTime 40000. An implementation that uses one formula for all four cases — which is what a sane implementation does — gets an OPEN upper bound and diverges on Alonzo and Babbage history."
+    },
+    {
+      "name": "upper-bound-only-conway-open",
+      "given": {
+        "eras": [
+          "conway"
+        ],
+        "systemStart": 0,
+        "slotLength": "1s",
+        "validityInterval": {
+          "invalidBefore": "SNothing",
+          "invalidHereafter": "SJust 40"
+        }
+      },
+      "expect": {
+        "posixRange": "Interval (LowerBound NegInf True) (UpperBound (Finite (POSIXTime 40000)) False)",
+        "upperBoundInclusive": false
+      },
+      "discriminates": "The other side of the era gate. Copying the Alonzo code into Conway — the obvious reuse, and Babbage really does reuse it — keeps the closed bound and diverges on Conway."
+    },
+    {
+      "name": "both-bounds-present-is-the-same-in-every-era",
+      "given": {
+        "validityInterval": {
+          "invalidBefore": "SJust 10",
+          "invalidHereafter": "SJust 40"
+        },
+        "systemStart": 0,
+        "slotLength": "1s"
+      },
+      "expect": {
+        "posixRange": "Interval (lowerBound 10000) (strictUpperBound 40000) — lower CLOSED, upper OPEN",
+        "sameInAllEras": true
+      },
+      "discriminates": "Shows the Alonzo asymmetry directly: with a lower bound present the upper bound is open, without one it is closed. An implementation that derives the closed/open choice from the presence of the OTHER bound is what Alonzo actually does, and it looks like a bug because it is one."
+    },
+    {
+      "name": "lower-bound-only-and-no-bounds",
+      "given": {
+        "cases": [
+          {
+            "invalidBefore": "SJust 10",
+            "invalidHereafter": "SNothing"
+          },
+          {
+            "invalidBefore": "SNothing",
+            "invalidHereafter": "SNothing"
+          }
+        ]
+      },
+      "expect": {
+        "lowerOnly": "PV1.from t(10) = [POSIXTime 10000, +Inf], lower CLOSED",
+        "neither": "PV1.always = [-Inf, +Inf], both bounds inclusive",
+        "sameInAllEras": true
+      },
+      "discriminates": "The two cases that do NOT move, so a test suite can tell an era bug from a general bound bug."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

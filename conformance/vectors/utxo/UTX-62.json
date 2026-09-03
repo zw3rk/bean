@@ -1,0 +1,103 @@
+{
+  "id": "UTX-62",
+  "title": "Dijkstra's own checks are split between static and non-static",
+  "domain": "utxo",
+  "severity": "INTEROP",
+  "kind": "predicate",
+  "appliesTo": { "eras": ["dijkstra"], "protocolVersions": [12] },
+  "behaviour": {
+    "staticInUTXO": [
+      "PtrPresentInCollateralReturn (failOnJustStatic, Rules/Utxo.hs:261)",
+      "InputSetEmptyUTxO (runTestOnSignal, :383)",
+      "OutputBootAddrAttrsTooBig (:434)",
+      "WrongNetwork (:439)",
+      "WrongNetworkInTxBody (:442)",
+      "MaxTxSizeUTxO (:448)"
+    ],
+    "staticInUTXOW": [
+      "validateVerifiedWits (Rules/Utxow.hs:290)",
+      "validateMetadata (:297)",
+      "validateScriptsWellFormed (:301)",
+      "MissingRequiredGuards (:314)"
+    ],
+    "nonStatic": [
+      "MalformedGuardDatums (Rules/Utxow.hs:317)",
+      "both BadInputsUTxO checks (Rules/Utxo.hs:389 and :392)"
+    ],
+    "changedFromEarlierEras": "InputSetEmptyUTxO became STATIC here — Shelley runs the same helper under a plain runTest (Shelley/Rules/Utxo.hs:380)",
+    "mechanism": "static checks are skipped on mempool re-application (UTX-05)",
+    "source": "the call sites above; the mechanism is cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/API/Mempool.hs:313-323"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxo.hs:261, :383, :434, :439, :442, :448 and cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxow.hs:290, :297, :301, :314, :317",
+    "verifiedAt": "2026-09-03",
+    "note": "No test in cardano-ledger exercises Dijkstra mempool re-application. Dijkstra is still in flux — re-read the call sites before relying on this."
+  },
+  "cases": [
+    {
+      "name": "the-two-new-guard-failures-have-OPPOSITE-staticness",
+      "given": {
+        "era": "dijkstra",
+        "sequence": [
+          "build a batch that would fail only MissingRequiredGuards, validate it against a state where it passes, then re-apply",
+          "build a batch that would fail only MalformedGuardDatums, do the same"
+        ]
+      },
+      "expect": {
+        "missingRequiredGuards": "accept on re-application — runTestOnSignal at Utxow.hs:314",
+        "malformedGuardDatums": "REJECT on re-application — plain runTest at Utxow.hs:317"
+      },
+      "discriminates": "THE case. Two brand-new failures introduced together, three lines apart, in the same rule, with different re-application policies. An implementation that assumes the pair shares a policy — which is the natural assumption for two checks over the same field — gets one of the two wrong, and there is no test anywhere to say which."
+    },
+    {
+      "name": "InputSetEmptyUTxO-became-static-in-dijkstra",
+      "given": {
+        "eras": ["shelley", "dijkstra"],
+        "sequence": ["validate a transaction, then re-apply it in a context where the empty-input check would fail"]
+      },
+      "expect": {
+        "shelley": "the check is RE-RUN — Shelley/Rules/Utxo.hs:380 uses a plain runTest",
+        "dijkstra": "the check is SKIPPED — Rules/Utxo.hs:383 uses runTestOnSignal"
+      },
+      "discriminates": "The same helper, called from two eras, with two different staticness wrappers. An implementation that records staticness against the CHECK rather than against the CALL SITE gets one era wrong. It is also a reminder that a check's staticness is not a property of what it examines: the input set is part of the signal in both eras, and only Dijkstra labels it so."
+    },
+    {
+      "name": "both-bad-input-checks-are-non-static",
+      "given": {
+        "era": "dijkstra",
+        "sequence": ["validate a batch, then re-apply it after another transaction has spent one of its inputs"]
+      },
+      "expect": {
+        "verdict": "reject on re-application with BadInputsUTxO, twice (UTX-53)",
+        "why": "both checks at Rules/Utxo.hs:389 and :392 are plain runTest"
+      },
+      "discriminates": "The checks that MUST be re-run are re-run — a transaction whose inputs have since been spent must be dropped from the mempool. An implementation that makes the input checks static keeps a double-spent transaction in its mempool forever, which is the failure mode the whole re-application mechanism exists to prevent."
+    },
+    {
+      "name": "PtrPresentInCollateralReturn-is-static",
+      "given": {
+        "era": "dijkstra",
+        "tx": { "collateralReturn": "SJust (TxOut (Addr <net> (KeyHashObj pay) (StakeRefPtr p)) (Coin 3000000))" },
+        "sequence": ["first application", "re-application of an already-validated transaction"]
+      },
+      "expect": {
+        "firstApplication": "reject with PtrPresentInCollateralReturn <that TxOut>",
+        "reapplication": "skipped — failOnJustStatic at Rules/Utxo.hs:261"
+      },
+      "discriminates": "A brand-new Dijkstra failure that is nonetheless static, because it depends only on the transaction and not on the ledger state. It pins the general principle — signal-only checks are static — while cases 1 and 2 show the principle is not applied uniformly, so an implementation cannot derive the table from the principle and must copy it."
+    },
+    {
+      "name": "the-conway-staticness-table-does-not-carry-over",
+      "given": {
+        "comparison": "Conway's UTXO staticness table versus Dijkstra's, for the same checks"
+      },
+      "expect": {
+        "note": "InputSetEmptyUTxO differs (non-static in Conway, static in Dijkstra); the WrongNetworkWithdrawal entry is absent from Dijkstra's UTXO entirely, having moved to ENTITIES (UTX-55); and Dijkstra adds four checks Conway does not have"
+      },
+      "discriminates": "Names the porting mistake directly. An implementation that carries Conway's table forward gets InputSetEmptyUTxO wrong, looks for a withdrawal-network check that is not there, and has no entry for the four new ones — so it must default them, and the default is wrong for two of the four."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "No test exercises Dijkstra re-application. Confirm by constructing the two guard-failure batches of case 1 and running them through internalReapplyValidatedTx — that pair is the highest-value confirmation, because the two answers differ. Dijkstra is still in flux: re-read the eleven call sites listed in groundTruth.source before relying on the table."
+}

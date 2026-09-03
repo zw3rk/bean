@@ -1,0 +1,144 @@
+{
+  "id": "UTX-10",
+  "title": "ValueNotConservedUTxO — the exact consumed/produced split, including the mint-sign convention",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "note": "One predicate — `consumed == produced` on the era's Value — with a different set of terms in almost every era."
+  },
+  "behaviour": {
+    "predicate": "consumed == produced, an equality on the era's Value type. The failure is ValueNotConservedUTxO (Mismatch {mismatchSupplied = consumed, mismatchExpected = produced}).",
+    "shelleyAllegra": "consumed = sum coin(inputs restricted to utxo) + refunds + sum withdrawals; produced = sum coin(outputs) + fee + deposits",
+    "maryOnwards": "additionally the POSITIVE part of mint is added to CONSUMED and the NEGATED NEGATIVE part is added to PRODUCED",
+    "conwayAdds": [
+      "produced += numProposals * ppGovActionDeposit",
+      "produced += nRegDRep * ppDRepDeposit (inside getTotalDepositsTxCerts)",
+      "consumed += sum of the refunds STATED IN each UnRegDRepTxCert (not looked up)",
+      "produced += treasuryDonation (UTX-83)"
+    ],
+    "dijkstra": "batch-wide, plus a second legacy-mode top-level equation (UTX-54); refunds come from the certificates (UTX-56)",
+    "source": "cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/UTxO.hs:72-97; cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/UTxO.hs:113-124; cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxBody.hs:378-391"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/UtxoSpec.hs:46-141 (`it \"Reg/UnReg collect and refund correct amounts\"`), whose failing branch at :134-141 asserts `Shelley.ValueNotConservedUTxO (Mismatch (rootTxOutValue <> inject txAmount <> inject dRepDeposit) (rootTxOutValue <> inject txAmount))` — an unbalanced transaction whose two sides differ by exactly the DRep deposit.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Reg/UnReg collect and refund correct amounts\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "That test pins the Mismatch ORIENTATION (supplied = consumed, expected = produced) and the DRep deposit/refund terms. `cardano-ledger/libs/cardano-ledger-api/test/Test/Cardano/Ledger/Api/Tx/Body.hs:172-182` carries evalBalanceTxBody properties for Shelley..Babbage only — the file ends at line 182 with no Conway case, so it is not a golden for the Conway terms. The mint-sign cases below are derived from Mary/UTxO.hs:72-97."
+  },
+  "cases": [
+    {
+      "name": "mismatch-orientation-supplied-is-consumed",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "tx": "a transaction that under-produces by exactly ppDRepDeposit, as in the cited ImpTest",
+        "arithmetic": "consumed = root + txAmount + dRepDeposit; produced = root + txAmount"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "ValueNotConservedUTxO",
+        "value": "ValueNotConservedUTxO (Mismatch {mismatchSupplied = <consumed>, mismatchExpected = <produced>})"
+      },
+      "discriminates": "The orientation is fixed and counter-intuitive: 'supplied' is what the transaction CONSUMED and 'expected' is what it PRODUCED, which reads backwards if you think of produced as the target. An implementation that swaps them emits a decodable ApplyTxError with the two numbers exchanged, and nothing but a byte comparison notices."
+    },
+    {
+      "name": "positive-mint-goes-to-consumed-negative-mint-to-produced",
+      "given": {
+        "era": "mary",
+        "tx": {
+          "inputs": ["i0"],
+          "outputs": ["TxOut addr (Coin 9800000 + {P.A: 5})"],
+          "fee": 200000,
+          "mint": { "P.A": 5, "P.B": -3 }
+        },
+        "utxo": { "i0": "TxOut addrAlice (Coin 10000000 + {P.B: 3})" },
+        "arithmetic": {
+          "consumed": "Coin 10000000 + {P.B: 3} + {P.A: 5}",
+          "produced": "Coin 9800000 + {P.A: 5} + Coin 200000 + {P.B: 3}"
+        }
+      },
+      "expect": { "verdict": "accept" },
+      "discriminates": "Minting adds to the left-hand side and burning to the right-hand side, so a transaction that mints A and burns B balances by having the burnt tokens among its INPUTS and the minted tokens among its OUTPUTS. An implementation that puts the whole signed mint on one side gets a Value that is arithmetically equal — `consumed - produced == 0` either way — but the two REPORTED sides differ, so the failing variant of this case emits a different Mismatch. It also breaks outright for a Value type that cannot hold a negative quantity."
+    },
+    {
+      "name": "burning-a-token-you-do-not-hold-is-caught-by-the-equation",
+      "given": {
+        "era": "mary",
+        "tx": {
+          "inputs": ["i0"],
+          "outputs": ["TxOut addr (Coin 9800000)"],
+          "fee": 200000,
+          "mint": { "P.B": -3 }
+        },
+        "utxo": { "i0": "TxOut addrAlice (Coin 10000000)" },
+        "arithmetic": {
+          "consumed": "Coin 10000000",
+          "produced": "Coin 10000000 + {P.B: 3}"
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "ValueNotConservedUTxO",
+        "value": "ValueNotConservedUTxO (Mismatch {mismatchSupplied = Coin 10000000, mismatchExpected = Coin 10000000 + {P.B: 3}})"
+      },
+      "discriminates": "There is no separate 'you cannot burn what you do not have' predicate — the conservation equation IS that check. An implementation that clamps token quantities at zero, or that treats a burn as a no-op when the token is absent, balances this transaction and lets the token supply go negative. The two sides differ by exactly {P.B: 3}, which identifies the bug."
+    },
+    {
+      "name": "conway-proposal-and-drep-deposits-are-on-the-produced-side",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "pparams": { "govActionDeposit": 100000000, "dRepDeposit": 500000000 },
+        "tx": {
+          "inputs": ["i0"],
+          "outputs": ["TxOut addr (Coin 1000000)"],
+          "fee": 200000,
+          "proposalProcedures": ["one"],
+          "certs": ["RegDRepTxCert d (Coin 500000000) anchor", "UnRegDRepTxCert d2 (Coin 500000000)"],
+          "treasuryDonation": 7000000
+        },
+        "utxo": { "i0": "TxOut addrAlice (Coin 108200000)" },
+        "arithmetic": {
+          "consumed": "108200000 + 500000000 (refund STATED IN the UnRegDRep certificate)",
+          "produced": "1000000 + 200000 + 100000000 + 500000000 + 7000000"
+        }
+      },
+      "expect": { "verdict": "accept" },
+      "discriminates": "Four Conway-specific terms in one equation, each of which unbalances it by a distinct amount if omitted: 100000000 for the proposal deposit, 500000000 for either DRep term, 7000000 for the donation. The UnRegDRep refund is the number WRITTEN IN THE CERTIFICATE, not the DRep's stored deposit — an implementation that looks it up in the ledger state agrees here (they match) and diverges as soon as ppDRepDeposit has ever changed."
+    },
+    {
+      "name": "proposal-deposits-scale-with-the-count",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "pparams": { "govActionDeposit": 100000000 },
+        "tx": { "proposalProcedures": ["p1", "p2", "p3"] },
+        "producedTerm": "3 * 100000000 = 300000000"
+      },
+      "expect": {
+        "ifOnlyOneDepositIsCharged": "reject with the two sides differing by exactly 200000000"
+      },
+      "discriminates": "The term is `numProposals * ppGovActionDeposit`, not a flat per-transaction charge. An implementation that charges once per transaction lets a single transaction submit N proposals for the price of one deposit — which both breaks conservation and removes the economic cost that keeps the proposal set small."
+    },
+    {
+      "name": "refunds-and-deposits-net-for-register-then-deregister",
+      "given": {
+        "era": "shelley",
+        "pparams": { "keyDeposit": 2000000 },
+        "tx": { "certs": ["RegTxCert c", "UnRegTxCert c"] },
+        "note": "c was not registered before this transaction"
+      },
+      "expect": {
+        "depositsTerm": 2000000,
+        "refundsTerm": 2000000,
+        "netEffect": 0,
+        "verdict": "accept for an otherwise balanced transaction"
+      },
+      "discriminates": "shelleyTotalRefundsTxCerts tracks credentials registered WITHIN the transaction and refunds the current ppKeyDeposit for them rather than consulting the ledger state (UTX-11). An implementation that only ever consults the stored deposit finds nothing for a credential registered moments ago in the same transaction, refunds 0, and reports a Mismatch of exactly ppKeyDeposit. The netting is not an optimisation — it is the only reason this shape works at all."
+    }
+  ],
+  "status": "VERIFIED"
+}

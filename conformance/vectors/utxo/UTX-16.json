@@ -1,0 +1,130 @@
+{
+  "id": "UTX-16",
+  "title": "Min-fee formulas differ per era; Conway adds a tiered, exponentially growing reference-script fee",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "note": "The TIERING ARITHMETIC is covered by FEE-35. This vector covers the input to it — how refScriptsSize is computed — and the per-era shape of the formula."
+  },
+  "behaviour": {
+    "shelleyThroughMary": "size * txFeePerByte + txFeeFixed",
+    "alonzoAndBabbage": "+ txscriptfee prices (sum of ExUnits over ALL redeemers)",
+    "conwayAndDijkstra": "+ tierRefScriptFee multiplier stride basePerByte refScriptsSize",
+    "refScriptsSize": "the NON-DISTINCT total originalBytesSize of the reference scripts reachable from `referenceInputs UNION inputs`. The input SET union means an input appearing in both fields counts once, but the same SCRIPT reachable from several different inputs counts once PER INPUT.",
+    "eraConstants": "stride = 25600 bytes and multiplier = 1.2 are HARD-CODED in the era, as the constant getters ppRefScriptCostStrideG and ppRefScriptCostMultiplierG (Conway/PParams.hs:984-985). Only minFeeRefScriptCostPerByte is a governable protocol parameter — there is ONE knob, not three.",
+    "sizeUsed": "the size term is `tx ^. sizeTxF`, which from Alonzo omits the IsValid byte (UTX-15)",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/UTxO.hs:157-170 and cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Tx.hs:102-142"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/UtxoSpec.hs:143-192 — three ImpTests sharing the helper checkMinFeeUsingRefScripts at :146-173, which asserts that the difference between the Conway and Shelley min fees is exactly `floor (sum (originalBytesSize <$> refScripts) * minFeeRefScriptCostPerByte)`. The three are \"required reference script counts towards the minFee calculation\" (:169), \"reference scripts not required for spending the input count towards the minFee calculation\" (:173) and \"a scripts referenced several times counts for each reference towards the minFee calculation\" (:179), the last of which passes the SAME script twice.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"minFee calculation\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "Those three tests set minFeeRefScriptCostPerByte to 10 and stay within the first tier, so they pin the SIZE computation but not the tiering. The tiering arithmetic and its boundaries are FEE-35, which is backed by the tierRefScriptFee golden at cardano-ledger/eras/conway/impl/test/Main.hs:60-63."
+  },
+  "cases": [
+    {
+      "name": "the-same-script-referenced-from-three-inputs-is-counted-three-times",
+      "given": {
+        "era": "conway",
+        "pparams": { "minFeeRefScriptCostPerByte": 15 },
+        "tx": {
+          "referenceInputs": ["r0", "r1", "r2"],
+          "note": "r0, r1 and r2 are three DIFFERENT TxIns whose outputs all carry the SAME 1000-byte reference script"
+        }
+      },
+      "expect": {
+        "refScriptsSize": 3000,
+        "refScriptFee": 45000,
+        "note": "floor(3000 * 15); the first tier is 25600 bytes so the multiplier never applies"
+      },
+      "discriminates": "THE case, and the one the ledger's own test is built around. `txNonDistinctRefScriptsSize` is documented as 'Duplicate scripts will be counted as many times as they occur'. An implementation that de-duplicates by script hash — the obviously sensible thing, since the script is only fetched once — charges 15000 instead of 45000 and under-charges by two thirds. A transaction paying the de-duplicated fee is rejected with FeeTooSmallUTxO by the network."
+    },
+    {
+      "name": "spend-inputs-contribute-their-reference-scripts-too",
+      "given": {
+        "era": "conway",
+        "pparams": { "minFeeRefScriptCostPerByte": 15 },
+        "tx": {
+          "inputs": ["i0"],
+          "referenceInputs": [],
+          "note": "i0's output carries a 1000-byte reference script"
+        }
+      },
+      "expect": { "refScriptsSize": 1000, "refScriptFee": 15000 },
+      "discriminates": "The set is `referenceInputs UNION inputs`, not just referenceInputs. An implementation that reads only the reference-input field charges 0 for a transaction that spends an output carrying a reference script — a common shape, since a script UTxO often carries its own script."
+    },
+    {
+      "name": "an-input-in-both-sets-is-counted-once",
+      "given": {
+        "era": "conway",
+        "pparams": { "minFeeRefScriptCostPerByte": 15 },
+        "tx": {
+          "inputs": ["i0"],
+          "referenceInputs": ["i0"],
+          "protocolVersion": 11,
+          "note": "the same TxIn in both fields, which is legal at pv 11 (UTX-22); i0 carries a 1000-byte reference script"
+        }
+      },
+      "expect": { "refScriptsSize": 1000, "refScriptFee": 15000 },
+      "discriminates": "The union is a SET UNION over TxIns before the scripts are resolved, so an input listed twice contributes once — while the SAME SCRIPT reached from two different inputs contributes twice (case 1). The two rules pull in opposite directions and an implementation that concatenates the two input lists charges double here while an implementation that de-duplicates scripts under-charges in case 1. Only 'union the inputs, then do not de-duplicate the scripts' gives both."
+    },
+    {
+      "name": "unrequired-reference-scripts-still-count",
+      "given": {
+        "era": "conway",
+        "pparams": { "minFeeRefScriptCostPerByte": 15 },
+        "tx": {
+          "inputs": ["a key-locked input"],
+          "referenceInputs": ["r0"],
+          "note": "r0 carries a 1000-byte reference script that nothing in this transaction needs"
+        }
+      },
+      "expect": { "refScriptsSize": 1000, "refScriptFee": 15000 },
+      "discriminates": "The charge is for the BYTES a validator must fetch and hash, not for the scripts it must run. An implementation that computes the size from `scriptsNeeded` charges 0 here — which is exactly the DoS vector the tiered fee was introduced to close, since a transaction could then reference arbitrarily many large scripts for free."
+    },
+    {
+      "name": "stride-and-multiplier-are-era-constants-not-parameters",
+      "given": {
+        "era": "conway",
+        "pparams": { "minFeeRefScriptCostPerByte": 15, "note": "there is no ppRefScriptCostStride and no ppRefScriptCostMultiplier in the parameter set" },
+        "constants": { "stride": 25600, "multiplier": "6/5" }
+      },
+      "expect": {
+        "atSize25600": "floor(25600 * 15) = 384000 — the first tier is fully consumed and the recursion ends with n = 0",
+        "atSize25601": "384018 — the byte at offset 25600 is priced at 15 * 6/5 = 18"
+      },
+      "discriminates": "There is ONE governable knob, not three. An implementation that exposes stride and multiplier as protocol parameters will read them from a parameter update that can never occur, and — worse — a Java implementation that models the parameter set from the CDDL will find no field for them and may default them to zero, at which point tierRefScriptFee raises 'Size increment and multiplier must be positive'. The two boundary numbers are FEE-35's tier-boundary case."
+    },
+    {
+      "name": "no-reference-scripts-means-the-conway-fee-equals-the-babbage-fee",
+      "given": {
+        "era": "conway",
+        "tx": "a transaction with no reference inputs and whose spend inputs carry no reference scripts"
+      },
+      "expect": {
+        "refScriptsSize": 0,
+        "refScriptFee": 0,
+        "totalMinFee": "size * txFeePerByte + txFeeFixed + txscriptfee prices totExUnits — identical to the Babbage formula"
+      },
+      "discriminates": "The control. tierRefScriptFee at n = 0 returns `floor(0 + 0 * price)` = 0, not a minimum charge and not an error. An implementation that adds a flat base term whenever the era is Conway over-charges every ordinary transaction — which is the majority of the chain."
+    },
+    {
+      "name": "the-size-term-is-the-reduced-size-from-alonzo-on",
+      "given": {
+        "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+        "pparams": { "txFeePerByte": 44, "txFeeFixed": 155381 },
+        "tx": { "wireBytes": 501, "sizeForRules": 500 }
+      },
+      "expect": {
+        "sizeTerm": "500 * 44 = 22000",
+        "totalBeforeScriptAndRefTerms": 177381,
+        "wrongImplementation": "501 * 44 = 22044, i.e. 44 lovelace too much"
+      },
+      "discriminates": "The reference-script term is new, but the OLDEST term is still the easiest to get wrong: `tx ^. sizeTxF` omits the IsValid byte from Alonzo on (UTX-15), so a fee computed from the wire length is 44 lovelace high on mainnet parameters for every single transaction. That is a FeeTooSmallUTxO on nothing, or an over-payment on everything, depending on which side is computing."
+    }
+  ],
+  "status": "VERIFIED"
+}

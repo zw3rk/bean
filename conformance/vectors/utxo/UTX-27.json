@@ -1,0 +1,130 @@
+{
+  "id": "UTX-27",
+  "title": "On IsValid False in Babbage+, the collateral return becomes a new UTxO entry at index |outputs|",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["babbage", "conway", "dijkstra"],
+    "protocolVersions": [7, 8, 9, 10, 11, 12]
+  },
+  "behaviour": {
+    "feeTaken": "collAdaBalance = sum coin(collateral restricted to utxo) - coin(collateralReturn), added to utxosFees as a Coin",
+    "newUtxoEntry": "the collateral return output is inserted at TxIn (txIdTxBody txBody) (TxIx (length (txBody ^. outputsTxBodyL))) — the index immediately AFTER the last regular output",
+    "overflow": "if the output count does not fit a Word16, the index is TxIx maxBound; unreachable in practice",
+    "instantStake": "updated with the collateral return ADDED and the collateral inputs deleted",
+    "regularOutputsDiscarded": "the transaction's own outputs are not created, so the new entry's index refers to outputs that do not exist in the UTxO",
+    "source": "cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:489-502 and cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Collateral.hs:52-60"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/babbage/impl/testlib/Test/Cardano/Ledger/Babbage/Imp/UtxowSpec/Invalid.hs:114-149 (\"Inline datum with a failing script\", via submitPhase2Invalid_). Its helper impBabbageExpectTxSuccess at cardano-ledger/eras/babbage/impl/testlib/Test/Cardano/Ledger/Babbage/ImpTest.hs:110-121 DOES assert that the collateral return is present in the UTxO at collOuts, i.e. at the TxIx |outputs| placement.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-babbage-test --test-options='-m \"Inline datum with a failing script\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The index placement (case 1) is golden. The utxosFees DELTA is not — the helper checks membership, not the fee pot — so cases 2 and 3 are derived from Rules/Utxo.hs:489-502."
+  },
+  "cases": [
+    {
+      "name": "the-collateral-return-lands-at-index-equal-to-the-output-count",
+      "given": {
+        "era": "babbage",
+        "tx": {
+          "isValid": false,
+          "txId": "T",
+          "outputs": ["o0", "o1", "o2"],
+          "collateralInputs": ["c0"],
+          "collateralReturn": "SJust (TxOut addrAlice (Coin 6000000))",
+          "redeemers": "one, for a failing script"
+        },
+        "utxo": { "c0": "TxOut addrAlice (Coin 10000000), key-locked, ada-only" }
+      },
+      "expect": {
+        "newUtxoEntry": "TxIn T 3 -> TxOut addrAlice (Coin 6000000)",
+        "notCreated": ["TxIn T 0", "TxIn T 1", "TxIn T 2"],
+        "removed": ["c0"]
+      },
+      "discriminates": "Three off-by-one answers are all plausible: index 0 (the transaction produced only this one output, after all), index 4 (one past the last output, counting from 1), or 'the next free index in the UTxO'. Only |outputs| = 3 is right. The index is part of the TxIn, so a wrong index gives a UTxO entry no other node has under a key no other node has — and the entry is unspendable on the rest of the network."
+    },
+    {
+      "name": "the-fee-taken-is-net-of-the-return",
+      "given": {
+        "era": "babbage",
+        "tx": {
+          "isValid": false,
+          "fee": 1000000,
+          "collateralInputs": ["c0"],
+          "collateralReturn": "SJust (TxOut addrAlice (Coin 6000000))",
+          "redeemers": "one"
+        },
+        "utxo": { "c0": "TxOut addrAlice (Coin 10000000)" },
+        "utxosFeesBefore": 500000
+      },
+      "expect": {
+        "utxosFeesAfter": 4500000,
+        "delta": "+4000000 = 10000000 - 6000000"
+      },
+      "discriminates": "THE era-boundary case. Alonzo takes the GROSS collateral (UTX-26); Babbage takes the gross minus the return. An implementation that carries Alonzo's rule forward adds 10000000 to the fee pot AND creates the 6000000 return entry, inventing 6 ada. An implementation that takes the declared fee instead adds 1000000. Only 4000000 balances against the UTxO change.",
+      "groundTruth": "DERIVED — the ImpTest helper checks UTxO membership only."
+    },
+    {
+      "name": "no-collateral-return-degrades-to-the-alonzo-behaviour",
+      "given": {
+        "era": "babbage",
+        "tx": {
+          "isValid": false,
+          "outputs": ["o0", "o1"],
+          "collateralInputs": ["c0"],
+          "collateralReturn": "SNothing",
+          "redeemers": "one"
+        },
+        "utxo": { "c0": "TxOut addrAlice (Coin 10000000)" }
+      },
+      "expect": {
+        "utxosFeesDelta": 10000000,
+        "newUtxoEntries": "none — collOuts is empty for SNothing, so no entry is created at TxIn T 2"
+      },
+      "discriminates": "The control for case 1 and case 2 together: with no return, the index is never used and the full collateral is taken. An implementation that always creates an entry at TxIx |outputs| inserts a zero-value or null output there.",
+      "groundTruth": "DERIVED from `collOuts txBody = case collateralReturn of SNothing -> UTxO Map.empty; ...` at Collateral.hs:44-49."
+    },
+    {
+      "name": "the-collateral-return-enters-the-stake-distribution",
+      "given": {
+        "era": "babbage",
+        "tx": {
+          "isValid": false,
+          "outputs": ["o0"],
+          "collateralInputs": ["c0"],
+          "collateralReturn": "SJust (TxOut (Addr <net> (KeyHashObj pay) (StakeRefBase stakeCred)) (Coin 6000000))",
+          "redeemers": "one"
+        },
+        "utxo": { "c0": "TxOut (Addr <net> (KeyHashObj pay) (StakeRefBase otherCred)) (Coin 10000000)" }
+      },
+      "expect": {
+        "instantStake": "otherCred loses 10000000; stakeCred gains 6000000",
+        "note": "the update is `addInstantStake collouts . deleteInstantStake utxoDel`"
+      },
+      "discriminates": "The stake distribution must be updated in BOTH directions. An implementation that deletes the collateral inputs but forgets to add the return leaves 6 ada of stake unattributed, which changes the pool stake distribution, the leader schedule and the reward calculation — a divergence that only shows up two epochs later and is very hard to attribute back to a phase-2-invalid transaction.",
+      "groundTruth": "DERIVED from Rules/Utxo.hs:489-502."
+    },
+    {
+      "name": "a-valid-transaction-does-not-create-the-collateral-return-entry",
+      "given": {
+        "era": "babbage",
+        "tx": {
+          "isValid": true,
+          "outputs": ["o0", "o1", "o2"],
+          "collateralInputs": ["c0"],
+          "collateralReturn": "SJust (TxOut addrAlice (Coin 6000000))",
+          "redeemers": "one, for a script that SUCCEEDS"
+        }
+      },
+      "expect": {
+        "utxoAfter": "TxIn T 0, TxIn T 1, TxIn T 2 created; NO entry at TxIn T 3; c0 still present and unspent",
+        "utxosFeesDelta": "the declared fee"
+      },
+      "discriminates": "The control that pins the whole vector to the invalid path. The collateral return field is present and populated on a perfectly valid transaction — wallets set it unconditionally — and it must be ignored. An implementation that creates the entry whenever the field is present mints 6 ada on every successful script transaction."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The index placement is asserted by impBabbageExpectTxSuccess (ImpTest.hs:110-121) via the ImpTest at UtxowSpec/Invalid.hs:114-149. The utxosFees delta and the instant-stake update are not asserted anywhere; confirm by reading utxosFees and the instant stake out of the UTxOState before and after submitPhase2Invalid_ in that same test."
+}

@@ -1,0 +1,108 @@
+{
+  "id": "SCR-26",
+  "title": "Slot to POSIX time is truncate(seconds * 1000) on an exact rational, via epochInfoSlotToUTCTime",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
+  },
+  "formula": {
+    "expression": "slotToPOSIXTime ei sysStart s = POSIXTime (truncate (nominalDiffTimeToSeconds (utcTimeToPOSIXSeconds (epochInfoSlotToUTCTime ei sysStart s)) * 1000))",
+    "arithmetic": "NominalDiffTime is Fixed E12 (picoseconds), so the intermediate is an exact rational; the final step TRUNCATES TOWARD ZERO, it does not round.",
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/TxInfo.hs:164-168"
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": "Formula at TxInfo.hs:164-168. Mainnet Byron parameters read from cardano-node/configuration/cardano/mainnet-byron-genesis.json:14517,14534,14539 (startTime 1506203091, slotDuration 20000 ms, k 2160 so an epoch is 10k = 21600 slots).",
+    "command": "python3 -c \"from fractions import Fraction as F; print(int(F(40)*1000), int(F(7,10)*1000), 1506203091 + 4492800*20)\"",
+    "verifiedAt": "2026-09-03",
+    "note": "The two synthetic rows are exact rational arithmetic evaluated here. The mainnet row's ARITHMETIC (1506203091 + 4492800*20 = 1596059091) was checked here and the three genesis values were confirmed present at the cited lines."
+  },
+  "cases": [
+    {
+      "name": "one-second-slots",
+      "given": {
+        "systemStart": 0,
+        "epochSize": 100,
+        "slotLength": "1s",
+        "slot": 40
+      },
+      "expect": {
+        "posixTime": 40000
+      },
+      "discriminates": "The baseline every implementation gets right."
+    },
+    {
+      "name": "fractional-slot-length-truncates",
+      "given": {
+        "systemStart": 0,
+        "epochSize": 100,
+        "slotLength": "0.1s",
+        "slot": 7
+      },
+      "expect": {
+        "posixTime": 700,
+        "exactValue": "0.7s = 700ms exactly"
+      },
+      "discriminates": "Slot lengths are not always whole seconds, and the intermediate is a picosecond Fixed value, not a double. `(long)(0.1 * 7 * 1000)` in double arithmetic gives 700 here but the general pattern loses precision; the rule is exact rational then truncate."
+    },
+    {
+      "name": "truncate-toward-zero-not-round",
+      "given": {
+        "note": "a slot whose exact millisecond value has a fractional part, e.g. slotLength 1/3 s"
+      },
+      "expect": {
+        "rule": "truncate (toward zero)",
+        "notRule": "round-half-even or round-half-up"
+      },
+      "discriminates": "Math.round instead of truncate. Off by one millisecond on any slot length that is not a whole number of milliseconds, which shifts every time-locked script by a millisecond at the boundary."
+    },
+    {
+      "name": "slot-lengths-differ-per-era-so-the-sum-is-per-era",
+      "given": {
+        "chain": "Byron slots are 20s, Shelley slots are 1s",
+        "mainnet": {
+          "systemStart": 1506203091,
+          "byronSlotDurationMs": 20000,
+          "byronEpochSlots": 21600,
+          "shelleyStartSlot": 4492800
+        }
+      },
+      "expect": {
+        "shelleyStartPosixTime": 1596059091000,
+        "arithmetic": "1506203091 + 4492800 * 20 = 1596059091 seconds",
+        "caveat": "the Shelley start slot 4492800 (equivalently, a 208-epoch Byron period) is CHAIN HISTORY and appears in neither cardano-ledger nor cardano-node. Take it from a chain source before relying on this row."
+      },
+      "discriminates": "`systemStart + slot * slotLength` with a single slot length. That is wrong for any mainnet slot after the Shelley hard fork, by 208 epochs' worth of the 20s/1s difference. The per-era summation is what EpochInfo does. Flagged honestly: only the arithmetic and the three genesis values are verified here, not the 4492800."
+    },
+    {
+      "name": "past-the-forecast-horizon-is-a-translation-failure",
+      "given": {
+        "slot": "beyond the supplied EpochInfo's horizon"
+      },
+      "expect": {
+        "result": "Left, surfaced as TimeTranslationPastHorizon Text",
+        "alonzoContextErrorTag": 7,
+        "seeAlso": "SCR-57 — the phase-1 guard uses a DIFFERENT, extended EpochInfo"
+      },
+      "discriminates": "Extrapolating past the horizon instead of failing. That silently invents a time for a slot whose era parameters are not yet known, and the two nodes disagree."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Cases 1 and 2 ARE exact: 40 s -> 40000 ms and 7 slots of 0.1 s -> 700 ms were evaluated here with exact rationals, and the mainnet arithmetic 1506203091 + 4492800*20 = 1596059091 was checked, as were the three mainnet-byron-genesis values it uses. Two things are NOT confirmed and hold the whole vector back: the Shelley start slot 4492800 is chain history and appears in neither repository (take it from a chain source), and the truncate-versus-round rule and the past-horizon failure are read off TxInfo.hs:164-168 rather than executed. Confirm with `slotToPOSIXTime (fixedEpochInfo (EpochSize 100) (mkSlotLength 0.1)) (SystemStart …) (SlotNo 7)` in a cardano-ledger repl, and against eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/TxInfoSpec.hs:95-99."
+}

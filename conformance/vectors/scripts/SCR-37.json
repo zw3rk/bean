@@ -1,0 +1,94 @@
+{
+  "id": "SCR-37",
+  "title": "The set of allowed supplemental datums widened in Babbage to include reference inputs and the collateral-return output",
+  "domain": "scripts",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "ERA-GATED: Alonzo's rule is own outputs only; Babbage and Conway add the collateral return output and the outputs resolved by the reference inputs."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/UTxO.hs:220-226 (getAlonzoSupplementalDataHashes — outputsTxBodyL only) versus eras/babbage/impl/src/Cardano/Ledger/Babbage/UTxO.hs:79-90 (getBabbageSupplementalDataHashes — allSizedOutputsTxBodyF plus Map.restrictKeys utxo referenceInputs). allSizedOutputsTxBodyF includes the collateral return: eras/babbage/impl/src/Cardano/Ledger/Babbage/TxBody.hs:244-248.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The two functions were read side by side; not executed. Confirm by running the Babbage and Alonzo UTXOW rules over the transaction below.",
+  "cases": [
+    {
+      "name": "a-datum-for-a-reference-input-is-allowed-in-babbage",
+      "given": {
+        "era": "babbage",
+        "referenceInputs": [
+          "r"
+        ],
+        "utxo[r]": "carries DatumHash h",
+        "txdats": {
+          "h": "d"
+        },
+        "scriptInputs": "none requiring h"
+      },
+      "expect": {
+        "verdict": "accepted"
+      },
+      "discriminates": "Keeping the Alonzo rule in Babbage. Supplying the datum for a reference input is the standard way to satisfy a reference script that expects a hashed datum, so the Alonzo rule rejects a widely used pattern with NotAllowedSupplementalDatums {h} {}."
+    },
+    {
+      "name": "the-same-transaction-under-alonzo-semantics",
+      "given": {
+        "era": "alonzo",
+        "equivalentShape": "a datum whose hash appears on no output of this transaction"
+      },
+      "expect": {
+        "verdict": "NotAllowedSupplementalDatums {h} {}"
+      },
+      "discriminates": "The other side of the era gate: an implementation that ports the Babbage rule backwards accepts an Alonzo transaction the reference node rejected."
+    },
+    {
+      "name": "the-collateral-return-output-counts",
+      "given": {
+        "era": "babbage",
+        "collateralReturn": "an output carrying DatumHash h",
+        "txdats": {
+          "h": "d"
+        },
+        "ordinaryOutputs": "none carrying h"
+      },
+      "expect": {
+        "verdict": "accepted",
+        "mechanism": "allSizedOutputsTxBodyF includes the collateral return"
+      },
+      "discriminates": "Using outputsTxBodyL in Babbage instead of allSizedOutputsTxBodyF. The two differ by exactly the collateral return, which is easy to miss because it is not part of the ordinary output list anywhere else."
+    },
+    {
+      "name": "a-datum-for-nothing-is-still-rejected",
+      "given": {
+        "era": "babbage",
+        "txdats": {
+          "h": "d"
+        },
+        "h": "appears on no output, no collateral return and no reference input"
+      },
+      "expect": {
+        "verdict": "NotAllowedSupplementalDatums {h} {}"
+      },
+      "discriminates": "The control: the rule was widened, not removed. An implementation that stopped checking accepts arbitrary datum padding, which inflates the script integrity preimage (SCR-04) with attacker-chosen bytes."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

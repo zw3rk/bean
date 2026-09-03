@@ -8,10 +8,78 @@ one file just outside the `Storage/` tree (`Peras/Weight.hs`, `MiniProtocol/.../
 `Util/CBOR.hs`, `Util/Versioned.hs`) because the Storage code directly imports and depends on it in
 a way that changes on-disk/observable behaviour; each such case is flagged explicitly.
 
+## Review status (read this first)
+
+Every finding below carries a `**Verified**` bullet recording the outcome of the adversarial
+review of 2026-09-03 (`conformance/reviews/review-11-storage.md`), which re-derived every
+claim from the source at `ouroboros-consensus` `0ce94ef21` and `cardano-node` master
+`a38eac60b`: **40 findings reviewed — 29 CONFIRMED, 10 CORRECTED (STO-04, 11, 12, 13, 23,
+24, 27, 31, 35, 40), 1 REFUTED (STO-39's headline claim)** — plus four new findings
+(STO-41 … STO-44) added from its gap analysis.
+
+Two pieces of context the original pass got wrong, which matter throughout:
+
+- The checkout is **136 commits past** the `release-ouroboros-consensus-4.0.0.0` tag
+  (`710fc31ca`, 2026-07-30). The `version: 4.0.0.0` line in `ouroboros-consensus.cabal` is
+  the *last released* number, not evidence that HEAD equals that release, and
+  `cardano-node/cardano-node.cabal:179` pins `ouroboros-consensus ^>= 4.1` — cardano-node
+  master already targets a newer consensus than this checkout. This is load-bearing for
+  STO-27, and any statement of the form "this checkout is 4.0.0.0, therefore release X
+  behaves like this" is unsound.
+- The on-disk specifications under `ouroboros-consensus-cardano/cddl/disk/**` (two Kaitai
+  `.ksy` files, four `.cddl` files) exist and were not used by the original pass. They are
+  now cited on the findings they pin; see the next section.
+
+### What `Compatibility class` means here
+
+The review re-audited every `Compatibility class` bullet against one rule and found **18
+wrong**. The rule, stated once here so it is not re-litigated per finding:
+
+| Class | Test |
+|---|---|
+| BYTE-FORMAT | Bytes, or file/directory names, on disk that a second implementation must read or write to interoperate. |
+| OBSERVABLE-BEHAVIOUR | **Visible from outside the process**: to peers over the node-to-node/node-to-client protocols, to Mithril, or to any consumer of the database directory. |
+| INTERNAL | A local policy a second implementation is free to change. |
+
+Decisively: **visible in a trace, in disk usage, or through the in-process ChainDB API is
+NOT observable** under this rule. The asymmetry is worth stating, because both errors cost:
+a finding wrongly marked OBSERVABLE-BEHAVIOUR invites a reimplementer to spend effort
+reproducing an arbitrary local choice, while one wrongly marked INTERNAL invites a database
+no other tool can read.
+
+Applied here: sixteen findings (STO-06, 07, 08, 09, 17, 18, 19, 20, 21, 22, 26, 29, 32, 33,
+34, 38) were demoted to INTERNAL, and STO-30's retention rule with them; STO-24 and STO-39
+were split, each having been right for one half and wrong for the other; and STO-04 and
+STO-11 were narrowed from "BYTE-FORMAT and OBSERVABLE-BEHAVIOUR" to BYTE-FORMAT alone.
+
+## Findings pinned by a committed specification
+
+`ouroboros-consensus-cardano/cddl/` carries in-tree specifications of the on-disk formats.
+Where one covers a finding, the claim is **specified**, not merely derived from the Haskell,
+and the finding carries a `**Specified by**` bullet. There is no checked-in binary fixture
+for any storage format anywhere in the tree; these files are the only in-tree ground truth.
+
+| Specification | Pins |
+|---|---|
+| `cddl/disk/immutable/primary.ksy` | STO-02 — version byte `valid: 0x01`, `u4` big-endian offsets, `repeat: eos`. Does **not** pin the "repeated offset means empty" rule (STO-10) or the offset count; those stay derived. |
+| `cddl/disk/immutable/secondary.ksy` | STO-03 (field order and widths), STO-05 (`crc` is a `u4` inside the entry), STO-13 (`header_hash size: 32`), STO-14 (`header_offset`/`header_size` are `u2`). It also confirms there is no EBB flag byte — see STO-12. |
+| `cddl/disk/immutable/chunkFile.cddl` with `cddl/node-to-node/blockfetch/block.cddl` | STO-05 and STO-16 (`chunkFile = bytes .cborseq block.cardanoBlock` — no framing at all), STO-39 (the on-disk era tag: `byron.block / [2, shelley.block] / … / [8, dijkstra.block]`). |
+| `cddl/disk/volatile/blocksDatFile.cddl` | STO-16 — the same rule as the chunk file, by specification rather than by inference. |
+| `cddl/disk/ledger/stateFile.cddl` | STO-24 — and *only* the version-1 envelope `[1, extLedgerState]`; the legacy 3-tuple is absent from the specification. |
+| `cddl/base.cddl` (`withOrigin<v> = [] / [v]`, `maybe<x> = [] / [x]`) | STO-40 — resolves the previously UNVERIFIED `encodeMaybe` shape. |
+| `cddl/disk/ledger/ledgerstate.cddl`, `cddl/disk/ledger/headerstate.cddl` | STO-40 — the *live* uses of `withOrigin` in the current `state` file. |
+| `cddl/node-to-node/chainsync/header.cddl` | STO-39, negatively: it shows the `[idx, …]` / `#6.24(…)` shapes are the ChainSync **wire** format, not any disk format. |
+
+Not covered by any in-tree specification, and therefore still resting on the Haskell alone:
+the `meta` JSON (STO-31), the `tables` file (STO-44), the snapshot directory-name grammar
+(STO-43), the primary-index offset-count rule (STO-02/STO-10), the index and chunk file
+naming (STO-01/STO-15), and the ChainDB root marker files (STO-41).
+
 ---
 
 ### STO-01: Chunk/index file naming is a 5-digit zero-padded decimal, unbounded above 99999
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Compatibility class**: BYTE-FORMAT (must match on disk — a reimplementation must produce/read the same directory listing)
 - **Applies to**: all node versions (format stable since the ImmutableDB rewrite)
 - **Behaviour**: For chunk number `n`, the three files are named `<n zero-padded to 5 digits>.chunk`, `.primary`, `.secondary`, e.g. `00000.chunk`, `00008.secondary`. Padding uses `Data.Text.justifyRight 5 '0'`, which only pads up to width 5 — chunk numbers ≥ 100000 simply produce a longer (unpadded-beyond-5) string, they are not truncated or renumbered.
@@ -31,7 +99,9 @@ a way that changes on-disk/observable behaviour; each such case is flagged expli
 
 ### STO-02: Primary index (`.primary`) file format: 1-byte version + `Word32BE` offsets, first offset always 0
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Compatibility class**: BYTE-FORMAT
+- **Specified by**: `ouroboros-consensus/ouroboros-consensus-cardano/cddl/disk/immutable/primary.ksy` — `current_version: u1, valid: 0x01` then `secondary_offsets: u4, repeat: eos`, `endian: be`. The specification does **not** pin the "repeated offset means empty slot" rule (STO-10) or the number of offsets; both remain derived from the Haskell.
 - **Applies to**: all node versions (`currentVersionNumber = 1`, unchanged since introduction)
 - **Behaviour**: The file is `Word8` version number (`1`) followed by a flat sequence of `Word32` big-endian `SecondaryOffset` values, one per relative slot plus one extra leading `0`. Entry `i` and `i+1` bracket the byte range of the secondary-index entry for relative slot `i-1`; equal consecutive offsets mean "empty slot". The very first offset in the file is always `0` (smart constructor `mk` rejects any other value).
 - **Naive-implementation trap**: Treating this as one offset per *filled* slot (sparse) rather than one entry per slot *including* empty ones (dense, with repeated offsets marking gaps) — the file must have exactly `numSlots + 1` `Word32` entries after the version byte, backfilled for every unwritten slot in between (see STO-10).

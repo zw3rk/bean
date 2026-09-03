@@ -1,0 +1,90 @@
+{
+  "id": "SCR-46",
+  "title": "IsValid semantics — a tag that disagrees with evaluation is a phase-1 failure, and Alonzo silently skips evaluation on translation errors",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "The tag-mismatch half applies from Alonzo. The 'Alonzo skips on translation error' half applies to Alonzo only and has NO reachable transaction-level vector."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxos.hs:175-190 (scriptsTransition filters isNotBadTranslation, then mapM_ over a Left does nothing) versus eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxos.hs:139-155 (expectScriptsToPass, ?!:) and :179-184 (the comment stating the PPUP rule runs BEFORE script evaluation in Babbage). Golden failure shapes: eras/alonzo/test-suite/golden/{IsValid,TagMismatchDescription,FailureDescription}.json.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "Read at the cited lines; not executed. The tag-mismatch half is directly testable and should be confirmed by running the Babbage UTXOS rule over both tag/outcome combinations. The Alonzo-skip half has no reachable transaction-level vector — both AlonzoContextError constructors are pre-empted in phase 1 (TranslationLogicMissingInput by BadInputsUTxO, TimeTranslationPastHorizon by OutsideValidityIntervalUTxO / OutsideForecast, Alonzo/Rules/Utxo.hs:379-398) — so it must be asserted structurally instead.",
+  "cases": [
+    {
+      "name": "tagged-valid-but-the-script-fails",
+      "given": {
+        "era": "babbage",
+        "isValid": "Phase2Valid",
+        "scriptOutcome": "returns false"
+      },
+      "expect": {
+        "verdict": "ValidationTagMismatch (IsValid True) (FailedUnexpectedly …)",
+        "phase": 1,
+        "collateral": "NOT taken",
+        "transaction": "rejected"
+      },
+      "discriminates": "Treating a tag mismatch as a phase-2 failure and taking collateral. It is an ordinary predicate failure: the transaction is rejected outright and the collateral inputs stay in the UTxO. That is a different UTxO set from the phase-2 outcome."
+    },
+    {
+      "name": "tagged-invalid-but-the-script-passes",
+      "given": {
+        "era": "babbage",
+        "isValid": "Phase2Invalid",
+        "scriptOutcome": "returns true"
+      },
+      "expect": {
+        "verdict": "ValidationTagMismatch (IsValid False) PassedUnexpectedly",
+        "phase": 1,
+        "collateral": "NOT taken"
+      },
+      "discriminates": "The other direction. An implementation that trusts the tag and skips evaluation when it says invalid never notices, and applies the phase-2 collateral outcome to a transaction that should have been rejected."
+    },
+    {
+      "name": "alonzo-never-produces-a-badtranslation-collect-error",
+      "given": {
+        "era": "alonzo"
+      },
+      "expect": {
+        "assertion": "no Alonzo case exists in which the CollectErrors list contains a BadTranslation — scriptsTransition filters them out, because the constructor did not exist in Alonzo",
+        "andThen": "mapM_ over the resulting Left does nothing, so the scripts are NOT run and no tag-mismatch failure is raised",
+        "babbageContrast": "the same input in Babbage/Conway becomes CollectErrors and fails the transaction"
+      },
+      "discriminates": "Raising CollectErrors for a translation failure in Alonzo. Structural assertion rather than a transaction, because every input that could trigger it is pre-empted by a phase-1 check — which is also why this half is only COSMETIC in practice."
+    },
+    {
+      "name": "babbage-runs-the-ppup-rule-before-script-evaluation",
+      "given": {
+        "eras": [
+          "alonzo",
+          "babbage"
+        ]
+      },
+      "expect": {
+        "alonzo": "scripts first",
+        "babbage": "PPUP first — deliberate, per the in-source comment"
+      },
+      "discriminates": "The rule ORDER decides which failure is reported when a transaction has both a bad pparams update and a failing script. Observable to a client even though the transaction is rejected either way."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

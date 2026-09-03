@@ -1,0 +1,90 @@
+{
+  "id": "SCR-22",
+  "title": "PlutusV3 in Conway: certificate deposits are omitted during the bootstrap phase (pvMajor == 9 exactly)",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": [
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      9,
+      10,
+      11
+    ],
+    "languages": [
+      "PlutusV3"
+    ],
+    "note": "The gate is an EQUALITY on the protocol major version: hardforkConwayBootstrapPhase pv = pvMajor pv == natVersion @9. Not <=, not <."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxInfo.hs:581-600 (the conditional translation and its comment) and eras/conway/impl/src/Cardano/Ledger/Conway/Era.hs:257-258 (hardforkConwayBootstrapPhase). Committed test pinning both sides: eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/TxInfoSpec.hs:43-59.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The code gate and the committed test that pins both sides of it were read; not executed here. Confirm by running TxInfoSpec.hs:43-59, which asserts exactly these two outcomes. Note the catalogue flags the surrounding claim 'this bug was exercised on mainnet and can never be removed' as UNVERIFIED — it rests on the source comment alone and mainnet history is not checkable from either repository. The CODE behaviour below does not depend on that claim.",
+  "cases": [
+    {
+      "name": "pv9-omits-the-deposit",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 9,
+        "language": "PlutusV3",
+        "certificate": "RegDepositTxCert cred (Coin 2000000)"
+      },
+      "expect": {
+        "translatedTo": "TxCertRegStaking cred Nothing"
+      },
+      "discriminates": "Omitting the special case entirely, which gives Just (Lovelace 2000000) and changes what every PV9 V3 governance script saw. PV9 Conway history depends on the buggy value."
+    },
+    {
+      "name": "pv10-includes-the-deposit",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "language": "PlutusV3",
+        "certificate": "RegDepositTxCert cred (Coin 2000000)"
+      },
+      "expect": {
+        "translatedTo": "TxCertRegStaking cred (Just (Lovelace 2000000))"
+      },
+      "discriminates": "The other side of the gate. An implementation that applies the bootstrap behaviour for all of Conway keeps dropping deposits after PV10 and diverges on current history."
+    },
+    {
+      "name": "the-gate-is-equality-not-less-than",
+      "given": {
+        "predicate": "hardforkConwayBootstrapPhase pv = pvMajor pv == 9"
+      },
+      "expect": {
+        "pv8": false,
+        "pv9": true,
+        "pv10": false,
+        "pv11": false
+      },
+      "discriminates": "`pv < 10` is arithmetically equivalent inside Conway and wrong the moment a PV8 value reaches the function — which it can, since ProtVer is just a number. Recorded because the two spellings are indistinguishable on every reachable input, so only reading the predicate itself separates them."
+    },
+    {
+      "name": "deposit-less-patterns-always-give-Nothing",
+      "given": {
+        "certificates": [
+          "RegTxCert cred",
+          "UnRegTxCert cred"
+        ],
+        "protocolVersions": [
+          9,
+          10,
+          11
+        ]
+      },
+      "expect": {
+        "translatedTo": "TxCertRegStaking cred Nothing / TxCertUnRegStaking cred Nothing",
+        "atEveryVersion": true
+      },
+      "discriminates": "The control: only the *Deposit* variants are version-sensitive. An implementation that gates on the certificate kind rather than on the presence of a deposit field gets these wrong at PV10+."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

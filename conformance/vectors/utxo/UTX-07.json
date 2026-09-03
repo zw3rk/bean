@@ -1,0 +1,90 @@
+{
+  "id": "UTX-07",
+  "title": "Shelley ttl is inclusive — ttl == currentSlot is valid (and the source comment is misleading)",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["shelley"],
+    "protocolVersions": [2],
+    "note": "Replaced by ValidityInterval from Allegra, which uses the OPPOSITE convention on its upper bound (UTX-08, UTX-72)."
+  },
+  "behaviour": {
+    "predicate": "failureUnless (ttl >= slot) (ExpiredUTxO (Mismatch {mismatchSupplied = ttl, mismatchExpected = slot}))",
+    "misleadingComment": "the haddock immediately above reads 'The ttl field marks the top of an open interval, so it must be strictly less than the slot, so fail if it is (>=)' — which describes the opposite of the code it documents",
+    "consequence": "a transaction with ttl = s is still valid IN slot s and first becomes invalid in slot s+1",
+    "source": "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:417-430"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:449 — `UtxowFailure (UtxoFailure (ExpiredUTxO $ Mismatch (SlotNo {unSlotNo = 0}) (SlotNo {unSlotNo = 1})))`, i.e. ttl 0 at slot 1 is expired.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-shelley-test --test-options='-m \"Expired\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The golden covers only the FAILING side, and only at a one-slot gap. It confirms the Mismatch orientation (supplied = ttl, expected = the current slot) and that ttl < slot fails. The ACCEPT at ttl == slot — the whole point of this finding — is asserted by no test."
+  },
+  "cases": [
+    {
+      "name": "ttl-equal-to-the-current-slot-is-valid",
+      "given": {
+        "era": "shelley",
+        "protocolVersion": 2,
+        "tx": { "ttl": 1000 },
+        "currentSlot": 1000
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "THE case, and it has no Haskell test. Two independent sources push an implementation to the wrong answer: the haddock directly above the code says the bound is exclusive, and Allegra's invalidHereafter — the field that replaces ttl — genuinely IS exclusive. An implementation written from either rejects this transaction, and every Shelley-era block containing a transaction submitted in its last valid slot then fails to replay."
+    },
+    {
+      "name": "ttl-one-below-the-current-slot-is-expired",
+      "given": {
+        "era": "shelley",
+        "protocolVersion": 2,
+        "tx": { "ttl": 1000 },
+        "currentSlot": 1001
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "ExpiredUTxO",
+        "value": "ExpiredUTxO (Mismatch {mismatchSupplied = SlotNo 1000, mismatchExpected = SlotNo 1001})"
+      },
+      "discriminates": "Pairs with case 1 to pin the boundary at exactly one slot, and pins the Mismatch orientation: SUPPLIED is the transaction's ttl and EXPECTED is the current slot — which reads oddly, because the current slot is not something anyone 'expected'. An implementation that fills them the natural way round produces a decodable but wrong ApplyTxError."
+    },
+    {
+      "name": "ttl-far-in-the-future-is-valid",
+      "given": {
+        "era": "shelley",
+        "protocolVersion": 2,
+        "tx": { "ttl": 18446744073709551615 },
+        "currentSlot": 1000
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "There is no forecast horizon on the Shelley ttl — OutsideForecast does not exist until Alonzo and applies only to transactions with redeemers (UTX-24, UTX-76). An implementation that bounds the ttl by a stability window or an epoch horizon rejects a transaction the Shelley ledger accepts."
+    },
+    {
+      "name": "ttl-zero-at-slot-zero-is-valid",
+      "given": {
+        "era": "shelley",
+        "protocolVersion": 2,
+        "tx": { "ttl": 0 },
+        "currentSlot": 0
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "The same boundary at the origin, where an implementation using unsigned arithmetic to compute `slot - ttl` and testing the result is most likely to go wrong. It is also the exact complement of the committed golden, which asserts ttl 0 at slot 1 FAILS: the two together fix the boundary from both sides at the smallest possible numbers."
+    },
+    {
+      "name": "the-field-is-mandatory-in-shelley",
+      "given": {
+        "era": "shelley",
+        "protocolVersion": 2,
+        "tx": "a body with no ttl field"
+      },
+      "expect": {
+        "verdict": "decode error",
+        "note": "ttl is a required field of the Shelley TxBody, not a StrictMaybe — an absent ttl is a CBOR-level failure, not an unbounded transaction"
+      },
+      "discriminates": "The Allegra successor's bounds are optional and SNothing means unbounded (UTX-08). An implementation that models Shelley's ttl as the same optional type accepts a body the Shelley decoder rejects, and treats a missing bound as infinity where Shelley has no such concept."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The failing side is pinned by UnitTests.hs:449. The accepting side at ttl == slot, which is the finding, is asserted by no test. Confirm by applying the Shelley UTXO rule with a ttl-1000 transaction at slots 999, 1000 and 1001 in GHCi and recording the three verdicts; the middle one is the whole vector."
+}

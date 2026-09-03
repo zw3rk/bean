@@ -1,0 +1,112 @@
+{
+  "id": "SCR-23",
+  "title": "PlutusV3 in Conway rejects a reference input that is also a spending input — but only from PV11, and the check moves phase",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      9,
+      10,
+      11
+    ],
+    "note": "Two rules that never overlap. The Babbage UTXO-level disjointness check (BabbageNonDisjointRefInputs) is active exactly for pvMajor > 8 && pvMajor < 11, i.e. PV9 and PV10. The V3 context-level check runs from pvMajor >= 11. At PV11 the phase-1 check is OFF."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxInfo.hs:521 (when (pvMajor ltiProtVer >= natVersion @11) $ checkReferenceInputsNotDisjointFromInputs txBody) and eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:222-228 (disjointRefInputs, the two-sided version guard). Corroborating imp test: eras/babbage/impl/testlib/Test/Cardano/Ledger/Babbage/Imp/UtxosSpec.hs:146.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "Both guards were read at the cited lines; not executed. Confirm with the three transactions below through the Conway UTXO/UTXOS rules at PV10 and PV11.",
+  "cases": [
+    {
+      "name": "pv10-fails-in-phase-1",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "inputs": [
+          "i"
+        ],
+        "referenceInputs": [
+          "i"
+        ]
+      },
+      "expect": {
+        "verdict": "BabbageNonDisjointRefInputs [i]",
+        "phase": 1,
+        "collateral": "NOT taken"
+      },
+      "discriminates": "A phase-1 rejection takes no collateral. Getting the phase wrong changes the UTxO outcome even when the accept/reject verdict is the same."
+    },
+    {
+      "name": "pv11-with-a-v3-script-fails-in-phase-2",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 11,
+        "inputs": [
+          "i"
+        ],
+        "referenceInputs": [
+          "i"
+        ],
+        "scripts": [
+          "PlutusV3"
+        ]
+      },
+      "expect": {
+        "verdict": "CollectErrors [BadTranslation (ReferenceInputsNotDisjointFromInputs (i :| []))]",
+        "tag": 15,
+        "phase": 2,
+        "collateral": "FORFEITED",
+        "ordering": "the check runs AFTER both input lists have been translated, so a missing-UTxO error (TranslationLogicMissingInput) wins over it"
+      },
+      "discriminates": "The sharpest case: at PV11 the same transaction that failed phase 1 at PV10 now fails phase 2, and collateral is taken. A single uniform 'inputs and reference inputs must be disjoint' rule gives the right verdict and the wrong UTxO at one of the two versions."
+    },
+    {
+      "name": "pv11-without-a-v3-script-is-accepted",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 11,
+        "inputs": [
+          "i"
+        ],
+        "referenceInputs": [
+          "i"
+        ],
+        "scripts": []
+      },
+      "expect": {
+        "verdict": "accepted"
+      },
+      "discriminates": "The decisive control. At PV11 the phase-1 check is switched off, so overlap is legal for a transaction with no PlutusV3 context to build. An implementation that keeps the Babbage check active at PV11 rejects a valid transaction; one that never had it accepts the PV10 case."
+    },
+    {
+      "name": "at-pv9-and-pv10-the-v3-context-tolerates-overlap",
+      "given": {
+        "era": "conway",
+        "protocolVersions": [
+          9,
+          10
+        ],
+        "language": "PlutusV3",
+        "inputs": [
+          "i"
+        ],
+        "referenceInputs": [
+          "i"
+        ]
+      },
+      "expect": {
+        "contextTranslation": "succeeds — the check is guarded by pvMajor >= 11",
+        "note": "the transaction is still rejected, but in phase 1"
+      },
+      "discriminates": "Applying the context check at every Conway version turns the PV9/PV10 phase-1 rejection into a phase-2 one, forfeiting collateral that the reference node does not take."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

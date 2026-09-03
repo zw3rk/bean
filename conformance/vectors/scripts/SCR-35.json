@@ -1,0 +1,94 @@
+{
+  "id": "SCR-35",
+  "title": "PlutusPurpose CBOR group tags are fixed and shared between the redeemer key and the failure encodings",
+  "domain": "scripts",
+  "severity": "INTEROP",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "Tags 0-3 are shared by Alonzo and Conway; Conway adds 4 Voting and 5 Proposing. The redeemer map key form is PV9+; the pre-PV9 list form splices the same group into a 4-element array."
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Scripts.hs:388-396 (listLen _ = 2; encCBORGroup with encodeWord8 0..3) and eras/conway/impl/src/Cardano/Ledger/Conway/Scripts.hs:236-240, :273-282. ExUnits pair: libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/ExUnits.hs:205-206.",
+    "command": "python3 conformance/tools/cbor_inspect.py --hex a182010282d87980821903e81907d0 --depth 4",
+    "verifiedAt": "2026-09-03",
+    "note": "The byte string was assembled from the group encoder and checked here with the structural inspector: a definite map of 1 whose key is a 2-element array [1, 2] and whose value is a 2-element array of (Data, [mem, steps])."
+  },
+  "cases": [
+    {
+      "name": "a-minting-redeemer-at-index-2",
+      "given": {
+        "protocolVersion": 9,
+        "purpose": "Minting (AsIx 2)",
+        "data": "d87980",
+        "exUnits": {
+          "mem": 1000,
+          "steps": 2000
+        }
+      },
+      "expect": {
+        "cbor": "a182010282d87980821903e81907d0",
+        "decomposed": "a1 | 82 01 02 (key: the 2-element CBORGroup [tag 1 = Minting, index 2]) | 82 d87980 82 1903e8 1907d0 (value: (Data, ExUnits))",
+        "keyIsAnArrayNotAnInt": true
+      },
+      "discriminates": "Encoding the purpose as a bare integer key — `a1 01 …` — which is what a reader who sees 'the redeemer map is keyed by purpose' would write. The key is a 2-element array because listLen is 2 for AsIx."
+    },
+    {
+      "name": "tag-table",
+      "given": {
+        "eras": [
+          "alonzo",
+          "babbage",
+          "conway"
+        ]
+      },
+      "expect": {
+        "alonzo": {
+          "Spending": 0,
+          "Minting": 1,
+          "Certifying": 2,
+          "Withdrawing": 3
+        },
+        "conway": {
+          "Spending": 0,
+          "Minting": 1,
+          "Certifying": 2,
+          "Withdrawing": 3,
+          "Voting": 4,
+          "Proposing": 5
+        },
+        "sharedWith": "the PlutusPurpose payloads inside ExtraRedeemers / MissingRedeemers failures"
+      },
+      "discriminates": "The tags coincide for 0-3, so a wrong table only bites on Voting and Proposing — a Conway governance transaction. Sharing the encoder between the redeemer key and the failure payload is the ledger's own arrangement, so an implementation with two tables can diverge on one of them silently."
+    },
+    {
+      "name": "the-pre-pv9-list-form-splices-the-same-group",
+      "given": {
+        "protocolVersion": 8,
+        "entry": "Spending (AsIx 0), data d87980, exUnits [1000, 2000]"
+      },
+      "expect": {
+        "cbor": "840000d87980821903e81907d0",
+        "shape": "a 4-element array: the 2-element group followed by data and exUnits",
+        "consistentWith": "listLen _ = 2, so the record length is listLen + 2 = 4"
+      },
+      "discriminates": "Encoding the pre-PV9 form as [[tag, index], data, exUnits] — a 3-element array with a nested key. The group is SPLICED, giving 4 elements. Both forms are plausible from the CDDL."
+    }
+  ],
+  "status": "VERIFIED"
+}

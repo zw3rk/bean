@@ -89,6 +89,19 @@ cd ../cardano-ledger && nix develop -c cabal repl cardano-ledger-shelley
 | `VERIFIED` | expected values confirmed by golden file or by running the Haskell |
 | `IMPLEMENTED` | a Bean test executes this vector |
 
+**The bar for `VERIFIED` is every `expect` in the file, not most of them.** A
+vector qualifies only when every value a runner would compare is either a byte
+string, digest or constant reproduced locally, or copied from a committed
+golden. The moment one case's `expect` is a ledger-rule verdict — accept or
+reject, decode fails, a state transition — the whole vector is
+`GROUND_TRUTH_PENDING`, however well confirmed its other cases are. Its
+`statusNote` should then name in its first sentence which values *are*
+confirmed, so the pending marker does not hide the work already done.
+
+This is stricter than it first looks, and deliberately so. A vector that is
+nine-tenths verified and labelled `VERIFIED` teaches a reader to trust the tenth
+part, which is exactly the part nobody checked.
+
 `conformance/tools/build_manifest.py` reads the status back out of each vector
 file, so `MANIFEST.json` always reflects what is actually on disk.
 

@@ -1,0 +1,73 @@
+{
+  "id": "SCR-38",
+  "title": "The datum handed to a spending script prefers the inline datum over a witness datum",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": [
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "Alonzo has no inline datums, so the witness lookup by hash is the only path there."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/UTxO.hs:96-105 (getBabbageSpendingDatum = strictMaybeToMaybe (txOut ^. dataTxOutL) <|> txOutDataFromWits). Argument shape: eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/TxInfo.hs:220-225 (LegacyPlutusArgs3 versus LegacyPlutusArgs2).",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The <|> and the two argument constructors were read at the cited lines; not executed. Confirm by evaluating a Babbage V2 spending script on an output that has both an inline datum and a witness datum, and asserting which value the script received.",
+  "cases": [
+    {
+      "name": "inline-wins-over-a-witness-datum",
+      "given": {
+        "era": "babbage",
+        "language": "PlutusV2",
+        "output": {
+          "inlineDatum": "d87980",
+          "dataHash": "also present, resolving to a DIFFERENT witness datum"
+        }
+      },
+      "expect": {
+        "datumPassedToTheScript": "d87980 — the inline one"
+      },
+      "discriminates": "Always looking the datum up by hash. `<|>` on Maybe takes the LEFT alternative, and the inline datum is the left one. An output cannot normally carry both, but the lookup order still decides which field an implementation consults first — and consulting the hash first means an output with only an inline datum resolves to Nothing."
+    },
+    {
+      "name": "no-datum-at-all-changes-the-argument-count-for-v1-v2",
+      "given": {
+        "language": "PlutusV2",
+        "output": "NoDatum",
+        "note": "reachable only if the input is not a spending Plutus script per SCR-36, or for a non-spending purpose"
+      },
+      "expect": {
+        "arguments": "LegacyPlutusArgs2 redeemer ctx — TWO arguments, not three with a unit placeholder"
+      },
+      "discriminates": "Always passing three arguments to a V1/V2 script. An argument-count mismatch is a DIFFERENT failure from a script returning false — the script cannot even be applied — so the phase-2 error a client sees is wrong too."
+    },
+    {
+      "name": "v3-carries-the-datum-inside-the-script-info",
+      "given": {
+        "language": "PlutusV3",
+        "output": {
+          "inlineDatum": "d87980"
+        }
+      },
+      "expect": {
+        "scriptInfo": "SpendingScript ref (Just datum)",
+        "argumentCount": "V3 takes the single ScriptContext argument"
+      },
+      "discriminates": "Reusing the V1/V2 three-argument shape for V3. The datum moves from an argument into the ScriptInfo field of the context."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

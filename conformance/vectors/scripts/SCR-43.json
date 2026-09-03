@@ -1,0 +1,68 @@
+{
+  "id": "SCR-43",
+  "title": "The collateral return output's TxIx is the number of outputs, saturating at maxBound :: Word16",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": [
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Collateral.hs:52-60 (mkCollateralTxIn; txIxFromIntegral (length outputs), Nothing -> TxIx maxBound).",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "Read at Collateral.hs:52-60; not executed. Confirm by applying a Phase2Invalid Babbage transaction with three outputs and reading back the new UTxO key.",
+  "cases": [
+    {
+      "name": "three-outputs-means-index-three",
+      "given": {
+        "era": "babbage",
+        "outputs": 3,
+        "collateralReturn": "present",
+        "isValid": "Phase2Invalid"
+      },
+      "expect": {
+        "collateralReturnTxIn": "TxIn (txIdTxBody body) (TxIx 3)"
+      },
+      "discriminates": "Using index 0, or |outputs| - 1 (which would collide with the last ordinary output). The key is the position AFTER the last output, and the txId is the same body hash the ordinary outputs would have used. A wrong key permanently diverges the UTxO set — the entry exists but nobody can spend it at the address the network expects."
+    },
+    {
+      "name": "zero-outputs-means-index-zero",
+      "given": {
+        "era": "babbage",
+        "outputs": 0,
+        "collateralReturn": "present"
+      },
+      "expect": {
+        "collateralReturnTxIn": "TxIn (txIdTxBody body) (TxIx 0)"
+      },
+      "discriminates": "An off-by-one that hides when there is at least one output. With no ordinary outputs, |outputs| - 1 underflows."
+    },
+    {
+      "name": "overflow-saturates-rather-than-throwing",
+      "given": {
+        "era": "babbage",
+        "outputs": "more than 65535"
+      },
+      "expect": {
+        "collateralReturnTxIn": "TxIx 65535",
+        "note": "described in the source as impossible in practice"
+      },
+      "discriminates": "Throwing on overflow. The ledger saturates, so a hypothetical block containing such a transaction is still applied. An implementation that throws halts where the node continues."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

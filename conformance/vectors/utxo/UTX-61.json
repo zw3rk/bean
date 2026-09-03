@@ -1,0 +1,82 @@
+{
+  "id": "UTX-61",
+  "title": "Native-script validation is static in Alonzo and non-static from Babbage",
+  "domain": "utxo",
+  "severity": "INTEROP",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [5, 6, 7, 8, 9, 10, 11, 12],
+    "rule": "UTXOW"
+  },
+  "behaviour": {
+    "alonzo": "runs Shelley.validateFailedNativeScripts under runTestOnSignal (Alonzo/Rules/Utxow.hs:338), which attaches the lblStatic label",
+    "babbageOnwards": "runs validateFailedBabbageScripts under a plain runTest (Babbage/Rules/Utxow.hs:364)",
+    "mechanism": "defaultReapplyValidatedTx re-runs the rule with ValidateSuchThat (notElem lblStatic), so every lblStatic check is SKIPPED on mempool re-application (UTX-05)",
+    "consequence": "Alonzo does not re-validate timelocks on re-application; Babbage and later do",
+    "coupledChange": "the PREDICATE also differs across the same boundary — Shelley validates all PROVIDED scripts, Babbage only the NEEDED ones (UTX-35) — so the two changes land together and must be ported together",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxow.hs:338 and cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxow.hs:364"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "the two call sites above, plus cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Rules/ValidationMode.hs:100-104 (the lblStatic label attached by runTestOnSignal) and cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/API/Mempool.hs:313-323 (ValidateSuchThat (notElem lblStatic))",
+    "verifiedAt": "2026-09-03",
+    "note": "No test in cardano-ledger exercises mempool re-application of a timelock-witnessed transaction. The staticness is read off the two call sites."
+  },
+  "cases": [
+    {
+      "name": "a-timelock-that-expires-between-validation-and-reapplication",
+      "given": {
+        "witnessScript": "RequireAllOf [RequireTimeExpire s] — a script that stops validating once the transaction's validity interval reaches s",
+        "sequence": [
+          "validate the transaction at a slot where the timelock is satisfied: accepted",
+          "re-apply the already-validated transaction with internalReapplyValidatedTx at a slot where it is not"
+        ]
+      },
+      "expect": {
+        "alonzo": "accept — the check carries lblStatic and is skipped",
+        "babbage": "reject with ScriptWitnessNotValidatingUTXOW {sh}",
+        "conway": "reject with ScriptWitnessNotValidatingUTXOW {sh}",
+        "dijkstra": "reject with ScriptWitnessNotValidatingUTXOW {sh}"
+      },
+      "discriminates": "THE case. One line changed at the Alonzo/Babbage boundary — runTestOnSignal to runTest — and it changes which transactions survive in the mempool. An implementation that gives native-script validation one staticness for all eras is wrong in one direction or the other, and no test in the repository would tell it which."
+    },
+    {
+      "name": "first-application-is-unaffected-in-both-eras",
+      "given": {
+        "witnessScript": "the same RequireAllOf [RequireTimeExpire s]",
+        "sequence": ["apply the transaction fresh at a slot where the timelock is NOT satisfied"]
+      },
+      "expect": {
+        "alonzo": "reject with ScriptWitnessNotValidatingUTXOW {sh}",
+        "babbage": "reject with ScriptWitnessNotValidatingUTXOW {sh}"
+      },
+      "discriminates": "The control that scopes the finding to re-application. Block application uses the full validation policy in every era, so the two eras agree here — which is why this is INTEROP and not CONSENSUS-CRITICAL. An implementation that reads case 1 as 'Alonzo does not validate native scripts' breaks first application too."
+    },
+    {
+      "name": "the-predicate-changed-at-the-same-boundary",
+      "given": {
+        "tx": "a transaction carrying an unrelated, UNNEEDED RequireAllOf [RequireSignature bob] script with no Bob signature",
+        "sequence": ["first application"]
+      },
+      "expect": {
+        "alonzo": ["ScriptWitnessNotValidatingUTXOW {sh}", "ExtraneousScriptWitnessesUTXOW {sh}"],
+        "babbage": ["ExtraneousScriptWitnessesUTXOW {sh}"]
+      },
+      "discriminates": "The other half of the same one-line move: Shelley's helper filters over EVERY provided script, Babbage's additionally requires the hash to be needed (UTX-35). An implementation that ports the staticness but keeps Shelley's predicate reports two failures in Babbage where the node reports one — so getting the staticness right is not sufficient, and the two changes must be treated as one port."
+    },
+    {
+      "name": "reapplication-with-ValidateNone-skips-everything",
+      "given": {
+        "sequence": ["re-apply an already-validated transaction with reapplySTS, which uses ValidateNone"]
+      },
+      "expect": {
+        "allEras": "accept — every predicate is skipped, including value conservation",
+        "note": "this is intentional, for chain replay of already-validated blocks"
+      },
+      "discriminates": "There are THREE validation policies, not two: full, notElem lblStatic, and none. An implementation that models re-application as a single 'skip static checks' mode applies the wrong one during chain replay and either re-validates blocks it need not, at a large performance cost, or — if it applies ValidateNone to mempool re-application — accepts transactions that no longer conserve value."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "No test exercises re-application of a timelock-witnessed transaction in any era. Confirm by validating such a transaction and then calling internalReapplyValidatedTx at a later slot, in Alonzo and in Babbage, and comparing the two outcomes. Case 3 can be leaned on partially: cardano-ledger/eras/shelley/impl/testlib/Test/Cardano/Ledger/Shelley/Imp/UtxowSpec.hs:133-146 asserts both failure sets and branches on Babbage+."
+}

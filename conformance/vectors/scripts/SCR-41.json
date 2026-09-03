@@ -1,0 +1,73 @@
+{
+  "id": "SCR-41",
+  "title": "The reference-script size used for fees counts duplicates, and the block-level accounting changes at PV10 to PV11",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": [
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      9,
+      10,
+      11
+    ],
+    "note": "The per-transaction rule is the same at every Conway version. The BLOCK-level accumulation changes at PV11 — SCR-56 owns that half."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/UTxO.hs:160-175 (txNonDistinctRefScriptsSize sums originalBytesSize over getReferenceScriptsNonDistinct utxo (referenceInputs `Set.union` inputs) — a LIST; the comment states both halves of the rule). Block level: eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Bbody.hs:366-379.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The list-versus-set distinction and the input union were read at UTxO.hs:160-175, where the in-source comment states both consequences explicitly; not executed. Confirm by computing txNonDistinctRefScriptsSize over the two UTxO shapes below.",
+  "cases": [
+    {
+      "name": "the-same-script-on-two-reference-inputs-counts-twice",
+      "given": {
+        "referenceInputs": [
+          "r1",
+          "r2"
+        ],
+        "utxo[r1]": "1000-byte reference script s",
+        "utxo[r2]": "the SAME script s"
+      },
+      "expect": {
+        "size": 2000,
+        "ifDeduplicatedByHash": 1000
+      },
+      "discriminates": "De-duplicating by script hash — the natural thing, since the same script is the same script. The in-source comment says why not: there is never a reason to include a second input with the same reference script, so the fee charges for it. Under-charging here is FeeTooSmallUTxO divergence in the opposite direction: the implementation accepts a transaction whose fee the node calls too small."
+    },
+    {
+      "name": "an-input-in-both-sets-counts-once",
+      "given": {
+        "inputs": [
+          "i"
+        ],
+        "referenceInputs": [
+          "i"
+        ],
+        "utxo[i]": "1000-byte reference script"
+      },
+      "expect": {
+        "size": 1000,
+        "mechanism": "Set.union de-duplicates the INPUT, not the script"
+      },
+      "discriminates": "Concatenating the two input lists instead of unioning them, which counts i twice and gives 2000. The two cases together pin exactly what is de-duplicated and what is not."
+    },
+    {
+      "name": "the-size-is-the-original-bytes",
+      "given": {
+        "referenceScript": "a script whose memoised bytes are 1000 bytes"
+      },
+      "expect": {
+        "size": 1000,
+        "measured": "originalBytesSize — the received encoding, not a re-encoding and not the [tag, bytes] wrapper"
+      },
+      "discriminates": "Measuring a re-encoded script, or including the standalone [tag, bytes] framing. Either changes the fee for every reference-script transaction."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

@@ -1,0 +1,95 @@
+{
+  "id": "SCR-20",
+  "title": "PlutusV1 in Conway drops the reference-script restriction but keeps the inline-datum one, and validates reference inputs it does not expose",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      9,
+      10,
+      11
+    ],
+    "languages": [
+      "PlutusV1"
+    ],
+    "note": "The Conway half of the table whose Babbage half is SCR-19."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxInfo.hs:331-340 (Conway's own transTxOutV1 — only the inline-datum check, then Alonzo.transTxOut for the Byron case) and :426-428 (inputs are translated into the context, referenceInputs are translated with mapM_ for side effects only).",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "Read at the cited lines; not executed. Confirm by translating the two Conway transactions below and asserting Right versus Left InlineDatumsNotSupported.",
+  "cases": [
+    {
+      "name": "a-reference-input-carrying-a-reference-script-is-fine-for-v1-in-conway",
+      "given": {
+        "era": "conway",
+        "language": "PlutusV1",
+        "referenceInputs": [
+          "r"
+        ],
+        "utxo[r]": "has a referenceScript, no inline datum"
+      },
+      "expect": {
+        "translationSucceeds": true,
+        "contrastWithBabbage": "the same transaction in Babbage is ReferenceScriptsNotSupported (SCR-19)"
+      },
+      "discriminates": "Reusing the Babbage V1 translation in Conway. A V1 script spending a UTxO that happens to carry a reference script would then wrongly fail phase 2 and forfeit collateral. Conway deleted exactly one of the two checks."
+    },
+    {
+      "name": "a-reference-input-carrying-an-inline-datum-still-fails",
+      "given": {
+        "era": "conway",
+        "language": "PlutusV1",
+        "referenceInputs": [
+          "r"
+        ],
+        "utxo[r]": "has an inline Datum"
+      },
+      "expect": {
+        "result": "Left (InlineDatumsNotSupported (TxOutFromInput r))"
+      },
+      "discriminates": "Skipping reference inputs entirely for V1 in Conway — which is tempting, because PV1.TxInfo has no field to put them in. The ledger runs mapM_ over them purely for the side effects, so a Byron or inline-datum reference input still fails."
+    },
+    {
+      "name": "reference-inputs-are-validated-but-not-exposed",
+      "given": {
+        "era": "conway",
+        "language": "PlutusV1",
+        "referenceInputs": [
+          "r"
+        ],
+        "utxo[r]": "an ordinary Shelley output"
+      },
+      "expect": {
+        "translationSucceeds": true,
+        "txInfoInputs": "contains only the spending inputs — PV1.TxInfo has no reference-input field",
+        "referenceInputsVisibleToTheScript": false
+      },
+      "discriminates": "Adding the reference inputs to txInfoInputs to 'be helpful'. That changes the list the script indexes into and changes every V1 script's view of the transaction."
+    },
+    {
+      "name": "a-byron-reference-input-fails",
+      "given": {
+        "era": "conway",
+        "language": "PlutusV1",
+        "referenceInputs": [
+          "r"
+        ],
+        "utxo[r]": "a bootstrap (Byron) address"
+      },
+      "expect": {
+        "result": "Left (ByronTxOutInContext (TxOutFromInput r))"
+      },
+      "discriminates": "The side-effect validation reaches the Byron check too, via Alonzo.transTxOut returning Nothing. An implementation that skips reference inputs for V1 accepts this."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

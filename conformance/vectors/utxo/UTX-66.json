@@ -1,0 +1,132 @@
+{
+  "id": "UTX-66",
+  "title": "A phase-2-invalid transaction also skips the withdrawal check, from Alonzo on",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [5, 6, 7, 8, 9, 10, 11, 12]
+  },
+  "behaviour": {
+    "alonzoAndBabbage": "Alonzo.ledgerTransition puts Shelley.testIncompleteAndMissingWithdrawals INSIDE the Phase2Valid branch, immediately before DELEGS, and the account drain happens in the same branch (Alonzo/Rules/Ledger.hs:122-133). Babbage's transitionRules is [Alonzo.ledgerTransition @LEDGER], so it behaves identically.",
+    "conwayPv9And10": "the withdrawal validation and drain live in the CERTS base case, and CERTS is itself only entered for a phase-2-valid transaction",
+    "conwayPv11": "they moved into LEDGER, still inside the Phase2Valid branch (Conway/Rules/Ledger.hs:400-407)",
+    "netEffect": "an IsValid False transaction with a wrong withdrawal amount reports NO withdrawal failure at all, and no account is drained, in every era from Alonzo on",
+    "shelleyIsUnconditional": "Shelley/Rules/Ledger.hs:332-354 is unconditional only because Shelley through Mary have no IsValid field. That file is NOT on the Alonzo/Babbage path.",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Ledger.hs:122-133"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Ledger.hs:122-133 (the `if tx ^. isPhase2ValidTxL == Phase2Valid then ... else pure certState` block, with testIncompleteAndMissingWithdrawals at :125-126 inside the then-branch) and cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs:376-442",
+    "verifiedAt": "2026-09-03",
+    "note": "No test isolates this. The closest is cardano-ledger/eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Imp/UtxosSpec.hs:182, which exercises the phase-2-invalid path but carries no withdrawals."
+  },
+  "cases": [
+    {
+      "name": "a-wrong-withdrawal-amount-on-an-invalid-transaction-reports-nothing",
+      "given": {
+        "era": "babbage",
+        "accounts": { "c": "registered, balance Coin 10" },
+        "tx": {
+          "isValid": false,
+          "withdrawals": { "AccountAddress <net> (AccountId c) -> Coin 11": true },
+          "collateralInputs": ["c0"],
+          "redeemers": "one, for a script that fails"
+        },
+        "utxo": { "c0": "TxOut addrAlice (Coin 5000000), key-locked, ada-only" }
+      },
+      "expect": {
+        "verdict": "accept (applied on the phase-2-invalid path)",
+        "failures": [],
+        "postState": { "accountBalance": "unchanged at Coin 10", "collateral": "c0 consumed" },
+        "notExpected": ["ShelleyIncompleteWithdrawals"]
+      },
+      "discriminates": "THE case. Everyone remembers that certificates are skipped for a phase-2-invalid transaction; the withdrawal check sits in the same `if` and is easy to leave outside it, because it is written as a bare helper call rather than as a sub-transition. Withdrawals are far more common than script-locked certificates, so this is the more likely way to hit the divergence."
+    },
+    {
+      "name": "the-account-is-not-drained-either",
+      "given": {
+        "era": "babbage",
+        "accounts": { "c": "registered, balance Coin 10" },
+        "tx": {
+          "isValid": false,
+          "withdrawals": { "AccountAddress <net> (AccountId c) -> Coin 10": true },
+          "collateralInputs": ["c0"],
+          "redeemers": "one, for a failing script"
+        }
+      },
+      "expect": {
+        "verdict": "accept",
+        "postState": { "accountBalance": "STILL Coin 10" }
+      },
+      "discriminates": "A CORRECT withdrawal on an invalid transaction is also skipped — the drain is in the same branch as the check. An implementation that validates conditionally but drains unconditionally moves 10 lovelace the Haskell node does not, and the account balances diverge permanently. That is an ada-supply divergence, not a reporting one."
+    },
+    {
+      "name": "the-identical-transaction-with-IsValid-True-does-report-the-failure",
+      "given": {
+        "era": "babbage",
+        "accounts": { "c": "registered, balance Coin 10" },
+        "tx": {
+          "isValid": true,
+          "withdrawals": { "AccountAddress <net> (AccountId c) -> Coin 11": true },
+          "redeemers": "one, for a script that SUCCEEDS"
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "ShelleyIncompleteWithdrawals",
+        "value": "ShelleyIncompleteWithdrawals {acct -> Mismatch {mismatchSupplied = Coin 11, mismatchExpected = Coin 10}}"
+      },
+      "discriminates": "The control. Same withdrawal, same account, opposite IsValid, opposite outcome — so case 1's silence is caused by the gate and not by the check being missing altogether."
+    },
+    {
+      "name": "the-gate-does-not-exist-before-alonzo",
+      "given": {
+        "eras": ["shelley", "allegra", "mary"],
+        "tx": "the case-1 transaction, which cannot be expressed — these eras have no IsValid field, no collateral and no redeemers"
+      },
+      "expect": {
+        "note": "Shelley/Rules/Ledger.hs:332-354 validates and drains unconditionally, which is correct BECAUSE there is nothing to gate on",
+        "trap": "an implementation that reads the Shelley LEDGER rule and reuses it for Alonzo inherits the unconditional form"
+      },
+      "discriminates": "Names the source of the mistake precisely: the Shelley file is unconditional and is NOT on the Alonzo path, but it is the natural place to look for 'how withdrawals are handled'. Alonzo defines its own EraRule \"LEDGER\" (Alonzo/Era.hs:79) and Babbage's transitionRules is [Alonzo.ledgerTransition @LEDGER]."
+    },
+    {
+      "name": "the-same-gate-at-conway-pv-11-where-the-code-moved",
+      "given": {
+        "era": "conway",
+        "protocolVersions": [10, 11],
+        "tx": "the case-1 transaction"
+      },
+      "expect": {
+        "pv10": "no withdrawal failure — the check is inside the CERTS base case and CERTS is not entered for an invalid transaction",
+        "pv11": "no withdrawal failure — the check moved to LEDGER but stayed inside the Phase2Valid branch",
+        "postStateBoth": "the account balance is unchanged"
+      },
+      "discriminates": "The pv 11 move of UTX-42 and UTX-64 relocates the check WITHIN the Phase2Valid branch, not out of it. An implementation that ports the move by hoisting the withdrawal handling to the top of LEDGER — which is where 'moved into LEDGER' most naturally lands it — starts reporting the failure for invalid transactions at pv 11 only, and diverges at the pv 10/11 boundary rather than at the era boundary where it would be looking."
+    },
+    {
+      "name": "UTXOW-and-UTXO-still-run-for-an-invalid-transaction",
+      "given": {
+        "era": "babbage",
+        "tx": {
+          "isValid": false,
+          "inputs": ["iGhost"],
+          "withdrawals": { "AccountAddress <net> (AccountId c) -> Coin 11": true },
+          "collateralInputs": ["c0"],
+          "redeemers": "one"
+        },
+        "utxo": { "c0": "TxOut addrAlice (Coin 5000000)", "note": "iGhost is absent" }
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureList": ["BadInputsUTxO {iGhost}"],
+        "notExpected": ["ShelleyIncompleteWithdrawals"]
+      },
+      "discriminates": "Only the LEDGER-level block is gated; UTXOW and UTXO run in full. An implementation that short-circuits the whole rule for IsValid False accepts a transaction with a nonexistent input and takes collateral for it; one that runs everything reports two failures where the node reports one. This case separates the two mistakes."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "No test isolates the withdrawal half of the phase-2 gate. Confirm by adding a wrong-amount withdrawal to the phase-2-invalid transaction at eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Imp/UtxosSpec.hs:182 and asserting that the failure list is unchanged and the account balance is untouched, then repeating in Conway at pv 10 and pv 11."
+}

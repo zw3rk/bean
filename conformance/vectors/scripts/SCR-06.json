@@ -97,5 +97,6 @@
       "discriminates": "Pins the asymmetry between the datum term and the language term: the first vanishes when empty, the second does not. An implementation that treats them uniformly is wrong whichever way it goes."
     }
   ],
-  "status": "VERIFIED"
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The BYTES and DIGESTS are confirmed: every preimage below was hashed here and the datums-only digest 01b7c359… matches SCR-04 row 3, which the 2026-09-03 review computed independently. What is NOT confirmed is the PRESENCE PREDICATE itself — the SJust/SNothing verdicts are read off mkScriptIntegrity (Tx.hs:413-420) and were not executed. Confirm by calling mkScriptIntegrity on the four transaction shapes."
 }

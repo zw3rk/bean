@@ -1,0 +1,102 @@
+{
+  "id": "SCR-44",
+  "title": "The collateral must-be-ada-only check is relaxed in Babbage and its failure order differs from Alonzo",
+  "domain": "scripts",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "ERA-GATED. All the collateral checks run only when the redeemer map is non-empty (`unless (null redeemers)` in feesOK)."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:325-335 (validateCollateral, four checks in order) versus eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:268-307 (validateTotalCollateral, five checks with two swapped; the multi-asset rationale is in the comment at :268-273).",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "Both check lists were read in order at the cited lines; not executed. Confirm by running both eras' UTXO rules over a transaction with several simultaneous collateral problems and comparing the ORDER of the accumulated failure list.",
+  "cases": [
+    {
+      "name": "multi-asset-collateral-is-valid-in-babbage-if-fully-returned",
+      "given": {
+        "era": "babbage",
+        "collateralInput": {
+          "ada": 5,
+          "TOKEN": 1
+        },
+        "collateralReturn": {
+          "ada": 2,
+          "TOKEN": 1
+        },
+        "totalCollateral": 3
+      },
+      "expect": {
+        "verdict": "accepted"
+      },
+      "discriminates": "Keeping the Alonzo ada-only rule in Babbage. That rejects a valid transaction; the relaxation was deliberate, to simplify collateral selection."
+    },
+    {
+      "name": "the-same-shape-under-alonzo-semantics",
+      "given": {
+        "era": "alonzo",
+        "collateralInput": {
+          "ada": 5,
+          "TOKEN": 1
+        }
+      },
+      "expect": {
+        "verdict": "CollateralContainsNonADA"
+      },
+      "discriminates": "The other side of the era gate."
+    },
+    {
+      "name": "the-failure-order-differs",
+      "given": {
+        "transaction": "fails several collateral checks at once"
+      },
+      "expect": {
+        "alonzoOrder": [
+          "scriptsNotPaid",
+          "insufficientCollateral",
+          "containsNonADA",
+          "noCollateralInputs"
+        ],
+        "babbageOrder": [
+          "scriptsNotPaid",
+          "containsNonADA",
+          "insufficientCollateral",
+          "collateralEqBalance",
+          "noCollateralInputs"
+        ],
+        "mechanism": "sequenceA_ over Validation ACCUMULATES all failures in list order"
+      },
+      "discriminates": "Reporting the failures in one fixed order. The second and third checks swap between the eras and Babbage adds a fifth, so a client comparing the failure list sees a different sequence. `sequenceA_` accumulates rather than short-circuiting, so the whole list is observable, not just the first element."
+    },
+    {
+      "name": "no-redeemers-means-no-collateral-checks-at-all",
+      "given": {
+        "transaction": "empty redeemer map, no collateral inputs"
+      },
+      "expect": {
+        "verdict": "accepted",
+        "noCollateralInputsCheck": "not run"
+      },
+      "discriminates": "Requiring collateral on every transaction. The whole group is under `unless (null redeemers)`, so an ordinary payment transaction needs none."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

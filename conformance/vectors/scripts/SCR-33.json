@@ -1,0 +1,87 @@
+{
+  "id": "SCR-33",
+  "title": "An out-of-range or unmatched redeemer pointer is ExtraRedeemers (phase 1), computed by symmetric difference",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxow.hs:258-273 (hasExactSetOfRedeemers; redeemersNeeded is built only from scriptsNeeded entries whose script is PROVIDED and NOT native) and :390-395 (extSymmetricDifference).",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The list comprehension and the symmetric difference were read at the cited lines; not executed. Confirm by running the Alonzo UTXOW rule over the four transactions below.",
+  "cases": [
+    {
+      "name": "an-extra-redeemer",
+      "given": {
+        "scriptInputs": 1,
+        "redeemers": [
+          "Spending 0",
+          "Spending 1"
+        ]
+      },
+      "expect": {
+        "verdict": "ExtraRedeemers [AlonzoSpending (AsIx 1)]",
+        "phase": 1
+      },
+      "discriminates": "Treating an extra redeemer as harmless. It is a phase-1 rejection, so the transaction never reaches the scripts. It is also not caught at decode time — the pointer is a plain [tag, index] pair and any index decodes."
+    },
+    {
+      "name": "a-redeemer-for-a-native-script-input-is-extra-not-missing",
+      "given": {
+        "input": "locked by a NATIVE script, provided in the witness set",
+        "redeemers": [
+          "Spending 0"
+        ]
+      },
+      "expect": {
+        "verdict": "ExtraRedeemers [AlonzoSpending (AsIx 0)]",
+        "notMissingScript": true
+      },
+      "discriminates": "The `not (isNativeScript script)` filter. A native script never needs a redeemer, so it contributes nothing to redeemersNeeded and the supplied redeemer becomes extra. An implementation that builds redeemersNeeded from all needed scripts sees no failure here at all."
+    },
+    {
+      "name": "a-needed-script-that-is-not-provided-contributes-to-neither-list",
+      "given": {
+        "input": "locked by a Plutus script hash with NO script provided anywhere",
+        "redeemers": []
+      },
+      "expect": {
+        "verdict": "MissingScriptWitnessesUTXOW — NOT MissingRedeemers",
+        "redeemersNeeded": "does not include it, because Map.lookup sh scriptsProvided is Nothing"
+      },
+      "discriminates": "Reporting MissingRedeemers for an input whose script is absent. The comprehension requires a provided script, so a missing script is caught by a different rule with a different failure. Emitting both is also wrong."
+    },
+    {
+      "name": "a-missing-redeemer-for-a-provided-plutus-script",
+      "given": {
+        "input": "locked by a provided Plutus script",
+        "redeemers": []
+      },
+      "expect": {
+        "verdict": "MissingRedeemers [(AlonzoSpending (AsItem txIn), scriptHash)]",
+        "note": "the missing side carries AsItem (the resolved item) and a script hash; the extra side carries AsIx (the index)"
+      },
+      "discriminates": "The two halves of the symmetric difference carry DIFFERENT payload types — AsItem plus hash for missing, AsIx for extra. An implementation that reports indices on both sides produces an undecodable failure."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

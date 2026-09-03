@@ -1,0 +1,109 @@
+{
+  "id": "UTX-54",
+  "title": "Dijkstra value conservation is batch-wide, plus a second legacy-mode top-level check",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": { "eras": ["dijkstra"], "protocolVersions": [12] },
+  "behaviour": {
+    "batchWide": "consumed and produced aggregate the top-level body AND every sub-transaction body. The fee and the certificate deposits are counted ONCE PER BATCH, over the concatenated certificate list — so a pool registered by a sub-transaction and re-registered by the top-level transaction is charged once (UTX-12).",
+    "legacyModeSecondEquation": "when legacy mode is on, the top-level transaction ALONE — with subTransactions cleared — must also balance, reported as ValueNotConservedInLegacyMode",
+    "legacyModePredicate": "dsattPlutusLegacyMode = not (Set.null (Set.filter (<= PlutusV3) languagesUsed)), where languagesUsed comes from resolveNeededPlutusScriptsWithPurpose over `getScriptsNeeded utxo txBody` for the TOP-LEVEL BODY ONLY. Sub-transactions compute their own dsastPlutusLanguagesUsed and nothing folds those back up.",
+    "consequence": "legacy mode is on iff a Plutus script of version <= V3 is NEEDED BY THE TOP-LEVEL TRANSACTION. A script needed only by a sub-transaction does not set it.",
+    "currentlyMeansAnyPlutusScript": "eraMaxLanguage = PlutusV3 at this revision (UTX-67), so 'any needed Plutus script' and 'any needed script <= V3' coincide — a non-legacy Plutus script cannot be built today",
+    "pStateUsed": "the legacy-mode equation uses the PState with all sub-transactions ALREADY APPLIED, so a pool registered by a sub-transaction counts as a re-registration for the top-level equation",
+    "refundsAreStateFree": "dijkstraConsumed pp = getConsumedValue pp (const Nothing) — no ledger lookup (UTX-56)",
+    "source": "cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxo.hs:411-423; cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra.hs:123-153; cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/UTxO.hs:70-127 and :187-197"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Imp/UtxoSpec.hs:235-390 — an eight-case matrix of balanced/unbalanced against normal/legacy mode, asserting ValueNotConservedInLegacyMode at :297 and :358. It enables legacy mode by adding a PlutusV3-locked input to the TOP-LEVEL transaction at :264-266, never to a sub-transaction.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-dijkstra-test --test-options='-m \"legacy\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "That matrix pins cases 1, 2 and 4. Case 3 — the discriminating one, where the script is needed only by a SUB-transaction — is precisely the shape the ImpTest never builds, and is derived from Dijkstra.hs:123-153. Dijkstra is still in flux; re-verify before cutting."
+  },
+  "cases": [
+    {
+      "name": "a-batch-balanced-only-in-aggregate-with-no-plutus-script-is-accepted",
+      "given": {
+        "era": "dijkstra",
+        "batch": {
+          "topLevelTx": { "inputs": ["i0 worth 10000000"], "outputs": ["TxOut addr (Coin 14800000)"], "fee": 200000 },
+          "subTransactions": [{ "inputs": ["i1 worth 5000000"], "outputs": [] }]
+        },
+        "scripts": "none",
+        "arithmetic": { "batchConsumed": 15000000, "batchProduced": "14800000 + 200000 = 15000000", "topLevelAlone": "consumed 10000000, produced 15000000" }
+      },
+      "expect": { "verdict": "accept", "legacyMode": false },
+      "discriminates": "The core Dijkstra change: value flows freely between the levels of a batch. An implementation that validates each transaction independently — which is what every earlier era does — rejects this with ValueNotConservedUTxO on the top-level body, and the whole point of batches is lost."
+    },
+    {
+      "name": "the-same-batch-with-a-top-level-plutus-script-is-rejected",
+      "given": {
+        "era": "dijkstra",
+        "batch": {
+          "topLevelTx": { "inputs": ["i0 worth 10000000", "sV3 — a PlutusV3-locked input"], "outputs": ["..."], "redeemers": "one" },
+          "subTransactions": [{ "inputs": ["i1 worth 5000000"] }]
+        },
+        "note": "arranged so the batch balances but the top-level body alone does not"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "ValueNotConservedInLegacyMode",
+        "value": "ValueNotConservedInLegacyMode (Mismatch {mismatchSupplied = <topConsumed>, mismatchExpected = <topProduced>})",
+        "legacyMode": true
+      },
+      "discriminates": "Adding a script input to the top-level transaction turns on a SECOND conservation equation that the same batch now fails. The failure constructor is distinct from ValueNotConservedUTxO precisely so the two equations can be told apart. An implementation that runs only the batch-wide equation accepts this — and a PlutusV3 script then observes a top-level transaction that does not balance, which is exactly what legacy mode exists to prevent."
+    },
+    {
+      "name": "a-script-needed-only-by-a-sub-transaction-does-NOT-turn-on-legacy-mode",
+      "given": {
+        "era": "dijkstra",
+        "batch": {
+          "topLevelTx": { "inputs": ["i0 worth 10000000"], "outputs": ["TxOut addr (Coin 14800000)"], "fee": 200000, "redeemers": "none at this level" },
+          "subTransactions": [{ "inputs": ["sV3 — a PlutusV3-locked input worth 5000000"], "redeemers": "one" }]
+        },
+        "note": "the same imbalance as case 1: the batch balances, the top-level body alone does not"
+      },
+      "expect": {
+        "verdict": "accept",
+        "legacyMode": false,
+        "why": "languagesUsed is computed from getScriptsNeeded utxo txBody for the TOP-LEVEL body only (Dijkstra.hs:123-125); getDijkstraScriptsNeeded does not descend into sub-transactions, and the sub-transactions' own dsastPlutusLanguagesUsed is never folded back up"
+      },
+      "discriminates": "THE decisive case, and the one the ledger's own eight-case matrix never builds. 'A Plutus script is present in the batch' and 'a Plutus script is needed by the top-level transaction' are different predicates, and only the second sets legacy mode. An implementation that scans the whole batch for scripts turns legacy mode on here and rejects a valid batch — silently changing which batches are constructible for anyone using scripts inside sub-transactions.",
+      "groundTruth": "DERIVED from Dijkstra.hs:123-153 and Dijkstra/UTxO.hs:187-197. The ImpTest matrix always attaches the script to the top level."
+    },
+    {
+      "name": "deposits-are-counted-once-per-batch-and-the-legacy-equation-sees-the-post-sub-transactions-PState",
+      "given": {
+        "era": "dijkstra",
+        "pparams": { "poolDeposit": 500000000 },
+        "pState": "pool id p is NOT registered",
+        "batch": {
+          "subTransactions": [{ "certs": ["RegPoolTxCert p"] }],
+          "topLevelTx": { "certs": ["RegPoolTxCert p"], "redeemers": "one, for a top-level PlutusV3 input, so legacy mode is on" }
+        }
+      },
+      "expect": {
+        "batchDepositsTerm": 500000000,
+        "legacyEquationDepositsTerm": 0,
+        "why": "the legacy-mode equation is evaluated against the PState with all sub-transactions ALREADY APPLIED, so p is already registered and the top-level certificate is a re-registration charging nothing (UTX-12)"
+      },
+      "discriminates": "The subtlest part of the design, and the source comment says so explicitly: 'The PState has to be the one with all the sub-transactions already applied, because if a sub-transaction registered a pool, then the top-transaction must not add to the produced value if it registers the same pool.' An implementation that evaluates the legacy equation against the ORIGINAL PState charges 500 ada twice over and rejects the batch."
+    },
+    {
+      "name": "refunds-in-dijkstra-do-not-consult-the-ledger-state",
+      "given": {
+        "era": "dijkstra",
+        "batch": { "topLevelTx": { "certs": ["UnRegDepositTxCert c (Coin 2000000)"] } }
+      },
+      "expect": {
+        "consumedTerm": 2000000,
+        "note": "dijkstraConsumed pp = getConsumedValue pp (const Nothing) — the lookupDeposit function is a constant Nothing, so the number comes entirely from the certificate (UTX-56)"
+      },
+      "discriminates": "Both conservation equations use the same state-free consumed function, so getting the refund source wrong breaks both at once. An implementation that carries Conway's lookupDeposit into Dijkstra computes a different consumed value for the batch AND for the legacy top-level equation, and the two Mismatches it reports differ from the node's in the same way."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Cases 1, 2 and 4 correspond to the eight-case matrix at UtxoSpec.hs:235-390. Case 3 is the shape that matrix never builds and is derived from Dijkstra.hs:123-153 — confirm it by copying the matrix's legacy-mode test and moving the PlutusV3 input from the top-level transaction to a sub-transaction; the batch must then be ACCEPTED. Dijkstra is still in flux: re-verify the whole vector against the tree before use."
+}

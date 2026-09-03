@@ -1,0 +1,107 @@
+{
+  "id": "SCR-52",
+  "title": "The language set is derived from the needed AND provided Plutus scripts, which includes reference scripts",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "The reference-script contribution begins in Babbage."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo.hs:157-159 (asatPlutusLanguagesUsed from plutusScriptsUsed). Resolution: eras/alonzo/impl/src/Cardano/Ledger/Alonzo/UTxO.hs:442-465. Provided set: eras/babbage/impl/src/Cardano/Ledger/Babbage/UTxO.hs:143-147 (SCR-39). The resulting map bytes and hashes are owned by SCR-03.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The comprehension and the resolver were read at the cited lines; not executed. Confirm by computing the language set for the four transactions below and asserting the resulting script integrity hash against SCR-03's values.",
+  "cases": [
+    {
+      "name": "a-reference-script-contributes-its-language",
+      "given": {
+        "era": "babbage",
+        "spendingInput": "locked by a PlutusV2 script supplied ONLY as a reference script on a reference input",
+        "mintingWitnessScript": "PlutusV1"
+      },
+      "expect": {
+        "languagesUsed": [
+          "PlutusV1",
+          "PlutusV2"
+        ],
+        "langViewsBytes": "the mixed map of SCR-03, PlutusV2 first",
+        "notJust": [
+          "PlutusV1"
+        ]
+      },
+      "discriminates": "Taking the language set from scriptTxWits alone. In Babbage the reference script is the whole point, so this misses PlutusV2, produces a one-entry language view, and gets a wrong script integrity hash for essentially every modern transaction."
+    },
+    {
+      "name": "a-provided-but-unneeded-script-contributes-nothing",
+      "given": {
+        "era": "babbage",
+        "scriptTxWits": {
+          "a PlutusV2 script no purpose needs": "…"
+        },
+        "neededScripts": [
+          "a PlutusV1 script"
+        ]
+      },
+      "expect": {
+        "languagesUsed": [
+          "PlutusV1"
+        ]
+      },
+      "discriminates": "Taking the set from scriptsProvided rather than from the intersection of needed and provided. That adds PlutusV2 to the language view and changes the hash. Note the transaction is separately rejected as ExtraneousScriptWitnessesUTXOW (SCR-40) — but the hash is computed and compared regardless."
+    },
+    {
+      "name": "a-needed-hash-with-no-provided-script-contributes-nothing",
+      "given": {
+        "era": "babbage",
+        "neededScriptHash": "not present in scriptsProvided"
+      },
+      "expect": {
+        "languagesUsed": [],
+        "separateFailure": "MissingScriptWitnessesUTXOW"
+      },
+      "discriminates": "Inferring a language from the needed hash. A bare script hash carries no language — the language is only known once the script bytes are in hand, because the prefix tag is part of the hash preimage (SCR-50)."
+    },
+    {
+      "name": "native-scripts-never-contribute",
+      "given": {
+        "era": "babbage",
+        "neededAndProvided": "a native script"
+      },
+      "expect": {
+        "languagesUsed": []
+      },
+      "discriminates": "The comprehension pattern-matches SupportedPlutusRunnable, so a native script is skipped. An implementation that maps every provided script to a language adds a spurious entry."
+    },
+    {
+      "name": "the-set-is-per-transaction-not-per-block",
+      "given": {
+        "era": "conway",
+        "block": "an earlier transaction witnessed a PlutusV2 script with the same hash"
+      },
+      "expect": {
+        "languagesUsed": [],
+        "crossReference": "SCR-61 owns the cache rule"
+      },
+      "discriminates": "Computing the set from the block-level Plutus script cache. The cache is a deserialisation cache only; a script it holds but this transaction does not provide contributes no language."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

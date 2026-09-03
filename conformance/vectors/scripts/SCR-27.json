@@ -1,0 +1,86 @@
+{
+  "id": "SCR-27",
+  "title": "Required signers appear in the context in key-hash byte order, and are also witness-required",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "languages": [
+      "PlutusV1",
+      "PlutusV2",
+      "PlutusV3"
+    ]
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/TxInfo.hs:344-345 (transKeyHash <$> Set.toList reqSignerHashes) and eras/alonzo/impl/src/Cardano/Ledger/Alonzo/UTxO.hs:426-429 (getAlonzoWitsVKeyNeeded unions the required signers into the needed-VKey set).",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "Set.toList on a Set (KeyHash Guard) is ascending by the derived Ord, which for a KeyHash is the raw 28-byte hash — read off the two call sites, not executed. Confirm against field txInfoSignatories of any record in eras/*/impl/golden/translations.cbor whose transaction has required signers, or by translating a transaction with the two hashes below.",
+  "cases": [
+    {
+      "name": "wire-order-is-not-context-order",
+      "given": {
+        "reqSignerHashesOnTheWire": [
+          "hB = ffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "hA = 00000000000000000000000000000000000000000000000000000000"
+        ],
+        "note": "the wire form is a CBOR set, but a decoder must not preserve the order it read",
+        "wireCbor": "d9010282581cffffffffffffffffffffffffffffffffffffffffffffffffffffffff581c00000000000000000000000000000000000000000000000000000000",
+        "wireCborNote": "shown at encoding version >= 9, where a Set carries tag 258 (d9 0102). At versions 5-8 the same field is a bare array 82 581c<hB> 581c<hA>. Either way the context order is the same."
+      },
+      "expect": {
+        "txInfoSignatories": [
+          "00000000000000000000000000000000000000000000000000000000",
+          "ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        ],
+        "orderedBy": "the raw 28-byte Blake2b-224 hash, ascending"
+      },
+      "discriminates": "Preserving CBOR array order. Scripts index into txInfoSignatories and the standard txSignedBy helper scans it; either way a reversed list changes the script's answer. This is CONSENSUS-CRITICAL, not cosmetic, because txInfoSignatories is script-visible."
+    },
+    {
+      "name": "duplicates-are-removed",
+      "given": {
+        "reqSignerHashesOnTheWire": [
+          "hA",
+          "hA",
+          "hB"
+        ]
+      },
+      "expect": {
+        "txInfoSignatoriesLength": 2
+      },
+      "discriminates": "Carrying duplicates through from a list-based decode. `length (txInfoSignatories ctx) == 2` is a real pattern in multisig-style scripts."
+    },
+    {
+      "name": "every-required-signer-must-actually-sign",
+      "given": {
+        "reqSignerHashes": [
+          "hA"
+        ],
+        "vkeyWitnesses": []
+      },
+      "expect": {
+        "verdict": "MissingVKeyWitnessesUTXOW — getAlonzoWitsVKeyNeeded unions reqSignerHashes into the needed set"
+      },
+      "discriminates": "Treating reqSignerHashes as a pure script-context hint. It is also a witness requirement, so a transaction that declares a required signer without a matching signature must be rejected in phase 1."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

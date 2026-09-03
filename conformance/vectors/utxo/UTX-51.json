@@ -1,0 +1,93 @@
+{
+  "id": "UTX-51",
+  "title": "Conway pv 9 omits the deposit from RegDepositTxCert/UnRegDepositTxCert in the script context",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway"],
+    "protocolVersions": [9, 10, 11],
+    "buggyAt": [9]
+  },
+  "behaviour": {
+    "theBug": "an overlap between the RegTxCert and RegDepositTxCert pattern synonyms caused the deposit to be dropped when translating the deposit-carrying registration and deregistration certificates into the PlutusV3 script context, yielding PV3.TxCert...Staking ... Nothing",
+    "nowDeliberate": "the pattern bug is fixed, and the pv-9 behaviour is now reproduced EXPLICITLY and conditionally, because it was exercised on mainnet",
+    "sourceComment": "'It has been confirmed that this buggy behavior for protocol version 9 has been exercised on Mainnet, therefore this conditional translation can never be removed for Conway era (#4863)'",
+    "scope": "PlutusV3 context translation only; the LEDGER accounting of the deposit is unaffected",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxInfo.hs:581-586"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxInfo.hs:581-586 (the comment and the conditional translation)",
+    "verifiedAt": "2026-09-03",
+    "note": "No test asserts the pv-9 Nothing. cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/UtxosSpec.hs:256-291 is `describe \"Certificates\" / \"Translated\"` over RegDepositTxCert and UnRegDepositTxCert in PlutusV1 and V2 contexts; it never inspects the V3 deposit field and never pins pv 9. cardano-ledger/eras/conway/impl/golden/translations.cbor MAY contain pv-9 instances — its generator picks `version <- choose (eraProtVerLow, eraProtVerHigh)`, i.e. 9..11 at random (cardano-ledger/eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Translation/TranslatableGen.hs:84) — so DECODE the committed file and check before relying on it as a golden."
+  },
+  "cases": [
+    {
+      "name": "pv9-drops-the-deposit-from-the-plutusv3-context",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 9,
+        "tx": {
+          "certs": ["RegDepositTxCert c (Coin 2000000)"],
+          "redeemers": "one, for a PlutusV3 script that inspects txInfoTxCerts"
+        }
+      },
+      "expect": {
+        "scriptContextCertificate": "TxCertRegStaking <credential> Nothing",
+        "notExpected": "TxCertRegStaking <credential> (Just 2000000)"
+      },
+      "discriminates": "THE case. A script that reads the deposit sees Nothing at pv 9 and a value from pv 10 — so a script whose branch condition is `isJust deposit` takes a different branch, succeeds instead of failing, and the transaction is phase-2 valid instead of invalid. That is a UTxO-set difference, not a reporting one. An implementation that always includes the deposit — the obviously correct behaviour — cannot replay pv-9 mainnet blocks that spent from such scripts."
+    },
+    {
+      "name": "pv10-includes-it",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "tx": { "certs": ["RegDepositTxCert c (Coin 2000000)"], "redeemers": "one, for the same PlutusV3 script" }
+      },
+      "expect": { "scriptContextCertificate": "TxCertRegStaking <credential> (Just 2000000)" },
+      "discriminates": "The decisive pair with case 1: the same certificate, the same era, one protocol major apart, a different script context and therefore potentially a different script result. There is no era boundary to cue the change."
+    },
+    {
+      "name": "the-unregistration-certificate-behaves-the-same-way",
+      "given": {
+        "era": "conway",
+        "protocolVersions": [9, 10],
+        "tx": { "certs": ["UnRegDepositTxCert c (Coin 2000000)"], "redeemers": "one, for a PlutusV3 script" }
+      },
+      "expect": {
+        "pv9": "TxCertUnRegStaking <credential> Nothing",
+        "pv10": "TxCertUnRegStaking <credential> (Just 2000000)"
+      },
+      "discriminates": "The pattern-synonym overlap affected BOTH constructors. An implementation that finds the special case for registration and applies it only there gets the unregistration wrong at pv 9 — and unregistrations are the ones a script is more likely to gate on, since that is where the refund goes."
+    },
+    {
+      "name": "the-legacy-no-deposit-forms-translate-to-Nothing-at-every-version",
+      "given": {
+        "era": "conway",
+        "protocolVersions": [9, 10, 11],
+        "tx": { "certs": ["ConwayRegCert c SNothing — the Shelley-compatible RegTxCert"], "redeemers": "one, for a PlutusV3 script" }
+      },
+      "expect": { "scriptContextCertificate": "TxCertRegStaking <credential> Nothing at all three versions" },
+      "discriminates": "The control, and the reason the bug was possible: the legacy form genuinely has no deposit, so Nothing is correct for it everywhere. An implementation that fixes case 1 by unconditionally reading the ledger's stored deposit — rather than the certificate's field — starts emitting Just here, which is wrong at every version."
+    },
+    {
+      "name": "the-ledger-accounting-is-unaffected",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 9,
+        "tx": { "certs": ["RegDepositTxCert c (Coin 2000000)"] },
+        "pparams": { "keyDeposit": 2000000 }
+      },
+      "expect": {
+        "producedTerm": 2000000,
+        "postState": "c is registered with depositAccountState = 2000000",
+        "note": "only the SCRIPT CONTEXT drops the field"
+      },
+      "discriminates": "Scopes the bug precisely. An implementation that 'preserves pv-9 behaviour' by dropping the deposit everywhere at pv 9 breaks the conservation equation and the deposit pot — a far larger divergence than the one it was trying to reproduce. The bug is in one translation function, not in the certificate model."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "No test asserts the pv-9 Nothing. Two routes to confirmation: (a) decode cardano-ledger/eras/conway/impl/golden/translations.cbor and look for a pv-9 instance carrying a deposit-bearing certificate — the generator picks 9..11 at random, so one may already be committed; (b) write an ImpTest at pv 9 with a PlutusV3 script that fails unless the certificate's deposit field is Nothing, and the mirror at pv 10, along the lines of Conway/Imp/UtxosSpec.hs:256-291."
+}

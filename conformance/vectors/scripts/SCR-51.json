@@ -1,0 +1,84 @@
+{
+  "id": "SCR-51",
+  "title": "Native scripts are validated only when needed, and only against the transaction's VKey witnesses",
+  "domain": "scripts",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "ERA-GATED: Alonzo validates EVERY native script in scriptsProvided; from Babbage only those whose hash is in scriptHashesNeeded."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxow.hs:232-243 (validateFailedBabbageScripts: scriptIsNeeded && scriptDoesNotValidate) versus Alonzo's use of Shelley.validateFailedNativeScripts. Key-hash set: eras/shelley/impl/src/Cardano/Ledger/Shelley/Scripts.hs:321-322 and eras/allegra/impl/src/Cardano/Ledger/Allegra/Tx.hs:104-110 (Set.map witVKeyHash over addrTxWits only).",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The filter predicate and the witness-set construction were read at the cited lines; not executed. Confirm by running the Babbage UTXOW rule over the transaction below and the same shape under Alonzo semantics.",
+  "cases": [
+    {
+      "name": "an-unneeded-native-script-need-not-validate-in-babbage",
+      "given": {
+        "era": "babbage",
+        "referenceInput": "carries a RequireTimeExpire 5 native script that no credential in the transaction needs",
+        "transaction": "has no invalidHereafter, so the script would evaluate to False"
+      },
+      "expect": {
+        "verdict": "accepted"
+      },
+      "discriminates": "Validating all provided native scripts in Babbage. A reference input carrying an unrelated script is a common accident — you reference an output for its datum and it happens to have a script — and the Alonzo rule rejects such a transaction with ScriptWitnessNotValidatingUTXOW."
+    },
+    {
+      "name": "the-same-shape-under-alonzo-semantics",
+      "given": {
+        "era": "alonzo",
+        "providedNativeScript": "one that evaluates to False and is not needed"
+      },
+      "expect": {
+        "verdict": "ScriptWitnessNotValidatingUTXOW"
+      },
+      "discriminates": "The other side of the era gate."
+    },
+    {
+      "name": "bootstrap-witnesses-do-not-count-as-signatures",
+      "given": {
+        "script": "RequireSignature kh",
+        "witnesses": "a BOOTSTRAP witness for kh, no VKey witness"
+      },
+      "expect": {
+        "scriptValidates": false
+      },
+      "discriminates": "The key-hash set is Set.map witVKeyHash over addrTxWits ONLY. Including bootstrap witnesses makes a native script validate on a Byron-style signature the ledger does not count."
+    },
+    {
+      "name": "required-signers-do-not-count-as-signatures",
+      "given": {
+        "script": "RequireSignature kh",
+        "reqSignerHashes": [
+          "kh"
+        ],
+        "vkeyWitnesses": []
+      },
+      "expect": {
+        "scriptValidates": false,
+        "note": "the transaction is separately rejected for a missing VKey witness (SCR-27), but the SCRIPT itself does not see kh"
+      },
+      "discriminates": "Feeding reqSignerHashes into the native-script signature set. They are a different mechanism, checked by a different rule, and mixing them makes a native script validate on a declaration rather than a signature."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

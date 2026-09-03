@@ -1,0 +1,110 @@
+{
+  "id": "UTX-60",
+  "title": "LEDGERS/LEDGER order — UTXOW receives the certificate state from before the certificates were applied",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "note": "Dijkstra makes it explicit by passing a FIVE-field UtxoEnv carrying both the post-sub-ledgers PState and the ORIGINAL CertState and UTxO (UTX-52)."
+  },
+  "behaviour": {
+    "order": "the certificate rule (DELEGS / CERTS / ENTITIES) runs FIRST; UTXOW is then invoked with the ORIGINAL certState in its UtxoEnv, deliberately",
+    "why": "so that validateValueNotConservedUTxO and updateUTxOStateDeposits can still see the accounts and DReps that the certificates de-registered, and therefore compute their refunds",
+    "result": "the returned LedgerState pairs the NEW UTxO state with the NEW cert state — the original is used only as an environment, never returned",
+    "sourceComment": "'Pass to UTXOW the unmodified CertState in its Environment, so it can process refunds of deposits for deregistering stake credentials and DReps. The modified CertState (certStateAfterCERTS) has these already removed from its AccountState.'",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs:444-456 and cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Ledger.hs:339-354"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/UtxoSpec.hs:46 (`it \"Reg/UnReg collect and refund correct amounts\"`), whose whole point is that a transaction deregistering stake credentials, a pool and a DRep collects the correct refunds. It could not pass at all if UTXOW were given the post-CERTS state.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Reg/UnReg collect and refund correct amounts\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "That test covers the accept path (case 1). The negative framing of case 2 — what a post-CERTS state would produce — is arithmetic on the same transaction and is not itself asserted."
+  },
+  "cases": [
+    {
+      "name": "a-deregistration-refund-is-visible-to-the-conservation-check",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "accounts": { "c": "registered, balance Coin 0, stored deposit Coin 2000000" },
+        "tx": {
+          "inputs": ["i0"],
+          "outputs": ["TxOut addr (Coin 11800000)"],
+          "fee": 200000,
+          "certs": ["UnRegDepositTxCert c (Coin 2000000)"]
+        },
+        "utxo": { "i0": "TxOut addrAlice (Coin 10000000)" },
+        "arithmetic": {
+          "consumed": "10000000 + 2000000 (refund) = 12000000",
+          "produced": "11800000 + 200000 = 12000000"
+        }
+      },
+      "expect": {
+        "verdict": "accept",
+        "postState": "the deposit pot decreases by 2000000; c is gone; the returned LedgerState carries the POST-certificate cert state"
+      },
+      "discriminates": "The transaction spends its own refund. If UTXOW received the post-CERTS state, the account would already be gone, lookupDeposit would return Nothing, the refund would be 0, and the transaction would fail with ValueNotConservedUTxO (Mismatch 10000000 12000000). Every deregistration transaction in the chain's history has this shape, so getting the environment wrong does not break an edge case — it breaks the whole class."
+    },
+    {
+      "name": "the-mismatch-a-post-certs-environment-would-produce",
+      "given": {
+        "era": "conway",
+        "tx": "the transaction of case 1, evaluated with the POST-certificate cert state in the UtxoEnv"
+      },
+      "expect": {
+        "wrongImplementation": "ValueNotConservedUTxO (Mismatch {mismatchSupplied = Coin 10000000, mismatchExpected = Coin 12000000})",
+        "differenceIsExactly": "the stored deposit, 2000000"
+      },
+      "discriminates": "Names the observable so a harness can identify the bug rather than merely detect it: the two sides differ by exactly the refund, once per deregistered credential. An implementation that threads one mutable state object through the whole LEDGER rule — the most natural design — lands here automatically, because by the time UTXO runs, the certificates have already mutated it.",
+      "groundTruth": "DERIVED. This is the counterfactual, computed from case 1's arithmetic."
+    },
+    {
+      "name": "the-same-holds-for-drep-deregistration",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "dRepState": { "d": "registered with stored deposit Coin 500000000" },
+        "tx": { "certs": ["UnRegDRepTxCert d (Coin 500000000)"] }
+      },
+      "expect": {
+        "consumedIncludes": 500000000,
+        "note": "for the DRep the refund is the amount STATED IN the certificate rather than a lookup (UTX-10), but the DELEG/GOVCERT rule still validates it against the pre-CERTS DRep state"
+      },
+      "discriminates": "The source comment names DReps alongside stake credentials for exactly this reason. An implementation that gets the account case right by special-casing accounts, rather than by passing the whole original CertState, still fails on the DRep case — and the amount at stake is 250 times larger.",
+      "groundTruth": "DERIVED from the source comment at Ledger.hs:444-456; the cited ImpTest includes a DRep deregistration in its certificate list but does not isolate this."
+    },
+    {
+      "name": "the-returned-state-is-the-post-certificate-one",
+      "given": {
+        "era": "conway",
+        "tx": "the transaction of case 1"
+      },
+      "expect": {
+        "returnedLedgerState": "LedgerState <new UTxOState from UTXOW> <certStateAfterCERTS>",
+        "notReturned": "the original certState that was passed into UTXOW's environment"
+      },
+      "discriminates": "The original state is an ENVIRONMENT, not a checkpoint to roll back to. An implementation that keeps the original around and returns it undoes every certificate in the transaction — accounts stay registered, deposits are charged but never recorded, and the ledger state diverges immediately rather than at the conservation check."
+    },
+    {
+      "name": "a-registration-in-the-same-transaction-is-not-visible-to-utxow-either",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "accounts": "c is NOT registered before this transaction",
+        "tx": { "certs": ["RegDepositTxCert c (Coin 2000000)", "UnRegDepositTxCert c (Coin 2000000)"] }
+      },
+      "expect": {
+        "verdict": "accept",
+        "depositsTerm": 2000000,
+        "refundsTerm": 2000000,
+        "netEffect": 0,
+        "why": "the refund comes from the WITHIN-TRANSACTION tracking set of the certificate fold (UTX-11), not from the environment — which is just as well, since the original CertState does not know about c either"
+      },
+      "discriminates": "Shows that the original-state environment is not the whole story: the fold has its own mechanism for credentials registered inside the transaction. An implementation that relies solely on the environment computes a refund of 0 here and reports a Mismatch of exactly ppKeyDeposit on a transaction that should be free."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Case 1 is covered by the cited ImpTest, which would not pass under a post-CERTS environment. Cases 2-5 are counterfactuals and derived readings of Ledger.hs:444-456 and are asserted by no test. Confirm by applying the Conway LEDGER rule to the case-1 transaction and, separately, by re-running it with certStateAfterCERTS substituted into the UtxoEnv to observe the 2000000 mismatch of case 2."
+}

@@ -1,0 +1,75 @@
+{
+  "id": "SCR-47",
+  "title": "The IsValid field is optional in the transaction CBOR (3- or 4-element record) and is excluded from the size computation",
+  "domain": "scripts",
+  "severity": "INTEROP",
+  "kind": "roundtrip",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Tx.hs:544-556 (peekTokenType >>= TypeBool -> 4 fields, otherwise IsValid True and 3 fields) and :432-443 (toCBORForSizeComputation emits a 3-element list WITHOUT the flag, with the comment 'This ensures that the size of transactions from Mary is unchanged').",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The decoder's token peek and the size encoder were read at the cited lines; not executed. Confirm by decoding both shapes and asserting equal sizeTxF, against eras/alonzo/test-suite/golden/hex-block-node-issue-4228.cbor.",
+  "cases": [
+    {
+      "name": "both-arities-decode",
+      "given": {
+        "forms": [
+          "[body, wits, true, auxData]",
+          "[body, wits, auxData]"
+        ]
+      },
+      "expect": {
+        "bothDecode": true,
+        "isValidWhenAbsent": "IsValid True",
+        "mechanism": "peekTokenType after wits — a TypeBool means the flag is present"
+      },
+      "discriminates": "Requiring a 4-element array. The 3-element form is Mary backwards compatibility and appears on chain."
+    },
+    {
+      "name": "the-flag-is-excluded-from-the-fee-size",
+      "given": {
+        "transactions": [
+          "[body, wits, true, null]",
+          "[body, wits, null]"
+        ],
+        "sameBodyAndWits": true
+      },
+      "expect": {
+        "sizeTxF": "identical for both",
+        "encoder": "toCBORForSizeComputation emits a 3-element list without the flag"
+      },
+      "discriminates": "Including the IsValid byte in the size used for minFee. That is off by one byte on EVERY Alonzo-and-later transaction, so every fee is one byte's worth too high — FeeTooSmallUTxO or a systematically wrong minimum fee."
+    },
+    {
+      "name": "isvalid-semigroup",
+      "given": {
+        "combination": "IsValid values combined"
+      },
+      "expect": {
+        "mempty": "Phase2Valid",
+        "rule": "Phase2Invalid <> _ = Phase2Invalid"
+      },
+      "discriminates": "Getting the identity backwards. Combining an empty collection of validities must give Phase2Valid, not Phase2Invalid."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

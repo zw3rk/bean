@@ -1,0 +1,94 @@
+{
+  "id": "SCR-19",
+  "title": "PlutusV1/V2 in Babbage: reference inputs, inline datums and reference scripts are translation failures, with distinct error constructors",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "babbage"
+    ],
+    "protocolVersions": [
+      7,
+      8
+    ],
+    "languages": [
+      "PlutusV1"
+    ],
+    "note": "PlutusV2 in Babbage tolerates all of these. Read with SCR-20, which is the Conway half of the same table — Conway drops the reference-script restriction and keeps the inline-datum one."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/TxInfo.hs:126-133 (transTxOutV1 checks referenceScript then inline datum) and :345-347 (reference inputs). Tags: TxInfo.hs:292-307. Wire framing: eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxos.hs:354-355 (CollectErrors is UTXOS tag 1, carrying a LIST) and eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/Context.hs:427-431 (CollectError tags 0 NoRedeemer, 1 NoWitness, 2 NoCostModel, 3 BadTranslation). CollectError tags and the Sum shapes were read at Plutus/Context.hs:427-431; TxOutSource at libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/TxInfo.hs:98-101 (TxOutFromInput 0, TxOutFromOutput 1); TxIn as a 2-element array at libs/cardano-ledger-core/src/Cardano/Ledger/TxIn.hs:120-124; Set without the 258 tag below encoding version 9 at libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Encoding/Encoder.hs:479-491.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "Constructors, tags and the check order were read at the cited lines; nothing was executed, and the golden corpus is positive-only so it cannot corroborate a failure. Confirm by translating each transaction below and asserting the exact Left value, then by serialising the UTXOS failure.",
+  "cases": [
+    {
+      "name": "reference-input-with-a-plutusv1-script",
+      "given": {
+        "era": "babbage",
+        "language": "PlutusV1",
+        "referenceInputs": [
+          "TxIn (txId = 0x11…11 (32 bytes), ix = 0)"
+        ],
+        "spendingScript": "PlutusV1"
+      },
+      "expect": {
+        "result": "Left (ReferenceInputsNotSupported {txin})",
+        "babbageContextErrorTag": 6,
+        "collectErrorFraming": "[3, [6, <set of TxIn>]]",
+        "utxosFraming": "[1, [[3, [6, <set>]]]]",
+        "collectErrorCbor": "8203820681825820111111111111111111111111111111111111111111111111111111111111111100",
+        "utxosFailureCbor": "8201818203820681825820111111111111111111111111111111111111111111111111111111111111111100",
+        "cborDecomposed": "82 01 | 81 | 82 03 | 82 06 | 81 | 82 5820<txid> 00  — CollectErrors(1) [ BadTranslation(3) ( ReferenceInputsNotSupported(6) {txIn} ) ]",
+        "setHasNo258Tag": "encoding versions 7 and 8 are below 9, so the Set is a bare array"
+      },
+      "discriminates": "Treating 'V1 cannot see reference inputs' as 'omit the field'. The whole context construction fails, so the TRANSACTION fails phase 2 and collateral is forfeited — a completely different outcome from a script that simply cannot see the input. A CollectError never appears alone on the wire: it is always inside the UTXOS CollectErrors list."
+    },
+    {
+      "name": "inline-datum-on-a-spent-or-created-output",
+      "given": {
+        "era": "babbage",
+        "language": "PlutusV1",
+        "output": "carries an inline Datum"
+      },
+      "expect": {
+        "result": "Left (InlineDatumsNotSupported (TxOutFromInput txin))",
+        "tag": 4,
+        "txOutSource": "TxOutFromInput txIn or TxOutFromOutput txIx — part of the serialised failure",
+        "utxosFailureCbor": "820181820382048200825820111111111111111111111111111111111111111111111111111111111111111100"
+      },
+      "discriminates": "The TxOutSource is not decoration: a client decodes it to say which output was at fault. Reporting a generic error, or the wrong source constructor, is a node-to-client divergence on top of the phase-2 one."
+    },
+    {
+      "name": "reference-script-on-a-spent-or-created-output",
+      "given": {
+        "era": "babbage",
+        "language": "PlutusV1",
+        "output": "carries a referenceScript"
+      },
+      "expect": {
+        "result": "Left (ReferenceScriptsNotSupported (TxOutFromInput txin))",
+        "tag": 5,
+        "checkedBefore": "the inline-datum check — transTxOutV1 tests referenceScript first",
+        "utxosFailureCbor": "820181820382058200825820111111111111111111111111111111111111111111111111111111111111111100"
+      },
+      "discriminates": "The check ORDER inside transTxOutV1. An output carrying both a reference script and an inline datum reports ReferenceScriptsNotSupported, not InlineDatumsNotSupported; Either short-circuits. This is also the check Conway REMOVES (SCR-20), so an implementation sharing one function between the eras is wrong in one of them."
+    },
+    {
+      "name": "plutusv2-in-babbage-tolerates-all-three",
+      "given": {
+        "era": "babbage",
+        "language": "PlutusV2",
+        "transaction": "reference inputs, inline datums and reference scripts all present"
+      },
+      "expect": {
+        "translationSucceeds": true
+      },
+      "discriminates": "The control. Gating on the era rather than on the language rejects every Babbage V2 transaction using the features Babbage was built for."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}
