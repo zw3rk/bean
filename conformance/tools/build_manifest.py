@@ -30,6 +30,7 @@ EVIDENCE = re.compile(r"`([^`\s]+\.(?:hs|cddl|json|cbor|md))(?::(\d+)(?:-(\d+))?
 
 FIELD_KEYS = {
     "severity": "severity",
+    "verified": "verified",
     "compatibility class": "compatibilityClass",
     "applies to": "appliesTo",
     "behaviour": "behaviour",
@@ -163,7 +164,9 @@ def extract_evidence(lines: list[str]) -> list[dict]:
     return out
 
 
-SEVERITIES = ("CONSENSUS-CRITICAL", "VALIDITY", "INTEROP", "COSMETIC")
+# REFUTED is not a severity but occupies the same field: a finding disproved by review
+# keeps its ID and its record so the false belief cannot be rediscovered as new.
+SEVERITIES = ("CONSENSUS-CRITICAL", "VALIDITY", "INTEROP", "COSMETIC", "REFUTED")
 
 
 def normalise_severity(finding: dict) -> None:
@@ -215,6 +218,7 @@ def build() -> dict:
         if vector:
             finding["vector"] = vector
 
+    by_review: dict[str, int] = {}
     by_severity: dict[str, int] = {}
     by_domain: dict[str, int] = {}
     by_status: dict[str, int] = {}
@@ -222,6 +226,8 @@ def build() -> dict:
         by_severity[finding.get("severity", "UNSPECIFIED")] = by_severity.get(finding.get("severity", "UNSPECIFIED"), 0) + 1
         by_domain[finding["domain"]] = by_domain.get(finding["domain"], 0) + 1
         by_status[finding["status"]] = by_status.get(finding["status"], 0) + 1
+        verdict = (finding.get("verified") or "NOT REVIEWED").split(" by ")[0].split(",")[0].strip()
+        by_review[verdict] = by_review.get(verdict, 0) + 1
 
     return {
         "schema": 1,
@@ -230,12 +236,20 @@ def build() -> dict:
             "bySeverity": dict(sorted(by_severity.items())),
             "byDomain": dict(sorted(by_domain.items())),
             "byStatus": dict(sorted(by_status.items())),
+            "byReview": dict(sorted(by_review.items())),
         },
         "findings": findings,
     }
 
 
-SEVERITY_ORDER = {"CONSENSUS-CRITICAL": 0, "VALIDITY": 1, "INTEROP": 2, "COSMETIC": 3, "UNSPECIFIED": 4}
+SEVERITY_ORDER = {
+    "CONSENSUS-CRITICAL": 0,
+    "VALIDITY": 1,
+    "INTEROP": 2,
+    "COSMETIC": 3,
+    "UNSPECIFIED": 4,
+    "REFUTED": 5,
+}
 
 
 def render_index(manifest: dict) -> str:
@@ -266,9 +280,21 @@ def render_index(manifest: dict) -> str:
         "INTEROP": "Peers, clients or operator tooling break; the chain does not fork.",
         "COSMETIC": "Observable but harmless divergence.",
         "UNSPECIFIED": "Severity not stated in the catalogue entry.",
+        "REFUTED": "Claim disproved by review. Kept so it is not rediscovered as new.",
     }
     for severity in sorted(summary["bySeverity"], key=lambda s: SEVERITY_ORDER.get(s, 9)):
         add(f"| {severity} | {summary['bySeverity'][severity]} | {meanings.get(severity, '')} |")
+    add("")
+
+    add("## By review verdict")
+    add("")
+    add("Every finding is read back against the Haskell source by a second agent before")
+    add("its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pass.")
+    add("")
+    add("| Verdict | Count |")
+    add("|---|---:|")
+    for verdict, count in sorted(summary.get("byReview", {}).items()):
+        add(f"| {verdict} | {count} |")
     add("")
 
     add("## By vector status")
@@ -318,6 +344,21 @@ def render_index(manifest: dict) -> str:
             unverified = " *(unverified)*" if f.get("unverified") else ""
             title_cell = f["title"].replace("|", "\\|")
             add(f"| `{f['id']}` | {title_cell}{unverified} | {applies} | {vector} |")
+        add("")
+
+    refuted = [f for f in findings if f["severity"] == "REFUTED"]
+    if refuted:
+        add("## Refuted claims")
+        add("")
+        add("Investigated and disproved. Listed so the claim is not rediscovered as new.")
+        add("")
+        add("| ID | Claim | Why it is wrong |")
+        add("|---|---|---|")
+        for f in sorted(refuted, key=lambda f: f["id"]):
+            why = f.get("behaviour", "")
+            if len(why) > 200:
+                why = why[:197] + "..."
+            add(f"| `{f['id']}` | {f['title']} | {why} |")
         add("")
 
     add("## Full index")

@@ -1,0 +1,55 @@
+{
+  "id": "FEE-02",
+  "title": "Alonzo min-UTxO counts a flat 10-word surcharge for a datum hash, on top of 27 words of entry overhead",
+  "domain": "fees",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": ["alonzo"],
+    "protocolVersions": [5, 6]
+  },
+  "formula": {
+    "minCoin": "utxoEntrySize(txOut) * coinsPerUTxOWord",
+    "utxoEntrySize": "27 + size(value) + dataHashSize(datumHash)",
+    "dataHashSize": "0 when absent, 10 when present — a constant, independent of the hash length",
+    "sizeOfValue": "roundupBytesToWords(12 + 28*numPolicies + totalNameBytes) + 6, for a non-ada-only value"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/alonzo/test-suite/test/Test/Cardano/Ledger/Alonzo/Golden.hs:91-101",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-alonzo-test --test-options='-m \"UTxOEntryMinAda\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The golden test derives coinsPerUTxOWord locally as quot(minUTxO, 29) = quot(1000000, 29) = 34482. That 29 is the test's own constant and differs from the 27 used by utxoEntrySizeWithoutVal in the implementation; both numbers are needed to reproduce the golden values."
+  },
+  "cases": [
+    {
+      "name": "one-policy-smallest-name-with-datum-hash",
+      "given": {
+        "coinsPerUTxOWord": 34482,
+        "value": { "coin": 1407406, "assets": [{ "policyId": "pid1", "assetName": "", "quantity": 1 }] },
+        "datumHash": "present",
+        "sizeOfValue": 11
+      },
+      "expect": {
+        "utxoEntrySize": 48,
+        "minCoin": 1655136
+      },
+      "discriminates": "An implementation that omits the flat 10-word datum-hash surcharge computes utxoEntrySize 38 and therefore 1310316 — which is the expected value of the sibling case, so the two cases together pin the surcharge exactly."
+    },
+    {
+      "name": "one-policy-smallest-name-no-datum-hash",
+      "given": {
+        "coinsPerUTxOWord": 34482,
+        "value": { "coin": 1407406, "assets": [{ "policyId": "pid1", "assetName": "", "quantity": 1 }] },
+        "datumHash": "absent",
+        "sizeOfValue": 11
+      },
+      "expect": {
+        "utxoEntrySize": 38,
+        "minCoin": 1310316
+      },
+      "discriminates": "An implementation that charges for a datum hash unconditionally, or that scales the surcharge by the hash length, misses this."
+    }
+  ],
+  "status": "VERIFIED"
+}

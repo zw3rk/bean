@@ -1,0 +1,48 @@
+{
+  "id": "FEE-03",
+  "title": "Babbage-onwards min-UTxO measures the whole serialised TxOut in bytes, plus a constant 160-byte overhead",
+  "domain": "fees",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": ["babbage", "conway", "dijkstra"],
+    "protocolVersions": [7, 8, 9, 10, 11]
+  },
+  "formula": {
+    "minCoin": "(160 + sizedSize(txOut)) * coinsPerUTxOByte",
+    "sizedSize": "the CBOR-encoded byte length of the ENTIRE TxOut — address, value, datum or inline datum, and reference script — not a word count of the value alone",
+    "constantOverhead": "160, documented as 20 words * 8 bytes, approximating the TxIn and Map-entry memory cost"
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "command": "python3 -c \"print((160+67)*4310, (160+39)*4310)\"",
+    "verifiedAt": "2026-09-03",
+    "note": "CORRECTION TO THE SOURCE. The comment at cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/TxOut.hs:684-691 states the 67-byte case yields 978597 lovelace. That is arithmetically impossible: 978597 / 4310 = 227.0527, so no integer byte count produces it, and the formula gives (160+67)*4310 = 978370. The same comment's own premise — an output holding 978370 lovelace — is the fixed point of the formula and confirms 978370. The 857690 figure in that comment is correct. Do not implement 978597."
+  },
+  "cases": [
+    {
+      "name": "simple-ada-only-output-with-staking-and-payment-credentials",
+      "given": { "coinsPerUTxOByte": 4310, "serialisedTxOutBytes": 67 },
+      "expect": { "minCoin": 978370 },
+      "discriminates": "Catches an implementation that copied 978597 from the source comment, and one that carried the Alonzo word-count-of-the-value formula forward instead of measuring the whole output in bytes."
+    },
+    {
+      "name": "absolute-minimum-output-no-staking-address",
+      "given": { "coinsPerUTxOByte": 4310, "serialisedTxOutBytes": 39 },
+      "expect": { "minCoin": 857690 },
+      "discriminates": "Pins the constant overhead: with overhead 0 the answer would be 168090, with overhead 27 words (216 bytes) it would be 1098810."
+    },
+    {
+      "name": "inline-datum-raises-the-minimum",
+      "given": {
+        "coinsPerUTxOByte": 4310,
+        "serialisedTxOutBytes": "measured; must include the inline datum and any reference script",
+        "note": "Construct one output with a datum hash and one with the equivalent inline datum. The inline-datum output is larger and must require strictly more ada."
+      },
+      "expect": { "relation": "minCoin(inlineDatum) > minCoin(datumHash)" },
+      "discriminates": "An implementation that measures only the address and value — as Alonzo did — reports the same minimum for both, which is the most likely porting error in this rule."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The two byte counts (67, 39) come from the source comment, not from a measurement. The arithmetic over them is verified. Re-derive the byte counts by serialising real TxOuts before promoting to VERIFIED, and give the inline-datum case concrete numbers at the same time."
+}
