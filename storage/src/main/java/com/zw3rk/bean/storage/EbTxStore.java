@@ -18,6 +18,7 @@ package com.zw3rk.bean.storage;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedChannelException;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -186,7 +187,50 @@ public final class EbTxStore implements AutoCloseable {
       throw new StorageException("implausible EB hash length " + hash.length + " at slot " + slot);
     }
     byte[] record = encode(slot, hash, txBodies);
+    try {
+      append(record, slot, hash);
+    } catch (ClosedChannelException channelDied) {
+      // A FileChannel is an InterruptibleChannel: the JDK CLOSES it, permanently, if the calling
+      // thread is interrupted during (or arrives already interrupted at) a write or force. Every
+      // later append then fails with a bare ClosedChannelException, and the store is dead for the
+      // lifetime of the process — no restart-free recovery, no signal beyond the failures.
+      //
+      // Measured cost of not healing (magic-164, 2026-09-03): the data file went unwritten from
+      // 04:19 to 11:54 while 587 appends failed. Because a failure here propagates out of
+      // EbFoldingBlockSink.applyBlock, the reorg guard rolled the chain back rather than skip a
+      // gap (σ-drift #35), so the node's tip FROZE and re-applied the same block forever. It cost
+      // roughly three hours of block adoption and all voting in those windows, and it read from
+      // outside as a diffusion fault: "tip frozen, no peer ahead", with the Leios path still
+      // ingesting happily on its own connections.
+      //
+      // So: reopen and retry exactly once. The trigger does not need to be known to make the
+      // recovery correct — whatever closed the channel, a store that heals is strictly better than
+      // one that wedges a consensus path. A second failure is real and propagates.
+      reopenAfterClose(channelDied, slot);
+      try {
+        append(record, slot, hash);
+      } catch (IOException stillBroken) {
+        throw new StorageException(
+            "appending EB tx bodies at slot " + slot + " to " + dir + " after reopen", stillBroken);
+      }
+    } catch (IOException e) {
+      throw new StorageException("appending EB tx bodies at slot " + slot + " to " + dir, e);
+    }
+  }
+
+  /**
+   * One append at the current cursor, fsynced, with the index entry published only once the bytes
+   * are durable.
+   *
+   * <p>The caller's interrupt status is parked for the duration and restored on the way out. An
+   * interrupt is a request to stop doing work, not a licence to destroy a channel other callers
+   * share — and honouring it mid-write is exactly what closes this one. Parking it here keeps
+   * cancellation semantics for the caller (it still sees the flag afterwards) while denying the
+   * channel-closing side effect.
+   */
+  private void append(byte[] record, long slot, byte[] hash) throws IOException {
     Snapshot current = snapshot;
+    boolean wasInterrupted = Thread.interrupted(); // clears the flag; restored in the finally
     try {
       long offset = writeOffset;
       ByteBuffer buf = ByteBuffer.wrap(record);
@@ -196,8 +240,38 @@ public final class EbTxStore implements AutoCloseable {
       current.channel().force(true); // durability is the point — the record must survive a crash
       writeOffset = offset;
       current.index().put(key(slot, hash), new long[] {writeOffset - record.length, record.length});
-    } catch (IOException e) {
-      throw new StorageException("appending EB tx bodies at slot " + slot + " to " + dir, e);
+    } finally {
+      if (wasInterrupted) {
+        Thread.currentThread().interrupt();
+      }
+    }
+  }
+
+  /**
+   * Replace a closed channel with a freshly opened one over the same file, re-deriving the append
+   * cursor and index by scanning what is durably on disk.
+   *
+   * <p>Scanning rather than trusting {@link #writeOffset} is deliberate: the channel died mid-write
+   * for all we know, so the last record may be torn. {@link #scan} stops at the last intact record,
+   * which is precisely the cursor a fresh open would have produced.
+   */
+  private void reopenAfterClose(ClosedChannelException cause, long slot) {
+    try {
+      FileChannel reopened =
+          FileChannel.open(
+              dataFile,
+              StandardOpenOption.CREATE,
+              StandardOpenOption.READ,
+              StandardOpenOption.WRITE,
+              LinkOption.NOFOLLOW_LINKS);
+      Snapshot fresh = new Snapshot(reopened, new ConcurrentHashMap<>());
+      this.writeOffset = scan(fresh);
+      this.snapshot = fresh;
+    } catch (IOException reopenFailed) {
+      reopenFailed.addSuppressed(cause);
+      throw new StorageException(
+          "reopening EbTxStore at " + dir + " after a closed channel at slot " + slot,
+          reopenFailed);
     }
   }
 

@@ -22,6 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -30,6 +32,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -417,5 +420,48 @@ final class EbTxStoreTest {
       StorageException e = assertThrows(StorageException.class, () -> w.pruneBelow(50L));
       assertTrue(e.getMessage().contains("CRC mismatch"), e.getMessage());
     }
+  }
+
+  @Test
+  @DisplayName("(-) an interrupted caller must not kill the channel for everyone after it")
+  void anInterruptedCallerDoesNotDestroyTheStore(@TempDir Path dir) {
+    // FileChannel is an InterruptibleChannel: a caller arriving with its interrupt flag already
+    // set closes the channel on the very first write, permanently. Live cost when this was
+    // unguarded: 587 failed appends over 7.5 hours, and because the failure escapes
+    // EbFoldingBlockSink.applyBlock the reorg guard rolled the chain back rather than skip a gap,
+    // so the node's tip froze and re-applied one block forever.
+    EbTxStore store = new EbTxStore(dir);
+    Thread.currentThread().interrupt(); // arrive interrupted, as the live caller did
+    try {
+      store.put(11L, new byte[] {1}, List.of(new byte[] {9, 9}));
+      assertTrue(Thread.currentThread().isInterrupted(), "the caller's interrupt must survive");
+    } finally {
+      Thread.interrupted(); // clear so it cannot leak into the next test
+    }
+    assertTrue(store.get(11L, new byte[] {1}).isPresent(), "the append must have succeeded");
+
+    // ...and the store must still work for the NEXT caller, which is what wedged in production.
+    store.put(12L, new byte[] {2}, List.of(new byte[] {7}));
+    assertTrue(store.get(12L, new byte[] {2}).isPresent(), "a later append must still succeed");
+  }
+
+  @Test
+  @DisplayName("(+) a closed channel heals: the store reopens and the append lands")
+  void aClosedChannelIsReopenedRatherThanFailingForever(@TempDir Path dir) throws Exception {
+    EbTxStore store = new EbTxStore(dir);
+    store.put(1L, new byte[] {1}, List.of(new byte[] {1, 2, 3}));
+
+    // Close the channel out from under the store, exactly as an interrupt does.
+    Field f = EbTxStore.class.getDeclaredField("snapshot");
+    f.setAccessible(true);
+    Object snap = f.get(store);
+    Method chan = snap.getClass().getDeclaredMethod("channel");
+    chan.setAccessible(true);
+    ((FileChannel) chan.invoke(snap)).close();
+
+    store.put(2L, new byte[] {2}, List.of(new byte[] {4, 5}));
+
+    assertTrue(store.get(2L, new byte[] {2}).isPresent(), "the append after the close must land");
+    assertTrue(store.get(1L, new byte[] {1}).isPresent(), "and the pre-close record survives");
   }
 }
