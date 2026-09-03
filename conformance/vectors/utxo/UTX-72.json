@@ -1,0 +1,108 @@
+{
+  "id": "UTX-72",
+  "title": "OutsideValidityIntervalUTxO has no test — and the upper bound is exclusive",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "rule": "UTXO (and Dijkstra SUBUTXO, which repeats the check per sub-transaction)",
+    "note": "Shelley is excluded: it has no ValidityInterval, it has `ttl`, and the ttl bound is INCLUSIVE (UTX-07). The two conventions are opposite and adjacent in the era order."
+  },
+  "behaviour": {
+    "predicate": "inInterval slot (ValidityInterval lo hi) = (lo is SNothing || lo <= slot) && (hi is SNothing || slot < hi)",
+    "failure": "OutsideValidityIntervalUTxO <the whole ValidityInterval> <the current SlotNo>",
+    "source": "cardano-ledger/eras/allegra/impl/src/Cardano/Ledger/Allegra/Scripts.hs:504-509 and cardano-ledger/eras/allegra/impl/src/Cardano/Ledger/Allegra/Rules/Utxo.hs:242-244"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/allegra/impl/src/Cardano/Ledger/Allegra/Scripts.hs:504-509 (the four-clause `inInterval`)",
+    "verifiedAt": "2026-09-03",
+    "note": "Re-confirmed for this vector: `rg -n 'OutsideValidityIntervalUTxO' eras libs -g '**/*.hs' -g '!**/src/**'` in cardano-ledger returns no match, in any era. The classic off-by-one at slot == invalidHereafter is uncovered from Allegra all the way to Dijkstra."
+  },
+  "cases": [
+    {
+      "name": "slot-equal-to-invalidBefore-is-inside",
+      "given": {
+        "validityInterval": { "invalidBefore": 100, "invalidHereafter": 200 },
+        "currentSlot": 100,
+        "tx": "otherwise well formed and balanced"
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "The lower bound is inclusive. An implementation that writes `lo < slot` rejects a transaction at the first slot it was ever meant to be valid in."
+    },
+    {
+      "name": "slot-one-below-invalidBefore-is-outside",
+      "given": {
+        "validityInterval": { "invalidBefore": 100, "invalidHereafter": 200 },
+        "currentSlot": 99
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "OutsideValidityIntervalUTxO",
+        "value": "OutsideValidityIntervalUTxO (ValidityInterval (SJust 100) (SJust 200)) (SlotNo 99)"
+      },
+      "discriminates": "Pairs with the previous case to pin the lower boundary at exactly one slot. Also pins the failure payload: it carries the interval AS DECLARED plus the current slot, not the offending bound."
+    },
+    {
+      "name": "slot-equal-to-invalidHereafter-is-OUTSIDE",
+      "given": {
+        "validityInterval": { "invalidBefore": 100, "invalidHereafter": 200 },
+        "currentSlot": 200
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "OutsideValidityIntervalUTxO",
+        "value": "OutsideValidityIntervalUTxO (ValidityInterval (SJust 100) (SJust 200)) (SlotNo 200)"
+      },
+      "discriminates": "THE decisive case of the whole vector. The upper bound is exclusive (`slot < top`) while the lower bound is inclusive and while the Shelley ttl it replaced was inclusive (`ttl >= slot`, UTX-07). An implementation that carries the Shelley convention forward, or that reads `invalidHereafter` as `validUntil`, accepts this transaction — and every block containing it diverges. Nothing in the Haskell test suite catches this."
+    },
+    {
+      "name": "slot-one-below-invalidHereafter-is-inside",
+      "given": {
+        "validityInterval": { "invalidBefore": 100, "invalidHereafter": 200 },
+        "currentSlot": 199
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "The other side of the same boundary. An implementation that over-corrects to `slot < top - 1` fails here while passing the slot-200 case."
+    },
+    {
+      "name": "empty-interval-is-not-a-malformedness-failure",
+      "given": {
+        "validityInterval": { "invalidBefore": 200, "invalidHereafter": 100 },
+        "currentSlots": [99, 100, 150, 199, 200, 201]
+      },
+      "expect": {
+        "verdict": "reject at every slot",
+        "error": "OutsideValidityIntervalUTxO",
+        "value": "OutsideValidityIntervalUTxO (ValidityInterval (SJust 200) (SJust 100)) (SlotNo <the current slot>)",
+        "notExpected": "any decode error, any dedicated malformed-interval failure"
+      },
+      "discriminates": "There is no well-formedness check on the interval, at decode time or in the rule. An implementation that rejects lo > hi during deserialisation produces a decode error where Haskell produces a normal ApplyTxError, which is a different error class over node-to-client; one that swaps the bounds into the right order accepts the transaction between slots 100 and 200."
+    },
+    {
+      "name": "both-bounds-absent-is-always-inside",
+      "given": {
+        "validityInterval": { "invalidBefore": "SNothing", "invalidHereafter": "SNothing" },
+        "currentSlots": [0, 1, 4492800, 18446744073709551615]
+      },
+      "expect": { "verdict": "accept at every slot", "failures": [] },
+      "discriminates": "SNothing removes the bound; it is not a zero and not a maxBound sentinel. An implementation that defaults `invalidBefore` to 0 happens to agree, but one that defaults `invalidHereafter` to the current slot, or that treats an absent interval as an error, rejects the most common transaction shape on the chain."
+    },
+    {
+      "name": "one-sided-lower-bound-only",
+      "given": {
+        "validityInterval": { "invalidBefore": 100, "invalidHereafter": "SNothing" },
+        "currentSlots": { "99": "reject", "100": "accept", "1000000": "accept" }
+      },
+      "expect": {
+        "slot99": "reject with OutsideValidityIntervalUTxO (ValidityInterval (SJust 100) SNothing) (SlotNo 99)",
+        "slot100": "accept",
+        "slot1000000": "accept"
+      },
+      "discriminates": "Pins that the two bounds are independent and that a one-sided interval never expires. An implementation that requires both bounds to be present, or that applies the upper-bound test with a default, rejects a transaction that stays valid forever."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "No test in cardano-ledger asserts OutsideValidityIntervalUTxO. Confirm by applying the Allegra UTXO rule at slots 99, 100, 199 and 200 against ValidityInterval (SJust 100) (SJust 200) in GHCi and recording the four verdicts, then repeating in Conway and Dijkstra to confirm the predicate did not move."
+}

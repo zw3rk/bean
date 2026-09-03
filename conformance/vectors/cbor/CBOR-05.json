@@ -1,0 +1,70 @@
+{
+  "id": "CBOR-05",
+  "title": "Map keys are emitted in Haskell Ord order of the KEY TYPE, not in CBOR canonical order of the encoded key bytes",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "note": "Every Map field. The divergence is only observable when the key type's Ord differs from length-first bytewise order — which is exactly the case for AssetName and for any variable-length bytestring key."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Encoding/Encoder.hs:402-408 (encodeMap folds with Map.foldMapWithKey) and cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:108 (AssetName is a newtype over ShortByteString, whose Ord is lexicographic on content)",
+    "verifiedAt": "2026-09-03",
+    "note": "The observed single-asset case is read from a committed golden; the two-asset ordering case is constructed by hand from the Ord instance and checked only for CBOR well-formedness. No committed golden has two assets under one policy."
+  },
+  "cases": [
+    {
+      "name": "observed-multiasset-structure-from-a-committed-transaction",
+      "given": {
+        "file": "cardano-ledger/eras/babbage/impl/golden/tx.cbor",
+        "field": "TxBody key 9 (mint), byte span [1919,1965)",
+        "alsoAt": "the multi-asset value inside the output at byte span [339,448)"
+      },
+      "expect": {
+        "cbor": "a1581ce0a714319812c3f773ba04ec5d6b3ffcd5aad85006805b047b082541a14a636f75747473436f696e1903e8",
+        "outerMap": "definite map(1), key = 28-byte PolicyID as 581c…",
+        "innerMap": "definite map(1), key = AssetName as a bare bytestring 4a 636f75747473436f696e",
+        "quantity": 1000
+      },
+      "discriminates": "Pins the container shape: a map of policy to a map of asset name to quantity, both definite, with the asset name a BARE bytestring and no wrapper. Ordering is not exercised here — one key cannot be misordered — which is why the next case exists.",
+      "groundTruthStatus": "VERIFIED — read from the committed Babbage golden."
+    },
+    {
+      "name": "two-asset-names-where-haskell-ord-and-canonical-cbor-disagree",
+      "given": {
+        "policyId": "e0a714319812c3f773ba04ec5d6b3ffcd5aad85006805b047b082541",
+        "assets": [
+          { "name": "0000", "nameLength": 2, "quantity": 1 },
+          { "name": "ff", "nameLength": 1, "quantity": 1 }
+        ],
+        "haskellOrd": "Ord ShortByteString is lexicographic on CONTENT — 0x00,0x00 < 0xff, so \"\\x00\\x00\" comes FIRST",
+        "canonicalCbor": "RFC 7049 orders encoded keys length-first, so 41ff (2 bytes encoded) comes before 420000 (3 bytes encoded)"
+      },
+      "expect": {
+        "ledgerEncoding": "a1581ce0a714319812c3f773ba04ec5d6b3ffcd5aad85006805b047b082541a24200000141ff01",
+        "innerMapLedger": "a24200000141ff01",
+        "canonicalCborEncoding": "a1581ce0a714319812c3f773ba04ec5d6b3ffcd5aad85006805b047b082541a241ff0142000001",
+        "innerMapCanonical": "a241ff0142000001",
+        "sameLength": true
+      },
+      "discriminates": "The two encodings are the same length and differ only in the order of two entries — so a length check, a CDDL check and a semantic round-trip all pass, and only the byte comparison fails. Any CBOR library with a 'canonical' or 'deterministic' mode reorders map keys by encoded bytes and produces the second string. The mint field is inside the TxBody, so this changes the transaction id and invalidates every witness. The only place the ledger DOES sort by encoded bytes is encodeLangViews (CBOR-26); everywhere else it is the key type's Ord."
+    },
+    {
+      "name": "integer-keyed-maps-happen-to-agree-which-hides-the-bug",
+      "given": {
+        "keys": [1, 24, 300],
+        "note": "For non-negative integers, Haskell Ord and length-first encoded-byte order coincide over the whole range."
+      },
+      "expect": {
+        "ledgerOrder": [1, 24, 300],
+        "canonicalOrder": [1, 24, 300],
+        "identical": true
+      },
+      "discriminates": "Explains why the bug survives testing: every integer-keyed map in the ledger — TxBody fields, witness sets, redeemer purposes, metadata labels — encodes identically under both rules. Only bytestring-keyed maps (AssetName, and any hash-keyed map with mixed key lengths) expose the difference, and AssetName is the one whose lengths actually vary from 0 to 32 bytes."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The container shape is VERIFIED from a committed golden. The two-asset ordering — the discriminating claim — is derived from the Ord ShortByteString instance and checked only for CBOR well-formedness, because no golden carries two assets under one policy. Confirm with: cd ../cardano-ledger && nix develop -c cabal repl cardano-ledger-mary, then build MultiAsset with AssetName \"\\x00\\x00\" and AssetName \"\\xff\" under one PolicyID and evaluate `Base16.encode (serialize' (natVersion @9) ma)`."
+}

@@ -1,0 +1,83 @@
+{
+  "id": "CBOR-26",
+  "title": "The PlutusV1 language-view key and value are DOUBLE-encoded, and views are sorted shortlex on the raw key bytes",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [5, 6, 7, 8, 9, 10, 11, 12],
+    "note": "encodeLangViews, which feeds the script integrity hash (CBOR-24). Never transmitted — reconstructed locally from the protocol parameters by every node."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/PParams.hs:560-586 (getLanguageView and encodeLangViews) and :539-553 (encodeCostModel)",
+    "verifiedAt": "2026-09-03",
+    "note": "The byte strings below are assembled by hand from the stated rule with a synthetic three-parameter cost model, then checked to be well-formed CBOR with conformance/tools/cbor_inspect.py. Nothing here is read from a golden file: no committed golden contains an encodeLangViews output, because the value is never transmitted."
+  },
+  "cases": [
+    {
+      "name": "plutusv1-key-and-value-are-both-bagged-twice",
+      "given": {
+        "language": "PlutusV1",
+        "costModelParams": [1, 2, 3],
+        "rule": "key = serialize' v (serialize' v lang); value = serialize' v costModelEncoding"
+      },
+      "expect": {
+        "languageEnumEncoding": "00",
+        "keyOnTheWire": "4100",
+        "costModelEncoding": "9f010203ff",
+        "valueOnTheWire": "459f010203ff",
+        "fullMap": "a14100459f010203ff",
+        "mustNotEqual": "a1009f010203ff"
+      },
+      "discriminates": "The key is a one-byte BYTESTRING containing 0x00 (`41 00`), not the integer 0 (`00`); the value is a five-byte bytestring wrapping the cost-model list, not the list itself. The mustNotEqual value is what a uniform implementation produces. Every PlutusV1 spending transaction fails PPViewHashesDontMatch if this is wrong, and it is a preimage difference so there is no error message pointing at the cause."
+    },
+    {
+      "name": "plutusv2-and-later-are-not-bagged",
+      "given": {
+        "language": "PlutusV2",
+        "costModelParams": [1, 2, 3]
+      },
+      "expect": {
+        "keyOnTheWire": "01",
+        "costModelEncoding": "83010203",
+        "valueOnTheWire": "83010203",
+        "fullMap": "a10183010203"
+      },
+      "discriminates": "Two things change at once between V1 and V2: the double bagging disappears AND the cost-model list becomes definite-length (CBOR-25). An implementation that fixes one and not the other still fails. Note the V2 key is the bare integer 1, so V1 and V2 keys are not even the same CBOR major type."
+    },
+    {
+      "name": "plutusv1-sorts-LAST-not-first",
+      "given": {
+        "languages": ["PlutusV1", "PlutusV2"],
+        "costModelParams": [1, 2, 3],
+        "keys": { "PlutusV1": "4100", "PlutusV2": "01" },
+        "comparator": "shortlex on the raw key bytes — length first, then bytewise"
+      },
+      "expect": {
+        "sortedKeyOrder": ["01", "4100"],
+        "fullMap": "a201830102034100459f010203ff",
+        "mapLength": 2,
+        "framing": "definite — encodeMapLen n, never indefinite"
+      },
+      "discriminates": "The double bagging makes the PlutusV1 key two bytes long, so shortlex puts it after every single-byte key. An implementation that sorts by the language enum, or by the Haskell Ord of the Language type, emits the V1 entry FIRST and produces `a2 4100 45… 01 83…` — a different preimage and therefore a different script integrity hash for every transaction that uses both languages. This is the only place in the ledger that implements canonical-CBOR key ordering, and it is on the raw pre-encoded key bytes, not on the map keys as a CBOR encoder would see them."
+    },
+    {
+      "name": "an-enabled-language-with-no-cost-model-contributes-null",
+      "given": {
+        "note": "The value is serialize' v (maybe encodeNull encodeCostModel costModel), so a language present in the protocol parameters but absent from costModelsValid contributes the encoding of null."
+      },
+      "expect": {
+        "plutusV1Value": "41f6",
+        "plutusV1Map": "a1410041f6",
+        "plutusV2Value": "f6",
+        "plutusV2Map": "a101f6",
+        "mustNotBe": ["a141004180 (empty list, bagged)", "a10180 (empty list)"]
+      },
+      "discriminates": "The natural fallback is an empty cost-model list. It is null. And the V1 null is itself bagged — `41 f6`, a one-byte bytestring containing 0xf6 — while V2's is a bare `f6`. Cross-referenced as CBOR-86."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Assembled from the source rule and checked only for CBOR well-formedness. Confirm with: cd ../cardano-ledger && nix develop -c cabal repl cardano-ledger-alonzo, then `Base16.encode (serialize' (natVersion @5) (encodeLangViews (Set.fromList [getLanguageView pp PlutusV1, getLanguageView pp PlutusV2])))` for a pp whose cost models are [1,2,3] for both languages, and the same with one language's cost model removed. Until then treat only the STRUCTURE (bagged V1 key, shortlex order, definite map) as reliable, not the literal bytes."
+}

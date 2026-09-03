@@ -1,0 +1,125 @@
+{
+  "id": "UTX-71",
+  "title": "OutputBootAddrAttrsTooBig has no test in the entire repository",
+  "domain": "utxo",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "rule": "UTXO",
+    "note": "Every era calls the same Shelley.validateOutputBootAddrAttrsTooBig, so the PREDICATE below is era-invariant. Only the reported constructor differs per era — that half is UTX-14. Cases 1-5 are therefore expected to give the same verdict in all seven eras; case 6 is the Babbage+ scope change."
+  },
+  "behaviour": {
+    "measured": "bootstrapAddressAttrsSize addr = maybe 0 (BS.length . getHDAddressPayload) (aaVKDerivationPath (attrData attrs)) + unknownAttributesLength attrs",
+    "unknownAttributesLength": "fromIntegral . sum . map LBS.length . fromUnparsedFields . attrRemain — the sum of the raw byte lengths of the VALUES of attribute keys the Byron decoder did not recognise. Attribute keys, the CBOR map header and the per-entry framing are NOT counted.",
+    "notMeasured": "aaNetworkMagic. It is a recognised attribute, so it lands in attrData, not attrRemain, and contributes 0 — even on testnet where every bootstrap address carries one.",
+    "bound": "fires when size > 64, i.e. 64 is accepted",
+    "scope": "Shelley/Allegra/Mary/Alonzo iterate outputsTxBodyL; Babbage onwards iterate allSizedOutputsTxBodyF, which includes the collateral return",
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:334-341 (the size) and cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:551-565 (`bootstrapAddressAttrsSize addr > 64`); Babbage scope at cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:399-407"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:334-341; cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:551-565; cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/Attributes.hs:140-142",
+    "verifiedAt": "2026-09-03",
+    "note": "The absence of coverage was re-confirmed for this vector: `rg -n 'OutputBootAddrAttrsTooBig' eras libs -g '**/*.hs' -g '!**/src/**'` in cardano-ledger returns no match. There is therefore no golden to copy and no ImpTest to name; every expectation below is read off the three cited functions."
+  },
+  "cases": [
+    {
+      "name": "derivation-path-of-exactly-64-bytes-is-accepted",
+      "given": {
+        "era": "any",
+        "output": {
+          "address": "AddrBootstrap with attrData.aaVKDerivationPath = Just (HDAddressPayload of 64 bytes), attrData.aaNetworkMagic = Nothing, attrRemain = {}",
+          "value": "5000000 lovelace, comfortably above minUTxO"
+        },
+        "computedAttrsSize": 64
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "The bound is `> 64`, not `>= 64`. An implementation written from the haddock line `bootstrapAttrsSize a <= 64` transcribed as a rejection test with `>=` rejects this output and every 64-byte HD path Byron address on the chain."
+    },
+    {
+      "name": "derivation-path-of-65-bytes-is-rejected",
+      "given": {
+        "era": "any",
+        "output": {
+          "address": "the same AddrBootstrap with a 65-byte HDAddressPayload",
+          "value": "5000000 lovelace"
+        },
+        "computedAttrsSize": 65
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "OutputBootAddrAttrsTooBig",
+        "perEraConstructor": "see UTX-14 — Shelley reports OutputBootAddrAttrsTooBig [txOut]; every later era reports OutputTooBigUTxO",
+        "offendingOutputs": ["the one output above"]
+      },
+      "discriminates": "Pairs with the previous case to pin the boundary at exactly one byte. Any implementation whose bound is off by one passes one of the two and fails the other."
+    },
+    {
+      "name": "network-magic-attribute-does-not-count",
+      "given": {
+        "era": "any",
+        "network": "testnet",
+        "output": {
+          "address": "AddrBootstrap whose attributes are {1: <64-byte HD payload>, 2: <network magic 1097911063>}, i.e. attrData.aaVKDerivationPath = Just 64 bytes AND attrData.aaNetworkMagic = Just 1097911063, attrRemain = {}",
+          "serialisedAttributeMapSize": "roughly 78 bytes — larger than 64"
+        },
+        "computedAttrsSize": 64
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "The sharpest case in this vector, and the one a reimplementation is most likely to get wrong. The natural implementation — `attributes.serialise().length > 64` — measures roughly 78 here and rejects. Every ordinary testnet Byron address carries a network-magic attribute, so that implementation rejects a large class of outputs the ledger accepts. Only the derivation path and the UNKNOWN attributes count."
+    },
+    {
+      "name": "unknown-attribute-values-add-to-the-same-budget",
+      "given": {
+        "era": "any",
+        "outputA": {
+          "address": "AddrBootstrap with a 40-byte HDAddressPayload and one unrecognised attribute key 7 whose raw value bytes are 24 bytes long",
+          "computedAttrsSize": 64
+        },
+        "outputB": {
+          "address": "the same address with the unrecognised value grown to 25 bytes",
+          "computedAttrsSize": 65
+        }
+      },
+      "expect": {
+        "outputA": "accept",
+        "outputB": "reject with OutputBootAddrAttrsTooBig (per-era constructor as UTX-14)"
+      },
+      "discriminates": "Catches two errors at once: an implementation that measures only the derivation path (accepts both) and one that counts the attribute KEY or the CBOR entry framing as well as the value (rejects A, because the key byte pushes the total over). unknownAttributesLength sums `LBS.length` over the unparsed field VALUES only."
+    },
+    {
+      "name": "absent-derivation-path-contributes-zero",
+      "given": {
+        "era": "any",
+        "output": {
+          "address": "a plain mainnet Byron address: attrData.aaVKDerivationPath = Nothing, aaNetworkMagic = Nothing, attrRemain = {}",
+          "computedAttrsSize": 0
+        }
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "`maybe 0 payloadLen derivationPath` — a missing path is 0, not an error and not the length of the whole address. An implementation that falls back to the address length rejects every ordinary Byron output, which is the class that funds the entire Shelley-era chain."
+    },
+    {
+      "name": "collateral-return-is-in-scope-from-babbage",
+      "given": {
+        "eras": ["babbage", "conway", "dijkstra"],
+        "tx": {
+          "outputs": ["one ordinary Shelley-address output"],
+          "collateralReturn": "SJust (TxOut (AddrBootstrap with a 65-byte HDAddressPayload) 3000000)",
+          "collateralInputs": ["one key-locked ada-only input"],
+          "redeemers": "one, so the collateral block is not skipped (UTX-18)"
+        }
+      },
+      "expect": {
+        "babbage": "reject with AlonzoInBabbageUtxoPredFailure (OutputTooBigUTxO [(0, 0, collateralReturnTxOut)])",
+        "conway": "reject with OutputTooBigUTxO [(0, 0, collateralReturnTxOut)]",
+        "dijkstra": "reject with OutputTooBigUTxO [(0, 0, collateralReturnTxOut)]",
+        "alonzo": "not expressible — Alonzo has no collateralReturn field"
+      },
+      "discriminates": "From Babbage the iteration is over `allSizedOutputsTxBodyF`, not `outputsTxBodyL`. An implementation that ports the Shelley loop verbatim never inspects the collateral return and accepts this transaction. The (0, 0, txOut) triple shape is the Alonzo+ remap of UTX-14 and is asserted here too, because a Java implementation that reports a bare TxOut list produces an ApplyTxError that does not decode on the client."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "No Haskell test asserts this predicate anywhere in cardano-ledger, so there is nothing to copy and nothing to run against. Confirm by constructing the six outputs above and applying the Shelley UTXO rule in GHCi (`applySTSIndifferently @(EraRule \"UTXO\" ShelleyEra)`), then repeating in Babbage for case 6. The three-way size decomposition can be confirmed independently by evaluating `bootstrapAddressAttrsSize` on each address."
+}

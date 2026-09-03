@@ -1,0 +1,78 @@
+{
+  "id": "CBOR-24",
+  "title": "Script integrity hash is a RAW concatenation of redeemer bytes, datum bytes and language views — with the datums omitted when empty",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [5, 6, 7, 8, 9, 10, 11, 12],
+    "note": "TxBody key 11 (scriptIntegrityHash)."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Tx.hs:388-395 (SafeToHash (ScriptIntegrity)) and :413-418 (the SNothing condition)",
+    "verifiedAt": "2026-09-03",
+    "note": "The preimage rule is read off the source. The Blake2b-256 digests below are computed from the stated preimages with conformance/tools/blake2b.py, so the hashing step is exact; what is unconfirmed is that the preimages are the ones the Haskell builds."
+  },
+  "behaviour": {
+    "preimage": "originalBytes redeemers || (if datums are empty then \"\" else originalBytes datums) || serialize' (eraProtVerLow @era) (encodeLangViews langViews)",
+    "wrapping": "none — no array, no map, no length prefix, no separator",
+    "byteProvenance": "redeemers and datums contribute their ORIGINAL WIRE bytes; the language views are freshly serialised because they were never transmitted",
+    "absent": "the whole field is SNothing (key 11 omitted) when redeemers, datums and language views are all empty"
+  },
+  "cases": [
+    {
+      "name": "redeemers-and-language-views-with-no-datums",
+      "given": {
+        "era": "conway",
+        "redeemersOriginalBytes": "a18200008200820000",
+        "redeemersMeaning": "Conway map form, one entry: key [0,0] (spend, index 0), value [data 0, ExUnits [0,0]]",
+        "datums": "empty — contributes NOTHING, not a0 and not 80",
+        "langViewsBytes": "a10183010203",
+        "langViewsMeaning": "PlutusV2 only, cost model params [1,2,3] (CBOR-26)",
+        "algorithm": "blake2b-256"
+      },
+      "expect": {
+        "preimageHex": "a18200008200820000a10183010203",
+        "preimageLength": 15,
+        "hash": "06f8c4f8952f916d435aa3f91624a930740d12f611799706970c644d47accf16",
+        "ifDatumsWereWrittenAsA0": "the preimage would be a18200008200820000a0a10183010203 and the digest would differ"
+      },
+      "discriminates": "The empty TxDats contributes zero bytes. The plausible alternative — emitting the empty-map encoding a0 — inserts one byte and changes the digest. So does wrapping the three parts in a 3-element array. Both are natural readings of 'hash the redeemers, the datums and the language views'.",
+      "groundTruthStatus": "PREIMAGE DERIVED, DIGEST COMPUTED — the redeemer and language-view byte strings here are illustrative constructions, not values read from a golden. Recompute the digest once the real preimage is confirmed."
+    },
+    {
+      "name": "a-witness-set-with-no-redeemers-still-contributes-the-empty-redeemers-encoding",
+      "given": {
+        "note": "The missing-key-5 default is emptyRedeemers = Redeemers mempty, built with mkMemoizedEra, i.e. re-encoded at eraProtVerLow."
+      },
+      "expect": {
+        "conwayAndDijkstra": "a0",
+        "alonzoAndBabbage": "80",
+        "preimageShape": "<empty redeemers bytes> || <TxDats original bytes> || <langViews>",
+        "neverOmitted": true
+      },
+      "discriminates": "Redeemers are ALWAYS in the preimage, even when the witness set carried no key 5 — and the era-default bytes differ between the list era (80) and the map era (a0), following CBOR-61. An implementation that contributes nothing when there are no redeemers, or that contributes a0 in Alonzo, gets a preimage one byte off. Cross-referenced as CBOR-85.",
+      "groundTruthStatus": "DERIVED from Alonzo/TxWits.hs:160-172, 214, 232-233."
+    },
+    {
+      "name": "the-field-is-absent-only-when-all-three-parts-are-empty",
+      "given": {
+        "combinations": [
+          { "redeemers": "empty", "datums": "empty", "langViews": "empty", "expected": "SNothing — TxBody key 11 omitted" },
+          { "redeemers": "empty", "datums": "empty", "langViews": "one language", "expected": "SJust — key 11 present, preimage = a0 || <langViews>" },
+          { "redeemers": "empty", "datums": "one datum", "langViews": "empty", "expected": "SJust — preimage = a0 || <datums>" }
+        ]
+      },
+      "expect": {
+        "omissionCondition": "redeemers, langViews AND datums all empty",
+        "notTheCondition": "redeemers empty alone"
+      },
+      "discriminates": "The second combination is the trap: no redeemers and no datums, but a language is in use, so the field IS present and its preimage begins with the empty-redeemers encoding. An implementation that omits key 11 whenever there are no redeemers produces a TxBody with one fewer field — different bytes, different transaction id, and a rule failure that reports PPViewHashesDontMatch rather than anything about serialisation.",
+      "groundTruthStatus": "DERIVED from Alonzo/Tx.hs:413-418."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The preimage CONSTRUCTION rule (raw concatenation, datums omitted when empty, redeemers never omitted, language views freshly serialised) is read directly from the source and is not in doubt. The literal byte strings in the first case are illustrative and the digest is this tool's Blake2b over them, so the digest is only as good as the preimage. Confirm with: cd ../cardano-ledger && nix develop -c cabal repl cardano-ledger-conway, then `Base16.encode (originalBytes (ScriptIntegrity rdmrs mempty langViews))` for a known redeemer set, and compare against the hash of that byte string."
+}

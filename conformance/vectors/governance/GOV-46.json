@@ -1,0 +1,86 @@
+{
+  "id": "GOV-46",
+  "title": "SPO voting stake comes from the **mark** snapshot, not the leader-schedule snapshot",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11],
+    "note": "The POINT in EPOCH at which the mark is taken differs between the eras — see GOV-59."
+  },
+  "behaviour": {
+    "governanceUsesTheFreshMark": "Conway's EPOCH binds `stakePoolDistr = ssStakeMarkPoolDistr snapshots1` (Rules/Epoch.hs:297) — the distribution SNAP has just computed at this boundary — and feeds it to the new pulser at :376",
+    "leaderElectionUsesTheOldMark": "`nesPd = ssStakeMarkPoolDistr (esSnapshots es)` is read from the PRE-EPOCH state, i.e. the PREVIOUS boundary's mark (eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/NewEpoch.hs:169-181)",
+    "consequence": "SPO voting weight tracks stake with roughly a one-epoch lag; block production lags two",
+    "dijkstraDivergence": "Dijkstra's EPOCH takes the mark AFTER POOLREAP, enactment, deposit refunds, treasury withdrawals and HARDFORK, so refunded and withdrawn amounts reach the SPO voting stake one epoch earlier than in Conway, and a pool reaped at this boundary is already absent (GOV-59)"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/SnapSpec.hs:166-180 (\"SPO voting stake exceeds leader election stake by the active proposal deposit\", which runs for Conway AND every later era) and :182-234 (`conwayOnlySpec`, the six #5014 scenarios). The Dijkstra counterparts are cardano-ledger/eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Imp/SnapSpec.hs:30-95. The shared helpers `getSpoVotingStake` (:38), `getDRepVotingStake` (:43), `getLeaderElectionStake` (:48), `getActiveProposalDeposits` (:52), `isPoolInLeaderDistr` (:141) and `isPoolInRewardSnapshot` (:144) are defined in the Conway file.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m SNAP'",
+    "verifiedAt": "2026-09-03",
+    "note": "The concrete 100 / 1_000_000 amounts below are a hand-built instance; the ImpTests use their own generated stake."
+  },
+  "cases": [
+    {
+      "name": "voting-stake-leads-leader-election-stake-by-one-epoch",
+      "given": {
+        "sequence": [
+          "at the end of epoch e-1, pool P has 100 ada delegated",
+          "during epoch e, a further 1 000 000 ada is delegated to P"
+        ]
+      },
+      "expect": {
+        "duringEpochEPlus1": {
+          "getSpoVotingStake P": "1 000 100 ada",
+          "getLeaderElectionStake P": "100 ada"
+        },
+        "duringEpochEPlus2": {
+          "getLeaderElectionStake P": "1 000 100 ada"
+        }
+      },
+      "discriminates": "The two numbers differ by four orders of magnitude in the same epoch, from the same delegation. An implementation that reuses `nesPd` — the leader-schedule distribution, which is already computed and sitting in the NewEpochState — for governance gives P 100 ada of voting weight where the chain gives it 1 000 100, and every SPO ratio (GOV-02) is computed against a one-epoch-stale distribution."
+    },
+    {
+      "name": "proposal-deposits-appear-in-the-voting-stake-but-not-in-leader-election",
+      "given": {
+        "sequence": [
+          "a credential delegated to pool P pays a govActionDeposit for an in-flight proposal"
+        ]
+      },
+      "expect": {
+        "getSpoVotingStake P": "exceeds getLeaderElectionStake P by exactly the active proposal deposit",
+        "why": "the pulser's `addToPoolDistr` adds the deposit to P's individualTotalPoolStake AND to pdTotalActiveStake (GOV-02); the leader-election distribution has no such adjustment"
+      },
+      "discriminates": "Asserted directly by SnapSpec.hs:167. An implementation that computes one distribution and uses it for both purposes cannot represent this difference at all — the deposit either inflates the leader schedule (changing block production) or is missing from the voting stake (changing ratification)."
+    },
+    {
+      "name": "a-reaped-pool-lingers-in-the-conway-leader-distribution",
+      "given": {
+        "era": "conway",
+        "sequence": ["retire a pool so that POOLREAP reaps it at the next boundary"]
+      },
+      "expect": {
+        "afterPassEpoch": { "isPoolInLeaderDistr": true },
+        "afterPassNEpochs2": { "isPoolInLeaderDistr": false },
+        "dijkstraContrast": { "afterPassEpoch": { "isPoolInLeaderDistr": false } }
+      },
+      "discriminates": "Conway's SNAP runs BEFORE POOLREAP (Epoch.hs:289-294), so the reaped pool is still in the snapshot it produces; Dijkstra's runs after (GOV-59). An implementation that filters retired pools out of the snapshot at reap time matches Dijkstra and diverges from Conway."
+    },
+    {
+      "name": "the-two-distributions-are-separate-state",
+      "given": {
+        "note": "Structural. The governance distribution lives in the pulser (`dpStakePoolDistr`, set once at the boundary and frozen for the whole epoch — GOV-01); the leader-election distribution lives in `nesPd` on the NewEpochState."
+      },
+      "expect": {
+        "governanceReads": "dpStakePoolDistr from the pulser snapshot",
+        "leaderElectionReads": "nesPd",
+        "theyAreNotTheSameValue": true,
+        "governanceDistributionIsFrozenForTheEpoch": true
+      },
+      "discriminates": "Modelling one 'current pool distribution' and using it for both is the single most likely architectural shortcut here, and it is wrong in two independent ways at once: the wrong epoch's data, and the missing proposal-deposit adjustment. Keeping them as separate fields, computed at different points, is the only faithful model."
+    }
+  ],
+  "status": "VERIFIED"
+}

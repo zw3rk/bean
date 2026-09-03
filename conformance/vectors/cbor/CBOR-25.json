@@ -1,0 +1,66 @@
+{
+  "id": "CBOR-25",
+  "title": "PlutusV1 cost models are hashed with an INDEFINITE-length list — a preserved Alonzo bug",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [5, 6, 7, 8, 9, 10, 11, 12],
+    "note": "encodeCostModel, reached only from getLanguageView / encodeLangViews when building the script integrity preimage. PlutusV1 only."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/PParams.hs:539-553 — encodeCostModel, whose in-source comment says the indefinite encoding was a mistake that PlutusV1 must keep",
+    "verifiedAt": "2026-09-03",
+    "note": "Byte strings assembled from the stated rule with a synthetic three-parameter cost model and checked for CBOR well-formedness with conformance/tools/cbor_inspect.py. No golden file contains an encodeCostModel output."
+  },
+  "cases": [
+    {
+      "name": "plutusv1-cost-model-list-is-indefinite-at-any-length",
+      "given": {
+        "language": "PlutusV1",
+        "params": [1, 2, 3],
+        "encoder": "encodeFoldableAsIndefLenList"
+      },
+      "expect": {
+        "cbor": "9f010203ff",
+        "head": "9f",
+        "terminator": "ff",
+        "byteLength": 5,
+        "mustNotEqual": "83010203"
+      },
+      "discriminates": "Three elements is far below the 23-element threshold of CBOR-01, so every general rule an implementation might have says 'definite'. PlutusV1 is unconditionally indefinite regardless of length — it is not the threshold, it is a hard-coded branch preserving an Alonzo bug. Getting it wrong changes the script integrity preimage and rejects every PlutusV1 spending transaction with PPViewHashesDontMatch."
+    },
+    {
+      "name": "plutusv2-v3-v4-cost-model-lists-are-definite",
+      "given": {
+        "params": [1, 2, 3],
+        "encoder": "encodeFoldableAsDefLenList"
+      },
+      "expect": {
+        "plutusV2": "83010203",
+        "plutusV3": "83010203",
+        "plutusV4": "83010203",
+        "head": "83"
+      },
+      "discriminates": "The branch is per language, not per era: a Conway transaction using PlutusV1 still gets the indefinite list. An implementation with one cost-model encoder for all languages is wrong for exactly one of them, and only for the language whose scripts are oldest and least often tested."
+    },
+    {
+      "name": "a-realistic-length-still-uses-indefinite-framing",
+      "given": {
+        "language": "PlutusV1",
+        "paramCount": 166,
+        "note": "The real mainnet PlutusV1 cost model has 166 parameters — well over the 23 threshold, where indefinite would be chosen anyway."
+      },
+      "expect": {
+        "head": "9f",
+        "terminator": "ff",
+        "notDefiniteHead": "98a6"
+      },
+      "discriminates": "Above the threshold both rules agree, so a threshold-based implementation passes on mainnet-sized cost models and fails only on small ones — including any synthetic test an implementer writes. The three-element case above is therefore the one that must be in the test suite; this case records why the bug hides."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Assembled from the source rule; only CBOR well-formedness has been checked. Confirm with: cd ../cardano-ledger && nix develop -c cabal repl cardano-ledger-alonzo, then `Base16.encode (serialize' (natVersion @5) (encodeCostModel cm))` for a PlutusV1 and a PlutusV2 CostModel built from [1,2,3]."
+}

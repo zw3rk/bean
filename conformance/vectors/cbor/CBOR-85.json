@@ -1,0 +1,65 @@
+{
+  "id": "CBOR-85",
+  "title": "A witness set with no key 5 still contributes the era-default empty Redeemers bytes to the script-integrity preimage",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [5, 6, 7, 8, 9, 10, 11, 12],
+    "note": "Version-gated by ERA, not by the live protocol version: the default is built with mkMemoizedEra, i.e. serialised at eraProtVerLow @era."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:229-233 (emptyTxWitsRaw / emptyRedeemers), :211-214 (the memoizing Redeemers pattern), :160-172 (the PV 9 list/map split), and cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/MemoBytes/Internal.hs:296-300 (mkMemoizedEra)",
+    "verifiedAt": "2026-09-03",
+    "note": "The two default byte strings follow from three source facts chained together — the missing-key default value, the memoizing constructor, and the version split in the Redeemers encoder. They are one byte each, so there is no room for a partial answer: it is a0 or it is 80."
+  },
+  "cases": [
+    {
+      "name": "conway-and-dijkstra-default-to-a0",
+      "given": {
+        "era": "conway",
+        "witnessSet": "no key 5",
+        "eraProtVerLow": 9
+      },
+      "expect": {
+        "emptyRedeemersBytes": "a0",
+        "meaning": "encodeMapLen 0 — the PV >= 9 map form of Redeemers with no entries",
+        "contributionToPreimage": "the leading byte of the script-integrity preimage"
+      },
+      "discriminates": "The obvious reading of 'the redeemers are omitted when empty' is that they contribute nothing. They contribute one byte. A Conway transaction with datums but no redeemers gets a preimage starting a0, and an implementation that starts at the datums produces a different ScriptIntegrityHash and is rejected with PPViewHashesDontMatch."
+    },
+    {
+      "name": "alonzo-and-babbage-default-to-80",
+      "given": {
+        "era": "babbage",
+        "witnessSet": "no key 5",
+        "eraProtVerLow": 7
+      },
+      "expect": {
+        "emptyRedeemersBytes": "80",
+        "meaning": "encodeListLen 0 — the PV < 9 list form of Redeemers with no entries",
+        "notA0": true
+      },
+      "discriminates": "The default follows the era's OWN redeemers wire shape (CBOR-61), so it is 80 in the list eras and a0 in the map eras. An implementation with one 'empty redeemers' constant is wrong in half the eras. Note the byte is chosen by eraProtVerLow, not by the live protocol version — a Babbage block at PV 8 still uses 80 because Babbage's low version is 7."
+    },
+    {
+      "name": "the-two-era-preimages-differ-in-exactly-one-byte",
+      "given": {
+        "sameLogicalTransaction": "datums present, no redeemers, one language in use",
+        "datumsOriginalBytes": "a1582001010101010101010101010101010101010101010101010101010101010101014101",
+        "langViewsBytes": "a10183010203"
+      },
+      "expect": {
+        "conwayPreimage": "a0a1582001010101010101010101010101010101010101010101010101010101010101014101a10183010203",
+        "babbagePreimage": "80a1582001010101010101010101010101010101010101010101010101010101010101014101a10183010203",
+        "differenceIsOneByte": true,
+        "hash": "not stated — compute blake2b-256 over whichever preimage applies once the datum and language-view bytes are the real ones"
+      },
+      "discriminates": "Illustrates that the whole disagreement is the first byte of a preimage that is otherwise identical, which is precisely the class of bug that produces a hash mismatch with no diagnostic. The datum and language-view byte strings here are synthetic constructions, so no digest is stated: a digest over synthetic inputs would look authoritative and be worthless."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The two default byte strings (a0 in Conway/Dijkstra, 80 in Alonzo/Babbage) are the substance of this vector and are read off three chained source facts. The third case uses synthetic datum and language-view bytes and deliberately states no digest. Confirm the defaults with: cd ../cardano-ledger && nix develop -c cabal repl cardano-ledger-conway, then `Base16.encode (originalBytes (mkBasicTxWits ^. rdmrsTxWitsL))` in Conway and in Babbage."
+}

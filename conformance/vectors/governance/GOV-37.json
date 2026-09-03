@@ -1,0 +1,93 @@
+{
+  "id": "GOV-37",
+  "title": "`CommitteeState` entries survive re-election — a resigned member must be *removed* before re-adding",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [10, 11],
+    "note": "UpdateCommittee is not proposable during bootstrap (GOV-17)."
+  },
+  "formula": {
+    "definition": "updateCommitteeState committee (CommitteeState creds) = CommitteeState (Map.intersection creds members) where members = foldMap' committeeMembers committee",
+    "when": "at every epoch boundary, against the NEW committee",
+    "consequence": "the operation only ever DELETES entries whose cold credential has left the committee. It never creates, resets or rewrites one. A member who resigned and is then re-added by a later UpdateCommittee keeps their `CommitteeMemberResigned` marker and stays inert.",
+    "howToClearIt": "remove the credential from the committee (which drops the entry at the next boundary), then re-add it, then authorise a fresh hot key",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Epoch.hs:423-427"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/EnactSpec.hs:558-605 (\"CC re-election\") — the whole four-stage sequence below is that test, assertion for assertion: add cc, `registerCommitteeHotKey cc`, `ccShouldNotBeResigned cc`, `resignCommitteeColdKey cc SNothing`, `ccShouldBeResigned cc`, re-add cc with a NEW expiry via UpdateCommittee, `passNEpochs 2`, `ccShouldBeResigned cc` (STILL resigned), then remove cc, `expectCommitteeMemberAbsence cc`, then add cc again, `expectCommitteeMemberPresence cc`, `registerCommitteeHotKey cc`, `ccShouldNotBeResigned cc`.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"CC re-election\"'",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "re-adding-a-resigned-member-leaves-them-resigned",
+      "given": {
+        "protocolVersion": 10,
+        "sequence": [
+          "1. UpdateCommittee adds cc with expiry e+10; enacted",
+          "2. AuthCommitteeHotKey cc h — cc is now active",
+          "3. ResignCommitteeColdKey cc SNothing — csCommitteeCreds[cc] becomes CommitteeMemberResigned SNothing",
+          "4. UpdateCommittee re-adds cc with a NEW expiry e+20 (membersToRemove empty); enacted"
+        ]
+      },
+      "expect": {
+        "afterStep4": {
+          "committeeMembers": "contains cc, with expiry e+20",
+          "csCommitteeCreds[cc]": "CommitteeMemberResigned SNothing — UNCHANGED",
+          "ccShouldBeResigned": true,
+          "contributionToCommitteeAcceptedRatio": "none — skipped as an abstain (GOV-07)",
+          "contributionToActiveCommitteeSize": "none — isActive returns False for a resigned entry (GOV-09)"
+        }
+      },
+      "discriminates": "The member is elected, has a future expiry, and is inert. An implementation that clears the CommitteeState entry on (re-)election silently un-resigns them: their old hot key h becomes live again and its votes start counting, changing both the committee numerator and the `committeeMinSize` gate. `Map.intersection` only removes keys; it never touches values."
+    },
+    {
+      "name": "remove-then-re-add-does-clear-it",
+      "given": {
+        "protocolVersion": 10,
+        "sequence": [
+          "5. UpdateCommittee with membersToRemove = {cc}; enacted — at the next boundary `updateCommitteeState` drops cc from csCommitteeCreds because it is no longer in `members`",
+          "6. UpdateCommittee adds cc again with expiry e+20; enacted",
+          "7. AuthCommitteeHotKey cc h2"
+        ]
+      },
+      "expect": {
+        "afterStep5": { "committeeMembers": "does not contain cc", "csCommitteeCreds[cc]": "absent" },
+        "afterStep6": { "committeeMembers": "contains cc", "csCommitteeCreds[cc]": "still absent — no hot key yet, so cc abstains (GOV-07) and is inactive for the size count (GOV-09)" },
+        "afterStep7": { "csCommitteeCreds[cc]": "CommitteeHotCredential h2", "ccShouldNotBeResigned": true }
+      },
+      "discriminates": "The clean-slate route, and it takes three enacted actions plus a certificate. An implementation that removes the entry on ANY UpdateCommittee touching the credential collapses steps 1-4 and 5-7 into the same behaviour, so re-adding alone would un-resign — the error the previous case catches, seen from the other side. Note step 6 leaves cc without a hot key, which is an ABSTAIN for the ratio but INACTIVE for the size gate."
+    },
+    {
+      "name": "the-pruning-is-an-intersection-not-a-rebuild",
+      "given": {
+        "protocolVersion": 10,
+        "beforeTheBoundary": {
+          "csCommitteeCreds": { "c1": "CommitteeHotCredential h1", "c2": "CommitteeMemberResigned SNothing", "cGone": "CommitteeHotCredential hGone" },
+          "newCommitteeMembers": { "c1": 100, "c2": 100, "cNew": 100 }
+        }
+      },
+      "expect": {
+        "csCommitteeCredsAfter": { "c1": "CommitteeHotCredential h1", "c2": "CommitteeMemberResigned SNothing" },
+        "cGone": "dropped — not in the new membership",
+        "cNew": "absent — no entry is created for a newly elected member"
+      },
+      "discriminates": "Three properties in one step: existing values survive verbatim, departed credentials are dropped, and new members get nothing. An implementation that rebuilds the map from the committee membership creates empty or default entries for cNew — which then reads as 'has a hot key' or 'has no hot key' depending on the default, changing both the ratio and the size gate for every freshly elected committee."
+    },
+    {
+      "name": "a-resigned-credential-can-never-re-authorise-directly",
+      "given": {
+        "protocolVersion": 10,
+        "state": "csCommitteeCreds[cc] == CommitteeMemberResigned SNothing, cc still an elected member",
+        "transaction": "AuthCommitteeHotKey cc h2"
+      },
+      "expect": { "error": "ConwayCommitteeHasPreviouslyResigned", "errorPayload": "cc" },
+      "discriminates": "The resignation marker is checked FIRST in GOVCERT (Rules/GovCert.hs:196-205), before the membership check, and it is unconditional. An implementation that allows re-authorisation as long as the credential is a current member gives the member a way back that the chain does not — and then the two disagree about the committee numerator from that point on."
+    }
+  ],
+  "status": "VERIFIED"
+}

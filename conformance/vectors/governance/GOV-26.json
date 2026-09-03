@@ -1,0 +1,110 @@
+{
+  "id": "GOV-26",
+  "title": "`prevActionAsExpected` — only *parented* actions are chained; `TreasuryWithdrawals` and `InfoAction` are always \"as expected\"",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [10, 11],
+    "note": "The cases below use NoConfidence and UpdateCommittee, neither proposable during bootstrap (GOV-17)."
+  },
+  "formula": {
+    "purposeLenses": {
+      "ParameterChange": "grPParamUpdate",
+      "HardForkInitiation": "grHardFork",
+      "NoConfidence": "grCommittee",
+      "UpdateCommittee": "grCommittee",
+      "NewConstitution": "grConstitution",
+      "TreasuryWithdrawals": "NO PARENT — short-circuits to the `noParent` value",
+      "InfoAction": "NO PARENT — short-circuits to the `noParent` value"
+    },
+    "sharedTree": "NoConfidence and UpdateCommittee share ONE tree, `grCommittee`",
+    "noParentValues": {
+      "prevActionAsExpected": "True — always ratifiable as far as ancestry is concerned",
+      "proposalsAddAction": "Just psWithGas — appended to the OMap but attached to no tree, so never pruned as a sibling (GOV-28)"
+    },
+    "check": "prevActionAsExpected requires `parent == prevGovActionIds ^. govRelationL` — an EXACT match against the CURRENT root of that purpose's tree, recomputed after every enactment within the pass (GOV-25)",
+    "treasuryWithdrawalsPolicyField": "TreasuryWithdrawals carries a `StrictMaybe ScriptHash` (the guardrails policy, GOV-49) where the other actions carry a parent — it is NOT a lineage",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:852-860 and Rules/Ratify.hs:364-367"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:852-860 (`withGovActionParent`) and Rules/Ratify.hs:337, :364-367, read directly. The tree-SHARING between NoConfidence and UpdateCommittee is corroborated at submission time by cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovSpec.hs:958-981 (\"valid GovPurposeId but invalid purpose\"), which points a NoConfidence at a constitution id and gets `InvalidPrevGovActionId`.",
+    "verifiedAt": "2026-09-03",
+    "note": "NO ImpTest isolates `prevActionAsExpected` at RATIFICATION time. The ratify-time check is exercised only indirectly, by cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/EnactSpec.hs:445-476 (\"proposals of same priority are enacted in order of submission\"), where each child's check passes only because its parent enacted earlier in the same pass. GovSpec.hs:923-981 are SUBMISSION-time `InvalidPrevGovActionId` failures from `proposalsAddAction` — that is GOV-27, a different rule."
+  },
+  "cases": [
+    {
+      "name": "a-treasury-withdrawal-is-delayed-but-never-pruned",
+      "given": {
+        "protocolVersion": 10,
+        "epochP": [
+          "submit NoConfidence N with parent SNothing (the current grCommittee root)",
+          "submit TreasuryWithdrawals T",
+          "vote Yes on both with every body that may vote"
+        ]
+      },
+      "expect": {
+        "boundaryEnteringPPlus2": {
+          "N": "enacted (priority 0); rsDelayed becomes True",
+          "T": "SKIPPED by `not rsDelayed`, NOT pruned — it belongs to no tree, so it is not a sibling of N",
+          "grCommitteeRoot": "SJust (GovPurposeId N)"
+        },
+        "boundaryEnteringPPlus3": { "T": "enacted" }
+      },
+      "discriminates": "T survives the enactment of an unrelated delaying action and enacts one boundary later. An implementation that gives TreasuryWithdrawals a lineage — for instance by reusing its `StrictMaybe ScriptHash` policy field as a parent — makes it a root child of SOME tree and then `proposalsApplyEnactment` deletes it as a sibling, refunding the deposit and never paying the treasury. The policy field is a script hash, not a GovActionId."
+    },
+    {
+      "name": "NoConfidence-and-UpdateCommittee-share-one-lineage",
+      "given": {
+        "protocolVersion": 10,
+        "state": "N (a NoConfidence) was enacted at the boundary entering p+2, so the grCommittee root is SJust (GovPurposeId N)",
+        "epochPPlus2": [
+          "submit UpdateCommittee U1 with parent SJust (GovPurposeId N)",
+          "submit UpdateCommittee U2 with parent SNothing"
+        ]
+      },
+      "expect": {
+        "U1": { "acceptedAtSubmission": true, "prevActionAsExpected": true, "ratifiable": true },
+        "U2": { "error": "InvalidPrevGovActionId", "why": "SNothing is no longer the grCommittee root — N is" }
+      },
+      "discriminates": "An UpdateCommittee must point at a NoConfidence. An implementation giving the two action types separate purpose trees accepts U2 (whose own tree's root would still be SNothing) and rejects U1, exactly inverting the verdicts. Note that an UpdateCommittee submitted BEFORE N with parent SNothing does NOT demonstrate this — it is a sibling of N under the same root and is deleted with its descendants when N enacts (GOV-28), so it never reaches the ratify-time parent check."
+    },
+    {
+      "name": "the-root-is-recomputed-within-a-single-pass",
+      "given": {
+        "protocolVersion": 10,
+        "epochP": [
+          "submit NewConstitution c0 with parent SNothing",
+          "submit NewConstitution c1 with parent SJust c0",
+          "vote Yes on both"
+        ],
+        "note": "both are delaying actions, so c1 is skipped by rsDelayed in the pass that enacts c0 (GOV-23) — the parent check is still evaluated against the updated root in the NEXT pass"
+      },
+      "expect": {
+        "passEnteringPPlus2": { "c0": "enacted", "grConstitutionRoot": "SJust c0", "c1": "skipped by rsDelayed" },
+        "passEnteringPPlus3": { "c1": "prevActionAsExpected is now True (parent SJust c0 == root)", "enacted": true }
+      },
+      "discriminates": "The check compares against the root as it stands NOW, not as it stood when the pulser was created. An implementation snapshotting `ensPrevGovActionIds` once per pass and never updating it blocks c1 forever. GOV-25's second case shows the same mechanism for non-delaying actions, where all three enact in ONE pass."
+    },
+    {
+      "name": "InfoAction-is-always-as-expected",
+      "given": {
+        "protocolVersion": 10,
+        "action": "InfoAction",
+        "state": "any proposal forest at all"
+      },
+      "expect": {
+        "prevActionAsExpected": true,
+        "attachedToAnyTree": false,
+        "prunedAsASiblingEver": false,
+        "everRatified": false,
+        "note": "the ancestry check passes and the action still cannot ratify, because all three bodies return NoVotingThreshold (GOV-12). It leaves the set only by expiry (GOV-21)."
+      },
+      "discriminates": "Two independent properties that an implementation can conflate: InfoAction has no lineage (so it is never pruned) AND it can never be accepted (so it is never enacted). An implementation that treats 'no parent' as 'always ratifiable' enacts it; one that treats 'never ratifiable' as 'prune it' removes it early. Both change the proposal set and the refund schedule."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The tree structure and the no-parent short-circuits are read directly off `withGovActionParent` and are not in doubt; the tree-sharing is corroborated by GovSpec.hs:958. What is unconfirmed is the RATIFY-time behaviour of the first two cases, which no ImpTest sets up. Promote to VERIFIED by writing them: post-bootstrap, submit `NoConfidence SNothing` and a `TreasuryWithdrawals` in the same epoch, vote both through, and assert that after `passNEpochs 2` the committee is dissolved AND the withdrawal proposal is still present, then that it enacts after one more `passEpoch`; then in that epoch submit the two UpdateCommittee proposals and assert `InvalidPrevGovActionId` for the `SNothing`-parented one only."
+}

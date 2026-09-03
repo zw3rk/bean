@@ -1,0 +1,101 @@
+{
+  "id": "UTX-74",
+  "title": "MaxTxSizeUTxO has no test — and the size it compares is not the wire size",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "rule": "UTXO",
+    "note": "The predicate is era-invariant; the SIZE it is given is not. Shelley/Allegra/Mary have no IsValid field, so size == wire size. From Alonzo the size deliberately omits the IsValid byte (UTX-15)."
+  },
+  "behaviour": {
+    "predicate": "tx ^. sizeTxF <= pp ^. ppMaxTxSizeL, else MaxTxSizeUTxO (Mismatch {mismatchSupplied = txSize, mismatchExpected = maxTxSize})",
+    "sizeAlonzoOnwards": "sizeAlonzoTxF serialises with toCBORForSizeComputation, a 3-element list [body, wits, auxData]. The wire encoding is a 4-element list [body, wits, isValid, auxData]. Both list headers are one byte and IsValid encodes as one byte (0xf4/0xf5), so wireSize == sizeTxF + 1 exactly.",
+    "staticness": "runTestOnSignal from Alonzo on, so it is NOT re-run on mempool re-application (UTX-05); non-static in Shelley/Allegra/Mary.",
+    "source": "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:568-584; cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Tx.hs:432-441"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:568-584 (`failureUnless (txSize <= maxTxSize)`)",
+    "verifiedAt": "2026-09-03",
+    "note": "Re-confirmed for this vector: `rg -n 'MaxTxSizeUTxO' eras libs -g '**/*.hs' -g '!**/src/**'` in cardano-ledger returns no match. The only nearby golden is the min-fee golden at eras/alonzo/test-suite/test/Test/Cardano/Ledger/Alonzo/Golden.hs, which exercises the same size function but never the max-size predicate."
+  },
+  "cases": [
+    {
+      "name": "size-equal-to-the-limit-is-accepted",
+      "given": {
+        "era": "shelley",
+        "pparams": { "maxTxSize": 16384 },
+        "tx": "padded via auxiliary data so that its serialisation is exactly 16384 bytes"
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "`<=`, not `<`. One byte of headroom that a strict implementation throws away — and, because wallets pad transactions right up to the parameter, the boundary is hit in practice rather than theoretically."
+    },
+    {
+      "name": "one-byte-over-the-limit-is-rejected",
+      "given": {
+        "era": "shelley",
+        "pparams": { "maxTxSize": 16384 },
+        "tx": "the same transaction with one more byte of auxiliary data, serialising to 16385 bytes"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "MaxTxSizeUTxO",
+        "value": "MaxTxSizeUTxO (Mismatch {mismatchSupplied = 16385, mismatchExpected = 16384})"
+      },
+      "discriminates": "Pins the boundary and the Mismatch orientation together."
+    },
+    {
+      "name": "alonzo-size-omits-the-IsValid-byte",
+      "given": {
+        "era": "alonzo",
+        "pparams": { "maxTxSize": 16384 },
+        "tx": {
+          "wireBytes": 16385,
+          "encoding": "4-element list [body, wits, isValid, auxData]",
+          "sizeForRules": 16384,
+          "sizeEncoding": "3-element list [body, wits, auxData] via toCBORForSizeComputation"
+        }
+      },
+      "expect": {
+        "verdict": "accept",
+        "reason": "tx ^. sizeTxF == 16384 <= 16384; the byte on the wire that makes it 16385 is the IsValid boolean and it is not counted"
+      },
+      "discriminates": "The decisive case of this vector, and the reason it is CONSENSUS-CRITICAL rather than VALIDITY. The obvious implementation — `tx.serialize().length` — measures 16385 and rejects a transaction the ledger accepts. The same wrong size feeds the min-fee formula, so this single mistake shifts BOTH the size boundary and the fee boundary by one byte for every Alonzo-and-later transaction. Compare the Shelley cases above, where the two sizes coincide and the mistake is invisible."
+    },
+    {
+      "name": "alonzo-one-byte-further-is-rejected-and-reports-the-reduced-size",
+      "given": {
+        "era": "alonzo",
+        "pparams": { "maxTxSize": 16384 },
+        "tx": { "wireBytes": 16386, "sizeForRules": 16385 }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "MaxTxSizeUTxO",
+        "value": "MaxTxSizeUTxO (Mismatch {mismatchSupplied = 16385, mismatchExpected = 16384})",
+        "notExpected": "Mismatch 16386 16384"
+      },
+      "discriminates": "The reported supplied size is the REDUCED size, not the wire size. An implementation that gets the predicate right by subtracting one at the comparison but reports the wire length produces the right verdict with the wrong ApplyTxError — invisible to a pass/fail harness and visible to every client."
+    },
+    {
+      "name": "not-re-run-on-mempool-reapplication-from-alonzo",
+      "given": {
+        "era": "alonzo",
+        "sequence": [
+          "validate the 16384-byte transaction against pparams with maxTxSize = 16384: accepted",
+          "the protocol parameters change so that maxTxSize = 8192",
+          "re-apply the already-validated transaction with defaultReapplyValidatedTx"
+        ]
+      },
+      "expect": {
+        "alonzoOnwards": "accept — validateMaxTxSizeUTxO is raised with runTestOnSignal, and re-application runs with ValidateSuchThat (notElem lblStatic)",
+        "shelleyAllegraMary": "reject with MaxTxSizeUTxO — the same helper is raised with a plain runTest there (Shelley Rules/Utxo.hs:407 region), so it is re-run"
+      },
+      "discriminates": "The staticness of this check changed at the Mary/Alonzo boundary and nothing in the repository tests it. An implementation that gives the check one staticness for all eras diverges from the Haskell node's mempool in one direction or the other. Not chain divergence — block application uses the full validation policy in every era — but two nodes will disagree about which transactions stay in the mempool."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "No test asserts MaxTxSizeUTxO. The exactly-one-byte claim in cases 3 and 4 is arithmetic on the two encodings and can be confirmed without running a rule: build any Alonzo transaction and check `BSL.length (serialize v tx) == fromIntegral (tx ^. sizeTxF) + 1` in GHCi. Confirm the verdicts by applying the Alonzo UTXO rule with maxTxSize set to each of the two sizes."
+}

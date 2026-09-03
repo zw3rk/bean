@@ -1,0 +1,111 @@
+{
+  "id": "GOV-16",
+  "title": "Bootstrap phase is `pvMajor == 9` **exactly**",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "predicates": {
+    "hardforkConwayBootstrapPhase": {
+      "definition": "pvMajor pv == natVersion @9  — EQUALITY, not `<= 9` and not `< 10`",
+      "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Era.hs:257-258",
+      "gatedSites": [
+        "SPO default vote (Rules/Ratify.hs:215) — GOV-03",
+        "committeeMinSize bypass (Governance/Internal.hs:466-470) — GOV-09",
+        "proposal whitelist and DRep vote ban (Rules/Gov.hs:384-391, :435-443) — GOV-17",
+        "DRep thresholds forced to `def` (Governance/Internal.hs:511-520) — GOV-18",
+        "DRep registration expiry (Rules/GovCert.hs:286-306) — GOV-40",
+        "return- and withdrawal-account existence (Rules/Gov.hs:504-520) — GOV-30",
+        "ppuWellFormed's coinsPerUTxOByte clause (PParams.hs:938-955) — GOV-50",
+        "DelegateeDRepNotRegisteredDELEG (Rules/Deleg.hs:228) — GOV-61",
+        "ConwayWdrlNotDelegatedToDRep (Rules/Ledger.hs:395) — GOV-62",
+        "Plutus V3 certificate deposit fields (TxInfo.hs:603, :608) — GOV-70"
+      ]
+    },
+    "differentPredicateSameWindowInsideConway": {
+      "sites": ["Rules/Deleg.hs:291", "Rules/Deleg.hs:301"],
+      "definition": "pvMajor pv < natVersion @10  (`preserveIncorrectDelegation`, GOV-61)",
+      "note": "observationally identical inside Conway, structurally different"
+    },
+    "pv11Gates": {
+      "definition": "pvMajor pv > natVersion @10",
+      "sites": [
+        "hardforkConwayDisallowUnelectedCommitteeFromVoting (Era.hs:262-263) — GOV-38",
+        "hardforkConwayDELEGIncorrectDepositsAndRefunds (Era.hs:266-267) — GOV-52",
+        "hardforkConwayMoveWithdrawalsAndDRepChecksToLedgerRule (Era.hs:283-284) — GOV-43",
+        "one further gate in Shelley (eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:262)"
+      ]
+    },
+    "otherVersionPredicates": [
+      "ppuWellFormed's nOpt clause: `pvMajor pv < natVersion @11` (PParams.hs:954-955) — GOV-50",
+      "HARDFORK dispatch: `pvMajor newPv == natVersion @10` / `== natVersion @11` (Rules/HardFork.hs:74-79) — GOV-60",
+      "GOV-62's effective window in the ledger's own test: `not (hardforkConwayBootstrapPhase pv) && pvMajor pv < natVersion @12` (LedgerSpec.hs:92)"
+    ]
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "The predicates are read off cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Era.hs:256-284, and each gated site was opened and checked. The observable PV9-vs-PV10 contrast below is asserted by the `whenBootstrap` / `whenPostBootstrap` / `whenMajorVersion @10` / `whenMajorVersionAtLeast @11` guards throughout cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/*.hs, most directly by `submitBootstrapAwareFailingProposal`, e.g. cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/EnactSpec.hs:409-421 and :563-568, which expect `DisallowedProposalDuringBootstrap proposal` in bootstrap and success otherwise.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "the-same-NoConfidence-proposal-at-pv9-and-pv10",
+      "given": {
+        "proposal": "NoConfidence SNothing, with a correct deposit and a registered return address",
+        "protocolVersions": [9, 10]
+      },
+      "expect": {
+        "atPV9": { "error": "DisallowedProposalDuringBootstrap", "errorPayload": "the whole ProposalProcedure" },
+        "atPV10": { "transactionValid": true }
+      },
+      "discriminates": "The single most direct observation of the gate. An implementation writing `pv <= 9` or `pv < 10` agrees here and everywhere else inside Conway — the point of this vector is the next case."
+    },
+    {
+      "name": "the-two-DELEG-gates-use-different-predicates",
+      "given": {
+        "site1": "checkDRepRegistered — `hardforkConwayBootstrapPhase pv`, i.e. `pvMajor pv == 9`",
+        "site2": "preserveIncorrectDelegation — `pvMajor pv < natVersion @10`",
+        "note": "both are in Rules/Deleg.hs and both concern DRep delegation"
+      },
+      "expect": {
+        "insideConway": "observationally identical — only major 9 satisfies both",
+        "structurally": "different predicates, and the source keeps them different"
+      },
+      "discriminates": "An implementation that unifies them into one `isBootstrap` helper is indistinguishable inside Conway and has thrown away information the ledger deliberately keeps. The concrete risk is inversion: writing the FIRST gate as `< 10` is harmless, writing the SECOND as `== 9` is harmless, but writing either as `<= 9` while replaying a hypothetical PV8 state, or writing the bootstrap gate as `< 10` and then reusing that helper for the PV11 gates, is not. GOV-61 encodes the observable behaviour of both sites."
+    },
+    {
+      "name": "the-pv11-gates-are-a-different-family",
+      "given": {
+        "predicate": "pvMajor pv > natVersion @10",
+        "sites": [
+          "hardforkConwayDisallowUnelectedCommitteeFromVoting (GOV-38)",
+          "hardforkConwayDELEGIncorrectDepositsAndRefunds (GOV-52)",
+          "hardforkConwayMoveWithdrawalsAndDRepChecksToLedgerRule (GOV-43)"
+        ],
+        "protocolVersions": [9, 10, 11]
+      },
+      "expect": {
+        "atPV9": { "allThree": false, "bootstrapGate": true },
+        "atPV10": { "allThree": false, "bootstrapGate": false },
+        "atPV11": { "allThree": true, "bootstrapGate": false }
+      },
+      "discriminates": "Three distinct behaviour windows — {9}, {10, 11}, {11} — over three protocol majors. An implementation with a single `isBootstrap` boolean cannot express the third; one that lumps the PV11 gates in with the bootstrap gate applies the unelected-voter ban and the split withdrawal failures at PV9, inverting both."
+    },
+    {
+      "name": "the-full-bootstrap-gate-inventory",
+      "given": {
+        "note": "Ten sites key off `hardforkConwayBootstrapPhase`, listed in the `predicates` section above with file:line. Three of them live OUTSIDE the governance rules — Deleg.hs:228 (GOV-61), Ledger.hs:395 (GOV-62) and TxInfo.hs:603/608 (GOV-70) — and are the ones most easily missed when auditing."
+      },
+      "expect": {
+        "count": 10,
+        "outsideTheGovernanceRules": ["Rules/Deleg.hs:228", "Rules/Ledger.hs:395", "TxInfo.hs:603", "TxInfo.hs:608"]
+      },
+      "discriminates": "A checklist rather than a computation. TxInfo.hs is the sharpest omission: it changes the Plutus V3 script context and therefore phase-2 validation (GOV-70), and nothing in the governance rules points at it."
+    }
+  ],
+  "status": "VERIFIED"
+}

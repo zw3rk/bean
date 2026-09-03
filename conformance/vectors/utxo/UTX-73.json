@@ -1,0 +1,109 @@
+{
+  "id": "UTX-73",
+  "title": "TooManyCollateralInputs has no test",
+  "domain": "utxo",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["babbage", "dijkstra"],
+    "protocolVersions": [7, 8, 12],
+    "note": "Enforced in Babbage (Rules/Utxo.hs:427) and Dijkstra (Rules/Utxo.hs:454). NOT enforced by the current Alonzo source — but it WAS enforced for the whole of mainnet's Alonzo era; see UTX-17 and the alonzo case below. Conway inherits Babbage's UTXO rule and therefore enforces it too."
+  },
+  "behaviour": {
+    "predicate": "Set.size (txBody ^. collateralInputsTxBodyL) <= pp ^. ppMaxCollateralInputsL",
+    "failure": "TooManyCollateralInputs (Mismatch {mismatchSupplied = numColl, mismatchExpected = maxColl}) — both Word16",
+    "unconditional": "This check does NOT sit inside the redeemer-map guard of feesOK (UTX-18). It runs for every transaction, including one with no redeemers and no scripts.",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:489-495 (the helper); cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:426-427 (the call site)"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:489-495",
+    "verifiedAt": "2026-09-03",
+    "note": "Re-confirmed for this vector: `rg -n 'TooManyCollateralInputs' eras libs -g '**/*.hs' -g '!**/src/**'` in cardano-ledger returns no match. The constructor is asserted by no test in any era."
+  },
+  "cases": [
+    {
+      "name": "count-equal-to-the-limit-is-accepted",
+      "given": {
+        "era": "babbage",
+        "pparams": { "maxCollateralInputs": 3, "collateralPercentage": 150 },
+        "tx": {
+          "collateralInputs": ["i0", "i1", "i2"],
+          "redeemers": "one",
+          "fee": 200000
+        },
+        "utxo": "i0, i1, i2 are distinct, key-locked, ada-only and together hold enough for 150% of the fee"
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "The comparison is `<=`, not `<`. An implementation that reads the spec line `‖collateral tx‖ ≤ maxCollInputs pp` as a strict bound rejects a transaction using exactly the number of collateral inputs the parameter advertises."
+    },
+    {
+      "name": "one-over-the-limit-is-rejected",
+      "given": {
+        "era": "babbage",
+        "pparams": { "maxCollateralInputs": 3 },
+        "tx": { "collateralInputs": ["i0", "i1", "i2", "i3"], "redeemers": "one" }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "TooManyCollateralInputs",
+        "value": "TooManyCollateralInputs (Mismatch {mismatchSupplied = 4, mismatchExpected = 3})"
+      },
+      "discriminates": "Pins the boundary and the Mismatch orientation. Supplied is the transaction's count and expected is the parameter — an implementation that reports them the other way round produces an ApplyTxError that reads as a wrong protocol parameter."
+    },
+    {
+      "name": "duplicate-TxIns-collapse-because-the-count-is-a-set-size",
+      "given": {
+        "era": "babbage",
+        "pparams": { "maxCollateralInputs": 3 },
+        "tx": {
+          "collateralInputsAsEncoded": ["i0", "i1", "i2", "i0"],
+          "note": "four array entries, three distinct TxIn values",
+          "redeemers": "one"
+        }
+      },
+      "expect": {
+        "verdict": "accept",
+        "reason": "collateralInputsTxBodyL is a Set; Set.size is 3, not 4"
+      },
+      "discriminates": "The single sharpest case here. `numColl = fromIntegral . Set.size $ ...` — an implementation that counts the decoded array length, which is the obvious thing to do when the wire form is a CBOR array, rejects this transaction with Mismatch 4 3 while the ledger accepts it."
+    },
+    {
+      "name": "the-check-runs-with-no-redeemers",
+      "given": {
+        "era": "babbage",
+        "pparams": { "maxCollateralInputs": 3 },
+        "tx": {
+          "collateralInputs": ["i0", "i1", "i2", "i3"],
+          "redeemers": "none",
+          "scripts": "none"
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "TooManyCollateralInputs",
+        "value": "TooManyCollateralInputs (Mismatch {mismatchSupplied = 4, mismatchExpected = 3})",
+        "alsoExpected": "no ScriptsNotPaidUTxO, no InsufficientCollateral, no NoCollateralInputs — the whole collateral block of feesOK is skipped when the redeemer map is empty (UTX-18)"
+      },
+      "discriminates": "This check is NOT inside the redeemer guard, while every other collateral check is. An implementation that bundles all collateral validation behind `redeemers /= empty` accepts this transaction; one that runs the whole block unconditionally reports three extra failures. The two mistakes are opposite and this case separates them."
+    },
+    {
+      "name": "era-conditional-presence-of-the-call-site",
+      "given": {
+        "tx": "the four-distinct-collateral-input transaction of case 2, unchanged",
+        "eras": ["alonzo", "babbage", "conway", "dijkstra"]
+      },
+      "expect": {
+        "alonzoCurrentSource": "accept — the current Alonzo transition never calls validateTooManyCollateralInputs; only the spec comment `{- ‖collateral tx‖ ≤ maxCollInputs pp -}` remains at Rules/Utxo.hs:584",
+        "alonzoAsMainnetRanIt": "reject with TooManyCollateralInputs (Mismatch 4 3) — the call site existed from a1b0edc2d7 (2021-05-06) until 546b83dd5f (2022-12-12), which covers the whole of mainnet's Alonzo era (2021-09 to 2022-09)",
+        "babbage": "reject with TooManyCollateralInputs (Mismatch 4 3)",
+        "conway": "reject — Conway's UTXO runs Babbage's babbageUtxoValidation",
+        "dijkstra": "reject — Dijkstra calls the helper directly at Rules/Utxo.hs:454"
+      },
+      "replayGuidance": "A node replaying history may implement either Alonzo behaviour: every historical Alonzo block satisfied the bound, so both replay identically. Differential testing against the CURRENT Haskell node requires the lenient form. Do not assert the current source's leniency as if it were what mainnet executed — no mainnet Alonzo block was ever validated without this check.",
+      "discriminates": "The presence of the call site is era-dependent and the omission in Alonzo is an accident, not a rule. An implementation that enforces the bound uniformly from Alonzo on diverges from the current Haskell node on a synthetic Alonzo transaction; one that enforces it from Conway on diverges from mainnet Babbage. Both directions are caught here."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "No test asserts TooManyCollateralInputs. Confirm cases 1-4 by applying the Babbage UTXO rule with maxCollateralInputs = 3 in GHCi. Case 5's Alonzo history claim is confirmed by `git log -S 'validateTooManyCollateralInputs' -- eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs` in cardano-ledger, which shows the line added in a1b0edc2d7 and removed in 546b83dd5f."
+}

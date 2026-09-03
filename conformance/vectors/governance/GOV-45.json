@@ -1,0 +1,96 @@
+{
+  "id": "GOV-45",
+  "title": "The DRep voting stake includes account balance + instant stake + proposal deposits, and drops delegations to unregistered credential DReps",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "formula": {
+    "definition": "addToDRepDistr accountState stakeAndDeposits distr = do { dRep <- accountState ^. dRepDelegationAccountStateL; let balance = accountState ^. balanceAccountStateL; updatedDistr = Map.insertWith (<>) dRep (stakeAndDeposits <> balance) distr; case dRep of { DRepAlwaysAbstain -> updatedDistr; DRepAlwaysNoConfidence -> updatedDistr; DRepCredential cred | Map.member cred regDReps -> updatedDistr | otherwise -> distr } }",
+    "threeTerms": [
+      "instantStake — the UTxO-derived stake for the credential",
+      "proposalDeposits — deposits of in-flight proposals whose return address is this credential",
+      "accountBalance — `balanceAccountStateL`, a SEPARATE term, not part of the instant stake"
+    ],
+    "dropRule": "a delegation to a `DRepCredential cred` that is NOT a key of the registered-DRep map contributes NOTHING (the accumulator is discarded, `otherwise -> distr`); the two predefined DReps are always kept",
+    "contrastWithRatify": "GOV-05 drops unregistered and EXPIRED DReps at ratio time. Here only UNREGISTERED ones are dropped — an expired DRep still gets a distribution entry, which GOV-05's fold then skips.",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Governance/DRepPulser.hs:212-241"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/RatifySpec.hs:764-947 (\"Active voting stake\" / \"DRep\"): \"UTxOs contribute to active voting stake\" :766, \"Rewards contribute to active voting stake\" :789, \"Rewards contribute to active voting stake even in the absence of StakeDistr\" :815 (marked `disableInConformanceIt` against formal-ledger-specifications#926, declared at :813 — THE HASKELL BEHAVIOUR IS THE CHAIN'S), and \"Proposal deposits contribute to active voting stake\" / \"Directly\" :858 and \"After switching delegations\" :897. The StakePool mirror is at :1058-1283.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Active voting stake\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The concrete sums below are exact evaluations of the formula. The three contributing terms are each covered by one of the cited ImpTests."
+  },
+  "cases": [
+    {
+      "name": "all-three-terms-are-summed",
+      "given": {
+        "credential": "C, delegated to DRepCredential d (registered)",
+        "instantStake": 0,
+        "accountBalance": 1000000,
+        "proposalDepositsReturnableToC": 1000
+      },
+      "expect": {
+        "reDRepDistr[DRepCredential d]": 1001000
+      },
+      "discriminates": "The account balance is a SEPARATE term from the instant stake, added at DRepPulser.hs:213-215 — the most commonly missed of the three, because reward balances are not part of any UTxO. An implementation using only the instant stake reports 1000 here (or 0 without the deposit), and the DRep's weight is off by its delegators' entire accumulated rewards. Note the ImpTest at RatifySpec.hs:815 makes the point in the sharpest form: rewards contribute EVEN WITH AN EMPTY StakeDistr."
+    },
+    {
+      "name": "delegation-to-an-unregistered-credential-drep-is-dropped-entirely",
+      "given": {
+        "credentials": {
+          "C1": { "delegatedTo": "DRepCredential d (registered)", "instantStake": 100, "balance": 0 },
+          "C2": { "delegatedTo": "DRepCredential u (NOT registered)", "instantStake": 900, "balance": 0 }
+        }
+      },
+      "expect": {
+        "reDRepDistr": { "DRepCredential d": 100 },
+        "DRepCredential u": "absent from the distribution — the whole 900 is discarded",
+        "totalInTheDistribution": 100
+      },
+      "discriminates": "The accumulator is thrown away, not booked under some 'unknown' key. An implementation that inserts the entry anyway relies on GOV-05's ratify-time filter to drop it again — which gives the same ratio but a different `reDRepDistr`, observable through the DRep-stake query and, more importantly, wrong the moment `u` registers: the chain would rebuild the distribution from scratch at the next boundary, the implementation would already have the stake there."
+    },
+    {
+      "name": "predefined-dreps-are-always-kept",
+      "given": {
+        "credentials": {
+          "C1": { "delegatedTo": "DRepAlwaysAbstain", "instantStake": 400, "balance": 0 },
+          "C2": { "delegatedTo": "DRepAlwaysNoConfidence", "instantStake": 100, "balance": 0 }
+        }
+      },
+      "expect": {
+        "reDRepDistr": { "DRepAlwaysAbstain": 400, "DRepAlwaysNoConfidence": 100 }
+      },
+      "discriminates": "The two predefined constructors bypass the registration lookup entirely. An implementation that resolves every delegatee through the DRep map finds nothing for them and drops both — removing the AlwaysNoConfidence stake from the denominator (GOV-06) and the AlwaysAbstain stake from a set it was already excluded from, so the error is visible only in the first case, and only as a threshold that is suddenly easier to reach."
+    },
+    {
+      "name": "two-credentials-delegating-to-one-drep-are-summed",
+      "given": {
+        "credentials": {
+          "C1": { "delegatedTo": "DRepCredential d", "instantStake": 100, "balance": 50 },
+          "C2": { "delegatedTo": "DRepCredential d", "instantStake": 200, "balance": 0 }
+        }
+      },
+      "expect": { "reDRepDistr[DRepCredential d]": 350 },
+      "discriminates": "`Map.insertWith (<>)` accumulates. An implementation using a plain insert keeps only the last credential visited, and the DRep's weight depends on map iteration order — nondeterministic across implementations even when every input matches."
+    },
+    {
+      "name": "an-expired-drep-still-gets-a-distribution-entry",
+      "given": {
+        "credential": "C delegated to DRepCredential d, where d IS registered but `reCurrentEpoch > drepExpiry d`",
+        "instantStake": 500
+      },
+      "expect": {
+        "reDRepDistr[DRepCredential d]": 500,
+        "contributionToDRepAcceptedRatio": "none — GOV-05's fold skips expired DReps at ratio time"
+      },
+      "discriminates": "Registration and expiry are checked in DIFFERENT places: `Map.member cred regDReps` here, `reCurrentEpoch > drepExpiry` in the ratio fold. An implementation that filters expired DReps out of the distribution as well gets the same ratio but a different distribution — and the two diverge the moment the DRep's expiry is refreshed by a vote (GOV-42) or by a dormancy bump (GOV-41), because the chain's entry is already there and the implementation's is not."
+    }
+  ],
+  "status": "VERIFIED"
+}

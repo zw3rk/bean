@@ -1,0 +1,90 @@
+{
+  "id": "CBOR-43",
+  "title": "Maybe/StrictMaybe encode as a 0- or 1-element ARRAY, but every pool certificate and the whole Conway governance family use the NULL convention instead",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "note": "Two conventions coexist. encodeMaybe/encodeStrictMaybe: Nothing -> 80, Just x -> 81 <x>. encodeNullMaybe/encodeNullStrictMaybe: Nothing -> f6, Just x -> the BARE x."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/shelley/impl/golden/tx.cbor (pool registration relays and metadata, and the transaction-level auxiliary data) and cardano-ledger/eras/alonzo/test-suite/golden/hex-block-node-issue-4228.cbor (a real Alonzo transaction with no auxiliary data)",
+    "command": "python3 conformance/tools/cbor_inspect.py ../cardano-ledger/eras/shelley/impl/golden/tx.cbor --offset 268 --length 568 --depth 4",
+    "verifiedAt": "2026-09-03",
+    "note": "The null-convention sites are read out of committed data, present and absent. A structural scan of all seven era goldens finds no 0-or-1-element-array optional anywhere in a transaction, which is itself the point: the array convention is the DEFAULT instance and is almost never the one on the wire."
+  },
+  "cases": [
+    {
+      "name": "present-optionals-in-a-pool-relay-are-bare",
+      "given": {
+        "file": "cardano-ledger/eras/shelley/impl/golden/tx.cbor",
+        "byteSpan": { "offset": 405, "length": 27 },
+        "relay": "single_host_addr with port, IPv4 and IPv6 all present"
+      },
+      "expect": {
+        "cbor": "8400190bb8440100007f50b80d0120000000000000000001000000",
+        "portField": "190bb8",
+        "ipv4Field": "440100007f",
+        "ipv6Field": "50b80d0120000000000000000001000000",
+        "arrayConventionWouldGive": "8400 81190bb8 81440100007f 8150b80d0120000000000000000001000000"
+      },
+      "discriminates": "A present optional is written bare, with no 81 wrapper. The array convention would add three bytes to this relay. Pool registration certificates appear in ordinary mainnet traffic, so this is not an edge case, and it is inside the TxBody so it changes the transaction id."
+    },
+    {
+      "name": "present-pool-metadata-is-bare-and-absent-would-be-null",
+      "given": {
+        "file": "cardano-ledger/eras/shelley/impl/golden/tx.cbor",
+        "byteSpan": { "offset": 475, "length": 19 },
+        "field": "sppMetadata, present"
+      },
+      "expect": {
+        "cbor": "826e636f6e73656e7375732e706f6f6c427b7d",
+        "shape": "the bare pool_metadata value [url, hash], NOT 81 82 …",
+        "absentWouldBe": "f6",
+        "absentWouldNotBe": "80"
+      },
+      "discriminates": "The last field of a pool registration certificate. Because the certificate is a flat array of fixed arity (CBOR-83), writing 80 instead of f6 keeps the arity correct and only changes one byte — the kind of difference that passes structural validation and fails the hash."
+    },
+    {
+      "name": "absent-transaction-auxiliary-data-is-f6-in-real-mainnet-data",
+      "given": {
+        "file": "cardano-ledger/eras/alonzo/test-suite/golden/hex-block-node-issue-4228.cbor",
+        "note": "Transaction 0 has no auxiliary data; on the mempool path its encoding is 84 <body> <wits> f5 f6, and the fee-size encoding is 83 <body> <wits> f6 (CBOR-81)."
+      },
+      "expect": {
+        "absentAuxDataEncoding": "f6",
+        "byteCount": 1,
+        "notOmitted": true,
+        "not80": true,
+        "confirmedBy": "the min-fee arithmetic of CBOR-81 only closes on 1006053 if this byte is counted"
+      },
+      "discriminates": "The only case here whose value is confirmed arithmetically rather than by inspection: drop the f6 and the transaction size falls to 5237 and the min fee to 1006009, which contradicts the fee the Haskell test states. So the null convention at the transaction level is pinned by a number, not just by a byte."
+    },
+    {
+      "name": "the-default-array-convention-still-exists-and-must-not-be-used-here",
+      "given": {
+        "type": "StrictMaybe Coin",
+        "encoder": "encodeStrictMaybe — the DEFAULT EncCBOR instance"
+      },
+      "expect": {
+        "nothing": "80",
+        "just1": "8101",
+        "usedAtWireSites": "none found in any era's transaction goldens",
+        "nullConventionSites": [
+          "StakePoolParams metadata, and relay port / ipv4 / ipv6",
+          "Conway RegDRep / UpdateDRep / ResignCommitteeColdCert anchors",
+          "VotingProcedure anchor, GovAction previous-action-id and policy, Constitution guardrails script",
+          "MaxPledgeLeverage (CBOR-91)",
+          "transaction-level auxiliary data in every era",
+          "Dijkstra block-body leios / peras certificates"
+        ]
+      },
+      "discriminates": "Both conventions are real, so 'optionals are f6' and 'optionals are 80/81' are each wrong about half the time. The list is the map of which is which. An implementation that picks one convention globally and tests it against a pool certificate will get the pool certificate right and the generic instance wrong, or the reverse.",
+      "groundTruthStatus": "DERIVED — the 80 / 8101 encodings come from Encoder.hs:318-343; the site list comes from the catalogue's grep of eras/*/impl/src and libs/cardano-ledger-core/src. No committed golden exercises the array convention, which is consistent with the claim that it has no transaction wire users."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The three null-convention cases are VERIFIED from committed data (two by inspection, one by the CBOR-81 fee arithmetic). The fourth case states the default array-convention encodings and the site list from source and holds the file at GROUND_TRUTH_PENDING. Confirm with: cd ../cardano-ledger && nix develop -c cabal repl cardano-ledger-core, then `Base16.encode (serialize' (natVersion @9) (SNothing :: StrictMaybe Coin))` and the SJust case."
+}

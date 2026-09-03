@@ -1814,7 +1814,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-46: Folded into PRA-02
 - **Severity**: FOLDED
-- **Verified**: REFUTED by review 2026-09-03
+- **Verified**: FOLDED by review 2026-09-03 — merged into PRA-02; nothing in it was wrong
 - **Applies to**: nothing — this entry duplicated PRA-02 (`09-praos-vrf-nonces-opcert.md`), same
   claim and same evidence line (`BaseTypes.hs:742`).
 - **Behaviour**: See **PRA-02**, which carries the recomputed constants, the exact-floor comparison

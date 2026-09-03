@@ -1,0 +1,65 @@
+{
+  "id": "CBOR-86",
+  "title": "A language enabled without a cost model contributes f6 (null) to its language view, not an empty list and not an omitted entry",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [5, 6, 7, 8, 9, 10, 11, 12]
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/PParams.hs:572-574 — costModelEncoding = serialize' version (maybe encodeNull encodeCostModel costModel)",
+    "verifiedAt": "2026-09-03",
+    "note": "Byte strings assembled from the stated rule and checked for CBOR well-formedness with conformance/tools/cbor_inspect.py. Reachable in practice: a governance action can enable a language before its cost model lands, so this is not a hypothetical state."
+  },
+  "cases": [
+    {
+      "name": "plutusv2-with-no-cost-model",
+      "given": {
+        "language": "PlutusV2",
+        "costModelsValid": "no entry for PlutusV2",
+        "languageInUse": true
+      },
+      "expect": {
+        "viewValue": "f6",
+        "fullMap": "a101f6",
+        "mapLength": 1,
+        "mustNotBe": ["a10180 (empty definite list)", "a1019fff (empty indefinite list)", "a0 (entry dropped)"]
+      },
+      "discriminates": "Three wrong answers are all more natural than the right one. Dropping the entry changes the map LENGTH as well as its contents, which is the largest possible difference; an empty list is the obvious 'no parameters' encoding. Only f6 matches. Every transaction using the affected language fails PPViewHashesDontMatch."
+    },
+    {
+      "name": "plutusv1-with-no-cost-model-is-bagged-null",
+      "given": {
+        "language": "PlutusV1",
+        "costModelsValid": "no entry for PlutusV1"
+      },
+      "expect": {
+        "innerEncoding": "f6",
+        "viewValue": "41f6",
+        "fullMap": "a1410041f6",
+        "keyStillBagged": "4100"
+      },
+      "discriminates": "The double bagging of CBOR-26 applies to the null too: the value is a ONE-BYTE BYTESTRING containing 0xf6, not a bare f6. An implementation that special-cases the missing cost model and forgets it is inside the PlutusV1 bagging emits `a1 4100 f6` — one byte short."
+    },
+    {
+      "name": "mixed-present-and-missing-cost-models",
+      "given": {
+        "plutusV1": "cost model present, params [1,2,3]",
+        "plutusV2": "language enabled, cost model MISSING"
+      },
+      "expect": {
+        "plutusV1Entry": { "key": "4100", "value": "459f010203ff" },
+        "plutusV2Entry": { "key": "01", "value": "f6" },
+        "sortedKeyOrder": ["01", "4100"],
+        "fullMap": "a201f64100459f010203ff",
+        "mapLength": 2
+      },
+      "discriminates": "Combines the null rule with the shortlex ordering of CBOR-26: the missing-cost-model entry still occupies a slot and still sorts by its key, so PlutusV2 comes first even though its value is null. An implementation that filters out null entries before sorting produces a1 rather than a2 and a completely different preimage."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Assembled from the source rule; only CBOR well-formedness has been checked. Confirm with: cd ../cardano-ledger && nix develop -c cabal repl cardano-ledger-alonzo, then build a PParams whose costModelsValid omits one language and evaluate `Base16.encode (serialize' (natVersion @5) (encodeLangViews (Set.fromList [getLanguageView pp PlutusV1, getLanguageView pp PlutusV2])))`."
+}

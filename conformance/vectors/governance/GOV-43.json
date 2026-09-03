@@ -1,0 +1,107 @@
+{
+  "id": "GOV-43",
+  "title": "Dormancy/voting-expiry updates and withdrawal draining always run **before** certificates; at PV≥11 they move rule and split the failure",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11],
+    "note": "The rule-and-failure split is gated on `hardforkConwayMoveWithdrawalsAndDRepChecksToLedgerRule pv = pvMajor pv > natVersion @10` (Era.hs:283-284), i.e. PV11+."
+  },
+  "behaviour": {
+    "orderIsTheSameAtEveryPV": "At PV<=10 the CERTS recursion is `gamma :|> txCert -> recurse gamma; then CERT txCert`, so the `Empty` BASE CASE executes FIRST — the withdrawal validation, `updateDormantDRepExpiries`, `updateVotingDRepExpiries` and `drainAccounts` all run on the CertState BEFORE any certificate is applied. From PV11 the identical work is hoisted into LEDGER (Rules/Ledger.hs:398-408), still before CERTS. THE ORDER RELATIVE TO CERTIFICATES IS UNCHANGED.",
+    "whatChanges": [
+      "(a) which rule reports the failure",
+      "(b) its shape: the single `WithdrawalsNotInRewardsCERTS` (which merged 'wrong network or missing account' with 'incomplete') becomes two distinct LEDGER failures, `ConwayWithdrawalsMissingAccounts` (ConwayLedgerPredFailure tag 8) and `ConwayIncompleteWithdrawals` (tag 9)"
+    ],
+    "underlyingPredicate": "the same function in both cases — a withdrawal must equal the account balance EXACTLY, and the account address must be in the right network. At PV11 `Shelley.testIncompleteAndMissingWithdrawals` checks missing accounts FIRST and incomplete withdrawals second, and both can fire in one run (eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Ledger.hs:356-374).",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Certs.hs:231-255 and cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs:398-408"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/CertsSpec.hs:94-150 (\"CERTS\" / \"Withdrawals\" / \"Withdrawing the wrong amount\"), which branches on `hardforkConwayMoveWithdrawalsAndDRepChecksToLedgerRule` and expects `ConwayIncompleteWithdrawals (NEM.singleton accountAddress1 (Mismatch (reward1 <+> Coin 1) reward1))` at PV11+ versus `WithdrawalsNotInRewardsCERTS` at PV<=10 (:123-131 and :142-150); and :29-92 (`conwayOnlySpec` / \"Withdrawing from an unregistered staking address\"), which expects `ConwayWithdrawalsMissingAccounts` versus `WithdrawalsNotInRewardsCERTS` (:47-52 and :74-79). The drain-and-deregister case is cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/LedgerSpec.hs:134-154 (\"Withdraw and unregister staking credential in the same transaction\", marked `disableInConformanceIt` against formal-ledger-specifications#923 — the Haskell behaviour is the chain's).",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m Withdrawals'",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "withdraw-everything-and-deregister-in-one-transaction",
+      "given": {
+        "protocolVersions": [9, 10, 11],
+        "state": "registered account A with balance B > 0",
+        "transaction": "withdraws exactly B from A AND carries `UnRegDepositTxCert A`"
+      },
+      "expect": {
+        "transactionValid": true,
+        "atEveryConwayProtocolVersion": true,
+        "afterwards": "A is unregistered and the funds are spent"
+      },
+      "discriminates": "The decisive case for the ordering. Reading the `Seq` recursion `gamma :|> txCert -> recurse gamma; then CERT txCert` left to right suggests the drain happens AFTER the certificates — it does not, at any PV. An implementation that applies certificates first finds A already gone when it validates the withdrawal and rejects the standard 'drain and close' transaction, which appears in ordinary wallet traffic."
+    },
+    {
+      "name": "partial-withdrawal-pv10-single-merged-failure",
+      "given": {
+        "protocolVersion": 10,
+        "state": "registered account A with balance B",
+        "transaction": "withdraws B + 1 (or B - 1) — anything but exactly B"
+      },
+      "expect": {
+        "error": "WithdrawalsNotInRewardsCERTS",
+        "reportedByRule": "CERTS",
+        "note": "the same constructor covers both 'wrong network or missing account' and 'incomplete'"
+      },
+      "discriminates": "The check is EQUALITY, not `<=`: an implementation allowing a partial withdrawal accepts a transaction the chain rejects, and the account is left with a residue nothing can spend without another exact-drain transaction."
+    },
+    {
+      "name": "partial-withdrawal-pv11-split-failure",
+      "given": {
+        "protocolVersion": 11,
+        "state": "registered account A with balance B, address `accountAddress1`",
+        "transaction": "withdraws B + 1"
+      },
+      "expect": {
+        "error": "ConwayIncompleteWithdrawals",
+        "errorPayload": "NEM.singleton accountAddress1 (Mismatch { mismatchSupplied = B+1, mismatchExpected = B })",
+        "cborTag": 9,
+        "reportedByRule": "LEDGER",
+        "notReported": "WithdrawalsNotInRewardsCERTS"
+      },
+      "discriminates": "Same verdict, different failure identity and different reporting rule — an interop divergence a conformance harness sees immediately. An implementation that emits the PV11 shape at PV10 (or vice versa) matches the accept/reject decision and fails the failure comparison at every protocol version on one side of the gate."
+    },
+    {
+      "name": "withdrawal-from-an-unregistered-account-pv11",
+      "given": {
+        "protocolVersion": 11,
+        "state": "the withdrawal address names a credential with NO account",
+        "transaction": "withdraws any amount"
+      },
+      "expect": {
+        "error": "ConwayWithdrawalsMissingAccounts",
+        "errorPayload": "the Withdrawals map of the offending entries",
+        "cborTag": 8,
+        "atPV10": "WithdrawalsNotInRewardsCERTS instead"
+      },
+      "discriminates": "The other half of the split. At PV11 the two failures can BOTH fire in one transaction — `testIncompleteAndMissingWithdrawals` checks missing accounts first, then incomplete withdrawals — so a transaction with one missing account and one wrong amount produces tag 8 then tag 9, in that order. An implementation reporting only the first, or reporting them in the other order, disagrees."
+    },
+    {
+      "name": "the-drep-expiry-work-moves-rule-but-not-position",
+      "given": {
+        "protocolVersions": [10, 11],
+        "transaction": "carries a proposal (so `updateDormantDRepExpiries` fires, GOV-41), a DRep vote (so `updateVotingDRepExpiries` fires, GOV-42), and a `ConwayRegDRep` certificate for a NEW DRep d"
+      },
+      "expect": {
+        "orderOfEffects": [
+          "1. numDormantEpochs is reset and existing DReps' expiries are bumped",
+          "2. voting DReps' expiries are refreshed",
+          "3. THEN the certificates are applied, so d is registered afterwards"
+        ],
+        "expiryOfD": "computed by `computeDRepExpiryVersioned` at registration (GOV-40), NOT bumped by the dormancy reset — the reset already happened and the counter is 0 by then",
+        "sameAtBothProtocolVersions": true
+      },
+      "discriminates": "The move from CERTS to LEDGER at PV11 changes nothing about this ordering, and an implementation that reorders it while making the move gives d a different expiry. `updateVotingDRepExpiries` is composed AFTER `updateDormantDRepExpiries` in the `&` pipeline, so a voting DRep in a proposal-carrying transaction gets the post-reset counter (0) — the two are in any case mutually exclusive (GOV-42).",
+      "derivation": "DERIVED: read off Rules/Certs.hs:231-255 and Rules/Ledger.hs:398-408. No ImpTest combines all three in one transaction."
+    }
+  ],
+  "status": "VERIFIED"
+}

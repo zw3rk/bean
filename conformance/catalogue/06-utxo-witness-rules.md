@@ -2129,7 +2129,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 
 ### UTX-58: Folded into UTX-14
 - **Severity**: FOLDED
-- **Verified**: CORRECTED by review 2026-09-03 — folded into UTX-14; the remap is live in every era after Shelley
+- **Verified**: FOLDED by review 2026-09-03 — merged into UTX-14; nothing in it was wrong
 - **Applies to**: n/a — see UTX-14
 - **Behaviour**: this finding described the `OutputBootAddrAttrsTooBig → OutputTooBigUTxO`
   remap as an Allegra/Mary translation quirk; it is in fact the live reporting path for

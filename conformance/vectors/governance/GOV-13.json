@@ -1,0 +1,111 @@
+{
+  "id": "GOV-13",
+  "title": "`UpdateCommittee` uses the *no-confidence* thresholds only when there is literally no committee — an emptied committee is still `SJust`",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [10, 11],
+    "note": "UpdateCommittee and NoConfidence are not proposable during bootstrap (GOV-17)."
+  },
+  "behaviour": {
+    "selector": "isElectedCommittee = isSJust (ratifyState ^. rsEnactStateL . ensCommitteeL)",
+    "updateCommitteeAlwaysProducesSJust": "ENACT applies `ensCommitteeL %~ SJust . updatedCommittee membersToRemove membersToAdd newThreshold`, so the result is `SJust (Committee members threshold)` EVEN WHEN `members` ends up empty (Rules/Enact.hs:124-133)",
+    "onlyNoConfidenceClears": "`NoConfidence _ -> st & ensCommitteeL .~ SNothing & ensPrevCommitteeL .~ SJust (GovPurposeId govActionId)` (Rules/Enact.hs:104-108)",
+    "consequence": "after removing every member via UpdateCommittee, later UpdateCommittee proposals still use `pvtCommitteeNormal` / `dvtCommitteeNormal`, and every committee-gated action is blocked — via ratio `0 %? 0 = 0` when committeeMinSize is 0 (GOV-56), or via `NoVotingThreshold` when it is >= 1 (GOV-09)"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/EnactSpec.hs:606-625 (\"Removing CC with UpdateCommittee\" / \"Non registered\"): proposes `mkUpdateCommitteeProposal Nothing initialCommittee mempty (1 %! 2)` — remove everyone, add nobody — and after `passNEpochs 2` asserts `finalCommittee `shouldSatisfy` Set.null`. For the CONTRAST, cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/RatifySpec.hs:1337-1360 enacts a `NoConfidence` and asserts `getCommitteeMembers == mempty`, and EnactSpec.hs:296-339 (\"NoConfidence\") covers the same path.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Removing CC with UpdateCommittee\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "IMPORTANT: `getCommitteeMembers` is `Map.keysSet (foldMap' committeeMembers committee)` (ImpTest.hs:920-925), which returns `mempty` for BOTH `SJust (Committee mempty t)` and `SNothing` — so the cited assertion does NOT discriminate between them. NO ImpTest asserts that `committeeGovStateL` stays `SJust` after an empty-out UpdateCommittee. That assertion, and the threshold-selection consequence that follows from it, are written from scratch here."
+  },
+  "cases": [
+    {
+      "name": "empty-out-via-UpdateCommittee-leaves-SJust",
+      "given": {
+        "protocolVersion": 10,
+        "startingCommittee": "SJust (Committee {c1 -> e1, c2 -> e2} t0), non-empty",
+        "epochP": [
+          "submit UpdateCommittee U with membersToRemove = {c1, c2}, membersToAdd = mempty, newThreshold = 1/2",
+          "the DRep and the SPO vote Yes"
+        ]
+      },
+      "expect": {
+        "afterPassNEpochs2": {
+          "getCommitteeMembers": "mempty",
+          "cgsCommittee (committeeGovStateL, asserted on the NewEpochState)": "SJust (Committee mempty (1 %! 2))",
+          "isSJust": true
+        }
+      },
+      "discriminates": "The load-bearing assertion, and the one no existing test makes. Assert on `committeeGovStateL` directly — `getCommitteeMembers` cannot tell `SJust (Committee mempty t)` from `SNothing`. An implementation modelling 'no committee' as 'a committee with no members' collapses the two."
+    },
+    {
+      "name": "the-normal-thresholds-still-apply-afterwards",
+      "given": {
+        "protocolVersion": 10,
+        "state": "cgsCommittee == SJust (Committee mempty (1 %! 2)) after the previous case",
+        "pvtCommitteeNormal": "51/100",
+        "pvtCommitteeNoConfidence": "1/2",
+        "dvtCommitteeNormal": "67/100",
+        "dvtCommitteeNoConfidence": "1/2",
+        "action": "a further UpdateCommittee proposal"
+      },
+      "expect": {
+        "isElectedCommittee": true,
+        "votingStakePoolThreshold": "SJust 51/100 (Normal)",
+        "votingDRepThreshold": "SJust 67/100 (Normal)"
+      },
+      "discriminates": "The consequence that makes the previous case matter. An implementation that selects the NO-CONFIDENCE thresholds because the member set is empty uses 1/2 for both bodies — a materially easier bar, chosen precisely when the committee is at its weakest. The two threshold pairs are configured differently on mainnet for exactly this reason."
+    },
+    {
+      "name": "treasury-withdrawals-are-unratifiable-with-an-emptied-committee",
+      "given": {
+        "protocolVersion": 10,
+        "state": "cgsCommittee == SJust (Committee mempty (1 %! 2))",
+        "action": "TreasuryWithdrawals, fully voted by DReps",
+        "scenarioA": { "ppCommitteeMinSize": 0 },
+        "scenarioB": { "ppCommitteeMinSize": 1 }
+      },
+      "expect": {
+        "scenarioA": {
+          "votingCommitteeThreshold": "SJust (1/2)",
+          "committeeAcceptedRatio": "0 (0 %? 0 — the members map is empty, GOV-56)",
+          "isCommitteeAccepted": false
+        },
+        "scenarioB": {
+          "activeCommitteeSize": 0,
+          "votingCommitteeThreshold": "SNothing (0 < 1, GOV-09)",
+          "isCommitteeAccepted": false
+        },
+        "either way": "not enacted"
+      },
+      "discriminates": "Two different routes to the same rejection, which is worth pinning separately because an implementation can get one right and the other wrong. In particular an implementation that special-cases 'empty committee' to mean 'the committee has no opinion, so it accepts' enacts the withdrawal in scenario A."
+    },
+    {
+      "name": "NoConfidence-does-clear-it-to-SNothing",
+      "given": {
+        "protocolVersion": 10,
+        "startingCommittee": "SJust (Committee {c1 -> e1, c2 -> e2} t0)",
+        "epochP": ["submit NoConfidence N; the DRep and the SPO vote Yes"]
+      },
+      "expect": {
+        "afterPassNEpochs2": {
+          "getCommitteeMembers": "mempty",
+          "cgsCommittee": "SNothing",
+          "ensPrevCommittee": "SJust (GovPurposeId N)"
+        },
+        "consequenceForLaterUpdateCommitteeProposals": {
+          "isElectedCommittee": false,
+          "votingStakePoolThreshold": "SJust pvtCommitteeNoConfidence",
+          "votingDRepThreshold": "SJust dvtCommitteeNoConfidence"
+        }
+      },
+      "discriminates": "The paired opposite. `getCommitteeMembers` reports `mempty` in BOTH this case and the first one, and the threshold selection is different. An implementation that keeps `SJust` after a NoConfidence — the reverse error — leaves the chain unable to elect a replacement committee at the easier no-confidence thresholds, which is the whole point of the no-confidence variant."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The empty-out and NoConfidence paths are each backed by an ImpTest, but those tests assert only `getCommitteeMembers`, which cannot distinguish `SJust (Committee mempty t)` from `SNothing` — the very distinction this finding is about. Promote to VERIFIED by adding the direct assertion: after the empty-out UpdateCommittee enacts, `getsNES (nesEsL . esLStateL . lsUTxOStateL . utxosGovStateL . committeeGovStateL) `shouldBe` SJust (Committee mempty (1 %! 2))`, and after the NoConfidence enacts, `shouldBe SNothing`. The threshold-selection consequences follow from Governance/Internal.hs:369-370 and :500-501 once that assertion holds."
+}

@@ -1,0 +1,85 @@
+{
+  "id": "GOV-19",
+  "title": "`GovActionId` index is the position in the **`OSet` ordering** of `proposalProcedures`",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11],
+    "note": "In Dijkstra a proposal inside a SUB-transaction takes the SUB-transaction's own TxId (GOV-53); the index rule below is unchanged."
+  },
+  "formula": {
+    "id": "newGaid = GovActionId txid idx  (Rules/Gov.hs:486), where txid is the GovEnv's TxId",
+    "indices": "idx comes from `indexedGovProps (SSeq.fromStrict (OSet.toStrictSeq gsProposalProcedures))` (Rules/Gov.hs:568-570), which enumerates from `GovActionIx 0` in OSet order: `enumerateProps !n (x :<| xs) = (GovActionIx n, x) :<| enumerateProps (succ n) xs` (Governance/Procedures.hs:527-533)",
+    "osetOrder": "insertion order, which for a decoded transaction is WIRE order",
+    "noDuplicates": "the OSet decoder is `decodeOSet decCBOR = decodeSetLikeEnforceNoDuplicates (flip snoc) (\\oset -> (size oset, oset))`, which compares the final structure's SIZE against the DECODED COUNT and fails when they differ (Decoder.hs:1043-1052): \"Final number of elements: N does not match the total count that was decoded: M\". Two structurally equal ProposalProcedures therefore make the TRANSACTION BODY UNDECODABLE.",
+    "noEmpty": "an empty `proposal_procedures` field is likewise a decode error (GOV-65)",
+    "setTag": "`allowTag setTag` — CBOR tag 258 is permitted but not required on the wire; the encoder always emits it",
+    "separateIndexSpace": "certificates have their own index space; a GovActionIx is never a certificate index"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "The index assignment is exercised end to end by cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/EnactSpec.hs:477-505 (\"only the first action of a transaction gets enacted\"), which submits three sibling ParameterChange proposals in ONE transaction via `submitGovActions` and asserts the FIRST one's value wins — an outcome that depends on the ids being assigned in wire order (GOV-25). Also cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovSpec.hs:705-746 (\"Proposals are stored in the expected order\"). The duplicate and empty decode failures are read off cardano-ledger/libs/cardano-data/src/Data/OSet/Strict.hs:109-116 and cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:1043-1075.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"only the first action of a transaction gets enacted\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The index-assignment case is golden. The two DECODE-failure cases are derived from the decoder source; no golden CBOR exercises them, for the same reason as GOV-65 — the encoder cannot produce them."
+  },
+  "cases": [
+    {
+      "name": "two-proposals-in-one-transaction-get-indices-0-and-1",
+      "given": {
+        "protocolVersion": 10,
+        "txid": "T",
+        "proposal_procedures": "[A, B] in wire order, A /= B"
+      },
+      "expect": {
+        "idOfA": "GovActionId T (GovActionIx 0)",
+        "idOfB": "GovActionId T (GovActionIx 1)",
+        "consequence": "every later reference — a `prevGovActionId` naming A, a vote on B — resolves against these ids"
+      },
+      "discriminates": "An implementation that assigns indices in a canonical (sorted) order rather than wire order swaps the two whenever the sort disagrees with the wire, and then every downstream `prevGovActionId` and every vote points at the wrong proposal. An implementation that shares the certificate index space produces ids no other node computes."
+    },
+    {
+      "name": "duplicate-proposal-procedures-make-the-body-undecodable",
+      "given": {
+        "protocolVersion": 10,
+        "proposal_procedures": "[A, A] where the two ProposalProcedures are STRUCTURALLY IDENTICAL (same deposit, same return address, same action, same anchor)"
+      },
+      "expect": {
+        "decodes": false,
+        "errorShape": "Final number of elements: 1 does not match the total count that was decoded: 2",
+        "predicateFailureProduced": "none — this is a decoder failure",
+        "transactionReachesNoRule": true
+      },
+      "discriminates": "The natural implementation — decode into a list, de-duplicate, index over the shortened sequence — ACCEPTS the transaction and assigns index 0 to the single surviving proposal. A block containing it would be accepted by that implementation and rejected by the chain. Note the check is size-vs-count on the FINAL structure, so it catches duplicates anywhere in the list, not just adjacent ones."
+    },
+    {
+      "name": "empty-proposal-procedures-make-the-body-undecodable",
+      "given": {
+        "protocolVersion": 10,
+        "proposal_procedures": "present and empty (any of `[]`, `258([])`, `[_ ]`, `258([_ ])`)"
+      },
+      "expect": {
+        "decodes": false,
+        "error": "TxBody: 'ProposalProcedures' must be non-empty when supplied",
+        "note": "this is the `fieldGuarded` check of GOV-65, which runs on the decoded OSet"
+      },
+      "discriminates": "Composes with the previous case: `[A, A]` fails the duplicate check, `[]` fails the emptiness check, and only a non-empty duplicate-free list decodes. An implementation modelling the field as an optional list gets both wrong in the accepting direction."
+    },
+    {
+      "name": "the-set-tag-is-optional-on-input-and-mandatory-on-output",
+      "given": {
+        "protocolVersion": 10,
+        "inputs": ["`20: 258([A, B])`", "`20: [A, B]`"]
+      },
+      "expect": {
+        "bothDecodeToTheSameOSet": true,
+        "indices": { "A": 0, "B": 1 },
+        "reEncoding": "always emits tag 258 (`encCBOR (OSet seq _set) = encodeTag setTag <> encodeStrictSeq encCBOR seq`)"
+      },
+      "discriminates": "An implementation that requires the tag rejects a valid transaction; one that omits it on re-encode changes the transaction id, and therefore every GovActionId derived from it. Both halves have to be implemented independently — the decoder is permissive, the encoder is not."
+    }
+  ],
+  "status": "VERIFIED"
+}

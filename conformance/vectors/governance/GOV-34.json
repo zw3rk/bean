@@ -1,0 +1,103 @@
+{
+  "id": "GOV-34",
+  "title": "`UpdateCommittee` semantics — remove first, then union with additions, threshold always replaced",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [10, 11],
+    "note": "UpdateCommittee is not proposable during bootstrap (GOV-17)."
+  },
+  "formula": {
+    "definition": "updatedCommittee membersToRemove membersToAdd newThreshold committee = case committee of { SNothing -> Committee membersToAdd newThreshold; SJust (Committee currentMembers _) -> Committee (Map.union membersToAdd (currentMembers `Map.withoutKeys` membersToRemove)) newThreshold }",
+    "unionBias": "`Map.union` is LEFT-biased, and `membersToAdd` is on the left — so re-adding an existing cold credential UPDATES its expiry",
+    "thresholdIsUnconditional": "`committeeThreshold` is always set to `newThreshold`, even for a membership-only change",
+    "priorCommitteeIgnoredWhenSNothing": "with no prior committee the result is exactly `Committee membersToAdd newThreshold` — removals are silently irrelevant",
+    "proposalTimeGuards": [
+      "ConflictingCommitteeUpdate: `Set.intersection (Map.keysSet membersToAdd) membersToRemove` must be empty (Rules/Gov.hs:551-553)",
+      "ExpirationEpochTooSmall: `Map.filter (<= currentEpoch) membersToAdd` must be empty (Rules/Gov.hs:555-556)"
+    ],
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Enact.hs:124-133"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/EnactSpec.hs:626-653 (\"Removing CC with UpdateCommittee\" / \"Registered\") asserts the resulting member set is exactly `Set.union (initialCommittee \\\\ initialSubCommittee) (Set.fromList (fst <$> newCommittee))` for a randomly chosen removal subset and a randomly generated addition list — i.e. remove-then-union, as a property. :606-625 (\"Non registered\") covers the remove-everything case. The two proposal-time guards are asserted at cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovSpec.hs:139-163 (\"ConflictingCommitteeUpdate\") and :100-119 (\"ExpirationEpochTooSmall\").",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Removing CC with UpdateCommittee\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The concrete committee below is a hand-built instance of the property the ImpTest asserts. The union-bias case is derived from `Map.union membersToAdd (...)` and is not separately asserted — the ImpTest compares KEY SETS, which cannot see an expiry update."
+  },
+  "cases": [
+    {
+      "name": "remove-then-union-with-a-fresh-threshold",
+      "given": {
+        "protocolVersion": 10,
+        "currentCommittee": "SJust (Committee {c1 -> 10, c2 -> 10} (1 %! 2))",
+        "action": "UpdateCommittee parent {c2} {c3 -> 20} (2 %! 3)",
+        "currentEpoch": "e, with 20 > e"
+      },
+      "expect": {
+        "resultingCommittee": "SJust (Committee {c1 -> 10, c3 -> 20} (2 %! 3))",
+        "committeeThreshold": "2/3 — replaced even though the proposal did not otherwise concern it"
+      },
+      "discriminates": "An implementation that leaves the threshold alone when the proposal 'only' changes membership keeps 1/2, permanently loosening the committee bar relative to the chain. The threshold field is not optional in the action — every UpdateCommittee carries one and it always wins."
+    },
+    {
+      "name": "re-adding-an-existing-member-updates-its-expiry",
+      "given": {
+        "protocolVersion": 10,
+        "currentCommittee": "SJust (Committee {c1 -> 10, c2 -> 10} (1 %! 2))",
+        "action": "UpdateCommittee parent {c2} {c1 -> 20, c3 -> 20} (2 %! 3)",
+        "note": "c1 is in membersToAdd but NOT in membersToRemove, so `ConflictingCommitteeUpdate` does not fire"
+      },
+      "expect": {
+        "resultingCommittee": "SJust (Committee {c1 -> 20, c3 -> 20} (2 %! 3))",
+        "c1Expiry": 20,
+        "why": "`Map.union` is left-biased and membersToAdd is the left argument"
+      },
+      "discriminates": "c1's expiry moves from 10 to 20. An implementation writing `Map.union (survivors) (membersToAdd)` — the other argument order, which reads just as naturally — keeps c1 at 10 and the member expires ten epochs early, silently shrinking the active committee (GOV-09) at a boundary nobody expects. This is the case the ImpTest cannot see, because it compares key sets."
+    },
+    {
+      "name": "removals-are-applied-before-additions",
+      "given": {
+        "protocolVersion": 10,
+        "note": "The proposal-time guard forbids a credential in both sets, so this order is only observable indirectly. State it anyway, because an implementation that applies additions FIRST and then removals produces `{c1 -> 10}` for the previous case — dropping c1's re-addition entirely if the guard is not enforced.",
+        "currentCommittee": "SJust (Committee {c1 -> 10} (1 %! 2))",
+        "action": "UpdateCommittee parent {c1} {c1 -> 20} (1 %! 2)"
+      },
+      "expect": {
+        "atProposalTime": { "error": "ConflictingCommitteeUpdate", "errorPayload": "{c1}" },
+        "neverReachesEnact": true
+      },
+      "discriminates": "Pins the guard rather than the order. An implementation missing `ConflictingCommitteeUpdate` accepts the transaction and must then get the order right to match — and if it applies additions first, c1 vanishes. Enforcing the guard makes the order unobservable, which is why the guard exists."
+    },
+    {
+      "name": "additions-expiring-at-or-before-the-current-epoch-are-rejected",
+      "given": {
+        "protocolVersion": 10,
+        "currentEpoch": "e",
+        "action": "UpdateCommittee parent {} {c4 -> e} (1 %! 2)"
+      },
+      "expect": {
+        "error": "ExpirationEpochTooSmall",
+        "errorPayload": "{c4 -> e}",
+        "boundary": "the filter is `Map.filter (<= currentEpoch)`, so `e` fails and `e+1` passes"
+      },
+      "discriminates": "The proposal-time bound is `<= currentEpoch`, strict on the other side from the ratification-time bound of GOV-35 (`<= addEpochInterval reCurrentEpoch maxTermLength`). With `committeeMaxTermLength = 0` the two bounds leave exactly one legal value, `e+1` (GOV-36) — an off-by-one in either check makes that case unrepresentable or lets an already-expired member be elected."
+    },
+    {
+      "name": "with-no-prior-committee-the-result-is-just-the-additions",
+      "given": {
+        "protocolVersion": 10,
+        "currentCommittee": "SNothing (after a NoConfidence enactment — GOV-13)",
+        "action": "UpdateCommittee parent {cOld1, cOld2} {c5 -> 30, c6 -> 30} (3 %! 5)"
+      },
+      "expect": {
+        "resultingCommittee": "SJust (Committee {c5 -> 30, c6 -> 30} (3 %! 5))",
+        "removalsIgnored": true
+      },
+      "discriminates": "The `SNothing` branch discards `membersToRemove` entirely rather than erroring. An implementation that requires the removal set to be a subset of the current members rejects a legitimate re-election proposal after a motion of no confidence — the exact moment the chain most needs one."
+    }
+  ],
+  "status": "VERIFIED"
+}

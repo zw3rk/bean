@@ -248,7 +248,7 @@ def build() -> dict:
         # The verdict bullet carries a full sentence; index on its leading keyword only.
         raw_verdict = (finding.get("verified") or "NOT REVIEWED").strip()
         verdict = "NOT REVIEWED"
-        for keyword in ("CONFIRMED", "CORRECTED", "REFUTED", "UNVERIFIABLE", "NEW"):
+        for keyword in ("CONFIRMED", "CORRECTED", "REFUTED", "FOLDED", "UNVERIFIABLE", "NEW"):
             if raw_verdict.upper().startswith(keyword):
                 verdict = keyword
                 break
