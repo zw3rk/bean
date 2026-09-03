@@ -222,6 +222,8 @@ Cardano version tables) and `$CN` (version gating).
   unix domain socket uses the *same* socket bearer (12288); only Windows named pipes use
   24576. The header length field is `Word16`, so 65535 is the absolute protocol ceiling,
   but a conforming sender never emits more than 12288 on TCP.
+  ⚠ *Constants (12 288, 24 576, 131 072) unconfirmed against `network-mux` 0.11; read from
+  the 0.10.1.0 tip.*
 - **Naive-implementation trap**: using 65535 (the field maximum) as the fragment size.
   Nothing in the receiver rejects that today — but the 30 s `sduTimeout` is sized for
   `8 + 0xffff` bytes at 17 kbps, and oversized SDUs starve the other mini-protocols
@@ -251,7 +253,10 @@ Cardano version tables) and `$CN` (version gating).
 - **Behaviour**: `readSocket` blocks with **no timeout** waiting for the first bytes of the
   next SDU header; once any byte of the header has arrived, the remainder of the header
   *and the whole payload* must arrive within `sduTimeout = 30`s. Handshake uses a tighter
-  `sduHandshakeTimeout = 10`s.
+  `sduHandshakeTimeout = 10`s. The same `sduTimeout` is applied on the **write** path
+  (`$ON/network-mux/src/Network/Mux/Bearer/Socket.hs:189`).
+  ⚠ *Constants (30 s, 10 s) unconfirmed against `ouroboros-network` 1.2; read from the
+  1.1.0.0 tip.*
 - **Naive-implementation trap**: applying a single idle timeout to the whole read loop
   (you then disconnect idle-but-healthy peers), or applying no timeout at all (a peer that
   sends one header byte and stops pins a thread forever).
@@ -306,7 +311,11 @@ Cardano version tables) and `$CN` (version gating).
   `IngressQueueOverRun`. With defaults: ChainSync `300*1400*1.1 = 462000`,
   BlockFetch `max(20971540, 100*90112)*1.1 = 23068694`, TxSubmission2
   `10*(44+65540)*1.1 = 721424`, KeepAlive `1408`, PeerSharing `5760`
-  (PeerSharing has **no** safety margin added).
+  (PeerSharing has **no** safety margin added). Note the `div` in
+  ``addSafetyMargin x = x + x `div` 10`` is *integer* division; all the values above are
+  exact.
+  ⚠ *All ingress-queue caps unconfirmed against `cardano-diffusion` 1.1.1; read from the
+  1.0.0.0 tip.*
 - **Naive-implementation trap**: pipelining more aggressively than the peer's queue allows
   — e.g. answering a BlockFetch range with blocks faster than the client drains, or
   pipelining 400 ChainSync requests because "the limit is per message".
@@ -323,8 +332,12 @@ Cardano version tables) and `$CN` (version gating).
   limits: `$ON/cardano-diffusion/lib/Cardano/Network/NodeToNode.hs:344-345, 366-367,
   434-435, 441, 452`; margin `:328` (`addSafetyMargin x = x + x \`div\` 10`).
 - **Consequence if wrong**: silently disconnected mid-sync.
-- **Test vector**: with KeepAlive negotiated, send 1409 bytes of KeepAlive payload without
-  the peer reading → close.
+- **Test vector**: with KeepAlive negotiated, send **one** SDU of 1409 payload bytes —
+  `<ts> 00 08 05 81 <1409 bytes>` (protocol 8, initiator, length field `05 81`) → the peer
+  throws `IngressQueueOverRun` deterministically, because a single SDU is appended to the
+  queue atomically (`Ingress.hs:122-134`) and `1409 > 1408`. A 1408-byte SDU is accepted.
+  Do **not** test this by "sending 1409 bytes without the peer reading": the responder is
+  started on demand and drains the queue, so that formulation is racy.
 - **Existing golden data**: NONE.
 
 ### NET-07: NodeToNode version numbers are exactly 14, 15, 16 — and 16 is not advertised by default
@@ -627,6 +640,11 @@ Cardano version tables) and `$CN` (version gating).
 - **Consequence if wrong**: stall (you wait forever for `MsgAcceptVersion`).
 - **Test vector**: NtN propose `{14: [764824073, false, 0, true]}` →
   reply begins `82 03 a2 ...` (tag 3 + the peer's own version map).
+  **Precondition:** `MsgQueryReply` is produced only on the `Right … | query agreedData`
+  branch (`Handshake/Server.hs:36-40`), so the version you propose must be one the peer
+  supports *and* the network magic must match. Otherwise you get `MsgRefuse` — `82 02 …`,
+  NET-16 — never `82 03`, even with `query = true`. Query tooling that proposes a stale
+  version misreads this as a query failure (see NET-54).
 - **Existing golden data**: `.../cddl/specs/handshake-node-to-node-v14.cddl:14`.
 
 ### NET-16: Refusal reasons: 0=VersionMismatch(list), 1=HandshakeDecodeError, 2=Refused
@@ -642,8 +660,12 @@ Cardano version tables) and `$CN` (version gating).
   (`encodeRefuseReason ... (VersionMismatch vs _)`). The decoder reconstructs that `[Int]`
   from version terms it cannot decode.
 - **Naive-implementation trap**: encoding the second `[Int]` field of `VersionMismatch`
-  (making a 3-element array), or using a definite list length for `refuseReason` tag 1/2
-  of 2 instead of 3.
+  (making a 3-element array). Note that getting the `refuseReason` **outer list length**
+  wrong is *not* itself rejected: `decodeRefuseReason` discards that length
+  (`Handshake/Codec.hs:261`, see NET-45), so a tag-1/2 reason written with length 2
+  instead of 3 fails on the **missing `tstr`**, not on the length. The `[Int]` in the
+  decoded Haskell value is rebuilt from the version terms the decoder could not decode
+  (`Codec.hs:264-270`).
 - **Evidence**: `$ON/ouroboros-network/framework/lib/Ouroboros/Network/Protocol/Handshake/Codec.hs:240-254`
   ```haskell
   encodeRefuseReason versionNumberCodec (VersionMismatch vs _) =
@@ -700,7 +722,11 @@ Cardano version tables) and `$CN` (version gating).
   semantics: `$ON/network-mux/src/Network/Mux/Types.hs:166-176`.
 - **Consequence if wrong**: stall.
 - **Test vector**: after handshake, send nothing → peer sends nothing. Send
-  `<ts> 00 02 00 02 81 00` → peer's chain-sync responder and keep-alive responder both start.
+  `<ts> 00 02 00 02 81 00` → peer's chain-sync responder and keep-alive responder both
+  start. **Then the clock is running:** if no `MsgKeepAlive` (e.g. cookie 1 =
+  `<ts> 00 08 00 03 82 00 01`) arrives within 97 s, the peer closes the connection
+  (`KeepAlive/Codec.hs:105`; `StartOnDemandAny` at
+  `$ON/cardano-diffusion/lib/Cardano/Network/NodeToNode.hs:308-313`). See NET-49.
 - **Existing golden data**: NONE.
 
 ### NET-19: ChainSync message tags and list lengths (agency-sensitive)
@@ -721,6 +747,10 @@ Cardano version tables) and `$CN` (version gating).
 - **Naive-implementation trap**: sending `MsgAwaitReply` twice (only `StNext StCanAwait`
   accepts it — after `MsgAwaitReply` you are in `StMustReply` and may only send
   `MsgRollForward`/`MsgRollBackward`); or sending `MsgDone` while in `StNext`.
+  *(Overlap note: the `StNext` sub-state rule is stated in full, with its GADT evidence,
+  in **NET-46**; this bullet is the short form. The two findings are kept separate — one
+  is the tag/length table, the other the sub-state transition — but say the same thing
+  here.)*
 - **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/ChainSync/Codec.hs:103-136, 146-175`
   ```haskell
         (0, 1, SingIdle) -> return (SomeMessage MsgRequestNext)
@@ -793,8 +823,10 @@ Cardano version tables) and `$CN` (version gating).
   ```
 - **Consequence if wrong**: chain-sync decode failure → disconnected; or you mis-compute
   the peer's tip and mis-drive block fetch.
-- **Test vector**: `TipGenesis` = `82 80 00`. Tip at slot 1000, hash `h'AA'`, blockNo 7 =
-  `82 82 19 03 e8 41 aa 07`.
+- **Test vector**: `TipGenesis` = `82 80 00`. Tip at slot 1000, blockNo 7 =
+  `82 82 19 03 e8 58 20 <32-byte hash> 07`. **Use a 32-byte hash**: Cardano header hashes
+  are `OneEraHash` of 32 bytes, so a 1-byte `41 aa` placeholder is not a well-formed
+  Cardano `Tip` and will not round-trip against a real node.
 - **Existing golden data**: `.../cddl/specs/network.base.cddl` (`point`, `tip` are `any`;
   the concrete shape comes from `Ouroboros.Network.Block`).
 
@@ -936,6 +968,14 @@ Cardano version tables) and `$CN` (version gating).
   `StIntersect` → 10 s, `StNext StCanAwait` → 10 s,
   `StNext StMustReply` → **uniform random in [601, 911] seconds** per state entry for an
   untrusted peer, and **no timeout at all** for a peer marked `IsTrustable` in the topology.
+  **Which side enforces what matters:** the `StIdle` limit is enforced by the *server*
+  against an idle client; the `StNext` / `StIntersect` limits by the *client* against the
+  server. The client side receives the peer's trust flag
+  (`OC/…/Ouroboros/Consensus/Network/NodeToNode.hs:845`), while the server side always
+  passes `IsNotTrustable` (`:885`).
+  ⚠ *Constants (3373 s, 601, 911, 10 s, 65535) unconfirmed against `ouroboros-network` 1.2
+  / `cardano-diffusion` 1.1.1; read from the 1.1.0.0 / 1.0.0.0 tip. `ChainSyncIdleTimeout`
+  is in any case operator-configurable.*
 - **Naive-implementation trap**: (a) using a fixed timeout in `MustReply` — the
   randomisation exists specifically to de-synchronise mass disconnects during long empty
   slot streaks; (b) trusting the in-source comment, which still says "the interval 135 –
@@ -959,9 +999,13 @@ Cardano version tables) and `$CN` (version gating).
   (`ChainSyncIdleTimeout 3373`); node override `cardano-node/src/Cardano/Node/Run.hs:515-517`.
 - **Consequence if wrong**: you disconnect honest peers at the tip (churn, poor
   connectivity), or you never time out a stalling adversary.
-- **Test vector**: as a chain-sync *server*, answer `MsgRequestNext` with `MsgAwaitReply`
-  and then stay silent; a conforming client must not disconnect before 601 s and must
-  disconnect by 911 s.
+- **Test vector**: *(client-side limit)* as a chain-sync **server**, answer
+  `MsgRequestNext` with `MsgAwaitReply` and then stay silent; a conforming client must not
+  disconnect before 601 s and must disconnect by 911 s.
+  *(server-side limit — the other half, which the vector above does not exercise)* as a
+  chain-sync **client**, send `MsgFindIntersect`, take `MsgIntersectFound`, then send
+  nothing for 3373 s → the server closes with `ExceededTimeLimit StIdle`. With
+  `ChainSyncIdleTimeout: 0` in the server's node configuration it never does. See NET-56.
 - **Existing golden data**: `$ON/cardano-diffusion/protocols/tests-lib/Cardano/Network/Protocol/ChainSync/Codec/TimeLimits/Test.hs`.
 
 ### NET-25: BlockFetch tags and the `BFStreaming` self-loop
@@ -989,8 +1033,13 @@ Cardano version tables) and `$CN` (version gating).
   ```
   agency `.../BlockFetch/Type.hs:80-83`.
 - **Consequence if wrong**: silently disconnected.
-- **Test vector**: `81 02` StartBatch, `82 04 d8 18 58 xx <block>` Block, `81 05` BatchDone.
-- **Existing golden data**: `.../cddl/specs/block-fetch.cddl:16-21`.
+- **Test vector**: `81 02` StartBatch, `81 05` BatchDone, and for `MsgBlock` use a real
+  length prefix: mainnet blocks need a 2-byte (`59`) or 4-byte (`5a`) byte-string length,
+  not `58`. Conway golden: `82 04 d8 18 59 1e 7a 82 07 …` (`Block_Conway`, 7802 payload
+  bytes, from `OC/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/`).
+- **Existing golden data**: `.../cddl/specs/block-fetch.cddl:16-21`;
+  `OC/ouroboros-consensus-cardano/cddl/node-to-node/blockfetch/block.cddl` and
+  `golden/cardano/CardanoNodeToNodeVersion2/{Block,SerialisedBlock}_*` for the payload.
 
 ### NET-26: BlockFetch byte limits differ by state: 65535 idle/busy, **2 500 000** streaming; timeouts none/60/60
 
@@ -1001,6 +1050,8 @@ Cardano version tables) and `$CN` (version gating).
   `largeByteLimit = 2_500_000`. Time limits: `BFIdle` = **no timeout**
   (`waitForever`), `BFBusy` = 60 s, `BFStreaming` = 60 s. The 60 s applies **per message**,
   i.e. per `MsgBlock`, not per batch.
+  ⚠ *Constants (65535, 2 500 000, 60 s) unconfirmed against `ouroboros-network` 1.2; read
+  from the 1.1.0.0 tip.*
 - **Naive-implementation trap**: applying 65535 to `MsgBlock` (mainnet blocks are up to
   ~88 KiB, so you would disconnect on every large block), or applying a whole-batch
   60 s budget and aborting long batches.
@@ -1043,7 +1094,12 @@ Cardano version tables) and `$CN` (version gating).
   and `:52-62` (the "pull based … opposite of chain sync and block fetch" note).
 - **Consequence if wrong**: silently disconnected on the first message.
 - **Test vector**: initiator (mux `InitiatorDir`, protocol 4) sends `81 06` (`MsgInit`) and
-  then waits; peer replies `84 00 f5 00 06` (blocking request, ack 0, req 6).
+  then waits; peer replies `84 00 f5 00 <n>` — a **blocking** request with `ack = 0` and
+  `1 ≤ n ≤ 10`. The exact `n` is policy, not protocol: the reference implementation uses
+  `maxNumTxIdsToRequest = 6` (`$ON/ouroboros-network/lib/Ouroboros/Network/TxSubmission/Inbound/V2/Policy.hs:93`),
+  giving `84 00 f5 00 06`, but any `n` in range is conformant. *(Overlap note: the
+  "first request must be blocking" rule is stated once, with its enforcement, in
+  **NET-31**.)*
 - **Existing golden data**: `.../cddl/specs/tx-submission2.cddl:19-24`.
 
 ### NET-28: `MsgInit` is tag **6**, out of sequence with the rest
@@ -1076,7 +1132,8 @@ Cardano version tables) and `$CN` (version gating).
   with `encodeListLenIndef` … `encodeBreak`, **including when empty** (`9f ff`). The
   decoder calls `CBOR.decodeListLenIndef` (not `…OrIndef`), so a definite-length list is a
   hard decode failure. This is the opposite convention from ChainSync's `MsgFindIntersect`
-  (NET-20) and from PeerSharing.
+  (NET-20) and from PeerSharing (**NET-60**, which states PeerSharing's rule explicitly:
+  `80` when empty, `9f … ff` otherwise, and the decoder accepts either).
 - **Naive-implementation trap**: emitting `80` for an empty `MsgReplyTxIds`
   (non-blocking), which is the natural CBOR choice and what ChainSync does.
 - **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/TxSubmission2/Codec.hs:326-353, 404-433`
@@ -1194,7 +1251,10 @@ Cardano version tables) and `$CN` (version gating).
   - `ProtocolErrorRequestedUnavailableTx` — `MsgRequestTxs` naming any txid not currently
     in the unacknowledged FIFO (never announced, already acked, or already requested).
   Note the blocking/non-blocking decision is made on the FIFO state *after* the ack in the
-  same message, not before.
+  same message, not before, and that the `ProtocolErrorRequestedTooManyTxids` window uses
+  the **pre-ack** outstanding count in the arithmetic — see NET-61 for a worked boundary.
+  ⚠ *Constant (`maxUnacked = 10`) unconfirmed against `ouroboros-network` 1.2; read from
+  the 1.1.0.0 tip.*
 - **Naive-implementation trap**: always using non-blocking requests (a natural way to keep
   a poll loop simple) — the very first request, with an empty FIFO, is then
   `ProtocolErrorRequestNonBlocking`. Or computing blocking-ness from the pre-ack FIFO.
@@ -1251,6 +1311,8 @@ Cardano version tables) and `$CN` (version gating).
   `StTxIds Blocking` / `StTxIds NonBlocking` / `StTxs` = `largeByteLimit = 2_500_000`.
   Time limits — `StInit`, `StIdle`, `StTxIds Blocking` = **no timeout**;
   `StTxIds NonBlocking` and `StTxs` = 10 s.
+  ⚠ *Constants (65535, 2 500 000, 10 s) unconfirmed against `ouroboros-network` 1.2; read
+  from the 1.1.0.0 tip.*
 - **Naive-implementation trap**: timing out `StTxIds Blocking` (the whole point of the
   blocking variant is that a quiet leaf node may take hours), or timing out `StIdle`
   (which would break the pull model). Conversely, taking >10 s to assemble a non-blocking
@@ -1282,7 +1344,9 @@ Cardano version tables) and `$CN` (version gating).
   `(SingTxIds SingBlocking, 1, 4)`. There is no way for the pulling side to end the
   protocol politely; it must issue a **blocking** request and wait for the peer to answer
   `MsgDone`. Also, an empty list in `StTxIds StBlocking` is explicitly rejected:
-  `"codecTxSubmission: MsgReplyTxIds: empty list not permitted"`.
+  `"codecTxSubmission: MsgReplyTxIds: empty list not permitted"` — note this is a
+  **decoder** `fail`, so it surfaces as `DecoderFailure`, a different exception class from
+  the `ProtocolError*` family of NET-31/NET-32 (see NET-62).
 - **Naive-implementation trap**: sending `MsgDone` from `StIdle` or from
   `StTxIds NonBlocking` when shutting down; or answering a blocking request with `9f ff`.
 - **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/TxSubmission2/Codec.hs:421-422, 435-436`
@@ -1303,7 +1367,11 @@ Cardano version tables) and `$CN` (version gating).
   (server), `MsgDone = [2]` (client). The response **must echo the request's cookie
   exactly**; the client throws `KeepAliveCookieMissmatch` otherwise, killing the
   connection. Timeouts: `StClient` 97 s, `StServer` 60 s. Byte limit 65535 in both states.
-  Ingress queue is only 1408 bytes.
+  Ingress queue is only 1408 bytes. The 97 s `StClient` deadline is the one that bites a
+  from-scratch implementation, because the responder starts on *any* on-demand traffic —
+  see NET-49.
+  ⚠ *Constants (97 s, 60 s, 65535, 1408) unconfirmed against `ouroboros-network` 1.2 /
+  `cardano-diffusion` 1.1.1; read from the 1.1.0.0 / 1.0.0.0 tip.*
 - **Naive-implementation trap**: replying with your own counter, or with 0, or ignoring the
   cookie. Also: the 60 s `StServer` limit means the responder must answer promptly — a
   TODO in the source notes it "should be 10s".
@@ -1436,7 +1504,11 @@ Cardano version tables) and `$CN` (version gating).
   `version >= NodeToClientV_16` — note the type's own comment says "`>= NodeToClientV_17`",
   which contradicts the code. Trust the code: **V16 and up**.
   `AcquireFailure` is a bare `word8`: `0 = PointTooOld`, `1 = PointNotOnChain`. Acquiring
-  `VolatileTip`/`ImmutableTip` **cannot fail**.
+  `VolatileTip`/`ImmutableTip` **cannot fail** — confirmed at the LedgerDB level:
+  `openStateRefAtTarget` returns `pure` for both tips and throws
+  `PointTooOld` / `PointNotOnChain` only for `SpecificPoint`
+  (`OC/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Storage/LedgerDB/V2.hs:623-633`;
+  only V2 exists).
 - **Naive-implementation trap**: encoding "acquire the tip" as `[0, []]` (a point at
   origin) instead of `[8]`; or wrapping the failure in an array.
 - **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/LocalStateQuery/Codec.hs:78-139`
@@ -1628,9 +1700,23 @@ Cardano version tables) and `$CN` (version gating).
   order), `MsgGetMeasures = [11]`, `MsgReplyGetMeasures = [12, word32, {* tstr => [int,int]}]`.
   Tag 4 does not exist. Agency: `StIdle` client, `StAcquiring` server,
   `StAcquired` client, `StBusy _` server.
+
+  **The two size pairs are in opposite orders, and this is not a typo:**
+
+  | Message | Payload order |
+  |---|---|
+  | `MsgReplyGetSizes` | `[capacity, size, count]` |
+  | `MsgReplyGetMeasures` map values | `[size, capacity]` — **reversed** |
+
+  `encodeSizeAndCapacity` writes `size` then `capacity`
+  (`.../LocalTxMonitor/Codec.hs:196-200`), while `MsgReplyGetSizes` writes
+  `capacityInBytes`, `sizeInBytes`, `numberOfTxs` (`:93-99`).
 - **Naive-implementation trap**: dispatching on the tag alone (tag 1 is ambiguous), or
-  assuming `MsgReplyNextTx` always has length 2, or getting the
-  capacity/size/count ordering wrong (all three are `word32` so the mistake is silent).
+  assuming `MsgReplyNextTx` always has length 2, or getting the capacity/size/count
+  ordering wrong (all three are `word32`, so the mistake is silent). Above all: assuming
+  the `MsgReplyGetMeasures` pair uses the same order as `MsgReplyGetSizes`. It does not —
+  it is `[size, capacity]`, the reverse. Both members are integers, so a swap produces
+  plausible-looking, wrong mempool numbers with no error anywhere (see NET-57).
 - **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/LocalTxMonitor/Codec.hs:62-111, 122-167`
   ```haskell
       MsgAcquire      -> CBOR.encodeListLen 1 <> CBOR.encodeWord 1
@@ -1644,6 +1730,11 @@ Cardano version tables) and `$CN` (version gating).
   the NtC connection.
 - **Test vector**: `81 09` GetSizes → `82 0a 83 1a 00 20 00 00 19 04 d2 05`
   (capacity 2097152, size 1234, count 5).
+  `81 0b` GetMeasures → `MsgReplyGetMeasures` with txCount 5 and one measure `"bytes"` of
+  size 1234, capacity 2097152:
+  `83 0c 05 a1 65 62 79 74 65 73 82 19 04 d2 1a 00 20 00 00` — note `19 04 d2` (size)
+  comes **before** `1a 00 20 00 00` (capacity), the opposite of the `GetSizes` triple
+  above.
 - **Existing golden data**: `.../cddl/specs/local-tx-monitor.cddl:21-35`.
 
 ### NET-43: Byte-limit accounting is per *message*, counted over the chunks fed to the decoder
@@ -1656,6 +1747,8 @@ Cardano version tables) and `$CN` (version gating).
   then checks `consumed - trailing > limit` when the decoder finishes. So the effective
   limit is on the bytes of a *single message*, and mux SDU boundaries do not matter. On
   violation the driver throws `ExceededSizeLimit tok` — no message is sent to the peer.
+  ⚠ *The per-state limits this mechanism enforces are unconfirmed against
+  `ouroboros-network` 1.2; the mechanism itself is version-independent.*
 - **Naive-implementation trap**: counting bytes per connection or per SDU rather than per
   message; or aborting mid-message the instant the running total crosses the limit
   (the reference implementation lets the last chunk finish so it can distinguish
@@ -1750,8 +1843,9 @@ Cardano version tables) and `$CN` (version gating).
   ```
 - **Consequence if wrong**: only a test-suite mismatch; no interop impact.
 - **Test vector**: n/a — this finding constrains what a test suite may assert, not what a
-  node may send. (Related: NET-54 records that the *unknown-key* path in the handshake
-  version map is likewise lenient.)
+  node may send. (Related: NET-59 records that the *unknown-key* path in the handshake
+  version map is likewise lenient, and NET-60 that PeerSharing's `peerAddresses` list
+  accepts both definite and indefinite forms.)
 - **Existing golden data**: NONE.
 
 ### NET-46: `MsgRollForward` is legal from **both** `StNext` sub-states, `MsgAwaitReply` from only one
@@ -1759,7 +1853,9 @@ Cardano version tables) and `$CN` (version gating).
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all
-- **Behaviour**: the GADT gives `MsgRollForward :: … (StNext any) StIdle` and
+- **Behaviour**: *(this is the full statement of the `StNext` sub-state rule; NET-19's
+  trap bullet restates it in short form — the two overlap deliberately.)*
+  The GADT gives `MsgRollForward :: … (StNext any) StIdle` and
   `MsgRollBackward :: … (StNext any) StIdle`, so both are accepted in `StCanAwait` and
   `StMustReply`. `MsgAwaitReply :: … (StNext StCanAwait) (StNext StMustReply)` is accepted
   only once, from `StCanAwait`.
@@ -1793,9 +1889,19 @@ Cardano version tables) and `$CN` (version gating).
   `defaultProtocolIdleTimeout = 5` s (local/NtC: `local_PROTOCOL_IDLE_TIMEOUT = 2` s)
   before closing, and then holds the connection in `TerminatingState` for
   `defaultTimeWaitTimeout = 60` s (local: `local_TIME_WAIT_TIMEOUT = 0`). During TIME-WAIT
-  a new inbound connection from the same peer is refused.
-- **Naive-implementation trap**: immediately reconnecting after your own clean shutdown —
-  the peer is in TIME-WAIT and will drop you, which looks like a ban.
+  a new inbound connection from the same peer is refused. **"Same peer" means the same
+  remote `SockAddr` including the port**: the connection-manager state map is keyed on
+  `remoteAddress connId` (`.../ConnectionManager/Core.hs:991`), so the refusal only bites
+  when the reconnect comes from the *same source port*. A client that reconnects from a
+  fresh ephemeral port is a different key and is accepted immediately.
+  ⚠ *Constants (60 s, 5 s, 2 s, 0) unconfirmed against `ouroboros-network` 1.2; read from
+  the 1.1.0.0 tip. Both are operator-configurable in `cardano-node` via `TimeWaitTimeout`
+  / `ProtocolIdleTimeout` (`$CN/cardano-node/src/Cardano/Node/Configuration/POM.hs:368-369,
+  751-753`), which default to these values.*
+- **Naive-implementation trap**: immediately reconnecting after your own clean shutdown
+  **from the same local port** — the peer is in TIME-WAIT and will drop you, which looks
+  like a ban. The inverse trap is a conformance test that expects *any* reconnect to be
+  refused; one from a new ephemeral port is not.
 - **Evidence**: `$ON/ouroboros-network/framework/lib/Ouroboros/Network/ConnectionManager/Core.hs:270-279`
   ```haskell
   defaultTimeWaitTimeout :: DiffTime
@@ -1803,11 +1909,16 @@ Cardano version tables) and `$CN` (version gating).
   defaultProtocolIdleTimeout :: DiffTime
   defaultProtocolIdleTimeout = 5
   ```
-  local overrides `$ON/ouroboros-network/lib/Ouroboros/Network/Diffusion/Configuration.hs:102-108`
-  and their use `$ON/ouroboros-network/lib/Ouroboros/Network/Diffusion.hs:379-380, 507-508`.
+  local overrides `$ON/ouroboros-network/lib/Ouroboros/Network/Diffusion/Configuration.hs:102-108`;
+  `$ON/ouroboros-network/lib/Ouroboros/Network/Diffusion.hs:379-380, 507-508` are the
+  `dcTimeWaitTimeout` / `dcProtocolIdleTimeout` **configuration fields**, which
+  `cardano-node` fills from `TimeWaitTimeout` / `ProtocolIdleTimeout` with these same
+  defaults (`$CN/cardano-node/src/Cardano/Node/Configuration/POM.hs:368-369, 751-753`) —
+  so an operator can change them and a conformance suite must not hard-code them.
 - **Consequence if wrong**: reconnect storms that look like the peer banning you.
-- **Test vector**: close cleanly, reconnect within 60 s from the same address:port →
-  refused.
+- **Test vector**: close cleanly, then reconnect within 60 s **binding the same local
+  port** → refused. A reconnect from an ephemeral port is a new key and is accepted; that
+  is the case most likely to be mistaken for a broken TIME-WAIT implementation.
 - **Existing golden data**: `$ON/ouroboros-network/framework/tests-lib/Test/Ouroboros/Network/ConnectionManager/Timeouts.hs:126-202`.
 
 ### NET-48: `MsgReplyVersions` (simultaneous open) makes *both* sides choose, and a refusal there is silent

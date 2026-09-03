@@ -1,0 +1,98 @@
+{
+  "id": "GOV-32",
+  "title": "At the boundary, withdrawals to accounts that vanished are silently dropped and the funds stay in the treasury",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [10, 11],
+    "note": "Dijkstra runs the same `applyEnactedWithdrawals`, but at a different point in EPOCH — before SNAP rather than after the mark is fixed (GOV-59)."
+  },
+  "formula": {
+    "definition": "successfulWithdrawls = Map.mapMaybeWithKey (\\cred w -> compactCoinOrError w <$ guard (isAccountRegistered cred accounts)) enactedWithdrawals;  treasury -= fold successfulWithdrawls;  accounts = addToBalanceAccounts successfulWithdrawls",
+    "keyPoint": "ONLY the deliverable entries are subtracted from the treasury. The undeliverable part is neither paid nor burned — it simply stays in the treasury.",
+    "keying": "`ensWithdrawals` is keyed by CREDENTIAL, accumulated with `Map.unionWith (<>)`, so two withdrawals to the same credential in one pass are SUMMED before this filter runs",
+    "clearing": "`ensWithdrawals` and `ensTreasury` are cleared afterwards",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Epoch.hs:227-240"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Epoch.hs:227-240, read directly. The sum-and-clear half of the behaviour is covered by cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/EnactSpec.hs:67-107 (\"Modify EnactState as expected\").",
+    "verifiedAt": "2026-09-03",
+    "note": "There is NO test for the deregistration race specifically. GOV-30 requires every withdrawal target to be registered at PROPOSAL time (post-bootstrap), so reaching this state means the account was deregistered between proposal and enactment — at least two epoch boundaries later — which no ImpTest sets up."
+  },
+  "cases": [
+    {
+      "name": "target-deregistered-between-ratification-and-enactment",
+      "given": {
+        "protocolVersion": 10,
+        "sequence": [
+          "epoch p: register account A; propose TreasuryWithdrawals {A -> 500} with a registered return address R; every relevant body votes Yes",
+          "epoch p+1: submit UnRegDepositTxCert deregistering A"
+        ],
+        "snapshotTreasury": "T"
+      },
+      "expect": {
+        "atBoundaryEnteringPPlus2": {
+          "ratified": true,
+          "ensWithdrawals": "{A -> 500}",
+          "successfulWithdrawls": "{} — A is not registered",
+          "treasuryAfter": "T, unchanged",
+          "accountA": "still absent; no payout",
+          "proposalConsumed": true,
+          "proposalDepositRefundedTo": "R (the removal is an ENACTMENT, GOV-28/GOV-29)"
+        }
+      },
+      "discriminates": "Four distinct wrong answers are possible and each moves value differently. (a) Paying out to a deregistered account resurrects it with a balance. (b) Subtracting the full 500 from the treasury and dropping the payout BURNS 500, breaking preservation of value. (c) Refusing to consume the proposal leaves it in the set and refunds nothing. (d) Treating the undeliverable withdrawal as a ratification failure keeps the proposal alive for another pass. Only 'drop the entry, keep the money, consume the proposal' matches."
+    },
+    {
+      "name": "partial-delivery-only-the-registered-targets-are-paid",
+      "given": {
+        "protocolVersion": 10,
+        "enactedWithdrawals": { "A": 500, "B": 300 },
+        "accountsRegistered": ["B"],
+        "snapshotTreasury": 1000
+      },
+      "expect": {
+        "successfulWithdrawls": { "B": 300 },
+        "treasuryAfter": 700,
+        "balanceOfB": "+300",
+        "accountA": "absent, nothing paid"
+      },
+      "discriminates": "The filter is per ENTRY, not per action. An implementation that drops the whole withdrawal when any target is missing leaves the treasury at 1000 and B unpaid; one that subtracts the full 800 leaves 200 and burns 500."
+    },
+    {
+      "name": "two-withdrawals-to-one-credential-are-summed",
+      "given": {
+        "protocolVersion": 10,
+        "enactedInOnePass": [
+          "TreasuryWithdrawals {A -> 200}",
+          "TreasuryWithdrawals {A -> 300}"
+        ],
+        "accountsRegistered": ["A"],
+        "snapshotTreasury": 1000
+      },
+      "expect": {
+        "ensWithdrawals": { "A": 500 },
+        "treasuryAfter": 500,
+        "balanceOfA": "+500"
+      },
+      "discriminates": "`ensWithdrawals` is a Map keyed by credential built with `Map.unionWith (<>)`. An implementation using a plain `Map.union` or an insert keeps only one of the two amounts and pays 300 (or 200) instead of 500, silently losing the other — while `ensTreasury` was already decremented by the full 500 during ENACT, so the two bookkeeping paths then disagree."
+    },
+    {
+      "name": "the-network-id-is-not-part-of-the-key",
+      "given": {
+        "protocolVersion": 10,
+        "note": "`enactedWithdrawals` is keyed by CREDENTIAL; the AccountAddress's network id was validated at proposal time (GOV-64) and is not carried into this map."
+      },
+      "expect": {
+        "lookupKey": "the bare Credential Staking",
+        "networkIdConsulted": false
+      },
+      "discriminates": "The mirror of GOV-29's refund path, which also looks accounts up by credential alone. An implementation that keeps the full address as the key fails every lookup and pays nothing, leaving all withdrawals in the treasury — a silent, total failure of the treasury-withdrawal mechanism."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Promote to VERIFIED by writing the deregistration-race ImpTest: register A, propose `TreasuryWithdrawals {A -> 500}` post-bootstrap, vote it through, submit `UnRegDepositTxCert A` in the epoch before enactment, then assert at the enactment boundary that `getsNES treasuryL` is unchanged, that A has no account, and that the proposal is gone with its deposit credited to the return address. The sum-and-clear and per-entry-filter claims are read straight from Epoch.hs:227-240 and are not in doubt."
+}

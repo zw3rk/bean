@@ -1,0 +1,92 @@
+{
+  "id": "GOV-31",
+  "title": "Treasury-withdrawal sum check is **cumulative within a RATIFY pass**, against a snapshot treasury",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [10, 11],
+    "note": "TreasuryWithdrawals are not proposable during bootstrap (GOV-17)."
+  },
+  "formula": {
+    "predicate": "withdrawalCanWithdraw (TreasuryWithdrawals m _) treasury = Map.foldr' (<+>) zero m <= treasury;  every other action -> True  (Rules/Ratify.hs:292-295)",
+    "treasuryUsed": "`ensTreasury` of the EVOLVING EnactState, seeded when the pulser was created from `epochState ^. treasuryL` at that boundary — not the live treasury at the enactment boundary",
+    "decrement": "ENACT subtracts each enacted withdrawal's total from `ensTreasury` (Rules/Enact.hs:97-103)",
+    "skipNotStop": "withdrawals all share actionPriority 5 and are considered in submission order; one that no longer fits is SKIPPED and later, smaller ones can still succeed",
+    "reset": "when the signal is exhausted, `ensTreasury` is reset to `Coin 0` (Rules/Ratify.hs:360)",
+    "goldenFold": "the ImpTest computes the expected treasury as `foldl' (\\acc (_, x) -> if acc >= x then acc <-> x else acc) initialTreasury withdrawals` — that fold IS the specification"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/EnactSpec.hs:140-189 (\"Withdrawals exceeding treasury submitted in several proposals within the same epoch\") — submits 1 to 10 individually-proposed withdrawals whose total exceeds the treasury, all fully voted in one epoch, and asserts the final treasury equals the skip-fold above AND that `sumAccountBalances withdrawals == initialTreasury - expectedTreasury`. Also :108-129 (\"Withdrawals exceeding treasury submitted in a single proposal\" — the whole action is skipped, then a treasury donation covering the shortfall makes it enact, ending with `treasury == zero`) and :130-139 (\"Withdrawals exceeding maxBound Word64 submitted in a single proposal\").",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Withdrawals exceeding treasury\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The concrete 600/600/300 numbers below are an exact evaluation of the ImpTest's own skip-fold; the ImpTest itself generates random amounts."
+  },
+  "cases": [
+    {
+      "name": "skip-the-one-that-does-not-fit-and-keep-going",
+      "given": {
+        "protocolVersion": 10,
+        "snapshotTreasury": 1000,
+        "submissionOrderInOneEpoch": [
+          "W1 = TreasuryWithdrawals {A -> 600}",
+          "W2 = TreasuryWithdrawals {B -> 600}",
+          "W3 = TreasuryWithdrawals {C -> 300}"
+        ],
+        "votes": "all three fully voted Yes by every relevant body"
+      },
+      "expect": {
+        "step1": { "action": "W1", "ensTreasuryBefore": 1000, "fits": true, "enacted": true, "ensTreasuryAfter": 400 },
+        "step2": { "action": "W2", "ensTreasuryBefore": 400, "fits": false, "enacted": false, "ensTreasuryAfter": 400, "remainsInProposalSet": true },
+        "step3": { "action": "W3", "ensTreasuryBefore": 400, "fits": true, "enacted": true, "ensTreasuryAfter": 100 },
+        "finalTreasury": 100,
+        "totalCredited": 900,
+        "creditedTo": { "A": 600, "C": 300 }
+      },
+      "discriminates": "Three errors, each giving a different number. (a) Checking each withdrawal against the ORIGINAL treasury enacts all three, overdrawing to -800 and breaking preservation of value. (b) Stopping at the first over-large withdrawal leaves the treasury at 400 and C uncredited. (c) Checking against the live treasury at the boundary rather than `ensTreasury` gives a third answer whenever the epoch's rewards or donations moved it."
+    },
+    {
+      "name": "a-single-oversized-withdrawal-is-skipped-not-clamped",
+      "given": {
+        "protocolVersion": 10,
+        "snapshotTreasury": 1000,
+        "action": "TreasuryWithdrawals {A -> 400, B -> 900}  — one action, total 1300",
+        "votes": "fully voted Yes"
+      },
+      "expect": {
+        "totalRequested": 1300,
+        "fits": false,
+        "enacted": false,
+        "treasuryAfter": 1000,
+        "credited": { "A": 0, "B": 0 },
+        "proposalRemainsInTheSet": true
+      },
+      "discriminates": "The check is on the SUM of the map, and failure is all-or-nothing. An implementation that pays out what it can (400 to A, nothing to B) credits A from an action the chain did not enact. The ImpTest makes the same point in reverse: after a treasury donation covering the shortfall, the SAME proposal enacts and the treasury lands on exactly zero."
+    },
+    {
+      "name": "sum-must-not-overflow",
+      "given": {
+        "protocolVersion": 10,
+        "action": "TreasuryWithdrawals whose entries sum to more than maxBound :: Word64",
+        "votes": "fully voted Yes"
+      },
+      "expect": { "enacted": false, "treasuryUnchanged": true, "credited": "nothing" },
+      "discriminates": "`Map.foldr' (<+>) zero` accumulates in `Coin`, an unbounded Integer. An implementation summing into a 64-bit accumulator wraps, produces a small total, decides it fits, and pays out an enormous amount — asserted at EnactSpec.hs:130-139."
+    },
+    {
+      "name": "ensTreasury-is-reset-to-zero-when-the-signal-is-exhausted",
+      "given": {
+        "protocolVersion": 10,
+        "note": "Structural, on the RATIFY base case: `SSeq.Empty -> pure $ st & rsEnactStateL . ensTreasuryL .~ Coin 0` (Rules/Ratify.hs:360)."
+      },
+      "expect": {
+        "ensTreasuryAfterThePass": 0,
+        "realTreasuryMovement": "performed separately by applyEnactedWithdrawals at the epoch boundary (GOV-32), from `ensWithdrawals`"
+      },
+      "discriminates": "`ensTreasury` is a scratch accumulator, not the treasury. An implementation that writes it back into the chain account state zeroes the treasury at every boundary. The corollary matters too: the ENACT-time subtraction is bookkeeping only, and the amount actually leaving the treasury is decided later, by GOV-32's registered-account filter — so the two numbers can legitimately differ."
+    }
+  ],
+  "status": "VERIFIED"
+}

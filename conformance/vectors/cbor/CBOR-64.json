@@ -1,0 +1,71 @@
+{
+  "id": "CBOR-64",
+  "title": "Script witnesses are a bare LIST of scripts on the wire, even though the model is a Map ScriptHash Script",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "note": "TxWits key 1 (native scripts) in every era, and keys 3/6/7 (Plutus scripts) from Alonzo."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/shelley/impl/golden/tx.cbor (TxWits key 1, byte span [1151,1322)) and cardano-ledger/eras/babbage/impl/golden/tx.cbor (TxWits keys 1, 3 and 6)",
+    "command": "python3 conformance/tools/cbor_inspect.py ../cardano-ledger/eras/shelley/impl/golden/tx.cbor --offset 1151 --length 171 --depth 4",
+    "verifiedAt": "2026-09-03",
+    "note": "The witness-set field is read straight off the wire in two eras."
+  },
+  "cases": [
+    {
+      "name": "shelley-native-scripts-are-a-list-not-a-map",
+      "given": {
+        "file": "cardano-ledger/eras/shelley/impl/golden/tx.cbor",
+        "byteSpan": { "offset": 1151, "length": 171 },
+        "haskellModel": "Map ScriptHash (Script era)"
+      },
+      "expect": {
+        "head": "81",
+        "shape": "definite array(1) of scripts",
+        "fieldFirstBytes": "8183030283",
+        "scriptFirstBytes": "830302838200581c0d94e174732ef9aae73f395ab44507bfa983d65023c11a951f0c32e4",
+        "scriptShape": "array(3) [3, 2, array(3)] — RequireMOf 2 of 3, 170 bytes in total",
+        "noKeysOnTheWire": true
+      },
+      "discriminates": "The Haskell model is a Map, and the encoder writes Map.elems — the hashes never go on the wire and are recomputed by the decoder. An implementation that serialises the map as key/value pairs writes `a1 581c<hash> 8303…` where the node writes `81 8303…`: a completely different witness set, and the witness set is inside the block body hash. This is the classic 'my model is a map so I will serialise a map' failure."
+    },
+    {
+      "name": "plutus-scripts-are-lists-too-and-the-same-bytes-can-appear-under-two-keys",
+      "given": {
+        "file": "cardano-ledger/eras/babbage/impl/golden/tx.cbor",
+        "key3": { "offset": 2694, "length": 11, "meaning": "PlutusV1 scripts" },
+        "key6": { "offset": 2705, "length": 11, "meaning": "PlutusV2 scripts" }
+      },
+      "expect": {
+        "key3Field": "0381484701000022220011",
+        "key6Field": "0681484701000022220011",
+        "shape": "definite array(1) of bytestrings",
+        "scriptBytes": "4701000022220011",
+        "identicalPayload": true
+      },
+      "discriminates": "The two fields differ in exactly one byte — the key. The script payload is byte-identical, so the language, and therefore the script hash prefix (CBOR-69), comes entirely from which list the script was in. An implementation that keys its script table by bytes alone deduplicates two scripts the ledger keeps distinct."
+    },
+    {
+      "name": "the-list-is-definite-and-threshold-governed-not-a-sparse-map",
+      "given": {
+        "file": "cardano-ledger/eras/conway/impl/golden/tx.cbor",
+        "key1": { "offset": 6291, "length": 286, "note": "in Conway the script list is additionally wrapped in tag 258 (CBOR-02)" }
+      },
+      "expect": {
+        "conwayKey1Head": "d90102",
+        "innerShape": "definite array(2)",
+        "shelleyKey1Head": "81",
+        "difference": "Conway adds the set tag; the container is still a list of scripts, not a map"
+      },
+      "discriminates": "Keeps the two rules apart. From Conway the script witnesses are a tagged SET of scripts — the tag changes, the list-of-elements shape does not. An implementation that reads 'set' and starts writing hashes as keys is wrong in both eras."
+    }
+  ],
+  "notes": [
+    "Because the hash is recomputed from the elements, two identical scripts in one list collapse to a single map entry. Shelley..Babbage accept that silently; from PV 9 duplicate PLUTUS scripts are rejected and from PV 12 duplicate native scripts are too (CBOR-84). No committed golden carries a duplicated script, so that behaviour is not asserted as a case here."
+  ],
+  "status": "VERIFIED"
+}

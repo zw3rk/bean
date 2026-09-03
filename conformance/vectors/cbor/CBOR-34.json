@@ -1,0 +1,73 @@
+{
+  "id": "CBOR-34",
+  "title": "MaryValue — an ada-only value encodes as a BARE integer, never as [coin, {}]",
+  "domain": "cbor",
+  "severity": "VALIDITY",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": ["mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [4, 5, 6, 7, 8, 9, 10, 11, 12]
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/babbage/impl/golden/tx.cbor — TxBody key 1 (outputs), which contains both an ada-only output and a multi-asset output side by side",
+    "command": "python3 conformance/tools/cbor_inspect.py ../cardano-ledger/eras/babbage/impl/golden/tx.cbor --offset 117 --length 1048 --depth 2",
+    "verifiedAt": "2026-09-03",
+    "note": "Both value forms are read out of one committed transaction, so the ada-only / pair distinction is isolated from everything else about the output."
+  },
+  "cases": [
+    {
+      "name": "ada-only-value-is-a-bare-uint",
+      "given": {
+        "file": "cardano-ledger/eras/babbage/impl/golden/tx.cbor",
+        "output": { "offset": 223, "length": 37 },
+        "value": "MaryValue (Coin 100000) mempty"
+      },
+      "expect": {
+        "outputCbor": "82581d60cb9358529df4729c3246a2a033cb9821abbfd16de4888005904abc411a000186a0",
+        "valueField": "1a000186a0",
+        "valueShape": "bare uint 100000",
+        "mustNotEqual": "821a000186a0a0"
+      },
+      "discriminates": "The pair form with an empty multi-asset map (`82 1a000186a0 a0`) decodes to the identical value before PV 12 and re-encodes as the bare integer — so a round-trip test passes while the bytes differ. Emitting the pair form uniformly changes the bytes of essentially every output on chain, because the overwhelming majority of outputs are ada-only."
+    },
+    {
+      "name": "multi-asset-value-is-a-two-element-pair",
+      "given": {
+        "file": "cardano-ledger/eras/babbage/impl/golden/tx.cbor",
+        "output": { "offset": 339, "length": 109 },
+        "value": "MaryValue (Coin 100) with one policy and one asset"
+      },
+      "expect": {
+        "valueField": "821864a1581ce0a714319812c3f773ba04ec5d6b3ffcd5aad85006805b047b082541a14a636f75747473436f696e1903e8",
+        "valueShape": "definite array(2) [uint 100, multiasset map]",
+        "multiasset": "a1581ce0a714319812c3f773ba04ec5d6b3ffcd5aad85006805b047b082541a14a636f75747473436f696e1903e8",
+        "policyId": "e0a714319812c3f773ba04ec5d6b3ffcd5aad85006805b047b082541",
+        "assetName": "636f75747473436f696e",
+        "quantity": 1000
+      },
+      "discriminates": "Pins the pair form and, inside it, that the asset name is a BARE bytestring (`4a 636f7574747343 6f696e`, 10 bytes) with no wrapper, and the quantity a bare integer. Both maps are definite. Note the outer map is keyed by a 28-byte policy id encoded as `581c …`."
+    },
+    {
+      "name": "decoder-dispatches-on-token-type-and-rejects-negative",
+      "given": {
+        "inputs": {
+          "adaOnly": "1a000186a0",
+          "pair": "821864a0",
+          "indefinitePair": "9f1864a0ff",
+          "negative": "20"
+        }
+      },
+      "expect": {
+        "adaOnly": "accepted at every version from PV 4",
+        "pair": "accepted at PV 4..11 and normalises to the ada-only value; REJECTED at PV 12 with `Empty Assets are not allowed`",
+        "indefinitePair": "accepted — TypeListLenIndef is in the dispatch list",
+        "negative": "decode FAILURE — `MaryValue: expected array or int, got TypeNInt`; a negative coin in a value is a decode error, not a rule failure"
+      },
+      "discriminates": "The negative case is the sharp one: TypeNInt is deliberately absent from the dispatch, so `20` (the integer -1) fails at the codec layer. An implementation that decodes a signed integer and defers the sign check to a validation rule reports the wrong error and, worse, may accept a value the node never parses. The indefinite pair pins that indefinite framing is accepted for the pair even below PV 12.",
+      "groundTruthStatus": "DERIVED from Mary/Value.hs:295-317 — the decoder dispatch table. No committed golden carries the pair form with an empty map, an indefinite pair or a negative coin."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The two encoder cases are VERIFIED — both value shapes are read out of one committed Babbage transaction. The decoder-dispatch case is DERIVED from source and holds the file at GROUND_TRUTH_PENDING. Confirm with: cd ../cardano-ledger && nix develop -c cabal repl cardano-ledger-mary, then decodeFull' at natVersion 9 and 12 on each of the four inputs."
+}

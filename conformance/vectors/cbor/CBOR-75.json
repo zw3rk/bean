@@ -1,0 +1,71 @@
+{
+  "id": "CBOR-75",
+  "title": "Dijkstra transactions have TWO wire shapes and the is_valid flag sits in a different position in each",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": ["dijkstra"],
+    "protocolVersions": [12]
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/dijkstra/impl/golden/tx.cbor (the committed 15134-byte example transaction, mempool form) and the machine-generated cardano-ledger/eras/dijkstra/impl/cddl/data/dijkstra.cddl:8-24 (block_transaction and mempool_transaction rules)",
+    "command": "python3 conformance/tools/cbor_inspect.py ../cardano-ledger/eras/dijkstra/impl/golden/tx.cbor --depth 1",
+    "verifiedAt": "2026-09-03",
+    "note": "The mempool shape is read off the golden; the two rules and their ordering come from the auto-generated CDDL, which is produced from the Huddle spec by `cabal run cardano-ledger-dijkstra:generate-cddl` and carries an explanatory comment about the flag's move."
+  },
+  "cases": [
+    {
+      "name": "the-committed-mempool-transaction-is-a-three-element-array-with-no-flag",
+      "given": {
+        "file": "cardano-ledger/eras/dijkstra/impl/golden/tx.cbor",
+        "totalBytes": 15134,
+        "elements": [
+          { "offset": 1, "length": 14065, "what": "transaction_body, map(23)" },
+          { "offset": 14066, "length": 880, "what": "transaction_witness_set, map(8)" },
+          { "offset": 14946, "length": 188, "what": "auxiliary_data, tag 259 + map(6)" }
+        ]
+      },
+      "expect": {
+        "firstBytes": "83b700d9",
+        "head": "83",
+        "arity": 3,
+        "isValidPresent": false
+      },
+      "discriminates": "The encoder NEVER emits the 4-element mempool form: toCBORForMempoolSubmission omits the flag entirely. An implementation that carries the Alonzo `84 <body> <wits> f5 <aux>` shape into Dijkstra produces a transaction the node can still decode but never itself writes, and one byte longer, which changes the transaction's size and therefore its fee."
+    },
+    {
+      "name": "block-form-puts-the-flag-after-the-auxiliary-data",
+      "given": {
+        "source": "cardano-ledger/eras/dijkstra/impl/cddl/data/dijkstra.cddl:8-9",
+        "cddl": "block_transaction = [transaction_body, transaction_witness_set, auxiliary_data/ nil, bool]"
+      },
+      "expect": {
+        "arity": 4,
+        "order": ["body", "wits", "auxData", "is_valid"],
+        "flagPosition": 3,
+        "flagValues": ["f5", "f4"],
+        "minimalShape": "84 <body> <wits> f6 f4"
+      },
+      "discriminates": "The flag moved from third (Alonzo..Conway, CBOR-82) to fourth. Supplying the Alonzo ordering inside a Dijkstra block fails with `Failed to decode AlonzoTxAuxData`, because the decoder hits the boolean where it expects auxiliary data. One transaction codec shared between the two contexts cannot be right in both."
+    },
+    {
+      "name": "mempool-form-permits-only-true-and-only-before-the-aux-data",
+      "given": {
+        "source": "cardano-ledger/eras/dijkstra/impl/cddl/data/dijkstra.cddl:22-24",
+        "cddl": "mempool_transaction = [body, wits, auxiliary_data/ nil] / [body, wits, true, auxiliary_data/ nil]"
+      },
+      "expect": {
+        "threeElementForm": "accepted, is_valid = true",
+        "fourElementFormWithTrue": "accepted (decode-only; never emitted)",
+        "fourElementFormWithFalse": "REJECTED — DeserialiseFailure 13, `Value `false` not allowed for `isPhase2Valid``",
+        "minimalAcceptedMempoolTx": "83 <body> a0 f6"
+      },
+      "discriminates": "Two asymmetries in one rule. The mempool form accepts the flag only if it is `true`, because the block producer sets it, not the author — so `f4` in the mempool is a hard failure while `f4` in a block is normal. An implementation that treats is_valid as an ordinary optional boolean accepts a mempool submission the node rejects.",
+      "groundTruthStatus": "DERIVED from the CDDL rule and Dijkstra/Binary/Golden.hs:294-415. The 3-element mempool form is observed in the golden; the false-rejection is asserted by a committed test but not by any golden byte string."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The first case is VERIFIED — the committed Dijkstra golden is a 3-element mempool transaction. The block ordering comes from the auto-generated CDDL, and the false-rejection from a committed hspec test rather than from golden bytes; both hold the file at GROUND_TRUTH_PENDING. Confirm with: cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-dijkstra:tests --test-options='--match \"/Dijkstra/Binary/Golden/\"'."
+}

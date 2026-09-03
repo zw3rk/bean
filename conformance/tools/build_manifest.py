@@ -164,9 +164,12 @@ def extract_evidence(lines: list[str]) -> list[dict]:
     return out
 
 
-# REFUTED is not a severity but occupies the same field: a finding disproved by review
-# keeps its ID and its record so the false belief cannot be rediscovered as new.
-SEVERITIES = ("CONSENSUS-CRITICAL", "VALIDITY", "INTEROP", "COSMETIC", "REFUTED")
+# REFUTED and FOLDED are not severities but occupy the same field. A finding
+# disproved by review keeps its ID and its record so the false belief cannot be
+# rediscovered as new; a finding merged into another keeps its ID so nothing is
+# renumbered. They are distinct: FOLDED says the claim is true and lives
+# elsewhere, REFUTED says it was wrong.
+SEVERITIES = ("CONSENSUS-CRITICAL", "VALIDITY", "INTEROP", "COSMETIC", "REFUTED", "FOLDED")
 
 
 def normalise_severity(finding: dict) -> None:
@@ -271,6 +274,7 @@ SEVERITY_ORDER = {
     "COSMETIC": 3,
     "UNSPECIFIED": 4,
     "REFUTED": 5,
+    "FOLDED": 6,
 }
 
 
@@ -303,6 +307,7 @@ def render_index(manifest: dict) -> str:
         "COSMETIC": "Observable but harmless divergence.",
         "UNSPECIFIED": "Severity not stated in the catalogue entry.",
         "REFUTED": "Claim disproved by review. Kept so it is not rediscovered as new.",
+        "FOLDED": "Merged into another finding. Kept so nothing is renumbered.",
     }
     for severity in sorted(summary["bySeverity"], key=lambda s: SEVERITY_ORDER.get(s, 9)):
         add(f"| {severity} | {summary['bySeverity'][severity]} | {meanings.get(severity, '')} |")
@@ -375,19 +380,21 @@ def render_index(manifest: dict) -> str:
             add(f"| `{f['id']}` | {title_cell}{unverified} | {applies} | {vector} |")
         add("")
 
-    refuted = [f for f in findings if f["severity"] == "REFUTED"]
+    refuted = [f for f in findings if f["severity"] in ("REFUTED", "FOLDED")]
     if refuted:
-        add("## Refuted claims")
+        add("## Refuted and folded claims")
         add("")
-        add("Investigated and disproved. Listed so the claim is not rediscovered as new.")
+        add("`REFUTED` was investigated and disproved; `FOLDED` is true but now lives under")
+        add("another id. Both keep their ids so nothing is renumbered and no disproved claim")
+        add("is rediscovered as new.")
         add("")
-        add("| ID | Claim | Why it is wrong |")
+        add("| ID | Disposition | Detail |")
         add("|---|---|---|")
         for f in sorted(refuted, key=lambda f: f["id"]):
             why = f.get("behaviour", "")
             if len(why) > 200:
                 why = why[:197] + "..."
-            add(f"| `{f['id']}` | {f['title']} | {why} |")
+            add(f"| `{f['id']}` | {f['severity']} | {f['title']} — {why} |")
         add("")
 
     add("## Full index")

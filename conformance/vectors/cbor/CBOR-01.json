@@ -1,0 +1,106 @@
+{
+  "id": "CBOR-01",
+  "title": "The 23-element threshold flips definite / indefinite framing, and below PV 2 a list is ALWAYS indefinite",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": ["byron", "shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    "note": "Set/Map/VMap: threshold from PV 2, definite always below. Seq/StrictSeq: threshold at EVERY version, no gate. [a] and NonEmpty: threshold from PV 2, ALWAYS indefinite below. Vector: encodeListLen unconditionally — definite at every size and every version."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/utxo/{Tx,TxInList,TxOutList,TxOutList1,TxWitness} — committed Byron goldens, base16 text, produced at byronProtVer = 1; plus the era transaction goldens for the PV >= 2 side",
+    "command": "python3 conformance/tools/cbor_inspect.py --hex 9f8200d81858258258204ba839c420b3d2bd439530f891cae9a5d4c4d812044630dac72e8e0962feeecc182fff",
+    "verifiedAt": "2026-09-03",
+    "note": "The Byron goldens are stored as hex dumps with a `NN: ` offset prefix per line; strip the prefixes and whitespace to get the bytes. exampleTxInList is documented in Test/Cardano/Chain/UTxO/Example.hs:81-82 as a NonEmpty of exactly one TxIn, which is what makes the indefinite framing at one element decisive."
+  },
+  "cases": [
+    {
+      "name": "pv1-one-element-list-is-indefinite",
+      "given": {
+        "file": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/utxo/TxInList",
+        "protocolVersion": 1,
+        "value": "NonEmpty TxIn with exactly ONE element",
+        "haskellType": "NonEmpty TxIn — encCBOR = encCBOR . toList, i.e. encodeList"
+      },
+      "expect": {
+        "cbor": "9f8200d81858258258204ba839c420b3d2bd439530f891cae9a5d4c4d812044630dac72e8e0962feeecc182fff",
+        "head": "9f",
+        "terminator": "ff",
+        "elementCount": 1,
+        "mustNotEqual": "818200d81858258258204ba839c420b3d2bd439530f891cae9a5d4c4d812044630dac72e8e0962feeecc182f"
+      },
+      "discriminates": "One element is nowhere near the 23-element threshold, and yet the framing is indefinite. Below PV 2 encodeList takes the encodeFoldableAsIndefLenList branch unconditionally — the threshold does not apply at all. An implementation that applies the threshold uniformly emits `81 …` and every Byron transaction id changes. This is also the one place where the haddock is right and the naive reading of the constant is wrong."
+    },
+    {
+      "name": "pv1-two-element-list-is-also-indefinite",
+      "given": {
+        "file": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/utxo/TxPayload1",
+        "protocolVersion": 1,
+        "byteSpan": { "offset": 239, "length": 88 },
+        "what": "the second transaction's input list, two TxIns"
+      },
+      "expect": {
+        "cbor": "9f8200d81858258258204ba839c420b3d2bd439530f891cae9a5d4c4d812044630dac72e8e0962feeecc182f8200d81858258258204ba839c420b3d2bd439530f891cae9a5d4c4d812044630dac72e8e0962feeecc184aff",
+        "head": "9f",
+        "terminator": "ff",
+        "elementCount": 2,
+        "alsoIndefinite": "the outer transaction-payload list itself, which holds two [tx, witness] pairs"
+      },
+      "discriminates": "Rules out 'singletons are special'. Two elements, still indefinite — and in the same file the enclosing payload list is indefinite while each witness Vector inside it stays definite (`81`, at relative offsets 97 and 426)."
+    },
+    {
+      "name": "vector-is-definite-in-the-same-byron-transaction",
+      "given": {
+        "file": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/utxo/TxWitness",
+        "protocolVersion": 1,
+        "haskellType": "TxWitness = Vector TxInWitness — encodeVector uses encodeListLen unconditionally",
+        "elementCount": 1
+      },
+      "expect": {
+        "cbor": "818200d81858858258404b6d7977346c4453453553346653483665744e6f756958657a4379456a4b63337447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b5840688aad857bc7ff30fc6862da1be281f420c65271b76ab19782ff40e2955af88819c38e5c79138f28073abae152c882258b4420a0c1c9fdd26c98812697fc3e00",
+        "head": "81",
+        "framing": "definite"
+      },
+      "discriminates": "The sharpest case here. A one-element NonEmpty and a one-element Vector sit in the SAME Byron transaction, at the same protocol version, and are framed differently: `9f … ff` versus `81 …`. The framing is a property of the Haskell container type, not of the protocol version or the element count. Any implementation that models 'a list is a list' gets one of the two wrong."
+    },
+    {
+      "name": "byron-transaction-mixes-all-three-framings",
+      "given": {
+        "file": "cardano-ledger/eras/byron/ledger/impl/golden/cbor/utxo/Tx",
+        "protocolVersion": 1
+      },
+      "expect": {
+        "cbor": "839f8200d81858258258204ba839c420b3d2bd439530f891cae9a5d4c4d812044630dac72e8e0962feeecc182fff9f8282d818582183581caa5372095aaa680d19d4ca496983a145709c3be18b0d4c83cb7bdc5ea0001a32dc988e182fffa0",
+        "structure": [
+          { "what": "outer record", "head": "83", "framing": "definite — a fixed-arity Rec, never threshold-governed" },
+          { "what": "inputs", "head": "9f", "framing": "indefinite — NonEmpty at PV 1" },
+          { "what": "outputs", "head": "9f", "framing": "indefinite — NonEmpty at PV 1" },
+          { "what": "attributes", "head": "a0", "framing": "definite empty map" }
+        ]
+      },
+      "discriminates": "Three framing rules in 91 bytes. The fixed-arity record header is definite even at PV 1, so 'PV 1 means indefinite' is as wrong as 'always definite'."
+    },
+    {
+      "name": "pv2-and-above-small-containers-are-definite",
+      "given": {
+        "files": [
+          { "era": "shelley", "file": "cardano-ledger/eras/shelley/impl/golden/tx.cbor", "field": "TxBody key 0, one input" },
+          { "era": "conway", "file": "cardano-ledger/eras/conway/impl/golden/tx.cbor", "field": "TxBody key 1, ten outputs (StrictSeq)" }
+        ]
+      },
+      "expect": {
+        "shelleyInputs": "81",
+        "conwayOutputs": "8a",
+        "framing": "definite, both — below the 23 threshold"
+      },
+      "discriminates": "The other side of the PV 2 gate. Conway's outputs are a StrictSeq of ten and are definite; the same field with 24 elements would be `9f … ff`. No committed golden crosses the threshold, so the crossover itself is not asserted here — see the notes."
+    }
+  ],
+  "notes": [
+    "No committed golden in cardano-ledger contains a ledger-ENCODED container of 24 or more elements, so the definite-to-indefinite crossover at 24 is not pinned by golden data anywhere. Its ground truth is `serialize' (natVersion @9) (Set.fromList [1..24 :: Int])` → `d90102 9f … ff` versus `[1..23]` → `d90102 97 …`. Note that mainnet DOES contain received containers well above 23 in definite framing (CBOR-21 case 2) — those were produced by other encoders and are preserved verbatim, so they are not evidence about the ledger's encoder."
+  ],
+  "status": "VERIFIED"
+}

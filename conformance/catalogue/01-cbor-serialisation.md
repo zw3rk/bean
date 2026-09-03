@@ -151,7 +151,7 @@ decode call; there is no version-free codec.
 ---
 
 ### CBOR-03: Folded into CBOR-01 and CBOR-02
-- **Severity**: REFUTED
+- **Severity**: FOLDED
 - **Verified**: REFUTED by review 2026-09-03
 - **Applies to**: n/a — see CBOR-01 (maps and the "haddock is wrong" note) and CBOR-02 (sets).
 - **Behaviour**: This was a documentation contradiction, not a distinct wire rule: the PV < 2
@@ -2518,7 +2518,7 @@ decode call; there is no version-free codec.
 ---
 
 ### CBOR-73: Folded into CBOR-32
-- **Severity**: REFUTED
+- **Severity**: FOLDED
 - **Verified**: REFUTED by review 2026-09-03
 - **Applies to**: n/a — see CBOR-32.
 - **Behaviour**: The `-2^64 .. 2^64-1` bound is the arithmetic consequence of CBOR-32's "no
@@ -2654,7 +2654,7 @@ decode call; there is no version-free codec.
 ---
 
 ### CBOR-78: Folded into CBOR-02 and CBOR-04
-- **Severity**: REFUTED
+- **Severity**: FOLDED
 - **Verified**: REFUTED by review 2026-09-03
 - **Applies to**: n/a — see CBOR-02 (sets) and CBOR-04 (maps).
 - **Behaviour**: This restated the PV ≥ 9 four-shape set rule and the duplicate rules already

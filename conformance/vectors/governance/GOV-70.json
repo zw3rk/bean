@@ -1,0 +1,93 @@
+{
+  "id": "GOV-70",
+  "title": "At PV9 the Plutus V3 script context omits the deposit and refund on stake reg/unreg certificates",
+  "domain": "governance",
+  "severity": "VALIDITY",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway"],
+    "protocolVersions": [9, 10, 11],
+    "note": "PV9 differs from PV>=10. The conditional is permanent for the Conway era — the source comment at TxInfo.hs:581-586 says it \"can never be removed for Conway era (#4863)\" because it reproduces a bug already exercised on mainnet."
+  },
+  "behaviour": {
+    "translation": {
+      "RegDepositTxCert stakeCred deposit": "PV3.TxCertRegStaking (transCred stakeCred) transDeposit, where transDeposit = Nothing during bootstrap and Just (transCoinToLovelace deposit) otherwise  (TxInfo.hs:601-605)",
+      "UnRegDepositTxCert stakeCred refund": "PV3.TxCertUnRegStaking (transCred stakeCred) transRefund, same conditional  (TxInfo.hs:606-610)",
+      "RegTxCert / UnRegTxCert (the deposit-less patterns)": "always translate to Nothing, at every PV  (TxInfo.hs:597-600)",
+      "RegDepositDelegTxCert": "NOT affected — it always carries its deposit  (TxInfo.hs:613-614)"
+    },
+    "gate": "hardforkConwayBootstrapPhase pv, i.e. pvMajor pv == 9 exactly (GOV-16). This is the bootstrap gate most easily missed when inventorying the predicate, because it lives outside the governance rules entirely.",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxInfo.hs:581-614"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxInfo.hs:597-614, read directly.",
+    "verifiedAt": "2026-09-03",
+    "note": "NO test anywhere in cardano-ledger asserts either branch: a repo-wide search for `TxCertRegStaking`, `TxCertUnRegStaking` and `transTxCert` finds hits only in src, none in any testlib or test tree. eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/TxInfoSpec.hs exists but does not cover the certificate deposit fields."
+  },
+  "cases": [
+    {
+      "name": "pv9-RegDepositTxCert-appears-with-no-deposit",
+      "given": {
+        "protocolVersion": 9,
+        "certificate": "RegDepositTxCert c (Coin 2000000)",
+        "witness": "a PlutusV3 script that reads txInfoTxCerts"
+      },
+      "expect": {
+        "scriptContextEntry": "TxCertRegStaking (transCred c) Nothing"
+      },
+      "discriminates": "An implementation that translates the deposit unconditionally emits `TxCertRegStaking c (Just 2000000)`, which changes the serialised script context, hence the Data value the script sees, hence phase-2 validation and the execution units charged. On historical PV9 mainnet blocks that is a block-validity difference, not a cosmetic one — a script that pattern-matches on `Nothing` would take a different branch."
+    },
+    {
+      "name": "pv10-the-same-certificate-carries-the-deposit",
+      "given": {
+        "protocolVersion": 10,
+        "certificate": "RegDepositTxCert c (Coin 2000000)",
+        "witness": "a PlutusV3 script that reads txInfoTxCerts"
+      },
+      "expect": {
+        "scriptContextEntry": "TxCertRegStaking (transCred c) (Just 2000000)"
+      },
+      "discriminates": "The paired half. Byte-identical certificate, different script context, gated on `pvMajor pv == 9`. An implementation that omits the deposit at every PV — treating the PV9 shape as the Conway shape — breaks scripts from PV10 on."
+    },
+    {
+      "name": "UnRegDepositTxCert-follows-the-same-rule",
+      "given": {
+        "certificate": "UnRegDepositTxCert c (Coin 2000000)"
+      },
+      "expect": {
+        "atPV9": "TxCertUnRegStaking (transCred c) Nothing",
+        "atPV10": "TxCertUnRegStaking (transCred c) (Just 2000000)"
+      },
+      "discriminates": "The refund side uses an independent copy of the same conditional at TxInfo.hs:606-610. An implementation that gates only the registration side gets the unregistration context wrong at PV9."
+    },
+    {
+      "name": "RegDepositDelegTxCert-is-not-affected",
+      "given": {
+        "protocolVersions": [9, 10, 11],
+        "certificate": "RegDepositDelegTxCert c delegatee (Coin 2000000)"
+      },
+      "expect": {
+        "scriptContextEntry": "TxCertRegDeleg (transCred c) (transDelegatee delegatee) 2000000",
+        "atEveryProtocolVersion": true,
+        "note": "the deposit is an UNCONDITIONAL field here, not a Maybe"
+      },
+      "discriminates": "The exception that makes the rule hard to guess: three neighbouring certificate constructors, two of which lose their deposit at PV9 and one of which does not. An implementation that applies the bootstrap conditional to every deposit-carrying certificate breaks this one at PV9."
+    },
+    {
+      "name": "the-deposit-less-patterns-are-always-Nothing",
+      "given": {
+        "protocolVersions": [9, 10, 11],
+        "certificates": ["RegTxCert c", "UnRegTxCert c"],
+        "note": "these are the Shelley-shaped, deposit-less registration certificates (GOV-52). On the wire they are tags 0 and 1."
+      },
+      "expect": {
+        "scriptContextEntries": ["TxCertRegStaking (transCred c) Nothing", "TxCertUnRegStaking (transCred c) Nothing"],
+        "atEveryProtocolVersion": true
+      },
+      "discriminates": "The PV9 branch makes the deposit-carrying certificate LOOK like the deposit-less one in the script context — which is the bug this conditional reproduces. An implementation that derives the script context from the account's recorded deposit (which IS charged even for the deposit-less form, GOV-52) rather than from the certificate's own field emits `Just ppKeyDeposit` here."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Promote to VERIFIED by translating each certificate with `transTxCert pv` at pv = (9,0) and (10,0) in a cardano-ledger GHCi session and comparing the resulting `PV3.TxCert` values, or — better, since it is the serialised context that matters for consensus — by hashing the full script context of a transaction carrying each certificate at both protocol versions and confirming the two differ for RegDepositTxCert/UnRegDepositTxCert and agree for RegDepositDelegTxCert."
+}

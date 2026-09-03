@@ -54,6 +54,13 @@ Severity is about consequence, not effort:
 | `INTEROP` | Peers, clients or operator tooling break; the chain holds. |
 | `COSMETIC` | Observable but harmless. |
 
+Two values occupy the severity field without being severities. `REFUTED` marks a
+claim that was investigated and disproved; `FOLDED` marks one that is true but
+now lives under another id. Both keep their original id, so nothing is
+renumbered and no disproved claim gets rediscovered as new — and they are kept
+apart deliberately, because "this was wrong" and "this moved" are different
+things to tell a reader.
+
 ## Provenance
 
 Every finding cites `file:line` in one of the sibling checkouts, read at these

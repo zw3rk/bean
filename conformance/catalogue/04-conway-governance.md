@@ -165,7 +165,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ---
 
 ### GOV-04: Folded into GOV-02
-- **Severity**: REFUTED
+- **Severity**: FOLDED
 - **Verified**: REFUTED by review 2026-09-03
 - **Applies to**: — see GOV-02
 - **Behaviour**: this finding duplicated GOV-02 — both reduce to "fold over `individualPoolStake`,
@@ -377,7 +377,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ---
 
 ### GOV-11: Folded into GOV-12
-- **Severity**: REFUTED
+- **Severity**: FOLDED
 - **Verified**: REFUTED by review 2026-09-03
 - **Applies to**: — see GOV-12
 - **Behaviour**: this finding was the `InfoAction` row of GOV-12's table plus the `ENACT` no-op

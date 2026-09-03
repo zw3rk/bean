@@ -259,7 +259,20 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
   pure (addr, cAddrNormalized)
   ```
   For ANY successfully-decoded address whose `StakeReference` is `StakeRefPtr`, the `CompactAddr` returned is ALWAYS `compactAddr addr` — i.e. a FRESH, CANONICAL re-serialization of the (possibly pointer-normalized, per ADR-08) `Addr` value — NOT the original bytes (`cAddr`) that were actually decoded from the wire. This holds even at PV>=9 (strict decode) where an overlong-but-valid pointer encoding (ADR-06) was accepted: the `CompactAddr` stored will be the MINIMAL/canonical re-encoding of that pointer, discarding the original overlong byte pattern. Every OTHER address shape (base, enterprise, reward-in-`Addr`-position N/A since reward isn't part of `Addr`, and Byron) preserves the original decoded bytes (cropped for pre-Babbage trailing-garbage, per `fromCborBackwardsBothAddr`) in its `CompactAddr`.
-- **Naive-implementation trap**: A reimplementer building a `CompactAddr`-equivalent cache type on the general assumption "compact form = exactly the bytes I decoded, cached for reuse" (a very natural design, and TRUE for every other address shape) will get pointer addresses wrong: re-serializing a decoded pointer address for hashing, storage, or byte-equality comparison purposes must use the CANONICAL encoding, not whatever bytes happened to arrive on the wire — even when those wire bytes were themselves perfectly valid (just non-minimal) under the strict post-Conway decoder.
+
+  **Reconciliation with ADR-25.** ADR-25 says a TxId hashes the exact wire bytes; this finding says a pointer address's bytes are replaced. Both are true, because they describe two different byte stores, and the confusion between them is itself a trap. The TxId preimage is the TxBody's `MemoBytes` slice captured by `withSlice`/`decodeAnnotated` at decode time (`MemoBytes/Internal.hs:178,302-304`); nothing in `Address.hs` can touch it, so overlong pointer varints and trailing junk are inside the hashed bytes exactly as transmitted. `CompactAddr` is a separately-stored *decoded value* that the `TxOut` keeps (`eras/shelley/impl/src/Cardano/Ledger/Shelley/TxOut.hs:57,159-162`; `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxOut.hs:391-412`; `eras/babbage/impl/src/Cardano/Ledger/Babbage/TxOut.hs:512-514`) and re-emits when the `TxOut` is re-encoded (`Babbage/TxOut.hs:506-510`). Per shape:
+
+  | Address shape | Decoder version | `CompactAddr` == wire bytes? | TxBody bytes (TxId preimage) == wire? |
+  |---|---|---|---|
+  | Shelley base / enterprise, no junk | any | yes (the encoding is unique anyway) | yes |
+  | Shelley base / enterprise / pointer + trailing junk | < 7 | **no** — cropped to the consumed prefix (`Address.hs:500-502`) | yes, junk included |
+  | Shelley pointer, minimal varints | any | yes (re-serialisation is byte-identical) | yes |
+  | Shelley pointer, non-minimal varints (e.g. `80 80 02`) | >= 9 (accepted by `decodePtr`) | **no** — re-serialised minimal (`Address.hs:472-473`) | yes, overlong bytes included |
+  | Shelley pointer, overflowing field | < 9 (`decodePtrLenient`) | **no** — re-serialised as `Ptr 0 0 0`, or as the wrapped value (ADR-48) | yes |
+  | Byron | any | yes — the raw buffer is kept (`Address.hs:700-703`), in whatever CBOR forms the Byron decoder tolerated | yes |
+
+  So a pointer address is silently re-canonicalised in the UTxO's stored address whenever its wire form was non-minimal, overflowing, or junk-padded, while the very same wire bytes remain intact in the TxId preimage.
+- **Naive-implementation trap**: A reimplementer building a `CompactAddr`-equivalent cache type on the general assumption "compact form = exactly the bytes I decoded, cached for reuse" (a very natural design, and TRUE for every other address shape) will get pointer addresses wrong: re-serializing a decoded pointer address for hashing, storage, or byte-equality comparison purposes must use the CANONICAL encoding, not whatever bytes happened to arrive on the wire — even when those wire bytes were themselves perfectly valid (just non-minimal) under the strict post-Conway decoder. The mirror trap, and the more damaging one, is resolving the apparent contradiction with ADR-25 by picking a side: keeping the original bytes everywhere gives wrong ledger-state serialisation, and normalising everywhere gives wrong TxIds. Model both stores separately — hold the TxBody's wire bytes for `TxId` and never recompute a TxId from re-serialised TxOuts, and hold the *normalised* `CompactAddr` for the UTxO entry, because snapshots, `DecShareCBOR`, and `TxOut` re-encoding all emit the normalised bytes.
 - **Evidence**: `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:459-476` (quoted above)
 - **Consequence if wrong**: A reimplementation that caches/hashes/compares raw wire bytes for pointer addresses will diverge from the reference's `CompactAddr` byte content -> wrong UTxO-set byte-level equality/hash for any TxOut with a pointer-address payment target, potentially affecting anything keyed by raw compact-address bytes (efficient in-memory UTxO indices, snapshots).
 - **Test vector**: Decode a pointer address whose wire-encoded `TxIx` uses the overlong form `0x80 0x80 0x02` (ADR-06, valid at PV>=9) instead of the minimal `0x02` — the resulting `CompactAddr`'s bytes must contain the MINIMAL encoding (`0x02`), not the original overlong bytes, even though the original wire bytes were accepted as valid input.
@@ -569,6 +582,8 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 - **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras (Shelley onward; Byron has its own hash — see ADR-31)
 - **Behaviour**: `txIdTxBody = TxId . hashAnnotated` (`cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Core.hs:667`). `hashAnnotated` -> `originalBytes` on the `MemoBytes`-backed TxBody -> `mbBytes`, populated at decode time by `decodeMemoized`: `Annotated rawType lazyBytes <- decodeAnnotated rawTypeDecoder; pure $! mkMemoBytesForce rawType lazyBytes` (`cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/MemoBytes/Internal.hs:302-304`), where `lazyBytes` is captured via `withSlice`, recording the **exact byte range consumed off the wire** (`MemoBytes/Internal.hs:172-177`). **Two non-canonical-but-decodable CBOR encodings of the identical logical TxBody produce two DIFFERENT TxIds.** This is load-bearing for consensus.
+
+  **Reconciliation with ADR-09.** ADR-09 says a pointer address's bytes are replaced by a canonical re-serialisation. That does not weaken this finding: the replacement happens in the `CompactAddr` the `TxOut` stores, a separate value, while the TxBody's `MemoBytes` slice keeps the transmitted bytes untouched — overlong pointer varints (ADR-06) and pre-Babbage trailing junk (ADR-04) are all inside the TxId preimage. The per-shape table in ADR-09 states exactly when each store diverges from the wire. Practical rule: keep the TxBody's wire bytes for `TxId`, and never recompute a TxId from re-serialised TxOuts.
 - **Naive-implementation trap**: A reimplementer who parses a TxBody into a structured object and then re-serializes it canonically before hashing (a very natural thing to do in a clean-room implementation, especially one using an off-the-shelf CBOR library that doesn't preserve original bytes) will compute the WRONG TxId whenever the wire encoding wasn't already canonical — this can happen for old transactions, hand-crafted transactions, or transactions from tooling with different CBOR-encoding choices (e.g. definite vs indefinite length arrays/maps, alternate integer encodings).
 - **Evidence**: `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Core.hs:667` and `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/MemoBytes/Internal.hs:302-304`
   ```haskell
@@ -580,8 +595,18 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
   pure $! mkMemoBytesForce rawType lazyBytes
   ```
 - **Consequence if wrong**: Wrong TxId -> wrong TxIn references in downstream transactions fail to resolve -> UTxO-set divergence -> chain-halting bug for a reimplementation node, or funds appearing unspendable.
-- **Test vector**: Take `cardano-ledger/eras/alonzo/impl/golden/tx.cbor`, hash the raw file bytes for the TxBody sub-slice (not just any canonical re-encoding) with Blake2b-256, and compare against the golden TxId recorded alongside it in the corresponding golden test module. Malformed-but-must-still-hash-correctly case: any valid-but-non-canonical CBOR TxBody (e.g. using an indefinite-length array where canonical form would use definite-length) must hash to a DIFFERENT TxId than its canonically-re-encoded counterpart — i.e., "malformed but decodable" here is about CBOR canonicity, not validity; both variants are individually valid inputs producing correctly-different outputs, which is itself the trap.
-- **Existing golden data**: `cardano-ledger/eras/alonzo/impl/golden/tx.cbor`, `cardano-ledger/eras/alonzo/test-suite/golden/hex-block-node-issue-4228.cbor` (named after a specific node issue — plausibly a historical decode/hash regression vector, worth follow-up by whoever picks this up)
+- **Test vector**: `cardano-ledger/eras/conway/impl/golden/tx.cbor` is 6947 bytes and begins `84 b4 00 d9 0102 …`: the outer `84` is the 4-element transaction array, so the TxBody occupies bytes **`[1, 5911)`** — 5910 bytes, starting at the `b4` map header. `Blake2b-256` over exactly that span, with no prefix, gives
+
+  ```
+  b5380ee4e37f4a0099113855696b2c4f883a9cf66325b8b0e1df9487c965bd65
+  ```
+
+  recomputed here and reproducible with `hashlib.blake2b(data[1:5911], digest_size=32)`.
+
+  **Two warnings about this vector.** First, **the repository states no id for this transaction**, so the value above holds *by definition* rather than by an independent golden: the file is produced by `cborAnnGoldenSpec … "golden/tx.cbor" (eraProtVerLow @era) (exampleTx @era)` (`libs/cardano-ledger-core/testlib/Test/Cardano/Ledger/Era.hs:164-168`) and no test asserts its id. The definition it satisfies is itself confirmed from code (`Core.hs:667`, `MemoBytes/Internal.hs:302-304`), so the digest is the right cross-check for "did I slice and hash the body correctly", but it is not independent confirmation of the *definition*. Second, **the golden's two vkey witnesses do not sign that body**, so this file must NOT be reused as a signature-verification vector: `exampleShelleyBasedTx` signs the base body (`eras/shelley/impl/testlib/Test/Cardano/Ledger/Shelley/Examples.hs:374`) and `exampleConwayTx` then mutates it (`eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Examples.hs:116-121`, e.g. `feeTxBodyL .~ Coin 3`), so the signatures are over a superseded body. Verified: neither witness key (`8a88e3dd…`, and `3b6a27bc…`, the all-zero-seed key) verifies over `b5380ee4…`. Treat it as a serialization vector only.
+
+  Malformed-but-must-still-hash-correctly case: any valid-but-non-canonical CBOR TxBody (e.g. using an indefinite-length array where canonical form would use definite-length) must hash to a DIFFERENT TxId than its canonically-re-encoded counterpart — i.e., "malformed but decodable" here is about CBOR canonicity, not validity; both variants are individually valid inputs producing correctly-different outputs, which is itself the trap.
+- **Existing golden data**: `cardano-ledger/eras/conway/impl/golden/tx.cbor` (6947 bytes; body span and digest above), `cardano-ledger/eras/alonzo/impl/golden/tx.cbor`, `cardano-ledger/eras/alonzo/test-suite/golden/hex-block-node-issue-4228.cbor` (139,322 bytes; named after a specific node issue — plausibly a historical decode/hash regression vector, worth follow-up by whoever picks this up). No recorded TxId accompanies any of them.
 
 ### ADR-26: `hashKey` (KeyHash) preimage = raw 32-byte Ed25519 verkey bytes, Blake2b-224, no prefix
 - **Severity**: CONSENSUS-CRITICAL
@@ -680,15 +705,15 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 - **Behaviour**: `translateTxIdByronToShelley = TxId . unsafeMakeSafeHash . hashFromShortBytesE . Hashing.abstractHashToShort` (`cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/API/ByronTranslation.hs:43-47`) — takes Byron's already-computed `AbstractHash` bytes and reinterprets them directly as the Shelley `Hash HASH i` type via `unsafeMakeSafeHash`, with NO rehashing.
 
   What that Byron hash is: `Byron.TxId = Hash Tx = AbstractHash Blake2b_256 Tx` (`cardano-ledger/eras/byron/crypto/src/Cardano/Crypto/Hashing.hs:261`), computed by `hashDecoded = unsafeAbstractHash . LBS.fromStrict . recoverBytes` (`Hashing.hs:264-269`) over the transaction's **original CBOR bytes**. That is a **single Blake2b-256 with no SHA3 step anywhere** — the SHA3-256 pre-hash exists only in Byron's `AddressHash` construction (ADR-17), which is a different, 28-byte hash of a different preimage. So a Byron TxId and a Byron address root share neither algorithm nor width, and the byte reinterpretation here works because Byron's `TxId` and Shelley's `HASH` are the same 32-byte Blake2b-256.
-- **Naive-implementation trap**: A reimplementer might assume Byron-era TxIds need to be "converted" or "upgraded" via some transformation when referenced from a Shelley-era transaction's inputs (e.g. spending a Byron-era UTxO from a Shelley tx) — they don't; the bytes are identical and directly reused. Getting this wrong breaks resolution of any Shelley-era transaction spending Byron-era outputs.
+- **Naive-implementation trap**: A reimplementer might assume Byron-era TxIds need to be "converted" or "upgraded" via some transformation when referenced from a Shelley-era transaction's inputs (e.g. spending a Byron-era UTxO from a Shelley tx) — they don't; the bytes are identical and directly reused. Getting this wrong breaks resolution of any Shelley-era transaction spending Byron-era outputs. A second trap sits upstream: computing the Byron TxId itself with the address-hash recipe (SHA3-256 then Blake2b) instead of a plain Blake2b-256 over the tx's original bytes. Byron uses two unrelated hash constructions and this is the one that does NOT involve SHA3.
 - **Evidence**: `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/API/ByronTranslation.hs:43-47`
   ```haskell
   translateTxIdByronToShelley =
     TxId . unsafeMakeSafeHash . hashFromShortBytesE . Hashing.abstractHashToShort
   ```
 - **Consequence if wrong**: Shelley-era transactions spending Byron-era-originated UTxOs fail to resolve their inputs -> chain-sync/validation failure at exactly the hard-fork boundary and shortly after.
-- **Test vector**: Any known Byron TxId (32 hex bytes) referenced as a TxIn in an early Shelley-era transaction must appear byte-identical in both eras' representations.
-- **Existing golden data**: `cardano-ledger/eras/shelley/impl/golden/translations.cbor` (per crypto-class/hashes fork listing) — worth checking for this specific case.
+- **Test vector**: Any known Byron TxId (32 bytes) referenced as a TxIn in an early Shelley-era transaction must appear byte-identical in both eras' representations. Construction check: `Blake2b-256(<original CBOR bytes of a Byron Tx>)` with no prefix and no SHA3 step must equal that TxId.
+- **Existing golden data**: `cardano-ledger/eras/alonzo/impl/golden/translations.cbor` and `cardano-ledger/eras/conway/impl/golden/translations.cbor`. **The previously cited `eras/shelley/impl/golden/translations.cbor` does not exist** — `eras/shelley/impl/golden/` contains only `pparams-update.json`, `pparams.json` and `tx.cbor`; only the Alonzo and Conway golden directories carry a `translations.cbor`. Neither of the two that do exist was confirmed to cover this Byron->Shelley TxId case specifically.
 
 ### ADR-32: `MemoBytes` `Eq`/`Ord` compare BOTH cached bytes AND decoded value — a structural-equality trap distinct from the hashing trap
 - **Severity**: INTEROP
@@ -773,35 +798,42 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
   ```
 - **Existing golden data**: `cardano-base/cardano-crypto-tests/src/Test/Crypto/Regressions.hs:29-33` (regression test, real negative test vector)
 
-### ADR-35: VRF fork is a SEPARATE branch from the DSIGN libsodium fork, and TWO VRF variants (draft-03 and draft-13 batch-compat) coexist with substantially different proof sizes
+### ADR-35: VRF is ALWAYS `PraosVRF` (IETF draft-03, 80-byte proof) in every era — there is NO era or protocol-version selection; the draft-13 batch-compat variant (128-byte proof) ships and is tested but has no on-chain use
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — there is no era-dependent VRF selection; `StandardCrypto` fixes `PraosVRF` (draft-03) for every era
-- **Applies to**: era/protocol-version-dependent (selection logic lives in ouroboros-consensus, not in cardano-base — not verified in this pass)
-- **Behaviour**: `cardano-crypto-praos/README.md:8-10` pins `https://github.com/input-output-hk/libsodium/tree/iquerejeta/vrf_batchverify` — a DIFFERENT branch/fork than the one used for DSIGN (ADR-33). Two VRF implementations exist:
-  - `PraosVRF` = IETF draft-03, `cardano-base/cardano-crypto-praos/src/Cardano/Crypto/VRF/Praos.hs`, C impl in `cbits/vrf03/`.
-  - `PraosBatchCompatVRF` = IETF draft-13 batch-compat, `cardano-base/cardano-crypto-praos/src/Cardano/Crypto/VRF/PraosBatchCompat.hs`, C impl in `cbits/vrf13_batchcompat/`, added in `cardano-crypto-praos` 2.1.1.0 (`CHANGELOG.md:27-30`).
-  Sizes (`cbits/vrf03/crypto_vrf_ietfdraft03.h:16-32`, `cbits/vrf13_batchcompat/crypto_vrf_ietfdraft13.h:15-35`):
-  - draft-03: PublicKey=32B, SecretKey=64B, Seed=32B, **proof/cert=80B**, output=64B
-  - draft-13 batch-compat: PublicKey=32B, SecretKey=64B, Seed=32B, **proof/cert=128B** (the `_BATCHCOMPAT` constant, the one actually wired up in Haskell at `PraosBatchCompat.hs:204`), output=64B
-- **Naive-implementation trap**: A reimplementer who hardcodes a single VRF proof size (e.g. always 80 bytes) will fail to parse blocks from whichever era uses the OTHER variant. The two variants also differ in cryptographic construction (draft-03 vs draft-13), so byte size alone is not the only divergence — using the wrong verification algorithm entirely for a given block's era is possible if the era/PV-based selection logic (in ouroboros-consensus, out of this scope) is not correctly replicated.
-- **Evidence**: `cardano-base/cardano-crypto-praos/cbits/vrf03/crypto_vrf_ietfdraft03.h:16-32` and `cbits/vrf13_batchcompat/crypto_vrf_ietfdraft13.h:15-35`
-  ```
-  #define crypto_vrf_ietfdraft03_BYTES 80U        // proof/cert size
-  #define crypto_vrf_ietfdraft13_BYTES_BATCHCOMPAT 128U   // proof/cert size actually used
-  ```
-- **Consequence if wrong**: Wrong VRF proof size/algorithm -> cannot verify block leader-election eligibility -> cannot validate blocks at all for whichever era uses the variant not implemented, or implemented incorrectly.
-- **Test vector**: Real golden VRF test vectors exist with the SAME sk/pk pair for direct cross-checking, at `cardano-base/cardano-crypto-tests/test_vectors/vrf_ver03_standard_10` vs `vrf_ver13_standard_10`:
-  ```
-  # draft03: sk=9d61b19d...cae7f60, pk=d75a9801...707511a
-  pi (160 hex chars = 80 bytes): b6b4699f...560f55edc256a787afe701677c0f602900
-  beta (128 hex = 64 bytes): 5b49b554...cc
+- **Applies to**: all eras, uniformly — `PraosVRF`, IETF draft-03, 80-byte proof, 64-byte output
+- **Behaviour**: There is no selection logic to replicate. `StandardCrypto` fixes the VRF algorithm once, for every Shelley-based era: `instance Crypto StandardCrypto where type VRF StandardCrypto = VRF.PraosVRF` (`cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/Crypto.hs:46-48`, alongside `type KES StandardCrypto = KES.Sum6KES Ed25519DSIGN Blake2b_256`), and consensus instantiates every era with `StandardCrypto` (`ouroboros-consensus/ouroboros-consensus-cardano/src/ouroboros-consensus-cardano/Ouroboros/Consensus/Cardano.hs:42-45`). `PraosBatchCompatVRF` has no non-test use in either `cardano-ledger` or `ouroboros-consensus`.
 
-  # draft13 batchcompat: same sk/pk
-  pi (256 hex chars = 128 bytes): 7d9c633f...5860afcafa73589b023d14311c331a9ad15ff2fb37831e00f0acaa6d73bc9997b06501
-  beta (128 hex = 64 bytes): 9d574bf9...c54
+  Both C implementations are nevertheless present in the pinned libsodium fork (rev `dbb48cce`, ADR-33): `src/libsodium/Makefile.am:87-95` builds `crypto_vrf/ietfdraft03/{prove,verify,vrf}.c` and `crypto_vrf/ietfdraft13/{prove,verify,vrf}.c`. The Haskell bindings are `cardano-base/cardano-crypto-praos/src/Cardano/Crypto/VRF/Praos.hs` (draft-03, `cbits/vrf03/`) and `.../PraosBatchCompat.hs` (draft-13, `cbits/vrf13_batchcompat/`, added in `cardano-crypto-praos` 2.1.1.0, `CHANGELOG.md:27-30`).
+
+  Sizes (`cbits/vrf03/crypto_vrf_ietfdraft03.h:16-32`, `cbits/vrf13_batchcompat/crypto_vrf_ietfdraft13.h:19-21`):
+  - **draft-03 (used on chain)**: PublicKey=32B, SecretKey=64B, Seed=32B, **proof/cert=80B**, output=64B
+  - draft-13 batch-compat (not used on chain): PublicKey=32B, SecretKey=64B, Seed=32B, **proof/cert=128B** (the `_BATCHCOMPAT` constant, the one wired up at `PraosBatchCompat.hs:204`), output=64B
+- **Naive-implementation trap**: The trap is NOT era-dependent dispatch — there is none, and building a version-gated VRF selector is wasted work that can only introduce a divergence. The real trap is picking the *wrong one of the two* and hardcoding it: implementing draft-13 (or accepting 128-byte proofs) because it is the newer IETF draft, the one whose name says "batch compat", and the one a fresh reading of the fork's `cbits/` might land on first. Every block header on chain carries an 80-byte draft-03 proof. The two drafts also differ in cryptographic construction, not only in proof length, so a 128-byte-proof verifier is not a superset — it is a different algorithm that will reject every real block.
+- **Evidence**: `cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/Crypto.hs:46-48`
+  ```haskell
+  instance Crypto StandardCrypto where
+    type KES StandardCrypto = KES.Sum6KES Ed25519DSIGN Blake2b_256
+    type VRF StandardCrypto = VRF.PraosVRF
   ```
-  Loaded by `cardano-base/cardano-crypto-tests/src/Test/Crypto/VRF.hs:72-173`. All 14 vector files (`vrf_ver03_generated_{1-4}`, `vrf_ver03_standard_{10,11,12}`, and `vrf_ver13_*` equivalents) are directly usable ground truth.
-- **Existing golden data**: `cardano-base/cardano-crypto-tests/test_vectors/vrf_ver03_*` and `vrf_ver13_*` (14 files) — concrete hex test vectors, directly portable to a Java test suite.
+  `cardano-base/cardano-crypto-praos/cbits/vrf03/crypto_vrf_ietfdraft03.h:16-32` and `cbits/vrf13_batchcompat/crypto_vrf_ietfdraft13.h:19-21`
+  ```
+  #define crypto_vrf_ietfdraft03_BYTES 80U                 // proof/cert size — the on-chain one
+  #define crypto_vrf_ietfdraft13_BYTES_BATCHCOMPAT 128U    // proof/cert size — never on chain
+  ```
+- **Consequence if wrong**: Implementing draft-13, or sizing the proof field at 128 bytes, makes block-header parsing consume the wrong byte count and makes leader-election verification fail on every block — total inability to follow the chain. Implementing an era-gated selector additionally risks switching algorithms at an era boundary where the reference does not.
+- **Test vector**: Real golden VRF vectors exist with the SAME sk/pk pair for both drafts, so the pair is directly discriminating — `cardano-base/cardano-crypto-tests/test_vectors/vrf_ver03_standard_10` vs `vrf_ver13_standard_10`:
+  ```
+  # draft03 (the chain's algorithm): sk=9d61b19d…cae7f60, pk=d75a9801…707511a
+  pi   (160 hex chars = 80 bytes):  b6b4699f…560f55edc256a787afe701677c0f602900
+  beta (128 hex chars = 64 bytes):  5b49b554…cc
+
+  # draft13 batchcompat (same sk/pk, different algorithm — must NOT be used):
+  pi   (256 hex chars = 128 bytes): 7d9c633f…5860afcafa73589b023d14311c331a9ad15ff2fb37831e00f0acaa6d73bc9997b06501
+  beta (128 hex chars = 64 bytes):  9d574bf9…c54
+  ```
+  A conformant implementation must reproduce the draft-03 `pi` and `beta` from the shared sk/pk, and must REJECT the draft-13 `pi` as a chain proof (wrong length, wrong construction). Loaded by `cardano-base/cardano-crypto-tests/src/Test/Crypto/VRF.hs:72-173`; all 14 files (`vrf_ver03_generated_{1-4}`, `vrf_ver03_standard_{10,11,12}` and the `vrf_ver13_*` equivalents) are directly usable ground truth. `standard_10`'s contents were re-read and match the quoted sk/pk/pi/beta.
+- **Existing golden data**: `cardano-base/cardano-crypto-tests/test_vectors/vrf_ver03_*` and `vrf_ver13_*` (14 files, all present) — concrete hex vectors, directly portable to a Java test suite.
 
 ### ADR-36: KES VerKey (public-key) derivation at each tree level = plain byte-concatenation hash, NO tag/index byte to distinguish left/right children
 - **Severity**: CONSENSUS-CRITICAL
@@ -822,26 +854,44 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 - **Test vector**: Given two known 32-byte KES leaf VerKeys `a` and `b` (Blake2b-256-sized, since `SizeVerKeyKES (SumKES h d) = SizeHash h`), the parent VerKey must equal `Blake2b_256(a <> b)` exactly, with `a` first — order matters (left child first, not sorted/canonicalized).
 - **Existing golden data**: `cardano-base/cardano-crypto-tests` KES property tests (general coverage; no specific golden hex vector for `hashPairOfVKeys` located in this pass).
 
-### ADR-37: KES `Sum`/`CompactSum` signature-size growth formulas — Sum6/Sum7 vs CompactSum6/7 differ substantially, and CompactSum reconstructs one child VerKey from the embedded child signature rather than storing it
+### ADR-37: KES `Sum`/`CompactSum` signature-size growth formulas — mainnet is `Sum6KES Ed25519DSIGN Blake2b_256` (448-byte signatures) in EVERY era; CompactSum's base case is 96 bytes, so CompactSum6 = 288 and CompactSum7 = 320
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: CORRECTED by review 2026-09-03 — the CompactSum signature sizes were wrong — the compact base is 96 bytes, so CompactSum6 = 288 and CompactSum7 = 320
-- **Applies to**: all eras using KES (Shelley+); actual mainnet depth (Sum6 vs Sum7 vs CompactSum6/7) is chosen in consensus config, not cardano-base — **UNVERIFIED** in this pass which one mainnet actually uses
+- **Verified**: CORRECTED by review 2026-09-03 — the CompactSum signature sizes were wrong; the compact base is 96 bytes, so CompactSum6 = 288 and CompactSum7 = 320
+- **Applies to**: all eras using KES (Shelley onward). Mainnet uses `Sum6KES Ed25519DSIGN Blake2b_256`, fixed by `StandardCrypto` for every era (`cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/Crypto.hs:47`) — there is no era-dependent choice, and `CompactSum` is not used on chain at all.
 - **Behaviour**: Plain `SumKES` (`cardano-base/cardano-crypto-class/src/Cardano/Crypto/KES/Sum.hs:196-205`):
   ```haskell
   type SizeVerKeyKES (SumKES h d) = SizeHash h
   type SizeSignKeyKES (SumKES h d) = SizeSignKeyKES d + SeedSizeKES d + 2 * SizeVerKeyKES d
   type SizeSigKES (SumKES h d) = SizeSigKES d + SizeVerKeyKES d * 2
   ```
-  Base case `SingleKES` (Ed25519): sig=64B, vk=32B. VerKey stays constant at 32B (the hash size) at every depth; SigKES grows by +64B per level (base sig 64B + both children's 32B VerKeys at each level): depth N -> sig = 64*(N+1) bytes. **Sum6KES (64 periods, depth 6) sig=448B; Sum7KES (128 periods, depth 7) sig=512B.**
-  `CompactSumKES` stores only ONE sibling VerKey per branch (not both), reconstructing the other from the embedded child signature during verification (doc comment `CompactSum.hs:41-62`; reconstruction logic `CompactSum.hs:379-388`):
+  Base case `SingleKES` over Ed25519: sig = 64B, vk = 32B. VerKey stays 32B (the Blake2b-256 hash size) at every depth; the signature grows by +64B per level (both children's 32-byte VerKeys). **Sum_n signature = 64·(n+1)**: Sum6 (64 periods) = **448**, Sum7 (128 periods) = **512**. Sign key = 32 + 96·n: Sum6 = **608**.
+
+  `CompactSumKES` (`CompactSum.hs:228-236`) stores only ONE sibling VerKey per branch, reconstructing the other from the embedded child signature during verification (doc comment `CompactSum.hs:41-62`, reconstruction at `CompactSum.hs:379-388`):
   ```haskell
   type SizeVerKeyKES (CompactSumKES h d) = SizeHash h
   type SizeSignKeyKES (CompactSumKES h d) = SizeSignKeyKES d + SeedSizeKES d + SizeVerKeyKES d * 2
   type SizeSigKES (CompactSumKES h d) = SizeSigKES d + SizeVerKeyKES d
   ```
-  Only +32B/level for signatures (not +64B) — **CompactSum6KES sig=256B, CompactSum7KES sig=288B**. Note: the SIGN-KEY size formula is UNCHANGED between Sum and CompactSum (both store both children's key material internally) — only the transmitted SIGNATURE shrinks.
-- **Naive-implementation trap**: Hardcoding a single signature-size formula/constant without knowing which of the four variants (Sum6/Sum7/CompactSum6/CompactSum7) is actually in use for a given era will make block-header parsing fail outright (wrong byte count consumed). Also, a reimplementer might assume `CompactSum` shrinks the sign-key too (since it shrinks the signature) — it does not.
-- **Evidence**: `cardano-base/cardano-crypto-class/src/Cardano/Crypto/KES/Sum.hs:196-205` and `CompactSum.hs:228-236, 379-388`
+  The per-level growth is +32B, but **the base case is different**: `CompactSumKES` bottoms out in `CompactSingleKES`, not `SingleKES`, and `CompactSingleKES` carries the verification key inside its signature — `type SizeSigKES (CompactSingleKES d) = SizeSigDSIGN d + SizeVerKeyDSIGN d` (`CompactSingle.hs:118`) = 64 + 32 = **96**, not 64. So **CompactSum_n signature = 96 + 32·n**: CompactSum6 = **288**, CompactSum7 = **320**. (The catalogue previously stated 256 and 288, which is what you get by using the plain `SingleKES` 64-byte base with the compact +32/level growth — an easy and exactly-off-by-32 mistake.) Sign key = 32 + 96·n, identical to `SumKES`: only the transmitted signature shrinks, not the key material.
+
+  | Variant | Periods | VerKey | Signature | SignKey |
+  |---|---|---|---|---|
+  | `Sum6KES` (**mainnet**) | 64 | 32 | **448** | 608 |
+  | `Sum7KES` | 128 | 32 | 512 | 704 |
+  | `CompactSum6KES` (unused on chain) | 64 | 32 | **288** | 608 |
+  | `CompactSum7KES` (unused on chain) | 128 | 32 | **320** | 704 |
+
+  Mainnet `maxKESEvolutions` = 62 (`cardano-node/configuration/cardano/mainnet-shelley-genesis.json:66`), against `Sum6KES`'s 64 total periods — see ADR-38 for how that bound is enforced.
+- **Naive-implementation trap**: Hardcoding a signature size derived from the wrong base case. The four variants are all benchmarked in `cardano-base`'s own bench suite, which makes them look equally deployed; only `Sum6KES` reaches the chain. Within `CompactSum`, deriving `96 + 32·n` requires noticing that the compact tree's leaf is `CompactSingleKES` (96-byte signature, key embedded) rather than `SingleKES` (64-byte signature) — reading only the `CompactSumKES` size family and reusing the plain-Sum base gives 256/288 and a 32-byte offset in every parse. Also: assuming `CompactSum` shrinks the sign key because it shrinks the signature. It does not; the formulas are identical.
+- **Evidence**: `cardano-base/cardano-crypto-class/src/Cardano/Crypto/KES/CompactSingle.hs:118`
+  ```haskell
+  type SizeSigKES (CompactSingleKES d) = SizeSigDSIGN d + SizeVerKeyDSIGN d   -- 64 + 32 = 96
+  ```
+  `cardano-base/cardano-crypto-class/src/Cardano/Crypto/KES/CompactSum.hs:228-236` and `Sum.hs:196-205` (quoted above); mainnet instantiation at `cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/Crypto.hs:47`
+  ```haskell
+  type KES StandardCrypto = KES.Sum6KES Ed25519DSIGN Blake2b_256
+  ```
+  VerKey reconstruction, `CompactSum.hs:379-388`:
   ```haskell
   verKeyFromSigKES ctxt t (SigCompactSumKES sigma vk_other) =
       VerKeyCompactSumKES $ hashPairOfVKeys (vk_0, vk_1)
@@ -851,28 +901,42 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
         | t < _T = (verKeyFromSigKES ctxt t' sigma, vk_other)
         | otherwise = (vk_other, verKeyFromSigKES ctxt t' sigma)
   ```
-- **Consequence if wrong**: Cannot parse/verify block headers -> total inability to follow the chain.
-- **Test vector**: Mainnet-relevant instantiation confirmed as `Ed25519DSIGN` + `Blake2b_256` at `cardano-base/cardano-crypto-tests/src/Bench/Crypto/KES.hs:46-49` (benchmarks `Sum6KES`, `Sum7KES`, `CompactSum6KES`, `CompactSum7KES` — all four are exercised in this repo's own test/bench code, suggesting all four are real deployed or historically-relevant configurations, though which era uses which needs confirmation from ouroboros-consensus/genesis config). Ground truth: cross-check against `shelley-genesis.json`'s `slotsPerKESPeriod`/consensus config, out of scope here.
-- **Existing golden data**: NONE with concrete hex found in this pass; `cardano-base/cardano-crypto-tests` has property-based (not golden-hex) KES coverage.
+- **Consequence if wrong**: A wrong KES signature length makes block-header parsing consume the wrong byte count — every subsequent field is misaligned and no block validates. Total inability to follow the chain.
+- **Test vector**: A mainnet block header's `SigKES` field must be exactly **448** bytes and its `VerKeyKES` exactly **32**; an operational certificate's KES verification key is likewise 32 bytes. A `Sum6KES` sign key serialises to 608 bytes. Structural check for the compact variants, should they ever be needed: `SizeSigKES (CompactSum6KES Ed25519DSIGN Blake2b_256)` = 96 + 32·6 = 288, and `CompactSum7` = 96 + 32·7 = 320 — 256/288 must NOT be produced. All four variants are exercised in `cardano-base/cardano-crypto-tests/src/Bench/Crypto/KES.hs:46-49`, which is where the sizes can be asserted directly.
+- **Existing golden data**: NONE with concrete hex located in either pass; `cardano-base/cardano-crypto-tests` has property-based (not golden-hex) KES coverage. The size type families above are themselves the specification.
 
-### ADR-38: KES base-case period bound check uses Haskell `assert`, which GHC strips in optimized builds — reference implementation may not actually enforce `t < totalPeriodsKES` at runtime in production
+### ADR-38: REFUTED — the KES period bound does NOT rest on a stripped Haskell `assert`; consensus and the ledger bound the evolution index `t` to `[0, maxKESEvolutions)` in the OCERT rule before `verifyKES` is ever called
 - **Severity**: REFUTED
 - **Verified**: REFUTED by review 2026-09-03
-- **Applies to**: all eras using KES
-- **Behaviour**: `SingleKES.verifyKES ctxt (VerKeySingleKES vk) t a (SigSingleKES sig) = assert (t == 0) $ verifyDSIGN ctxt vk a sig` (`cardano-base/cardano-crypto-class/src/Cardano/Crypto/KES/Single.hs:92-94`). Haskell's `assert` is compiled out under normal optimization (`-O`, the default for cabal library builds; no `-O0` override found in `cardano-crypto-class.cabal:37`). Neither `SumKES.verifyKES` (`Sum.hs:182-188`) nor `CompactSumKES`'s verification path enforce an explicit upper-bound check `t < totalPeriodsKES` at the TOP level either — they only branch `t < _T` vs `otherwise` and recurse, subtracting `_T` each time, all the way to the leaf, where the only remaining check is the (production-stripped) `assert`.
-- **Naive-implementation trap**: The INVERSE of the usual trap — a reimplementer who adds an explicit, always-enforced bounds check rejecting `t >= totalPeriodsKES` is being MORE STRICT than the reference implementation as actually built and deployed. If the reference network somehow tolerates (or has historically tolerated) an out-of-range period value reaching this code path unrejected by this specific check (enforcement may happen elsewhere, e.g. in consensus-layer code outside cardano-base — not verified in this pass), a stricter reimplementation could reject something the network accepts. Also flagged: no test coverage of genuinely out-of-range periods was found — `prop_verifyKES_negative_period` (`cardano-base/cardano-crypto-tests/src/Test/Crypto/KES.hs:702-726`) only tests periods within `[0, totalPeriods-1]` that merely MISMATCH the signing period, never a truly out-of-range value (and `Period = Word` so a negative value can't even be constructed) — corroborating that the out-of-range case is genuinely untested/unenforced at this layer.
-- **Evidence**: `cardano-base/cardano-crypto-class/src/Cardano/Crypto/KES/Single.hs:92-94`
+- **Applies to**: all eras using KES — recorded here as a disproved trap, so it is not reimplemented as a leniency
+- **Behaviour**: **The disproved claim** was: because `SingleKES.verifyKES` guards its period with `assert (t == 0)` and GHC strips `assert` under `-O`, the deployed reference does not enforce `t < totalPeriodsKES`, so a reimplementation that adds an explicit bounds check is *stricter* than the reference and would over-reject.
+
+  The factual half is right. `assert (t == 0)` at `cardano-base/cardano-crypto-class/src/Cardano/Crypto/KES/Single.hs:93` (also `123`, `151`; import at `44`) is compiled out: nothing in `cardano-crypto-class.cabal:37-44` or `cabal.project` passes `-fno-ignore-asserts` or `-O0`, and cabal's default `-O1` implies `-fignore-asserts`. Neither `SumKES.verifyKES` (`Sum.hs:182-188`) nor the `CompactSumKES` path adds a top-level bound.
+
+  The conclusion is wrong. `verifyKES` is never reached with an unbounded period, because both protocol implementations bound it first, in the OCERT rule, and derive `t` by subtraction only after the bound holds:
+  - `ouroboros-consensus/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos.hs:636-640`: `c0 <= kp ?! KESBeforeStartOCERT c0 kp`, then `kp_ < c0_ + fromIntegral praosMaxKESEvo ?! KESAfterEndOCERT kp c0 praosMaxKESEvo`, then `let t = if kp_ >= c0_ then kp_ - c0_ else 0` and `KES.verifySignedKES () vk_hot t …`.
+  - `cardano-ledger/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/OCert.hs:86-93`: the identical pair of checks against `maxKESEvo`, the same `t` derivation, then `verifySignedKES () vk_hot t bhb sigma`.
+
+  With mainnet `maxKESEvolutions = 62` (`cardano-node/configuration/cardano/mainnet-shelley-genesis.json:66`) and `Sum6KES`'s 64 total periods (ADR-37), `t ∈ [0, 61]` always, comfortably inside range. There is no on-chain input for which a bounds-checking reimplementation rejects something the reference accepts — the "reference is laxer than an explicit bounds check" trap does not exist in the deployed system.
+- **Naive-implementation trap**: None as originally stated. The correct instruction for a reimplementation is the ordinary one: enforce the OCERT bounds (`c0 <= kp` and `kp < c0 + maxKESEvo`) as validation failures *before* KES verification, derive `t = kp - c0`, and additionally reject `t >= totalPeriodsKES` at the KES layer. That last check is safe to add: it can only fire on inputs the OCERT rule has already rejected. The one behaviour worth knowing, if a reimplementation somehow reaches `verifyKES` unbounded: with the assert stripped, `SumKES.verifyKES` (`Sum.hs:182-188`) routes any `t >= 2^depth` down the right-hand branch repeatedly and verifies it as the rightmost leaf, i.e. as period `2^depth − 1`. Do not replicate that; reject instead.
+- **Evidence**: `ouroboros-consensus/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos.hs:636-640`
+  ```haskell
+  c0 <= kp ?! KESBeforeStartOCERT c0 kp
+  kp_ < c0_ + fromIntegral praosMaxKESEvo ?! KESAfterEndOCERT kp c0 praosMaxKESEvo
+
+  let t = if kp_ >= c0_ then kp_ - c0_ else 0
+  ...
+  KES.verifySignedKES () vk_hot t (Views.hvSigned b) (Views.hvSignature b)
+  ```
+  `cardano-ledger/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/OCert.hs:86-93` (same checks, same `t`); the stripped assert itself at `cardano-base/cardano-crypto-class/src/Cardano/Crypto/KES/Single.hs:92-94`
   ```haskell
   verifyKES ctxt (VerKeySingleKES vk) t a (SigSingleKES sig) =
     assert (t == 0) $
       verifyDSIGN ctxt vk a sig
   ```
-- **Consequence if wrong**: A reimplementation stricter than the reference could reject blocks/operational-certificate-updates the reference network accepts -> spurious consensus divergence in the reimplementation's favor of over-rejection. Needs verification against ouroboros-consensus (out of this scope) to know if enforcement genuinely happens elsewhere before this ever matters in practice.
-- **Test vector**: A KES signature verified at `t >= totalPeriodsKES` (e.g. `t = totalPeriods` exactly, one past the end) — behavior under the real compiled (non-assert, `-O`) reference binary is **UNVERIFIED** without building and testing cardano-base directly; this is exactly the kind of "what does the compiled reference actually do" question that needs empirical confirmation, not code reading alone.
-- **Existing golden data**: `cardano-base/cardano-crypto-tests/src/Test/Crypto/KES.hs:702-726` (`prop_verifyKES_negative_period` — confirms the GAP, doesn't cover the true out-of-range case)
-
-
-## 5. bech32/base58 rendering, Network discriminator, CDDL cross-checks
+- **Consequence if wrong**: None in the original direction — a reimplementation cannot over-reject by bounding `t`, because the reference bounds it more tightly upstream. The real risk is the mirror image: omitting the OCERT bounds because the KES layer "looks unbounded", which under-rejects headers whose KES period falls outside the operational certificate's window.
+- **Test vector**: The OCERT bounds, not the KES layer. With `maxKESEvo = 62` and an operational certificate starting at period `c0`: `kp = c0 + 61` must be ACCEPTED; `kp = c0 + 62` must be REJECTED with `KESAfterEndOCERT`; `kp = c0 − 1` must be REJECTED with `KESBeforeStartOCERT` (`Praos.hs:636-637`). Each rejection must occur before any KES signature verification is attempted.
+- **Existing golden data**: `cardano-base/cardano-crypto-tests/src/Test/Crypto/KES.hs:702-726` (`prop_verifyKES_negative_period` — covers mismatched-but-in-range periods only; the out-of-range case is genuinely untested at the cardano-base layer, which is consistent with it being unreachable there). The enforcing code has no golden vectors located in either pass.
 
 ### ADR-39: Byron addresses ARE base58-encoded inside cardano-ledger itself (not just in cardano-cli), using the Bitcoin alphabet, over the FULL CBOR-serialized (tag-24+CRC) address
 - **Severity**: INTEROP
@@ -977,7 +1041,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 ### ADR-44: Shelley-onward CDDL specs define `address = bytes` — fully opaque, ZERO structural checking; the header-byte bit layout exists ONLY as a prose comment, not a machine-checkable rule
 - **Severity**: INTEROP (spec-tooling trap, not a ledger bug)
 - **Verified**: CONFIRMED by review 2026-09-03
-- **Applies to**: Shelley era onward (contrast: Byron CDDL IS fully structural, see ADR-45)
+- **Applies to**: Shelley era onward (the Byron CDDL, by contrast, IS structural — folded in below)
 - **Behaviour**: `cardano-ledger/eras/shelley/impl/cddl/data/shelley.cddl:77-108` (same block repeated verbatim across allegra/mary/alonzo/babbage/conway/dijkstra `.cddl` files):
   ```
   ; address format:
@@ -999,21 +1063,27 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
   ```
   and `reward_account = bytes` (`shelley.cddl:178`) — likewise fully opaque. The header-byte bit-layout documentation (bit 7 = base/reward discriminator via the 0b1xxx / 0b111x patterns, bits 3-0 = network id, etc) exists ONLY as a prose comment block; the actual CDDL grammar rule accepts ANY byte string whatsoever as a valid `address`.
 - **Naive-implementation trap**: A reimplementer building a CDDL-driven conformance/fuzzing tool (a very natural approach for "from-scratch, byte-exact" work) and trusting the CDDL as the source of truth for what's a "valid address" will find it validates EVERYTHING — including malformed headers, invalid header nibbles (`1001`-`1101`, explicitly marked "future formats" i.e. currently invalid), and garbage pointer encodings that the REAL ledger decoder (Address.hs) would reject. CDDL conformance is necessary but nowhere near sufficient for address validity; the actual rules live only in Haskell code (and are the subject of the Shelley Address.hs research stream of this task).
-- **Evidence**: `cardano-ledger/eras/shelley/impl/cddl/data/shelley.cddl:77-108` (quoted above; comment reproduced verbatim across babbage/conway/dijkstra cddl files too)
+  **Byron is the counter-example, and it makes the gap concrete** (folded in from the former ADR-45). `cardano-ledger/eras/byron/ledger/impl/cddl-spec/byron.cddl:34,56` gives:
+  ```
+  addressid = blake2b-224
+  address = [ #6.24(bytes .cbor ([addressid, addrattr, addrtype])), u64 ]
+  ```
+  The Byron grammar DOES encode the tag-24 wrapper, the inner 3-tuple, the 28-byte address id, and the `u64` CRC field machine-checkably — so a CDDL-driven harness genuinely catches Byron shape errors (ADR-13, ADR-20), and genuinely catches nothing at all for Shelley-onward addresses. The asymmetry is the point: CDDL coverage in this repo is not uniform, and a tool that treats it as uniform will believe it has address coverage it does not have. Even the Byron grammar stops short of the CRC *value* check (ADR-14) and the canonical-CBOR requirement on the hash preimage (ADR-17), both of which live only in Haskell.
+- **Evidence**: `cardano-ledger/eras/shelley/impl/cddl/data/shelley.cddl:77-108` (quoted above; comment reproduced verbatim across babbage/conway/dijkstra cddl files too); contrast at `cardano-ledger/eras/byron/ledger/impl/cddl-spec/byron.cddl:34,56`
 - **Consequence if wrong**: A CDDL-based test/fuzz harness built by a reimplementer will systematically under-test address validity — it cannot catch the classes of bugs this entire task exists to catalog.
 - **Test vector**: Any byte string of any length (e.g. a single `0xFF` byte) passes CDDL `address = bytes` validation trivially, while being rejected by the real ledger decoder for having an invalid header nibble — demonstrating the gap directly.
-- **Existing golden data**: `cardano-ledger/eras/shelley/impl/cddl/data/shelley.cddl` (and identical blocks in `allegra/mary/alonzo/babbage/conway/dijkstra` cddl files)
+- **Existing golden data**: `cardano-ledger/eras/shelley/impl/cddl/data/shelley.cddl` (and identical blocks in `allegra/mary/alonzo/babbage/conway/dijkstra` cddl files); `cardano-ledger/eras/byron/ledger/impl/cddl-spec/byron.cddl` for the structural contrast
 
-### ADR-45: Byron CDDL, by contrast, IS fully structural — `address = [ #6.24(bytes .cbor ([addressid, addrattr, addrtype])), u64 ]`
-- **Severity**: REFUTED
+### ADR-45: Folded into ADR-44
+- **Severity**: FOLDED
 - **Verified**: REFUTED by review 2026-09-03
-- **Applies to**: Byron era
-- **Behaviour**: `cardano-ledger/eras/byron/ledger/impl/cddl-spec/byron.cddl:34,56`: `addressid = blake2b-224` and `address = [ #6.24(bytes .cbor ([addressid, addrattr, addrtype])), u64 ]` — unlike the Shelley-onward CDDL (ADR-44), the Byron CDDL DOES encode the tag-24/CRC(u64) shape machine-checkably.
-- **Naive-implementation trap**: N/A directly — noted as a useful independent cross-check for a Byron decoder specifically, in contrast to Shelley where CDDL offers no such help.
-- **Evidence**: `cardano-ledger/eras/byron/ledger/impl/cddl-spec/byron.cddl:34,56`
-- **Consequence if wrong**: N/A.
-- **Test vector**: N/A.
-- **Existing golden data**: `cardano-ledger/eras/byron/ledger/impl/cddl-spec/byron.cddl`
+- **Applies to**: n/a — duplicate
+- **Behaviour**: This entry had no behaviour of its own; it was the Byron-CDDL contrast sentence for ADR-44. Its content, including the `byron.cddl:34,56` citation, now lives in ADR-44.
+- **Naive-implementation trap**: n/a — see ADR-44.
+- **Evidence**: see ADR-44.
+- **Consequence if wrong**: n/a.
+- **Test vector**: n/a — see ADR-44.
+- **Existing golden data**: n/a — see ADR-44.
 
 ### ADR-46: `decodeFullDecoder` (the CBOR strict baseline used almost everywhere) rejects ANY leftover bytes — makes address-decoder leniency (researched separately) a deliberate, narrow exception rather than general codebase policy
 - **Severity**: INTEROP (context-setting finding)

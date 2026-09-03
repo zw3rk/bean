@@ -1,0 +1,141 @@
+{
+  "id": "GOV-69",
+  "title": "The order of `GOV`'s predicate checks fixes which failure a conformance harness sees",
+  "domain": "governance",
+  "severity": "INTEROP",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      9,
+      10,
+      11
+    ],
+    "note": "Dijkstra's GOV and SUBGOV wrappers run `Conway.conwayGovTransition` and only re-wrap the failure type (GOV-53), so the order is identical."
+  },
+  "checkOrder": {
+    "note": "READ OFF THE SOURCE, line by line. The STS framework ACCUMULATES every failure that fires, so on the real ledger all applicable failures appear; the order matters for a harness comparing the FIRST failure and for any short-circuiting implementation. Where this list differs from the catalogue's prose, the source is authoritative — in particular `MalformedProposal` sits third and the account-existence checks come BEFORE the deposit check, not after.",
+    "topLevel": [
+      "1. UnelectedCommitteeVoters — only when `hardforkConwayDisallowUnelectedCommitteeFromVoting pv` (pvMajor > 10), Rules/Gov.hs:478-481. Runs BEFORE any proposal is processed.",
+      "2. all per-proposal checks, in wire order across proposals and in the order below within each proposal (Rules/Gov.hs:568-570 folds `indexedGovProps`)",
+      "3. the vote checks, Rules/Gov.hs:604-608"
+    ],
+    "perProposal": [
+      "a. DisallowedProposalDuringBootstrap   :484",
+      "b. ProposalCantFollow                  :489-499",
+      "c. MalformedProposal                   :502  (actionWellFormed / ppuWellFormed, GOV-50)",
+      "d. ProposalReturnAccountDoesNotExist   :504-508   [post-bootstrap only]",
+      "e. TreasuryWithdrawalReturnAccountsDoNotExist :509-520  [post-bootstrap only, TreasuryWithdrawals only]",
+      "f. ProposalDepositIncorrect            :522-530",
+      "g. ProposalProcedureNetworkIdMismatch  :532-535",
+      "h. per action:  TreasuryWithdrawals -> TreasuryWithdrawalsNetworkIdMismatch :539-544, then InvalidGuardrailsScriptHash :547, then ZeroTreasuryWithdrawals :550;  UpdateCommittee -> ConflictingCommitteeUpdate :551-553, then ExpirationEpochTooSmall :555-556;  ParameterChange -> InvalidGuardrailsScriptHash :557-558",
+      "i. InvalidPrevGovActionId              :561-566  (proposalsAddAction returning Nothing)"
+    ],
+    "votes": [
+      "j. VotersDoNotExist                :604",
+      "k. GovActionsDoNotExist            :605",
+      "l. DisallowedVotesDuringBootstrap  :606",
+      "m. VotingOnExpiredGovAction        :607",
+      "n. DisallowedVoters                :608"
+    ],
+    "keyConsequence": "Proposals are FULLY validated before any vote is looked at, even though `curGovActionIds = proposalsActionsMap proposals` (:592) is computed after `processProposal`, which is what makes voting on a same-transaction proposal legal (GOV-44)."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "The ORDER is read directly off cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:476-631, opened and traced line by line. Individual failures are asserted by cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovSpec.hs:748 (\"VotersDoNotExist\"), :790 (\"expired gov-actions\", VotingOnExpiredGovAction, `disableInConformanceIt` against formal-ledger-specifications#923), :801 (\"non-existent gov-actions\", GovActionsDoNotExist), :809 and :823 (DisallowedVoters, GOV-63).",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"gov-actions\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "NO existing test combines two failing conditions in one transaction, which is exactly what this finding is about. The individual failures below are golden; the ORDERING between two simultaneously-failing conditions is derived from the source and is unconfirmed by any run."
+  },
+  "cases": [
+    {
+      "name": "unknown-voter-on-a-nonexistent-action-reports-VotersDoNotExist",
+      "given": {
+        "protocolVersion": 10,
+        "transaction": "one VotingProcedure from `DRepVoter d` where d is NOT registered, on a GovActionId that does not exist"
+      },
+      "expect": {
+        "error": "VotersDoNotExist",
+        "errorPayload": "[DRepVoter d]",
+        "notReported": "GovActionsDoNotExist",
+        "why": "the voter is never interned, so its vote is not among `knownVotes` and never reaches the id check at :605"
+      },
+      "discriminates": "Both conditions hold, and only one failure fires. An implementation validating action ids before voters reports `GovActionsDoNotExist` — the same reject/accept verdict, a different failure identity, which a conformance harness comparing predicate failures flags immediately."
+    },
+    {
+      "name": "expired-action-and-disallowed-voter-reports-the-expiry-first",
+      "given": {
+        "protocolVersion": 10,
+        "state": "a TreasuryWithdrawals proposal W that is past its gasExpiresAfter but has not yet been removed (it is removed one boundary later — GOV-21)",
+        "transaction": "one VotingProcedure from `StakePoolVoter kh` on W"
+      },
+      "expect": {
+        "failuresFired": [
+          "VotingOnExpiredGovAction",
+          "DisallowedVoters"
+        ],
+        "firstFailure": "VotingOnExpiredGovAction",
+        "errorPayloads": {
+          "VotingOnExpiredGovAction": "[(StakePoolVoter kh, gaidW)]",
+          "DisallowedVoters": "[(StakePoolVoter kh, gaidW)]"
+        },
+        "sourceOrder": "checkVotesAreNotForExpiredActions at :607 precedes checkVotersAreValid at :608"
+      },
+      "discriminates": "Both vote checks fire on the same vote, so this pins their relative order without needing an unproposable action type. SPOs may never vote on TreasuryWithdrawals (GOV-63) and the action is also expired; the chain reports the expiry first. An implementation that validates voter eligibility before expiry reports DisallowedVoters first.",
+      "derivation": "DERIVED from the ordering at Rules/Gov.hs:604-608. The two failures are individually golden (GovSpec.hs:790 and :809); no test combines them."
+    },
+    {
+      "name": "a-proposal-failure-and-a-vote-on-that-same-proposal",
+      "given": {
+        "protocolVersion": 10,
+        "transaction": "ONE transaction that (a) submits a ParameterChange whose deposit does not match `govActionDeposit`, and (b) casts a DRep Yes vote on that same proposal's id"
+      },
+      "expect": {
+        "failuresFired": [
+          "ProposalDepositIncorrect"
+        ],
+        "notReported": "GovActionsDoNotExist",
+        "why": "`processProposal` runs first and the proposal IS added to `proposals` (the deposit check uses `?!`, which records the failure and continues), so `curGovActionIds` contains the id and the vote resolves"
+      },
+      "discriminates": "The failure-accumulating semantics of `?!` matter here: a short-circuiting implementation that abandons the proposal on the first failure never adds it, then reports `GovActionsDoNotExist` for the vote as well — two failures where the chain reports one.",
+      "derivation": "DERIVED from the STS `?!` semantics and the ordering of :568-570 against :592/:605."
+    },
+    {
+      "name": "MalformedProposal-precedes-the-account-and-deposit-checks",
+      "given": {
+        "protocolVersion": 10,
+        "transaction": "a ParameterChange with `ppu = emptyPParamsUpdate`, an UNREGISTERED return address, AND a deposit that does not match `govActionDeposit`"
+      },
+      "expect": {
+        "firstFailure": "MalformedProposal",
+        "allFailuresFired": [
+          "MalformedProposal",
+          "ProposalReturnAccountDoesNotExist",
+          "ProposalDepositIncorrect"
+        ],
+        "sourceOrder": ":502, then :504-508, then :522-530"
+      },
+      "discriminates": "Pins the three-way order that the catalogue's prose summary gets wrong (it omits MalformedProposal and puts the deposit check before the account checks). A harness comparing the first reported failure needs the source order, which is: bootstrap whitelist, ProposalCantFollow, MalformedProposal, return account, withdrawal accounts, deposit, return-address network id, per-action checks, InvalidPrevGovActionId.",
+      "derivation": "DERIVED: read off Rules/Gov.hs:483-566. No test combines these."
+    },
+    {
+      "name": "pv11-unelected-committee-voters-precede-everything",
+      "given": {
+        "protocolVersion": 11,
+        "transaction": "submits a ParameterChange with a wrong deposit AND carries a vote from a `CommitteeVoter hot` whose cold credential is not on the ELECTED committee"
+      },
+      "expect": {
+        "firstFailure": "UnelectedCommitteeVoters",
+        "errorPayload": "[hot]",
+        "sourceOrder": ":478-481 runs before the proposal fold at :568"
+      },
+      "discriminates": "This check is both PV-gated (pvMajor > 10, GOV-38) and positioned before every other check in the rule. An implementation that folds it in with the other vote checks at :604-608 reports it after `VotersDoNotExist` and `GovActionsDoNotExist`, and an implementation that applies it at PV10 rejects transactions the chain accepts.",
+      "derivation": "DERIVED for the ordering; the PV gate itself is golden at eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovCertSpec.hs:246 (\"from protocol version 11, cannot vote until elected\")."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Each individual failure is golden (citations above), but NO existing test makes two conditions fail in one transaction, so the ORDER is unconfirmed by any run. Promote to VERIFIED by submitting each multi-failure transaction above through `submitFailingTx` and recording the full list the STS returns, in order. Note that because `?!` accumulates rather than short-circuits, the right assertion is the full ordered failure LIST, not just the first element."
+}

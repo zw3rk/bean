@@ -1812,37 +1812,20 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ---
 
-### RWD-46: `ActiveSlotCoeff` caches `floor(10^34 * ln'(1 - f))` and special-cases `f == 1`
-- **Severity**: CONSENSUS-CRITICAL
+### RWD-46: Folded into PRA-02
+- **Severity**: FOLDED
 - **Verified**: REFUTED by review 2026-09-03
-- **Applies to**: all eras
-- **Behaviour**: `mkActiveSlotCoeff` stores `unActiveSlotLog = floor (fpPrecision * ln' (1 - f))`
-  as an `Integer`, computed once from the genesis `activeSlotsCoeff`; `activeSlotLog` divides it
-  back by `10^34` to a `FixedPoint`. When `f == maxBound` (i.e. 1) the log is *defined to be 0*
-  and the leader check unconditionally succeeds. The cached value is deliberately **not**
-  serialised (`ToCBOR` writes only `unActiveSlotVal`) and is recomputed on decode.
-- **Naive-implementation trap**: Recomputing `ln(1-f)` in `double` at each leader check, or
-  rounding rather than flooring the cached integer. The floor happens *once*; every later
-  computation uses the floored value.
-- **Evidence**: `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:742`
-  ```haskell
-  mkActiveSlotCoeff v =
-    ActiveSlotCoeff
-      { unActiveSlotVal = v
-      , unActiveSlotLog =
-          if v == maxBound
-            then 0
-            else
-              floor
-                (fpPrecision * ln' ((1 :: FixedPoint) - fromRational (unboundRational v)))
-      }
-  ```
-- **Consequence if wrong**: every leader check slightly off -> chain divergence.
-- **Test vector**: `f = 1/20`. `ln(1 - 0.05) = -0.0512932943875505...`;
-  `unActiveSlotLog = floor(10^34 * ln'(0.95))` must be computed with the library's `ln'`, not libm,
-  and then floored (toward negative infinity, since the value is negative).
-- **Existing golden data**: the `golden_tests_result.txt` second column is `-ln'(a)` and can be
-  used to validate `ln'` at arbitrary points.
+- **Applies to**: nothing — this entry duplicated PRA-02 (`09-praos-vrf-nonces-opcert.md`), same
+  claim and same evidence line (`BaseTypes.hs:742`).
+- **Behaviour**: See **PRA-02**, which carries the recomputed constants, the exact-floor comparison
+  and the consumer map. Nothing in this entry was wrong; it was simply the same finding twice.
+- **Naive-implementation trap**: See PRA-02.
+- **Evidence**: See PRA-02 (`cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:742`).
+- **Consequence if wrong**: See PRA-02.
+- **Test vector**: See PRA-02 (`unActiveSlotLog` for `f` in `{1/20, 1/10, 1/2, 1}`, each paired with
+  the exact floor a correct `ln` would give).
+- **Existing golden data**: See PRA-02. The `golden_tests_result.txt` second column is `-ln'(a)` and
+  can be used to validate `ln'` at arbitrary points (RWD-45).
 
 ---
 
@@ -1999,6 +1982,103 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ---
 
+### RWD-51: The `prevPParams` lag means the reward update built in the FIRST epoch after a hard fork still uses the PRE-fork major version
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
+- **Applies to**: every hard fork that changes reward behaviour — pv 2 -> 3 (RWD-01) and pv 6 -> 7
+  (RWD-05)
+- **Behaviour**: RWD-07 states that reward parameters come from `prevPParams`. This finding spells
+  out the consequence at a fork boundary, which is one epoch later than the intuitive reading.
+  `EPOCH` sets `prevPParams := pp` (the parameters in force during the epoch that just ended) and
+  `curPParams := pp'` (`Epoch.hs:179-182`). `startStep` reads `prevPParams` (`PulsingReward.hs:120`)
+  and `RUPD` runs *during* the epoch. So a major-version bump that takes effect at the boundary into
+  epoch `e` reaches `prevPParams` only at the boundary into `e+1`, and the update built during `e`
+  — paid out at the boundary into `e+1` — still runs the **pre-fork** branch.
+  On mainnet:
+  - Allegra took pv 3 at the boundary into epoch 236. The update built during 236 and paid at the
+    boundary into **237** still used `pvMajor = 2`, i.e. the `filterRewards`/`Set.deleteFindMin`
+    single-reward rule of RWD-01. (This is why RWD-01's window is "updates built during 209..236",
+    not "..235".)
+  - Vasil took pv 7 at the boundary into epoch 365. The update built during 365 and paid at the
+    boundary into **366** still used the pv-6 registration prefilter of RWD-05, crediting the
+    reserves rather than the treasury for deregistered credentials.
+- **Naive-implementation trap**: switching reward behaviour on `curPParams` (or on "the era of the
+  block being applied"). That diverges for exactly one boundary after every reward-affecting fork —
+  a single-epoch discrepancy that a spot check at an arbitrary epoch will not find.
+- **Evidence**: `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Epoch.hs:179-182`
+  ```haskell
+  pure $
+    EpochState chainAccountState' ls' ss' nm
+      & esLStateL . lsUTxOStateL .~ utxoSt'''
+      & prevPParamsEpochStateL .~ pp
+      & curPParamsEpochStateL .~ pp'
+  ```
+  and `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/LedgerState/PulsingReward.hs:120`
+  ```haskell
+      pr = es ^. prevPParamsEpochStateL
+  ```
+  with the version-gated predicates at
+  `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:232` (`pvMajor > 2`) and
+  `:257` (`pvMajor > 6`), both applied to `pr ^. ppProtocolVersionL`.
+- **Consequence if wrong**: one epoch of wrong reward amounts and a wrong treasury/reserves split at
+  every reward-affecting hard fork; chain divergence on replay.
+- **Test vector**: schedule a major-version bump from 2 to 3 effective at the boundary into epoch
+  `e`. The reward update built during epoch `e` must still apply the pv-2 single-reward rule (a
+  credential with a leader and a member reward receives only the `Set` minimum); the update built
+  during `e+1` must aggregate. Same shape for 6 -> 7 with RWD-05's treasury/reserves split.
+- **Existing golden data**: NONE (`.../Examples/Updates.hs` exercises the parameter lag but not a
+  major-version bump)
+
+---
+
+### RWD-52: Dijkstra runs `HARDFORK` BEFORE `SNAP`, so a Dijkstra snapshot sees post-hard-fork state
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
+- **Applies to**: Dijkstra only (Shelley..Conway have no `HARDFORK` step inside `EPOCH` at this
+  position)
+- **Behaviour**: RWD-21 and RWD-47 describe Dijkstra as moving `SNAP` after `POOLREAP`, enactment,
+  treasury withdrawals and gov-deposit refunds. There is a fifth thing that now precedes it:
+  `Dijkstra.EPOCH` runs the `HARDFORK` rule — conditionally, when
+  `curPParams`'s major version differs from `prevPParams`'s — at `:226-230`, and only then invokes
+  `SNAP` at `:231-237` on the *post-`HARDFORK`* `epochState2`. Everything `HARDFORK` does to the
+  ledger state (era-specific state translation) is therefore visible to the `mark` snapshot taken at
+  that same boundary, one epoch earlier than in any previous era's ordering.
+  Note this interacts with RWD-51 in the opposite direction: the *reward* update still lags by one
+  epoch via `prevPParams`, while the *snapshot* now sees the fork immediately.
+- **Naive-implementation trap**: reusing the Conway `EPOCH` ordering in Dijkstra, or hoisting the
+  `HARDFORK` step after `SNAP` "because that is where the era changes". Either produces a different
+  `mark` snapshot at exactly the Dijkstra hard-fork boundary — hence a different `nesPd` one epoch
+  later and different rewards two epochs later.
+- **Evidence**: `cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Epoch.hs:226-237`
+  ```haskell
+    epochState2 <- do
+      let curPv = epochState1 ^. curPParamsEpochStateL . ppProtocolVersionL
+      if curPv /= epochState1 ^. prevPParamsEpochStateL . ppProtocolVersionL
+        then trans @(EraRule "HARDFORK" era) $ TRC ((), epochState1, curPv)
+        else pure epochState1
+    snapshots1 <-
+      trans @(EraRule "SNAP" era) $
+        TRC
+          ( Shelley.SnapEnv (epochState2 ^. esLStateL) (epochState2 ^. curPParamsEpochStateL)
+          , snapshots0
+          , ()
+          )
+  ```
+  (`POOLREAP` is earlier still, at `:167`.) Contrast
+  `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Epoch.hs:158` (`SNAP` first,
+  `POOLREAP` at `:161`).
+- **Consequence if wrong**: a different `mark` snapshot at the Dijkstra hard-fork boundary ⇒ wrong
+  leader distribution the following epoch and wrong rewards two epochs later.
+- **Test vector**: drive a Dijkstra `EPOCH` across a boundary at which the major version changes, with
+  a ledger-state change that `HARDFORK` performs. Assert the resulting `ssStakeMark` reflects the
+  post-`HARDFORK` state. Repeat with equal `curPv`/`prevPv`: `HARDFORK` must be skipped entirely and
+  `SNAP` must see `epochState1` unchanged.
+- **Existing golden data**: NONE for the `HARDFORK`/`SNAP` order specifically; the neighbouring
+  ordering is covered by
+  `cardano-ledger/eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Imp/SnapSpec.hs:73,78`
+
+---
+
 ## Appendix: reusable numeric test vector (Conway-shaped, `d = 0`)
 
 Inputs (all exact rationals / integers):
@@ -2045,3 +2125,20 @@ floor-division). Cross-check end to end against
 `rewardPot8 = Coin 1269333333333`, with `ppEx` at
 `.../Examples/Init.hs:42` giving `d = 0.5`, `tau = 0.2`, `rho = 0.0021`,
 `keyDeposit = 7`, `poolDeposit = 250`, `eMax = 10000`).
+
+That cross-check reconstructs end to end, but mind the naming: `rewardPot8` is `_R`, **not** `rPot`
+(it is stored as `rewardPotNM`, `PoolLifetime.hs:695-698`). With `testGlobals`
+(`activeSlotCoeff 0.9`, `EpochSize 100`;
+`cardano-ledger/libs/cardano-ledger-core/testlib/Test/Cardano/Ledger/Core/Utils.hs:41,49`),
+`reserves7 = 33999999999999900` and one block:
+
+```
+expectedBlocks = floor(0.5 * 0.9 * 100)                 = 45
+eta            = 1/45
+rPot = deltaR1 = floor((1/45) * (21/10000) * reserves7) = 1_586_666_666_666   (ssFee = 0)
+deltaT1        = floor(0.2 * rPot)                      =   317_333_333_333   = deltaT8'
+_R             = rPot - deltaT1                         = 1_269_333_333_333   = rewardPot8
+sum rs                                                  =    12_693_333_332
+deltaR2        = _R - sum rs                            = 1_256_640_000_001
+deltaR         = -deltaR1 + deltaR2                     =  -330_026_666_665   = deltaR8
+```

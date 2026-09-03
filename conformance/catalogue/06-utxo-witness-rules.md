@@ -2128,7 +2128,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ## I. Smaller but sharp-edged items
 
 ### UTX-58: Folded into UTX-14
-- **Severity**: REFUTED
+- **Severity**: FOLDED
 - **Verified**: CORRECTED by review 2026-09-03 — folded into UTX-14; the remap is live in every era after Shelley
 - **Applies to**: n/a — see UTX-14
 - **Behaviour**: this finding described the `OutputBootAddrAttrsTooBig → OutputTooBigUTxO`

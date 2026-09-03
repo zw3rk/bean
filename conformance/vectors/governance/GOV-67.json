@@ -1,0 +1,92 @@
+{
+  "id": "GOV-67",
+  "title": "`currentTreasuryValue` in the tx body, when present, must equal the live treasury exactly",
+  "domain": "governance",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "formula": {
+    "definition": "validateTreasuryValue txBody actualTreasuryValue = case txBody ^. currentTreasuryValueTxBodyL of { SNothing -> pure (); SJust v -> failureUnless (v == actualTreasuryValue) (ConwayTreasuryValueMismatch (Mismatch { mismatchSupplied = v, mismatchExpected = actualTreasuryValue })) }",
+    "field": "tx-body key 21, a `StrictMaybe Coin`, declared with an UNGUARDED `ofield` in the decoder (contrast key 22, the treasury donation, which uses `decodePositiveCoin`)",
+    "comparison": "equality, not `<=` and not an upper bound",
+    "actualValue": "`chainAccountState ^. casTreasuryL` as it stands at the START of the LEDGER transition — before this transaction's own treasury donation and before any withdrawal it triggers",
+    "position": "the FIRST predicate in the phase-2-valid branch of the LEDGER transition (Rules/Ledger.hs:380), immediately before `validateRefScriptSize`, and well before the DRep-withdrawal check, CERTS and GOV",
+    "phase2": "the whole branch runs only when `tx ^. isPhase2ValidTxL == Phase2Valid` (Rules/Ledger.hs:377), so a phase-2-invalid transaction is not checked",
+    "serialisationQuirk": "ConwayLedgerPredFailure tag 5, and it is the ONLY Mismatch in that type serialised in REVERSE order: `Sum (ConwayTreasuryValueMismatch . unswapMismatch) 5 !> ToGroup (swapMismatch mm)` (Rules/Ledger.hs:251-252, with the comment at :127), so the CBOR group carries mismatchExpected FIRST and mismatchSupplied second. Dijkstra's equivalent, `DijkstraTreasuryValueMismatch`, is tag 4 and is NOT swapped and NOT a group (`Sum ... 4 !> To mm`, Dijkstra/Rules/Ledger.hs:253).",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs:377-381 and :458-470"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs:458-470 (the predicate), :377-381 (its position), :127 and :251-252 and :271 (the reversed serialisation), read directly. Dijkstra's counterparts at eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Ledger.hs:101, :253, :270 and Rules/SubLedger.hs:113, :263, :356, :370.",
+    "verifiedAt": "2026-09-03",
+    "note": "NO test anywhere in cardano-ledger asserts `ConwayTreasuryValueMismatch`. A repo-wide search finds the constructor only in src (declaration, encoder, decoder, construction) and in Dijkstra's translation functions. The only test-side uses of the FIELD are eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Examples.hs:197 (a CBOR example transaction with `currentTreasuryValueTxBodyL .~ SJust (Coin 867530900000)`, no rule assertion) and eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/UtxosSpec.hs:167-186 (\"CurrentTreasuryValue\" / \"V1\" / \"V2\"), which assert `CurrentTreasuryFieldNotSupported` for PlutusV1 and V2 script contexts, not the LEDGER mismatch. The behaviour is unambiguous in the source; it has simply never been observed in a run."
+  },
+  "cases": [
+    {
+      "name": "matching-value-is-accepted",
+      "given": {
+        "chainTreasury": "T",
+        "txBody": "currentTreasuryValue = SJust T",
+        "phase2Valid": true
+      },
+      "expect": { "transactionValid": true },
+      "discriminates": "Baseline. Establishes which treasury reading is meant — see the third case for the one that matters."
+    },
+    {
+      "name": "off-by-one-is-rejected",
+      "given": {
+        "chainTreasury": "T",
+        "txBody": "currentTreasuryValue = SJust (T - 1)",
+        "phase2Valid": true
+      },
+      "expect": {
+        "error": "ConwayTreasuryValueMismatch",
+        "errorPayload": "Mismatch { mismatchSupplied = T-1, mismatchExpected = T }",
+        "cborShape": "tag 5 followed by a two-element group [T, T-1] — EXPECTED first, SUPPLIED second"
+      },
+      "discriminates": "Two things. (a) The comparison is equality: an implementation allowing `<=` (reading the field as 'the treasury is at least this much') accepts. (b) The CBOR field order is reversed relative to every other `Mismatch` in the type, so an implementation sharing one Mismatch encoder across all constructors emits [T-1, T] and a conformance harness comparing failure bytes disagrees even when the verdict matches."
+    },
+    {
+      "name": "the-value-compared-is-the-treasury-BEFORE-this-transaction",
+      "given": {
+        "chainTreasuryAtStartOfLedger": "T",
+        "txBody": "currentTreasuryValue = SJust T, AND a treasury donation of D in the same transaction (tx-body key 22)",
+        "phase2Valid": true
+      },
+      "expect": {
+        "transactionValid": true,
+        "note": "the donation is applied afterwards; the check never sees T + D"
+      },
+      "discriminates": "The decisive case. An implementation that computes the treasury after applying its own donation compares T against T+D and rejects a valid transaction — and the two donation-and-declare transactions are exactly the ones a script would write, since the field exists so a Plutus script can observe the treasury. The check is the FIRST thing LEDGER does in the phase-2-valid branch, before withdrawals, certificates and GOV, which is what fixes the reading."
+    },
+    {
+      "name": "an-absent-field-is-an-unconditional-pass",
+      "given": {
+        "chainTreasury": "any value",
+        "txBody": "currentTreasuryValue = SNothing",
+        "phase2Valid": true
+      },
+      "expect": { "transactionValid": true },
+      "discriminates": "`SNothing -> pure ()`, with no lookup at all. An implementation that defaults the missing field to `Coin 0` and then compares rejects every ordinary transaction on a chain with a non-empty treasury — a spectacular failure, but one that only shows up once the treasury is non-zero."
+    },
+    {
+      "name": "dijkstra-encodes-the-same-failure-differently",
+      "given": {
+        "era": "dijkstra",
+        "failure": "the treasury value mismatch produced by the same condition"
+      },
+      "expect": {
+        "constructor": "DijkstraTreasuryValueMismatch",
+        "tag": 4,
+        "cborShape": "tag 4 followed by the Mismatch as a NESTED record (plain `To`), NOT swapped and NOT flattened into a group",
+        "conwayShape": "tag 5 followed by a SWAPPED two-element group"
+      },
+      "discriminates": "A cross-era round-trip vector will not be byte-compatible. An implementation sharing one encoder for the two eras — the obvious thing to do, since the condition is identical — produces the wrong bytes in one of them. Compare GOV-55, which records the same class of divergence for GOVCERT deposit mismatches."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Promote to VERIFIED once the predicate has been exercised: the cheapest confirmation is an ImpTest-style run submitting a transaction with `currentTreasuryValueTxBodyL .~ SJust (t <-> Coin 1)` against a known treasury `t` and asserting `injectFailure (ConwayTreasuryValueMismatch (Mismatch (t <-> Coin 1) t))`. The reversed CBOR field order should be confirmed separately by encoding that failure and diffing against `ConwayTxRefScriptsSizeTooBig` (tag 6), which uses the unswapped group."
+}
