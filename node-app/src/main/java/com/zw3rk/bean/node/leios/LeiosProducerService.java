@@ -3267,7 +3267,7 @@ public final class LeiosProducerService {
         LOG.log(
             System.Logger.Level.WARNING,
             String.format(
-                "🗳 vote-time closure check %s eb=%s rb=%s announceSlot=%d micros=%d status=%s"
+                "🗳 vote-time closure check %s eb=%s rb=%s announceSlot=%d micros=%d status=%s%s"
                     + " reason=%s",
                 enforced ? "REFUSED" : "WOULD REFUSE",
                 shortHex(ctx.ebHash),
@@ -3275,6 +3275,7 @@ public final class LeiosProducerService {
                 ctx.announceSlot,
                 micros,
                 outcome.status(),
+                statesFragment(outcome),
                 outcome.reason()));
       }
       case UNAVAILABLE -> {
@@ -3299,6 +3300,18 @@ public final class LeiosProducerService {
     voteAccounting.onClosureCheck(ctx.rbHash, outcome.status(), enforced, outcome.reason(), micros);
     ctx.closureCheckOutcome = outcome; // published last: a racing reader sees a fully-formed one
     return outcome;
+  }
+
+  /**
+   * The vote-time refusal's measurement, as one bracketed field: {@code states=[entry=17/2400
+   * missing=1 checked=1 spent=1 never=0 live=0]}. {@code spent} counts inputs bean itself already
+   * consumed — a re-reference across consecutive EBs, i.e. bean false-rejecting a good closure;
+   * {@code never} counts inputs with no record on bean's chain. Empty (and omitted entirely) when
+   * the gate measured nothing. See {@link MissingInputStates}.
+   */
+  static String statesFragment(LeiosVoteClosureCheck.Outcome outcome) {
+    String detail = outcome.detail();
+    return detail == null || detail.isEmpty() ? "" : " states=[" + detail + "]";
   }
 
   /** WP-vote-validate: the vote-time closure check summary for the periodic status line. */

@@ -425,9 +425,14 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
                 + announceSlot
                 + ") carries a tx that fails phase-1: "
                 + invalid.getMessage();
+        // Measurement only, on the failure path only: `work` is EXACTLY the handle this
+        // transaction was judged against (apply() throws before it returns a successor), so the
+        // 3-state read below reports the state validation actually saw, including the spends of
+        // the closure entries already applied ahead of this one.
+        String detail = failureDetail(work, index, closure.size(), invalid);
         return mode == Mode.ENFORCE
-            ? EbFoldingBlockSink.Verdict.park(reason)
-            : EbFoldingBlockSink.Verdict.bodyOnly(reason);
+            ? EbFoldingBlockSink.Verdict.park(reason, detail)
+            : EbFoldingBlockSink.Verdict.bodyOnly(reason, detail);
       } catch (CborException
           | IllegalStateException
           | IllegalArgumentException
@@ -466,6 +471,19 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
       }
     }
     return EbFoldingBlockSink.Verdict.FOLD;
+  }
+
+  /**
+   * The compact measurement attached to a phase-1 refusal: which closure entry failed, plus — when
+   * the failure is {@code BadInputsUTxO} — whether each missing input is a tombstone (bean already
+   * spent it, so this is bean's false-reject) or absent (no record on bean's chain). See {@link
+   * MissingInputStates}. Never logs a transaction body; a closure runs to thousands of entries.
+   */
+  private static String failureDetail(
+      LedgerHandle work, int index, int closureSize, ValidationException invalid) {
+    String where = "entry=" + index + "/" + closureSize;
+    String states = MissingInputStates.classify(work, invalid).render();
+    return states.isEmpty() ? where : where + " " + states;
   }
 
   private EbFoldingBlockSink.Verdict invalidVerdict(String reason) {

@@ -2626,7 +2626,10 @@ public final class FullNodeMain {
                     voteGate.validateForVote(announceSlot, ebHash, closure);
                 return verdict.decision() == EbFoldingBlockSink.Verdict.Decision.FOLD
                     ? Outcome.VALID_OUTCOME
-                    : Outcome.invalid(verdict.reason());
+                    // Carry Gate B's measurement through verbatim — the failing entry's index and
+                    // the spent-vs-never-seen classification of the missing inputs, which is what
+                    // tells a bean-side false-reject from a genuinely invalid closure.
+                    : Outcome.invalid(verdict.reason(), verdict.detail());
               }
             });
         LOG.log(
