@@ -18,11 +18,15 @@ package com.zw3rk.bean.network.protocols.leios.demo;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.HexFormat;
 import java.util.List;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /** Round-trip tests for the testnet LeiosFetch demo codec (EB-body fetch path). */
@@ -300,22 +304,85 @@ final class DemoLeiosFetchTest {
   }
 
   @Test
-  void encodesEbBodyTheTestnetWayWithFixedWord32Sizes() {
+  void encodesEbBodyTheTestnetWayWithMinimalWidthSizes() {
     // One entry { (0x01 * 32) => 5 } → encodeMapLen(1)=0xa1, encodeBytes(32)=0x5820 + 32×0x01,
-    // encodeWord32(5)=0x1a 00 00 00 05 (always 4-byte, NOT the canonical 0x05).
+    // encodeWord32(5)=0x05 — MINIMAL, one byte. cborg's encodeWord32 is `Encoding . TkWord`, which
+    // wordMP renders at 1/2/3/5 bytes by magnitude; there is no TkWord32 and no fixed-width form.
+    // This test previously asserted 0x1a 00 00 00 05 and was wrong: see the (-) regression below.
     byte[] hash = new byte[32];
     java.util.Arrays.fill(hash, (byte) 0x01);
     var block = new DemoLeiosFetch.Block(List.of(new DemoLeiosFetch.TxRef(hash, 5)));
     byte[] body = block.ebBytes();
-    byte[] expected = new byte[1 + 2 + 32 + 5];
+    byte[] expected = new byte[1 + 2 + 32 + 1];
     expected[0] = (byte) 0xa1; // map(1)
     expected[1] = 0x58; // bytes, 1-byte length follows
     expected[2] = 0x20; // length 32
     java.util.Arrays.fill(expected, 3, 35, (byte) 0x01);
-    expected[35] = 0x1a; // uint32 marker
-    expected[39] = 0x05; // fixed 4-byte big-endian size = 5
+    expected[35] = 0x05; // minimal uint: the value itself, no header
     assertArrayEquals(expected, body, "EB body must match the testnet encodeLeiosEb byte-for-byte");
-    assertEquals(32, block.computeEbHash().length); // Blake2b-256 over exactly those bytes
+    assertEquals(32, block.computeEbHash().length);
+  }
+
+  @Test
+  @DisplayName("(-) a fixed 4-byte word32 size must never come back — it forks the EB hash")
+  void ebBodyMustNotUseFixedWidthSizes() {
+    // The regression this pins cost us every forged EB: writing 0x1a + 4 bytes for a size that
+    // cborg renders in one produced an EB hash no Haskell node could reproduce, and upstream's
+    // client calls `error` on a hash mismatch, tearing down the connection. It was invisible in
+    // our own fleet because bean hashed verbatim bytes on BOTH ends and so agreed with itself.
+    var refs = List.of(new DemoLeiosFetch.TxRef(h(1), 5));
+    byte[] body = new DemoLeiosFetch.Block(refs).ebBytes();
+    assertEquals(36, body.length, "minimal encoding is 36 bytes; the fixed-width bug made it 40");
+    assertNotEquals(
+        0x1a, body[35] & 0xff, "byte 35 must be the size itself, never the uint32 header 0x1a");
+    // The exact wrong hash the fixed-width encoder produced for this input, pinned so that a
+    // reintroduction fails loudly here rather than silently on the network.
+    assertNotEquals(
+        "e6480c787fa1",
+        HexFormat.of().formatHex(new DemoLeiosFetch.Block(refs).computeEbHash()).substring(0, 12));
+  }
+
+  @Test
+  @DisplayName("(+) the EB hash follows upstream's rule: a re-encode, independent of wire bytes")
+  void ebHashIsAReEncodeNotTheBytesReceived() {
+    // hashLeiosEb = hashWith id . serialize' . encodeLeiosEb, over a LeiosEb that is a bare
+    // Vector (TxHash, BytesSize) with NO byte provenance — no Annotator, no byte span. So the
+    // hash is a function of the decoded pairs alone and the received bytes are discarded.
+    // Bean must inherit that, which means a body that arrives NON-minimally encoded still hashes
+    // to the announced value. Hashing verbatim bytes agreed with upstream only by coincidence,
+    // for as long as every sender happened to be minimal.
+    var refs = List.of(new DemoLeiosFetch.TxRef(h(7), 5));
+    var canonical = new DemoLeiosFetch.Block(refs);
+    // The same EB, carried with the OLD fixed-width bytes a legacy sender would emit.
+    byte[] legacy = new byte[40];
+    legacy[0] = (byte) 0xa1;
+    legacy[1] = 0x58;
+    legacy[2] = 0x20;
+    System.arraycopy(h(7), 0, legacy, 3, 32);
+    legacy[35] = 0x1a;
+    legacy[39] = 0x05;
+    var asReceived = new DemoLeiosFetch.Block(refs, legacy);
+    assertFalse(
+        java.util.Arrays.equals(canonical.ebBytes(), asReceived.ebBytes()), "bytes differ...");
+    assertArrayEquals(
+        canonical.computeEbHash(),
+        asReceived.computeEbHash(),
+        "...but the hash must not: it is taken over the re-encode, not the bytes received");
+  }
+
+  @Test
+  @DisplayName("(+) the encoded body length equals the announced size at every width boundary")
+  void bodyLengthAgreesWithAnnouncedSize() {
+    // announcedEbSize (upstream leiosEbBytesSize) and the wire body must agree by construction,
+    // since a peer checks the announced size BEFORE the hash. Under the fixed-width bug they
+    // disagreed for every size below 65536 — the two were computed off different width tables.
+    for (long size : new long[] {0, 23, 24, 255, 256, 65_535, 65_536, 1_000_000}) {
+      var refs = List.of(new DemoLeiosFetch.TxRef(h(2), size));
+      assertEquals(
+          DemoLeiosFetch.announcedEbSize(refs),
+          new DemoLeiosFetch.Block(refs).ebBytes().length,
+          "announced size and body length must agree for txSize=" + size);
+    }
   }
 
   @Test
@@ -340,6 +407,8 @@ final class DemoLeiosFetchTest {
       refs.add(new DemoLeiosFetch.TxRef(h(i), 100));
     }
     assertEquals(1082, DemoLeiosFetch.announcedEbSize(refs));
-    assertEquals(1172, new DemoLeiosFetch.Block(refs).ebBytes().length);
+    // ...and the wire body now AGREES, where the fixed-width encoder made it 1172. The old value
+    // was pinned here as a deliberate "distinction"; it was in fact the bug.
+    assertEquals(1082, new DemoLeiosFetch.Block(refs).ebBytes().length);
   }
 }

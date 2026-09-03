@@ -125,31 +125,48 @@ public sealed interface DemoLeiosFetch {
     }
 
     /**
-     * The EB hash the testnet addresses this block by: {@code Blake2b256(eb-map bytes)}. Computed
-     * over the <b>verbatim</b> {@link #ebBytes}, so it equals the {@code ebHash} in the {@link
-     * DemoPoint} the relay offered/served (verified live; a re-encoding does <em>not</em> match).
+     * The EB hash the testnet addresses this block by, using <b>upstream's rule</b>: {@code
+     * Blake2b256} over a MINIMAL RE-ENCODING of the decoded {@code (txHash, size)} pairs, not over
+     * the bytes as received.
+     *
+     * <p>That is what {@code hashLeiosEb = hashWith id . serialize' . encodeLeiosEb} computes, and
+     * it can only be that: upstream's {@code LeiosEb} is a bare {@code Vector (TxHash, BytesSize)}
+     * with no byte provenance — no {@code Annotator}, no byte span — so the received bytes are
+     * discarded at decode and the hash is a function of the pairs alone.
+     *
+     * <p>Hashing {@link #ebBytes} verbatim agreed with this only by coincidence, for as long as
+     * every sender happened to be minimal. Re-encoding makes us agree by CONSTRUCTION, and it
+     * inherits upstream's tolerance: a body that arrives non-minimally encoded but whose re-encode
+     * matches the announced hash is accepted, where hashing verbatim rejected it.
      */
     public byte[] computeEbHash() {
-      return Blake2b.hash256(ebBytes);
+      return Blake2b.hash256(encodeEbBody(references));
     }
   }
 
   /**
-   * Encode an EB body the way the testnet's {@code encodeLeiosEb} does — a definite CBOR map {@code
-   * encodeMapLen N <> (encodeBytes txHash <> encodeWord32 size)*} in reference order, where {@code
-   * encodeWord32} is the <b>fixed 4-byte</b> form (cborg, non-canonical). Used to reconstruct
-   * {@code ebBytes} for a {@link Block} built from references; a decoded block keeps the verbatim
-   * wire bytes.
+   * Encode an EB body exactly as the testnet's {@code encodeLeiosEb} does — a definite CBOR map
+   * {@code encodeMapLen N <> (encodeBytes txHash <> encodeWord32 size)*} in reference order.
+   *
+   * <p><b>The size is MINIMAL-width, not a fixed four bytes.</b> This encoder previously wrote
+   * {@code 0x1a} plus four big-endian bytes for every size, on the belief that cborg's {@code
+   * encodeWord32} was a non-canonical fixed-width form. It is not: {@code encodeWord32 = Encoding .
+   * TkWord . fromIntegral} routes through {@code wordMP}, which emits 1/2/3/5 bytes by magnitude
+   * (cborg 0.2.10.0, the version in the deployed build plan). Upstream agrees with itself on this —
+   * its {@code cborIntBytesSize} table is 1/2/3/5 and {@code TkWord32} does not exist.
+   *
+   * <p>The fixed-width form produced a DIFFERENT EB hash from upstream for every transaction below
+   * 65536 bytes, i.e. every real transaction. Because bean hashed verbatim wire bytes on both ends,
+   * bean-to-bean round trips matched their own wrong hash and the divergence was invisible inside
+   * our own fleet; only a Haskell peer fetching a bean-forged EB would see it, and it reacts by
+   * calling {@code error} on the hash check, tearing down that peer's fetch client and connection.
    */
   static byte[] encodeEbBody(List<TxRef> references) {
     CborWriter w = new CborWriter();
     w.writeMapHeader(references.size());
     for (TxRef r : references) {
       w.writeBytes(r.txHash());
-      long sz = r.txSize();
-      // encodeWord32: 0x1a + 4 big-endian bytes (always 4-byte, even for small values).
-      w.writeEncoded(
-          new byte[] {0x1a, (byte) (sz >>> 24), (byte) (sz >>> 16), (byte) (sz >>> 8), (byte) sz});
+      w.writeUInt(r.txSize()); // minimal width, matching cborg's wordMP
     }
     return w.toByteArray();
   }
