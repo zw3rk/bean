@@ -1,0 +1,121 @@
+{
+  "id": "GOV-61",
+  "title": "At PV9 a delegation to an unregistered DRep is legal, and re-delegation leaves the old reverse edge behind",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11],
+    "note": "Dijkstra reuses Conway's DELEG rule verbatim (Dijkstra/Era.hs:246), so the PV>=10 behaviour carries over."
+  },
+  "behaviour": {
+    "twoGatesWithDifferentPredicates": {
+      "gateA": {
+        "what": "checkDRepRegistered, inside checkStakeDelegateeRegistered",
+        "predicate": "`unless (hardforkConwayBootstrapPhase (pp ^. ppProtocolVersionL))` — i.e. skipped when pvMajor == 9 EXACTLY",
+        "failure": "DelegateeDRepNotRegisteredDELEG (Credential DRepRole)",
+        "exemptions": "DRepAlwaysAbstain and DRepAlwaysNoConfidence are always accepted, at every PV",
+        "note": "the stake-pool half of the same check, DelegateeStakePoolNotRegisteredDELEG, is NOT version-gated",
+        "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Deleg.hs:218-234"
+      },
+      "gateB": {
+        "what": "preserveIncorrectDelegation, passed into processDelegationInternal",
+        "predicate": "`pvMajor pv < natVersion @10` — NOT the `== 9` bootstrap predicate",
+        "effect": "when set (or when the account is new), `delegVote` only INSERTS the new reverse edge into `drepDelegs` and never removes the previous DRep's — the #4772 bug. From PV10 the `otherwise` branch runs `unDelegReDelegDRep stakeCred accountState (Just dRep)`, which deletes the old edge first.",
+        "exemption": "re-delegation to a PREDEFINED DRep was handled correctly even at PV9: `dRepToCred` returns Nothing for the predefined constructors, so control falls to the correct branch regardless of the flag",
+        "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Deleg.hs:290-304 (call sites) and :350-379 (delegVote); unDelegReDelegDRep at eras/conway/impl/src/Cardano/Ledger/Conway/State/VState.hs:120-143"
+      }
+    },
+    "whyTwoPredicatesMatter": "Inside Conway the two are observationally identical (only major 9 is below 10). They are still different predicates, and an implementation that unifies them has no way to express the distinction if a PV below 9 is ever replayed."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/DelegSpec.hs:273-297 (\"Delegate vote of registered stake credentials to unregistered drep\") — `ifBootstrap` at :297 selects between the bootstrap branch (:280-292, the delegation SUCCEEDS, then a hard fork to PV10 is enacted and `expectNotDelegatedVote cred` asserts the clean-up of GOV-60) and the post-bootstrap branch (:294-296, `submitFailingTx tx [injectFailure $ DelegateeDRepNotRegisteredDELEG drepCred]`). And DelegSpec.hs:311-347 (\"Redelegate vote\"): after re-delegating from drepCred to drepCred2 it asserts `expecteReverseDRepDelegation cred drepCred2 True` and then `ifBootstrap (expecteReverseDRepDelegation cred drepCred True) (expecteReverseDRepDelegation cred drepCred False)` — the old reverse edge SURVIVES at PV9 and is REMOVED from PV10. DelegSpec.hs:349-377 (\"Redelegate vote to a predefined DRep\") asserts `expecteReverseDRepDelegation cred drepCred False` in BOTH phases.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Redelegate vote\"'",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "pv9-delegvote-to-a-never-registered-drep-is-accepted",
+      "given": {
+        "protocolVersion": 9,
+        "certificate": "DelegVote cred (DRepCredential d)",
+        "state": "d has never appeared in vsDReps"
+      },
+      "expect": {
+        "transactionValid": true,
+        "accountAfter": "cred's dRepDelegationAccountStateL == Just (DRepCredential d)",
+        "drepDelegs": "no entry is created — d is not in the map, and `Map.adjust` is a no-op"
+      },
+      "discriminates": "An implementation that enforces DRep registration uniformly REJECTS a transaction the chain accepted, which is a block-validity divergence on historical PV9 blocks. Note the recorded forward delegation is what HARDFORK later has to clear (GOV-60)."
+    },
+    {
+      "name": "pv10-the-same-certificate-fails",
+      "given": {
+        "protocolVersion": 10,
+        "certificate": "DelegVote cred (DRepCredential d)",
+        "state": "d has never appeared in vsDReps"
+      },
+      "expect": { "error": "DelegateeDRepNotRegisteredDELEG", "errorPayload": "d" },
+      "discriminates": "The paired half of the gate. Byte-identical certificate, opposite verdict, and the gate is `== 9` exactly."
+    },
+    {
+      "name": "predefined-drep-targets-are-never-gated",
+      "given": {
+        "protocolVersions": [9, 10, 11],
+        "certificates": ["DelegVote cred DRepAlwaysAbstain", "DelegVote cred DRepAlwaysNoConfidence"]
+      },
+      "expect": { "transactionValid": true, "atEveryProtocolVersion": true },
+      "discriminates": "`checkDRepRegistered` matches the two predefined constructors before any map lookup. An implementation that looks every delegatee up in `vsDReps` rejects delegation to AlwaysAbstain at PV10 — which would break the most common delegation on mainnet."
+    },
+    {
+      "name": "pv9-redelegation-leaves-the-old-reverse-edge-in-place",
+      "given": {
+        "protocolVersion": 9,
+        "sequence": [
+          "DelegVote B (DRepCredential d1) — d1 registered",
+          "then DelegVote B (DRepCredential d2) — d2 registered"
+        ]
+      },
+      "expect": {
+        "B.dRepDelegationAccountStateL": "Just (DRepCredential d2)",
+        "drepDelegs d1": "{B}  — the stale edge SURVIVES",
+        "drepDelegs d2": "{B}"
+      },
+      "discriminates": "B appears in TWO DReps' delegator sets at once. This is the #4772 bug and it is consensus state: it decides which accounts a later `UnRegDRep d1` clears (GOV-39), and it is exactly what HARDFORK's reset-then-rebuild repairs at the 9->10 boundary (GOV-60). An implementation that cleans up uniformly has a smaller `drepDelegs` than the chain's for the whole bootstrap era."
+    },
+    {
+      "name": "pv10-redelegation-removes-the-old-reverse-edge",
+      "given": {
+        "protocolVersion": 10,
+        "sequence": [
+          "DelegVote B (DRepCredential d1) — d1 registered",
+          "then DelegVote B (DRepCredential d2) — d2 registered"
+        ]
+      },
+      "expect": {
+        "B.dRepDelegationAccountStateL": "Just (DRepCredential d2)",
+        "drepDelegs d1": "{}  — removed first by unDelegReDelegDRep",
+        "drepDelegs d2": "{B}"
+      },
+      "discriminates": "The paired half. The only difference from the previous case is `preserveIncorrectDelegation`, and the gate for it is `pvMajor pv < 10`, NOT the `== 9` bootstrap predicate used by the registration check — an implementation that writes this second gate as `== 9` is observationally correct inside Conway and structurally wrong."
+    },
+    {
+      "name": "pv9-redelegation-to-a-predefined-drep-is-clean-even-in-bootstrap",
+      "given": {
+        "protocolVersion": 9,
+        "sequence": [
+          "DelegVote B (DRepCredential d1) — d1 registered",
+          "then DelegVote B DRepAlwaysAbstain"
+        ]
+      },
+      "expect": {
+        "B.dRepDelegationAccountStateL": "Just DRepAlwaysAbstain",
+        "drepDelegs d1": "{}  — removed, even at PV9"
+      },
+      "discriminates": "The exception inside the bug. `dRepToCred` returns Nothing for the predefined constructors, so the `preserveIncorrectDelegation` branch is never reached and the cleanup runs. An implementation that applies the buggy path to ALL PV9 re-delegations leaves B in `drepDelegs d1`, and a later `UnRegDRep d1` then clears B's delegation away from AlwaysAbstain — moving stake out of the abstaining pool and changing every DRep denominator (GOV-06)."
+    }
+  ],
+  "status": "VERIFIED"
+}

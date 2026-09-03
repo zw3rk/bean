@@ -1,0 +1,81 @@
+{
+  "id": "CBOR-63",
+  "title": "TxWits field indices — the encoder order is 0,2,1,3,6,7,4,5 and there is no key 8 for PlutusV4",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "note": "Shelley..Mary have only keys 0,1,2. Alonzo onwards have 0..7."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/{shelley,alonzo,babbage,conway,dijkstra}/impl/golden/tx.cbor — the witness set is the second element of each committed example transaction",
+    "command": "python3 conformance/tools/cbor_inspect.py ../cardano-ledger/eras/conway/impl/golden/tx.cbor --depth 2",
+    "verifiedAt": "2026-09-03",
+    "note": "Key sequences are read in wire order by the structural inspector, which preserves map key order. Each example transaction sets every field its era supports, so the observed sequence is the encoder's full program order, not an accident of which fields happen to be present."
+  },
+  "cases": [
+    {
+      "name": "conway-witness-set-key-order",
+      "given": {
+        "file": "cardano-ledger/eras/conway/impl/golden/tx.cbor",
+        "byteSpan": { "offset": 5911, "length": 858 }
+      },
+      "expect": {
+        "head": "a8",
+        "shape": "definite map(8)",
+        "keyOrder": [0, 2, 1, 3, 6, 7, 4, 5],
+        "keyMeaning": {
+          "0": "vkey witnesses",
+          "1": "native scripts",
+          "2": "bootstrap witnesses",
+          "3": "PlutusV1 scripts",
+          "4": "plutus data (TxDats)",
+          "5": "redeemers",
+          "6": "PlutusV2 scripts",
+          "7": "PlutusV3 scripts"
+        },
+        "keyOffsets": { "0": 5912, "2": 6119, "1": 6290, "3": 6577, "6": 6591, "7": 6605, "4": 6619, "5": 6635 }
+      },
+      "discriminates": "Bootstrap witnesses (key 2) are emitted BEFORE native scripts (key 1), and the three Plutus language keys 3,6,7 are emitted before the data (4) and redeemers (5). Iterating a TreeMap<Integer,…> gives 0,1,2,3,4,5,6,7 — semantically identical, byte-different, and the witness set is inside the block body hash. This is the witness-set analogue of CBOR-06."
+    },
+    {
+      "name": "the-order-is-stable-across-eras-with-fields-simply-absent",
+      "given": {
+        "files": [
+          { "era": "shelley", "byteSpan": { "offset": 945, "length": 545 }, "head": "a3" },
+          { "era": "alonzo", "byteSpan": { "offset": 1353, "length": 767 }, "head": "a6" },
+          { "era": "babbage", "byteSpan": { "offset": 2037, "length": 778 }, "head": "a7" },
+          { "era": "conway", "byteSpan": { "offset": 5911, "length": 858 }, "head": "a8" },
+          { "era": "dijkstra", "byteSpan": { "offset": 14066, "length": 880 }, "head": "a8" }
+        ]
+      },
+      "expect": {
+        "shelley": [0, 1, 2],
+        "alonzo": [0, 2, 1, 3, 4, 5],
+        "babbage": [0, 2, 1, 3, 6, 4, 5],
+        "conway": [0, 2, 1, 3, 6, 7, 4, 5],
+        "dijkstra": [0, 2, 1, 3, 6, 7, 4, 5]
+      },
+      "discriminates": "Shelley's own order is ascending (0,1,2) because its encoder program happens to list them that way; from Alonzo the order is 0,2,1,… An implementation that infers 'the order is whatever Shelley did' or 'the order is ascending' passes Shelley and fails every later era. Babbage's [0,2,1,3,6,4,5] pins that key 6 (PlutusV2) slots between 3 and 4, not after 5."
+    },
+    {
+      "name": "no-key-8-for-plutusv4",
+      "given": {
+        "file": "cardano-ledger/eras/dijkstra/impl/golden/tx.cbor",
+        "era": "dijkstra",
+        "protocolVersion": 12,
+        "note": "The Dijkstra example transaction sets every supported field, and PlutusV4 exists in Dijkstra."
+      },
+      "expect": {
+        "witnessSetKeys": [0, 2, 1, 3, 6, 7, 4, 5],
+        "maxKey": 7,
+        "plutusV4WitnessKey": null,
+        "plutusV4ArrivesVia": "reference scripts and auxiliary-data key 5 only"
+      },
+      "discriminates": "The obvious extrapolation — PlutusV1=3, V2=6, V3=7, so V4=8 — is wrong: there is no key 8 anywhere. An implementation that emits one accepts and produces witness sets the Haskell node rejects with an unknown-field error; the Dijkstra golden proves the highest key is still 7 in the era where PlutusV4 exists."
+    }
+  ],
+  "status": "VERIFIED"
+}

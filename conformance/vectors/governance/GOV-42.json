@@ -1,0 +1,84 @@
+{
+  "id": "GOV-42",
+  "title": "Voting refreshes the DRep's expiry for every DRep that voted in the transaction",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11],
+    "note": "At PV>=11 the same work is done from LEDGER rather than CERTS (GOV-43); the computation and its position relative to certificates are unchanged."
+  },
+  "formula": {
+    "definition": "updateVotingDRepExpiries walks the transaction's VotingProcedures and, for every `DRepVoter cred`, sets `drepExpiry := computeDRepExpiry drepActivity currentEpoch numDormantEpochs` via `Map.adjust`",
+    "voterFilter": "`StakePoolVoter` and `CommitteeVoter` entries are ignored entirely",
+    "adjustNotInsert": "`Map.adjust` — a credential absent from `vsDReps` is silently skipped, no entry is created",
+    "ordering": "composed AFTER updateDormantDRepExpiries in the `&` pipeline, so it reads the already-reset counter when the same transaction also carries proposals",
+    "mutualExclusion": "the two can never both matter: for numDormantEpochs to be non-zero, every proposal must satisfy `gasExpiresAfter < currentEpoch`, and `checkVotesAreNotForExpiredActions` rejects votes on exactly those — so whenever a vote is legal, numDormantEpochs is 0",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Certs.hs:287-301"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/EpochSpec.hs:241-338 (\"expiry updates are correct for a mixture of cases\", `disableInConformanceIt` against formal-ledger-specifications#926 — the Haskell behaviour is the chain's). At :316 it runs `submitYesVote_ (DRepVoter drep2) gai` with `drepActivity = 4` and `numDormantEpochs = 0`, and immediately afterwards asserts `expectDRepExpiry drep2 (offDRepActivity 10)` while `expectDRepExpiry drep1` is UNCHANGED at `offDRepActivity 6` — drep1 did not vote.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"expiry updates are correct for a mixture of cases\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The `only-the-voting-drep-is-refreshed` case is the cited assertion pair. The remaining cases are derived from the function body, which was read in full."
+  },
+  "cases": [
+    {
+      "name": "voting-sets-the-expiry-to-current-plus-activity",
+      "given": {
+        "ppDRepActivity": 4,
+        "currentEpoch": 8,
+        "numDormantEpochs": 0,
+        "transaction": "one VotingProcedure from DRepVoter d on any action"
+      },
+      "expect": { "drepExpiryOfD": 12, "arithmetic": "(8 + 4) - 0 = 12" },
+      "discriminates": "The refresh uses the SUBTRACTING form at every protocol version, unlike registration (GOV-40). An implementation that reuses the registration path here gets the same answer only while numDormantEpochs is 0 — which, per the mutual-exclusion argument, is always. The value of this case is therefore the constant itself: an implementation that refreshes only on `UpdateDRep` certificates leaves d at its old expiry and lets an active, voting DRep fall out of the electorate."
+    },
+    {
+      "name": "only-the-voting-drep-is-refreshed",
+      "given": {
+        "ppDRepActivity": 4,
+        "numDormantEpochs": 0,
+        "dreps": ["drep1 with stored expiry E1", "drep2 with stored expiry E2"],
+        "transaction": "one VotingProcedure from DRepVoter drep2"
+      },
+      "expect": {
+        "drep2": "expiry := currentEpoch + 4",
+        "drep1": "expiry unchanged at E1"
+      },
+      "discriminates": "The fold is over the transaction's voters, not over the DRep map. An implementation that refreshes every registered DRep whenever any vote is cast keeps the whole electorate alive indefinitely — the DRep denominator then never shrinks and every threshold becomes harder to reach."
+    },
+    {
+      "name": "non-drep-voters-do-not-refresh-anything",
+      "given": {
+        "ppDRepActivity": 4,
+        "transaction": "VotingProcedures containing only `StakePoolVoter kh` and `CommitteeVoter hot` entries",
+        "note": "`kh` and `hot` are, coincidentally, also used as DRep credentials elsewhere in the state."
+      },
+      "expect": { "vsDReps": "entirely unchanged" },
+      "discriminates": "The `case voter of DRepVoter cred -> ...` match has no other branch. An implementation that keys the refresh on the raw credential inside the `Voter` — losing the constructor — refreshes a DRep whose credential happens to coincide with a pool or hot-key credential."
+    },
+    {
+      "name": "appearing-in-a-transaction-as-a-delegatee-does-not-refresh",
+      "given": {
+        "ppDRepActivity": 4,
+        "transaction": "a `DelegVote` certificate delegating a stake credential to `DRepCredential d`; no VotingProcedure from d",
+        "storedExpiryOfD": "E"
+      },
+      "expect": { "drepExpiryOfD": "E, unchanged" },
+      "discriminates": "Only a cast VOTE counts as activity. An implementation that refreshes on any appearance of the DRep in the transaction — a natural reading of 'DRep activity' — keeps a DRep alive purely because others delegate to it, which is exactly the inactivity the parameter exists to punish."
+    },
+    {
+      "name": "adjust-not-insert-for-an-unknown-credential",
+      "given": {
+        "transaction": "a VotingProcedure from `DRepVoter cred` where cred is not a key of vsDReps",
+        "note": "In practice `VotersDoNotExist` (Rules/Gov.hs:604) rejects such a transaction before it matters, but CERTS runs before GOV."
+      },
+      "expect": { "vsDReps": "unchanged — no entry created", "transactionOutcome": "rejected by GOV with VotersDoNotExist" },
+      "discriminates": "`Map.adjust` is a no-op on a missing key. An implementation using an upsert creates a phantom DRep entry with no deposit and no delegators, which then enters the DRep denominator (GOV-05) if the transaction is somehow accepted, and breaks the deposits pot."
+    }
+  ],
+  "status": "VERIFIED"
+}

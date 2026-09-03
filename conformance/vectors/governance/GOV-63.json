@@ -1,0 +1,100 @@
+{
+  "id": "GOV-63",
+  "title": "A vote by a body that is not allowed to vote on that action is a **transaction** failure, not an ignored vote",
+  "domain": "governance",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "formula": {
+    "definition": "checkVotersAreValid currentEpoch committeeState votes = checkDisallowedVotes votes DisallowedVoters $ \\gas -> \\case { CommitteeVoter{} -> isCommitteeVotingAllowed currentEpoch committeeState (gasAction gas); DRepVoter{} -> isDRepVotingAllowed (gasAction gas); StakePoolVoter{} -> isStakePoolVotingAllowed (gasAction gas) }",
+    "isVotingAllowed": "VotingThreshold{} -> True; NoVotingThreshold -> True; NoVotingAllowed -> False. Only `NoVotingAllowed` is disallowed — InfoAction, which yields NoVotingThreshold for all three bodies (GOV-12), is legal to vote on.",
+    "forbiddenCombinations": {
+      "CommitteeVoter": ["NoConfidence", "UpdateCommittee"],
+      "StakePoolVoter": ["NewConstitution", "TreasuryWithdrawals", "a ParameterChange touching NO SecurityGroup field (GOV-14)"],
+      "DRepVoter": "none — votingDRepThresholdInternal never returns NoVotingAllowed"
+    },
+    "committeeAnswerIsStateIndependent": "isCommitteeVotingAllowed deliberately passes `committee = SNothing` and `def` PParams (Governance/Internal.hs:414-424), so the answer does NOT depend on committee size, membership or committeeMinSize",
+    "failure": "DisallowedVoters (NonEmpty (Voter, GovActionId)) — ConwayGovPredFailure tag 5",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:364-376, run at :608"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovSpec.hs:809-822 (\"committee member can not vote on UpdateCommittee action\"), :823-830 (\"committee member can not vote on NoConfidence action\"), :831-834 (\"committee member mixed with other voters can not vote on UpdateCommittee action\") — all `whenPostBootstrap`.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"can not vote on\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The three committee cases are the cited ImpTests. The SPO cases are derived from `isStakePoolVotingAllowed` composed with `votingStakePoolThresholdInternal`, both of which were read in full; no ImpTest asserts a `DisallowedVoters` failure for a StakePoolVoter. The InfoAction case is derived from `isVotingAllowed`'s NoVotingThreshold -> True branch and is corroborated by GovSpec.hs:1310 (\"Info action\"), which votes on an InfoAction with all three bodies successfully."
+  },
+  "cases": [
+    {
+      "name": "committee-voting-on-UpdateCommittee-is-invalid",
+      "given": {
+        "protocolVersion": 10,
+        "transaction": "one VotingProcedure from `CommitteeVoter hot` on an in-flight UpdateCommittee proposal gaid"
+      },
+      "expect": { "error": "DisallowedVoters", "errorPayload": "[(CommitteeVoter hot, gaid)]" },
+      "discriminates": "The most likely mistake, and it is precisely the interaction with GOV-12: the committee AUTO-ACCEPTS UpdateCommittee at ratification time, which invites the reading 'the committee's opinion doesn't matter here, so drop the vote'. It never reaches ratification — the whole transaction is invalid, which is block validity."
+    },
+    {
+      "name": "committee-voting-on-NoConfidence-is-invalid",
+      "given": {
+        "protocolVersion": 10,
+        "transaction": "one VotingProcedure from `CommitteeVoter hot` on an in-flight NoConfidence proposal gaid"
+      },
+      "expect": { "error": "DisallowedVoters", "errorPayload": "[(CommitteeVoter hot, gaid)]" },
+      "discriminates": "The companion; together these are the only two forbidden committee combinations. The ImpTest at GovSpec.hs:831 additionally mixes a legal DRep vote into the same transaction and still expects the failure — the check is per-vote and one bad vote invalidates the transaction."
+    },
+    {
+      "name": "spo-voting-on-TreasuryWithdrawals-is-invalid",
+      "given": {
+        "protocolVersion": 10,
+        "transaction": "one VotingProcedure from `StakePoolVoter kh` on an in-flight TreasuryWithdrawals proposal gaid"
+      },
+      "expect": { "error": "DisallowedVoters", "errorPayload": "[(StakePoolVoter kh, gaid)]" },
+      "discriminates": "Symmetric to the committee cases: the SPO body auto-accepts treasury withdrawals, and an SPO nonetheless may not vote. An implementation that only guards the committee side accepts this transaction.",
+      "derivation": "DERIVED from Governance/Internal.hs:408 (`TreasuryWithdrawals {} -> NoVotingAllowed`) composed with isVotingAllowed. No ImpTest asserts it."
+    },
+    {
+      "name": "spo-voting-on-a-non-security-ParameterChange-is-invalid-but-on-a-security-one-is-fine",
+      "given": {
+        "protocolVersion": 10,
+        "proposalA": "ParameterChange touching only `drepDeposit`  (no SecurityGroup field)",
+        "proposalB": "ParameterChange touching `txFeePerByte`     (a SecurityGroup field)",
+        "transactionA": "one VotingProcedure from `StakePoolVoter kh` on proposalA",
+        "transactionB": "one VotingProcedure from `StakePoolVoter kh` on proposalB"
+      },
+      "expect": {
+        "transactionA": { "error": "DisallowedVoters", "errorPayload": "[(StakePoolVoter kh, gaidA)]" },
+        "transactionB": { "transactionValid": true }
+      },
+      "discriminates": "The sharpest pair here: whether an SPO may vote at all depends on which PROTOCOL PARAMETER the proposal touches. An implementation with an approximate SecurityGroup table (GOV-14) therefore gets BLOCK VALIDITY wrong, not just the tally — it accepts a transaction the chain rejects, or rejects a legitimate SPO vote on a fee change.",
+      "derivation": "DERIVED from Governance/Internal.hs:387-394 and :410 composed with isVotingAllowed. No ImpTest asserts the DisallowedVoters half."
+    },
+    {
+      "name": "committee-voting-on-InfoAction-is-legal",
+      "given": {
+        "protocolVersion": 10,
+        "transaction": "VotingProcedures from a CommitteeVoter, a DRepVoter and a StakePoolVoter, all on an in-flight InfoAction"
+      },
+      "expect": { "transactionValid": true },
+      "discriminates": "`NoVotingThreshold` maps to ALLOWED, `NoVotingAllowed` to forbidden — two constructors whose names read the opposite way round. An implementation that collapses the tri-state (GOV-10) and treats 'no threshold' as 'may not vote' rejects every InfoAction ballot, which is the one thing InfoAction exists for."
+    },
+    {
+      "name": "the-committee-answer-does-not-depend-on-committee-state",
+      "given": {
+        "protocolVersion": 10,
+        "scenarios": [
+          "no committee at all (ensCommittee == SNothing)",
+          "an elected committee of 5 with committeeMinSize 0",
+          "an elected committee of 1 with committeeMinSize 9"
+        ],
+        "transaction": "one VotingProcedure from `CommitteeVoter hot` on an UpdateCommittee proposal"
+      },
+      "expect": { "everyScenario": { "error": "DisallowedVoters" } },
+      "discriminates": "`isCommitteeVotingAllowed` hard-codes `committee = SNothing` and `def` PParams, so the answer is a pure function of the action type. An implementation that reuses `votingCommitteeThreshold` (which DOES consult committee and PParams) gets `NoVotingThreshold` in the third scenario — a different constructor, which `isVotingAllowed` maps to True — and accepts a transaction the chain rejects."
+    }
+  ],
+  "status": "VERIFIED"
+}

@@ -6,7 +6,8 @@ Scope: `cardano-ledger/eras/*/impl/src/**` and `cardano-ledger/libs/cardano-ledg
 
 ### FEE-01: Shelley-MA `scaledMinDeposit` derives `coinsPerUTxOWord` at runtime, not from a protocol parameter
 - **Severity**: CONSENSUS-CRITICAL
-- **Applies to**: Allegra, Mary (pre-Alonzo)
+- **Verified**: CORRECTED by review 2026-09-03 — Mary only, not Allegra; nine exact goldens exist at `Mary/Golden.hs:83-215`; the vector now discriminates floor from round
+- **Applies to**: **Mary only.** Allegra's `getMinCoinTxOut pp _txOut = pp ^. ppMinUTxOValueL` is the flat Shelley rule (`cardano-ledger/eras/allegra/impl/src/Cardano/Ledger/Allegra/TxOut.hs:31`); only Mary wires `scaledMinDeposit` (`cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/TxOut.hs:33`). Allegra has no multi-asset `Value`, so the scaling formula cannot apply there at all.
 - **Behaviour**: `scaledMinDeposit v (Coin mv)`: if `isAdaOnly v`, result is exactly `Coin mv` (the raw `minUTxOValue` param). Otherwise `Coin $ max mv (coinsPerUTxOWord * (utxoEntrySizeWithoutVal + size v))` where `utxoEntrySizeWithoutVal = 6 + 14 + 7 = 27` and `coinsPerUTxOWord = quot mv (utxoEntrySizeWithoutVal + coinSize)` with `coinSize = 0`, i.e. `coinsPerUTxOWord = quot mv 27` — **integer division, rounds down**, recomputed from `minUTxOValue` on every call, not a stored/separate protocol parameter.
 - **Naive-implementation trap**: Treating `minUTxOValue` as a flat per-output minimum (as in pure Shelley) instead of re-deriving a per-word price via floor division by 27 and then rescaling by `(27 + size v)`.
 - **Evidence**: `cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/TxOut.hs:53-76`

@@ -70,6 +70,25 @@ Protocol-version gates used to live in `Cardano.Ledger.HardForks`. That module
 is gone; the predicates now live in each era's `Era.hs`. Anything citing
 `HardForks.hs` is either historical or stale — treat it as suspect.
 
+## Review verdicts
+
+Every finding carries a `**Verified**` bullet recording what a second agent found
+when it read the claim back against the Haskell source.
+
+| Verdict | Meaning |
+|---|---|
+| `CONFIRMED` | The claim holds. A sharpened `file:line` citation does not change this — the claim was right. |
+| `CORRECTED` | The claim was wrong in substance and has been rewritten. |
+| `REFUTED` | The claim is false. The finding keeps its ID with severity `REFUTED` so it is not rediscovered as new. |
+| `UNVERIFIABLE` | Could not be settled from the sources at hand. The finding says what evidence would settle it. |
+| `NEW` | Added during review, from a gap the first pass missed. |
+| *(absent)* | Not yet reviewed. Do not build a vector on it. |
+
+A review is evidence, not authority. Where applying one has turned up a bad
+citation, an unreproducible value, or a grade that does not match the code, the
+catalogue records what was actually verified and says so on the finding —
+`SCR-56` is graded against its review for exactly that reason.
+
 ## Ground truth
 
 Expected values are only worth what their provenance is worth. `VECTORS.md`

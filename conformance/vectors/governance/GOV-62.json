@@ -1,0 +1,108 @@
+{
+  "id": "GOV-62",
+  "title": "Post-bootstrap, a withdrawal to a key-hash account not delegated to any DRep is rejected — and only in Conway",
+  "domain": "governance",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway"],
+    "protocolVersions": [10, 11],
+    "note": "Skipped during bootstrap (PV9). REMOVED in Dijkstra by CIP-181: `Dijkstra/Rules/Ledger.hs:534` maps the constructor to `error \"Impossible: WdrlNotDelegatedToDRep has been removed in Dijkstra\"`, and no Dijkstra rule calls `validateWithdrawalsDelegated`. The ledger's own test spells the window out as `not (hardforkConwayBootstrapPhase pv) && pvMajor pv < natVersion @12` (LedgerSpec.hs:92)."
+  },
+  "formula": {
+    "definition": "validateWithdrawalsDelegated accounts tx: collect the key hashes of every withdrawal address (`credKeyHash` — SCRIPT credentials are filtered out here and are exempt); a key hash offends if `lookupAccountState (KeyHashObj kh) accounts` is Nothing OR the account's `dRepDelegationAccountStateL` is Nothing; report the whole offending list as `ConwayWdrlNotDelegatedToDRep (NonEmpty (KeyHash Staking))`",
+    "gate": "`unless (hardforkConwayBootstrapPhase (pp ^. ppProtocolVersionL))` in the LEDGER transition",
+    "certStateUsed": "the PRE-CERTS CertState (Ledger.hs:387, bound from the incoming LedgerState before `certState'` at :398 and `certStateAfterCERTS` at :410). The comment at :392-394 says why: \"we need to make sure we are using the certState before certificates are applied, because otherwise it would not be possible to unregister an account address and withdraw all funds from it in the same transaction\".",
+    "satisfiedBy": "delegation to DRepAlwaysAbstain and DRepAlwaysNoConfidence count — the field only has to be non-Nothing",
+    "failureTag": "ConwayLedgerPredFailure tag 4",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs:389-396 and :489-504"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/LedgerSpec.hs:79-106 (\"Withdraw from delegated and non-delegated staking key\") — computes `drepCheckActive = not (hardforkConwayBootstrapPhase pv) && pvMajor pv < natVersion @12` and either `submitFailingTx tx [injectFailure $ ConwayWdrlNotDelegatedToDRep [kh]]` or `submitTx_ tx`; :107-131 (\"Withdraw from a key delegated to an unregistered DRep\") — the DRep is unregistered first, which clears the account's delegation, and the same PV-gated assertion follows; :155-183 (\"Withdraw from a key delegated to an expired DRep\") — an EXPIRED DRep still satisfies the check; :207-223 (\"Withdraw from delegated and non-delegated staking script\") — script credentials are exempt; :134-154 (\"Withdraw and unregister staking credential in the same transaction\", `disableInConformanceIt` against formal-ledger-specifications#923) — the pre-CERTS state is what makes this legal. Also cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/CertsSpec.hs:47-52 and :74-79 as one of the postBootstrapFailures.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Withdraw from\"'",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "pv10-undelegated-key-hash-account-cannot-withdraw",
+      "given": {
+        "protocolVersion": 10,
+        "state": "registered key-hash account A (credential KeyHashObj kh) with a non-zero balance and NO DRep delegation",
+        "transaction": "withdraws the full balance of A"
+      },
+      "expect": { "error": "ConwayWdrlNotDelegatedToDRep", "errorPayload": "[kh]" },
+      "discriminates": "The baseline. An implementation missing this check accepts a transaction the chain rejects, for the whole PV10-11 window."
+    },
+    {
+      "name": "pv9-the-same-transaction-is-accepted",
+      "given": {
+        "protocolVersion": 9,
+        "state": "as above",
+        "transaction": "withdraws the full balance of A"
+      },
+      "expect": { "transactionValid": true },
+      "discriminates": "The bootstrap side of the gate. An implementation applying the check uniformly rejects historical PV9 mainnet blocks."
+    },
+    {
+      "name": "delegating-to-alwaysabstain-satisfies-the-check",
+      "given": {
+        "protocolVersion": 10,
+        "state": "account A delegated to DRepAlwaysAbstain",
+        "transaction": "withdraws the full balance of A"
+      },
+      "expect": { "transactionValid": true },
+      "discriminates": "The predicate is `isNothing (accountState ^. dRepDelegationAccountStateL)` — it never inspects WHICH DRep, only whether there is one. An implementation that requires a registered credential DRep rejects the most common mainnet delegation. LedgerSpec.hs:155-183 makes the stronger point with an EXPIRED DRep, which also passes."
+    },
+    {
+      "name": "script-credentials-are-exempt",
+      "given": {
+        "protocolVersion": 10,
+        "state": "registered SCRIPT-credential account S (ScriptHashObj sh) with a balance and no DRep delegation",
+        "transaction": "withdraws the full balance of S"
+      },
+      "expect": { "transactionValid": true },
+      "discriminates": "`credKeyHash` filters the list to key hashes before the check runs, so a script credential can never appear in the failure. An implementation that checks every withdrawal credential blocks every script-controlled staking withdrawal from PV10."
+    },
+    {
+      "name": "the-check-reads-the-PRE-certificate-state",
+      "given": {
+        "protocolVersion": 10,
+        "state": "account A delegated to a DRep, with a non-zero balance",
+        "transaction": "withdraws the FULL balance of A and also contains `UnRegDepositTxCert A` in the same transaction"
+      },
+      "expect": {
+        "transactionValid": true,
+        "afterwards": "A is unregistered and its balance is gone"
+      },
+      "discriminates": "The decisive case, and the reason the source comment exists. An implementation evaluating against the post-CERTS CertState finds A already deregistered, `lookupAccountState` returns Nothing, and it rejects with `ConwayWdrlNotDelegatedToDRep` — breaking the standard 'drain and close' transaction. Note the withdrawal-drain check itself (GOV-43) also runs before certificates, from a different rule, so an implementation that gets the ordering wrong fails both."
+    },
+    {
+      "name": "unregistering-the-DRep-first-brings-the-failure-back",
+      "given": {
+        "protocolVersion": 10,
+        "sequence": [
+          "account A delegates to registered DRep d",
+          "a later transaction contains `UnRegDRepTxCert d`, which clears the delegation on every account in d's drepDelegs (GOV-39)",
+          "a third transaction withdraws A's full balance"
+        ]
+      },
+      "expect": { "error": "ConwayWdrlNotDelegatedToDRep", "errorPayload": "[kh of A]" },
+      "discriminates": "Ties this check to the `drepDelegs` bookkeeping. An implementation whose `drepDelegs d` is missing A — the PV9 leftover of GOV-61, or a botched HARDFORK rebuild (GOV-60) — does not clear A's delegation when d unregisters, and then accepts this withdrawal. That makes GOV-60/61 a block-validity issue, not merely a state-shape one."
+    },
+    {
+      "name": "dijkstra-removes-the-check-entirely",
+      "given": {
+        "era": "dijkstra",
+        "state": "registered key-hash account A with a balance and NO DRep delegation",
+        "transaction": "withdraws the full balance of A"
+      },
+      "expect": {
+        "transactionValid": true,
+        "failureConstructorExistsInDijkstra": false
+      },
+      "discriminates": "CIP-181 drops the requirement. An implementation carrying the Conway LEDGER rule into Dijkstra unchanged rejects a valid Dijkstra transaction. Note `DijkstraLedgerPredFailure` has no corresponding constructor at all, so this is not a case of the check merely being disabled — the failure cannot be represented."
+    }
+  ],
+  "status": "VERIFIED"
+}

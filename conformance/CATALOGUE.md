@@ -6,7 +6,7 @@ likely to get wrong, and the test vectors that pin them down.
 This file is generated. Edit the catalogue under `catalogue/`, then run
 `python3 conformance/tools/build_manifest.py`.
 
-**779 findings** across 14 domains.
+**780 findings** across 14 domains.
 
 ## By severity
 
@@ -14,7 +14,7 @@ This file is generated. Edit the catalogue under `catalogue/`, then run
 |---|---:|---|
 | CONSENSUS-CRITICAL | 400 | Getting this wrong forks the chain or rejects valid blocks. |
 | VALIDITY | 204 | A transaction or block is wrongly accepted or rejected. |
-| INTEROP | 135 | Peers, clients or operator tooling break; the chain does not fork. |
+| INTEROP | 136 | Peers, clients or operator tooling break; the chain does not fork. |
 | COSMETIC | 29 | Observable but harmless divergence. |
 | REFUTED | 11 | Claim disproved by review. Kept so it is not rediscovered as new. |
 
@@ -28,7 +28,7 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 | CONFIRMED | 345 |
 | CORRECTED | 87 |
 | NEW | 63 |
-| NOT REVIEWED | 271 |
+| NOT REVIEWED | 272 |
 | REFUTED | 12 |
 | UNVERIFIABLE | 1 |
 
@@ -36,9 +36,9 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 
 | Status | Count |
 |---|---:|
-| GROUND_TRUTH_PENDING | 7 |
-| SPEC_ONLY | 728 |
-| VERIFIED | 44 |
+| GROUND_TRUTH_PENDING | 6 |
+| SPEC_ONLY | 727 |
+| VERIFIED | 47 |
 
 See `VECTORS.md` for what each status means.
 
@@ -49,7 +49,7 @@ See `VECTORS.md` for what each status means.
 | `address` | [Addresses, hashes, key encodings](catalogue/07-address-crypto-encodings.md) | 47 | 33 |
 | `cbor` | [CBOR serialisation and hashing](catalogue/01-cbor-serialisation.md) | 94 | 40 |
 | `chainsel` | [Chain selection, HFC, time](catalogue/10-chain-selection-hfc-time.md) | 57 | 28 |
-| `config` | [Node config, genesis, topology](catalogue/14-node-config-genesis.md) | 49 | 12 |
+| `config` | [Node config, genesis, topology](catalogue/14-node-config-genesis.md) | 50 | 12 |
 | `fees` | [Fees, value arithmetic, deposits](catalogue/02-fees-value-arithmetic.md) | 45 | 24 |
 | `governance` | [Conway/Dijkstra governance](catalogue/04-conway-governance.md) | 70 | 43 |
 | `hardfork` | [Era translation and hard fork](catalogue/08-era-translation-hardfork.md) | 46 | 25 |
@@ -72,7 +72,7 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `ADR-01` | Full Shelley address header byte table — 16 valid non-Byron/non-account values; bits 1-3 of the low nibble MUST be zero (not "reserved for future networks" as CDDL prose implies) | all Shelley-onward eras | SPEC_ONLY |
 | `ADR-02` | Byron-address detection requires an EXACT full-byte match to 0x82 (the CBOR "array of length 2" byte) — not a "top-nibble = 1000" pattern match | all eras (Byron/Shelley disambiguation happens on every A... | SPEC_ONLY |
 | `ADR-03` | TWO separate address decoders exist with opposite strictness defaults — decodeAddr/decodeAddrEither (always strict, used for JSON/hex/off-chain contexts) versus the DecCBOR Addr instance / fromCborBothAddr (protocol-version-gated leniency, used for actual on-chain bytes) | all eras | SPEC_ONLY |
-| `ADR-04` | Three-tier protocol-version-gated address decoder leniency: PV<7 fully lenient, PV 7-8 (Babbage) partially lenient, PV>=9 (Conway+) fully strict | Shelley era through Conway era boundary (PV 2 through PV 9+) | SPEC_ONLY |
+| `ADR-04` | Three-tier address-decoder leniency gated on the DECODER version (= eraProtVerLow of the block's era, NOT the on-chain protocol-parameter version): < 7 fully lenient, 7-8 (Babbage) pointer-lenient only, >= 9 (Conway+) fully strict — and Byron addresses never get junk tolerance at any version | Shelley era onward, per era (decoder versions 2 through 12) | SPEC_ONLY |
 | `ADR-05` | Pointer varint encoding — base-128, MSB-continuation-bit, big-endian (most-significant 7-bit group first) | all eras (pointer/StakeRefPtr addresses) | SPEC_ONLY |
 | `ADR-06` | Strict pointer decoding (decodePtr, PV>=9) bounds Word32/Word16 by TOTAL VALUE, but still tolerates overlong (non-minimal) byte encodings up to the maximum group count — only a 4th/6th continuation byte is a hard failure | Conway era onward (PV >= 9) for pointer addresses — see A... | SPEC_ONLY |
 | `ADR-07` | TxIx and CertIx are 16-bit (Word16-backed); SlotNo32 (the pointer's slot field) is 32-bit — resolves the "16-bit or 64-bit" question directly, with an explicit in-source rationale | all eras | SPEC_ONLY |
@@ -93,7 +93,7 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `ADR-28` | PlutusV1 "double-bagging" language-view encoding bug — deliberately preserved for ScriptIntegrityHash compatibility | Alonzo era onward, ONLY for PlutusV1 scripts (PlutusV2/V3... | SPEC_ONLY |
 | `ADR-30` | PoolMetadataHash size is UNVALIDATED before protocol version 4.0, capped at 32 bytes only from PV > 4.0 onward | Shelley era, protocol-version-gated (pv > ProtVer 4 0) | SPEC_ONLY |
 | `ADR-31` | Byron-to-Shelley TxId translation is a direct byte reinterpretation, not a recompute — confirms cross-era hash-space identity | the Byron/Shelley hard-fork boundary specifically | SPEC_ONLY |
-| `ADR-33` | Ed25519 verification calls a real libsodium C library via FFI — and it is an zw3rk fork, not upstream jedisct1/libsodium (README is misleading) | all eras (every Ed25519 signature verification) | SPEC_ONLY |
+| `ADR-33` | Ed25519 verification is libsodium's STRICT profile — reject S >= L, small-order R, small-order or non-canonically-encoded A, and compare [S]B - [h]A == R bytewise (non-cofactored); an RFC 8032-only Java verifier is too LAX and must be wrapped | all eras (every Ed25519 signature verification: transacti... | SPEC_ONLY |
 | `ADR-34` | Ed25519 verkey/sigkey/signature sizes — sign-key on-disk format is the 32-byte SEED only, never the 64-byte libsodium expanded secret key | all eras | SPEC_ONLY |
 | `ADR-35` | VRF fork is a SEPARATE branch from the DSIGN libsodium fork, and TWO VRF variants (draft-03 and draft-13 batch-compat) coexist with substantially different proof sizes | era/protocol-version-dependent (selection logic lives in ... | SPEC_ONLY |
 | `ADR-36` | KES VerKey (public-key) derivation at each tree level = plain byte-concatenation hash, NO tag/index byte to distinguish left/right children | all eras (KES is used for block-issuer operational keys t... | SPEC_ONLY |
@@ -129,9 +129,9 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `CBOR-35` | MultiAsset zero quantities — silently PRUNED before PV 9, REJECTED from PV 9 | Mary+ (PV 4+) | SPEC_ONLY |
 | `CBOR-38` | Address decoding — pre-Babbage tolerated trailing garbage and CROPPED it; the compact form differs from the received bytes | all eras; the pivots are PV 7 (Babbage) and PV 9 (Conway) | SPEC_ONLY |
 | `CBOR-39` | Ptr components that overflow are normalised to Ptr 0 0 0 before PV 9 | pointer addresses and the Ptr CBOR group, PV < 9 | SPEC_ONLY |
-| `CBOR-41` | Every UnitInterval/NonNegativeInterval/PositiveInterval on the wire is ALWAYS tagged 30, at every version | every UnitInterval / NonNegativeInterval / PositiveInterv... | [GROUND_TRUTH_PENDING](vectors/cbor/CBOR-41.json) |
+| `CBOR-41` | Every UnitInterval/NonNegativeInterval/PositiveInterval on the wire is ALWAYS tagged 30, at every version | every UnitInterval / NonNegativeInterval / PositiveInterv... | [VERIFIED](vectors/cbor/CBOR-41.json) |
 | `CBOR-43` | Maybe/StrictMaybe are encoded as a 0- or 1-element ARRAY, not null | all eras; the null convention is the rule in every pool c... | SPEC_ONLY |
-| `CBOR-56` | IPv4/IPv6 are encoded LITTLE-ENDIAN inside a bytestring | pool relays, all eras | SPEC_ONLY |
+| `CBOR-56` | IPv4/IPv6 are encoded LITTLE-ENDIAN inside a bytestring | pool relays, all eras | [VERIFIED](vectors/cbor/CBOR-56.json) |
 | `CBOR-60` | Byron addresses are recognised by the leading byte 0x82 and decoded as full Byron CBOR | bootstrap (Byron) addresses in all eras | SPEC_ONLY |
 | `CBOR-61` | Redeemers switch from a LIST of flat records to a MAP at PV 9, and the list form is forbidden at PV 12 | Alonzo+ (TxWits key 5) | [VERIFIED](vectors/cbor/CBOR-61.json) |
 | `CBOR-63` | TxWits field indices — non-monotonic encoder order, and PlutusV4 has NO witness-set index | Shelley..Dijkstra | [VERIFIED](vectors/cbor/CBOR-63.json) |
@@ -382,12 +382,12 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 |---|---|---|---|
 | `RWD-01` | Pre-protocol-version-3, a stake credential receives exactly ONE reward — the minimum under Ord Reward | Shelley era, protocol major version <= 2 (mainnet epochs ... | SPEC_ONLY |
 | `RWD-03` | Zero-valued LEADER rewards are deliberately NOT filtered out — they exist to suppress member rewards pre-pv3 | all eras (the zero entries are produced in all eras; they... | SPEC_ONLY |
-| `RWD-04` | UNVERIFIED — the current pv<=2 rule (leader beats member across pools) differs from the historical reference aggregation (smallest pool id wins) *(unverified)* | pv <= 2 only | SPEC_ONLY |
+| `RWD-04` | The current pv<=2 rule (Set minimum) differs from the code that actually ran during mainnet's Shelley era in TWO configurations | pv <= 2 only | SPEC_ONLY |
 | `RWD-05` | From protocol version 7 the reward calculation stops pre-filtering unregistered stake credentials (Shelley Ledger Errata 17.2) | pvMajor > 6 (Babbage onwards). Shelley..Alonzo use the pr... | SPEC_ONLY |
 | `RWD-06` | Rewards for credentials that are unregistered *at the epoch boundary* go to the TREASURY, not the reserves | all eras | SPEC_ONLY |
 | `RWD-07` | The protocol version and protocol parameters that govern a reward update are prevPParams, i.e. those in force TWO epoch boundaries earlier | all eras | SPEC_ONLY |
 | `RWD-08` | maxPool' — exact a0/z0 saturation formula, evaluated in exact Rational and floored once | all eras (the maxPledgeLeverage extra term is Dijkstra-on... | SPEC_ONLY |
-| `RWD-09` | sigma and sigmaA have DIFFERENT denominators, and individualPoolStake has a third | all eras | SPEC_ONLY |
+| `RWD-09` | sigma (circulation) and sigmaA/individualPoolStake (snapshot total active stake) use two different denominators; the latter two share a formula but come from different snapshots | all eras | SPEC_ONLY |
 | `RWD-10` | mkApparentPerformance — d >= 0.8 forces performance to 1; beta divides by max 1 blocksTotal | all eras (only exercised while d > 0, i.e. Shelley throug... | SPEC_ONLY |
 | `RWD-11` | poolR is NOT capped at maxP — apparent performance can exceed 1 | all eras with d < 0.8 | SPEC_ONLY |
 | `RWD-12` | The pledge test uses only owner stake that is DELEGATED TO THIS POOL, and failing it zeroes the whole pot | all eras | SPEC_ONLY |
@@ -560,7 +560,7 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `ADR-01` | CONSENSUS-CRITICAL | Full Shelley address header byte table — 16 valid non-Byron/non-account values; bits 1-3 of the low nibble MUST be zero (not "reserved for future networks" as CDDL prose implies) | SPEC_ONLY |
 | `ADR-02` | CONSENSUS-CRITICAL | Byron-address detection requires an EXACT full-byte match to 0x82 (the CBOR "array of length 2" byte) — not a "top-nibble = 1000" pattern match | SPEC_ONLY |
 | `ADR-03` | CONSENSUS-CRITICAL | TWO separate address decoders exist with opposite strictness defaults — decodeAddr/decodeAddrEither (always strict, used for JSON/hex/off-chain contexts) versus the DecCBOR Addr instance / fromCborBothAddr (protocol-version-gated leniency, used for actual on-chain bytes) | SPEC_ONLY |
-| `ADR-04` | CONSENSUS-CRITICAL | Three-tier protocol-version-gated address decoder leniency: PV<7 fully lenient, PV 7-8 (Babbage) partially lenient, PV>=9 (Conway+) fully strict | SPEC_ONLY |
+| `ADR-04` | CONSENSUS-CRITICAL | Three-tier address-decoder leniency gated on the DECODER version (= eraProtVerLow of the block's era, NOT the on-chain protocol-parameter version): < 7 fully lenient, 7-8 (Babbage) pointer-lenient only, >= 9 (Conway+) fully strict — and Byron addresses never get junk tolerance at any version | SPEC_ONLY |
 | `ADR-05` | CONSENSUS-CRITICAL | Pointer varint encoding — base-128, MSB-continuation-bit, big-endian (most-significant 7-bit group first) | SPEC_ONLY |
 | `ADR-06` | CONSENSUS-CRITICAL | Strict pointer decoding (decodePtr, PV>=9) bounds Word32/Word16 by TOTAL VALUE, but still tolerates overlong (non-minimal) byte encodings up to the maximum group count — only a 4th/6th continuation byte is a hard failure | SPEC_ONLY |
 | `ADR-07` | CONSENSUS-CRITICAL | TxIx and CertIx are 16-bit (Word16-backed); SlotNo32 (the pointer's slot field) is 32-bit — resolves the "16-bit or 64-bit" question directly, with an explicit in-source rationale | SPEC_ONLY |
@@ -581,7 +581,7 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `ADR-28` | CONSENSUS-CRITICAL | PlutusV1 "double-bagging" language-view encoding bug — deliberately preserved for ScriptIntegrityHash compatibility | SPEC_ONLY |
 | `ADR-30` | CONSENSUS-CRITICAL | PoolMetadataHash size is UNVALIDATED before protocol version 4.0, capped at 32 bytes only from PV > 4.0 onward | SPEC_ONLY |
 | `ADR-31` | CONSENSUS-CRITICAL | Byron-to-Shelley TxId translation is a direct byte reinterpretation, not a recompute — confirms cross-era hash-space identity | SPEC_ONLY |
-| `ADR-33` | CONSENSUS-CRITICAL | Ed25519 verification calls a real libsodium C library via FFI — and it is an zw3rk fork, not upstream jedisct1/libsodium (README is misleading) | SPEC_ONLY |
+| `ADR-33` | CONSENSUS-CRITICAL | Ed25519 verification is libsodium's STRICT profile — reject S >= L, small-order R, small-order or non-canonically-encoded A, and compare [S]B - [h]A == R bytewise (non-cofactored); an RFC 8032-only Java verifier is too LAX and must be wrapped | SPEC_ONLY |
 | `ADR-34` | CONSENSUS-CRITICAL | Ed25519 verkey/sigkey/signature sizes — sign-key on-disk format is the 32-byte SEED only, never the 64-byte libsodium expanded secret key | SPEC_ONLY |
 | `ADR-35` | CONSENSUS-CRITICAL | VRF fork is a SEPARATE branch from the DSIGN libsodium fork, and TWO VRF variants (draft-03 and draft-13 batch-compat) coexist with substantially different proof sizes | SPEC_ONLY |
 | `ADR-36` | CONSENSUS-CRITICAL | KES VerKey (public-key) derivation at each tree level = plain byte-concatenation hash, NO tag/index byte to distinguish left/right children | SPEC_ONLY |
@@ -612,9 +612,9 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `CBOR-35` | CONSENSUS-CRITICAL | MultiAsset zero quantities — silently PRUNED before PV 9, REJECTED from PV 9 | SPEC_ONLY |
 | `CBOR-38` | CONSENSUS-CRITICAL | Address decoding — pre-Babbage tolerated trailing garbage and CROPPED it; the compact form differs from the received bytes | SPEC_ONLY |
 | `CBOR-39` | CONSENSUS-CRITICAL | Ptr components that overflow are normalised to Ptr 0 0 0 before PV 9 | SPEC_ONLY |
-| `CBOR-41` | CONSENSUS-CRITICAL | Every UnitInterval/NonNegativeInterval/PositiveInterval on the wire is ALWAYS tagged 30, at every version | [GROUND_TRUTH_PENDING](vectors/cbor/CBOR-41.json) |
+| `CBOR-41` | CONSENSUS-CRITICAL | Every UnitInterval/NonNegativeInterval/PositiveInterval on the wire is ALWAYS tagged 30, at every version | [VERIFIED](vectors/cbor/CBOR-41.json) |
 | `CBOR-43` | CONSENSUS-CRITICAL | Maybe/StrictMaybe are encoded as a 0- or 1-element ARRAY, not null | SPEC_ONLY |
-| `CBOR-56` | CONSENSUS-CRITICAL | IPv4/IPv6 are encoded LITTLE-ENDIAN inside a bytestring | SPEC_ONLY |
+| `CBOR-56` | CONSENSUS-CRITICAL | IPv4/IPv6 are encoded LITTLE-ENDIAN inside a bytestring | [VERIFIED](vectors/cbor/CBOR-56.json) |
 | `CBOR-60` | CONSENSUS-CRITICAL | Byron addresses are recognised by the leading byte 0x82 and decoded as full Byron CBOR | SPEC_ONLY |
 | `CBOR-61` | CONSENSUS-CRITICAL | Redeemers switch from a LIST of flat records to a MAP at PV 9, and the list form is forbidden at PV 12 | [VERIFIED](vectors/cbor/CBOR-61.json) |
 | `CBOR-63` | CONSENSUS-CRITICAL | TxWits field indices — non-monotonic encoder order, and PlutusV4 has NO witness-set index | [VERIFIED](vectors/cbor/CBOR-63.json) |
@@ -792,12 +792,12 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `PRA-48` | CONSENSUS-CRITICAL | There are three "stabilisation window" constants and each has exactly one relevant reader — wiring one to the wrong consumer moves a deadline by 43 200 slots | SPEC_ONLY |
 | `RWD-01` | CONSENSUS-CRITICAL | Pre-protocol-version-3, a stake credential receives exactly ONE reward — the minimum under Ord Reward | SPEC_ONLY |
 | `RWD-03` | CONSENSUS-CRITICAL | Zero-valued LEADER rewards are deliberately NOT filtered out — they exist to suppress member rewards pre-pv3 | SPEC_ONLY |
-| `RWD-04` | CONSENSUS-CRITICAL | UNVERIFIED — the current pv<=2 rule (leader beats member across pools) differs from the historical reference aggregation (smallest pool id wins) | SPEC_ONLY |
+| `RWD-04` | CONSENSUS-CRITICAL | The current pv<=2 rule (Set minimum) differs from the code that actually ran during mainnet's Shelley era in TWO configurations | SPEC_ONLY |
 | `RWD-05` | CONSENSUS-CRITICAL | From protocol version 7 the reward calculation stops pre-filtering unregistered stake credentials (Shelley Ledger Errata 17.2) | SPEC_ONLY |
 | `RWD-06` | CONSENSUS-CRITICAL | Rewards for credentials that are unregistered *at the epoch boundary* go to the TREASURY, not the reserves | SPEC_ONLY |
 | `RWD-07` | CONSENSUS-CRITICAL | The protocol version and protocol parameters that govern a reward update are prevPParams, i.e. those in force TWO epoch boundaries earlier | SPEC_ONLY |
 | `RWD-08` | CONSENSUS-CRITICAL | maxPool' — exact a0/z0 saturation formula, evaluated in exact Rational and floored once | SPEC_ONLY |
-| `RWD-09` | CONSENSUS-CRITICAL | sigma and sigmaA have DIFFERENT denominators, and individualPoolStake has a third | SPEC_ONLY |
+| `RWD-09` | CONSENSUS-CRITICAL | sigma (circulation) and sigmaA/individualPoolStake (snapshot total active stake) use two different denominators; the latter two share a formula but come from different snapshots | SPEC_ONLY |
 | `RWD-10` | CONSENSUS-CRITICAL | mkApparentPerformance — d >= 0.8 forces performance to 1; beta divides by max 1 blocksTotal | SPEC_ONLY |
 | `RWD-11` | CONSENSUS-CRITICAL | poolR is NOT capped at maxP — apparent performance can exceed 1 | SPEC_ONLY |
 | `RWD-12` | CONSENSUS-CRITICAL | The pledge test uses only owner stake that is DELEGATED TO THIS POOL, and failing it zeroes the whole pot | SPEC_ONLY |
@@ -993,6 +993,7 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `CBOR-90` | VALIDITY | Reference scripts are decoded at the CURRENT decoder version, inline datums at eraProtVerLow | SPEC_ONLY |
 | `CBOR-91` | VALIDITY | MaxPledgeLeverage uses the null optional convention, not the array convention | SPEC_ONLY |
 | `CBOR-92` | VALIDITY | Chunks inside an indefinite-length metadatum bytestring or text must themselves be DEFINITE | SPEC_ONLY |
+| `CFG-02` | VALIDITY | ByronGenesisFile/ShelleyGenesisFile alias to legacy GenesisFile, mutually exclusive (covers what would have been CFG-03) | SPEC_ONLY |
 | `CFG-04` | VALIDITY | AlonzoGenesisFile/ConwayGenesisFile/DijkstraGenesisFile are strictly required — no GenesisFile fallback | SPEC_ONLY |
 | `CFG-09` | VALIDITY | ConwayGenesisFile is *actually* required — the "optional Conway genesis" code path is dead | SPEC_ONLY |
 | `CFG-10` | VALIDITY | LedgerDB.Snapshots block vs flat SnapshotInterval/NumOfDiskSnapshots — now a hard config error if both present (changed in 11.1.0) | SPEC_ONLY |
@@ -1038,7 +1039,7 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `GOV-52` | VALIDITY | the deposit field on reg/unreg stake certs is optional; the *unregistration* refund must match the recorded deposit, not the parameter | SPEC_ONLY |
 | `GOV-57` | VALIDITY | ensPrevGovActionIds is derived from the proposal-forest roots, not stored independently | SPEC_ONLY |
 | `GOV-58` | VALIDITY | all epoch arithmetic is unchecked Word64 — addEpochInterval overflows and binOpEpochNo (-) underflows by wrapping | SPEC_ONLY |
-| `GOV-62` | VALIDITY | post-bootstrap, a withdrawal to a key-hash account not delegated to any DRep is rejected — and only in Conway | SPEC_ONLY |
+| `GOV-62` | VALIDITY | post-bootstrap, a withdrawal to a key-hash account not delegated to any DRep is rejected — and only in Conway | [VERIFIED](vectors/governance/GOV-62.json) |
 | `GOV-63` | VALIDITY | a vote by a body that is not allowed to vote on that action is a transaction failure, not an ignored vote | SPEC_ONLY |
 | `GOV-64` | VALIDITY | proposal return addresses and every treasury-withdrawal address must carry the ledger's network id | SPEC_ONLY |
 | `GOV-65` | VALIDITY | empty voting_procedures and proposal_procedures fields are decode errors | SPEC_ONLY |
@@ -1067,7 +1068,6 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `MEM-20` | VALIDITY | Add-fairness is a two-tier FIFO: local clients get weight 1/(M+1), all remote peers *combined* also get 1/(M+1) | SPEC_ONLY |
 | `MEM-25` | VALIDITY | TxId is computed once at GenTx/Validated construction time and cached, never recomputed on the hot path | SPEC_ONLY |
 | `MEM-34` | VALIDITY | Byron's block-size safety margin is a single constant subtracted from the whole block, with no per-tx addend analogous to Shelley's perTxOverhead | SPEC_ONLY |
-| `NET-30` | VALIDITY | TxIdAndSize is [txId, uint32] inside a definite 2-element array, and the size must be exact | SPEC_ONLY |
 | `PRA-04` | VALIDITY | taylorExpCmp 3 early-exit error band; MaxReached fails closed | SPEC_ONLY |
 | `PRA-05` | VALIDITY | f == 1 short-circuits to "always leader", even with zero stake | SPEC_ONLY |
 | `PRA-06` | VALIDITY | sigma == 0 yields ABOVE because recip_q >= 1 == acc' (>=, not >) | SPEC_ONLY |
@@ -1238,6 +1238,7 @@ Investigated and disproved. Listed so the claim is not rediscovered as new.
 | `NET-26` | INTEROP | BlockFetch byte limits differ by state: 65535 idle/busy, 2 500 000 streaming; timeouts none/60/60 | SPEC_ONLY |
 | `NET-28` | INTEROP | MsgInit is tag 6, out of sequence with the rest | SPEC_ONLY |
 | `NET-29` | INTEROP | TxSubmission2 list encodings are always indefinite and the decoder rejects definite | SPEC_ONLY |
+| `NET-30` | INTEROP | TxIdAndSize is [txId, uint32] inside a definite 2-element array; the size is consensus' txWireSize and is checked fuzzily, ±32 bytes | SPEC_ONLY |
 | `NET-31` | INTEROP | The responder must alternate blocking/non-blocking exactly according to the outstanding FIFO | SPEC_ONLY |
 | `NET-32` | INTEROP | The inbound side also enforces invariants on the outbound side | SPEC_ONLY |
 | `NET-33` | INTEROP | TxSubmission2 limits: blocking states have no timeout, non-blocking 10 s; ids/txs states allow 2.5 MB | SPEC_ONLY |

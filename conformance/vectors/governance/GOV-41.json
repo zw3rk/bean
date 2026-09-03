@@ -1,0 +1,101 @@
+{
+  "id": "GOV-41",
+  "title": "The dormant-epoch mechanism — increment condition, reset trigger, and the \"already too far gone\" exclusion",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "formula": {
+    "increment": "updateNumDormantEpochs currentEpoch ps vState = if null (OMap.filter ((currentEpoch <=) . gasExpiresAfter) (ps ^. pPropsL)) then vsNumDormantEpochs += 1 else unchanged  (Rules/Epoch.hs:201-205)",
+    "incrementInputs": "the POST-enactment, POST-expiry proposal set and the NEW epoch number. A proposal whose `gasExpiresAfter == eNo - 1` is still physically present (it is removed one boundary later, GOV-21) yet does NOT stop the counter.",
+    "reset": "updateDormantDRepExpiry currentEpoch vState — runs when a transaction carrying ANY proposal is processed and numDormantEpochs /= 0. Sets vsNumDormantEpochs := 0 and, for EVERY registered DRep, `drepExpiry := if (drepExpiry + numDormantEpochs) < currentEpoch then drepExpiry else drepExpiry + numDormantEpochs`  (Rules/Certs.hs:322-337)",
+    "exclusion": "a DRep whose bumped expiry would STILL be below currentEpoch keeps its old value — the bump never resurrects a DRep that is already past saving",
+    "rollback": "the bump is applied before GOV has validated the proposal; if GOV fails the whole transaction is rejected and the bump goes with it",
+    "comparison": "the increment guard is `currentEpoch <=`, and the exclusion guard is strict `<`"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/EpochSpec.hs:151-187 (\"expiry is updated based on the number of dormant epochs\") and :190-240 (\"expiry is not updated for inactive DReps\"). BOTH are marked `disableInConformanceIt` against https://github.com/IntersectMBO/formal-ledger-specifications/issues/923 (declared at :149 and :188) — the Agda spec and the Haskell ledger disagree, and THE HASKELL LEDGER IS THE CHAIN. The first test's epoch-by-epoch counter values are reproduced verbatim below.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"dormant epochs\"'",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "counter-timeline-lifetime-2-activity-100",
+      "given": {
+        "govActionLifetime": 2,
+        "ppDRepActivity": 100,
+        "startEpoch": 0,
+        "drepRegisteredWithExpiry": 100,
+        "epoch0": "submit a ParameterChange proposal; cast no votes"
+      },
+      "expect": {
+        "timeline": [
+          { "afterEnteringEpoch": 1, "numDormantEpochs": 0, "drepExpiry": 100 },
+          { "afterEnteringEpoch": 2, "numDormantEpochs": 0, "drepExpiry": 100 },
+          { "afterEnteringEpoch": 3, "numDormantEpochs": 1, "drepExpiry": 100, "note": "the proposal was removed at this boundary (gasExpiresAfter = 2, pass reCurrentEpoch = 2 does NOT expire it; the pass reCurrentEpoch = 2 applied entering epoch 3 does — see GOV-21). After removal the set is empty, so the counter increments." },
+          { "afterEnteringEpoch": 4, "numDormantEpochs": 2, "drepExpiry": 100 },
+          { "afterEnteringEpoch": 5, "numDormantEpochs": 3, "drepExpiry": 100 },
+          { "inEpoch5SubmitAnotherProposal": { "numDormantEpochs": 0, "drepExpiry": 103 } },
+          { "afterEnteringEpoch": 6, "numDormantEpochs": 0, "drepExpiry": 103 }
+        ]
+      },
+      "discriminates": "Four errors are separated by this one timeline. (a) The counter stays 0 while the proposal is alive AND during the epoch it is being removed — an implementation using `<` instead of `<=` in the increment guard increments one epoch early, at epoch 2. (b) The counter is reset by a PROPOSAL-carrying transaction, not by the epoch boundary — an implementation resetting at the boundary never accumulates past 1. (c) The bump is `+3`, applied all at once, not `+1` per dormant epoch as they pass. (d) The bump happens in epoch 5, the same epoch the proposal is submitted, not at the next boundary."
+    },
+    {
+      "name": "the-bump-skips-dreps-that-are-already-too-far-gone",
+      "given": {
+        "govActionLifetime": 2,
+        "ppDRepActivity": 2,
+        "startEpoch": 0,
+        "drepExpiryAfterRegistration": 2,
+        "epoch0": "submit a ParameterChange proposal; cast no votes",
+        "epoch5": "submit another proposal (numDormantEpochs is 3 at this point)"
+      },
+      "expect": {
+        "atEpoch3": { "numDormantEpochs": 1, "storedDRepExpiry": 2, "actualDRepExpiry": 3, "isDRepExpired": false },
+        "atEpoch4": { "numDormantEpochs": 2, "storedDRepExpiry": 2, "actualDRepExpiry": 4 },
+        "atEpoch5BeforeTheProposal": { "numDormantEpochs": 3, "storedDRepExpiry": 2, "actualDRepExpiry": 5 },
+        "atEpoch5AfterTheProposal": {
+          "numDormantEpochs": 0,
+          "storedDRepExpiry": 5,
+          "arithmetic": "actualExpiry = 2 + 3 = 5; currentEpoch = 5; `5 < 5` is FALSE, so the DRep IS bumped"
+        },
+        "afterEnteringEpoch6": { "numDormantEpochs": 0, "storedDRepExpiry": 5 }
+      },
+      "discriminates": "The exclusion guard is strict `<`, and this case sits exactly on it: `actualExpiry == currentEpoch`, so the DRep is saved. Using `<=` drops it, leaving the stored expiry at 2 and removing the DRep from every subsequent denominator (GOV-05). The `isDRepExpired == false` assertion at epoch 3 pins the other half: the query adds the counter back, so a DRep whose raw expiry has passed is still reported active while the chain is dormant."
+    },
+    {
+      "name": "an-expired-proposal-still-in-the-set-does-not-stop-the-counter",
+      "given": {
+        "note": "Unit-level on `updateNumDormantEpochs`.",
+        "newEpochNumber": "eNo",
+        "postEnactmentPostExpiryProposalSet": { "gaid1": { "gasExpiresAfter": "eNo - 1" } }
+      },
+      "expect": {
+        "filterResult": "empty — `eNo <= eNo-1` is false",
+        "numDormantEpochsIncremented": true
+      },
+      "discriminates": "The counter is computed from the NEW epoch number against a set that can still contain a proposal one boundary away from removal. An implementation that increments only when the set is literally empty misses this epoch, and the counter — and therefore every subsequent DRep expiry — is one lower than the chain's forever after."
+    },
+    {
+      "name": "the-bump-is-rolled-back-if-GOV-rejects-the-transaction",
+      "given": {
+        "numDormantEpochs": 3,
+        "transaction": "carries one ProposalProcedure whose deposit does not match `govActionDeposit`",
+        "protocolVersion": 10
+      },
+      "expect": {
+        "error": "ProposalDepositIncorrect",
+        "numDormantEpochsAfterwards": 3,
+        "drepExpiriesAfterwards": "unchanged"
+      },
+      "discriminates": "`updateDormantDRepExpiries` runs in CERTS/LEDGER before GOV validates the proposal, so an implementation that applies the bump eagerly and does not unwind it on a failed transaction leaves the counter at 0 and every DRep bumped, on a transaction the chain rejected outright. The bug is invisible until a proposal fails validation, which happens on mempool-rejected transactions routinely.",
+      "derivation": "DERIVED: follows from the STS transaction semantics (a failed rule rejects the whole transaction) plus the placement of `updateDormantDRepExpiries` in the CERTS/LEDGER pipeline. No ImpTest asserts the rollback directly."
+    }
+  ],
+  "status": "VERIFIED"
+}

@@ -1,0 +1,79 @@
+{
+  "id": "CBOR-07",
+  "title": "TxBody field index table per era — indices 10 and 12 never exist, and index 6 is removed in Conway",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/{shelley,allegra,mary,alonzo,babbage,conway,dijkstra}/impl/golden/tx.cbor — each example transaction is documented as having every field its era supports set to an example value, so the observed key set is the era's full index set",
+    "command": "for e in shelley allegra mary alonzo babbage conway dijkstra; do python3 conformance/tools/cbor_inspect.py ../cardano-ledger/eras/$e/impl/golden/tx.cbor --depth 1; done",
+    "verifiedAt": "2026-09-03",
+    "note": "Key sets and their wire order are read straight off the seven committed encodings."
+  },
+  "cases": [
+    {
+      "name": "observed-key-sets-per-era",
+      "given": {
+        "field": "the TxBody map, first element of each golden transaction"
+      },
+      "expect": {
+        "shelley": { "head": "a8", "keys": [0, 1, 2, 3, 4, 5, 6, 7] },
+        "allegra": { "head": "a9", "keys": [0, 1, 2, 3, 4, 5, 6, 7, 8] },
+        "mary": { "head": "aa", "keys": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] },
+        "alonzo": { "head": "ae", "keys": [0, 13, 1, 2, 3, 4, 5, 6, 8, 14, 9, 11, 7, 15] },
+        "babbage": { "head": "b1", "keys": [0, 13, 18, 1, 16, 17, 2, 3, 4, 5, 6, 8, 14, 9, 11, 7, 15] },
+        "conway": { "head": "b4", "keys": [0, 13, 18, 1, 16, 17, 2, 3, 4, 5, 8, 14, 9, 11, 7, 15, 19, 20, 21, 22] },
+        "dijkstra": { "head": "b7", "keys": [0, 13, 18, 1, 16, 17, 2, 3, 4, 5, 8, 14, 9, 11, 7, 15, 19, 20, 21, 22, 23, 25, 26] }
+      },
+      "discriminates": "Seven committed key sets in one table. Index 10 and index 12 appear in none of them at any era — they were never allocated. A decoder with a contiguous 0..N switch accepts fields that do not exist."
+    },
+    {
+      "name": "index-6-update-exists-through-babbage-and-is-gone-in-conway",
+      "given": {
+        "babbage": { "file": "cardano-ledger/eras/babbage/impl/golden/tx.cbor", "key6Offset": 1845, "key6Value": { "offset": 1846, "length": 38, "shape": "array(2) [proposedUpdates map, epoch]" } },
+        "conway": { "file": "cardano-ledger/eras/conway/impl/golden/tx.cbor", "note": "the example transaction sets every Conway field; key 6 is absent" }
+      },
+      "expect": {
+        "babbageHasKey6": true,
+        "conwayHasKey6": false,
+        "dijkstraHasKey6": false,
+        "conwayBehaviourOnKey6": "invalid field — the decoder falls through to invalidField 6, which reports `Void not a valid key: 6`"
+      },
+      "discriminates": "The sharpest boundary in the table. A Conway decoder that still knows key 6 accepts a transaction the Haskell node rejects; a Babbage decoder that has already dropped it rejects one the node accepts. Both are chain divergence, and the two goldens sit three bytes apart in the same key order otherwise."
+    },
+    {
+      "name": "key-3-is-mandatory-in-shelley-and-optional-afterwards",
+      "given": {
+        "shelley": { "file": "cardano-ledger/eras/shelley/impl/golden/tx.cbor", "key3Offset": 265, "key3Value": { "offset": 266, "value": 10, "meaning": "ttl" } },
+        "later": { "meaning": "invalidHereafter, optional from Allegra on" }
+      },
+      "expect": {
+        "shelleyRequiredFields": [0, 1, 2, 3],
+        "allegraOnwardsRequiredFields": [0, 1, 2],
+        "shelleyMissingKey3": "decode failure — `field ttl with key 3, not decoded.`"
+      },
+      "discriminates": "One decoder with 'optional ttl' for every era accepts a Shelley transaction the node rejects. The key number is the same in all eras but its obligation changes at the Allegra boundary, which is easy to miss when the field is renamed rather than moved."
+    },
+    {
+      "name": "conway-and-dijkstra-additions",
+      "given": {
+        "conwayNewKeys": [19, 20, 21, 22],
+        "dijkstraNewKeys": [23, 25, 26]
+      },
+      "expect": {
+        "conway": { "19": "votingProcedures", "20": "proposalProcedures", "21": "currentTreasuryValue", "22": "treasuryDonation" },
+        "dijkstra": { "23": "subTransactions", "25": "directDeposits", "26": "accountBalanceIntervals" },
+        "dijkstraObservedKey19Shape": "map(3)",
+        "dijkstraKey25Shape": "map(1) — head byte a1, key is a 29-byte reward account",
+        "note": "Keys 24 and 27 exist in the Dijkstra decoder but are not set by the example transaction, so they are not asserted here."
+      },
+      "discriminates": "Pins that the Conway governance keys start at 19, not at 16 or 23, and that Dijkstra's additions are not contiguous with them. Also pins that key 24 and 27 being absent from the golden is not evidence they do not exist — an implementation must not infer the index set from the goldens alone."
+    }
+  ],
+  "status": "VERIFIED"
+}

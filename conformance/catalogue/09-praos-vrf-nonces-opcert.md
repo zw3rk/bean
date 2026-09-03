@@ -26,6 +26,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-01: The leader check is a fixed-point Taylor comparison, not `1 - (1-f)^sigma`
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos and Praos, all eras, all protocol versions
 - **Behaviour**: `checkLeaderNatValue bn sigma f` never evaluates `1-(1-f)^sigma`. It computes, in
   `FixedPoint = Data.Fixed.Fixed E34` (34 decimal digits, resolution `10^34`):
@@ -69,6 +70,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-02: `activeSlotLog` is `floor(10^34 * ln'(1-f))` where `ln'` is the ledger's own continued fraction
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — the error magnitude is 9.4e8 ulps, not 9.4e26; both stored constants hold
 - **Applies to**: TPraos and Praos, all eras
 - **Behaviour**: `mkActiveSlotCoeff` stores an `Integer` = `floor (fpPrecision * ln' (1 - f))`, where
   `ln'` is the `Cardano.Ledger.NonIntegral` continued-fraction logarithm evaluated *in `Fixed E34`*,
@@ -79,9 +81,23 @@ cross-validates the hash/serialisation model.
   `ln(0.95) = -0.05129329438755053342619614425468724...`. **The ledger constant is wrong in the 26th
   decimal and that wrong value is consensus.**
   The error comes from `exp'`/`taylorExp` truncating at `eps = 1e-24`
-  (e.g. the ledger's `exp' 1 = 2.7182818284590452353602874043083282`, true `e = 2.71828182845904523536028747135266...`).
+  (e.g. the ledger's `exp' 1 = 2.7182818284590452353602874043083282`, true `e = 2.71828182845904523536028747135266...`,
+  a difference of 670 443 342 ulps).
+  **Consumer map** (there is no second precision anywhere): `ln'` is used only by `mkActiveSlotCoeff`
+  (`cl/libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:143` import, `:755` use); the stored
+  integer is read back only by `activeSlotLog` (`BaseTypes.hs:761-762`), whose sole consumer is
+  `checkLeaderNatValue` (`cl/libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:395`),
+  reached from `cl/libs/cardano-protocol-tpraos/.../Rules/Overlay.hs:213`,
+  `cl/libs/cardano-protocol-tpraos/.../API.hs:634`, `ol/.../Protocol/Praos.hs:553,599` and
+  `ol/.../Protocol/TPraos.hs:445`. The only other floating-point path in this area is the `Double` `**`
+  in `cl/eras/shelley/impl/src/Cardano/Ledger/Shelley/PoolRank.hs:126-132`, which feeds `NonMyopic`
+  only (RWD-44) and never a leader decision.
 - **Naive-implementation trap**: `BigDecimal.valueOf(Math.log(1 - f))` or `MathContext`-based `ln`.
-  Both give `-512932943875505334261961442546873` (floor of the true value) — 9.4e26 ulps away.
+  Both give `-512932943875505334261961442546873` (the exact floor of `10^34 * ln 0.95`, where
+  `ln 0.95 = -0.051293294387550533426196144254687238...`) — that is
+  **939 525 973 ulps away (≈9.4e8 ulps, ≈9.4e-26 absolute)**, i.e. the ledger value first departs from
+  the true value in the 26th decimal. (An earlier revision of this entry said "9.4e26 ulps"; that was
+  wrong by the ulp scale.)
 - **Evidence**: `cl/libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:742`
   ```haskell
   mkActiveSlotCoeff v =
@@ -95,10 +111,11 @@ cross-validates the hash/serialisation model.
   and `cl/libs/non-integral/src/Cardano/Ledger/NonIntegral.hs:162-182` (`ln'`, `splitLn`, `exp'`, `taylorExp`).
 - **Consequence if wrong**: chain divergence near the leader threshold; a systematic bias in the whole
   leader schedule if the error is large.
-- **Test vector**: `unActiveSlotLog` for
-  - `f = 1/20`  → `-512932943875505334261962382072846`
-  - `f = 1/10`  → `-1053605156578263012275011457218206`
-  - `f = 1/2`   → `-6931471805599453094172321354910343`
+- **Test vector**: `unActiveSlotLog` (ledger value vs the exact floor an arbitrary-precision `ln`
+  would produce — the pair is the discriminator):
+  - `f = 1/20`  → `-512932943875505334261962382072846`   (exact floor `-512932943875505334261961442546873`)
+  - `f = 1/10`  → `-1053605156578263012275011457218206`  (exact floor `-1053605156578263012275009808393128`)
+  - `f = 1/2`   → `-6931471805599453094172321354910343`  (exact floor `-6931471805599453094172321214581766`)
   - `f = 1`     → `0` (special-cased)
   Ground truth: `unActiveSlotLog (mkActiveSlotCoeff (unsafeBoundRational (1%20)))` in GHCi, or the
   `fixedpoint.py` model. The reimplementation must port `ln'`/`exp'`/`lncf`/`cf`/`findE` literally.
@@ -108,6 +125,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-03: Every `FixedPoint` operation rounds toward **negative infinity**, not toward zero
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — the floor-versus-truncate disagreement window is ~1.16e43 VRF values, not ~1.16e19
 - **Applies to**: TPraos and Praos, all eras
 - **Behaviour**: `FixedPoint = Data.Fixed.Fixed E34`. GHC's instances are
   `(MkFixed a) * (MkFixed b) = MkFixed (div (a*b) res)` and
@@ -131,13 +149,20 @@ cross-validates the hash/serialisation model.
   Truncate-toward-zero gives `MkFixed 512932943875505334261962382072`, which moves the leader boundary
   from `5939205398991530234381696422225651352369740341546874764426561457582587483` to
   `5939205398991530234381696422214073331256625160504424715773463757413339070` —
-  a deterministic disagreement window of ~1.16e19 VRF values.
+  a deterministic disagreement window of exactly
+  `11578021113115181042450048653097700169248413` ≈ **1.16e43** VRF values (≈2^143; relative width
+  1e-34 of `certNatMax = 2^256`, i.e. one ulp of the 34-digit threshold). One `FixedPoint` ulp in `x`
+  is 1e-34 of the threshold, and that is the whole window. (An earlier revision of this entry said
+  ~1.16e19; that understated the window by 24 orders of magnitude.)
+  Note this floor direction is the one the code has; RWD-45's earlier "truncates toward zero" wording
+  contradicted it and has been corrected to agree with this finding.
 - **Existing golden data**: NONE.
 
 ---
 
 ### PRA-04: `taylorExpCmp 3` early-exit error band; `MaxReached` fails closed
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos and Praos, all eras
 - **Behaviour**: The loop keeps `err` (the next Taylor term), `acc` (partial sum), `divisor`. Per
   iteration: `divisor' = divisor+1`, `nextX = err`, `err' = (err*x)/divisor'`, `acc' = acc + nextX`,
@@ -169,6 +194,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-05: `f == 1` short-circuits to "always leader", even with zero stake
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos and Praos; only reachable on test networks (mainnet `f = 0.05`)
 - **Behaviour**: `checkLeaderNatValue` returns `True` unconditionally when
   `activeSlotVal f == maxBound` (i.e. `f == 1/1`), because `ln(1-f)` is undefined. It does **not**
@@ -193,6 +219,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-06: `sigma == 0` yields `ABOVE` because `recip_q >= 1 == acc'` (`>=`, not `>`)
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos and Praos, all eras
 - **Behaviour**: With `sigma = 0`, `x = 0`, so on the first iteration `err' = 0`, `errorTerm = 0`,
   `acc' = 1`. `recip_q = certNatMax/(certNatMax-certNat) >= 1` always, so `cmp >= acc' + 0` holds and
@@ -214,6 +241,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-07: `certNatMax` is 2^512 in TPraos but 2^256 in Praos
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos (Shelley–Alonzo) vs Praos (Babbage+)
 - **Behaviour**:
   - TPraos: `checkLeaderValue certVRF σ f` uses `certNat = getOutputVRFNatural certVRF` (big-endian
@@ -246,6 +274,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-08: TPraos evaluates the VRF **twice** with two different seeds; Praos evaluates it once
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos (Shelley–Alonzo) vs Praos (Babbage+)
 - **Behaviour**:
   - TPraos header carries two `CertifiedVRF`s: `bheaderEta` (seed `mkSeed seedEta slot eta0`) and
@@ -273,6 +302,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-09: `mkSeed` / `mkInputVRF` byte preimage — and `NeutralNonce` contributes **nothing**
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos (`mkSeed`) and Praos (`mkInputVRF`), all eras
 - **Behaviour**: Both build the same inner preimage:
   `preimage = be64(slotNo) || (nonce == NeutralNonce ? "" : 32-byte nonce hash)`
@@ -311,6 +341,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-10: Praos domain separation is a **single ASCII byte** prefix, `"L"` (0x4C) / `"N"` (0x4E)
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Praos only (Babbage+)
 - **Behaviour**: `hashVRF use certVRF = blake2b256 (tag <> getOutputVRFBytes (certifiedOutput certVRF))`
   where `tag = "L"` for the leader value and `"N"` for the nonce value. The VRF output is the raw
@@ -345,6 +376,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-11: TPraos nonce contribution is `blake2b256(rawVRFOutput)` with no tag
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos (Shelley–Alonzo)
 - **Behaviour**: `bnonce bhb = mkNonceFromOutputVRF (certifiedOutput (bheaderEta bhb))` and
   `mkNonceFromOutputVRF = Nonce . castHash . hashWith VRF.getOutputVRFBytes`, i.e. exactly
@@ -367,6 +399,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-12: `⭒` is `blake2b256(a || b)` with `NeutralNonce` as a two-sided identity; the operator is left-associative
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos and Praos, all eras
 - **Behaviour**:
   ```
@@ -396,7 +429,9 @@ cross-validates the hash/serialisation model.
 ---
 
 ### PRA-13: `seedEta` / `seedL` constants (and their derivation `mkNonceFromNumber`)
-- **Severity**: INTEROP
+- **Severity**: CONSENSUS-CRITICAL (re-graded from INTEROP by review 2026-09-03: a wrong constant
+  makes every TPraos VRF proof fail, which is chain-level, not interop)
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos only (Praos has no universal constants)
 - **Behaviour**: `seedEta = mkNonceFromNumber 0`, `seedL = mkNonceFromNumber 1`, where
   `mkNonceFromNumber = Nonce . castHash . hashWith (BSL.toStrict . runPut . putWord64be)` —
@@ -424,21 +459,39 @@ cross-validates the hash/serialisation model.
 
 ---
 
-### PRA-14: The randomness-stabilisation window is **3k/f up to and including Babbage** and **4k/f from Conway**
+### PRA-14: The **candidate-nonce freeze** window is 3k/f up to and including Babbage and 4k/f from Conway — three different fields share the name "(randomness) stabilisation window"
 - **Severity**: CONSENSUS-CRITICAL
-- **Applies to**: era-gated. Shelley–Alonzo (TPraos, `UPDN`) use `stabilityWindow = ceil(3k/f)`;
-  Babbage (Praos) is deliberately configured with `computeStabilityWindow` (3k/f) for backwards
-  compatibility; Conway and later use `computeRandomnessStabilisationWindow` (4k/f).
-- **Behaviour**:
-  - `computeStabilityWindow k f = ceiling (3k/f)`; `computeRandomnessStabilisationWindow k f = ceiling (4k/f)`.
-  - TPraos `UPDN` reads `stabilityWindow` from `Globals`.
-  - `PraosParams.praosRandomnessStabilisationWindow` is set to 4k/f in the shared `praosParams`, and
-    **overridden to 3k/f for Babbage only**.
+- **Verified**: CONFIRMED by review 2026-09-03
+- **Applies to**: era-gated, and *only* the candidate-nonce freeze. Shelley–Alonzo (TPraos `UPDN`) and
+  Babbage (Praos) freeze at **3k/f**; Conway and Dijkstra freeze at **4k/f**. The reward-update start
+  (`RUPD`) is **4k/f in every era including Babbage** — see RWD-28, which this finding supersedes on
+  that point.
+- **Behaviour**: Three distinct fields carry near-identical names. Naming one of them "the
+  stabilisation window" and wiring it to every consumer is the single easiest way to get this wrong;
+  each has exactly one relevant reader:
+
+  | field | value | set at | read by |
+  |---|---|---|---|
+  | `Globals.stabilityWindow` | `computeStabilityWindow k f = ceiling (3k/f)` | `cl/eras/shelley/impl/src/Cardano/Ledger/Shelley/Genesis.hs:786-787` (ledger `Globals`, every era) and `ol/.../Protocol/TPraos.hs:417` (TPraos consensus `Globals`) | the **TPraos candidate-nonce freeze** (`Updn.hs:64,72`); the MIR deadline (`Deleg.hs:439`, RWD-42); genesis-delegation activation (`Deleg.hs:344`); the point of no return, doubled (`Slot.hs:106-115`); the ledger-view forecast range (`SupportsProtocol.hs:117,127`, PRA-39) |
+  | `Globals.randomnessStabilisationWindow` | `computeRandomnessStabilisationWindow k f = ceiling (4k/f)` | `Genesis.hs:788-789` and `TPraos.hs:418` — **every era, no Babbage exception** | **`RUPD` only** (`cl/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Rupd.hs:112`) |
+  | `PraosParams.praosRandomnessStabilisationWindow` | 4k/f in the shared `praosParams`, **overridden to 3k/f for Babbage only** | `ol/.../Cardano/Node.hs:720-725` (shared); `Node.hs:818-828` (Babbage override, field at `:824-827`); Conway `Node.hs:845-847` and Dijkstra `Node.hs:864-866` take `praosParams` unchanged | **the Praos candidate-nonce freeze only** (`ol/.../Protocol/Praos.hs:519`) |
+
+  Per era, then:
+
+  | era | candidate-nonce freeze | `RUPD` start | MIR deadline / forecast / point of no return |
+  |---|---|---|---|
+  | Shelley, Allegra, Mary, Alonzo (TPraos) | **3k/f** (`Globals.stabilityWindow`) | 4k/f | 3k/f (doubled for the point of no return) |
+  | Babbage (Praos) | **3k/f** (`PraosParams` override) | 4k/f | 3k/f |
+  | Conway, Dijkstra (Praos) | **4k/f** | 4k/f | 3k/f |
+
   For mainnet (`k = 2160`, `f = 1/20`): 3k/f = **129600**, 4k/f = **172800**.
-- **Naive-implementation trap**: using one window for all Praos eras (the natural reading of the
-  `PraosParams` field name), or using 4k/f everywhere because that is what the field is named after.
-  The Babbage exception is documented as "erratum 17.3 in the Shelley ledger specs".
-- **Evidence**: `ol/ouroboros-consensus-cardano/src/ouroboros-consensus-cardano/Ouroboros/Consensus/Cardano/Node.hs:816`
+- **Naive-implementation trap**: deriving one window from `k` and `f` and using it everywhere; using
+  4k/f for the TPraos nonce freeze because the ledger `Globals` has a 4k/f field of a similar name (the
+  nonce code never reads it); or letting the Babbage `PraosParams` override move the `RUPD` start,
+  which it cannot, because it does not touch `Globals`. The Babbage exception is documented in the
+  source as "erratum 17.3 in the Shelley ledger specs".
+- **Evidence**: `ol/ouroboros-consensus-cardano/src/ouroboros-consensus-cardano/Ouroboros/Consensus/Cardano/Node.hs:818-828`
+  (`:816` is the type signature; the assignment is the field at `:824-827`)
   ```haskell
   partialConsensusConfigBabbage =
     praosParams
@@ -449,20 +502,29 @@ cross-validates the hash/serialisation model.
           SL.computeStabilityWindow (SL.unNonZero $ SL.sgSecurityParam genesisShelley) …
       }
   ```
-  plus `cl/eras/shelley/impl/src/Cardano/Ledger/Shelley/StabilityWindow.hs:14-35` and
-  `cl/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Updn.hs:64`.
+  plus the shared default at `Node.hs:720-725`,
+  `cl/eras/shelley/impl/src/Cardano/Ledger/Shelley/StabilityWindow.hs:14-35`,
+  `cl/eras/shelley/impl/src/Cardano/Ledger/Shelley/Genesis.hs:786-789`,
+  `cl/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Updn.hs:64`,
+  `ol/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos.hs:519`
+  and `cl/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Rupd.hs:112`.
 - **Consequence if wrong**: the candidate nonce freezes at the wrong slot ⇒ a different epoch nonce ⇒
-  total chain divergence one epoch later.
+  total chain divergence one epoch later. Babbage folds 43 200 more slots (12 h) of headers into the
+  epoch nonce than Conway does.
 - **Test vector**: mainnet, epoch length 432000, epoch `e` first slot `S`, next epoch first slot
   `S+432000`. Last slot at which the candidate nonce is still updated:
   Shelley–Babbage `S + 432000 - 129600 - 1 = S + 302399`;
   Conway+ `S + 432000 - 172800 - 1 = S + 259199`.
+  Concretely for epoch 208 (`S = 4492800`): **4795199** under 3k/f versus **4751999** under 4k/f.
+  The `RUPD` start is unaffected by the era: the first pulse is always at `S + 172801`
+  (4665601 for epoch 208), and forced completion from `S + 345601`.
 - **Existing golden data**: NONE.
 
 ---
 
 ### PRA-15: Candidate-nonce freeze predicate is `slot + W < firstSlotNextEpoch` (strict `<`)
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos (`UPDN`) and Praos (`reupdateChainDepState`)
 - **Behaviour**: The evolving nonce is updated on *every* header: `etaV' = etaV ⭒ eta`.
   The candidate nonce is set to the *new* evolving nonce iff `slot +* Duration W < firstSlotNextEpoch`,
@@ -494,6 +556,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-16: The epoch nonce mixes in a "previous epoch block hash" nonce that lags a **full epoch**
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — the test vector's epoch is 209, not 208
 - **Applies to**: TPraos (`TICKN`) and Praos (`tickChainDepState`), all eras
 - **Behaviour**: `TICKN`'s state is `TicknState { epochNonce, prevHashNonce }`. On a new epoch:
   ```
@@ -523,8 +586,12 @@ cross-validates the hash/serialisation model.
   (`⟦ ηc , ηph ⟧ᵗᵉ ⊢ ⟦ η₀ , ηh ⟧ᵗˢ ⇀⦇ true ,TICKN⦈ ⟦ ηc ⋆ ηh , ηph ⟧ᵗˢ`).
 - **Consequence if wrong**: chain divergence at the second epoch boundary after genesis/hard fork.
 - **Test vector**: with `extraEntropy = NeutralNonce` and `ηh = NeutralNonce` (the state right after
-  the Byron→Shelley translation), the first epoch nonce is exactly the candidate nonce
-  (`x ⭒ NeutralNonce = x`), which is checkable against mainnet epoch 208's nonce.
+  the Byron→Shelley translation), the first epoch nonce `TICKN` produces is exactly the candidate
+  nonce (`x ⭒ NeutralNonce = x`). That first `TICKN` new-epoch transition happens at the boundary
+  **into epoch 209**, so the value to check against is **epoch 209's** nonce: it must equal the
+  candidate nonce frozen during epoch 208. Epoch **208**'s own nonce is not produced by `TICKN` at
+  all — it is the genesis-hash nonce installed by the Byron→Shelley translation
+  (`ol/.../Cardano/CanHardFork.hs:360-370`, PRA-42).
 - **Existing golden data**: `ol/ouroboros-consensus-cardano/golden/cardano/disk/ChainDepState_*`
   (the `TicknState` / `PraosState` nonce fields are visible in the CBOR).
 
@@ -532,6 +599,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-17: `labNonce` is the nonce of the **prev-hash field** of the last applied header, not the header's own hash
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos and Praos, all eras
 - **Behaviour**: On every header application, `csLabNonce` / `praosStateLabNonce` is set to
   `prevHashToNonce (bheaderPrev bhb)` — the hash of the header's **predecessor**, taken straight out of
@@ -539,7 +607,8 @@ cross-validates the hash/serialisation model.
   header hash of the block *before* the last block of the epoch before last.
 - **Naive-implementation trap**: computing `hashHeaderToNonce (bhHash currentHeader)` — i.e. hashing
   the block you just applied — which is the intuitive reading of "last applied block nonce".
-- **Evidence**: `cl/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/API.hs:560`
+- **Evidence**: `cl/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/API.hs:563`
+  (the enclosing lambda starts at `:560`)
   ```haskell
         ( \newPrtclState -> cs { csProtocol = newPrtclState
                                , csLabNonce = prevHashToNonce (bheaderPrev . bhbody $ bh) } )
@@ -558,6 +627,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-18: `prevHashToNonce GenesisHash = NeutralNonce` (not a hash of anything)
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos and Praos; only reachable for the very first Shelley block
 - **Behaviour**: `PrevHash` is `GenesisHash | BlockHash HashHeader`; `GenesisHash` is CBOR `null`
   (`encodeNull`). `prevHashToNonce GenesisHash = NeutralNonce`, whose `⭒` behaviour is the identity.
@@ -581,6 +651,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-19: `extraEntropy` is folded into the epoch nonce in TPraos but is **gone** in Praos
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: era-gated. Shelley–Alonzo: `epochNonce = ηc ⭒ ηh ⭒ extraEntropy`. Babbage+: `epochNonce = candidate ⭒ lastEpochBlockNonce` (no third term).
 - **Behaviour**: `extraEntropy` (protocol parameter `d`-era `ppExtraEntropyL`) is a `Nonce` that is
   combined last (left-associated, PRA-12). From Babbage the parameter no longer exists
@@ -613,6 +684,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-20: `OCertSignable` is a raw 48-byte concatenation — no CBOR, no length prefixes
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos and Praos, all eras (identical)
 - **Behaviour**: The DSIGN (Ed25519) signature `ocertSigma` is over exactly
   ```
@@ -640,13 +712,24 @@ cross-validates the hash/serialisation model.
   `d298da3803eb9958f01c02e73f2410f2f9bb2ecbc346526b1b76772e1bdd7db5` `0000000000000000` `0000000000000000`
   and `sigma = 940f8a3696847e4a238705bdd27a345086282067b9bc5cb7b69847ca8756085844d576f59ab056c169a504320cc1eab4c11fd529482b3c57da6fa96d44635b08`
   must verify under the issuer vkey `8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c`.
+  It does verify over this preimage, and fails over a CBOR-shaped one and over one with a 4-byte
+  period. **But it is endianness-blind**: with `n = 0` and `period = 0` all sixteen integer bytes are
+  zero, so the little-endian preimage is byte-identical and verifies too. This golden therefore
+  cannot discriminate byte order. A discriminating vector needs a non-zero counter and period —
+  generate one with `cabal run … gen-header --generate 1`
+  (`ol/ouroboros-consensus-cardano/src/unstable-cardano-tools/Cardano/Tools/Headers.hs:64-74`), record
+  `hot_vkey`, `n = 1`, `period = 2`, `sigma` and the issuer key, and assert that
+  `hot ‖ 0000000000000001 ‖ 0000000000000002` verifies while
+  `hot ‖ 0100000000000000 ‖ 0200000000000000` does not.
 - **Existing golden data**: `ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_Babbage`
-  (and `Header_Shelley` for the TPraos flat layout).
+  (and `Header_Shelley` for the TPraos flat layout) — layout only; every committed `Header_*` golden
+  has opcert `n = 0`, `period = 0` and so cannot test endianness.
 
 ---
 
 ### PRA-21: The "counter may only increase by one" rule exists in **Praos only**; TPraos enforces only `m <= n`
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: era-gated. Shelley–Alonzo: only `m <= n`. Babbage+: `m <= n` **and** `n <= m + 1`.
 - **Behaviour**:
   - TPraos `OCERT` rule: `m <= n ?! CounterTooSmallOCERT m n`. A block whose opcert counter jumps from
@@ -663,7 +746,8 @@ cross-validates the hash/serialisation model.
       Just m -> do m <= n ?! CounterTooSmallOCERT m n
                    pure (Map.insert hk n cs)
   ```
-  vs `ol/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos.hs:648`
+  vs `ol/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos.hs:652-653`
+  (the enclosing `case currentIssueNo of` is at `:648`)
   ```haskell
       Just m -> do
         m <= n ?! CounterTooSmallOCERT m n
@@ -681,6 +765,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-22: `currentIssueNo` defaults to `0` for a known issuer; TPraos also consults genesis delegates, Praos does not
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: era-gated
 - **Behaviour**: If the issuer key hash has no entry in the opcert-counter map, it is treated as `0`
   when the issuer is a **registered stake pool** (TPraos additionally: or a **genesis delegate**);
@@ -717,6 +802,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-23: Opcert KES window is `c0 <= kp` and `kp < c0 + MaxKESEvolutions` (strict), evolution `t = kp - c0`
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — slot 12831999 is KES period 99, not 98
 - **Applies to**: TPraos and Praos (identical arithmetic)
 - **Behaviour**: With `kp = slot div slotsPerKESPeriod` and `c0 = ocertKESPeriod`:
   1. `c0 <= kp` else `KESBeforeStartOCERT c0 kp`
@@ -740,7 +826,10 @@ cross-validates the hash/serialisation model.
 - **Test vector**: `slotsPerKESPeriod = 129600`, `maxKESEvo = 62`, `c0 = 100`.
   `slot = 20995199` ⇒ `kp = 161` ⇒ valid, `t = 61`.
   `slot = 20995200` ⇒ `kp = 162` ⇒ `KESAfterEndOCERT (KESPeriod 162) (KESPeriod 100) 62`.
-  `slot = 12831999` ⇒ `kp = 98` ⇒ `KESBeforeStartOCERT (KESPeriod 100) (KESPeriod 98)`.
+  `slot = 12831999` ⇒ `kp = 99` (`129600 * 99 = 12830400 <= 12831999`) ⇒
+  `KESBeforeStartOCERT (KESPeriod 100) (KESPeriod 99)`.
+  For `kp = 98` use `slot = 12830399` ⇒ `KESBeforeStartOCERT (KESPeriod 100) (KESPeriod 98)`.
+  (An earlier revision of this entry mapped slot 12831999 to period 98; that was off by one period.)
 - **Existing golden data**: `MutateKESPeriod` / `MutateKESPeriodBefore` in
   `ol/ouroboros-consensus-protocol/src/unstable-protocol-testlib/Test/Ouroboros/Consensus/Protocol/Praos/Header.hs:177-201, 493-507`.
 
@@ -748,6 +837,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-24: KES period derivation is integer `div` of the slot, and `slotsPerKESPeriod == 0` is a hard error
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos and Praos
 - **Behaviour**: `kesPeriod (SlotNo s) = KESPeriod (fromIntegral (s div slotsPerKESPeriod))`, with an
   explicit `error "kesPeriod: slots per KES period was set to zero"` guard. The same formula appears
@@ -772,6 +862,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-25: `SumKES` binary-tree layout, sizes and verification recursion
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — the Praos-era `Header_*` goldens' KES signatures verify at no evolution index
 - **Applies to**: both protocols; `KES StandardCrypto = Sum6KES Ed25519DSIGN Blake2b_256`
 - **Behaviour**:
   - `SizeVerKeyKES (SumKES h d) = SizeHash h = 32`; `SizeSigKES (SumKES h d) = SizeSigKES d + 2*32`.
@@ -801,16 +892,27 @@ cross-validates the hash/serialisation model.
   and `:196-214` (`SizeSigKES`, `rawSerialiseSigKES`), `:190` (`totalPeriodsKES _ = 2 * …`).
   Wire size confirmed by `cl/eras/conway/impl/cddl/data/conway.cddl:19` (`kes_signature = bytes .size 448`).
 - **Consequence if wrong**: all KES signatures fail ⇒ every block rejected.
-- **Test vector**: `Header_Babbage` golden ends with `59 01c0` (448-byte KES signature) —
-  `ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_Babbage`, last 448 bytes.
-  For `t = 40` at Sum6: top-level `T = 32`, so recurse right with `t = 8`; Sum5 `T = 16`, recurse left
-  with `t = 8`; Sum4 `T = 8`, recurse right with `t = 0`; …
-- **Existing golden data**: the `Header_*` golden files (full 448-byte signatures over real bodies).
+- **Test vector**: the layout is confirmed by the four **TPraos-era** goldens: `Header_Shelley`,
+  `_Allegra`, `_Mary` and `_Alonzo` each carry a Sum6KES signature that verifies over their own
+  544-byte body under the golden `hot_vkey` at evolution index **`t = 0`** — and only at `t = 0`.
+  Flipping one bit of `protocol_version` breaks verification, which also demonstrates PRA-27.
+  For the recursion, `t = 40` at Sum6: top-level `T = 32`, so recurse right with `t = 8`; Sum5
+  `T = 16`, recurse left with `t = 8`; Sum4 `T = 8`, recurse right with `t = 0`; … — use a generated
+  key for that path, since no committed golden exercises `t > 0`.
+- **Existing golden data**: `ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_{Shelley,Allegra,Mary,Alonzo}`
+  — valid Sum6KES signatures at `t = 0`; these are the positive vectors.
+  **The Praos-era goldens `Header_{Babbage,Conway,Dijkstra}` are serialisation fixtures only: their
+  448-byte KES signatures verify at no `t` in `[0,64)` over their own 397-byte bodies.** Their
+  six-level vkey hash chain is internally consistent and their leaf key
+  (`cc6a5ab5…30ac16`) is the same as the TPraos goldens', but the innermost Ed25519 signature does not
+  verify. Use them for layout, and generate positive Praos vectors with `gen-header`
+  (`ol/ouroboros-consensus-cardano/src/unstable-cardano-tools/Cardano/Tools/Headers.hs:64-74`).
 
 ---
 
 ### PRA-26: A `SumKES` verification key is `blake2b256(vk_0 || vk_1)`; `hashVerKeyKES` hashes it **again**
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: both protocols
 - **Behaviour**: `VerKeyKES (SumKES h d) = Hash h (VerKeyKES d, VerKeyKES d)` with
   `hashPairOfVKeys = hashWith (\(a,b) -> rawSerialiseVerKeyKES a <> rawSerialiseVerKeyKES b)` —
@@ -843,6 +945,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-27: The KES-signed bytes are the header body's CBOR **at the protocol major version declared inside that same header**
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos (`BHBody`) and Praos (`HeaderBody`)
 - **Behaviour**: `getSignableRepresentation hb = serialize' (pvMajor (hbProtVer hb)) hb`. The encoder
   version is taken from the header's own `protocol_version` field, so the signed bytes are
@@ -875,6 +978,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-28: TPraos header body is a **flat 15-element** array; Praos header body is a **10-element** array with nested opcert/protver
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: era-gated (Shelley–Alonzo vs Babbage+)
 - **Behaviour**:
   - TPraos `BHBody`: `encodeListLen (9 + listLen ocert + listLen protver)` = **15**, then the 9 scalar
@@ -908,6 +1012,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-29: The header hash is `blake2b256` of the **original received** header CBOR, not of the body and not of a re-encoding
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos (`bhHash`) and Praos (`headerHash`)
 - **Behaviour**: Both header types are `MemoBytes`-backed; `hashAnnotated = getMemoSafeHash` and
   `mkMemoBytesStrict` computes `makeHashWithExplicitProxys _ bs = SafeHash (castHash (hashWith originalBytes bs))`
@@ -937,6 +1042,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-30: `hashHeaderToNonce` is a **pure type cast**, not a hash
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos and Praos
 - **Behaviour**: `hashHeaderToNonce (HashHeader h) = Nonce (castHash h)` — the 32 header-hash bytes
   become the nonce bytes verbatim. There is no re-hashing and no domain separation.
@@ -957,6 +1063,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-31: The "obsolete node" check reads the **header's** protocol version in TPraos but the **ledger view's** in Praos
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: era-gated (Shelley–Alonzo vs Babbage+)
 - **Behaviour**: `envelopeCheck maxpv ccd ehv` fails with `ObsoleteNode ehvProtVer maxpv` when
   `not (ehvProtVer <= maxpv)`. The two adapters supply different `ehvProtVer`:
@@ -977,7 +1084,8 @@ cross-validates the hash/serialisation model.
   `ol/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Protocol/TPraos.hs:76`
   (`ProtVer m _ = SL.bprotver bhb`) vs
   `ol/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Protocol/Praos.hs:69`
-  (`ProtVer m _ = plvProtocolVersion lv`), and `cl/eras/shelley/impl/src/Cardano/Ledger/Chain.hs:71-82`.
+  (`ProtVer m _ = plvProtocolVersion lv`), and `cl/eras/shelley/impl/src/Cardano/Ledger/Chain.hs:65-83`
+  (`chainChecks`; its version comes from `ccProtocolVersion ccd` at `:83`).
 - **Consequence if wrong**: valid header rejected (chain stalls) or an obsolete node keeps syncing.
 - **Test vector**: `maxMajorProtVer = 10`. Babbage/Conway header declaring `protocol_version = [99, 0]`
   while the ledger view says `[9, 0]` ⇒ **accepted** by the envelope check. The same header in Alonzo
@@ -988,6 +1096,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-32: Envelope-check order and the exact size predicates
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos and Praos
 - **Behaviour**: In order: (1) `ObsoleteNode` if `not (protVer <= maxpv)`;
   (2) `HeaderSizeTooLarge` if `not (headerSize <= ccMaxBHSize)` where `headerSize` is
@@ -1016,6 +1125,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-33: The declared `block_body_size` must match the actual size **exactly** (`==`, not `<=`)
 - **Severity**: VALIDITY
+- **Verified**: CORRECTED by review 2026-09-03 — the `Block_*` goldens declare a fixture `block_body_size` that does not match their bodies
 - **Applies to**: all Shelley-based eras (BBODY rule)
 - **Behaviour**: `validateBlockBodySize` compares `blockBodySize protVer (blockBody block)` with the
   header's `block_body_size` for **equality**. `blockBodySize` is
@@ -1034,15 +1144,23 @@ cross-validates the hash/serialisation model.
   ```
   and `cl/eras/shelley/impl/src/Cardano/Ledger/Shelley/BlockBody/Internal.hs:111, 203-208`.
 - **Consequence if wrong**: valid block rejected / invalid block accepted.
-- **Test vector**: golden `Block_Shelley` / `Block_Babbage` — the header's `block_body_size` field
-  (`19 0929` = 2345 in `Header_Babbage`) must equal the byte length of
-  `bodies_array || wits_array || auxdata_map` of the corresponding block.
-- **Existing golden data**: `ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Block_*`.
+- **Test vector**: the committed `Block_*` goldens are **negative** vectors for this rule, not
+  positive ones. Every era's golden declares `block_body_size = 2345` (`19 0929`) regardless of what
+  its body actually is: `Block_Babbage`'s body measures **2985** bytes (2037 + 779 + 168 + 1, the
+  last being the one-byte empty invalid-tx set `80`) and `Block_Shelley`'s measures **1520** bytes
+  (945 + 546 + 29). Both would fail `WrongBlockBodySizeBBODY`. So assert
+  `WrongBlockBodySizeBBODY (Mismatch {supplied = 2985, expected = 2345})` on `Block_Babbage` and
+  `(Mismatch 1520 2345)` on `Block_Shelley`. For a *positive* vector, patch the header's size field to
+  `19 0ba9` (2985) / `19 05f0` (1520) and re-sign. The segmentation itself is right: the same split
+  reproduces the header's body hash exactly (PRA-34), so only the size field is a fixture constant.
+- **Existing golden data**: `ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Block_*`
+  — usable only as negative vectors for this rule, per the measurements above.
 
 ---
 
 ### PRA-34: The block body hash is a hash **of three (or four) concatenated hashes**, not of the body
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all Shelley-based eras; Alonzo+ adds a fourth part
 - **Behaviour**: `hashShelleySegWits bodies wits md = blake2b256( h(bodies) || h(wits) || h(md) )`
   where each `h` is `blake2b256` of the CBOR bytes of that sub-sequence:
@@ -1067,14 +1185,21 @@ cross-validates the hash/serialisation model.
   (`hashAlonzoSegWits <$> bodiesAnn <*> witsAnn <*> auxDataAnn <*> isValAnn`).
 - **Consequence if wrong**: every block fails `InvalidBodyHashBBODY`.
 - **Test vector**: empty block body (no txs), Shelley: `bodies = 80`, `wits = 80`, `md = a0` ⇒
-  `h(80)`, `h(80)`, `h(a0)` concatenated (96 bytes) then hashed. Compare against the `Block_Shelley`
-  golden for the non-empty case.
-- **Existing golden data**: `ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Block_*`.
+  `h(80)`, `h(80)`, `h(a0)` concatenated (96 bytes) then hashed.
+  The committed goldens are positive vectors for *this* rule (unlike PRA-33): splitting
+  `Block_Babbage`'s body into the four segments 2037 / 779 / 168 / 1 bytes and hashing
+  `H(H(bodies) ‖ H(wits) ‖ H(aux) ‖ H(invalid))` gives `5e9f89d8…29c1`, exactly the `block_body_hash`
+  in its header; `Block_Shelley`'s three segments 945 / 546 / 29 give `c6be5b19…0ff9`, likewise
+  exactly its header field. Hashing the raw concatenation of the segments instead does **not** match —
+  that is the discriminating check.
+- **Existing golden data**: `ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Block_*`
+  (body *hashes* verified against the headers; note their `block_body_size` fields do not match — PRA-33).
 
 ---
 
 ### PRA-35: Validation **order** differs between TPraos and Praos — the error a peer sees is not the same
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: era-gated
 - **Behaviour**:
   - TPraos: `PRTCL` runs `UPDN` (nonce evolution, cannot fail) and then `OVERLAY`. `OVERLAY` runs the
@@ -1109,6 +1234,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-36: `isOverlaySlot` is `ceiling(s*d) < ceiling((s+1)*d)` over **exact rationals**
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos only (Shelley–Alonzo), while `d > 0`
 - **Behaviour**: With `s = |slot - firstSlotOfEpoch|` (note: `(-*)` returns the **absolute**
   difference) and `d = unboundRational dval`:
@@ -1148,6 +1274,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-37: `classifyOverlaySlot` — `ascInv = floor(1/f)`, index by `Set` element order
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos only, while `d > 0`
 - **Behaviour**:
   ```
@@ -1186,6 +1313,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-38: Praos has **no overlay schedule at all**, and `d` is hard-wired to 0 from Babbage
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: era-gated
 - **Behaviour**: `Praos`'s `checkIsLeader` goes straight to `meetsLeaderThreshold` with no
   `lookupInOverlaySchedule`; `PraosLedgerView` carries no `d` and no `GenDelegs`. On the ledger side
@@ -1206,6 +1334,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-39: Ledger-view forecast range is `at+1 … at+stabilityWindow` (exclusive upper bound `at+1+W`), and it always uses **3k/f**
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos and Praos (identical)
 - **Behaviour**:
   ```
@@ -1240,6 +1369,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-40: `praosCheckCanForge` only checks the **start** period, never the end
 - **Severity**: COSMETIC (forging only)
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos and Praos
 - **Behaviour**: The only failure is `PraosCannotForgeKeyNotUsableYet` when
   `kesStartPeriod kesInfo > wallclockPeriod`. The "key expired" case is deliberately not handled here;
@@ -1265,6 +1395,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-41: `verifyHeaderIntegrity` is a **weaker** check than header validation — it must not be used as validation
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos and Praos
 - **Behaviour**: `verifyHeaderIntegrity slotsPerKESPeriod header` verifies only the KES signature over
   the header body using the **header's own** `ocertVkHot` and `t = max 0 (kp - c0)`. It does not check
@@ -1288,6 +1419,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-42: The initial nonce is `blake2b256` of the **Shelley genesis file bytes**, not of its parsed content
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos (used only in the Byron→Shelley chain-dep-state translation)
 - **Behaviour**: `genesisHashToPraosNonce (GenesisHash h) = Nonce (castHash h)` where `h` is the hash
   the node computed over the raw genesis JSON file. That nonce becomes both the evolving and candidate
@@ -1327,6 +1459,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-43: `PraosState` and `TPraosState` CBOR layouts (needed for chain-dep-state snapshots)
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: era-gated (TPraosState for Shelley–Alonzo, PraosState for Babbage+)
 - **Behaviour**:
   - `PraosState`: `encodeVersion 0 (encodeListLen 8 <> lastSlot <> ocertCounters <> evolving <>
@@ -1364,6 +1497,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-44: `sigma` is an exact `Rational` from the pool distribution, floored to 34 digits by `fromRational`
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — `x` for `sigma = 1/3` ends `…282`, not `…283`
 - **Applies to**: TPraos and Praos
 - **Behaviour**: `IndividualPoolStake`'s `individualPoolStake` is a `Rational` (pool stake / total
   active stake) with a very large denominator. `checkLeaderNatValue` converts it with
@@ -1382,14 +1516,21 @@ cross-validates the hash/serialisation model.
   ```
 - **Consequence if wrong**: chain divergence near the threshold.
 - **Test vector**: `sigma = 1/3` ⇒ `fromRational sigma = MkFixed 3333333333333333333333333333333333`
-  (floor), **not** `…334` (round-half-up). With `f = 1/20`, `c = MkFixed (-512932943875505334261962382072846)`:
-  `x = MkFixed 170977647958501778087320794024283`.
+  (floor, 34 threes), **not** `…334` (round-half-up). With `f = 1/20`,
+  `c = MkFixed (-512932943875505334261962382072846)`:
+  `x = MkFixed 170977647958501778087320794024282`.
+  (An earlier revision of this entry said `…283`, one ulp too high. `|c| * (10^34 - 1) / 3 / 10^34` is
+  `…281.999…`; the floor of the negative product is `-…282`, and the negation is `…282`.)
+  Because `|c| / 3` is exact here, floor and truncate happen to agree on this input, so it does not by
+  itself discriminate PRA-03's rounding direction; add `sigma = 1/7`, where floor gives
+  `ceil(|c|/7)` and truncation gives `floor(|c|/7)`.
 - **Existing golden data**: NONE.
 
 ---
 
 ### PRA-45: `isNewEpoch` uses `EpochNo 0` as the reference at `Origin`
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos and Praos
 - **Behaviour**: `isNewEpoch ei Origin newSlot` treats the reference epoch as `EpochNo 0` and computes
   `newEpoch = addEpochs (countSlots newSlot firstSlot0 `div` epochSize0) 0`, returning
@@ -1417,6 +1558,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-46: VRF verification re-derives the output and compares it — the header's output field is authenticated
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TPraos and Praos
 - **Behaviour**: `verifyCertified ctxt vk a (CertifiedVRF {certifiedOutput, certifiedProof})` calls
   `verifyVRF` (which recomputes the output from the proof) and then requires
@@ -1445,6 +1587,7 @@ cross-validates the hash/serialisation model.
 
 ### PRA-47: The chain-selection VRF tiebreaker uses **different** values in TPraos and Praos
 - **Severity**: CONSENSUS-CRITICAL (chain selection, not header validity)
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: era-gated
 - **Behaviour**: `pTieBreakVRFValue` is
   - TPraos: `certifiedOutput . bheaderL` — the **leader** VRF output (64 bytes). The source notes this
@@ -1474,12 +1617,221 @@ cross-validates the hash/serialisation model.
 
 ---
 
+### PRA-48: There are three "stabilisation window" constants and each has exactly one relevant reader — wiring one to the wrong consumer moves a deadline by 43 200 slots
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
+- **Applies to**: all eras, both protocols; the values differ per era only for the candidate-nonce
+  freeze (PRA-14)
+- **Behaviour**: PRA-14 gives the per-era *values*. This finding gives the complete **consumer map**,
+  which is what a reimplementation actually has to wire up. Only two window functions exist
+  (`computeStabilityWindow k f = ceiling (3k/f)` and
+  `computeRandomnessStabilisationWindow k f = ceiling (4k/f)`), but three fields carry their results:
+  - `Globals.stabilityWindow` (3k/f) is read by the TPraos candidate-nonce freeze
+    (`Updn.hs:64`, used at `:72`); the MIR certificate deadline (`Deleg.hs:439`); genesis-delegation
+    activation, which schedules the new delegate at `slot + stabilityWindow` (`Deleg.hs:344`); the
+    point of no return, which uses **twice** the window (`Slot.hs:106-115`); and the ledger-view
+    forecast range (`SupportsProtocol.hs:117,127`, plus `CanHardFork.hs:416` and
+    `ShelleyHFC.hs:341-342`) — see PRA-39, which is why the forecast range is 3k/f in *every* era
+    including Conway.
+  - `Globals.randomnessStabilisationWindow` (4k/f) has exactly **one** non-test reader in either
+    repository: `RUPD` (`Rupd.hs:112`). Nothing else consults it, and nothing overrides it per era.
+  - `PraosParams.praosRandomnessStabilisationWindow` has exactly **one** reader: the Praos
+    candidate-nonce freeze (`Praos.hs:519`). This is the field Babbage overrides.
+  Consequently the Babbage override cannot move the reward-update start, and the ledger's 4k/f
+  `Globals` field cannot move any nonce freeze — the two are not connected by any code path.
+- **Naive-implementation trap**: a single `stabilityWindow` constant in the config object, passed to
+  the nonce code, the MIR check, the forecast and the reward-update timer alike. On mainnet that is a
+  43 200-slot (12 h) error in whichever consumer got the wrong one. The mirror-image trap is applying
+  Babbage's 3k/f override to `RUPD` because both fields contain the phrase
+  "randomnessStabilisationWindow".
+- **Evidence**: `cl/eras/shelley/impl/src/Cardano/Ledger/Shelley/Genesis.hs:786-789`
+  ```haskell
+      stabilityWindow =
+        computeStabilityWindow (unNonZero k) (sgActiveSlotCoeff genesis)
+      randomnessStabilisationWindow =
+        computeRandomnessStabilisationWindow (unNonZero k) (sgActiveSlotCoeff genesis)
+  ```
+  `ol/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/TPraos.hs:417-418`
+  (the same two assignments for the TPraos consensus `Globals`),
+  `cl/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Rupd.hs:112`
+  ```haskell
+      sr <- asks randomnessStabilisationWindow
+  ```
+  `cl/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Updn.hs:64` (`asks stabilityWindow`),
+  `cl/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Deleg.hs:344, :439`,
+  `cl/libs/cardano-ledger-core/src/Cardano/Ledger/Slot.hs:106-115`
+  (`pointOfNoReturn = firstSlotNextEpoch *- Duration (2 * stabilityWindow)`),
+  `ol/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/SupportsProtocol.hs:117,127`,
+  and `ol/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos.hs:519`.
+- **Consequence if wrong**: chain divergence one epoch later (wrong nonce freeze), a differing
+  `nesRu` and differing frozen reward inputs (wrong `RUPD` start), differing transaction validity
+  (wrong MIR deadline), or a stalled header pipeline (wrong forecast range) — depending on which
+  consumer got the wrong constant.
+- **Test vector**: mainnet (`k = 2160`, `f = 1/20`, epoch length 432000, epoch 208 first slot
+  `S = 4492800`). All four deadlines must come out differently:
+  candidate nonce last updated at `S + 302399 = 4795199` (Shelley–Babbage) or
+  `S + 259199 = 4751999` (Conway+); first `RUPD` pulse at `S + 172801 = 4665601` in **every** era,
+  forced completion from `S + 345601 = 4838401`; last valid MIR slot `S + 302399 = 4795199`;
+  forecast upper bound (exclusive) `tip + 1 + 129600`.
+- **Existing golden data**: NONE.
+
+---
+
+### PRA-49: An unknown opcert issuer is an *accumulating* failure in TPraos and a *throwing* one in Praos
+- **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
+- **Applies to**: era-gated (Shelley–Alonzo vs Babbage+)
+- **Behaviour**: Both protocols reject a header whose issuer has no opcert counter and is not a
+  registered pool (nor, in TPraos, a genesis delegate — PRA-22). They differ in how the failure is
+  reported. TPraos's `OCERT` rule calls `failBecause` and then `pure cs`, so the transition continues
+  and any *other* predicate failure in the same header is collected alongside it. Praos's
+  `doValidateKESSignature` calls `throwError`, which abandons the rule at that point, so
+  `NoCounterForKeyHashOCERT` is the only failure ever reported for such a header.
+- **Naive-implementation trap**: returning a single error from both paths, or a list from both. A
+  conformance harness that compares failure *lists* against the Haskell node will mismatch on
+  Shelley–Alonzo headers that are bad in more than one way.
+- **Evidence**: `cl/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/OCert.hs:101-107`
+  ```haskell
+    case currentIssueNo env cs hk of
+      Nothing -> do
+        failBecause $ NoCounterForKeyHashOCERT hk
+        pure cs
+      Just m -> do
+        m <= n ?! CounterTooSmallOCERT m n
+        pure (Map.insert hk n cs)
+  ```
+  vs `ol/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos.hs:648-653`
+  ```haskell
+    case currentIssueNo of
+      Nothing -> do
+        throwError $ NoCounterForKeyHashOCERT hk
+      Just m -> do
+        m <= n ?! CounterTooSmallOCERT m n
+        n <= m + 1 ?! CounterOverIncrementedOCERT m n
+  ```
+- **Consequence if wrong**: differing failure lists for the same bad header; no chain divergence by
+  itself, but conformance and peer-facing error reporting mismatch (compare PRA-35, which is the
+  ordering half of the same problem).
+- **Test vector**: an Alonzo header from an unregistered issuer that *also* has a body size exceeding
+  the declared one ⇒ TPraos reports both `NoCounterForKeyHashOCERT` and the second failure. The
+  equivalent Babbage header reports `NoCounterForKeyHashOCERT` alone.
+- **Existing golden data**: NONE (the `Header.hs` mutation set has no unknown-issuer mutation).
+
+---
+
+### PRA-50: `praosStatePreviousEpochNonce` is a Praos-only state field that never feeds the epoch nonce
+- **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
+- **Applies to**: Praos only (Babbage+); TPraos has no counterpart
+- **Behaviour**: `PraosState` carries a ninth conceptual nonce, `praosStatePreviousEpochNonce`, that
+  `TPraosState` does not have. On a new-epoch tick it is set to the *outgoing* epoch nonce
+  (`praosStatePreviousEpochNonce = praosStateEpochNonce st`) at the same time as
+  `praosStateEpochNonce` is recomputed as `candidate ⭒ lastEpochBlockNonce`. It is a pure record of
+  history: no leader check, no VRF input and no nonce combination ever reads it, so it cannot affect
+  header validity. It is, however, serialised (it is one of the eight encoded fields, PRA-43), so it
+  is part of any chain-dep-state comparison. The TPraos→Praos translation seeds it with the *current*
+  epoch nonce rather than with a genuine previous one.
+- **Naive-implementation trap**: folding it into the epoch-nonce computation by analogy with the
+  TPraos three-way combine (PRA-19); or omitting it from the CBOR, which shifts every later field of
+  the 8-element array.
+- **Evidence**: `ol/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos.hs:280`
+  (field declaration), `:306` and `:318` (encoder — note it is written with `toEraCBOR @ShelleyEra`
+  like the other nonces), `:461-465`
+  ```haskell
+              { praosStateEpochNonce =
+                  praosStateCandidateNonce st
+                    ⭒ praosStateLastEpochBlockNonce st
+              , praosStatePreviousEpochNonce =
+                  praosStateEpochNonce st
+  ```
+  and `:776` (`praosStatePreviousEpochNonce = epochNonce -- same as current epoch nonce`, the
+  TPraos→Praos translation).
+- **Consequence if wrong**: chain-dep-state serialisation mismatch and failed snapshot comparison;
+  no consensus impact — unless it is wrongly *read*, which would diverge the epoch nonce.
+- **Test vector**: tick a `PraosState` across an epoch boundary twice. After the second boundary,
+  `praosStatePreviousEpochNonce` must equal the epoch nonce computed at the *first* boundary, and
+  `praosStateEpochNonce` must equal `candidate ⭒ lastEpochBlockNonce` with no third operand.
+- **Existing golden data**: `ol/ouroboros-consensus-cardano/golden/cardano/disk/ChainDepState_{Babbage,Conway,Dijkstra}`
+  (the field is the sixth of the eight, `81 00` in those fixtures — see PRA-43's decode).
+
+---
+
+### PRA-51: On an `f = 1` network the `PoolDistr` **domain** becomes validity-relevant, because the leader check no longer looks at stake
+- **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
+- **Applies to**: test networks with `activeSlotsCoeff = 1`; unreachable on mainnet (`f = 0.05`)
+- **Behaviour**: Two separately harmless behaviours combine. PRA-05: with `f = 1` the leader check
+  short-circuits to `True` without reading `sigma` or the VRF value, so *any* issuer that gets past
+  the key lookup leads in every slot. RWD-22: `calculatePoolDistr'` admits a pool to the distribution
+  on `spssNumDelegators spss > 0` — the count of *registered delegators*, not of delegators with
+  stake — so a pool whose delegators all hold zero stake is present with
+  `individualPoolStake = 0`, while a pool with no delegator records at all is absent. On a normal
+  network the difference is invisible: a zero-stake pool can never lead anyway. With `f = 1` the
+  domain alone decides the outcome — present with zero stake means every block from that issuer is
+  accepted; absent means `VRFKeyUnknown` (and, via PRA-22, `NoCounterForKeyHashOCERT` for its opcert).
+- **Naive-implementation trap**: "optimising" the pool distribution by dropping zero-stake pools —
+  which RWD-22 already flags as a serialisation difference, but which becomes a *validity*
+  difference on an `f = 1` test network, i.e. exactly the networks conformance suites run on.
+- **Evidence**: `cl/libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:381-388`
+  (the `activeSlotVal f == maxBound` short-circuit, quoted in PRA-05) together with
+  `cl/libs/cardano-ledger-core/src/Cardano/Ledger/State/SnapShots.hs:471-488`
+  ```haskell
+  calculatePoolDistr' includeHash (SnapShot _ activeStake stakePoolSnapShot) =
+    let toIndividualPoolStake poolId spss = do
+          guard (includeHash poolId)
+          guard (spssNumDelegators spss > 0)
+  ```
+  and the pool lookup that consumes the domain,
+  `ol/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos.hs:558-561`
+  (`r = maybe 0 SL.individualPoolStake $ Map.lookup keyHash poolDistr`, PRA-44).
+- **Consequence if wrong**: on an `f = 1` conformance network, every block from a zero-stake pool is
+  accepted by one implementation and rejected by the other.
+- **Test vector**: `f = 1`. Pool `P` with one registered delegator holding `Coin 0`, and pool `Q` with
+  no delegator record. `P` must be in `nesPd` with `individualPoolStake = 0` and its headers must
+  validate (`sigma = 0`, leader check `True`); `Q` must be absent and its headers must fail
+  `VRFKeyUnknown`. With `f = 1/20` both pools' headers fail the leader check instead (PRA-06).
+- **Existing golden data**: `cl/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:130-136`
+  (`testVRFCheckWithActiveSlotCoeffOne`) covers the `f = 1` half only.
+
+---
+
+### PRA-52: `checkLeaderNatValue` has a degenerate `certNat == certNatMax` branch that does not use `fromRational`
+- **Severity**: COSMETIC (unreachable by construction)
+- **Verified**: CONFIRMED by review 2026-09-03
+- **Applies to**: TPraos and Praos, all eras
+- **Behaviour**: `recip_q` is *not* unconditionally
+  `fromRational (certNatMax % (certNatMax - certNat))` as PRA-01's paraphrase suggests. The code first
+  tests whether `certNatMax - certNat` is non-zero; only then does it take that ratio. When
+  `certNat == certNatMax` it falls back to `fromIntegral @Natural @FixedPoint certNatMax` — a
+  different conversion of a different quantity, and one that would make the comparison
+  `2^256 >= acc'` trivially `ABOVE` (not a leader). The branch is unreachable in practice:
+  `assertBoundedNatural` guarantees `certNat < certNatMax` because the value is a big-endian reading
+  of a fixed-width byte string and `certNatMax = 2^(8*len)`.
+- **Naive-implementation trap**: implementing the paraphrase and dividing by zero, or trapping the
+  degenerate case with a different fallback (e.g. "leader") than the ledger's. Also: assuming the
+  bound is `2^n - 1` rather than `2^n` (PRA-07), which would make the branch reachable.
+- **Evidence**: `cl/libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:396-399`
+  ```haskell
+    recip_q =
+      case nonZero . toInteger $ certNatMax - certNat of
+        Just d -> fromRational (toInteger certNatMax %. d)
+        Nothing -> fromIntegral @Natural @FixedPoint certNatMax
+  ```
+- **Consequence if wrong**: none on any real input; a crash or a wrong answer only if the caller
+  supplies `certNat == certNatMax`, which `assertBoundedNatural` prevents.
+- **Test vector**: `certNat = certNatMax = 2^256` ⇒ `recip_q = MkFixed (2^256 * 10^34)` and the
+  result is `ABOVE` (not leader) at iteration 1 for any `sigma`. Reaching it requires bypassing
+  `assertBoundedNatural`.
+- **Existing golden data**: NONE.
+
+---
+
 ## Reusable golden data (paths)
 
 | What | Path |
 |---|---|
-| Era-tagged header CBOR, all 7 Shelley-based eras | `ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_*` |
-| Full blocks (body hash + body size cross-check) | `ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Block_*` |
+| Era-tagged header CBOR, all 7 Shelley-based eras | `ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_*` (KES signatures valid only in the four TPraos-era files, and only at `t = 0` — PRA-25) |
+| Full blocks (body **hash** cross-check; the size field is a fixture constant) | `ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Block_*` (PRA-34 positive, PRA-33 negative) |
 | `ChainDepState` / `PraosState` / `TPraosState` CBOR (nonces, opcert counters) | `ol/ouroboros-consensus-cardano/golden/cardano/disk/ChainDepState_*`, `ol/ouroboros-consensus-cardano/golden/shelley/disk/ChainDepState` |
 | Header hash + `AnnTip` | `ol/ouroboros-consensus-cardano/golden/{shelley,cardano}/disk/{HeaderHash,AnnTip}*` |
 | Mutated-header generator + expected error map (Praos only) | `ol/ouroboros-consensus-protocol/src/unstable-protocol-testlib/Test/Ouroboros/Consensus/Protocol/Praos/Header.hs`, driver `ol/ouroboros-consensus-cardano/src/unstable-cardano-tools/Cardano/Tools/Headers.hs` (`gen-header --generate N` emits JSON with hex CBOR headers + all signing keys) |
@@ -1490,4 +1842,14 @@ cross-validates the hash/serialisation model.
 **Gap**: there is **no** committed golden for `unActiveSlotLog`, for `mkSeed`/`mkInputVRF`, for `⭒`,
 for the `"L"`/`"N"` range extension, or for a leader-check boundary value. Those are exactly the
 places a reimplementation is most likely to be silently wrong, so they should be the first vectors
-generated from GHCi and committed to the Java project.
+generated from GHCi and committed to the Java project. Add an opcert with non-zero `n` and `period`
+to that list (PRA-20).
+
+**Golden data that is not what it looks like** (verified byte by byte, 2026-09-03; do not reach for
+these without reading the corresponding finding first):
+
+| Golden | What it actually is |
+|---|---|
+| `Header_{Babbage,Conway,Dijkstra}` | serialisation fixtures. Their 448-byte KES signatures verify at **no** evolution index `t ∈ [0,64)` over their own bodies, although the vkey hash chain is consistent. Only `Header_{Shelley,Allegra,Mary,Alonzo}` carry signatures that verify, and only at `t = 0`. (PRA-25) |
+| `Block_*`, `block_body_size` | every era declares `2345`, while the bodies measure 2985 (Babbage) and 1520 (Shelley) bytes. Negative vectors for PRA-33. The body *hashes* over the same segmentation match the headers exactly, so PRA-34 is fully confirmed by them. |
+| `Header_*` opcert | `n = 0`, `period = 0`, so all sixteen integer bytes of the signable preimage are zero and a little-endian implementation verifies it too. Cannot discriminate byte order. (PRA-20) |

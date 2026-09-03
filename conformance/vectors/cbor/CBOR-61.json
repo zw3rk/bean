@@ -1,0 +1,80 @@
+{
+  "id": "CBOR-61",
+  "title": "Redeemers switch from a LIST of flat 4-element records to a MAP at PV 9, and the list form is forbidden at PV 12",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [5, 6, 7, 8, 9, 10, 11, 12],
+    "note": "TxWits key 5. List form emitted at PV 5..8, map form from PV 9. The list form remains decodable at PV 9..11 and is rejected at PV 12."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/babbage/impl/golden/tx.cbor (TxWits key 5, byte span [2730,2815), encoded at eraProtVerLow @BabbageEra = 7) and cardano-ledger/eras/conway/impl/golden/tx.cbor (TxWits key 5, byte span [6636,6769), encoded at eraProtVerLow @ConwayEra = 9)",
+    "command": "python3 conformance/tools/cbor_inspect.py ../cardano-ledger/eras/conway/impl/golden/tx.cbor --offset 6636 --length 133 --depth 3",
+    "verifiedAt": "2026-09-03",
+    "note": "Both spans are copied verbatim out of the committed goldens. They carry the same redeemer payload (tag-122 Plutus data, ExUnits 5000/5000), so the list-vs-map difference is isolated."
+  },
+  "cases": [
+    {
+      "name": "babbage-emits-a-list-of-flat-four-element-records",
+      "given": {
+        "file": "cardano-ledger/eras/babbage/impl/golden/tx.cbor",
+        "byteSpan": { "offset": 2730, "length": 85 },
+        "protocolVersion": 7
+      },
+      "expect": {
+        "cbor": "84840000d87a9f9f01ffa1024132ff82191388191388840101d87a9f9f01ffa1024132ff82191388191388840202d87a9f9f01ffa1024132ff82191388191388840303d87a9f9f01ffa1024132ff82191388191388",
+        "outerShape": "definite array(4), head byte 0x84",
+        "elementShape": "definite array(4) [purposeTag, index, data, exUnits], head byte 0x84",
+        "firstElement": "840000d87a9f9f01ffa1024132ff82191388191388"
+      },
+      "discriminates": "Four fields flat in one array, with the purpose tag first and the index second. An implementation that writes the Conway pair-of-pairs shape in Babbage changes the witness-set bytes, and the witness set is inside the block body hash."
+    },
+    {
+      "name": "conway-emits-a-map-keyed-by-purpose-and-index",
+      "given": {
+        "file": "cardano-ledger/eras/conway/impl/golden/tx.cbor",
+        "byteSpan": { "offset": 6636, "length": 133 },
+        "protocolVersion": 9
+      },
+      "expect": {
+        "cbor": "a682000082d87a9f9f01ffa1024132ff8219138819138882010182d87a9f9f01ffa1024132ff8219138819138882020282d87a9f9f01ffa1024132ff8219138819138882030382d87a9f9f01ffa1024132ff8219138819138882040082d87a9f9f01ffa1024132ff8219138819138982050082d87a9f9f01ffa1024132ff82191770191771",
+        "outerShape": "definite map(6), head byte 0xa6",
+        "keyShape": "definite array(2) [purposeTag, index] — e.g. 82 00 00",
+        "valueShape": "definite array(2) [data, exUnits] — e.g. 82 <data> 82 191388 191388",
+        "firstEntry": "82000082d87a9f9f01ffa1024132ff82191388191388"
+      },
+      "discriminates": "The regrouping is not cosmetic: the 4-tuple splits into a 2-element key and a 2-element value, adding two array headers per redeemer. A Babbage-shaped encoder in Conway produces `84 84 00 00 …` where the node produces `a6 82 00 00 82 …`, which is a different witness set and a different block."
+    },
+    {
+      "name": "the-map-form-is-definite-even-with-six-entries",
+      "given": {
+        "file": "cardano-ledger/eras/conway/impl/golden/tx.cbor",
+        "entryCount": 6
+      },
+      "expect": {
+        "head": "a6",
+        "framing": "definite",
+        "thresholdApplies": "yes — Redeemers is an ordinary Map, so 24+ entries would flip to bf … ff (CBOR-01); six is below the threshold"
+      },
+      "discriminates": "Rules out a redeemers encoder that always emits indefinite maps, and separates this container (an ordinary Map, threshold-governed) from the sparse Keyed maps of CBOR-06 (always definite)."
+    },
+    {
+      "name": "dijkstra-still-uses-the-map-form",
+      "given": {
+        "file": "cardano-ledger/eras/dijkstra/impl/golden/tx.cbor",
+        "byteSpan": { "offset": 14791, "length": 155 },
+        "protocolVersion": 12
+      },
+      "expect": {
+        "outerShape": "definite map(7), head byte 0xa7",
+        "listFormAcceptedOnDecode": false,
+        "note": "At PV 9..11 the list form is still decodable for backward compatibility; at PV 12 it is rejected outright."
+      },
+      "discriminates": "Marks the second half of the version gate. An implementation that keeps accepting the list form at PV 12 accepts transactions the Haskell node rejects; one that stops accepting it at PV 9 rejects transactions the node accepts."
+    }
+  ],
+  "status": "VERIFIED"
+}

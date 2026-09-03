@@ -1,0 +1,73 @@
+{
+  "id": "CBOR-82",
+  "title": "The Alonzo..Conway top-level transaction is a 4-element array with is_valid BEFORE the auxiliary data; the decoder also accepts 3",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway"],
+    "protocolVersions": [5, 6, 7, 8, 9, 10, 11],
+    "note": "Shelley/Allegra/Mary are 3-element arrays with no flag. Dijkstra moves the flag — see CBOR-75."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/{shelley,allegra,mary,alonzo,babbage,conway,dijkstra}/impl/golden/tx.cbor — each is one complete committed transaction serialised at its own eraProtVerLow",
+    "command": "python3 conformance/tools/cbor_inspect.py ../cardano-ledger/eras/alonzo/impl/golden/tx.cbor --depth 1",
+    "verifiedAt": "2026-09-03",
+    "note": "Arity and element order are read off the wire for all seven eras at once."
+  },
+  "cases": [
+    {
+      "name": "alonzo-babbage-conway-are-four-element-arrays-with-the-flag-third",
+      "given": {
+        "files": [
+          { "era": "alonzo", "totalBytes": 2276, "elements": [{ "offset": 1, "length": 1352, "what": "body" }, { "offset": 1353, "length": 767, "what": "wits" }, { "offset": 2120, "length": 1, "what": "is_valid" }, { "offset": 2121, "length": 155, "what": "auxData" }] },
+          { "era": "babbage", "totalBytes": 2982, "elements": [{ "offset": 1, "length": 2036, "what": "body" }, { "offset": 2037, "length": 778, "what": "wits" }, { "offset": 2815, "length": 1, "what": "is_valid" }, { "offset": 2816, "length": 166, "what": "auxData" }] },
+          { "era": "conway", "totalBytes": 6947, "elements": [{ "offset": 1, "length": 5910, "what": "body" }, { "offset": 5911, "length": 858, "what": "wits" }, { "offset": 6769, "length": 1, "what": "is_valid" }, { "offset": 6770, "length": 177, "what": "auxData" }] }
+        ]
+      },
+      "expect": {
+        "head": "84",
+        "arity": 4,
+        "order": ["body", "wits", "is_valid", "auxData"],
+        "isValidByte": "f5",
+        "auxDataFollowsTheFlag": true,
+        "conwayFirstBytes": "84b400d90102"
+      },
+      "discriminates": "The flag is THIRD, not last. An implementation that copies the Dijkstra block ordering [body, wits, auxData, is_valid] writes `84 <body> <wits> <auxdata> f5`, which a Haskell decoder reads as 'auxiliary data where the flag should be' and fails with `Failed to decode AlonzoTxAuxData`. The single byte at the offsets above (0xf5 = true) is the whole flag."
+    },
+    {
+      "name": "pre-alonzo-transactions-are-three-element-arrays-with-no-flag",
+      "given": {
+        "files": [
+          { "era": "shelley", "head": "83", "elements": ["body map(8)", "wits map(3)", "auxData map(5)"] },
+          { "era": "allegra", "head": "83", "elements": ["body map(9)", "wits map(3)", "auxData array(2)"] },
+          { "era": "mary", "head": "83", "elements": ["body map(10)", "wits map(3)", "auxData array(2)"] }
+        ]
+      },
+      "expect": {
+        "arity": 3,
+        "isValidPresent": false
+      },
+      "discriminates": "The arity change at the Alonzo boundary. An implementation that always writes four elements breaks every pre-Alonzo transaction it re-serialises, and one that always writes three loses the phase-2 validity flag, silently settling transactions the chain marked invalid."
+    },
+    {
+      "name": "the-three-element-form-must-still-decode-in-alonzo-as-valid",
+      "given": {
+        "cbor": "83 <body> <wits> f6",
+        "protocolVersion": 9,
+        "note": "The decoder peeks after wits: a boolean is consumed as is_valid; anything else means the flag was absent."
+      },
+      "expect": {
+        "arity": 3,
+        "isValid": true,
+        "auxData": "SNothing",
+        "alsoAccepted": ["84 <body> <wits> f5 f6", "84 <body> <wits> f4 f6"]
+      },
+      "discriminates": "Requiring exactly four elements rejects a form the node accepts. The peek is on the TOKEN TYPE, so `f4` (false) is a valid flag while `f6` (null) is not — an implementation that peeks for 'is it f5 or f4 or f6' rather than 'is it a boolean' mis-parses the 3-element form whose third element is a non-null auxiliary data map.",
+      "groundTruthStatus": "DERIVED from Alonzo/Tx.hs:539-554. The 4-element form with f5 is observed in three goldens; the 3-element acceptance and the f4 case are read off the decoder and are not exercised by any committed golden transaction."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The first two cases are VERIFIED — read directly out of seven committed golden transactions. The third case (decoder tolerance of the 3-element form and of is_valid = false) is DERIVED from the decoder source and holds the file at GROUND_TRUTH_PENDING. Confirm with: cd ../cardano-ledger && nix develop -c cabal repl cardano-ledger-alonzo, then decodeFullAnnotator on `83 <body> <wits> f6` and on the f4 variant."
+}

@@ -1,0 +1,111 @@
+{
+  "id": "GOV-59",
+  "title": "Dijkstra's `EPOCH` takes the mark snapshot **last** — after POOLREAP, enactment, refunds and HARDFORK",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "note": "Two eras, two orderings. `EPOCH` is one of the few rules Dijkstra does NOT reuse from Conway (Dijkstra/Era.hs:214) — while RATIFY, ENACT, HARDFORK, CERTS and DELEG all are (GOV-53), which is what makes this easy to miss."
+  },
+  "ordering": {
+    "conway": {
+      "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Epoch.hs:273-376",
+      "steps": [
+        "SNAP                                          :289-290  (env: the PRE-POOLREAP ledger state and the OLD PParams)",
+        "POOLREAP                                      :292-294",
+        "stakePoolDistr = ssStakeMarkPoolDistr snapshots1  :297   <-- the distribution is fixed HERE",
+        "pulser completion / extractDRepPulsingState   :298-301",
+        "applyEnactedWithdrawals                       :303-304",
+        "proposalsApplyEnactment                       :318-319",
+        "govState1 (cgsCurPParams := nextEpochPParams) :322-329",
+        "returnProposalDeposits                        :331-333",
+        "updateNumDormantEpochs / updateCommitteeState :345, :347",
+        "esSnapshotsL .= snapshots1                    :368",
+        "HARDFORK (only if the protocol version changed) :371-375",
+        "setFreshDRepPulsingState eNo stakePoolDistr   :376"
+      ]
+    },
+    "dijkstra": {
+      "source": "cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Epoch.hs:150-241",
+      "steps": [
+        "POOLREAP                                      :166-168",
+        "pulser completion / extractDRepPulsingState   :171-174",
+        "applyEnactedWithdrawals                       :176-177",
+        "proposalsApplyEnactment                       :179-180",
+        "govState1 (cgsCurPParams := nextEpochPParams) :182-189",
+        "returnProposalDeposits                        :191-193",
+        "updateNumDormantEpochs / updateCommitteeState :204-205",
+        "HARDFORK (only if the protocol version changed) :226-230",
+        "SNAP                                          :231-237  (env: the POST-everything ledger state and the NEW PParams)",
+        "stakePoolDistr = ssStakeMarkPoolDistr snapshots1  :239  <-- the distribution is fixed HERE",
+        "esSnapshotsL .= snapshots1                    :240",
+        "setFreshDRepPulsingState eNo stakePoolDistr   :241"
+      ]
+    },
+    "consequences": [
+      "(i) refunded proposal deposits, refunded pool deposits and enacted treasury withdrawals are in the SPO voting stake one epoch EARLIER in Dijkstra than in Conway, so SPO and DRep voting stake agree at the boundary instead of differing by exactly those amounts",
+      "(ii) a pool reaped at this boundary is ABSENT from this boundary's mark in Dijkstra, where Conway keeps it for one more epoch",
+      "(iii) the HARDFORK state fix-ups (GOV-60) are visible to this boundary's snapshot in Dijkstra but not in Conway",
+      "(iv) Dijkstra's SNAP runs against the NEW PParams (`epochState2 ^. curPParamsEpochStateL`, i.e. `nextEpochPParams govState0`), Conway's against the old"
+    ]
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "Conway expectations: cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/SnapSpec.hs:182-234 (`conwayOnlySpec`) — \"Reproduces #5014: SPO voting stake lags DRep voting stake by the refunded deposit\" :187, \"...by a reaped pool's refunded deposit\" :199, \"...by an enacted treasury withdrawal\" :205, \"...by the combined refunds and withdrawal\" :212, \"A reaped pool remains in the leader-election distribution for an extra epoch\" :221, \"A reaped pool remains in the reward stake snapshot for an extra epoch\" :228. Dijkstra expectations: cardano-ledger/eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Imp/SnapSpec.hs:30-95 — \"SPO voting stake no longer lags DRep voting stake by the refunded deposit\" :31, \"...by a reaped pool's refunded deposit\" :41, \"...by an enacted treasury withdrawal\" :51, \"...by the combined refunds and withdrawal\" :62, \"A reaped pool leaves the leader-election distribution one epoch earlier\" :73, \"A reaped pool leaves the reward stake snapshot one epoch earlier\" :78, \"SPO and DRep voting stake agree for every shared delegator\" :84. The two files share the same setup helpers (`setupExpiredRefundScenario`, `setupReapedPoolScenario`, `setupWithdrawalScenario`, `setupCombinedScenario`, `isPoolInLeaderDistr`, `isPoolInRewardSnapshot`) defined in the Conway file, so the pairs are strictly negations of each other.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-dijkstra-test --test-options='-m SNAP' && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m SNAP'",
+    "verifiedAt": "2026-09-03",
+    "note": "Also corroborated by eras/dijkstra/impl/CHANGELOG.md:22-23: \"Add a Dijkstra EPOCH rule — Take the stake snapshot at the end of the transition after stake pool and governance-action refunds and treasury withdrawals are applied, so that stake pool voting stake is consistent with DRep voting stake (#5014)\"."
+  },
+  "cases": [
+    {
+      "name": "refunded-proposal-deposit-conway-lags-dijkstra-does-not",
+      "given": {
+        "setup": "one stake credential C delegated to BOTH stake pool P and DRep D; a proposal whose deposit was paid from C expires at this boundary, so the deposit is refunded to C's account",
+        "action": "cross one epoch boundary"
+      },
+      "expect": {
+        "conway": { "getDRepVotingStake D <-> getSpoVotingStake P": "exactly the refunded deposit" },
+        "dijkstra": { "getDRepVotingStake D <-> getSpoVotingStake P": "mempty" }
+      },
+      "discriminates": "The two eras give different numbers for the SAME state and the SAME boundary. An implementation sharing one EPOCH rule across both is wrong for one of them, and the error is in the SPO denominator of every ratification pass from that boundary on (GOV-02). Note the DRep side is identical in both eras — only the SPO side moves — so the difference is directly observable as a non-zero delta."
+    },
+    {
+      "name": "reaped-pool-leaves-the-leader-election-distribution-a-boundary-earlier-in-dijkstra",
+      "given": {
+        "setup": "retire a stake pool so that POOLREAP reaps it at this boundary"
+      },
+      "expect": {
+        "conway": { "afterPassEpoch": { "isPoolInLeaderDistr": true }, "afterPassNEpochs2": { "isPoolInLeaderDistr": false } },
+        "dijkstra": { "afterPassEpoch": { "isPoolInLeaderDistr": false } }
+      },
+      "discriminates": "Conway's SNAP runs BEFORE POOLREAP, so the pool is still in the snapshot it produces; Dijkstra's runs after and it is gone. A single boolean, one epoch apart, and it decides block-production eligibility as well as SPO voting weight. The reward-snapshot variant (`isPoolInRewardSnapshot`, Conway :228 / Dijkstra :78) is the same shift one snapshot further along."
+    },
+    {
+      "name": "enacted-treasury-withdrawal-is-in-the-dijkstra-mark-immediately",
+      "given": {
+        "setup": "a TreasuryWithdrawals action, fully voted, whose target account belongs to a credential delegated to pool P; it is enacted at this boundary",
+        "note": "post-bootstrap only — treasury withdrawals are not proposable at PV9 (GOV-17)"
+      },
+      "expect": {
+        "conway": { "getSpoVotingStake P": "does NOT include the withdrawn amount at this boundary; it appears one boundary later" },
+        "dijkstra": { "getSpoVotingStake P": "includes the withdrawn amount at this boundary" }
+      },
+      "discriminates": "`applyEnactedWithdrawals` runs at Conway Epoch.hs:303-304 — AFTER `stakePoolDistr` was bound at :297 — but at Dijkstra Epoch.hs:176-177, before SNAP at :231. An implementation that computes the snapshot from the end-of-transition state in Conway makes freshly withdrawn treasury funds vote one epoch early."
+    },
+    {
+      "name": "dijkstra-snapshots-against-the-new-pparams",
+      "given": {
+        "setup": "a ParameterChange affecting a parameter that SNAP reads is enacted at this boundary",
+        "note": "Dijkstra's SNAP env is `Shelley.SnapEnv (epochState2 ^. esLStateL) (epochState2 ^. curPParamsEpochStateL)` at Epoch.hs:231-237, where `epochState2` already carries `cgsCurPParams := nextEpochPParams govState0` from :182-189 and any HARDFORK fix-ups from :226-230. Conway's is `Shelley.SnapEnv ledgerState0 curPParams` at Epoch.hs:289-290 — the pre-enactment state and the OLD PParams."
+      },
+      "expect": {
+        "conway": "SNAP sees the previous epoch's PParams",
+        "dijkstra": "SNAP sees the just-enacted PParams"
+      },
+      "discriminates": "The subtlest of the four, and the one that survives a naive port most easily because it does not show up in any of the six SnapSpec scenarios. An implementation that passes the same PParams to SNAP in both eras diverges only for parameter changes that SNAP consults, but diverges silently and permanently.",
+      "derivation": "DERIVED: read off the two SnapEnv constructions. No test isolates it."
+    }
+  ],
+  "status": "VERIFIED"
+}

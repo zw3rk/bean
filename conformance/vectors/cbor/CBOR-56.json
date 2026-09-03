@@ -1,0 +1,73 @@
+{
+  "id": "CBOR-56",
+  "title": "IPv4 and IPv6 relay addresses are encoded LITTLE-ENDIAN inside a bytestring",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "note": "Pool relay addresses in every pool registration certificate, all eras, no version gate."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/shelley/impl/golden/tx.cbor — the single_host_addr relay inside the pool registration certificate, byte span [405,432); the identical bytes appear in all seven era goldens",
+    "command": "python3 conformance/tools/cbor_inspect.py ../cardano-ledger/eras/shelley/impl/golden/tx.cbor --offset 268 --length 568 --depth 4",
+    "verifiedAt": "2026-09-03",
+    "note": "The example relay's addresses are 127.0.0.1 and 2001:db8::1, both recognisable, so the byte order can be read off the golden directly rather than inferred."
+  },
+  "cases": [
+    {
+      "name": "ipv4-127-0-0-1-is-stored-reversed",
+      "given": {
+        "file": "cardano-ledger/eras/shelley/impl/golden/tx.cbor",
+        "byteSpan": { "offset": 405, "length": 27 },
+        "relay": "single_host_addr with port 3000, IPv4 127.0.0.1 and IPv6 2001:db8::1"
+      },
+      "expect": {
+        "relayCbor": "8400190bb8440100007f50b80d0120000000000000000001000000",
+        "ipv4Field": "440100007f",
+        "ipv4Bytes": "0100007f",
+        "ipv4Address": "127.0.0.1",
+        "networkByteOrderWouldBe": "7f000001"
+      },
+      "discriminates": "The bytes are the address reversed. Writing the address in network byte order — the obvious choice, and what every socket API gives you — produces `44 7f000001` here. That is four different bytes inside a pool registration certificate, so the TxBody hash and the transaction id both change. 127.0.0.1 is deliberately asymmetric, so a reversal bug cannot hide behind a palindromic address."
+    },
+    {
+      "name": "ipv6-is-four-little-endian-32-bit-words-in-order",
+      "given": {
+        "file": "cardano-ledger/eras/shelley/impl/golden/tx.cbor",
+        "ipv6FieldOffset": 415,
+        "address": "2001:db8::1"
+      },
+      "expect": {
+        "ipv6Field": "50b80d0120000000000000000001000000",
+        "ipv6Bytes": "b80d0120000000000000000001000000",
+        "wordDecomposition": [
+          { "word": 0, "value": "0x20010db8", "onWire": "b80d0120" },
+          { "word": 1, "value": "0x00000000", "onWire": "00000000" },
+          { "word": 2, "value": "0x00000000", "onWire": "00000000" },
+          { "word": 3, "value": "0x00000001", "onWire": "01000000" }
+        ],
+        "networkByteOrderWouldBe": "20010db8000000000000000000000001"
+      },
+      "discriminates": "IPv6 is NOT the whole 16 bytes reversed — it is four 32-bit words, each reversed, in their original order. Reversing all 16 bytes gives `00000001 00000000 00000000 b80d0120`, which is different from the golden. Both this and the network-byte-order encoding are plausible readings of 'little-endian'; only the per-word one matches."
+    },
+    {
+      "name": "relay-fields-are-bare-with-null-for-absent",
+      "given": {
+        "file": "cardano-ledger/eras/shelley/impl/golden/tx.cbor",
+        "relays": { "offset": 404, "length": 71, "count": 3 }
+      },
+      "expect": {
+        "relaysCbor": "838400190bb8440100007f50b80d01200000000000000000010000008301190bb97172656c61792e6578616d706c652e636f6d82027172656c61792e6578616d706c652e636f6d",
+        "relay0": "8400190bb8440100007f50b80d0120000000000000000001000000",
+        "relay1": "8301190bb97172656c61792e6578616d706c652e636f6d",
+        "relay2": "82027172656c61792e6578616d706c652e636f6d",
+        "presentOptionalEncoding": "the bare value, e.g. 19 0bb8 for port 3000",
+        "absentOptionalEncoding": "f6"
+      },
+      "discriminates": "The optional port / ipv4 / ipv6 fields use the null convention, not the 0-or-1-element-array convention (CBOR-43). A present port is `19 0bb8`, not `81 19 0bb8`; an absent one is `f6`, not `80`. Relay 1 (single_host_name, three elements) and relay 2 (multi_host_name, two elements) also pin that the relay sum's arity varies with the constructor."
+    }
+  ],
+  "status": "VERIFIED"
+}

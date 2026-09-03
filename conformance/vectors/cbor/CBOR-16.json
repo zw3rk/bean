@@ -1,0 +1,80 @@
+{
+  "id": "CBOR-16",
+  "title": "The auxiliary-data block segment is a SPARSE map keyed by transaction index, not one entry per transaction",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway"],
+    "note": "encodeFoldableMapEncoder has no version branch — the same rule at every protocol version that has segwit. Dijkstra abandons segwit (CBOR-20)."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/alonzo/test-suite/golden/hex-block-node-issue-4228.cbor (real mainnet Alonzo block 7547634) and cardano-ledger/eras/alonzo/test-suite/golden/block.cbor (the committed 3276-byte example block)",
+    "command": "python3 conformance/tools/cbor_inspect.py ../cardano-ledger/eras/alonzo/test-suite/golden/block.cbor --depth 2",
+    "verifiedAt": "2026-09-03",
+    "note": "Both blocks are decoded structurally; the segment's map length and key set are read straight off the wire. The mainnet block is the discriminating one because it has 18 transactions and only 7 of them carry auxiliary data."
+  },
+  "cases": [
+    {
+      "name": "mainnet-18-transactions-7-aux-entries",
+      "given": {
+        "file": "cardano-ledger/eras/alonzo/test-suite/golden/hex-block-node-issue-4228.cbor",
+        "transactionCount": 18,
+        "auxDataSegmentByteSpan": { "offset": 66953, "length": 2707 }
+      },
+      "expect": {
+        "segmentHead": "a7",
+        "mapLength": 7,
+        "keys": [2, 4, 6, 9, 11, 12, 13],
+        "firstBytes": "a702af0078406438",
+        "keyType": "uint (encodeWord), 0-based transaction index"
+      },
+      "discriminates": "The map length is the number of transactions that HAVE auxiliary data (7), not the number of transactions in the block (18). An implementation that emits one entry per transaction produces a map(18) with null values, or a map(18) with 11 placeholder entries — either way a different segment byte string and therefore a different block body hash. The index counter still advances for every transaction, which is why the keys are 2,4,6,9,11,12,13 and not 0..6."
+    },
+    {
+      "name": "single-transaction-block-still-uses-a-map",
+      "given": {
+        "file": "cardano-ledger/eras/alonzo/test-suite/golden/block.cbor",
+        "transactionCount": 1,
+        "auxDataSegmentByteSpan": { "offset": 3118, "length": 157 }
+      },
+      "expect": {
+        "segmentHead": "a1",
+        "mapLength": 1,
+        "keys": [0],
+        "firstBytes": "a100d90103a300a5",
+        "value": "the transaction's auxiliary data, spliced in as its original wire bytes (encodePreEncoded) — here the Alonzo tag-259 shape"
+      },
+      "discriminates": "A one-transaction block still writes `a1 00 <auxdata>`, not the bare auxiliary data and not a one-element array. Catches an implementation that special-cases the singleton."
+    },
+    {
+      "name": "segment-digest-feeds-the-block-body-hash-verbatim",
+      "given": {
+        "file": "cardano-ledger/eras/alonzo/test-suite/golden/block.cbor",
+        "segments": [
+          { "name": "txBodies", "offset": 997, "length": 1353 },
+          { "name": "txWits", "offset": 2350, "length": 768 },
+          { "name": "txAuxData", "offset": 3118, "length": 157 },
+          { "name": "invalidTransactions", "offset": 3275, "length": 1 }
+        ]
+      },
+      "expect": {
+        "segmentDigests": [
+          "871ca2d8e1ef51784a6f4fa4a2141e9c1ef81b58121e8dccbb16e8e86b8e48e5",
+          "8097e25b7a9fe5d41f77d0a3e3a61dc6c5a3570548e158dc19443d505ae8936e",
+          "a4d094a0853bce49b16d995fec534c0feb9259622918190729dadaa74e253235",
+          "45b0cfc220ceec5b7c1c62c4d4193d38e4eba48e8815729ce75f9c0ab0e4c1c0"
+        ],
+        "blockBodyHash": "1f65b3425ff6d61350a1827655e703737a52c15669a0bbda08023b3cd0f024f9",
+        "headerFieldOffset": 410,
+        "headerFieldValue": "1f65b3425ff6d61350a1827655e703737a52c15669a0bbda08023b3cd0f024f9"
+      },
+      "discriminates": "Ties the aux-data segment's exact bytes to a value the block header states independently. Get the map length wrong by one and the third digest changes and the whole body hash changes, so this case cannot be passed by an implementation that merely produces 'semantically equivalent' auxiliary data."
+    }
+  ],
+  "notes": [
+    "Framing: the segment goes through encodeFoldableMapEncoder → variableMapLenEncoding, so the 23-element threshold of CBOR-01 DOES apply here (unlike the sparse Keyed maps of CBOR-06, which are always definite) and it has no version gate. Both committed blocks stay under the threshold (7 and 1 entries, both definite), so the 24-entry crossover to `bf … ff` is not pinned by any golden and is deliberately not asserted as a case here — see the CBOR-01 vector."
+  ],
+  "status": "VERIFIED"
+}

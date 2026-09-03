@@ -1,0 +1,104 @@
+{
+  "id": "GOV-60",
+  "title": "`HARDFORK` runs only when the protocol version changes, and rebuilds every DRep delegation at major 10",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [10, 11],
+    "note": "`EraRule \"HARDFORK\" DijkstraEra = Conway.HARDFORK DijkstraEra` (Dijkstra/Era.hs:288) — the rule is shared, but WHEN it runs relative to SNAP is not (GOV-59)."
+  },
+  "formula": {
+    "trigger": "EPOCH invokes HARDFORK only when `curPParams ^. ppProtocolVersionL /= prevPParams ^. ppProtocolVersionL` at that boundary (Conway Epoch.hs:371-375, Dijkstra Epoch.hs:226-230), passing the NEW ProtVer as the signal",
+    "dispatch": "hardforkTransition (Rules/HardFork.hs:70-80): `pvMajor newPv == natVersion @10` -> updateDRepDelegations; `== natVersion @11` -> populateVRFKeyHashes; otherwise -> id. Both are EQUALITY, not `>=`.",
+    "updateDRepDelegations": [
+      "1. reset EVERY registered DRep's `drepDelegs` to Set.empty (HardFork.hs:88-89, comment: \"Reset all delegations in order to remove any inconsistencies\")",
+      "2. fold over the accounts map. For an account whose `dRepDelegationAccountStateL` is `Just (DRepCredential dRep)`: if dRep is a registered DRep, insert the stake credential into its rebuilt `drepDelegs`; if it is NOT, CLEAR the account's own field to Nothing — the dangling delegation is deleted from both sides",
+      "3. accounts delegated to DRepAlwaysAbstain / DRepAlwaysNoConfidence, and accounts with no delegation, are left completely untouched and never appear in any `drepDelegs`"
+    ],
+    "populateVRFKeyHashes": "accumulates VRF-key-hash occurrence counts over `psFutureStakePoolParams` and then `psStakePools`; the counter is `NonZero Word64` seeded at 1 and SATURATES at maxBound rather than wrapping (HardFork.hs:107-125)",
+    "eventEmitted": "ConwayHardForkEvent newPv, unconditionally (HardFork.hs:73), before the dispatch",
+    "predicateFailure": "Void — HARDFORK cannot fail",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/HardFork.hs:68-125"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "The DRep-delegation clean-up is asserted INDIRECTLY, through real HardForkInitiation gov actions, in two places: (a) cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/DelegSpec.hs:280-292 (inside \"Delegate vote of registered stake credentials to unregistered drep\", `inBootstrap` branch) delegates at PV9 to an UNREGISTERED DRep, crosses to PV10 via a HardForkInitiation, and asserts `expectNotDelegatedVote cred` — i.e. both the account's forward delegation and every reverse edge are gone; (b) DelegSpec.hs:211-228 (inside \"Delegate vote of registered stake credentials to registered drep\", `whenBootstrap` block) manually deletes the reverse edge from the state (`modifyNES $ nesEsL . epochStateRegDrepL %~ deleteDelegation`, :219, with the comment at :216-218 explaining that this is the only way to observe the repopulation), crosses to PV10, and asserts `expectDelegatedVote cred (DRepCredential drepCred)`. The PV11 half is cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/HardForkSpec.hs:28 (\"VRF Keyhashes get populated at v11 HardFork\", guarded `whenMajorVersion @10`) and :54.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Delegate vote of registered stake credentials\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "There is NO direct unit test of `updateDRepDelegations` — a repo-wide search finds the name only at its definition and its single call site. The two DelegSpec assertions each cover one half of the function (dangling removal, reverse repopulation); the `only-on-a-version-change` and `10-to-11-leaves-delegations-alone` cases below are read off the dispatch and are not asserted anywhere."
+  },
+  "cases": [
+    {
+      "name": "crossing-9-to-10-clears-a-dangling-delegation-from-both-sides",
+      "given": {
+        "atPV9": [
+          "account A delegates to `DRepCredential d` where d is NEVER registered — legal at PV9 (GOV-61)"
+        ],
+        "event": "a HardForkInitiation to major 10 is enacted at this boundary"
+      },
+      "expect": {
+        "immediatelyAfterTheBoundary": {
+          "A.dRepDelegationAccountStateL": "Nothing",
+          "anyDrepDelegsContainingA": "none"
+        }
+      },
+      "discriminates": "The clean-up removes the STALE FORWARD POINTER on the account, not just the reverse edge. An implementation that prunes `drepDelegs` but leaves `A` pointing at a non-existent DRep keeps A's stake out of the distribution (GOV-45 drops it) but leaves the account in a state the chain does not have — and a later registration of `d` would then silently re-attach A's stake."
+    },
+    {
+      "name": "crossing-9-to-10-rebuilds-reverse-edges-from-the-accounts-map",
+      "given": {
+        "atPV9": [
+          "account B is delegated to registered DRep d2; the reverse edge in `drepDelegs d2` has been lost (in the ImpTest, deleted by hand; on a real chain, the #4772 re-delegation bug of GOV-61 produces the equivalent inconsistency)"
+        ],
+        "event": "a HardForkInitiation to major 10 is enacted at this boundary"
+      },
+      "expect": {
+        "immediatelyAfterTheBoundary": { "drepDelegs d2": "contains B" }
+      },
+      "discriminates": "The rebuild is authoritative: `drepDelegs` is DERIVED from the accounts map, not merged with its old contents. Step 1 resets every set to empty before step 2 refills it — an implementation that only ADDS missing edges leaves the PV9 leftovers of GOV-61 in place, so `drepDelegs d1` still contains a credential that has since re-delegated to d2, and a later `UnRegDRep d1` then wrongly clears that account's delegation (GOV-39)."
+    },
+    {
+      "name": "predefined-drep-delegations-are-untouched",
+      "given": {
+        "atPV9": ["account C delegates to DRepAlwaysAbstain", "account D delegates to DRepAlwaysNoConfidence"],
+        "event": "a HardForkInitiation to major 10 is enacted at this boundary"
+      },
+      "expect": {
+        "C.dRepDelegationAccountStateL": "Just DRepAlwaysAbstain, unchanged",
+        "D.dRepDelegationAccountStateL": "Just DRepAlwaysNoConfidence, unchanged",
+        "anyDrepDelegsContainingCorD": "none — predefined DReps have no drepDelegs set at all"
+      },
+      "discriminates": "The fold's pattern is `Just (DRepCredential dRep)`; the other two constructors fall through to `(ds, accountState)`. An implementation that treats a predefined DRep as an unregistered credential clears C and D, moving a large fraction of mainnet stake out of the DRep distribution at the 9->10 boundary (GOV-06)."
+    },
+    {
+      "name": "hardfork-runs-only-on-a-protocol-version-change",
+      "given": {
+        "scenario": "an ordinary epoch boundary at PV10 with no HardForkInitiation enacted, so `curPParams` and `prevPParams` carry the same ProtVer"
+      },
+      "expect": {
+        "hardforkInvoked": false,
+        "updateDRepDelegationsRun": false,
+        "conwayHardForkEventEmitted": false,
+        "stateChangeFromThisRule": "none"
+      },
+      "discriminates": "An implementation running the clean-up at every boundary produces the same state most of the time — the rebuild is idempotent once consistent — but silently repairs the PV9 inconsistencies of GOV-61 one epoch at a time instead of leaving them until the 9->10 boundary. Every DRep distribution computed at PV9 after the first such repair then differs from the chain's.",
+      "derivation": "DERIVED: read off Conway Epoch.hs:371-375 / Dijkstra Epoch.hs:226-230. Only the event side is tested, at EnactSpec.hs:219-267."
+    },
+    {
+      "name": "crossing-10-to-11-touches-vrf-hashes-only",
+      "given": {
+        "atPV10": ["several registered DReps with non-empty drepDelegs", "several stake pools, two of which share a VRF key hash"],
+        "event": "a HardForkInitiation to major 11 is enacted at this boundary"
+      },
+      "expect": {
+        "drepDelegs": "unchanged for every DRep",
+        "accountDRepDelegations": "unchanged",
+        "psVRFKeyHashes": "populated with one entry per distinct VRF key hash, counting occurrences across psFutureStakePoolParams and psStakePools, saturating at maxBound rather than wrapping"
+      },
+      "discriminates": "The dispatch is on equality with a single major, so exactly one of the two clean-ups runs. An implementation using `>=` runs `updateDRepDelegations` at the 10->11 boundary too — harmless if the state is already consistent, but it also means the implementation has no 11-specific branch and never populates `psVRFKeyHashes`, breaking pool registration validation from PV11 on."
+    }
+  ],
+  "status": "VERIFIED"
+}

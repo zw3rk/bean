@@ -41,7 +41,7 @@ All line numbers were read directly; nothing below is guessed.
   build node from source, run `cardano-node run --config <file-with-Protocol:Byron>`.
 - **Existing golden data**: NONE
 
-### CFG-02/03: `ByronGenesisFile`/`ShelleyGenesisFile` alias to legacy `GenesisFile`, mutually exclusive
+### CFG-02: `ByronGenesisFile`/`ShelleyGenesisFile` alias to legacy `GenesisFile`, mutually exclusive (covers what would have been CFG-03)
 - **Severity**: VALIDITY
 - **Applies to**: all current node versions
 - **Behaviour**: for Byron, either `ByronGenesisFile` or the bare `GenesisFile` key may be given,

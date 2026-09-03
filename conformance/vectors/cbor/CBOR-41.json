@@ -1,0 +1,69 @@
+{
+  "id": "CBOR-41",
+  "title": "Every UnitInterval / NonNegativeInterval / PositiveInterval on the wire is ALWAYS tagged 30, at every version including Shelley",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    "note": "The whole BoundedRatio family. It bypasses the versioned codec entirely: ToCBOR/FromCBOR, not EncCBOR/DecCBOR, so there is no version branch anywhere."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/{shelley,allegra,mary,alonzo,babbage,conway,dijkstra}/impl/golden/tx.cbor — the pool registration certificate's margin field in each era's committed example transaction",
+    "command": "python3 conformance/tools/cbor_inspect.py ../cardano-ledger/eras/shelley/impl/golden/tx.cbor --offset 268 --length 568 --depth 4",
+    "verifiedAt": "2026-09-03",
+    "note": "A structural scan of all seven goldens for tag 30 finds it in every one, Shelley included. The Shelley occurrence is the important one, because it refutes the common belief that tag 30 arrived with Conway."
+  },
+  "cases": [
+    {
+      "name": "shelley-pool-margin-is-tagged-30-at-protocol-version-2",
+      "given": {
+        "file": "cardano-ledger/eras/shelley/impl/golden/tx.cbor",
+        "protocolVersion": 2,
+        "byteSpan": { "offset": 337, "length": 5 },
+        "field": "pool registration certificate, margin (UnitInterval 1/10)"
+      },
+      "expect": {
+        "cbor": "d81e82010a",
+        "decomposition": ["d81e = tag 30", "82 = definite array(2)", "01 = numerator 1", "0a = denominator 10"],
+        "mustNotEqual": "82010a"
+      },
+      "discriminates": "The single most likely version-gating mistake in the whole catalogue. The set tag 258 really was dropped for PV 2..8 (CBOR-02), so it is natural to assume tag 30 followed the same pattern and to emit a bare `82 01 0a` for a Shelley pool margin. The Shelley golden proves otherwise. The tag is also REQUIRED on decode at every version — an untagged interval is a failure, not a tolerated variant, which is the opposite of the set tag's from-PV-9 allowTag behaviour."
+    },
+    {
+      "name": "tag-30-in-every-era",
+      "given": {
+        "scan": "first tag-30 occurrence in each committed golden transaction"
+      },
+      "expect": {
+        "shelley": 337,
+        "allegra": 337,
+        "mary": 446,
+        "alonzo": 627,
+        "babbage": 1311,
+        "conway": 1466,
+        "dijkstra": 1609
+      },
+      "discriminates": "Seven eras, seven occurrences, no version gate. An implementation with an `if (protocolVersion >= 9)` around the tag is wrong in five of the seven."
+    },
+    {
+      "name": "the-tagged-value-is-a-two-element-array-not-a-float",
+      "given": {
+        "field": "margin 1/10"
+      },
+      "expect": {
+        "innerShape": "definite array(2) of unsigned integers",
+        "cbor": "d81e82010a",
+        "notPermitted": ["a float (major type 7)", "a decimal-fraction tag 4", "a bare rational without the tag"],
+        "denominatorZero": "rejected — `Denominator cannot be zero`"
+      },
+      "discriminates": "Tag 30 is the RFC 8746 rational tag, and a generic CBOR library may serialise a Haskell/Java rational as tag 4 (decimal fraction) or as a float. Only `d81e 82 <num> <den>` is accepted. Rules out the denominator-zero encoding too, which is otherwise a well-formed array."
+    }
+  ],
+  "notes": [
+    "There is a SECOND, versioned rational codec — encodeRatio / decodeRational — which does emit the tag only from PV 9 and only ALLOWS it on decode. It has no transaction or block field users: a grep of eras/ and libs/ finds it reached only through the generic EncCBOR (Ratio t) instance and Shelley Genesis parsing. Do not apply its PV 9 gate to UnitInterval; that is the mistake this vector exists to catch."
+  ],
+  "status": "VERIFIED"
+}

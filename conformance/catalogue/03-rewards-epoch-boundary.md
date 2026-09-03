@@ -31,6 +31,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-01: Pre-protocol-version-3, a stake credential receives exactly ONE reward — the minimum under `Ord Reward`
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Shelley era, protocol major version <= 2 (mainnet epochs 208-235). Behaviour is switched off from Allegra (pv 3) onwards.
 - **Behaviour**: The reward update `rs` is a `Map (Credential Staking) (Set Reward)`. At
   application time, `filterRewards` splits the set: for `pvMajor <= 2` it keeps only
@@ -70,12 +71,21 @@ module (with two predicates that no longer exist as switches) can be recovered w
   Boundary case: swap so `poolB < poolA`; pv2 result becomes `Coin 100`.
   Ground truth: `Test.Cardano.Ledger.Shelley.Imp.PoolSpec` "Two Pools" asserts exactly this
   (`legacyAgg` == `rewardAmount (Set.findMin carlRewards)`).
+  Note this vector does **not** discriminate the current rule from the historical one: it yields 50
+  under both (`poolA` is the smallest pool involved and the leader reward from it overrides the member
+  reward within that same pool either way). To exercise the disputed ordering, add RWD-04's two
+  configurations: (a) `{Reward MemberReward A 700, Reward LeaderReward Z 300}` with `A < Z` — current
+  ledger pays 300, the 2020 code paid 700; (b) `{Reward LeaderReward A 0, Reward MemberReward B 1000}`
+  with `A < B` — current ledger pays 0, the 2020 code paid 1000.
 - **Existing golden data**: `cardano-ledger/eras/shelley/impl/testlib/Test/Cardano/Ledger/Shelley/Imp/PoolSpec.hs:420-536`
 
 ---
 
 ### RWD-02: `Ord Reward` ignores the amount, so a `Set Reward` deduplicates by `(type, pool)` and set-union silently drops entries
-- **Severity**: CONSENSUS-CRITICAL
+- **Severity**: INTEROP (re-graded from CONSENSUS-CRITICAL by review 2026-09-03: the collision is
+  unreachable while one credential has one delegation and one pool has one reward account, as this
+  entry itself notes; keep it as a modelling constraint)
+- **Verified**: CORRECTED by review 2026-09-03 — the `Set.fromList`/`Set.union` vector was self-contradictory; severity re-graded to INTEROP
 - **Applies to**: all eras
 - **Behaviour**: Because `compare` never looks at `rewardAmount`, two `Reward` values with the same
   `RewardType` and the same pool hash but different amounts compare `EQ`. `Set.insert` /
@@ -101,15 +111,25 @@ module (with two predicates that no longer exist as switches) can be recovered w
   ```
 - **Consequence if wrong**: Wrong reward amounts if the model ever produces two rewards with the
   same `(type, pool)` key.
-- **Test vector**: `Set.fromList [Reward LeaderReward p 5, Reward LeaderReward p 7]` has size 1 and
-  its single element has amount 5 (first inserted wins for `fromList`… verify against
-  `Data.Set.fromList` semantics: last-wins for `fromList`, left-wins for `union`).
+- **Test vector**: `Set.fromList [Reward LeaderReward p 5, Reward LeaderReward p 7]` has size 1 with
+  amount **7** — `fromList` folds `insert`, and `Data.Set.insert` documents that an equal element
+  already present "is replaced with the new value", so the last insert wins.
+  `Set.union (Set.singleton (Reward LeaderReward p 5)) (Set.singleton (Reward LeaderReward p 7))`
+  has amount **5** — `union` is left-biased. The two are different, which is the point.
+  Which one the ledger exercises: it only ever builds these sets with `Set.singleton` combined by
+  `Map.insertWith Set.union` / `Map.unionWith Set.union`
+  (`.../LedgerState/PulsingReward.hs:182, :262`), so the **new** leader set is always the left
+  operand and therefore wins.
+  (An earlier revision of this entry claimed size 1 with amount 5 for `fromList` and then contradicted
+  itself in the same sentence.) Not executed here — the semantics are taken from the `containers`
+  documentation; run it once against GHC before relying on it.
 - **Existing golden data**: NONE
 
 ---
 
 ### RWD-03: Zero-valued LEADER rewards are deliberately NOT filtered out — they exist to suppress member rewards pre-pv3
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras (the zero entries are produced in all eras; they only *matter* for pv <= 2)
 - **Behaviour**: `rewardOnePoolMember` drops a member reward when `r == Coin 0`. `collectLRs`, by
   contrast, inserts the leader reward **unconditionally** (subject only to the pv<=6 registration
@@ -142,20 +162,45 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ---
 
-### RWD-04: **UNVERIFIED** — the current pv<=2 rule (leader beats member across pools) differs from the historical reference aggregation (smallest pool id wins)
+### RWD-04: The current pv<=2 rule (`Set` minimum) differs from the code that actually ran during mainnet's Shelley era in TWO configurations
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: UNVERIFIABLE as at 2026-09-03 — the code-level discrepancy is confirmed and extended to a second configuration, but whether either was ever paid out on mainnet needs a db-sync or replay query over reward updates whose `prevPParams` major is <= 2 (those built during epochs 209-236)
 - **Applies to**: pv <= 2 only
-- **Behaviour**: The *current* code takes the `Set` minimum, so a leader reward from **any** pool
-  beats a member reward from **any** pool. The historical implementation that actually ran during
-  mainnet's Shelley era aggregated per pool and then combined the per-pool maps with a left-biased
-  `Map.union` in a **right-associative** fold over the pool map in ascending pool-id order, so the
-  **smallest pool id** won regardless of leader/member. These agree whenever the credential holds a
-  leader reward from the smallest-id pool involved; they disagree for the configuration
-  "member of pool A, leader of pool Z, A < Z, no leader reward from A".
+- **Behaviour**: The *current* code takes the `Set` minimum under `Ord Reward` (RWD-01), so a leader
+  reward from **any** pool beats a member reward from **any** pool, and a **zero** leader reward beats
+  a non-zero member reward from a different pool.
+  The code that actually ran for the whole of mainnet's Shelley era — `Rewards.hs` at `e06a1b1c98`
+  (2020-09-14; identical in shape at `f8f7bd0552`, 2020-07-29, and `a041bd1c24`, 2020-10-14;
+  `6e30ecf73c`, 2020-12-15, only adds the `aggregatedRewards` switch) — did three things instead:
+  1. **within** a pool, `potentialRewards = Map.insert rewardAccount lReward mRewards` (`:412-416`),
+     so the leader reward overrode a member reward *of the same credential in that same pool*;
+  2. **per pool**, `rewards' = Map.filter (/= Coin 0) potentialRewards` (`:417`) — zero rewards,
+     **including zero leader rewards**, were dropped *before* any cross-pool combination;
+  3. **across** pools, `fold $ catMaybes …` over `Map.toList poolParams` in ascending pool-id order,
+     where `Map`'s `Monoid` is the left-biased `union`, so the **smallest pool id won**.
+  The two rules agree whenever the credential holds a leader reward from the smallest-id pool
+  involved. They disagree in exactly two configurations:
+  - **(a) leader-beats-member across pools**: member of pool `A`, leader of pool `Z` only, `A < Z`.
+    History paid the member reward (the leader override applied only within `Z`, and `A` sorted
+    first); the current rule pays the leader reward because `LeaderReward` sorts before
+    `MemberReward` regardless of pool.
+  - **(b) zero leader reward from another pool**: a `Coin 0` leader reward from pool `A` and a
+    non-zero member reward from a different pool `B` (either id order). History paid the member
+    reward, because the zero was filtered out per pool at step 2 before the union; the current rule
+    pays 0, because the zero `LeaderReward` is the `Set` minimum. This is precisely the case the
+    rationale recorded in `5d1ed3ec00` was written for ("zero values can serve as evidence that a
+    member reward was overridden") — but that reasoning is only valid *within* one pool.
+  The `5d1ed3ec00` flip (2021-03-02: `Ord Reward` reversed and `Set.findMax` changed to
+  `Set.findMin`) moved the `TwoPools` expectation from `carlLeaderRewardsFromBob` to
+  `carlLeaderRewardsFromAlice` — i.e. it fixed the smallest-pool tie-break, but not (a) or (b).
 - **Naive-implementation trap**: Either behaviour is defensible from the sources; implement the
-  *current* ledger (`Set.deleteFindMin`), because that is what the node uses to replay history.
-- **Evidence**: current — `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rewards.hs:176`
-  (quoted in RWD-01). Historical — `git show 31083fc5ce^:shelley/chain-and-ledger/executable-spec/src/Shelley/Spec/Ledger/Rewards.hs`:
+  *current* ledger (`Set.deleteFindMin`), because that is what the node uses to replay history. The
+  second trap is assuming there is only one divergent configuration and testing only (a).
+- **Evidence**: current — `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rewards.hs:176-181`
+  with `Ord Reward` at `libs/cardano-ledger-core/src/Cardano/Ledger/Rewards.hs:80-83` (both quoted in
+  RWD-01). Historical — `git show e06a1b1c98:shelley/chain-and-ledger/executable-spec/src/Shelley/Spec/Ledger/Rewards.hs`
+  (`:412-417` for the per-pool insert-then-filter; the cross-pool `fold` over `Map.toList poolParams`
+  below it), and `git show 31083fc5ce^:.../Rewards.hs` for the later switch shape:
   ```haskell
         aggregate =
           if HardForks.aggregatedRewards pp
@@ -164,27 +209,45 @@ module (with two predicates that no longer exist as switches) can be recovered w
   -- ...
   foldListM accum ans (k : more) = do ans1 <- foldListM accum ans more; accum k ans1
   ```
-  and the test-suite reference still uses the old shape:
-  `cardano-ledger/eras/shelley/test-suite/src/Test/Cardano/Ledger/Shelley/Rewards.hs:513`
+  The test-suite reference still encodes the historical rule — `Map.unions` over `VMap.toAscList` and
+  a per-pool `Map.filter (/= Coin 0)`:
+  `cardano-ledger/eras/shelley/test-suite/src/Test/Cardano/Ledger/Shelley/Rewards.hs:438, :466-520`
   ```haskell
       f =
         if hardforkAllegraAggregatedRewards pv
           then Map.unionsWith (<>)
           else Map.unions
   ```
-- **Consequence if wrong**: chain divergence on replay of mainnet epochs 209-236, but only if the
-  configuration ever occurred on mainnet (unknown).
-- **Test vector**: credential `C`, member of pool `A` earning 700, leader of pool `Z` earning 300,
-  `A < Z`. Current ledger pv2 -> `Coin 300`. Historical reference pv2 -> `Coin 700`.
+  but nothing runs it at pv 2 any more: the `oldEqualsNew` property that existed at `5d1ed3ec00`
+  (random 200-block chains, `new = Map.filter (/= Coin 0) new_with_zeros`) was removed in
+  `2814c7a4b7`, and the current suite compares only at v3 and v7 (`.../Rewards.hs:815-818`).
+- **Consequence if wrong**: chain divergence on replay of mainnet epochs 209-236 — but only if
+  configuration (a) or (b) ever occurred. **UNVERIFIED**: whether either did. That cannot be settled
+  from the sources; it needs a db-sync (or replay) query over the reward updates computed with
+  `prevPParams` major <= 2 — those built during epochs **209..236** and applied at the boundaries into
+  210..237 (mind the one-epoch `prevPParams` lag, RWD-07) — looking for any credential that held
+  (a) a member reward plus a leader reward from a different, larger-id pool, or (b) a zero leader
+  reward plus a member reward from another pool. Absent that query the only available inference is
+  indirect: a divergent reward changes an account balance and `deltaR2`, and every mainnet withdrawal
+  must drain the account exactly (`Ledger.hs:338`, RWD-39), so a node that syncs mainnet today is
+  strong but not conclusive evidence that neither configuration was ever paid out.
+- **Test vector**: two vectors, both at `ProtVer 2 0`:
+  (a) credential `C`, member of pool `A` earning 700, leader of pool `Z` earning 300, `A < Z`.
+      Current ledger -> `Coin 300`. Historical code -> `Coin 700`.
+  (b) credential `C`, leader of pool `A` earning `Coin 0`, member of pool `B` earning 1000, `A < B`
+      (and again with `B < A`). Current ledger -> `Coin 0`. Historical code -> `Coin 1000`.
   Ground truth: run `Test.Cardano.Ledger.Shelley.Rewards.rewardOld` against `createRUpd` at
   `ProtVer 2 0`; the existing property tests only exercise v3 and v7
-  (`eras/shelley/test-suite/src/Test/Cardano/Ledger/Shelley/Rewards.hs:813-822`).
-- **Existing golden data**: NONE
+  (`eras/shelley/test-suite/src/Test/Cardano/Ledger/Shelley/Rewards.hs:815-818`).
+- **Existing golden data**: NONE (the deleted `TwoPools` CHAIN example is recoverable at
+  `git show 5d1ed3ec00:shelley/chain-and-ledger/shelley-spec-ledger-test/test/Test/Shelley/Spec/Ledger/Examples/TwoPools.hs`,
+  but it covers neither (a) nor (b))
 
 ---
 
 ### RWD-05: From protocol version 7 the reward calculation stops pre-filtering unregistered stake credentials (Shelley Ledger Errata 17.2)
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: `pvMajor > 6` (Babbage onwards). Shelley..Alonzo use the prefilter.
 - **Behaviour**: `rewardOnePoolMember`'s `prefilter` is
   `hardforkBabbageForgoRewardPrefilter pv || hk `Set.member` addrsRew`, where `addrsRew` is the set
@@ -220,6 +283,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-06: Rewards for credentials that are unregistered *at the epoch boundary* go to the TREASURY, not the reserves
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `applyRUpdFiltered` partitions `rs ru` by current registration.
   `frTotalUnregistered = fold (aggregateRewards protVer unregisteredRewardsUpdate)` (note: the
@@ -253,6 +317,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-07: The protocol version and protocol parameters that govern a reward update are `prevPParams`, i.e. those in force TWO epoch boundaries earlier
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `startStep` reads every reward parameter from `pr = es ^. prevPParamsEpochStateL`
   (`rho`, `tau`, `d`, `a0`, `nOpt`, and `ProtVer`). `EPOCH` sets `prevPParams := pp` (the params in
@@ -287,6 +352,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-08: `maxPool'` — exact `a0`/`z0` saturation formula, evaluated in exact `Rational` and floored once
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras (the `maxPledgeLeverage` extra term is Dijkstra-only, see RWD-48)
 - **Behaviour**: with `z0 = 1/nOpt`, `s' = min sigma z0`, `p' = min pR z0`:
   ```
@@ -329,18 +395,32 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ---
 
-### RWD-09: `sigma` and `sigmaA` have DIFFERENT denominators, and `individualPoolStake` has a third
+### RWD-09: `sigma` (circulation) and `sigmaA`/`individualPoolStake` (snapshot total active stake) use two different denominators; the latter two share a formula but come from different snapshots
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — there are two denominator formulas, not three
 - **Applies to**: all eras
-- **Behaviour**:
-  - `sigma  = poolStake / totalStake` where `totalStake = circulation = maxLovelaceSupply - reserves`.
-    Used in `maxPool'` and as the denominator of both reward-split formulas.
-  - `sigmaA = poolStake / ssTotalActiveStake` (sum of all registered+delegated stake in the
-    snapshot). Used **only** by `mkApparentPerformance`.
-  - `individualPoolStake = spssStakeRatio = poolStake / ssTotalActiveStake`. Used for leader
-    election (`PoolDistr`), **not** for rewards.
-  Note also the asymmetric zero guards: `sigma` uses `%?` (returns 0 when the denominator is 0),
-  `sigmaA` uses `%.` on a `NonZero` (the snapshot's total active stake is clamped to >= 1 lovelace).
+- **Behaviour**: There are **two** denominator formulas, not three:
+  - `sigma  = poolTotalStake %? totalStake` where `totalStake = circulation = maxLovelaceSupply -
+    casReserves` of the *current* `EpochState` at `startStep`
+    (`.../LedgerState/PulsingReward.hs:144`, `circulation` at `:304-306`). Used in `maxPool'` and as
+    the denominator of both reward-split formulas. `%?` returns 0 for a zero denominator.
+  - `sigmaA = poolTotalStake %. unCoinNonZero totalActiveStake` (`Rewards.hs:394`) and
+    `individualPoolStake = spssStakeRatio = unCoin (fromCompact stakePoolStake) %.
+    unCoinNonZero totalActiveStake` (`SnapShots.hs:207`) are the **same formula with the same guard**.
+    `%.` divides by a `NonZero`, and `sumAllActiveStake` clamps the total to >= 1 lovelace
+    (`libs/cardano-ledger-core/src/Cardano/Ledger/State/Stake.hs:157-160`, RWD-49), so neither can
+    divide by zero.
+  What separates the last two is **which snapshot supplies the total**, not the arithmetic:
+  - `sigmaA` uses `ssTotalActiveStake (ssStakeGo ss)` — the **go** snapshot, the one the reward
+    calculation is running on (`PulsingReward.hs:100, :152`). Used **only** by
+    `mkApparentPerformance`.
+  - `individualPoolStake` uses the `ssTotalActiveStake` of the snapshot `calculatePoolDistr` was run
+    on (`SnapShots.hs:471-488`) — the **mark** snapshot at `SNAP`, which becomes `nesPd` one boundary
+    later. Used for leader election, **not** for rewards.
+  Those two snapshots are two epochs apart, so the same pool generally has a different ratio in each.
+  Note also the asymmetric zero guards between the two *formulas*: `sigma` uses `%?` (returns 0 when
+  the denominator is 0) while both others use `%.` on a `NonZero`. `poolRelativePledge`, alone among
+  the four ratios on that line, uses raw `%` — see RWD-18.
 - **Naive-implementation trap**: Using one `sigma` everywhere. Using the active-stake ratio in
   `maxPool'` inflates every pool's pot by `circulation / activeStake` (typically 1.3-1.6x on
   mainnet). Using the circulation ratio for apparent performance under-reports performance by the
@@ -356,14 +436,20 @@ module (with two predicates that no longer exist as switches) can be recovered w
   (`spssStakeRatio = unCoin (fromCompact stakePoolStake) %. unCoinNonZero totalActiveStake`)
 - **Consequence if wrong**: every reward amount wrong; chain divergence.
 - **Test vector**: `maxLovelaceSupply = 45e15`, `reserves = 10e15` -> `totalStake = 35e15`.
-  `ssTotalActiveStake = 22e15`. Pool stake `70e12`. Then `sigma = 2/1000`, `sigmaA = 70/22000`.
-  Feed both into `maxPool'`/`mkApparentPerformance` and assert they are not interchangeable.
+  `ssTotalActiveStake = 22e15`. Pool stake `70e12`. Then `sigma = 1/500` and `sigmaA = 7/2200`.
+  Feed both into `maxPool'`/`mkApparentPerformance` and assert they are not interchangeable — but
+  **not** with RWD-08's `nOpt = 500`: at `z0 = 1/500` both ratios saturate at `z0` and give the
+  identical `maxP = 1653846`, so that parameter set does not discriminate. Use `nOpt = 150`
+  (`z0 = 1/150`), `a0 = 3/10`, `R = 1e9`, `pR = 1/2000`:
+  `maxP(sigma = 1/500) = 1567019` versus `maxP(sigmaA = 7/2200) = 2498098`. Likewise
+  `mkApparentPerformance 0 sigma 20 10000 = 1` versus `mkApparentPerformance 0 sigmaA 20 10000 = 22/35`.
 - **Existing golden data**: NONE
 
 ---
 
 ### RWD-10: `mkApparentPerformance` — `d >= 0.8` forces performance to 1; `beta` divides by `max 1 blocksTotal`
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras (only exercised while `d > 0`, i.e. Shelley through the Alonzo-era
   decentralisation ramp; `d = 0` since mainnet epoch 234)
 - **Behaviour**:
@@ -396,6 +482,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-11: `poolR` is NOT capped at `maxP` — apparent performance can exceed 1
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras with `d < 0.8`
 - **Behaviour**: `poolR = rationalToCoinViaFloor (appPerf * fromIntegral maxP)` with no upper clamp.
   A pool that produced more blocks than its `sigmaA` predicts has `appPerf > 1` and receives more
@@ -417,6 +504,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-12: The pledge test uses only owner stake that is DELEGATED TO THIS POOL, and failing it zeroes the whole pot
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `spssSelfDelegatedOwners = Set.filter (\o -> KeyHashObj o `Set.member` spsDelegators) spsOwners`;
   `spssSelfDelegatedOwnersStake` sums the snapshot stake of exactly those credentials. If
@@ -449,6 +537,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-13: Operator (leader) reward formula and its `f <= cost` short-circuit
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**:
   ```
@@ -482,6 +571,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-14: Member reward formula, its `f <= cost` short-circuit, and the owner exclusion
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**:
   ```
@@ -518,6 +608,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-15: Script-hash staking credentials earned no member rewards before protocol version 5 (switch since deleted)
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: `pvMajor <= 4` (Shelley, Allegra, Mary)
 - **Behaviour**: `notPoolOwner` used to return `HardForks.allowScriptStakeCredsToEarnRewards pp`
   for a `ScriptHashObj`, i.e. `False` for `pvMajor <= 4`, excluding every script-locked stake
@@ -540,6 +631,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-16: Epoch pot arithmetic — `eta`, `deltaR1`, `deltaT1`, `_R` (exact integer/rational, all floors)
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**:
   ```
@@ -582,12 +674,20 @@ module (with two predicates that no longer exist as switches) can be recovered w
   `ssFee = 1_000_000`, `tau = 1/5` -> `rPot = 29_166_667_666_666`,
   `deltaT1 = 5_833_333_533_333`, `_R = 23_333_334_133_333`.
   Boundary: `blocksMade = 30000 > expectedBlocks` -> `min 1 eta = 1`.
-- **Existing golden data**: `cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Examples/PoolLifetime.hs:670-682` (`deltaT8' = Coin 317333333333`, `rewardPot8 = Coin 1269333333333`)
+- **Existing golden data**: `cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Examples/PoolLifetime.hs:670-682`
+  (`deltaT8' = Coin 317333333333`, `rewardPot8 = Coin 1269333333333`). Mind the naming: that
+  example's `rewardPot8` is `_R` (it is stored as `rewardPotNM`, `PoolLifetime.hs:695-698`), **not**
+  `rPot`. With `testGlobals` (`activeSlotCoeff 0.9`, `EpochSize 100`) and `ppEx` (`d = 0.5`,
+  `tau = 0.2`, `rho = 0.0021`), `reserves7 = 33999999999999900` and one block:
+  `expectedBlocks = floor(0.5 * 0.9 * 100) = 45`, `eta = 1/45`,
+  `rPot = deltaR1 = 1586666666666` (`ssFee = 0`), `deltaT1 = 317333333333 = deltaT8'`,
+  `_R = 1269333333333 = rewardPot8`.
 
 ---
 
 ### RWD-17: The reward-update conservation identity `deltaT + deltaR + totalRewards + deltaF == 0`
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `deltaR = -deltaR1 + deltaR2` where `deltaR2 = _R - sumRewards pv rs''`, and
   `deltaF = -ssFee`. `NEWEPOCH.updateRewards` asserts
@@ -622,6 +722,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-18: `poolRelativePledge` uses raw `%` while its neighbours use the zero-guarded `%?`
 - **Severity**: VALIDITY
+- **Verified**: CORRECTED by review 2026-09-03 — the negative operator reward is unreachable; severity re-graded to COSMETIC
 - **Applies to**: all eras
 - **Behaviour**: `poolRelativePledge = pledge % totalStake` — a `Data.Ratio` division that throws
   `Ratio has zero denominator` if `totalStake == 0` (i.e. `reserves == maxLovelaceSupply`). The
@@ -659,6 +760,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-19: The reward pot consumes the FEE SNAPSHOT frozen at the previous SNAP, not the live fee pot
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `SNAP` stores `ssFee = fees` (the live fee pot at that boundary). `startStep` uses
   `ssFee ss`; `deltaF = -ssFee`. So the update built during epoch `e` consumes the fees that were
@@ -689,6 +791,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-20: The three-snapshot pipeline — exactly which epoch each of mark/set/go is used in
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `SNAP` rotates `mark := <computed now>`, `set := old mark`, `go := old set`.
   Let `snap(n)` be the distribution computed at the boundary into epoch `n`. After that boundary:
@@ -724,6 +827,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-21: `SNAP` runs BEFORE `POOLREAP`, so a retired pool survives an extra epoch in the leader distribution and two more in the reward snapshot — Dijkstra moves `SNAP` last
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Shelley..Conway (SNAP first); Dijkstra (SNAP last)
 - **Behaviour**: In `Shelley.EPOCH` and `Conway.EPOCH`, `SNAP` is applied to the *pre-reap* ledger
   state, so a pool retiring at this very boundary is still present in the freshly computed `mark`
@@ -759,6 +863,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-22: `nesPd` is memoized as `ssStakeMarkPoolDistr` and a pool with delegators but ZERO stake is still in the distribution
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `calculatePoolDistr'` includes a pool iff `spssNumDelegators spss > 0`, where
   `spssNumDelegators = Set.size spsDelegators` counts *registered delegators* from the
@@ -790,6 +895,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-23: The stake distribution is UTxO stake PLUS reward-account balances, restricted to registered AND delegated credentials
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `resolveActiveInstantStakeCredentials` merges the incremental UTxO stake map with
   the accounts map:
@@ -820,6 +926,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-24: Pointer-address stake is resolved and counted through Babbage; Conway drops both the pointer stake and the pointer map
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Shelley..Babbage (resolved); Conway onwards (ignored). Historically gated by
   `forgoPointerAddressResolution pv = pvMajor pv > 8`; now baked into the era's `InstantStake` type.
 - **Behaviour**: `ShelleyInstantStake` keeps a separate `sisPtrStake :: Map Ptr (CompactForm Coin)`.
@@ -862,6 +969,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-25: Byron/bootstrap addresses, enterprise addresses and `StakeRefNull` contribute nothing to the instant stake
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `applyUTxOShelleyInstantStake` matches only `Addr _ _ (StakeRefPtr _)` and
   `Addr _ _ (StakeRefBase _)`; everything else (`AddrBootstrap`, `Addr _ _ StakeRefNull`) falls
@@ -891,6 +999,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-26: A `Ptr`'s slot component is truncated to 32 bits when the pointer is created
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Shelley..Babbage (where pointers still resolve)
 - **Behaviour**: `DELEGS` builds the pointer for each certificate as
   `Ptr (SlotNo32 (fromIntegral @Word64 @Word32 slot64)) txIx certIx`, silently wrapping the slot
@@ -917,6 +1026,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-27: `RUPD` timing — the window is `(firstSlot + rsw, firstSlot + 2*rsw]`, and "too early" RESETS the pulser to `SNothing`
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: with `rsw = randomnessStabilisationWindow`, `startAfter = firstSlot(e) + rsw`,
   `end = startAfter + rsw`:
@@ -952,6 +1062,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-28: In the BABBAGE era only, `randomnessStabilisationWindow` is 3k/f, not 4k/f
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — the TPraos and RUPD claims are wrong; only the Babbage nonce-window claim stands
 - **Applies to**: Babbage (Praos) only. Shelley..Alonzo (TPraos) and Conway/Dijkstra (Praos) use 4k/f.
 - **Behaviour**: The consensus layer supplies `Globals.randomnessStabilisationWindow`. For all
   TPraos eras it is `computeRandomnessStabilisationWindow k f = ceiling (4k/f)`. For Praos eras it
@@ -987,6 +1098,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-29: The pulse schedule does not affect the result, but `neverpulsed` changes the emitted events
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `pulseSize = max 1 (ceiling (numStakeCreds / (4 * k)))`, and each pulse consumes
   that many entries of the `go` snapshot's active-stake `VMap` in ascending key order. Because
@@ -1016,6 +1128,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-30: `NEWEPOCH` is a complete no-op unless the signalled epoch is exactly `succ nesEL`
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `if eNo /= succ eNoL then pure src`. Nothing rotates: no snapshot, no reward
   application, no `nesBprev` update, no MIR. In Conway the no-op branch still pulses the DRep
@@ -1050,6 +1163,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-31: Blocks minted in OVERLAY (OBFT) slots are NOT counted in `blocksMade`
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras (only non-trivial while `d > 0`)
 - **Behaviour**: `incrBlocks` increments the issuer's counter only when the slot is not an overlay
   slot. `isOverlaySlot firstSlot d slot = ceiling (s*d) < ceiling ((s+1)*d)` where
@@ -1088,6 +1202,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-32: `blocksMade` is keyed by the raw block-issuer key coerced to a pool hash — genesis delegates land in the same map
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `hkAsStakePool = coerceKeyRole $ block ^. blockIssuerBlockHeaderG`. The ledger
   makes no attempt to distinguish a stake-pool cold key from a genesis-delegate key. The comment
@@ -1117,6 +1232,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-33: `POOLREAP` activates `futureStakePoolParams` BEFORE selecting the retiring set, and silently drops futures with no current pool
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras (Conway and Dijkstra reuse `Shelley.POOLREAP`)
 - **Behaviour**: order inside `poolReapTransition`:
   1. compute `danglingVRFKeyHashes` (VRF hashes replaced by a re-registration);
@@ -1158,6 +1274,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-34: Pool deposit refunds go to the account if it is registered, otherwise to the TREASURY; several pools sharing one account are summed
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `accountRefunds = Map.fromListWith (<>) [(unAccountId (spsAccountId sps), spsDeposit sps) | sps <- retiringPools]`.
   Partitioned by `isAccountRegistered`: `refunds` are added to the account balances
@@ -1191,6 +1308,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-35: Retirement epoch must satisfy `currentEpoch < e <= currentEpoch + eMax` (both bounds strict/inclusive as written)
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `(cEpoch < e && e <= limitEpoch) ?! StakePoolRetirementWrongEpochPOOL ...` with
   `limitEpoch = addEpochInterval cEpoch (pp ^. ppEMaxL)`. So retiring in the current epoch or any
@@ -1220,6 +1338,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-36: Re-registering a pool CANCELS a pending retirement and overwrites any pending `futureStakePoolParams`
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `RegPool` for an already-registered `sppId` does three things:
   `psFutureStakePoolParams := Map.insert sppId params` (overwriting an earlier re-registration in
@@ -1254,6 +1373,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-37: Reaping a pool CLEARS the stake-pool delegation of every one of its delegators
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `removeStakePoolDelegations (delegsToClear cs retired)` sets
   `stakePoolDelegationAccountStateL := Nothing` for every credential in the retiring pools'
@@ -1284,6 +1404,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-38: Delegating to an unregistered pool is a predicate failure; certificate effects are sequential within a transaction and across transactions in a block
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras (Shelley `DelegStakeTxCert`, Conway `ConwayDelegCert`/`ConwayRegDelegCert`)
 - **Behaviour**: Shelley's `DELEG` checks `Map.member stakePool (psStakePools ...)` against the
   **current, incrementally updated** `PState` — so a `RegPool` certificate earlier in the *same*
@@ -1319,6 +1440,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-39: De-registering a stake credential with a non-zero reward balance is INVALID; withdrawals are drained before certificates run
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `UnRegTxCert` fails with `StakeKeyNonZeroAccountBalanceDELEG` if the account
   balance is non-zero. The `LEDGER` rule drains withdrawals from the accounts **before** invoking
@@ -1352,6 +1474,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-40: MIR to unregistered credentials is SILENTLY DROPPED at the epoch boundary, and the whole MIR is all-or-nothing
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Shelley..Babbage (`MIR` rule; Conway has no MIR rule at all)
 - **Behaviour**: `MIR` intersects the pending instantaneous-rewards maps with the *current* accounts
   map — entries for credentials that were registered when the certificate was posted but have since
@@ -1385,6 +1508,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-41: MIR certificate accumulation semantics change at protocol version 5 (override -> add, negatives allowed, pot-to-pot transfers)
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: `pvMajor <= 4` vs `pvMajor > 4` (`hardforkAlonzoAllowMIRTransfer`)
 - **Behaviour**:
   - pv <= 4: `all (>= mempty) credCoinMap ?! MIRNegativesNotCurrentlyAllowed`, then
@@ -1428,6 +1552,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-42: MIR certificates have a hard slot deadline of ONE stability window before the next epoch
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Shelley..Babbage
 - **Behaviour**: `checkSlotNotTooLate` requires
   `slot < epochInfoFirst(currentEpoch + 1) - stabilityWindow`, where `stabilityWindow` is `3k/f`
@@ -1455,6 +1580,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-43: `Likelihood`/`LogWeight` use 32-bit `Float`, `applyDecay` multiplies by the `Float` constant 0.9, and `<>` normalises by subtracting the minimum
 - **Severity**: INTEROP (serialised in `NewEpochState`; not consensus-relevant by itself)
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `LogWeight` wraps a `Float`. `likelihood` computes
   `l x = n * log x + m * log (1 - t*x)` in `Double` at the 100 sample points
@@ -1497,6 +1623,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-44: `leaderProbability` for the likelihood uses `sigma` over TOTAL stake, not the active-stake ratio used for actual leader election
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `startStep` calls `leaderProbability asc sigma (pr ^. ppDG)` where `sigma` is
   `poolRelativeStake = poolStake / totalStake` (circulation). Actual leader election uses
@@ -1533,6 +1660,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-45: `non-integral` `exp'`/`ln'`/`(***)` operate on a 34-decimal-digit fixed-point type with a hand-rolled continued fraction and Taylor series
 - **Severity**: CONSENSUS-CRITICAL (via the VRF leader check; the reward code itself uses `Double`)
+- **Verified**: CORRECTED by review 2026-09-03 — the corpus has six fields with a two-valued `GT`/`LT` verdict, and the rounding is floor, not truncation
 - **Applies to**: all eras
 - **Behaviour**: `FixedPoint = Data.Fixed.Fixed E34` (`resolution = 10^34`), so every arithmetic
   operation truncates toward zero to 1e-34. The library's own epsilon is `eps = 1e-24`
@@ -1596,6 +1724,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-46: `ActiveSlotCoeff` caches `floor(10^34 * ln'(1 - f))` and special-cases `f == 1`
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: REFUTED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `mkActiveSlotCoeff` stores `unActiveSlotLog = floor (fpPrecision * ln' (1 - f))`
   as an `Integer`, computed once from the genesis `activeSlotsCoeff`; `activeSlotLog` divides it
@@ -1629,6 +1758,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-47: In Conway, treasury withdrawals, gov-action deposit refunds and donations are applied AFTER `SNAP`, so SPO voting stake lags DRep voting stake by one epoch (issue #5014)
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Conway (bug present); Dijkstra (fixed by moving `SNAP` last)
 - **Behaviour**: `Conway.EPOCH` runs `SNAP` first, then `POOLREAP`, then `applyEnactedWithdrawals`
   (crediting registered accounts from the treasury), then `returnProposalDeposits`. Everything
@@ -1664,6 +1794,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-48: Dijkstra adds a `maxPledgeLeverage` cap to `maxPool'` (CIP-50); it is `SNothing` in every earlier era
 - **Severity**: CONSENSUS-CRITICAL (Dijkstra), COSMETIC earlier
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Dijkstra onwards
 - **Behaviour**: `maxPool'` takes a `MaxPledgeLeverage = StrictMaybe NonNegativeInterval`.
   `SNothing` leaves `sigma' = min sigma z0` (original Shelley behaviour); `SJust l` additionally
@@ -1701,6 +1832,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-49: `ssTotalActiveStake` is clamped to a minimum of 1 lovelace, and the empty snapshot uses that clamp
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `sumAllActiveStake` returns `NonZero Coin`, defaulting to `knownNonZeroCoin @1`
   when the active-stake map is empty. `emptySnapShot` uses the same default. This value is the
@@ -1739,6 +1871,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-50: `mark`/`markPoolDistr` are deliberately LAZY and are forced only by `TICK`, never by `TICKF`
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `SnapShots` keeps `ssStakeMark` and `ssStakeMarkPoolDistr` lazy
   (`AllowThunksIn '["ssStakeMark", "ssStakeMarkPoolDistr"]`), and `TICK` explicitly forces both so

@@ -1,0 +1,104 @@
+{
+  "id": "GOV-35",
+  "title": "`validCommitteeTerm` is re-evaluated at **ratification** time against the current epoch",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [10, 11],
+    "note": "UpdateCommittee is not proposable during bootstrap (GOV-17), so PV9 does not arise."
+  },
+  "formula": {
+    "definition": "validCommitteeTerm (UpdateCommittee _ _ newMembers _) pp currentEpoch = all (<= addEpochInterval currentEpoch (pp ^. ppCommitteeMaxTermLengthL)) newMembers;  every other action -> True",
+    "pp": "ensCurPParams of the EVOLVING EnactState, so a ParameterChange to committeeMaxTermLength earlier in the same pass applies (GOV-66)",
+    "removalsAreUnconstrained": "only the `membersToAdd` expiries are checked",
+    "notPermanent": "a failure sends the action down the `else` branch of ratifyTransition; it is re-tested every pass and becomes ratifiable again as `currentEpoch` advances toward the proposed expiry — unless it expires first (GOV-21)",
+    "proposalTimeCheckIsDifferent": "GOV only rejects `expiry <= currentEpoch` (`ExpirationEpochTooSmall`, Rules/Gov.hs:555-556). There is NO upper bound at proposal time.",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ratify.hs:337-338 and :375-381"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/RatifySpec.hs:1758-1822 (\"proposals to update the committee get delayed if the expiration exceeds the max term\"): in epoch e it proposes adding c3 with expiry `addEpochInterval (addEpochInterval e maxTermLength) (EpochInterval 7)` and c4 with expiry `addEpochInterval e maxTermLength`, votes it fully, asserts after `passNEpochs 2` that the committee is UNCHANGED, then shows an unrelated NewConstitution ratifying and enacting normally in the meantime, then passes `delta = exceedingExpiry - (currentEpoch + maxTermLength)` epochs plus one more and asserts the new members ARE now present and can vote.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"expiration exceeds the max term\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The ImpTest computes `delta` at run time rather than hard-coding it, so the vector states the arithmetic explicitly. The `govActionLifetime` must be large enough that the proposal survives the wait — with the default lifetime and an overshoot of 7 the ImpTest relies on that; a shorter lifetime makes the proposal expire instead (GOV-21, GOV-24), which is itself worth testing and is the last case here."
+  },
+  "cases": [
+    {
+      "name": "overshooting-expiry-delays-ratification-by-exactly-the-overshoot",
+      "given": {
+        "protocolVersion": 10,
+        "committeeMaxTermLength": "M",
+        "govActionLifetime": "at least 8, so the proposal outlives the wait",
+        "epochE": [
+          "submit UpdateCommittee U adding member c with expiry e+M+7",
+          "the DRep and the SPO vote Yes"
+        ]
+      },
+      "expect": {
+        "passWithReCurrentEpoch": {
+          "e+1": { "validCommitteeTerm": false, "bound": "addEpochInterval (e+1) M = e+M+1 < e+M+7", "enacted": false },
+          "e+2 through e+6": { "validCommitteeTerm": false, "enacted": false },
+          "e+7": { "validCommitteeTerm": true, "bound": "addEpochInterval (e+7) M = e+M+7, and e+M+7 <= e+M+7", "enacted": true }
+        },
+        "committeeMembersUpdatedAtBoundaryEntering": "e+8",
+        "meanwhile": "unrelated actions ratify and enact normally — the failure blocks only this proposal, and does not set rsDelayed"
+      },
+      "discriminates": "Three errors. (a) Validating the term only at proposal time enacts U at the boundary entering e+2, six boundaries early, seating a member whose term exceeds the maximum. (b) Treating the failure as permanent invalidity removes U from the set, so it never enacts at all and its deposit is refunded as an expiry. (c) The bound is `<=`, so e+M+7 qualifies in the pass reCurrentEpoch = e+7 exactly; using `<` pushes it one more boundary."
+    },
+    {
+      "name": "a-member-added-exactly-at-the-bound-enacts-immediately",
+      "given": {
+        "protocolVersion": 10,
+        "committeeMaxTermLength": "M",
+        "epochE": [
+          "submit UpdateCommittee U adding member c4 with expiry exactly e+M",
+          "the DRep and the SPO vote Yes"
+        ]
+      },
+      "expect": {
+        "passWithReCurrentEpochEPlus1": { "bound": "e+M+1", "validCommitteeTerm": true, "enacted": true },
+        "committeeMembersUpdatedAtBoundaryEntering": "e+2"
+      },
+      "discriminates": "The companion of the previous case — c4 in the cited ImpTest — and the reason the ImpTest's proposal contains BOTH members: the check is `all`, so the one overshooting member blocks the whole proposal including c4. An implementation that filters out the offending additions and enacts the rest seats c4 six boundaries early."
+    },
+    {
+      "name": "removals-are-not-term-checked",
+      "given": {
+        "protocolVersion": 10,
+        "committeeMaxTermLength": 5,
+        "epochE": [
+          "submit UpdateCommittee U removing an existing member whose recorded expiry is e+100, adding nothing",
+          "the DRep and the SPO vote Yes"
+        ]
+      },
+      "expect": {
+        "validCommitteeTerm": true,
+        "enactedAtBoundaryEntering": "e+2"
+      },
+      "discriminates": "`withinMaxTermLength` is applied to `newMembers` only. An implementation that validates every member of the resulting committee — a natural invariant to enforce — cannot remove a member whose term was set before `committeeMaxTermLength` was lowered, permanently freezing the committee."
+    },
+    {
+      "name": "an-overshoot-larger-than-the-lifetime-expires-instead",
+      "given": {
+        "protocolVersion": 10,
+        "committeeMaxTermLength": "M",
+        "govActionLifetime": 2,
+        "epochE": [
+          "submit UpdateCommittee U adding member c with expiry e+M+7",
+          "the DRep and the SPO vote Yes"
+        ]
+      },
+      "expect": {
+        "gasExpiresAfter": "e+2",
+        "firstQualifyingPass": "reCurrentEpoch = e+7",
+        "actualOutcome": "expired in the pass reCurrentEpoch = e+3 (e+2 < e+3), at the boundary entering e+4, long before it becomes term-valid",
+        "enacted": false,
+        "depositRefunded": true
+      },
+      "discriminates": "The interaction with GOV-21 that the ImpTest hides by using a long lifetime. An implementation that suspends the expiry clock while an action is term-blocked keeps U alive and seats the member at e+8. Compare with GOV-24: being blocked is never a reason to live longer."
+    }
+  ],
+  "status": "VERIFIED"
+}

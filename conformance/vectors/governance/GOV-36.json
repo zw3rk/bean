@@ -1,0 +1,93 @@
+{
+  "id": "GOV-36",
+  "title": "Elected committee members may serve through their expiry epoch inclusive — the `maxTermLength = 0` case",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [10, 11],
+    "note": "UpdateCommittee is not proposable during bootstrap (GOV-17)."
+  },
+  "formula": {
+    "twoWordingsOfOneBoundary": {
+      "committeeAcceptedRatio": "skip when `currentEpoch > expiry`  (Rules/Ratify.hs:152)",
+      "isActive (for committeeMinSize)": "active when `currentEpoch <= validUntil`  (Governance/Internal.hs:472-476)"
+    },
+    "consequence": "a member whose expiry EQUALS the current epoch is still serving; the first epoch in which they are inert is expiry+1",
+    "maxTermLengthZero": "a newly elected member's expiry can be at most `addEpochInterval reCurrentEpoch 0 = reCurrentEpoch` of the ratifying pass, and enactment happens at the NEXT boundary — so the member is already expired the moment they take their seat",
+    "theOnlyLegalExpiry": "proposing in epoch e, the expiry must satisfy `> e` (ExpirationEpochTooSmall, Rules/Gov.hs:555-556) AND `<= addEpochInterval (e+1) 0 = e+1` at the first ratifying pass (Ratify.hs:381). e+1 is the only value that satisfies both."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/RatifySpec.hs:1829-2023 (\"Committee members can serve full `CommitteeMaxTermLength`\": \"maxTermLength = 0\" :1852, \"maxTermLength = 1\" :1920, \"maxTermLength = 2\" :1973). The maxTermLength = 0 test asserts `expectMembers (initialMembers <> newMembers)` together with `ccShouldBeExpired newMembers` at the boundary where the election takes effect, and finally `getLastEnactedHardForkInitiation == SNothing`, `getProtVer == curProtVer` and `isCommitteeAccepted gid == False`.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Committee members can serve full\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The ImpTest branches on `hardforkConwayDisallowUnelectedCommitteeFromVoting` (PV11+, GOV-38) to decide when the new members may cast their vote, which shifts the epoch labels by one; the vector states the PV10 timeline and notes the PV11 shift."
+  },
+  "cases": [
+    {
+      "name": "maxTermLength-zero-member-is-expired-on-arrival",
+      "given": {
+        "protocolVersion": 10,
+        "committeeMaxTermLength": 0,
+        "epochE": [
+          "submit UpdateCommittee adding member c with expiry e+1 — the only value that passes both ExpirationEpochTooSmall and validCommitteeTerm",
+          "submit HardForkInitiation H",
+          "the DRep and the SPO vote Yes on both; no committee member votes on H yet"
+        ],
+        "epochEPlus1": ["c authorises a hot key and votes Yes on H"]
+      },
+      "expect": {
+        "boundaryEnteringEPlus2": {
+          "cIsACommitteeMember": true,
+          "cIsAlreadyExpired": true,
+          "why": "the current epoch is now e+2 and `e+2 > e+1`"
+        },
+        "isCommitteeAcceptedForH": false,
+        "getLastEnactedHardForkInitiation": "SNothing",
+        "getProtVer": "unchanged"
+      },
+      "discriminates": "A member is legitimately elected, authorises a hot key, votes Yes — and their vote is worth nothing, because the two boundaries the election takes cost them their whole term. An implementation using `currentEpoch >= expiry` for the ratio, or `currentEpoch < validUntil` for `isActive`, shifts the whole committee term by one epoch and counts c's vote, enacting the hard fork. Note the PV11 variant (GOV-38) is different for a different reason: there c cannot vote at all until elected, so the timeline shifts by one more epoch but the final verdict is the same."
+    },
+    {
+      "name": "expiry-equal-to-the-current-epoch-is-the-last-serving-epoch",
+      "given": {
+        "protocolVersion": 10,
+        "currentEpoch": 10,
+        "electedCommitteeMembers": { "c": 10 },
+        "csCommitteeCreds": { "c": "CommitteeHotCredential h" },
+        "gasCommitteeVotes": { "h": "VoteYes" },
+        "committeeThreshold": "1/1",
+        "ppCommitteeMinSize": 1
+      },
+      "expect": {
+        "committeeAcceptedRatio_currentEpoch10": "1",
+        "isActive_currentEpoch10": true,
+        "activeCommitteeSize_currentEpoch10": 1,
+        "isCommitteeAccepted_currentEpoch10": true,
+        "committeeAcceptedRatio_currentEpoch11": "0 (0 %? 0 — c is skipped)",
+        "isActive_currentEpoch11": false,
+        "activeCommitteeSize_currentEpoch11": 0,
+        "votingCommitteeThreshold_currentEpoch11": "SNothing (0 < minSize 1)",
+        "isCommitteeAccepted_currentEpoch11": false
+      },
+      "discriminates": "The same state evaluated at two consecutive epochs, exercising BOTH wordings of the boundary at once. An off-by-one in either place is visible here, and the two places are in different files and phrased with different operators — the single most likely place to implement one of them with the other's comparison."
+    },
+    {
+      "name": "maxTermLength-one-gives-exactly-one-serving-epoch",
+      "given": {
+        "protocolVersion": 10,
+        "committeeMaxTermLength": 1,
+        "epochE": ["submit UpdateCommittee adding member c with expiry e+2 (the largest value valid at the pass reCurrentEpoch = e+1)"]
+      },
+      "expect": {
+        "electionTakesEffectAtBoundaryEntering": "e+2",
+        "cIsActiveDuringEpoch": ["e+2"],
+        "cIsExpiredFromEpoch": "e+3"
+      },
+      "discriminates": "The companion to maxTermLength = 0: one more epoch of term buys exactly one serving epoch. Asserted at RatifySpec.hs:1920 (\"maxTermLength = 1\"), with the maxTermLength = 2 case at :1973 extending it by one more. Together the three ImpTests pin the arithmetic with no slack: an implementation off by one in either direction fails at least one of them."
+    }
+  ],
+  "status": "VERIFIED"
+}

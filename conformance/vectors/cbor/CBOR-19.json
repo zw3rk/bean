@@ -1,0 +1,94 @@
+{
+  "id": "CBOR-19",
+  "title": "The block wrapper splices raw segment bytes as group members; the outer array arity is 4 / 5 / 2 by era",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "note": "Shelley/Allegra/Mary: 4. Alonzo/Babbage/Conway: 5. Dijkstra: 2."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/alonzo/test-suite/golden/block.cbor (committed 3276-byte example Alonzo block), cardano-ledger/eras/alonzo/test-suite/golden/hex-block-node-issue-4228.cbor (real mainnet Alonzo block), and the machine-generated CDDL block rules cardano-ledger/eras/shelley/impl/cddl/data/shelley.cddl:3-9 and cardano-ledger/eras/dijkstra/impl/cddl/data/dijkstra.cddl:3",
+    "command": "python3 conformance/tools/cbor_inspect.py ../cardano-ledger/eras/alonzo/test-suite/golden/block.cbor --depth 1",
+    "verifiedAt": "2026-09-03",
+    "note": "The Alonzo arity and the splicing are read off two committed blocks. The Shelley (4) and Dijkstra (2) arities come from the auto-generated CDDL files, which are regenerated from the Huddle spec by `cabal run cardano-ledger-<era>:generate-cddl` and are therefore encoder-derived rather than hand-written."
+  },
+  "cases": [
+    {
+      "name": "alonzo-block-is-a-five-element-definite-array",
+      "given": {
+        "file": "cardano-ledger/eras/alonzo/test-suite/golden/block.cbor",
+        "totalBytes": 3276
+      },
+      "expect": {
+        "head": "85",
+        "arity": 5,
+        "members": [
+          { "index": 0, "what": "header", "offset": 1, "length": 996, "shape": "array(2) [header_body, kes_signature]" },
+          { "index": 1, "what": "transaction_bodies segment", "offset": 997, "length": 1353, "head": "81" },
+          { "index": 2, "what": "transaction_witness_sets segment", "offset": 2350, "length": 768, "head": "81" },
+          { "index": 3, "what": "auxiliary_data_set segment", "offset": 3118, "length": 157, "head": "a1" },
+          { "index": 4, "what": "invalid_transactions segment", "offset": 3275, "length": 1, "head": "80" }
+        ]
+      },
+      "discriminates": "The four segments are group members of the outer array, not a nested array. An implementation that emits `[header, [bodies, wits, aux, isValid]]` produces a 2-element outer array and is unparsable by peers. It also cannot compute the body hash, because there is no single 'block body' byte range to hash — the four segments are hashed separately (CBOR-14)."
+    },
+    {
+      "name": "mainnet-block-confirms-the-same-arity-and-that-block-body-size-is-the-sum-of-the-four-segments",
+      "given": {
+        "file": "cardano-ledger/eras/alonzo/test-suite/golden/hex-block-node-issue-4228.cbor",
+        "headBytes": "85828f1a00732af2",
+        "segmentSpans": [
+          { "name": "bodies", "offset": 1009, "length": 26620 },
+          { "name": "wits", "offset": 27629, "length": 39324 },
+          { "name": "auxData", "offset": 66953, "length": 2707 },
+          { "name": "invalidTransactions", "offset": 69660, "length": 1 }
+        ]
+      },
+      "expect": {
+        "arity": 5,
+        "segmentByteTotal": 68652,
+        "headerBlockBodySizeField": 68652,
+        "headerFieldIndex": 7
+      },
+      "discriminates": "The header's block_body_size field equals the sum of the four segment lengths exactly — the header itself is not counted, and neither is the outer array header byte. An implementation that measures the whole serialised block, or that adds a nested-array header, fails the size check that consensus applies before the body hash check."
+    },
+    {
+      "name": "segments-are-spliced-as-pre-encoded-bytes",
+      "given": {
+        "file": "cardano-ledger/eras/alonzo/test-suite/golden/block.cbor",
+        "note": "The block body's EncCBORGroup instance is encodePreEncoded (bodyBytes <> witsBytes <> metadataBytes <> invalidBytes); each segment already carries its own array/map header."
+      },
+      "expect": {
+        "bytesAtOffset997": "81",
+        "bytesAtOffset2350": "81",
+        "bytesAtOffset3118": "a1",
+        "bytesAtOffset3275": "80",
+        "noExtraFramingBetweenSegments": true
+      },
+      "discriminates": "Each segment's own header byte is inside the hashed segment span. Emitting a length prefix, a wrapper array or a separator between segments changes both the block bytes and every segment digest."
+    },
+    {
+      "name": "era-arity-table",
+      "given": {
+        "sources": [
+          "cardano-ledger/eras/shelley/impl/cddl/data/shelley.cddl:3-9",
+          "cardano-ledger/eras/dijkstra/impl/cddl/data/dijkstra.cddl:3"
+        ]
+      },
+      "expect": {
+        "shelley": { "arity": 4, "cddl": "block = [ header, transaction_bodies, transaction_witness_sets, transaction_metadata_set ]" },
+        "allegra": { "arity": 4 },
+        "mary": { "arity": 4 },
+        "alonzo": { "arity": 5 },
+        "babbage": { "arity": 5 },
+        "conway": { "arity": 5 },
+        "dijkstra": { "arity": 2, "cddl": "block = [header, block_body]" }
+      },
+      "discriminates": "Three different outer shapes across the chain's history. A single block parser with a fixed arity cannot sync. Dijkstra's 2 is the sharpest: it is not 'Alonzo minus invalid_transactions' but a completely different construction in which the body is one nested value (CBOR-20)."
+    }
+  ],
+  "status": "VERIFIED"
+}

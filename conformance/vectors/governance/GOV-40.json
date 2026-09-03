@@ -1,0 +1,95 @@
+{
+  "id": "GOV-40",
+  "title": "DRep expiry is `currentEpoch + drepActivity − numDormantEpochs`, except at PV9",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11],
+    "note": "PV9 differs, and only for REGISTRATION."
+  },
+  "formula": {
+    "computeDRepExpiry": "binOpEpochNo (-) (addEpochInterval currentEpoch ppDRepActivity) numDormantEpochs  — i.e. currentEpoch + drepActivity - numDormantEpochs, in unchecked Word64 arithmetic (GOV-58)",
+    "computeDRepExpiryVersioned": "used by ConwayRegDRep ONLY. At PV9 (`hardforkConwayBootstrapPhase`) it is `addEpochInterval currentEpoch drepActivity` — the dormancy subtraction is OMITTED. At PV>=10 it is `computeDRepExpiry`.",
+    "alwaysSubtracting": ["UpdateDRep certificates (Rules/GovCert.hs)", "the vote-driven refresh, updateVotingDRepExpiries (Rules/Certs.hs:287-301, GOV-42)"],
+    "actualExpiry": "vsActualDRepExpiry adds numDormantEpochs BACK: `binOpEpochNo (+) numDormantEpochs drepExpiry` (State/VState.hs:154-156). This is a display/query value. RATIFY compares `reCurrentEpoch > drepExpiry` against the RAW stored value from the pulser snapshot (GOV-05).",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/GovCert.hs:286-306"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/EpochSpec.hs:241-338 (\"expiry updates are correct for a mixture of cases\", marked `disableInConformanceIt` against formal-ledger-specifications#926 — the HASKELL behaviour is the chain's). With `drepActivity = 4` and `govActionLifetime = 2`, at epoch 4 with `numDormantEpochs = 2` it calls `updateDRep drep1` and asserts `expectDRepExpiry drep1 (offDRepActivity 2)`, i.e. stored expiry `4 + 4 - 2 = 6`; one epoch later, with `numDormantEpochs = 3`, it asserts `expectActualDRepExpiry drep1 (offDRepActivity 5)`, i.e. `6 + 3 = 9`. The test asserts BOTH the stored and the actual expiry epoch by epoch throughout.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"expiry updates are correct for a mixture of cases\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The UpdateDRep case is copied from the ImpTest. The PV9-vs-PV10 REGISTRATION contrast is derived directly from `computeDRepExpiryVersioned`; no ImpTest registers a DRep in a dormant state at both protocol versions."
+  },
+  "cases": [
+    {
+      "name": "updateDRep-subtracts-dormancy-at-every-protocol-version",
+      "given": {
+        "ppDRepActivity": 4,
+        "currentEpoch": 4,
+        "numDormantEpochs": 2,
+        "certificate": "UpdateDRep",
+        "protocolVersions": [9, 10, 11]
+      },
+      "expect": {
+        "storedDRepExpiry": 6,
+        "actualDRepExpiry": 8,
+        "arithmetic": "(4 + 4) - 2 = 6; actual = 6 + 2 = 8"
+      },
+      "discriminates": "Two distinct numbers for the same DRep, and RATIFY uses the SMALLER one. An implementation that stores 8 (the 'actual' value) and compares that in RATIFY keeps the DRep in the denominator for two extra epochs (GOV-05). An implementation that omits the subtraction on UpdateDRep stores 8 as well, by a different route."
+    },
+    {
+      "name": "registration-at-pv9-omits-the-dormancy-subtraction",
+      "given": {
+        "ppDRepActivity": 4,
+        "currentEpoch": 4,
+        "numDormantEpochs": 2,
+        "certificate": "ConwayRegDRep",
+        "protocolVersion": 9
+      },
+      "expect": {
+        "storedDRepExpiry": 8,
+        "arithmetic": "addEpochInterval 4 (EpochInterval 4) = 8; numDormantEpochs is not consulted"
+      },
+      "discriminates": "The version gate, half one. An implementation that applies `computeDRepExpiry` uniformly stores 6 and expires the DRep two epochs early on every PV9 registration, changing the DRep denominator for every ratification in the bootstrap era."
+    },
+    {
+      "name": "registration-at-pv10-subtracts",
+      "given": {
+        "ppDRepActivity": 4,
+        "currentEpoch": 4,
+        "numDormantEpochs": 2,
+        "certificate": "ConwayRegDRep",
+        "protocolVersion": 10
+      },
+      "expect": {
+        "storedDRepExpiry": 6,
+        "actualDRepExpiry": 8
+      },
+      "discriminates": "The paired half. The same certificate in the same state gives 8 at PV9 and 6 at PV10, and the gate is `pvMajor pv == 9` exactly, not `<= 9` (GOV-16). A registration and an UpdateDRep issued in the same block at PV9 therefore produce DIFFERENT expiries — that asymmetry is the whole content of this finding."
+    },
+    {
+      "name": "ratify-reads-the-raw-stored-expiry-not-the-actual-one",
+      "given": {
+        "reCurrentEpoch": 7,
+        "storedDRepExpiry": 6,
+        "numDormantEpochs": 2,
+        "actualDRepExpiry": 8,
+        "reDRepDistr": { "DRepCredential d": 100, "DRepCredential e": 100 },
+        "gasDRepVotes": { "d": "VoteYes" },
+        "note": "e is registered with a far expiry and does not vote."
+      },
+      "expect": {
+        "dIsExpiredForRatification": true,
+        "reason": "reCurrentEpoch 7 > drepExpiry 6",
+        "yesStake": 0,
+        "totalExcludingAbstainStake": 100,
+        "dRepAcceptedRatio": "0"
+      },
+      "discriminates": "The most consequential consequence of the two-number design. If the implementation compares the ACTUAL expiry (8), d is active, its Yes counts, and the ratio is 100/200 = 1/2 — a different verdict at any threshold in (0, 1/2]. Note `isDRepExpired`, the query used by wallets and by EpochSpec.hs:216, DOES use the actual value; the ratify path does not."
+    }
+  ],
+  "status": "VERIFIED"
+}

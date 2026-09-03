@@ -1,0 +1,91 @@
+{
+  "id": "CBOR-66",
+  "title": "Auxiliary data has THREE wire shapes discriminated by token type; the Alonzo shape's tag 259 is mandatory",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    "note": "Each era emits exactly one shape; from Alonzo on the DECODER must accept all three, because pre-Alonzo auxiliary data keeps arriving unchanged in later blocks."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/{shelley,allegra,mary,alonzo,babbage,conway}/impl/golden/tx.cbor — the six committed example transactions, each encoded at its own eraProtVerLow; plus cardano-ledger/eras/alonzo/test-suite/golden/hex-block-node-issue-4228.cbor for the mainnet mixture",
+    "command": "python3 conformance/tools/cbor_inspect.py ../cardano-ledger/eras/shelley/impl/golden/tx.cbor --depth 2",
+    "verifiedAt": "2026-09-03",
+    "note": "All six goldens carry the SAME metadata value (`a50166737472696e670245627974657303010482010205a1034162`), so the three shapes can be compared byte for byte with the payload held constant. The mainnet block shows the Shelley bare-map shape and the Alonzo tag-259 shape coexisting inside one Alonzo block."
+  },
+  "cases": [
+    {
+      "name": "shelley-shape-is-a-bare-metadata-map",
+      "given": {
+        "file": "cardano-ledger/eras/shelley/impl/golden/tx.cbor",
+        "byteSpan": { "offset": 1490, "length": 27 },
+        "position": "third element of the 3-element transaction array"
+      },
+      "expect": {
+        "cbor": "a50166737472696e670245627974657303010482010205a1034162",
+        "shape": "definite map(5), head byte 0xa5",
+        "keys": [1, 2, 3, 4, 5],
+        "values": ["text 'string'", "bytes 'bytes'", "uint 1", "array(2) [1,2]", "map(1) {3: 'b'}"]
+      },
+      "discriminates": "There is no wrapper of any kind — no array, no tag, no sparse map. An implementation that writes Shelley auxiliary data as `82 <metadata> 80` (the Allegra shape) or `d9 0103 a1 00 <metadata>` (the Alonzo shape) changes the auxiliary-data hash and the transaction bytes."
+    },
+    {
+      "name": "allegra-and-mary-shape-is-a-two-element-array",
+      "given": {
+        "files": [
+          { "era": "allegra", "file": "cardano-ledger/eras/allegra/impl/golden/tx.cbor", "byteSpan": { "offset": 1604, "length": 141 } },
+          { "era": "mary", "file": "cardano-ledger/eras/mary/impl/golden/tx.cbor", "byteSpan": { "offset": 1760, "length": 141 } }
+        ]
+      },
+      "expect": {
+        "head": "82",
+        "shape": "definite array(2) [metadata map, native script list]",
+        "firstBytes": "82a50166737472696e670245627974657303010482010205",
+        "element0": "the identical 27-byte metadata map from the Shelley case",
+        "element1": "array(1) of one native script"
+      },
+      "discriminates": "Allegra and Mary always emit the 2-element array, even when there are no scripts — `82 a0 80`, never the bare map. The decoder accepts the bare map for backward compatibility and forces the script list empty (CBOR-67), so a round-trip through the model is not enough: the encoder must know which era it is in."
+    },
+    {
+      "name": "alonzo-onwards-shape-is-tag-259-wrapping-a-sparse-map",
+      "given": {
+        "files": [
+          { "era": "alonzo", "file": "cardano-ledger/eras/alonzo/impl/golden/tx.cbor", "byteSpan": { "offset": 2121, "length": 155 }, "mapKeys": [0, 1, 2] },
+          { "era": "babbage", "file": "cardano-ledger/eras/babbage/impl/golden/tx.cbor", "byteSpan": { "offset": 2816, "length": 166 }, "mapKeys": [0, 1, 2, 3] },
+          { "era": "conway", "file": "cardano-ledger/eras/conway/impl/golden/tx.cbor", "byteSpan": { "offset": 6770, "length": 177 }, "mapKeys": [0, 1, 2, 3, 4] }
+        ]
+      },
+      "expect": {
+        "tagBytes": "d90103",
+        "alonzoFirstBytes": "d90103a300a50166737472696e670245627974657303010482010205",
+        "babbageFirstBytes": "d90103a400a50166737472696e670245627974657303010482010205",
+        "conwayFirstBytes": "d90103a500a50166737472696e670245627974657303010482010205",
+        "keyMeaning": { "0": "metadata", "1": "native scripts", "2": "PlutusV1", "3": "PlutusV2", "4": "PlutusV3", "5": "PlutusV4" }
+      },
+      "discriminates": "Tag 259 is asserted on decode, not merely allowed — unlike the set tag 258 (CBOR-02), which is optional from PV 9. Dropping the tag, or emitting a different tag, is a hard decode failure. The three goldens also show the map growing by one key per era as new Plutus languages arrive, while the metadata payload under key 0 stays byte-identical."
+    },
+    {
+      "name": "mainnet-alonzo-block-carries-both-the-bare-map-and-the-tagged-map",
+      "given": {
+        "file": "cardano-ledger/eras/alonzo/test-suite/golden/hex-block-node-issue-4228.cbor",
+        "auxDataSegment": { "offset": 66953, "length": 2707, "keys": [2, 4, 6, 9, 11, 12, 13] }
+      },
+      "expect": {
+        "entries": [
+          { "txIndex": 2, "offset": 66955, "shape": "bare map — Shelley shape", "head": "af" },
+          { "txIndex": 4, "offset": 67797, "shape": "tag 259 + map — Alonzo shape", "head": "d90103" },
+          { "txIndex": 6, "offset": 67897, "shape": "bare map" },
+          { "txIndex": 9, "offset": 67932, "shape": "bare map" },
+          { "txIndex": 11, "offset": 68630, "shape": "bare map" },
+          { "txIndex": 12, "offset": 68947, "shape": "bare map" },
+          { "txIndex": 13, "offset": 69645, "shape": "bare map" }
+        ]
+      },
+      "discriminates": "The strongest case in this vector. Six of the seven auxiliary-data values in this real Alonzo block use the Shelley bare-map shape and one uses the tag-259 shape. An Alonzo decoder that only implements the tagged shape — the one the Alonzo CDDL and every Alonzo tutorial show — cannot parse this block, and therefore cannot sync mainnet. The dispatch must be on the peeked token type (map / list / tag), not on the era."
+    }
+  ],
+  "status": "VERIFIED"
+}

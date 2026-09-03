@@ -203,8 +203,24 @@ def vector_status(fid: str, domain: str) -> tuple[str, str | None]:
 
 def build() -> dict:
     findings: list[dict] = []
+    unparsed: list[str] = []
     for path in sorted(CATALOGUE.glob("*.md")):
-        findings.extend(parse_file(path))
+        parsed = parse_file(path)
+        findings.extend(parsed)
+        # A heading that looks like a finding but does not parse would be dropped
+        # from the index in silence, which is the one failure this tool must not have.
+        ids = {f["id"] for f in parsed}
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.startswith("### "):
+                continue
+            candidate = re.match(r"^###\s+([A-Z]{3,4}-\d+)", line)
+            if candidate and candidate.group(1) not in ids:
+                unparsed.append(f"{path.name}: {line[:100]}")
+    if unparsed:
+        raise SystemExit(
+            "headings that look like findings but did not parse:\n  "
+            + "\n  ".join(unparsed)
+        )
 
     seen: dict[str, str] = {}
     for finding in findings:

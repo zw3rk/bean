@@ -1,0 +1,123 @@
+{
+  "id": "CBOR-02",
+  "title": "Set encoding has three regimes and tag 258 is forbidden in the middle one",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    "note": "Every Set-typed field. PV 2..8: no tag, and an incoming tag 258 is a decode failure. PV 9+: tag 258 emitted, and permitted-but-not-required on decode. The PV<2 (Byron) regime emits tag 258 + a definite array, but no Byron wire type is a Set, so it is not asserted here."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/{shelley,alonzo,babbage,conway,dijkstra}/impl/golden/tx.cbor, plus cardano-ledger/eras/alonzo/test-suite/golden/hex-block-node-issue-4228.cbor for real mainnet Alonzo data; the decode-side verdicts come from the committed property tests cardano-ledger/libs/cardano-ledger-binary/test/Test/Cardano/Ledger/Binary/Success.hs:21-48 and .../Failure.hs:34-68",
+    "command": "python3 conformance/tools/cbor_inspect.py ../cardano-ledger/eras/conway/impl/golden/tx.cbor --depth 2",
+    "verifiedAt": "2026-09-03",
+    "note": "The encode-side bytes are copied out of the goldens. The four accepted decode shapes and the duplicate rejection are asserted by committed hspec properties that quantify over exactly {definite, tag+definite, indefinite, tag+indefinite} for versions 9..maxBound; the concrete byte strings below are the smallest instances of those generators, written out. `cabal test cardano-ledger-binary:tests --test-options='--match \"/Failures/\"'` runs them."
+  },
+  "cases": [
+    {
+      "name": "same-input-set-with-and-without-tag-258",
+      "given": {
+        "field": "TxBody key 0 (inputs), one TxIn, identical value in every era",
+        "files": [
+          { "era": "shelley", "byteSpan": { "offset": 2, "length": 38 } },
+          { "era": "alonzo", "byteSpan": { "offset": 2, "length": 38 } },
+          { "era": "babbage", "byteSpan": { "offset": 2, "length": 38 } },
+          { "era": "conway", "byteSpan": { "offset": 2, "length": 41 } }
+        ]
+      },
+      "expect": {
+        "shelley": "0081825820ee155ace9c40292074cb6aff8c9ccdd273c81648ff1149ef36bcea6ebb8a3e2500",
+        "alonzo": "0081825820ee155ace9c40292074cb6aff8c9ccdd273c81648ff1149ef36bcea6ebb8a3e2500",
+        "babbage": "0081825820ee155ace9c40292074cb6aff8c9ccdd273c81648ff1149ef36bcea6ebb8a3e2500",
+        "conway": "00d9010281825820ee155ace9c40292074cb6aff8c9ccdd273c81648ff1149ef36bcea6ebb8a3e2500",
+        "difference": "exactly the three bytes d9 01 02 inserted before the array header"
+      },
+      "discriminates": "The cleanest possible A/B: four committed encodings of the same one-element input set, three without the tag and one with it. An implementation that emits the tag uniformly changes the TxBody bytes of every Shelley..Babbage transaction; one that omits it uniformly changes every Conway+ transaction. Either way the transaction id is wrong and every signature fails."
+    },
+    {
+      "name": "the-tag-appears-on-every-set-field-not-just-inputs",
+      "given": {
+        "file": "cardano-ledger/eras/conway/impl/golden/tx.cbor"
+      },
+      "expect": {
+        "taggedFields": {
+          "txBodyKey0_inputs": 3,
+          "txBodyKey13_collateralInputs": 44,
+          "txBodyKey18_referenceInputs": 85,
+          "txBodyKey4_certificates": 1394,
+          "txBodyKey14_requiredSigners": 2717,
+          "txBodyKey20_proposalProcedures": 3251,
+          "txWitsKey0_vkeyWitnesses": 5913,
+          "txWitsKey2_bootstrapWitnesses": 6120,
+          "txWitsKey1_nativeScripts": 6291,
+          "txWitsKey3_plutusV1": 6578,
+          "txWitsKey6_plutusV2": 6592,
+          "txWitsKey7_plutusV3": 6606,
+          "txWitsKey4_txDats": 6620
+        },
+        "untaggedFields": {
+          "txBodyKey1_outputs": "StrictSeq, not a Set — plain array(10) at offset 126",
+          "txBodyKey5_withdrawals": "Map — plain map(1) at offset 2680",
+          "txBodyKey9_mint": "Map — plain map(1) at offset 2752"
+        }
+      },
+      "discriminates": "Catches an implementation that tags 'collections' rather than Sets. Outputs, withdrawals and mint sit next to the tagged fields in the same map and carry no tag; getting the Set/Seq/Map distinction wrong for even one field changes the transaction id."
+    },
+    {
+      "name": "pool-owners-inside-an-otherwise-byte-identical-certificate",
+      "given": {
+        "field": "pool registration certificate, the pool_owners set",
+        "shelleyCert": { "file": "cardano-ledger/eras/shelley/impl/golden/tx.cbor", "offset": 269, "length": 225 },
+        "conwayCert": { "file": "cardano-ledger/eras/conway/impl/golden/tx.cbor", "offset": 1398, "length": 228 }
+      },
+      "expect": {
+        "shelleyOwners": "81581c0d6a577e9441ad8ed9663931906e4d43ece8f82c712b1d0235affb06",
+        "conwayOwners": "d9010281581c0d6a577e9441ad8ed9663931906e4d43ece8f82c712b1d0235affb06",
+        "certLengthDelta": 3
+      },
+      "discriminates": "Two committed pool registration certificates that differ in exactly three bytes, deep inside a 225-byte structure. The rest of the certificate — including the tag-30 margin and the little-endian relay addresses — is byte-identical, so this isolates the set rule from everything else in the certificate."
+    },
+    {
+      "name": "real-mainnet-alonzo-inputs-carry-no-tag",
+      "given": {
+        "file": "cardano-ledger/eras/alonzo/test-suite/golden/hex-block-node-issue-4228.cbor",
+        "tx": 1,
+        "field": "TxBody key 0 (inputs), byte span [1443,1553)"
+      },
+      "expect": {
+        "cbor": "00838258205f8b3faf4b308b6906a09af96633fe6d304bcf2dd4a9143aa60da87bca6e37db00825820ee71f3a923a6884dfbe41c537a2daa341cee8cb8c24ccc7e7972edaa83c4b8cf008258205fde6536f622b0be2f911250d313d6b03d76c204c7ca7372a30f30b7b0795c9700",
+        "head": "83 — definite array(3), no tag"
+      },
+      "discriminates": "Confirms the middle regime on real chain data rather than on a synthetic example, and with three elements rather than one. An Alonzo decoder that requires or accepts the tag here diverges from the node: at PV 5..8 the decoder calls decodeListLenOrIndef directly, so an incoming tag 258 is a decode failure, not a tolerated extra."
+    },
+    {
+      "name": "from-pv9-all-four-framings-decode-and-all-four-reject-duplicates",
+      "given": {
+        "type": "Set Int",
+        "protocolVersion": 9,
+        "shapes": {
+          "definite": "820102",
+          "tagPlusDefinite": "d90102820102",
+          "indefinite": "9f0102ff",
+          "tagPlusIndefinite": "d901029f0102ff"
+        },
+        "duplicateShapes": {
+          "definite": "820101",
+          "tagPlusDefinite": "d90102820101",
+          "indefinite": "9f0101ff",
+          "tagPlusIndefinite": "d901029f0101ff"
+        }
+      },
+      "expect": {
+        "allFourDecodeTo": "{1,2}",
+        "allFourDuplicatesFail": true,
+        "failureCondition": "decoded element count differs from the final Set size"
+      },
+      "discriminates": "Duplicate detection implemented only on the definite path is the classic miss, and so is implementing it only when the tag is present. All four shapes must decode identically and all four must reject duplicates from PV 9. At PV 8 the same duplicate inputs succeed and collapse to a one-element set, so the version gate has to be there too."
+    }
+  ],
+  "status": "VERIFIED"
+}

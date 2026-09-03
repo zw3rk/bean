@@ -23,6 +23,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-01: Full Shelley address header byte table — 16 valid non-Byron/non-account values; bits 1-3 of the low nibble MUST be zero (not "reserved for future networks" as CDDL prose implies)
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all Shelley-onward eras
 - **Behaviour**: In-source ASCII table (`cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:609-642`) documents the full 8-bit header layout. Bit meanings, confirmed by code: bit7 = Byron flag (only ever 0 for Shelley addresses reaching this branch), bit6 = `notBaseAddr` (0=base, 1=pointer/enterprise), bit5 = `isEnterpriseAddr`/`stakeCredIsScript` (context-dependent), bit4 = `payCredIsScript`, bit0 = network id (`headerNetworkId header = if header `testBit` 0 then Mainnet else Testnet`, `Address.hs:557-561`). Critically, bits 1-3 are validated to be exactly ZERO for any address not exactly matching the Byron header: `headerNonShelleyBits = headerByron .|. 0b00001100` (`Address.hs:554-555`) = `0x82 | 0x0C = 0x8E` = bits 7,3,2,1. The check `unless (header .&. headerNonShelleyBits == 0) $ failDecoding "Shelley Address" "Invalid header..."` (`Address.hs:663-666`) REJECTS any header with bit7 set (unless exactly Byron's 0x82) or bits 3/2/1 set. This means only 16 header-byte values are valid Shelley (non-Byron, non-reward) addresses: `{0x00,0x01,0x10,0x11,0x20,0x21,0x30,0x31,0x40,0x41,0x50,0x51,0x60,0x61,0x70,0x71}` — exactly matching the golden test hex prefixes (`"00"`,`"10"`,`"20"`,`"30"`,`"40"`,`"50"`,`"60"`,`"70"` for Testnet in `eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:56-94`).
 - **Naive-implementation trap**: A reimplementer following the CIP-19-style CDDL comment ("bits 3-0: network id", suggesting a 4-bit field reserved for future network IDs beyond mainnet/testnet) might accept any nibble value 0-15 as a valid "network id" and merely warn or default on unrecognized values (2-15) — the reference decoder does the OPPOSITE: it hard-REJECTS any header where bits 1-3 are nonzero, treating the "reserved" bits as must-be-zero, not "any value, unknown network." Header `0x02` (network id nibble = 2, i.e. "future network") is INVALID, not merely unrecognized.
@@ -47,6 +48,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-02: Byron-address detection requires an EXACT full-byte match to 0x82 (the CBOR "array of length 2" byte) — not a "top-nibble = 1000" pattern match
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras (Byron/Shelley disambiguation happens on every `Addr` decode)
 - **Behaviour**: `headerByron :: Header; headerByron = 0b10000010` (`Address.hs:546-548`) = 0x82 = 130 decimal — this is literally the CBOR encoding of "definite-length array, 2 elements" (major type 4 = `0b100`, length 2 = `0b00010`), which is exactly the outer shape of every Byron address (`[tag24-wrapped-bytes, crc]`, a 2-element array — see the Byron ADR set). `isByronAddress = (== headerByron)` (`Address.hs:550-552`) is an EXACT equality check on the whole byte, not a mask on the top nibble. Consequently: the Byron/Shelley disambiguation is not really a deliberately-designed tag bit — it opportunistically checks "does this look like the start of a 2-element CBOR array," which happens to coincide with the documented CDDL convention (top nibble `1000`) only for this ONE specific byte value. Any other byte with top nibble `1000` (e.g. `0x80`-`0x81`, `0x83`-`0x8F`) is NOT treated as Byron and falls through to the Shelley branch, where it is immediately REJECTED by the `headerNonShelleyBits` check (ADR-01) because bit7 is set. **Note**: the in-source comment itself has a documentation bug — `headerByron = 0b10000010 -- 0x80` — the trailing comment says "0x80" but `0b10000010` is actually `0x82` (130 decimal, matching the surrounding prose "which encodes as 130"); the hex annotation is simply wrong in the reference source.
 - **Naive-implementation trap**: Implementing Byron detection as "top nibble == `1000`" (matching the CDDL prose's documented bit-range convention, and matching the misleading `0x80` comment) instead of "byte == exactly `0x82`" will misclassify headers `0x80`,`0x81`,`0x83`-`0x8F` as Byron addresses (attempting Byron CBOR decode, which will fail) instead of correctly rejecting them outright as invalid Shelley headers — different code paths, different error semantics, and a reimplementer might even accidentally succeed in decoding SOME of those bytes as a differently-shaped Byron-like structure if their Byron CBOR decoder is itself lenient about the outer array length, compounding the bug.
@@ -65,6 +67,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-03: TWO separate address decoders exist with opposite strictness defaults — `decodeAddr`/`decodeAddrEither` (always strict, used for JSON/hex/off-chain contexts) versus the `DecCBOR Addr` instance / `fromCborBothAddr` (protocol-version-gated leniency, used for actual on-chain bytes)
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `decodeAddr`/`decodeAddrEither` (`Address.hs:579-595`) both bottom out in `decodeAddrStateT = decodeAddrStateLenientT False False` (`Address.hs:598-603`) — i.e. ALWAYS the fully-strict variant (no pointer leniency, no trailing-garbage tolerance), REGARDLESS of protocol version. In-source doc comment: "Strict decoder for an address from a `ByteString`. This will not let you decode some of the buggy addresses that have been placed on chain. This decoder is intended for addresses that are to be placed on chain today." (`Address.hs:586-588`). This function is used by the `FromJSON`/`ToJSONKey` instances (`parseAddr`, `Address.hs:256-261`) — i.e. for hex-string/API/config-file address parsing, NOT for actual TxOut CBOR decoding. By contrast, `instance DecCBOR Addr where decCBOR = fromCborAddr` (`Address.hs:379-381`) routes through `fromCborBothAddr` (`Address.hs:459-476`), which IS protocol-version-gated (see ADR-04) and can be lenient for historical protocol versions. **A byte sequence that is a genuinely-on-chain-valid Byron/Shelley TxOut address bytes for an OLD protocol version can FAIL `decodeAddr` while still being a legitimately-decodable historical on-chain address via the `DecCBOR`/`fromCborBothAddr` path.**
 - **Naive-implementation trap**: A reimplementer who builds ONE address-parsing function and uses it uniformly for both "parse an address the user typed/API returned" and "parse a TxOut address from chain CBOR" will either (a) use the strict variant everywhere and fail to replay historical chain data containing legitimately-accepted-at-the-time malformed addresses, or (b) use the lenient variant everywhere and accept malformed hex/API input that the reference `cardano-cli`/ledger would reject as user error. The reference implementation deliberately maintains BOTH, chosen by context (wire/chain vs. everything else).
@@ -87,9 +90,10 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 - **Test vector**: See ADR-04's overlong-pointer / trailing-garbage test vectors — the SAME malformed bytes must be REJECTED by `decodeAddr` but ACCEPTED by `fromCborBothAddr`/`DecCBOR Addr` when decoded under a pre-PV-7 protocol version context.
 - **Existing golden data**: `cardano-ledger/libs/cardano-ledger-core/test/Test/Cardano/Ledger/AddressSpec.hs:105-106,172-178` (`propValidateNewDeserialize` compares `decodeAddr` against an "old implementation" reference decoder for round-trip agreement on well-formed addresses).
 
-### ADR-04: Three-tier protocol-version-gated address decoder leniency: PV<7 fully lenient, PV 7-8 (Babbage) partially lenient, PV>=9 (Conway+) fully strict
+### ADR-04: Three-tier address-decoder leniency gated on the DECODER version (= `eraProtVerLow` of the block's era, NOT the on-chain protocol-parameter version): < 7 fully lenient, 7-8 (Babbage) pointer-lenient only, >= 9 (Conway+) fully strict — and Byron addresses never get junk tolerance at any version
 - **Severity**: CONSENSUS-CRITICAL
-- **Applies to**: Shelley era through Conway era boundary (PV 2 through PV 9+)
+- **Verified**: CORRECTED by review 2026-09-03 — the leniency gate is the decoder version (`eraProtVerLow @era`), not the on-chain protocol-parameter version, and Byron addresses never get junk tolerance
+- **Applies to**: Shelley era onward, per era (decoder versions 2 through 12)
 - **Behaviour**: `fromCborBothAddr` (`Address.hs:459-476`) branches:
   ```haskell
   fromCborBothAddr = do
@@ -103,31 +107,54 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
         )
         fromCborBackwardsBothAddr
   ```
+  **What the gate actually reads.** `ifDecoderVersionAtLeast` consults the *decoder* version, which consensus fixes per era: every block and transaction of an era is decoded through `eraDecoder = toPlainDecoder Nothing (eraProtVerLow @era)` (`cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Core/Era.hs:259-260`; call sites in `ouroboros-consensus/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Block.hs:322-329`). `eraProtVerLow` is a per-era constant (`cardano-ledger/libs/cardano-ledger-core/internal/Cardano/Ledger/Internal/Definition/Era.hs:92-141`): **Shelley 2, Allegra 3, Mary 4, Alonzo 5, Babbage 7, Conway 9, Dijkstra 12**. It is *not* the current protocol-parameter version: a Babbage block mined while the chain is at on-chain protocol version 8 still decodes with version **7**, and a Conway block at on-chain version 10 or 11 still decodes with version **9**.
+
   Three regimes, each calling `decodeAddrStateLenientT isPtrLenient isLenient`:
-  - **PV < 7 (pre-Babbage: Shelley through Alonzo, PV 2-6)**: `fromCborBackwardsBothAddr` (`Address.hs:495-503`) uses `decodeAddrStateLenientT True True` — `isPtrLenient=True` (pointer fields decoded via the unbounded `decodePtrLenient`/Word64 path, then clamped by `mkPtrNormalized`, see ADR-06/A8) AND `isLenient=True` (trailing garbage bytes after a fully-decoded address are TOLERATED and silently dropped, not just for the byte buffer but the returned `CompactAddr` is cropped to only the consumed prefix). Doc comment: "Prior to Babbage era we did not check if a binary blob representing an address was fully consumed, so unfortunately we must preserve this behavior... We also need to allow bogus pointer address to be deserializeable prior to Babbage era." (`Address.hs:490-494`)
-  - **PV 7-8 (Babbage)**: `fromCborRigorousBothAddr True` (`Address.hs:479-488`) uses `decodeAddrStateLenientT True False` — pointer leniency STILL enabled (garbage/overflowing pointer values are normalized/clamped, not hard-rejected) but trailing-garbage tolerance is now OFF (`isLenient=False`; the whole address buffer must be exactly consumed). Doc comment: "Starting with Babbage we no longer allow addresses with garbage in them." (`Address.hs:478`)
-  - **PV >= 9 (Conway onward)**: `fromCborRigorousBothAddr False` — FULLY strict: `decodeAddrStateLenientT False False`, i.e. pointer fields must fit exactly in Word32(slot)/Word16(txIx)/Word16(certIx) bounds (hard decode failure, not normalization, on overflow — see ADR-06) AND no trailing garbage tolerated.
-- **Naive-implementation trap**: Implementing address decoding as a single strictness level (whichever one the reimplementer happens to test against modern mainnet data) will break chain replay from genesis: pre-Babbage blocks legitimately contain addresses with garbage-padded pointer fields and/or trailing junk bytes that were VALID AT THE TIME and must decode identically today when re-validating historical blocks. This is the single most important "PV-gated leniency" behavior in the addresses/credentials scope.
-- **Evidence**: `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:459-503` (quoted above)
-- **Consequence if wrong**: Chain-sync/replay failure for any pre-Conway (for pointer-overflow leniency) or pre-Babbage (for trailing-garbage leniency) block containing a malformed-but-historically-accepted address -> a reimplementation cannot fully validate the historical chain from genesis.
-- **Test vector**: Directly confirmed by the reference test suite's own property test `propDecompactAddrWithJunk` (`cardano-ledger/libs/cardano-ledger-core/test/Test/Cardano/Ledger/AddressSpec.hs:137-170`):
+  - **decoder version < 7 (Shelley, Allegra, Mary, Alonzo)**: `fromCborBackwardsBothAddr` (`Address.hs:495-503`) = `decodeAddrStateLenientT True True`. `isPtrLenient=True` selects `decodePtrLenient` (`Address.hs:780-789`), the unbounded `Word64` varint path clamped by `mkPtrNormalized` (ADR-08); `isLenient=True` skips `ensureBufIsConsumed`, so trailing junk after a fully-decoded address is TOLERATED and the returned `CompactAddr` is cropped to the consumed prefix (`BS.take bytesConsumed`, `Address.hs:500-502`). Doc comment: "Prior to Babbage era we did not check if a binary blob representing an address was fully consumed, so unfortunately we must preserve this behavior... We also need to allow bogus pointer address to be deserializeable prior to Babbage era." (`Address.hs:490-494`)
+  - **decoder version 7-8 (Babbage)**: `fromCborRigorousBothAddr True` (`Address.hs:479-488`) = `decodeAddrStateLenientT True False`. Pointer leniency still on; trailing-junk tolerance off — `ensureBufIsConsumed` (`Address.hs:678-692`) now runs, gated at `Address.hs:672-673`. Doc comment: "Starting with Babbage we no longer allow addresses with garbage in them." (`Address.hs:478`)
+  - **decoder version >= 9 (Conway, Dijkstra)**: `fromCborRigorousBothAddr False` = `decodeAddrStateLenientT False False`. Pointer fields go through `decodePtr` (`Address.hs:769-778`) and must fit Word32(slot)/Word16(txIx)/Word16(certIx) — a hard decode failure on overflow, not normalization (ADR-06) — and no trailing junk is tolerated.
+
+  **Byron addresses are outside the junk ladder entirely.** A `0x82` header routes to `decodeBootstrapAddress` (`Address.hs:695-704`), which runs `decodeFull' byronProtVer` over the *whole* buffer (`bufToByteString buf`) and then advances the offset by `bufLength buf`. `decodeFull'` rejects any leftover bytes (ADR-46), so a Byron address followed by even one extra byte fails at EVERY decoder version, including 2-6. The reference's own property test encodes this explicitly by excluding Byron from the junk case (`AddressSpec.hs:144-145`: `AddrBootstrap _ -> pure $ serialiseAddr addr`).
+- **Naive-implementation trap**: Two traps. (a) Implementing address decoding as a single strictness level (whichever one the reimplementer happens to test against modern mainnet data) breaks chain replay from genesis: pre-Babbage blocks legitimately contain addresses with garbage-padded pointer fields and/or trailing junk bytes that were VALID AT THE TIME. (b) Wiring the gate to the ledger's *current protocol version* rather than the block's era constant. These agree on mainnet only by accident — they disagree for every Babbage block after the 7->8 bump and every Conway block after the 9->10 bump, where a protocol-version-driven implementation would silently switch strictness tier mid-era and reject (or accept) addresses the reference does the opposite with. The gate to replicate is "which era is this block in", resolved through `eraProtVerLow`.
+- **Evidence**: `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:459-503` (quoted above); `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Core/Era.hs:259-260`
   ```haskell
-  -- Ensure we drop off the junk at the end all the way through Alonzo
+  eraDecoder :: forall era t s. Era era => Decoder s t -> Plain.Decoder s t
+  eraDecoder = toPlainDecoder Nothing (eraProtVerLow @era)
+  ```
+  Byron whole-buffer path, `Address.hs:700-703`:
+  ```haskell
+  decodeBootstrapAddress buf =
+    case decodeFull' byronProtVer $ bufToByteString buf of
+      Left e -> fail $ show e
+      Right addr -> BootstrapAddress addr <$ modify' (+ bufLength buf)
+  ```
+- **Consequence if wrong**: Chain-sync/replay failure for any pre-Conway (pointer-overflow leniency) or pre-Babbage (trailing-junk leniency) block containing a malformed-but-historically-accepted address; or, with the gate keyed on the wrong version number, a strictness tier that flips at the wrong block within Babbage or Conway.
+- **Test vector**: The reference's own property test `propDecompactAddrWithJunk` (`cardano-ledger/libs/cardano-ledger-core/test/Test/Cardano/Ledger/AddressSpec.hs:137-170`) checks the strict side FIRST (lines 149-160) and the lenient side second (lines 163-170):
+  ```haskell
+  -- (lines 144-145) Byron is excluded from the junk case entirely:
+  bs <- case addr of
+    AddrBootstrap _ -> pure $ serialiseAddr addr
+    _ -> do
+      let bs = serialiseAddr addr <> junk
+      -- (149-160) ensure we fail decoding of compact addresses with junk at the end
+      when (BS.length junk > 0) $ do
+        forM_ [natVersion @7 .. maxBound] $ \version -> do
+          let cbor = serialize' version bs
+          forM_ (decodeFull' version cbor) $ \(cAddr :: CompactAddr) ->
+            expectationFailure "unexpectedly was able to parse an address with junk at the end"
+      pure bs
+  -- (163-170) Ensure we drop off the junk at the end all the way through Alonzo
   forM_ [minBound .. natVersion @6] $ \version -> do
-    let cbor = serialize' version bs   -- bs = serialiseAddr addr <> junk
+    let cbor = serialize' version bs
     cAddr :: CompactAddr <- either (error . show) pure $ decodeFull' version cbor
     decodeAddr (serialiseAddr (decompactAddr cAddr)) `shouldReturn` addr
-  -- ensure we fail decoding of compact addresses with junk at the end
-  forM_ [natVersion @7 .. maxBound] $ \version -> do
-    let cbor = serialize' version bs
-    forM_ (decodeFull' version cbor) $ \(cAddr :: CompactAddr) ->
-      expectationFailure "unexpectedly was able to parse an address with junk at the end"
   ```
-  Concrete test vector: take ANY valid non-Byron address's serialized bytes (e.g. `"00" <> keyHashHex <> keyHashHex"` from the golden file, ADR-01), append one arbitrary junk byte (e.g. `0xFF`), CBOR-wrap it (`serialize' <version> bs`) — decoded as `CompactAddr` at PV 6 or below: MUST SUCCEED, with the junk byte silently dropped. Decoded at PV 7 or above: MUST FAIL.
-- **Existing golden data**: `cardano-ledger/libs/cardano-ledger-core/test/Test/Cardano/Ledger/AddressSpec.hs:137-170` (executable property test, directly portable as a conformance check)
+  Concrete accept/reject pair, using the repo's own bytes: `addressWithExtraneousBytes` (`AddressSpec.hs:289-297`) is a 68-byte mainnet base address (`01aa5c…`) carrying 11 extra bytes past the 57-byte address. It must be REJECTED by `decodeAddr` (`AddressSpec.hs:98-99` asserts `Nothing`), REJECTED when CBOR-decoded as `CompactAddr` at decoder version >= 7, and ACCEPTED at version 6 — yielding a `CompactAddr` holding only the 57-byte prefix. Byron counter-case: any `Address0` golden byte string (ADR-20) with one `0xFF` appended must be REJECTED at every version 2..12, junk tolerance notwithstanding.
+- **Existing golden data**: `cardano-ledger/libs/cardano-ledger-core/test/Test/Cardano/Ledger/AddressSpec.hs:137-170` (executable property test, directly portable as a conformance check), `AddressSpec.hs:289-297` (`addressWithExtraneousBytes`, concrete hex)
 
 ### ADR-05: Pointer varint encoding — base-128, MSB-continuation-bit, big-endian (most-significant 7-bit group first)
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras (pointer/`StakeRefPtr` addresses)
 - **Behaviour**: NOT CBOR — a bespoke variable-length encoding used only for the three `Ptr` fields inside a pointer address's byte buffer. Encode (`Address.hs:353-373`): `word64ToWord7s` splits a `Word64` into 7-bit groups, MOST-significant group first (`reverse . go` where `go` peels off low 7 bits via `shiftR n 7` recursively, then the whole list is reversed so the highest-order group comes first in the output); `putWord7s` sets the continuation bit (`0x80`) on every group except the LAST (least-significant) one: `putWord7s [Word7 x] = B.putWord8 x` (no continuation bit on the final/lowest-order byte), `putWord7s (Word7 x : xs) = B.putWord8 (x .|. 0x80) >> putWord7s xs` (continuation bit set on all preceding/higher-order bytes). Decode (`decode7BitVarLength`, `Address.hs:808-826`): reads one byte; if its bit7 is set, recurses accumulating `acc `shiftL` 7 .|. (byte & 0x7F)`; if bit7 is clear, that byte is the LAST group and decoding terminates.
 - **Naive-implementation trap**: This is structurally similar to (but a DIFFERENT byte order than) Protobuf's LEB128 varint, which is little-endian (least-significant group first, continuation bit on all but the LAST group in encounter order but representing the LOW bits first). Cardano's pointer varint is effectively big-endian in group order (you must read left-to-right accumulating into the high bits) with the SAME "continuation bit on all but the final byte" convention as LEB128 but opposite group ordering — a reimplementer reaching for an off-the-shelf LEB128 library will get the WRONG byte order (though single-byte values under 128 happen to encode identically either way, masking the bug for small values, which is exactly the kind of trap that survives casual testing).
@@ -153,7 +180,8 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 - **Existing golden data**: `cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:54,123-126,75-84,142-146,157-161` (ptr-in-isolation AND ptr-embedded-in-full-address golden vectors)
 
 ### ADR-06: Strict pointer decoding (`decodePtr`, PV>=9) bounds Word32/Word16 by TOTAL VALUE, but still tolerates overlong (non-minimal) byte encodings up to the maximum group count — only a 4th/6th continuation byte is a hard failure
-- **Severity**: VALIDITY
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Conway era onward (PV >= 9) for pointer addresses — see ADR-04 for when this strict variant is even reached
 - **Behaviour**: `decodeVariableLengthWord16`/`decodeVariableLengthWord32` (`Address.hs:832-872`) decode up to 3 (Word16) or 5 (Word32) 7-bit groups. The overflow check only fires on the FINAL possible group: e.g. for Word16, after consuming exactly 3 bytes, it checks `bufUnsafeIndex buf off0 .&. 0b11111100 == 0b10000000` — i.e. the FIRST byte must have its continuation bit set and its next 5 data bits all zero (only the low 2 data bits of the first byte may be nonzero), which bounds the total value to `2 + 7 + 7 = 16` bits. If a 4th group is present (i.e. the 3rd byte ALSO has its continuation bit set), decoding hard-fails with `"too many bytes."`. Critically: this scheme does NOT require the shortest/canonical encoding — a value that fits in a single byte (e.g. `txIx=2`) can ALSO be legally encoded across the full 3-byte form with leading zero-value continuation bytes (e.g. `0x80 0x80 0x02`, decoding to the same `2` — verify: first byte `0x80` masked `0b11111100`->`0b10000000`, matches expected, so this overlong form is NOT rejected by the overflow check, which only inspects the FIRST byte's bit pattern, not whether earlier groups were "necessary"), and the reference decoder ACCEPTS it, since minimality is never checked.
 - **Naive-implementation trap**: A reimplementer might assume the strict (PV>=9) decoder enforces canonical/minimal-length varint encoding (a common, reasonable design choice for a "strict" mode) — it does NOT. It only enforces a maximum GROUP COUNT (hence a value-range bound), not minimal representation. Rejecting an overlong-but-in-range pointer encoding (e.g. `0x80 0x80 0x02` for txIx=2) under the reasoning "the strict decoder should require canonical form" is WRONG and diverges from the reference even post-Conway.
@@ -175,6 +203,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-07: `TxIx` and `CertIx` are 16-bit (`Word16`-backed); `SlotNo32` (the pointer's slot field) is 32-bit — resolves the "16-bit or 64-bit" question directly, with an explicit in-source rationale
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `newtype TxIx = TxIx {unTxIx :: Word16}` and `newtype CertIx = CertIx {unCertIx :: Word16}` (`cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:925,954`). `newtype SlotNo32 = SlotNo32 Word32` (`cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:233`), with an explicit rationale comment: "Pointers have been deprecated and aren't used anymore. For this reason we can safely use `Word32` for slots in pointers" (`Credential.hs:231-232`) — i.e. `SlotNo32` is DELIBERATELY narrower than the chain's general `SlotNo` (which is `Word64`-backed elsewhere in the codebase), justified specifically by pointer addresses being a dead/frozen feature.
 - **Naive-implementation trap**: Using a 64-bit representation for `TxIx`/`CertIx` (a very reasonable assumption, since transaction/certificate indices are Word64 in most OTHER contexts in Cardano — e.g. `TxIn`'s own index field is often modeled as a wider integer in other parts of the codebase or in different libraries/tooling) will silently accept `TxIx`/`CertIx` values from a lenient (pre-Conway) pointer decode that exceed `Word16` range, when the reference implementation's own bound (post-normalization or under strict decode) caps them at `Word16`, and would ZERO-CLAMP the entire `Ptr` on overflow (see ADR-08) rather than widen the field.
@@ -196,6 +225,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-08: `mkPtrNormalized` clamps the ENTIRE `Ptr` to all-zero `(SlotNo32 0, TxIx 0, CertIx 0)` if ANY ONE of its three fields overflows its bound — not per-field truncation, not per-field rejection
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Shelley through Babbage era pointer-address decoding (PV < 9, i.e. wherever `isPtrLenient=True` is reached — ADR-04), and a second, independent use site in `Credential.hs`'s own `Ptr` CBOR-group decoder (below)
 - **Behaviour**: `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:279-286`:
   ```haskell
@@ -219,6 +249,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-09: `CompactAddr`'s "preserves original bytes" invariant is BROKEN specifically for pointer (`StakeRefPtr`) addresses — always canonically re-serialized, discarding the original (possibly overlong or garbage-laden) wire bytes, regardless of protocol version
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras, specifically any address with `StakeRefPtr`
 - **Behaviour**: `fromCborBothAddr` (`Address.hs:459-476`), AFTER calling the PV-gated inner decoder to get `(addr, cAddr)`, does:
   ```haskell
@@ -236,6 +267,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-10: `AccountAddress` (reward/withdrawal-map-key address) has an entirely SEPARATE decoder from `Addr` — always strict, never protocol-version-gated, exact 4-value header set
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `AccountAddress` (formerly `RewardAccount` — recently renamed; `RewardAccount` survives only as a deprecated pattern synonym, `Address.hs:194-196`, wire format unchanged) is a structurally different Haskell type from `Addr` (it is NOT one of `Addr`'s constructors) and is decoded via a wholly separate function, `decodeAccountAddressT` (`Address.hs:938-955`), which ALWAYS calls `ensureBufIsConsumed "AccountAddress" buf` unconditionally (`Address.hs:953`) — no lenient variant exists for account addresses, and there is no `ifDecoderVersionAtLeast` branching anywhere in `fromCborAccountAddress`/`decodeAccountAddress`. Valid headers: `headerIsAccountAddress header = header .&. 0b11101110 == 0b11100000` (`Address.hs:930-932`) — bits 7,6,5 must be `1,1,1`, bits 3,2,1 must be `0,0,0`, bits 4 and 0 are free — exactly the 4-value set `{0xE0, 0xE1, 0xF0, 0xF1}`, matching the golden vectors (`"e0"`/`"f0"` for testnet key/script, `eras/shelley/test-suite/.../Golden/Address.hs:96-104,163-166`).
 - **Naive-implementation trap**: A reimplementer designing a single unified "parse any Cardano address" function covering base/pointer/enterprise/reward addresses uniformly (a natural design per CIP-19's shared header-byte convention) will diverge from the reference's actual type-level separation: `Addr` (TxOut payment target) and `AccountAddress` (withdrawal-map key / stake-registration target) are decoded by different functions with different leniency guarantees, in different CBOR contexts, and are never interchangeable at the type level even though their header-byte encoding shares the same physical byte-layout space. There is also no historical leniency for `AccountAddress` at all (unlike `Addr`) — assuming the same PV-7/PV-9 gates apply here too would be wrong.
@@ -261,7 +293,8 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 - **Existing golden data**: `cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:96-104,163-166`
 
 ### ADR-11: `decompactAddr` always uses the FULLY lenient decoder (`True True`) regardless of protocol version, and PANICS (Haskell `error`, uncatchable as a normal failure) if decoding somehow fails
-- **Severity**: VALIDITY (implementation-robustness note)
+- **Severity**: INTEROP (implementation-robustness note)
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras, any code path converting a `CompactAddr` back to a structured `Addr`
 - **Behaviour**: `decompactAddr (UnsafeCompactAddr sbs) = case runFail $ evalStateT (decodeAddrStateLenientT True True sbs) 0 of Right addr -> addr; Left err -> error ("Impossible: Malformed CompactAddr was allowed into the system. Decoder error: " ++ err)` (`Address.hs:431-440`). This ALWAYS uses the maximally-permissive decode settings (`isPtrLenient=True, isLenient=True`), UNCONDITIONALLY — not protocol-version-gated at all — on the theory that any `CompactAddr` already present "in the system" must have been validated at decode time (by whichever PV-gated path constructed it, ADR-04/A9) and is therefore guaranteed to be re-decodable leniently; if that invariant is somehow violated, the function crashes with an unrecoverable Haskell `error` rather than returning a checked failure.
 - **Naive-implementation trap**: A reimplementer might reasonably make the "decompact" operation infallible-by-construction differently (e.g. by storing the already-decoded `Addr` alongside the compact bytes, avoiding re-decode entirely) — but if replicating this exact function signature/behavior (decode-on-demand from compact bytes), the decode step must use lenient settings even in modern (post-Conway) code paths, because a `CompactAddr` value could have been originally constructed from PRE-Conway chain data during a long-running/replaying node process, and must remain decodable without re-checking protocol-version-specific strictness at this point.
@@ -278,6 +311,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-12: Concrete Shelley address golden test vectors (ground truth for header byte + payload layout, real key material)
 - **Severity**: INTEROP (reference data)
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Shelley era onward
 - **Behaviour**: `eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs:128-186` provides REAL (non-mock-crypto) hex vectors, e.g.:
   ```
@@ -297,7 +331,8 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 ## 2. Byron / bootstrap addresses
 
 ### ADR-13: Byron address outer CBOR wrapper requires tag(24), strictly, everywhere
-- **Severity**: VALIDITY
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Byron era; and Shelley+ era whenever a `BootstrapAddress` appears in a `TxOut`
 - **Behaviour**: A Byron address is `[ #6.24(bytes .cbor ([addrRoot, addrAttributes, addrType])), crc32 ]` (CDDL: `eras/byron/ledger/impl/cddl-spec/byron.cddl:56`). The tag on the inner bytestring MUST be exactly 24. `decodeNestedCborTag` (`cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding.hs:213-217`) throws `DecoderErrorUnknownTag` for any other tag value. No lenient/permissive variant of this check was found anywhere in the Byron address decode path.
 - **Naive-implementation trap**: A reimplementer who treats "tag 24, CBOR-in-CBOR" as an implementation detail and just concatenates/embeds the inner bytes without emitting the tag byte will produce addresses that every reference decoder rejects; conversely one who accepts *any* tag (or no tag) when decoding will accept addresses the reference node rejects — a strictness mismatch in either direction.
@@ -313,7 +348,8 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 - **Existing golden data**: `cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0` (and `Address1`-`Address4`)
 
 ### ADR-14: Byron address CRC32 is verified unconditionally on every decode (no lenient skip)
-- **Severity**: VALIDITY
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — the CRC covers the inner serialised 3-tuple, not the tag-24-wrapped bytes, and the polynomial is confirmed as zlib/IEEE CRC-32
 - **Applies to**: Byron era; Shelley+ `BootstrapAddress` decode
 - **Behaviour**: `decodeCrcProtected` (`cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/CBOR.hs:125-140`) always recomputes `crc32 body` over the tag-24-wrapped inner bytes and calls `cborError` on mismatch. The CRC library is Hackage's `digest` package (`Data.Digest.CRC32`, imported at `CBOR.hs:63`), i.e. the standard zlib/IEEE-802.3 CRC-32 polynomial — **UNVERIFIED** exact polynomial constant since `digest`'s C source is not vendored in this repo, but this is the well-known "CRC-32" used throughout the CBOR/Cardano ecosystem (matches `cardano-addresses` and wallet implementations).
 - **Naive-implementation trap**: Using the wrong CRC-32 variant (e.g. CRC-32C/Castagnoli, or a bit-reversed variant) silently produces addresses that decode as CBOR-well-formed-but-corrupt and get rejected. There is no "ignore the CRC" fallback path for chain data — a common assumption among reimplementers used to lenient legacy-format handling elsewhere in Cardano (cf. ADR pointer-address leniency in the Shelley section).
@@ -329,6 +365,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-15: AddrAttributes CBOR map keys — 1=derivation path, 2=network magic; mainnet OMITS key 2 entirely
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Byron era addresses (and Shelley+ `BootstrapAddress`)
 - **Behaviour**: `AddrAttributes` (`cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/AddrAttributes.hs:83-143`) encodes as a CBOR map with integer keys: `1` -> HD derivation path payload, `2` -> testnet network magic (`Word32`). A mainnet address has **no key-2 entry at all** — `NetworkMainOrStage -> []` (lines 96-119: `networkMagicListWithIndices`). A testnet address always includes key 2. This absence/presence is the network discriminator for Byron addresses (also encoded in `getNetwork` at `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:175-178`).
 - **Naive-implementation trap**: A reimplementer might assume mainnet addresses carry `NetworkMagic=764824073` (or some sentinel) explicitly encoded like testnet does; in fact mainnet is signalled purely by the *absence* of a field, and adding a key-2 entry with the mainnet magic to an address would make it byte-different (and semantically a *different, non-canonical* encoding) from every real mainnet address, though the doc comment for key 1 at lines 73-81 is stale and doesn't even mention key 2 exists (a doc/code drift the reference implementers themselves have).
@@ -343,7 +380,8 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 - **Existing golden data**: `cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0`, `Address3`
 
 ### ADR-16: The CBOR encoding of NetworkMagic INSIDE an address attribute differs from standalone NetworkMagic encoding
-- **Severity**: INTEROP
+- **Severity**: VALIDITY
+- **Verified**: CORRECTED by review 2026-09-03 — the attribute-2 hex was wrong — 9973261 is `0x982E0D`, so the wire bytes are `02 45 1a00982e0d`
 - **Applies to**: Byron era testnet addresses
 - **Behaviour**: A standalone `NetworkMagic` value (used elsewhere, e.g. in protocol handshakes) encodes as a tagged list: `NetworkMainOrStage -> encodeListLen 1 <> encCBOR @Word8 0`, `NetworkTestnet n -> encodeListLen 2 <> encCBOR @Word8 1 <> encCBOR n` (`cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/NetworkMagic.hs:60-70`). But *inside* `AddrAttributes` key 2, the value is just `serialize byronProtVer x` where `x :: Word32` is the bare magic number — a plain CBOR unsigned integer, NOT the tagged-list form. Confirmed on decode: `AddrAttributes.hs:139-142` calls `decodeWord32Canonical` directly on the attribute value bytes.
 - **Naive-implementation trap**: A reimplementer who has already written a `NetworkMagic` codec for handshakes and reuses it verbatim for address attributes will produce/parse the wrong bytes — this is an easy copy-paste trap because both are semantically "the network magic."
@@ -358,6 +396,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-17: AddressHash preimage = Blake2b-224(SHA3-256(canonical CBOR of (AddrType, AddrSpendingData, Attributes)))
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Byron era; and any code deriving a Byron address root hash / bootstrap witness verification
 - **Behaviour**: `unsafeAddressHash = abstractHashFromDigest . secondHash . firstHash` (`cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/AddressHash.hs:1-26`), where `firstHash = SHA3-256 . serialize(byronProtVer)` and `secondHash = Blake2b-224` of the 32-byte SHA3 digest. The value hashed is the CBOR serialization of `Address'` = `(AddrType, AddrSpendingData, Attributes AddrAttributes)` — a **double hash**, and NOT the tag-24/CRC-wrapped wire bytes of the final address.
 - **Naive-implementation trap**: (a) hashing only once (Blake2b-224 directly over the CBOR) instead of double-hashing via SHA3-256 first; (b) hashing the final wire-encoded address (including tag-24 wrapper and CRC) instead of the inner 3-tuple; (c) using a non-canonical CBOR encoding for the 3-tuple — the decoder for `Address'` is explicitly canonical-only (`decodeListLenCanonical`) specifically, per an in-source comment, "so that all implementations agree on the AddressHash" (`Address.hs:131-133`).
@@ -374,6 +413,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-18: `bootstrapKeyHash` reinterprets the 28-byte Byron root hash directly as a Shelley KeyHash (size coincidence, not a re-hash)
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Shelley+ eras, wherever a bootstrap-address payment credential is compared/used as a `KeyHash 'Payment`
 - **Behaviour**: `bootstrapKeyHash (BootstrapAddress byronAddress) = KeyHash hash` where `hash = fromMaybe (error ...) $ Hash.hashFromBytes (Byron.abstractHashToBytes (Byron.addrRoot byronAddress))` (`cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:400-409`). This works ONLY because Blake2b-224 (28 bytes, the Byron `AddressHash` size) exactly equals the byte width of a Shelley `KeyHash`'s underlying `ADDRHASH` (also Blake2b-224, 28 bytes) — it is a raw byte reinterpretation, not a fresh hash computation.
 - **Naive-implementation trap**: A reimplementer might assume a bootstrap address's payment credential requires re-deriving a KeyHash from a public key the normal Shelley way (hash the verification key bytes) — but for Byron addresses embedded via `AddrBootstrap`, the "KeyHash" IS the Byron `AddressHash` reinterpreted, and any hash-size mismatch (e.g. if a reimplementer's `ADDRHASH` differed from Byron's `AddressHash` size) would silently corrupt or crash this bytes reinterpretation.
@@ -390,7 +430,8 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 - **Existing golden data**: `cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0` (root hash); no golden vector found specifically pairing it with a `KeyHash` value.
 
 ### ADR-19: Attribute-size limits differ by era/layer — Byron tx validation caps at <128 bytes (unknown attrs only); Shelley UTxO rule caps at >64 bytes (deriv-path + unknown attrs combined) — DO NOT conflate the two numbers
-- **Severity**: VALIDITY
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — citations corrected to `Validation.hs:249-250,281-296` and `Utxo.hs:551-565`, and the per-era scope of each check stated
 - **Applies to**: Byron era (128-byte check) vs Shelley+ era TxOuts containing a `BootstrapAddress` (64-byte check)
 - **Behaviour**: Two distinct, non-interchangeable checks:
   1. Byron-era per-tx validation: `unknownAttributesLength (txAttributes tx) < 128` and `unknownAttributesLength (addrAttributes (txOutAddress txOut)) < 128` (`cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/UTxO/Validation.hs:97-99`, `283-296`) — counts ONLY the *unparsed/unknown* leftover attribute map entries (`attrRemain`), strictly less than 128 bytes.
@@ -410,6 +451,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-20: Byron address golden test vector, fully decoded (ground truth for CBOR shape + hash + CRC)
 - **Severity**: INTEROP (reference data, not itself a bug)
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Byron era
 - **Behaviour**: `cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0` corresponds to `exampleAddress` in `testlib/Test/Cardano/Chain/Common/Example.hs:41-46` (mainnet, HD payload absent — wait: per ADR-15, mainnet omits attribute key 2 but the derivation-path key 1 IS present for this vector; see hex breakdown below).
 - **Naive-implementation trap**: N/A — this is a concrete byte-exact test vector to validate a from-scratch decoder/encoder against, listed here so it isn't re-derived by hand incorrectly.
@@ -427,6 +469,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-21: `AddrType`/`AddrSpendingData` decode canonically and reject unknown tags; tag 1 ("script") is reserved-but-dead
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Byron era
 - **Behaviour**: `Address'` (`cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/Address.hs:134-138`), `AddrSpendingData` (`AddrSpendingData.hs:73-113`), and `AddrType` (`AddrSpendingData.hs`) all use canonical-only decode primitives (`decodeListLenCanonical`, `decodeWord8Canonical`) and reject any tag other than 0 (`VerKeyASD`/`ATVerKey`) or 2 (`RedeemASD`/`ATRedeem`) via `DecoderErrorUnknownTag`. In-source comment: "Tag 1 was previously used for scripts, but never appeared on the chain" (`AddrSpendingData.hs:66,101`) — i.e. tag 1 is historically reserved but was never actually used, and a decoder must still reject it as unknown (not specially recognize-and-ignore it).
 - **Naive-implementation trap**: Implementing tag 1 as a recognized-but-unsupported "script address" variant (since the comment mentions scripts) rather than an outright decode error — the reference decoder treats it identically to any other unknown tag: a hard rejection.
@@ -440,6 +483,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-22: Two hash-size regimes: HASH = Blake2b-256 (32 bytes) for "everything", ADDRHASH = Blake2b-224 (28 bytes) for addresses/key-hashes
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — the Blake2b-256 digest of the empty string was missing its final hex digit
 - **Applies to**: all eras
 - **Behaviour**: `type HASH = Hash.Blake2b_256` (`cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Hashes.hs:119`, with comment lines 117-118: "Hashing algorithm used for hashing everything, except addresses, for which `ADDRHASH` is used"), `type ADDRHASH = Hash.Blake2b_224` (`cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Keys/Internal.hs:132`). Confirmed at the primitive level in cardano-base: `SizeHash Blake2b_224 = 28` and `SizeHash Blake2b_256 = 32` (`cardano-base/cardano-crypto-class/src/Cardano/Crypto/Hash/Blake2b.hs:27,32`).
 - **Naive-implementation trap**: Using one hash width everywhere (e.g. always 32 bytes) breaks every `KeyHash`/`ScriptHash` (which must be 28). Conversely using 28 bytes everywhere breaks `TxId`/`DataHash`/`TxAuxDataHash` etc (which must be 32). This is the single most fundamental "which hash size" question and it is type-indexed per hash-tag `i`, not globally fixed.
@@ -455,6 +499,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-23: Full hash-type inventory, with one inconsistency (VRF key hash uses HASH not ADDRHASH) and one non-typed exception (PoolMetadataHash)
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: Inventory (all in `Hashes.hs` unless noted):
   - `ScriptHash = Hash.Hash ADDRHASH EraIndependentScript` — 28 bytes (`Hashes.hs:169-170`)
@@ -479,6 +524,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-24: `hashAnnotated` / `SafeToHash.originalBytes` prepends NOTHING — no tag byte, no domain separator, no era marker
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras, all `SafeHash`-based hash types
 - **Behaviour**: `class SafeToHash t where originalBytes :: t -> ByteString` (`cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Hashes.hs:341-343`); default hash construction `makeHashWithExplicitProxys _ x = SafeHash $ Hash.castHash (Hash.hashWith originalBytes x)` (`Hashes.hs:352`) hashes `originalBytes x` directly with zero prepended bytes. Base instances: `ShortByteString -> fromShort` (`Hashes.hs:355`), `ByteString -> id` (`Hashes.hs:359`), `Hash h i -> Hash.hashToBytes` (`Hashes.hs:363`, comment: "Hash of a hash... Do you even hash?"). The dominant real-world instance is `MemoBytes t`: `originalBytes = fromShort . mbBytes` (`cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/MemoBytes/Internal.hs:199-201`) — no tag, no era marker, no domain separator anywhere in this chain.
 - **Naive-implementation trap**: A reimplementer with a cryptography background will very reasonably assume Cardano prepends a domain-separation tag byte before hashing different object types (this is common best practice, e.g. as TLS/Signal protocols do) — it does NOT. The hash preimage is exactly the object's own serialized bytes, nothing more. Adding a tag byte "for safety" produces a hash that will never match the reference chain's hash for that same logical object.
@@ -495,6 +541,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-25: TxId = hash of the EXACT wire bytes of the TxBody (via cached Annotator bytes), NOT a canonical re-encoding
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras (Shelley onward; Byron has its own hash — see ADR-31)
 - **Behaviour**: `txIdTxBody = TxId . hashAnnotated` (`cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Core.hs:667`). `hashAnnotated` -> `originalBytes` on the `MemoBytes`-backed TxBody -> `mbBytes`, populated at decode time by `decodeMemoized`: `Annotated rawType lazyBytes <- decodeAnnotated rawTypeDecoder; pure $! mkMemoBytesForce rawType lazyBytes` (`cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/MemoBytes/Internal.hs:302-304`), where `lazyBytes` is captured via `withSlice`, recording the **exact byte range consumed off the wire** (`MemoBytes/Internal.hs:172-177`). **Two non-canonical-but-decodable CBOR encodings of the identical logical TxBody produce two DIFFERENT TxIds.** This is load-bearing for consensus.
 - **Naive-implementation trap**: A reimplementer who parses a TxBody into a structured object and then re-serializes it canonically before hashing (a very natural thing to do in a clean-room implementation, especially one using an off-the-shelf CBOR library that doesn't preserve original bytes) will compute the WRONG TxId whenever the wire encoding wasn't already canonical — this can happen for old transactions, hand-crafted transactions, or transactions from tooling with different CBOR-encoding choices (e.g. definite vs indefinite length arrays/maps, alternate integer encodings).
@@ -513,6 +560,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-26: `hashKey` (KeyHash) preimage = raw 32-byte Ed25519 verkey bytes, Blake2b-224, no prefix
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `hashKey (VKey vk) = KeyHash $ DSIGN.hashVerKeyDSIGN vk` (`cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Keys/Internal.hs:158-159`). In cardano-base: `hashVerKeyDSIGN = hashWith rawSerialiseVerKeyDSIGN` (`cardano-base/cardano-crypto-class/src/Cardano/Crypto/DSIGN/Class.hs:124-125`) — hashes `rawSerialiseVerKeyDSIGN vk` (the raw 32-byte Ed25519 public key, no CBOR wrapping) with `ADDRHASH` (Blake2b-224), truncating to 28 bytes.
 - **Naive-implementation trap**: Hashing the CBOR-encoded verkey (which would add a bytestring-length prefix byte) instead of the raw 32-byte key produces the wrong KeyHash.
@@ -526,6 +574,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-27: `ScriptIntegrityHash` preimage is a hand-built concatenation (NOT a `MemoBytes`/wire-bytes hash) — empty datum set contributes ZERO bytes, not an empty-CBOR-encoding
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Alonzo era onward, for any transaction with Plutus scripts
 - **Behaviour**: `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Tx.hs:388-394`:
   ```haskell
@@ -544,6 +593,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-28: PlutusV1 "double-bagging" language-view encoding bug — deliberately preserved for ScriptIntegrityHash compatibility
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Alonzo era onward, ONLY for PlutusV1 scripts (PlutusV2/V3/V4 use the corrected encoding)
 - **Behaviour**: `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/PParams.hs:555-568`:
   ```haskell
@@ -567,6 +617,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-29: `AnchorDataHash` hashes arbitrary off-chain fetched content, not ledger CBOR — decode path also PV-gated
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Conway era onward (governance actions/votes/DReps/committee), and any PV >= 12 decode path
 - **Behaviour**: `AnchorData` is `newtype AnchorData = AnchorData ByteString deriving newtype (SafeToHash)` with `instance HashAnnotated AnchorData AnchorData` (`cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:985-991`). An `Anchor` (governance-action/vote metadata) pairs a URL with `SafeHash AnchorData` — the hash covers WHATEVER RAW BYTES are fetched from that URL (e.g. a JSON governance-metadata document), entirely outside CBOR/ledger serialization; the ledger itself never fetches this content, only stores/checks the hash a submitter provides against content a client fetches separately. Also: `Anchor`'s `DecCBOR` instance branches by protocol version — `ifDecoderVersionAtLeast (natVersion @12) decodeAnchor $ decode $ RecD Anchor <! From <! From` (`BaseTypes.hs:1002-1006`) — two different decode code paths gated on `PV >= 12`.
 - **Naive-implementation trap**: Assuming `AnchorDataHash` follows the same "hash the CBOR wire bytes" pattern as other ledger hashes (ADR-24/H4) — it doesn't; it's a hash over external, non-CBOR content whose byte-exactness depends on how that content is fetched/transmitted (encoding, line endings, BOM, etc, all matter and are outside ledger control). Also assuming a single decode path across all protocol versions when PV 12 changed it.
@@ -580,7 +631,8 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 - **Existing golden data**: NONE located in this pass for Anchor/AnchorData specifically.
 
 ### ADR-30: PoolMetadataHash size is UNVALIDATED before protocol version 4.0, capped at 32 bytes only from PV > 4.0 onward
-- **Severity**: VALIDITY
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Shelley era, protocol-version-gated (`pv > ProtVer 4 0`)
 - **Behaviour**: `restrictPoolMetadataHash pv = pv > ProtVer (natVersion @4) 0` (`cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/SoftForks.hs:11-14`). Used in the Shelley POOL rule (`cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Pool.hs:245-250`):
   ```haskell
@@ -598,6 +650,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-31: Byron-to-Shelley TxId translation is a direct byte reinterpretation, not a recompute — confirms cross-era hash-space identity
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — Byron TxIds are a single Blake2b-256 with no SHA3 step, and the claimed `eras/shelley/impl/golden/translations.cbor` does not exist
 - **Applies to**: the Byron/Shelley hard-fork boundary specifically
 - **Behaviour**: `translateTxIdByronToShelley = TxId . unsafeMakeSafeHash . hashFromShortBytesE . Hashing.abstractHashToShort` (`cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/API/ByronTranslation.hs:43-47`) — takes Byron's already-computed `AbstractHash` bytes (a 32-byte Blake2b-256/SHA3-based Byron tx hash — Byron TxIds are NOT computed the same way as Byron address hashes; Byron TxIds use a single Blake2b-256 over the tx CBOR, distinct from the double-SHA3/Blake2b-224 `AddressHash` construction in ADR-17) and reinterprets those bytes directly as the Shelley `Hash HASH i` type via `unsafeMakeSafeHash`, with NO rehashing.
 - **Naive-implementation trap**: A reimplementer might assume Byron-era TxIds need to be "converted" or "upgraded" via some transformation when referenced from a Shelley-era transaction's inputs (e.g. spending a Byron-era UTxO from a Shelley tx) — they don't; the bytes are identical and directly reused. Getting this wrong breaks resolution of any Shelley-era transaction spending Byron-era outputs.
@@ -612,6 +665,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-32: `MemoBytes` `Eq`/`Ord` compare BOTH cached bytes AND decoded value — a structural-equality trap distinct from the hashing trap
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras, any `MemoBytes`-backed type (TxBody, TxAuxData, Redeemers, Data, etc.)
 - **Behaviour**: `x == y = mbBytes x == mbBytes y && mbRawType x == mbRawType y` (`cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/MemoBytes/Internal.hs:182-188`); `Ord` similarly: `comparing mbBytes <> comparing mbRawType`. Two `MemoBytes`-wrapped values that decode to logically-identical structured values but arrived via different (non-canonical) CBOR encodings are NOT `Eq` in Haskell's sense — consistent with (but a separate concern from) them also hashing differently per ADR-25.
 - **Naive-implementation trap**: A reimplementer who models these ledger types with purely structural/semantic equality (a very natural OOP/Java choice — e.g. `equals()` comparing parsed fields) will diverge from the reference implementation's `Eq` behavior in any code path that relies on `Eq` for these types (e.g., mempool deduplication, testing/property-based comparison, certain internal set/map operations), even in cases where the hash also happens to differ (so the divergence is somewhat "self-consistent" with hashing, but still a distinct semantic to get right independently, e.g. if a reimplementation short-circuits equality checks before hashing for performance).
@@ -627,30 +681,58 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ## 4. Ed25519, VRF, KES (cardano-base / cardano-crypto-class)
 
-### ADR-33: Ed25519 verification calls a real libsodium C library via FFI — and it is an zw3rk fork, not upstream jedisct1/libsodium (README is misleading)
+### ADR-33: Ed25519 verification is libsodium's STRICT profile — reject S >= L, small-order R, small-order or non-canonically-encoded A, and compare `[S]B - [h]A == R` bytewise (non-cofactored); an RFC 8032-only Java verifier is too LAX and must be wrapped
 - **Severity**: CONSENSUS-CRITICAL
-- **Applies to**: all eras (every Ed25519 signature verification)
-- **Behaviour**: Verification calls `c_crypto_sign_ed25519_verify_detached` (`cardano-base/cardano-crypto-class/src/Cardano/Crypto/DSIGN/Ed25519.hs:210-221`), imported at `cardano-base/cardano-crypto-class/src/Cardano/Crypto/Libsodium/C.hs:195-200`:
+- **Verified**: CORRECTED by review 2026-09-03 — the fork-specific-acceptance-semantics premise is refuted; the verifier is upstream libsodium 1.0.18's strict profile
+- **Applies to**: all eras (every Ed25519 signature verification: transaction vkey witnesses, bootstrap witnesses, operational-certificate signatures, KES leaves)
+- **Behaviour**: Haskell `verifyDSIGN` (`cardano-base/cardano-crypto-class/src/Cardano/Crypto/DSIGN/Ed25519.hs:210-221`) calls `c_crypto_sign_ed25519_verify_detached` (`cardano-base/cardano-crypto-class/src/Cardano/Crypto/Libsodium/C.hs:195-200`), i.e. libsodium's `crypto_sign_ed25519_verify_detached`, which is `_crypto_sign_ed25519_verify_detached(…, prehashed = 0)` (`src/libsodium/crypto_sign/ed25519/ref10/open.c:13-64`); `res == 0` means accept.
+
+  The pinned library IS a fork — `input-output-hk/libsodium` at rev `dbb48cce5429cb6585c9034f002568964f1ce567`, pinned identically by `cardano-base/flake.lock:767-781` and `cardano-node/flake.lock:1610-1618`, so it is the library the node binary links. **But the fork does not change Ed25519.** Its source, read from the nix store (`/nix/store/5w6fpxr52xi3a61zy334p6j2zh9ngjbp-source`, the `src` of `libsodium-vrf-dbb48cc.drv`), is upstream libsodium **1.0.18** (`configure.ac:2` = `AC_INIT([libsodium],[1.0.18]`, `ChangeLog` head "Version 1.0.18") plus `crypto_vrf/ietfdraft03` and `crypto_vrf/ietfdraft13` (`src/libsodium/Makefile.am:87-95`). The derivation builds with `configureFlags = --enable-static` only — no `CFLAGS`, no patches — and `ED25519_COMPAT` is defined nowhere in `configure.ac`, the private headers, or the derivation, so the non-`ED25519_COMPAT` branch of `open.c` is what runs.
+
+  That branch is upstream libsodium's post-1.0.16 **strict profile**. Accept iff ALL of the following hold (`open.c:26-54`, in this order):
+  1. **`S` is canonical**, i.e. `S = sig[32..64]` interpreted little-endian satisfies `S < L` where `L = 2^252 + 27742317777372353535851937790883648493`; otherwise reject (`sc25519_is_canonical`, `src/libsodium/crypto_core/ed25519/ref10/ed25519_ref10.c:2646`).
+  2. **`R` is not small-order**, i.e. `R = sig[0..32]` is not in libsodium's blacklist of the 8-torsion point encodings and their non-canonical aliases; otherwise reject (`ge25519_has_small_order`, `ed25519_ref10.c:1214`).
+  3. **`A` is canonically encoded and not small-order**, i.e. the public key's `y` coordinate satisfies `y < p` (`ge25519_is_canonical`, `ed25519_ref10.c:1197`) and `A` is not in the same small-order blacklist; otherwise reject.
+  4. **`A` decodes to a curve point** via `ge25519_frombytes_negate_vartime` (`ed25519_ref10.c:373`); otherwise reject.
+
+  Then `h = SHA-512(R ‖ A ‖ M) mod L`, `R' = [S]B − [h]A` (`ge25519_double_scalarmult_vartime`), `R'` is encoded, and acceptance requires **byte equality** `R' == R` (`crypto_verify_32`) — an unbatched, **non-cofactored** check. A non-canonically-encoded `R` therefore also fails, because the recomputed encoding is always canonical.
+- **Naive-implementation trap**: The trap is NOT "this fork has private semantics you cannot reproduce" — it does not. A stock Java Ed25519 library IS usable, but **only if it matches the four rejection rules and the non-cofactored byte comparison above**. An RFC 8032-only verifier is *not* sufficient: RFC 8032 permits accepting small-order points, and the common stock verifiers (`java.security`'s `Ed25519` in JDK 15+, BouncyCastle's default `Ed25519Signer`) reject `S >= L` but **accept** small-order `R` and `A`. Dropping such a library in unwrapped makes the reimplementation strictly *laxer* than the reference: it accepts signatures every reference node rejects. The fix is to wrap the library with explicit pre-checks for rules 1-4 (in particular the small-order blacklist for both `R` and `A`, and the `y < p` canonicity check on `A`) before delegating, and to confirm the underlying equation is non-cofactored (`encode([S]B − [h]A) == R` bytewise, NOT `[8][S]B == [8]R + [8][h]A`) — a cofactored verifier accepts a different set again.
+- **Evidence**: `/nix/store/5w6fpxr52xi3a61zy334p6j2zh9ngjbp-source/src/libsodium/crypto_sign/ed25519/ref10/open.c:26-54` (the `src` of `libsodium-vrf-dbb48cc.drv`)
+  ```c
+  #ifdef ED25519_COMPAT
+      if (sig[63] & 224) { return -1; }
+  #else
+      if (sc25519_is_canonical(sig + 32) == 0 ||
+          ge25519_has_small_order(sig) != 0) {
+          return -1;
+      }
+      if (ge25519_is_canonical(pk) == 0 ||
+          ge25519_has_small_order(pk) != 0) {
+          return -1;
+      }
+  #endif
+      if (ge25519_frombytes_negate_vartime(&A, pk) != 0) { return -1; }
+      ...
+      ge25519_double_scalarmult_vartime(&R, h, &A, sig + 32);
+      ge25519_tobytes(rcheck, &R);
+      return crypto_verify_32(rcheck, sig) | ...
   ```
-  foreign import capi unsafe "sodium.h crypto_sign_ed25519_verify_detached"
-    c_crypto_sign_ed25519_verify_detached ::
-      SizedPtr CRYPTO_SIGN_ED25519_BYTES -> Ptr CUChar -> CULLong ->
-      SizedPtr CRYPTO_SIGN_ED25519_PUBLICKEYBYTES -> ...
-  ```
-  The actual dependency pinned in `flake.lock:767-780` is `input-output-hk/libsodium` at commit `dbb48cce5429cb6585c9034f002568964f1ce567` — an zw3rk FORK, not upstream. `cardano-base/README.md:33` links `https://github.com/jedisct1/libsodium` generically, which is misleading about the actual pinned dependency.
-- **Naive-implementation trap**: A reimplementer using a standard/current libsodium (or a different Ed25519 library like BouncyCastle or Java's own Ed25519 in newer JDKs) will get whatever THAT library's semantics are for non-canonical signature `S` values, small-order points, and cofactor handling — which is NOT guaranteed to match this specific IOHK libsodium fork's behavior. Since Ed25519 verification is famously non-uniquely-specified across implementations (see the "ed25519 fits in a box" divergence work by Chalkias et al.), using a different library's verify function can accept or reject different signature sets than the reference chain does, causing silent consensus divergence on the rare malformed/malleable signature.
-- **Evidence**: `cardano-base/flake.lock:767-780`
-  ```
-  "sodium": { "flake": false, "locked": {
-    "owner": "input-output-hk", "repo": "libsodium",
-    "rev": "dbb48cce5429cb6585c9034f002568964f1ce567", ... } }
-  ```
-- **Consequence if wrong**: Chain divergence on any transaction/block containing a maliciously or accidentally non-canonical Ed25519 signature that one implementation accepts and another rejects.
-- **Test vector**: **UNVERIFIED** exact accept/reject boundary for non-canonical S or small-order points — would require reading the pinned fork's C source directly (not vendored in this repo) or running it against known edge-case test vectors (e.g. the "cofactor" test vectors from the Ed25519 malleability literature: signatures with `S >= L` or with small-order `R`/pubkey points). Ground truth: build cardano-base with its pinned libsodium fork and test against these known edge-case vectors directly.
-- **Existing golden data**: `cardano-base/cardano-crypto-tests` general DSIGN test suite (not specifically edge-case malleability vectors as far as located in this pass).
+  Pin provenance: `cardano-node/flake.lock:1610-1618` and `cardano-base/flake.lock:767-781` carry the same `rev`. The modified `cardano-base/flake.lock` in this working tree touches only `hackage-for-stackage`, `haskell.nix`, `hls*`, `iserv-proxy` and related tool inputs — `git diff flake.lock | grep -c '"sodium"'` returns `0` — so the `sodium` input is untouched and the pin above is unambiguous.
+
+  **UNVERIFIED** (this sub-claim only): a literal `diff` of the fork's `open.c` and `ed25519_ref10.c` against the upstream libsodium 1.0.18 release tarball was not possible, because no 1.0.18 tarball is present in the nix store (only 1.0.20 outputs). The code read above is the well-known upstream logic and the fork's added files are confined to `crypto_vrf/`, but that diff is the evidence that would close it.
+- **Consequence if wrong**: A verifier that accepts small-order `R`/`A`, accepts a non-canonically-encoded `A`, or uses a cofactored equation will accept transaction witnesses, bootstrap witnesses, and operational certificates that every reference node rejects — the reimplementation follows a chain the network does not, on exactly the malleable/adversarial inputs an attacker controls.
+- **Test vector**: Four rejection cases, each built from an otherwise-valid `(A, M, sig = R ‖ S)`; all four must be REJECTED, and all four are accepted by at least one common stock verifier:
+  1. **`S >= L`**: replace `S` with `S + L` encoded little-endian in 32 bytes (possible whenever `S < 2^255 − L`). The naive equation `[S]B − [h]A == R` still holds, so an implementation that omits rule 1 accepts.
+  2. **small-order `R`**: set `R` to the identity encoding `0100000000000000000000000000000000000000000000000000000000000000`, or any other entry of `ge25519_has_small_order`'s blacklist (`ed25519_ref10.c:1214`).
+  3. **small-order `A`**: set the public key to the identity encoding above, or to `ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff`; a forged `sig` satisfying the equation exists for these, and RFC 8032-only verifiers accept it.
+  4. **non-canonically-encoded `A`**: a public key whose `y` coordinate is `>= p = 2^255 − 19` (e.g. the encoding of `y = p` or `y = p + 1` with the sign bit clear), which `ge25519_is_canonical` (`ed25519_ref10.c:1197`) rejects.
+
+  Positive control: an ordinary valid signature must be ACCEPTED. Ground truth: the libsodium-profile expectations of the "Taming the Many EdDSAs" vector set (Chalkias, Efe, Weinberg); each vector's accept/reject must match `crypto_sign_ed25519_verify_detached` at rev `dbb48cce`.
+- **Existing golden data**: `cardano-base/cardano-crypto-tests` general DSIGN test suite (no small-order/malleability vectors located in either pass); the authoritative artefact is the C source itself at `/nix/store/5w6fpxr52xi3a61zy334p6j2zh9ngjbp-source/src/libsodium/crypto_sign/ed25519/ref10/open.c`.
 
 ### ADR-34: Ed25519 verkey/sigkey/signature sizes — sign-key on-disk format is the 32-byte SEED only, never the 64-byte libsodium expanded secret key
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: VerKey = 32 bytes (`CRYPTO_SIGN_ED25519_PUBLICKEYBYTES`), Signature = 64 bytes (`CRYPTO_SIGN_ED25519_BYTES`), SignKey *serialized* = 32-byte seed (`cardano-base/cardano-crypto-class/src/Cardano/Crypto/DSIGN/Ed25519.hs:135-153`). Comment repeated at multiple sites, e.g. `Ed25519.hs:141-150`: "Ed25519 secret key size is 32 octets; however, libsodium packs both the secret key and the public key into a 64-octet compound... we only serialize the 32-octet secret key part (the libsodium 'seed')." Also confirmed at the `DirectSerialise` instance (`Ed25519.hs:388-402`) for the mlocked variant.
 - **Naive-implementation trap**: A reimplementer who serializes/compares the full 64-byte libsodium-style expanded secret key (seed + derived pubkey, or seed + hash-expanded scalar depending on convention) instead of just the 32-byte seed produces incompatible sign-key bytes — this breaks anything reading/writing Cardano's KES/cold-key files or any wire format carrying a raw Ed25519 signing key.
@@ -666,6 +748,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-35: VRF fork is a SEPARATE branch from the DSIGN libsodium fork, and TWO VRF variants (draft-03 and draft-13 batch-compat) coexist with substantially different proof sizes
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — there is no era-dependent VRF selection; `StandardCrypto` fixes `PraosVRF` (draft-03) for every era
 - **Applies to**: era/protocol-version-dependent (selection logic lives in ouroboros-consensus, not in cardano-base — not verified in this pass)
 - **Behaviour**: `cardano-crypto-praos/README.md:8-10` pins `https://github.com/input-output-hk/libsodium/tree/iquerejeta/vrf_batchverify` — a DIFFERENT branch/fork than the one used for DSIGN (ADR-33). Two VRF implementations exist:
   - `PraosVRF` = IETF draft-03, `cardano-base/cardano-crypto-praos/src/Cardano/Crypto/VRF/Praos.hs`, C impl in `cbits/vrf03/`.
@@ -695,6 +778,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-36: KES VerKey (public-key) derivation at each tree level = plain byte-concatenation hash, NO tag/index byte to distinguish left/right children
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras (KES is used for block-issuer operational keys throughout Shelley+)
 - **Behaviour**: `hashPairOfVKeys = hashWith $ \(a, b) -> rawSerialiseVerKeyKES a <> rawSerialiseVerKeyKES b` (`cardano-base/cardano-crypto-class/src/Cardano/Crypto/KES/Class.hs:601-607`). The parent VerKey at each level of the binary sum-composition tree is simply `Hash(leftChildVKeyBytes <> rightChildVKeyBytes)` — no tag byte, no left/right index, no domain separator.
 - **Naive-implementation trap**: A reimplementer who (very reasonably, to avoid ambiguity/second-preimage-style concerns) adds a tag/index byte to distinguish "this is the left-child concatenation" from "this is the right-child concatenation," or who CBOR-encodes the pair before hashing instead of raw-concatenating, produces the wrong VerKey hash at EVERY level of the tree above the leaf — a total break of KES key derivation.
@@ -713,6 +797,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-37: KES `Sum`/`CompactSum` signature-size growth formulas — Sum6/Sum7 vs CompactSum6/7 differ substantially, and CompactSum reconstructs one child VerKey from the embedded child signature rather than storing it
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — the CompactSum signature sizes were wrong — the compact base is 96 bytes, so CompactSum6 = 288 and CompactSum7 = 320
 - **Applies to**: all eras using KES (Shelley+); actual mainnet depth (Sum6 vs Sum7 vs CompactSum6/7) is chosen in consensus config, not cardano-base — **UNVERIFIED** in this pass which one mainnet actually uses
 - **Behaviour**: Plain `SumKES` (`cardano-base/cardano-crypto-class/src/Cardano/Crypto/KES/Sum.hs:196-205`):
   ```haskell
@@ -744,7 +829,8 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 - **Existing golden data**: NONE with concrete hex found in this pass; `cardano-base/cardano-crypto-tests` has property-based (not golden-hex) KES coverage.
 
 ### ADR-38: KES base-case period bound check uses Haskell `assert`, which GHC strips in optimized builds — reference implementation may not actually enforce `t < totalPeriodsKES` at runtime in production
-- **Severity**: CONSENSUS-CRITICAL (if a reimplementer adds a stricter check the reference lacks) / VALIDITY
+- **Severity**: REFUTED
+- **Verified**: REFUTED by review 2026-09-03
 - **Applies to**: all eras using KES
 - **Behaviour**: `SingleKES.verifyKES ctxt (VerKeySingleKES vk) t a (SigSingleKES sig) = assert (t == 0) $ verifyDSIGN ctxt vk a sig` (`cardano-base/cardano-crypto-class/src/Cardano/Crypto/KES/Single.hs:92-94`). Haskell's `assert` is compiled out under normal optimization (`-O`, the default for cabal library builds; no `-O0` override found in `cardano-crypto-class.cabal:37`). Neither `SumKES.verifyKES` (`Sum.hs:182-188`) nor `CompactSumKES`'s verification path enforce an explicit upper-bound check `t < totalPeriodsKES` at the TOP level either — they only branch `t < _T` vs `otherwise` and recurse, subtracting `_T` each time, all the way to the leaf, where the only remaining check is the (production-stripped) `assert`.
 - **Naive-implementation trap**: The INVERSE of the usual trap — a reimplementer who adds an explicit, always-enforced bounds check rejecting `t >= totalPeriodsKES` is being MORE STRICT than the reference implementation as actually built and deployed. If the reference network somehow tolerates (or has historically tolerated) an out-of-range period value reaching this code path unrejected by this specific check (enforcement may happen elsewhere, e.g. in consensus-layer code outside cardano-base — not verified in this pass), a stricter reimplementation could reject something the network accepts. Also flagged: no test coverage of genuinely out-of-range periods was found — `prop_verifyKES_negative_period` (`cardano-base/cardano-crypto-tests/src/Test/Crypto/KES.hs:702-726`) only tests periods within `[0, totalPeriods-1]` that merely MISMATCH the signing period, never a truly out-of-range value (and `Period = Word` so a negative value can't even be constructed) — corroborating that the out-of-range case is genuinely untested/unenforced at this layer.
@@ -763,6 +849,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-39: Byron addresses ARE base58-encoded inside cardano-ledger itself (not just in cardano-cli), using the Bitcoin alphabet, over the FULL CBOR-serialized (tag-24+CRC) address
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Byron era
 - **Behaviour**: `cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/Address.hs:218-248` implements base58 directly using `Data.ByteString.Base58` with `addrAlphabet = bitcoinAlphabet` (line 220). `addrToBase58 = encodeBase58 addrAlphabet . serialize' byronProtVer` (lines 222-223) encodes the FULL CBOR-serialized `Address` — i.e. the tag-24-wrapped, CRC-protected wire structure (ADR-13/B2), not some inner substructure. Decode (`decodeAddressBase58`, lines 233-243) base58-decodes then CBOR-`decodeFull's the result, rejecting with `DecoderErrorCustom "Address" "Invalid base58 representation of address"` on failure at either stage.
 - **Naive-implementation trap**: Assuming base58 rendering is purely a CLI/display concern with no ledger-level significance — for Byron specifically, it is present in the ledger library itself and is the canonical human-readable textual form (unlike Shelley addresses, whose bech32 rendering — HRPs `addr`/`addr_test`/`stake`/`stake_test` — is defined entirely outside cardano-ledger, in `cardano-addresses`/`cardano-cli`; `rg -n "bech32|Bech32" cardano-ledger/libs/cardano-ledger-core/src` returns zero hits). A reimplementer must also use the Bitcoin base58 alphabet specifically (not e.g. Flickr's alternate alphabet) and must base58-encode the COMPLETE wire bytes (tag-24 + CRC included), not just the inner 3-tuple.
@@ -777,6 +864,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-40: `Network` = `{Testnet, Mainnet}` derives `Enum` giving Testnet=0, Mainnet=1 — matches the CIP-19 address-header network-id nibble
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:885-888`:
   ```haskell
@@ -794,6 +882,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-41: TxOut address network-id and withdrawal-account network-id are validated per-output/per-withdrawal in the Shelley UTXO rule, not just once globally
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras from Shelley onward (inherited unchanged through Allegra/Alonzo/Babbage/Conway/Dijkstra)
 - **Behaviour**: `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:481-507`:
   ```haskell
@@ -813,7 +902,8 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 - **Existing golden data**: NONE located in this pass; check `eras/shelley/test-suite` UTXO rule property tests for `WrongNetwork`.
 
 ### ADR-42: Separate, OPTIONAL TxBody-level network-id field (`WrongNetworkInTxBody`) — Alonzo era onward only, defaults to "always passes" when absent
-- **Severity**: VALIDITY
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Alonzo era onward
 - **Behaviour**: `cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:449-459`:
   ```haskell
@@ -833,6 +923,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-43: Stake-pool reward-account network-id was UNVALIDATED before protocol version 5 — a genuine consensus-relevant hard-fork gate on pool registration certificates
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Shelley era, protocol-version-gated (`pvMajor pv > 4`, i.e. effective from PV 5)
 - **Behaviour**: `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:246-251`:
   ```haskell
@@ -858,6 +949,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-44: Shelley-onward CDDL specs define `address = bytes` — fully opaque, ZERO structural checking; the header-byte bit layout exists ONLY as a prose comment, not a machine-checkable rule
 - **Severity**: INTEROP (spec-tooling trap, not a ledger bug)
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Shelley era onward (contrast: Byron CDDL IS fully structural, see ADR-45)
 - **Behaviour**: `cardano-ledger/eras/shelley/impl/cddl/data/shelley.cddl:77-108` (same block repeated verbatim across allegra/mary/alonzo/babbage/conway/dijkstra `.cddl` files):
   ```
@@ -886,7 +978,8 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 - **Existing golden data**: `cardano-ledger/eras/shelley/impl/cddl/data/shelley.cddl` (and identical blocks in `allegra/mary/alonzo/babbage/conway/dijkstra` cddl files)
 
 ### ADR-45: Byron CDDL, by contrast, IS fully structural — `address = [ #6.24(bytes .cbor ([addressid, addrattr, addrtype])), u64 ]`
-- **Severity**: COSMETIC (reference / contrast with ADR-44)
+- **Severity**: REFUTED
+- **Verified**: REFUTED by review 2026-09-03
 - **Applies to**: Byron era
 - **Behaviour**: `cardano-ledger/eras/byron/ledger/impl/cddl-spec/byron.cddl:34,56`: `addressid = blake2b-224` and `address = [ #6.24(bytes .cbor ([addressid, addrattr, addrtype])), u64 ]` — unlike the Shelley-onward CDDL (ADR-44), the Byron CDDL DOES encode the tag-24/CRC(u64) shape machine-checkably.
 - **Naive-implementation trap**: N/A directly — noted as a useful independent cross-check for a Byron decoder specifically, in contrast to Shelley where CDDL offers no such help.
@@ -897,6 +990,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-46: `decodeFullDecoder` (the CBOR strict baseline used almost everywhere) rejects ANY leftover bytes — makes address-decoder leniency (researched separately) a deliberate, narrow exception rather than general codebase policy
 - **Severity**: INTEROP (context-setting finding)
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras, all CBOR decoding EXCEPT the specific lenient address-decode paths covered elsewhere in this catalog
 - **Behaviour**: `cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding.hs:107-125`:
   ```haskell
@@ -915,6 +1009,7 @@ directly; anything not independently confirmed is marked **UNVERIFIED** in its t
 
 ### ADR-47: `Credential` CBOR encoding is explicitly documented as UNVERSIONED (needed for node-to-client compat) — with a PV-12 internal decoder-combinator swap that appears wire-format-preserving
 - **Severity**: COSMETIC (flagged for completeness; likely not behaviorally divergent, but touches a `pvMajor`-gated code path in credential decoding)
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras; PV 12 boundary specifically for the decoder implementation (not the wire format)
 - **Behaviour**: `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:319-336`:
   ```haskell

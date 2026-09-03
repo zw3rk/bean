@@ -6,50 +6,131 @@ machines, versioning, per-state timeouts and byte limits.
 
 ## Source provenance (read this first)
 
+**Review status.** Every finding below carries a `**Verified**` bullet recording the
+outcome of the adversarial review of 2026-09-03
+(`conformance/reviews/review-13-network.md`): 48 findings reviewed, 42 CONFIRMED,
+6 CORRECTED (NET-14, NET-30, NET-37, NET-40, NET-41, NET-45), none refuted as a whole,
+plus 14 new findings (NET-49 … NET-62) added from its gap analysis.
+
+### Trees the findings were read from
+
 `ouroboros-network` is **not** checked out under `/Users/angerman/Projects/iohk/`.
-I located a complete source tree in the nix store and read it directly:
+A complete source tree was located in the nix store and read directly:
 
 ```
 ON = /nix/store/ckmwnn7y82snjy89z7a1xsrd11lrs84q-ouroboros-network-4b3ab76
+OC = /Users/angerman/Projects/iohk/ouroboros-consensus   (git 0ce94ef21, 2026-09-01)
+CN = /Users/angerman/Projects/iohk/cardano-node          (master a38eac60b)
 ```
 
-It is the `ouroboros-network` monorepo at git rev `4b3ab76`, containing
-`network-mux-0.10.1.0`, `ouroboros-network-1.1.0.0` (sub-libraries `api`,
-`framework`, `protocols`, `tracing`, `orphan-instances`) and `cardano-diffusion-1.0.0.0`,
-with unreleased `changelog.d/` fragments dated up to 2026-06-26
-(`$ON/ouroboros-network/changelog.d/20260626_194958_karl.fb.knutsson_flaky_sockets.md`).
+`$ON` is the `ouroboros-network` monorepo at git rev `4b3ab76`, i.e. the **development
+tip** of:
 
-**Caveat:** `cardano-node` master declares `ouroboros-network:{...} ^>= 1.2`
-(`cardano-node/cardano-node.cabal:180`), i.e. a 1.2.x release. The tree I read is the
-1.1.0.0 development tip that 1.2 was cut from. Everything below was read from that tree;
-version numbers, protocol IDs and CBOR tags are stable across that gap, but the *exact*
-values of tuning constants (timeouts, ingress-queue sizes) should be re-checked against
-the pinned 1.2 tarball before being frozen into a conformance suite.
+| Package | Version read | `changelog.d` |
+|---|---|---|
+| `network-mux` | **0.10.1.0** | unreleased fragments present |
+| `ouroboros-network` (`api`, `framework`, `protocols`, `tracing`, `orphan-instances`) | **1.1.0.0** (`CHANGELOG.md` top entry `1.1.0.0 -- 2026-03-12`) | 24 unreleased fragments up to `20260626_194958_karl.fb.knutsson_flaky_sockets.md` |
+| `cardano-diffusion` | **1.0.0.0** | unreleased fragments present |
 
-Also read (checked out locally, read-only):
-- `/Users/angerman/Projects/iohk/ouroboros-consensus` (HFC era envelopes, query encoding,
-  Cardano version tables) — abbreviated **`OC`** below.
-- `/Users/angerman/Projects/iohk/cardano-node` (version gating).
+`$OC` is `ouroboros-consensus 4.0.0.0`; `$CN` is `cardano-node` master.
 
-**Could not verify from source:** nothing material in scope was missing. The one place
-I stopped short is the Byron `SerialisedHeader` / nested-context envelope
-(`OC/ouroboros-consensus-cardano/src/byron/Ouroboros/Consensus/Byron/Node/Serialisation.hs:112-119`),
-which I read but did not chase down to byte level; findings that touch it are marked.
+### What remains unconfirmed
 
-**CDDL (normative, directly usable as conformance input) — all under
-`$ON/cardano-diffusion/protocols/cddl/specs/`:**
+**Both `ouroboros-consensus` (`0ce94ef21`) and `cardano-node` master pin
+`ouroboros-network ^>= 1.2`** (`$OC/…/ouroboros-consensus.cabal:389, 1137`;
+`$CN/cardano-node/cardano-node.cabal:174-182`, which also pins
+`cardano-diffusion ^>= 1.1.1`, `network-mux >= 0.8`, `ouroboros-consensus ^>= 4.1`).
+The tree read is 1.1.0.0 / 1.0.0.0 / 0.10.1.0 — the tip 1.2 was cut from. **No 1.2
+tarball and no CHaP checkout are on disk** (`ls -d /nix/store/*CHaP*` is empty), and both
+checkouts' `dist-newstyle/cache/plan.json` are stale (Feb 2026, `ouroboros-network
+0.22.x`) and were not used.
+
+Consequently **every tuning constant in this catalogue — timeouts, byte limits, ingress
+queue caps — is unconfirmed against the version `cardano-node` actually builds.** Findings
+and appendix rows that rest on such a constant are marked inline:
+
+> ⚠ *Constant unconfirmed against `ouroboros-network` 1.2 / `cardano-diffusion` 1.1.1 /
+> `network-mux` 0.11; read from the 1.1.0.0 / 1.0.0.0 / 0.10.1.0 tip.*
+
+The affected constants are: `sduTimeout 30`, `sduHandshakeTimeout 10`,
+`SDUSize 12_288` / `24_576`, `batch 131_072`, `maxSDUsPerBatch 100`,
+`maxTransmissionUnit 5760`, `smallByteLimit 0xffff`, `largeByteLimit 2_500_000`,
+`shortWait 10`, `longWait 60`, `minChainSyncTimeout 601`, `maxChainSyncTimeout 911`,
+`defaultChainSyncIdleTimeout 3373`, keep-alive `97`/`60`, `KeepAliveInterval 10` (OC),
+`ps_POLICY_PEER_SHARE_STICKY_TIME 823`, `ps_POLICY_PEER_SHARE_MAX_PEERS 10`,
+`defaultTimeWaitTimeout 60`, `defaultProtocolIdleTimeout 5`,
+`local_PROTOCOL_IDLE_TIMEOUT 2`, `local_TIME_WAIT_TIMEOUT 0`,
+`handshake_QUERY_SHUTDOWN_DELAY 20`, accepted-connections `384/512/5`,
+`chainSyncPipeliningHighMark 300`, `blockFetchPipeliningMax 100`,
+`maxUnacknowledgedTxIds 10`, `maxNumTxIdsToRequest 6`, `max_TX_SIZE 65_540`,
+`const_MAX_TX_SIZE_DISCREPANCY 32`, and all `maximumIngressQueue` values.
+
+### How much weight to put on each kind of claim
+
+Two things bound the risk of the version gap, and they cut differently for constants and
+for wire formats:
+
+1. **Changelog fragments.** Every `changelog.d` fragment in `ouroboros-network`,
+   `network-mux` and `cardano-diffusion` was read. **None** of the 24-plus unreleased
+   fragments mentions a change to a timeout, byte limit, ingress-queue size, protocol
+   number, message tag, version number or CBOR layout. The only protocol-adjacent items
+   are the Peras additions (`NodeToNodeV_16`, mini-protocols 16/17, `perasSupport`) and
+   "Remove central decision from tx-submission v2"
+   (`20260519_133402_karl.fb.knutsson_tx_undecision_main.md`), which changes V2 scheduling
+   internals, not the invariants in NET-31/NET-32. This makes the constants *"almost
+   certainly unchanged"* — but it is not proof, so they stay marked.
+2. **Wire formats are corroborated independently.** Every wire-format claim (tags,
+   version integers, HFC envelopes, era indices) is additionally confirmed by the
+   `ouroboros-consensus` checkout, which itself targets `^>= 1.2`: its
+   `ouroboros-consensus-cardano/cddl/{base,node-to-node/**}.cddl` specs and its
+   `ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/*` byte files.
+   **Wire-format claims therefore do not depend on the 1.1.0.0 tree at all** and carry
+   full weight; only the tuning constants are exposed to the gap.
+
+`sop-extras` (`Data/SOP/Index.hs`) is **not on disk in source form** (only built
+`sop-extras-lib-*-0.4.1.{0,1}` outputs). The 0-based `Word8` era index is instead
+confirmed by `$OC/ouroboros-consensus-cardano/cddl/base.cddl:11-19` (`ns8` = `[0, byron]`
+… `[7, dijkstra]`), by `Serialise (EraIndex xs) = encode . nsToIndex`
+(`$OC/…/HardFork/Combinator/Abstract/SingleEraBlock.hs:173-174`), by the
+`nsToIndex tx' <= 23` one-byte-uint optimisation
+(`$OC/…/HardFork/Combinator/Mempool.hs:319`), and by the golden bytes below.
+
+### Golden data and CDDL, by tree
+
+**`$ON/cardano-diffusion/protocols/cddl/specs/` — mini-protocol grammars (normative):**
 `network.base.cddl`, `handshake-node-to-node-v14.cddl`, `handshake-node-to-client.cddl`,
 `node-to-node-version-data-v14.cddl`, `node-to-node-version-data-v16.cddl`,
 `chain-sync.cddl`, `block-fetch.cddl`, `tx-submission2.cddl`, `keep-alive.cddl`,
 `peer-sharing-v14.cddl`, `local-state-query.cddl`, `local-tx-monitor.cddl`,
 `local-tx-submission.cddl`, `object-diffusion.cddl`, plus `obsolete/` for v11–v13.
 Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decode*` tests).
+All 15 files exist and every line number cited in this catalogue was checked.
+
+**`$OC/ouroboros-consensus-cardano/` — the payloads those grammars declare as `any`.**
+This is the half the catalogue originally missed; it fills every `any` hole in
+`network.base.cddl` and is directly usable as conformance input:
+
+| Path | Covers |
+|---|---|
+| `cddl/base.cddl:11-19` | `ns8` — the 0-based era index table (Byron 0 … Dijkstra 7) |
+| `cddl/node-to-node/chainsync/header.cddl` | ChainSync `header = ns8<byronHeader, #6.24(bytes .cbor era.header), …>`; Byron header = `[[0\|1, word32], #6.24(…)]` |
+| `cddl/node-to-node/blockfetch/block.cddl` | `#6.24(bytes .cbor cardanoBlock)`, `cardanoBlock = byron.block / [2, shelley.block] / … / [8, dijkstra.block]` |
+| `cddl/node-to-node/txsubmission2/tx.cddl` | `tx = ns8<byron.transaction, #6.24(bytes .cbor era.transaction), …>` |
+| `cddl/node-to-node/txsubmission2/txId.cddl` | `txId = ns8<byronTxId, era.transaction_id, …>`. **Caveat:** its argument list is `… alonzo, conway, dijkstra, babbage`, putting babbage last (own `TODO(geo2a)` at `:1`); the code (`dispatchEncoder`) uses era-list order — babbage 5, conway 6, dijkstra 7. Harmless for validation, since all three ids are `bstr .size 32`, but **do not copy the ordering**. |
+| `golden/cardano/CardanoNodeToNodeVersion2/{Header,Block,SerialisedHeader,SerialisedBlock,GenTx,GenTxId}_{Byron_EBB,Byron_regular,Shelley,…,Dijkstra}` | Exact NtN bytes for **every era**. Verified prefixes: `Header_Shelley` `82 01 …`, `Header_Babbage` `82 05 …`, `Header_Conway` `82 06 d8 18 59 03 51 …`, `Header_Dijkstra` `82 07 d8 18 59 03 51 …`, `Header_Byron_EBB` `82 00 82 82 00 18 5e d8 18 58 50 …`, `Header_Byron_regular` `82 00 82 82 01 19 03 65 d8 18 59 02 5e …`, `Block_Byron_EBB` `d8 18 58 57 82 00 …`, `Block_Conway` `d8 18 59 1e 7a 82 07 …`, `Block_Dijkstra` `d8 18 59 03 58 82 08 …`, `GenTx_Conway` `82 06 d8 18 4e …` (19 bytes), `GenTxId_Conway` `82 06 58 20 …`, `GenTxId_Byron` `82 00 82 00 58 20 …` |
+| `golden/cardano/QueryVersion{2,3}/CardanoNodeToClientVersion{12..19}/` | NtC query / result goldens per version (NET-40) |
+| `test/cardano-test/Test/Consensus/Cardano/{GenCDDLs,Golden,Serialisation}.hs` | the drivers that validate all of the above |
+| `golden/cardano/disk/`, `cddl/disk/` | on-disk formats — **out of scope here**; note for the storage catalogue |
+
+Also read (checked out locally, read-only): `$OC` (HFC era envelopes, query encoding,
+Cardano version tables) and `$CN` (version gating).
 
 ---
 
 ### NET-01: Mux SDU header is 8 bytes big-endian; bit 15 is the *sender's* role, not the protocol's
 
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all NtN and NtC versions (framing is unversioned)
 - **Behaviour**: every SDU is `[u32be transmission-time][u16be numAndMode][u16be payloadLen][payload]`.
   `numAndMode = miniProtocolNum | (0x8000 if sender is the responder)`. The receiver
@@ -77,18 +158,37 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
                               -- delivered to InitiatorDir and vice versa:
                               (flipMiniProtocolDir $ msDir sdu) of
   ```
+  **The in-source haddock comment above `encodeSDU` is inverted and must not be trusted.**
+  `$ON/network-mux/src/Network/Mux/Codec.hs:29-32` says
+  ```
+  -- * @d@: mini-protocol direction (`MiniProtocolDir`):
+  --     * 1 - initiator direction
+  --     * 0 - responder direction
+  ```
+  which is the **opposite** of the code at `:47-49` (initiator = `n`, responder =
+  `n .|. 0x8000`). The specification agrees with the code, not the comment:
+  `$ON/docs/network-spec/mux.tex:97-99` — *"The mode is set to $0$ in segments from the
+  initiator, i.e. the side that initially has agency and $1$ in segments from the
+  responder."* **Trust the code and `mux.tex`, never the comment above `encodeSDU`** — an
+  implementer who "corrects" the implementation to match the haddock inverts the bit and
+  misroutes every SDU. See also NET-58.
 - **Consequence if wrong**: silently disconnected (decode failure in the wrong protocol
   instance tears down the whole mux).
 - **Test vector**: initiator sends ChainSync `MsgRequestNext` at ts `0x01020304`:
   `01 02 03 04 00 02 00 02 | 81 00`. Responder's `MsgAwaitReply`:
-  `<ts> 80 02 00 02 | 81 01`. Ground truth: run
-  `$ON/network-mux/wireshark-plugin/mux.lua` against a capture, or `cardano-ping`
-  (`$ON/cardano-diffusion/ping/Cardano/Network/Ping.hs`).
-- **Existing golden data**: `$ON/network-mux/wireshark-plugin/mux.lua:107-113` (field offsets).
+  `<ts> 80 02 00 02 | 81 01`. Ground truth is `$ON/docs/network-spec/mux.tex:97-99` plus
+  `Codec.hs:47-49`; **do not use `mux.lua` as the oracle** — its
+  `min_mini_protocol_num = 1` (`mux.lua:18`) makes the dissector skip handshake SDUs
+  (num 0) and its `max = 15` drops the Peras protocols 16/17. `cardano-ping`
+  (`$ON/cardano-diffusion/ping/Cardano/Network/Ping.hs`) is a usable second reference.
+- **Existing golden data**: `$ON/docs/network-spec/mux.tex:97-99` (normative wording);
+  `$ON/network-mux/wireshark-plugin/mux.lua:107-113` (field offsets only — range-limited,
+  see above).
 
 ### NET-02: A zero-length SDU is a hard decode error ("short SDU")
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all versions (framing), as of this revision of `network-mux`
 - **Behaviour**: `decodeSDU` rejects any SDU whose 16-bit length field is `0`. This is a
   `SDUDecodeError`, which propagates out of the bearer read loop and kills the connection.
@@ -115,6 +215,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-03: Maximum SDU payload is 12288 bytes on TCP, 24576 on a Windows named pipe
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all versions
 - **Behaviour**: the egress side fragments each mini-protocol message into SDUs of at most
   `sduSize` bytes; for `makeSocketBearer` that is `SDUSize 12_288`. Node-to-client over a
@@ -145,6 +246,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-04: SDU read timeout is 30 s but is *not* applied to the first header byte
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all versions
 - **Behaviour**: `readSocket` blocks with **no timeout** waiting for the first bytes of the
   next SDU header; once any byte of the header has arrived, the remainder of the header
@@ -171,6 +273,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-05: An SDU for a mini-protocol number that was not negotiated kills the connection
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all NtN/NtC versions
 - **Behaviour**: the demuxer's dispatch table is built from the *negotiated* mini-protocol
   set. An SDU with an unknown number throws `UnknownMiniProtocol`; an SDU for a known
@@ -196,6 +299,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-06: Exceeding a mini-protocol's ingress queue limit kills the connection, not just the protocol
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all NtN versions
 - **Behaviour**: the demuxer accumulates undelivered payload per (protocol, direction). If
   the accumulated length would exceed `maximumIngressQueue`, it throws
@@ -226,6 +330,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-07: NodeToNode version numbers are exactly 14, 15, 16 — and 16 is not advertised by default
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: NtN
 - **Behaviour**: `nodeToNodeVersionCodec` encodes/decodes only `TInt 14`, `TInt 15`,
   `TInt 16`. 14 = Plomin HF (mandatory on mainnet since 2025-01-29), 15 = SRV support,
@@ -255,6 +360,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-08: NodeToClient version numbers have bit 15 set: 16→32784 … 23→32791
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: NtC
 - **Behaviour**: `nodeToClientVersionCodec` encodes version *n* as `TInt (n .|. 0x8000)`
   and refuses any integer without bit 15 set. Supported: 16..23 → 32784..32791.
@@ -284,6 +390,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-09: NtN `VersionData` gains a 5th field at v16 only; sending 4 fields at v16 (or 5 at v15) is a decode error
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: NtN v14–v16
 - **Behaviour**: `nodeToNodeCodecCBORTerm` is *versioned*. For v14/v15 the term is
   `[networkMagic:uint, initiatorOnly:bool, peerSharing:0..1, query:bool]`; for v16 it is
@@ -314,6 +421,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-10: `initiatorOnlyDiffusionMode` is a bool where `true` means initiator-only, and negotiation takes the `min`
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: NtN all
 - **Behaviour**: the field encodes `InitiatorOnlyDiffusionMode -> True`,
   `InitiatorAndResponderDiffusionMode -> False`. Negotiation takes
@@ -348,6 +456,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-11: Version negotiation is "greatest common key", and the *client* also validates the server's choice
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: NtN + NtC
 - **Behaviour**: `acceptOrRefuse` intersects the proposed map with the local map and takes
   `Map.lookupMax` — the numerically **highest** common version. If the intersection is
@@ -380,6 +489,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-12: Handshake message tags: Propose=0(len2), Accept=1(len3), Refuse=2(len2), QueryReply=3(len2)
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: NtN + NtC
 - **Behaviour**: exact encodings —
   `MsgProposeVersions`: `encodeListLen 2, encodeWord 0, <map>`;
@@ -409,6 +519,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-13: `versionTable` must be a **definite-length map with strictly ascending keys**; unknown keys are skipped silently
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: NtN + NtC
 - **Behaviour**: `decodeVersions` calls `CBOR.decodeMapLen` (definite only) and then, for
   each entry, requires `next > prev` where `prev` is the previous **recognised** key.
@@ -440,16 +551,25 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 - **Existing golden data**: CDDL above; `$ON/cardano-diffusion/protocols/cddl/Main.hs`
   mentions a `handshakeFix` used to sort in tests.
 
-### NET-14: Handshake byte limit 5760, time limit 10 s per state, and the whole `MsgProposeVersions` must fit one message
+### NET-14: Handshake byte limit 5760 on both suites; the 10 s per-state time limit is **NtN only**
 
 - **Severity**: INTEROP
-- **Applies to**: NtN + NtC
+- **Verified**: CORRECTED by review 2026-09-03 — the 10 s handshake time limit is NtN-only; NtC uses `noTimeLimitsHandshake`
+- **Applies to**: byte limit — NtN + NtC; time limit — **NtN only**
 - **Behaviour**: `byteLimitsHandshake` = `4 * 1440 = 5760` for both `StPropose` and
-  `StConfirm`; `timeLimitsHandshake` = `shortWait = Just 10` seconds for both. Exceeding
-  the byte limit throws `ExceededSizeLimit`; exceeding the time limit throws
+  `StConfirm` **on NtN and NtC**; it is applied unconditionally inside
+  `runHandshakeClient` / `runHandshakeServer`, so there is no way to opt out of it.
+  `timeLimitsHandshake` (`shortWait` = 10 s per state) is applied **on NtN only**; NtC
+  uses `noTimeLimitsHandshake`, so a slow NtC client is bounded only by the 10 s SDU
+  timeout after its first header byte (`sduHandshakeTimeout`, NET-04). Exceeding the byte
+  limit throws `ExceededSizeLimit`; exceeding the NtN time limit throws
   `ExceededTimeLimit`. Both close the connection with no message to the peer.
+  ⚠ *Constants (5760, 10 s) unconfirmed against `ouroboros-network` 1.2 /
+  `cardano-diffusion` 1.1.1; read from the 1.1.0.0 / 1.0.0.0 tip.*
 - **Naive-implementation trap**: proposing a large historical version table, or padding
-  the version data; also, taking >10 s to compute your reply.
+  the version data; also, taking >10 s to compute your NtN reply. And, on the test side,
+  asserting that an NtC peer closes the connection after 10 s in `StPropose` — it does
+  not; nothing at the protocol layer times an NtC handshake out (see NET-53).
 - **Evidence**: `$ON/ouroboros-network/framework/lib/Ouroboros/Network/Protocol/Handshake/Codec.hs:51-52, 61-64, 83-84`
   ```haskell
   maxTransmissionUnit :: Word
@@ -460,13 +580,30 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
       stateToLimit SingConfirm = shortWait
   ```
   `shortWait = Just 10`: `$ON/ouroboros-network/api/lib/Ouroboros/Network/Protocol/Limits.hs:134-135`.
-- **Consequence if wrong**: silently disconnected during handshake.
-- **Test vector**: send a `MsgProposeVersions` of 6000 bytes → close without `MsgRefuse`.
+  Byte limit applied unconditionally:
+  `$ON/ouroboros-network/framework/lib/Ouroboros/Network/Protocol/Handshake.hs:173, 220, 273`.
+  **Wiring — the part that makes this NtN-only:** `timeLimitsHandshake` is passed only on
+  the NtN paths (`$ON/cardano-diffusion/lib/Cardano/Network/NodeToNode.hs:516`;
+  `$ON/cardano-diffusion/lib/Cardano/Network/Diffusion.hs:82-91`,
+  `haTimeLimits = timeLimitsHandshake`), while NtC passes `noTimeLimitsHandshake` on the
+  client (`$ON/cardano-diffusion/lib/Cardano/Network/NodeToClient.hs:244, 293`,
+  `ctaHandshakeTimeLimits = noTimeLimitsHandshake`) and on the server
+  (`$ON/cardano-diffusion/lib/Cardano/Network/Diffusion.hs:92-101`,
+  `haTimeLimits = noTimeLimitsHandshake`). The bearer-level `sduHandshakeTimeout = 10`
+  (`$ON/ouroboros-network/framework/lib/Ouroboros/Network/ConnectionHandler.hs:101-102`)
+  still applies to NtC once a header byte has arrived.
+- **Consequence if wrong**: silently disconnected during handshake; or a conformance suite
+  that fails a correct NtC implementation for not timing out.
+- **Test vector**: send a `MsgProposeVersions` of 6000 bytes → close without `MsgRefuse`
+  (both suites). On NtN, sit silent in `StPropose` for 15 s → close; on **NtC**, the same
+  silence is *not* closed by the handshake driver (only the 10 s SDU timeout bites, and
+  only after you have sent a partial header).
 - **Existing golden data**: NONE.
 
 ### NET-15: Query mode: set `query=true`, get `MsgQueryReply`, and the connection is then torn down after 20 s
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: NtN v14+ (`query` field), NtC v16+
 - **Behaviour**: if either side's version data has `query = True`, the responder replies
   with `MsgQueryReply <its own full version table>` instead of `MsgAcceptVersion`, and the
@@ -495,6 +632,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-16: Refusal reasons: 0=VersionMismatch(list), 1=HandshakeDecodeError, 2=Refused
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: NtN + NtC
 - **Behaviour**: `RefuseReason` is a nested 2- or 3-element array *inside* the
   `MsgRefuse` payload:
@@ -525,6 +663,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-17: Mini-protocol IDs: handshake 0, chain-sync 2, block-fetch 3, tx-submission2 4; NtC uses 5/6/7/9; keep-alive 8, peer-sharing 10
 
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all
 - **Behaviour**: the number space is shared between NtN and NtC deliberately so a single
   dissector works for both. There is no protocol 1 in Cardano.
@@ -542,6 +681,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-18: Responder mini-protocols are `StartOnDemand`; keep-alive is `StartOnDemandAny`
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: NtN, NtC
 - **Behaviour**: the responder side of every mini-protocol is started lazily, when the
   *first SDU for that protocol* arrives. KeepAlive is `StartOnDemandAny`: it starts when
@@ -566,6 +706,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-19: ChainSync message tags and list lengths (agency-sensitive)
 
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all NtN/NtC versions
 - **Behaviour**:
   `MsgRequestNext = [0]` (StIdle→StNext CanAwait, client),
@@ -600,6 +741,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-20: `MsgFindIntersect` encodes an **empty** point list definite (`0x80`) and a non-empty list **indefinite** (`0x9f…0xff`)
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all
 - **Behaviour**: `encodeList` special-cases the empty list to `encodeListLen 0`; anything
   else uses `encodeListLenIndef` + `encodeBreak`. `decodeList` accepts either form
@@ -629,6 +771,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-21: `Point` is `[]` for origin and `[slot, hash]` for a block; `Tip` is `[point, blockNo]` and origin's blockNo is forced to 0
 
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all
 - **Behaviour**: `encodePoint Origin = encodeListLen 0`; `encodePoint (At b) =
   encodeListLen 2 <> slot <> hash`. `decodePoint` accepts list length 0 or 2 only.
@@ -658,21 +801,49 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-22: ChainSync headers on the wire are `[eraIndex, CBOR-in-CBOR(header)]` — and the era index is **not** the block era tag
 
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: NtN v14+ with `CardanoNodeToNodeVersion2` (all current versions)
 - **Behaviour**: `Header (HardForkBlock xs)` on NtN is `encodeNS`, i.e.
   `[ Word8 eraIndex, <era-specific encoding> ]`, with `eraIndex` = position in the era
-  list: Byron 0, Shelley 1, Allegra 2, Mary 3, Alonzo 4, Babbage 5, Conway 6, Dijkstra 7.
-  For Shelley-based eras the era-specific encoding is `wrapCBORinCBOR encodeShelleyHeader`
-  = CBOR tag 24 over a byte string.
+  list. For Shelley-based eras the era-specific encoding is
+  `wrapCBORinCBOR encodeShelleyHeader` = CBOR tag 24 over a byte string.
   **Blocks** (BlockFetch) use `wrapCBORinCBOR (encodeDiskHfcBlock ccfg)`, whose inner
-  envelope is a *different* tag space because Byron occupies **two** tags:
-  0 = Byron EBB, 1 = Byron regular, 2 = Shelley, 3 = Allegra, 4 = Mary, 5 = Alonzo,
-  6 = Babbage, 7 = Conway, 8 = Dijkstra.
+  envelope is a *different* tag space because Byron occupies **two** tags.
+
+  | Era | **Header** `eraIndex` (`ns8`) | **Block** inner tag |
+  |---|---|---|
+  | Byron EBB | 0 (with a nested `[0, size]` sub-envelope, below) | 0 (implicit — `byron.block` is emitted bare) |
+  | Byron regular | 0 (with a nested `[1, size]` sub-envelope, below) | 1 (implicit — `byron.block` is emitted bare) |
+  | Shelley | 1 | 2 |
+  | Allegra | 2 | 3 |
+  | Mary | 3 | 4 |
+  | Alonzo | 4 | 5 |
+  | Babbage | 5 | 6 |
+  | Conway | 6 | 7 |
+  | **Dijkstra** | **7** | **8** |
+
   So a Conway **header** is prefixed `82 06 …` and a Conway **block** is
-  `d818 58xx (82 07 …)`.
+  `d818 59xxxx (82 07 …)`; a Dijkstra header is `82 07 …` and a Dijkstra block's inner
+  encoding begins `82 08 …`.
+
+  **Byron header envelope (the piece the catalogue previously stopped short of).** Byron
+  does not use `wrapCBORinCBOR` directly at index 0: the era-specific payload is itself a
+  2-element array of a *nested context* and the tag-24 bytes, so the full NtN Byron header
+  is
+
+  ```
+  [0, [[0|1, size:word32], #6.24(bytes)]]        -- 0 = EBB (boundary), 1 = regular
+  ```
+
+  where `size` is the block-size hint carried in the nested context. Confirmed
+  byte-for-byte by the goldens: `Header_Byron_EBB` = `82 00 82 82 00 18 5e d8 18 58 50 …`
+  (`[0, [[0, 94], #6.24(80 bytes)]]`) and `Header_Byron_regular` =
+  `82 00 82 82 01 19 03 65 d8 18 59 02 5e …` (`[0, [[1, 869], #6.24(606 bytes)]]`).
 - **Naive-implementation trap**: reusing one era-tag table for both headers and blocks —
   off by one for every Shelley-and-later era. This is the single most likely silent
-  mis-decode in the whole stack.
+  mis-decode in the whole stack. Second most likely: treating the Byron header at index 0
+  as a plain `#6.24(…)` like the Shelley-based eras and missing the `[[0|1, size], …]`
+  sub-envelope, which makes the first ~4.5 M slots of mainnet unsyncable (see NET-50).
 - **Evidence**: header side —
   `OC/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HardFork/Combinator/AcrossEras.hs:133-138`
   ```haskell
@@ -693,17 +864,46 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
   ```
   Shelley header CBOR-in-CBOR:
   `OC/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Node/Serialisation.hs:163-168`.
+  Byron nested-context envelope —
+  `OC/ouroboros-consensus-cardano/src/byron/Ouroboros/Consensus/Byron/Node/Serialisation.hs:215-230, 243-248`
+  ```haskell
+  instance EncodeDiskDepIx (NestedCtxt Header) ByronBlock where
+    encodeDiskDepIx _ccfg (SomeSecond (NestedCtxt ctxt)) =
+      mconcat [ CBOR.encodeListLen 2
+              , case ctxt of
+                  CtxtByronBoundary size -> CBOR.encodeWord8 0 <> CBOR.encodeWord32 (getSizeInBytes size)
+                  CtxtByronRegular  size -> CBOR.encodeWord8 1 <> CBOR.encodeWord32 (getSizeInBytes size) ]
+  ```
+  **Both tables are now pinned directly by CDDL and golden bytes, not by inference:**
+  `OC/ouroboros-consensus-cardano/cddl/base.cddl:11-19` (`ns8` = `[0, byron]` … `[7,
+  dijkstra]`), `cddl/node-to-node/chainsync/header.cddl:1-15` (including
+  `byronBoundaryIdx = [0, base.word32]` / `byronRegularIdx = [1, base.word32]`),
+  `cddl/node-to-node/blockfetch/block.cddl:3-10` (`cardanoBlock = byron.block / [2,
+  shelley.block] / … / [8, dijkstra.block]`), and the goldens under
+  `OC/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/`:
+  `Header_Conway` = `82 06 d8 18 59 03 51 …`, `Header_Dijkstra` = `82 07 d8 18 59 03 51 …`,
+  `Block_Conway` = `d8 18 59 1e 7a 82 07 …`, `Block_Dijkstra` = `d8 18 59 03 58 82 08 …`,
+  `Header_Byron_EBB` = `82 00 82 82 00 18 5e d8 18 58 50 …`, `Header_Byron_regular` =
+  `82 00 82 82 01 19 03 65 d8 18 59 02 5e …`.
 - **Consequence if wrong**: you decode Conway headers as Babbage → header validation fails
   → you treat honest peers as adversarial and disconnect; or you cannot sync at all.
-- **Test vector**: a Conway header on chain-sync is `83 02 82 06 d8 18 58 xx <bytes> <tip>`
-  (MsgRollForward = `83 02 <header> <tip>`). Ground truth: capture from a mainnet relay,
-  or `cardano-cli` block dumps.
-- **Existing golden data**: NONE at wire level (`network.base.cddl` declares `header = any`).
-  `OC` has `SerialiseNodeToNode` golden tests under `ouroboros-consensus-cardano/test/`.
+- **Test vector**: `MsgRollForward = [2, header, tip]`. Real Praos headers are ~850–1100
+  bytes, so the inner byte string needs a `59` (2-byte) length, **not** `58` — use the
+  Conway golden: `83 02 82 06 d8 18 59 03 51 <849 bytes> <tip>`
+  (`golden/cardano/CardanoNodeToNodeVersion2/Header_Conway`, 856 bytes total for the
+  header term). Dijkstra is byte-identical with `82 07` in place of `82 06`. Byron EBB:
+  `83 02 82 00 82 82 00 18 5e d8 18 58 50 <80 bytes> <tip>`.
+- **Existing golden data**: `network.base.cddl` declares `header = any`, but
+  `OC/ouroboros-consensus-cardano/cddl/node-to-node/chainsync/header.cddl` and
+  `.../blockfetch/block.cddl` give the concrete grammar, and
+  `OC/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/{Header,Block,SerialisedHeader,SerialisedBlock}_*`
+  give exact bytes for every era. Drivers:
+  `OC/ouroboros-consensus-cardano/test/cardano-test/Test/Consensus/Cardano/{GenCDDLs,Golden,Serialisation}.hs`.
 
 ### NET-23: CBOR-in-CBOR is exactly `tag 24` + a **definite** byte string, and the decoder enforces tag 24
 
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all
 - **Behaviour**: `wrapCBORinCBOR enc = encodeTag 24 <> encodeBytes (serialise x)`.
   Decoding fails with "expected tag 24 (CBOR-in-CBOR)" for any other tag, and uses
@@ -728,6 +928,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-24: ChainSync per-state limits: 65535 bytes everywhere; `MsgAwaitReply` state has a **randomised 601–911 s** timeout
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: NtN (consensus wiring)
 - **Behaviour**: `byteLimitsChainSync` is `smallByteLimit = 0xffff` for *all* active states,
   including `StNext MustReply` (which carries a header + tip). Time limits:
@@ -766,6 +967,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-25: BlockFetch tags and the `BFStreaming` self-loop
 
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all
 - **Behaviour**: `MsgRequestRange = [0, point, point]` (BFIdle, client),
   `MsgClientDone = [1]` (BFIdle, client), `MsgStartBatch = [2]` (BFBusy, server),
@@ -793,6 +995,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-26: BlockFetch byte limits differ by state: 65535 idle/busy, **2 500 000** streaming; timeouts none/60/60
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all
 - **Behaviour**: `BFIdle` and `BFBusy` are `smallByteLimit = 0xffff`; `BFStreaming` is
   `largeByteLimit = 2_500_000`. Time limits: `BFIdle` = **no timeout**
@@ -819,6 +1022,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-27: TxSubmission2 is inverted — the *receiver* has agency in `StIdle` and pulls
 
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all NtN
 - **Behaviour**: agency is `StInit = ClientAgency`, `StIdle = ServerAgency`,
   `StTxIds b = ClientAgency`, `StTxs = ClientAgency`, `StDone = NobodyAgency`. The
@@ -845,6 +1049,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-28: `MsgInit` is tag **6**, out of sequence with the rest
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all NtN
 - **Behaviour**: `MsgInit = [6]`, while `MsgRequestTxIds = 0`, `MsgReplyTxIds = 1`,
   `MsgRequestTxs = 2`, `MsgReplyTxs = 3`, `MsgDone = 4`. Tag 5 is unused. `MsgInit` is
@@ -865,6 +1070,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-29: TxSubmission2 list encodings are **always indefinite** and the decoder rejects definite
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all NtN
 - **Behaviour**: `MsgReplyTxIds`, `MsgRequestTxs` and `MsgReplyTxs` all encode their list
   with `encodeListLenIndef` … `encodeBreak`, **including when empty** (`9f ff`). The
@@ -888,18 +1094,31 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
   `MsgRequestTxs []` = `82 02 9f ff`.
 - **Existing golden data**: `.../cddl/specs/tx-submission2.cddl`.
 
-### NET-30: `TxIdAndSize` is `[txId, uint32]` inside a **definite** 2-element array, and the size must be exact
+### NET-30: `TxIdAndSize` is `[txId, uint32]` inside a **definite** 2-element array; the size is consensus' `txWireSize` and is checked **fuzzily, ±32 bytes**
 
-- **Severity**: VALIDITY
+- **Severity**: INTEROP
+- **Verified**: CORRECTED by review 2026-09-03 — the size check is fuzzy (±32 bytes), the size formula omits the HFC envelope, the txid vector was wrong, and the severity was VALIDITY
 - **Applies to**: all NtN
 - **Behaviour**: each element of `MsgReplyTxIds` is `encodeListLen 2 <> txid <>
-  encodeWord32 size`; the decoder uses `decodeListLenOf 2` and `decodeWord32`. The size is
-  the **wire** size in bytes of the transaction as it will appear in `MsgReplyTxs`. The
-  inbound side checks the announced size against the delivered transaction and throws
-  `ProtocolErrorTxSizeError [(txid, announced, actual)]` on mismatch.
+  encodeWord32 size`; the decoder uses `decodeListLenOf 2` and `decodeWord32`. For Cardano
+  the `txId` is itself the HFC `GenTxId` = **`[eraIdx, bstr32]`**, not a bare 32-byte hash.
+
+  The announced size is consensus' `txWireSize`: the exact length of the transaction as it
+  will appear inside `MsgReplyTxs`, **including the HFC `[eraIdx, …]` envelope** and the
+  tag-24 wrapper — `2 + 2 + lenHdr + n` for a Shelley-based era, where `n` is the ledger
+  encoding length and `lenHdr ∈ {1,2,3,5}` is the CBOR byte-string length header.
+
+  The receiver does **not** compare against the wire byte count. It recomputes
+  `txWireSize` on the *decoded* transaction and throws
+  `ProtocolErrorTxSizeError [(txid, received, advertised)]` only if the two differ by
+  **more than `const_MAX_TX_SIZE_DISCREPANCY = 32` bytes**, in either direction.
+  ⚠ *Constant (32) unconfirmed against `ouroboros-network` 1.2; read from the 1.1.0.0 tip.*
 - **Naive-implementation trap**: announcing the ledger's `txsize` (the body size) rather
-  than the CBOR-in-CBOR wire size, or a stale/estimated size. Note the consensus side
-  computes it as `wrapCBORinCBOROverhead (tx ^. wireSizeTxF)` = `2 + <bytes-header> + size`.
+  than the wire size — that is off by the tag-24 wrapper *and* the HFC `[eraIdx, …]`
+  envelope, more than 32 bytes for any realistic transaction. Equally: emitting the txid
+  as a bare `58 20 <hash>` instead of `82 <eraIdx> 58 20 <hash>`. Note the ±32 tolerance
+  cuts the other way too — an implementation that announces the plain wire byte count is
+  already conformant, because the difference is only the HFC `+2`.
 - **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/TxSubmission2/Codec.hs:330-334, 408-411`
   ```haskell
      <> foldr (\(txid, SizeInBytes sz) r -> CBOR.encodeListLen 2 <> encodeTxId txid <> CBOR.encodeWord32 sz <> r) ...
@@ -907,18 +1126,60 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
                      txid <- decodeTxId
                      sz   <- CBOR.decodeWord32
   ```
-  enforcement: `$ON/ouroboros-network/lib/Ouroboros/Network/TxSubmission/Inbound/V2.hs:383-392`;
-  overhead formula
-  `OC/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Mempool.hs:507-513`.
-- **Consequence if wrong**: `ProtocolErrorTxSizeError` → peer disconnects and (with the V2
-  logic) penalises your score.
-- **Test vector**: a `MsgReplyTxIds` element for a 200-byte tx with a 32-byte hash id:
-  `82 58 20 <32 bytes> 18 c8`.
-- **Existing golden data**: `.../cddl/specs/tx-submission2.cddl:31-34`.
+  **fuzzy comparison** — `$ON/ouroboros-network/lib/Ouroboros/Network/TxSubmission/Inbound/V2.hs:410-429`
+  ```haskell
+    collectWrongSizedTxs requestedTxIds receivedTxs =
+      [ (txid', receivedSize, advertisedSize)
+      | (txid', tx) <- Map.toList receivedTxs
+      , let receivedSize = txSize tx          -- the *decoded* tx, not the wire bytes
+      , Just advertisedSize <- [Map.lookup txid' requestedTxIds]
+      , not (checkTxSize receivedSize advertisedSize) ]
+    -- Fuzzy size comparison that allows for +/- const_MAX_TX_SIZE_DISCREPANCY.
+    checkTxSize received advertised
+      | received > advertised = received - advertised <= const_MAX_TX_SIZE_DISCREPANCY
+      | otherwise             = advertised - received <= const_MAX_TX_SIZE_DISCREPANCY
+  ```
+  `const_MAX_TX_SIZE_DISCREPANCY = 32`:
+  `$ON/ouroboros-network/lib/Ouroboros/Network/TxSubmission/Inbound/V2/Types.hs:100-103`.
+  Throw site `V2.hs:383-392`. The `txSize` passed in is consensus' `txWireSize`
+  (`OC/ouroboros-consensus-diffusion/src/ouroboros-consensus-diffusion/Ouroboros/Consensus/Network/NodeToNode.hs:360`),
+  and the outbound side announces the *same* function
+  (`OC/…/Ouroboros/Consensus/NodeKernel.hs:921-927`).
+  **HFC `+2`** — `OC/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HardFork/Combinator/Mempool.hs:312-324`
+  ```haskell
+    txWireSize = \tx ->
+      let tx' = getOneEraGenTx (getHardForkGenTx tx)
+          overhead | nsToIndex tx' <= 23 = 2
+                   | otherwise           = 3
+       in (+ overhead) . hcollapse . hcmap proxySingle (K . txWireSize) $ tx'
+  ```
+  per-era value `wrapCBORinCBOROverhead (tx ^. wireSizeTxF)` = `2 + {1,2,3,5} + size`:
+  `OC/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Mempool.hs:507-525`.
+  txid shape: `OC/…/HardFork/Combinator/Serialisation/SerialiseNodeToNode.hs:161-166`;
+  `OC/ouroboros-consensus-cardano/cddl/node-to-node/txsubmission2/txId.cddl:2-10`.
+- **Consequence if wrong**: `ProtocolErrorTxSizeError` → protocol error → the peer
+  disconnects (`V2.hs:389-392`) and, with the V2 logic, penalises your score. This is a
+  transport-level disconnect, not a validity judgement about the transaction.
+- **Test vector**: a Conway transaction whose ledger encoding is 200 bytes appears in
+  `MsgReplyTxs` as `82 06 d8 18 58 c8 <200 bytes>` — 206 bytes — so the matching
+  `MsgReplyTxIds` element is
+  ```
+  82  82 06 58 20 <32-byte hash>  18 ce        ; [[6, h'…'], 206]
+  ```
+  Announcing `18 ee` (238 = +32) is still **accepted**; `18 ef` (239 = +33) throws
+  `ProtocolErrorTxSizeError`. Golden cross-check: `GenTxId_Conway` starts `82 06 58 20 …`
+  and `GenTx_Conway` = `82 06 d8 18 4e …` (19 bytes) with
+  `txWireSize = 2 + 2 + 1 + 14 = 19`.
+- **Existing golden data**: `.../cddl/specs/tx-submission2.cddl:31-34` for the
+  `[txId, uint32]` shape;
+  `OC/ouroboros-consensus-cardano/cddl/node-to-node/txsubmission2/{tx,txId}.cddl` for the
+  HFC envelopes; `OC/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/{GenTx,GenTxId}_*`
+  for exact per-era bytes.
 
 ### NET-31: The responder must alternate blocking/non-blocking exactly according to the outstanding FIFO
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all NtN
 - **Behaviour**: the outbound (client) side enforces, and throws on violation:
   - `ProtocolErrorAckedTooManyTxids` — `ackNo > length unackedSeq`.
@@ -955,6 +1216,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-32: The inbound side also enforces invariants on the outbound side
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all NtN
 - **Behaviour**: symmetric checks on the *inbound* (server/pulling) side:
   `ProtocolErrorTxIdsNotRequested` if a `MsgReplyTxIds` is longer than the number
@@ -983,6 +1245,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-33: TxSubmission2 limits: blocking states have **no timeout**, non-blocking 10 s; ids/txs states allow 2.5 MB
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all NtN
 - **Behaviour**: byte limits — `StInit` 65535, `StIdle` 65535,
   `StTxIds Blocking` / `StTxIds NonBlocking` / `StTxs` = `largeByteLimit = 2_500_000`.
@@ -1013,6 +1276,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-34: `MsgDone` in TxSubmission2 is only legal from `StTxIds StBlocking`
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all NtN
 - **Behaviour**: `MsgDone = [4]` and the decoder only accepts it in
   `(SingTxIds SingBlocking, 1, 4)`. There is no way for the pulling side to end the
@@ -1033,6 +1297,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-35: KeepAlive: 16-bit cookie, tags 0/1/2, and a **cookie mismatch is a fatal error**
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: NtN (protocol 8)
 - **Behaviour**: `MsgKeepAlive = [0, word16]` (client), `MsgKeepAliveResponse = [1, word16]`
   (server), `MsgDone = [2]` (client). The response **must echo the request's cookie
@@ -1059,15 +1324,20 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-36: PeerSharing: `MsgShareRequest` is a `word8` cap and returning more peers than asked is a protocol violation
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: NtN v14+ with `peerSharing = 1` on both sides (protocol 10)
 - **Behaviour**: `MsgShareRequest = [0, word8]`, `MsgSharePeers = [1, peerAddresses]`,
   `MsgDone = [2]`. Returning more than `amount` addresses raises
   `PeerSharingProtocolViolation amount received` on the requesting side. The reference
-  server caps its own answers at `ps_POLICY_PEER_SHARE_MAX_PEERS = 10` regardless of the
-  request, and re-salts its selection every `ps_POLICY_PEER_SHARE_STICKY_TIME = 823` s.
+  server caps its own answers at `take (min maxPeers amount)` with
+  `ps_POLICY_PEER_SHARE_MAX_PEERS = 10` regardless of the request
+  (`$ON/ouroboros-network/lib/Ouroboros/Network/PeerSharing.hs:230-234`), and re-salts its
+  selection every `ps_POLICY_PEER_SHARE_STICKY_TIME = 823` s.
   Address encoding: IPv4 `[0, word32, word16 port]`, IPv6
-  `[1, w32, w32, w32, w32, word16 port]`. Byte limit 5760 both states; timeouts
-  `StIdle` = none, `StBusy` = 60 s.
+  `[1, w32, w32, w32, w32, word16 port]` — **see NET-37 for the byte order of those
+  words**. Byte limit 5760 both states; timeouts `StIdle` = none, `StBusy` = 60 s.
+  ⚠ *Constants (823, 10, 5760, 60 s) unconfirmed against `ouroboros-network` 1.2 /
+  `cardano-diffusion` 1.1.1; read from the 1.1.0.0 / 1.0.0.0 tip.*
 - **Naive-implementation trap**: returning your whole known-peer set; or assuming a
   request for 255 will be honoured (you get at most 10).
 - **Evidence**: `$ON/ouroboros-network/lib/Ouroboros/Network/PeerSharing.hs:127-130, 168-174`
@@ -1084,13 +1354,17 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 - **Consequence if wrong**: peer disconnects (violation) or you get far fewer peers than
   you planned for.
 - **Test vector**: `MsgShareRequest 10` = `82 00 0a`;
-  `MsgSharePeers [1.2.3.4:3001]` = `82 01 9f 83 00 1a 01 02 03 04 19 0b b9 ff`
-  (**see NET-37 for the byte order caveat on the IPv4 word**); empty = `82 01 80`.
+  `MsgSharePeers [1.2.3.4:3001]` = `82 01 9f 83 00 1a 04 03 02 01 19 0b b9 ff`
+  — note the IPv4 word is the dotted quad **reversed**, because it is a host-order
+  `HostAddress` on a little-endian node (NET-37);
+  `MsgSharePeers [[::1]:3001]` = `82 01 9f 86 01 00 00 00 01 19 0b b9 ff`;
+  empty = `82 01 80`. A request for 255 (`82 00 18 ff`) yields at most 10 addresses.
 - **Existing golden data**: `.../cddl/specs/peer-sharing-v14.cddl:9-18`.
 
 ### NET-37: IPv4/IPv6 words in PeerSharing are `Network.Socket` host-address words, not dotted-quad big-endian — **UNVERIFIED byte order**
 
 - **Severity**: INTEROP
+- **Verified**: CORRECTED by review 2026-09-03 — resolved from UNVERIFIED — the IPv4 host-order claim holds, the IPv6 claim is withdrawn
 - **Applies to**: NtN v14+ peer sharing
 - **Behaviour**: `encodeRemoteAddress` writes `SockAddrInet pn w -> … encodeWord32 w`,
   where `w :: HostAddress` is the `network` package's representation. In `network`,
@@ -1125,6 +1399,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-38: LocalStateQuery `MsgAcquire`/`MsgReAcquire` have **three** encodings each; immutable-tip needs NtC ≥ 16
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: NtC v16+
 - **Behaviour**:
   `MsgAcquire (SpecificPoint p) = [0, point]`, `MsgAcquire VolatileTip = [8]`,
@@ -1157,6 +1432,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-39: LocalStateQuery agency: the **client** holds agency in `StAcquired`
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: NtC
 - **Behaviour**: `StIdle = ClientAgency`, `StAcquiring = ServerAgency`,
   `StAcquired = ClientAgency`, `StQuerying result = ServerAgency`,
@@ -1181,6 +1457,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-40: The query payload is a doubly-versioned envelope: top-level `Query` tag, then HFC `QueryIfCurrent`, then the era
 
 - **Severity**: INTEROP
+- **Verified**: CORRECTED by review 2026-09-03 — the either-mismatch wrapper is discriminated by CBOR list length, not by an integer tag
 - **Applies to**: NtC v16–v23
 - **Behaviour**: `MsgQuery`'s `query` field for `CardanoBlock` is:
   1. top-level `Query blk`, dispatched on `(listLen, word8 tag)`:
@@ -1226,6 +1503,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-41: LocalTxSubmission is 4 messages; the rejection reason is an opaque era-dispatched CBOR term, not an int
 
 - **Severity**: INTEROP
+- **Verified**: CORRECTED by review 2026-09-03 — the reject reason is the same length-discriminated wrapper, not `[1, …]` / `[2, …]`
 - **Applies to**: NtC
 - **Behaviour**: `MsgSubmitTx = [0, tx]`, `MsgAcceptTx = [1]`, `MsgRejectTx = [2, reason]`,
   `MsgDone = [3]`. Agency `StIdle` client, `StBusy` server. The CDDL says
@@ -1255,6 +1533,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-42: LocalTxMonitor reuses tag 1 for both `MsgAcquire` and `MsgAwaitAcquire`, and tag 4 is unused
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: NtC v16+, `MsgGetMeasures`/`MsgReplyGetMeasures` require NtC ≥ 20
 - **Behaviour**: `MsgDone = [0]`, `MsgAcquire = [1]` (from `StIdle`),
   `MsgAwaitAcquire = [1]` (from `StAcquired` — **same tag, different state**),
@@ -1286,6 +1565,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-43: Byte-limit accounting is per *message*, counted over the chunks fed to the decoder
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all
 - **Behaviour**: `runDecoderWithLimit` accumulates the size of every chunk handed to the
   decoder, deliberately allows the **last** chunk to push the total over the limit, and
@@ -1318,6 +1598,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-44: Timeouts are measured from entering the state, and cover receive **and** decode
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all
 - **Behaviour**: the driver wraps the whole `runDecodeStep` (channel reads plus CBOR
   decoding) in `timeoutFn timeLimit`. `Nothing` (`waitForever`) is passed to the timeout
@@ -1344,6 +1625,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-45: PeerSharing and LocalStateQuery decoders ignore the outer list length; most others do not
 
 - **Severity**: COSMETIC
+- **Verified**: CORRECTED by review 2026-09-03 — LocalStateQuery *is* strict; the lenient decoders are PeerSharing, `refuseReason` and `MsgReplyGetSizes`
 - **Applies to**: all
 - **Behaviour**: `codecPeerSharing` does `_ <- CBOR.decodeListLen` and dispatches on the
   key alone; `decodeRemoteAddress` likewise discards the length. Every other codec in the
@@ -1370,6 +1652,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-46: `MsgRollForward` is legal from **both** `StNext` sub-states, `MsgAwaitReply` from only one
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all
 - **Behaviour**: the GADT gives `MsgRollForward :: … (StNext any) StIdle` and
   `MsgRollBackward :: … (StNext any) StIdle`, so both are accepted in `StCanAwait` and
@@ -1399,6 +1682,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-47: Connection lifecycle timeouts you must respect: 60 s TIME-WAIT, 5 s protocol-idle (2 s local)
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all
 - **Behaviour**: after a connection is demoted to cold the outbound side waits
   `defaultProtocolIdleTimeout = 5` s (local/NtC: `local_PROTOCOL_IDLE_TIMEOUT = 2` s)
@@ -1424,6 +1708,7 @@ Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decod
 ### NET-48: `MsgReplyVersions` (simultaneous open) makes *both* sides choose, and a refusal there is silent
 
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: NtN (duplex connections only)
 - **Behaviour**: when both sides connect to each other at once, both send
   `MsgProposeVersions`; each decodes the peer's as `MsgReplyVersions` in `StConfirm`, and
