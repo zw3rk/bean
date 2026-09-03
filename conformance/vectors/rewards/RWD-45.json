@@ -1,0 +1,57 @@
+{
+  "id": "RWD-45",
+  "title": "The non-integral fixed-point library is not exact mathematics, and the difference is consensus",
+  "domain": "rewards",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "note": "Used by the Praos leader check (see PRA-01, PRA-02, PRA-03) and by the reward calculation. Applies in every era."
+  },
+  "relatedFindings": ["PRA-01", "PRA-02", "PRA-03"],
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/libs/non-integral/reference/golden_tests.txt and golden_tests_result.txt — 100,000 cases, 28 MB, produced by the C reference implementation at libs/non-integral/reference/non_integral_test.cpp",
+    "command": "python3 conformance/generators/extract_non_integral.py ../cardano-ledger/libs/non-integral/reference --count 200 --out conformance/vectors/praos/non-integral-sample.json",
+    "verifiedAt": "2026-09-03",
+    "note": "A 200-case deterministic sample is committed at vectors/praos/non-integral-sample.json so a test need not carry 28 MB. Run the generator against a cardano-ledger checkout to widen the sample, or to run all 100,000. Provenance caveat: the corpus is the output of the C reference implementation. Cardano.Ledger.NonIntegral mirrors that reference, but no Haskell test consumes the corpus, so agreement between the Haskell and the corpus is itself worth asserting rather than assuming."
+  },
+  "corpusFormat": {
+    "input": "one line per case, `x a b`, three integers each scaled by 10^34",
+    "output": "one line per case, `exp'(x)  -ln'(a)  1-(1-f)***b  taylorApprox  CMP  n`, the first four as decimals with 34 fractional digits, CMP in {GT, LT, UNKNOWN}",
+    "activeSlotCoefficient": "f = 1/10, hard-coded by the corpus generator",
+    "significance": "The third output column is the leader-election threshold itself, and CMP is the verdict of the Taylor-bounded comparison the leader check performs."
+  },
+  "cases": [
+    {
+      "name": "corpus-sample-200-cases",
+      "given": { "file": "conformance/vectors/praos/non-integral-sample.json" },
+      "expect": { "everyCase": "exp', ln', the power function and the comparison verdict must match the corpus exactly, digit for digit" },
+      "discriminates": "Broad coverage across the whole input range. Any implementation drifting in the low digits fails somewhere in 200 cases."
+    },
+    {
+      "name": "fixed-point-differs-from-exact-mathematics",
+      "given": {
+        "corpusLine": 0,
+        "x": "31.6062503231783982496461919898042368",
+        "a": "0.5865013193009163321692591692447744"
+      },
+      "expect": {
+        "expX_fixedPoint": "53262323617465.7447904084995145700716043256147105",
+        "expX_exactMathematics": "53262323617465.744790408530728138188513421028255572500239143119254796451064090890",
+        "expX_absoluteDifference": "3.12e-11",
+        "negLnA_fixedPoint": "0.5335803614437092257576190187695274",
+        "negLnA_exactMathematics": "0.53358036144370922575761903607480752893095597052038680691959137309191253692235724",
+        "negLnA_absoluteDifference": "1.73e-26"
+      },
+      "discriminates": "The decisive case, and the reason this vector exists. The fixed-point exp' is wrong by 3.1e-11 against exact mathematics, and ln' by 1.7e-26. An implementation that computes these correctly — with BigDecimal, with an arbitrary-precision library, or with Math.exp on a double — disagrees with the chain. The consensus answer is the fixed-point answer, including its error."
+    },
+    {
+      "name": "comparison-verdict-includes-UNKNOWN",
+      "given": { "field": "the CMP column" },
+      "expect": { "values": ["GT", "LT", "UNKNOWN"] },
+      "discriminates": "The Taylor-bounded comparison is three-valued: it can fail to decide within its error bound. An implementation modelling the leader check as a two-way boolean has nowhere to put UNKNOWN and will silently pick a side. Check how the caller treats it before assuming either."
+    }
+  ],
+  "status": "VERIFIED"
+}
