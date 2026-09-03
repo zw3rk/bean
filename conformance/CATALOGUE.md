@@ -12,10 +12,10 @@ This file is generated. Edit the catalogue under `catalogue/`, then run
 
 | Severity | Count | Meaning |
 |---|---:|---|
-| CONSENSUS-CRITICAL | 424 | Getting this wrong forks the chain or rejects valid blocks. |
-| VALIDITY | 203 | A transaction or block is wrongly accepted or rejected. |
-| INTEROP | 156 | Peers, clients or operator tooling break; the chain does not fork. |
-| COSMETIC | 38 | Observable but harmless divergence. |
+| CONSENSUS-CRITICAL | 420 | Getting this wrong forks the chain or rejects valid blocks. |
+| VALIDITY | 207 | A transaction or block is wrongly accepted or rejected. |
+| INTEROP | 157 | Peers, clients or operator tooling break; the chain does not fork. |
+| COSMETIC | 37 | Observable but harmless divergence. |
 | REFUTED | 6 | Claim disproved by review. Kept so it is not rediscovered as new. |
 | FOLDED | 10 | Merged into another finding. Kept so nothing is renumbered. |
 
@@ -26,11 +26,11 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 
 | Verdict | Count |
 |---|---:|
-| CONFIRMED | 486 |
-| CORRECTED | 125 |
+| CONFIRMED | 495 |
+| CORRECTED | 129 |
 | FOLDED | 10 |
 | NEW | 117 |
-| NOT REVIEWED | 90 |
+| NOT REVIEWED | 77 |
 | REFUTED | 8 |
 | UNVERIFIABLE | 1 |
 
@@ -38,8 +38,8 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 
 | Status | Count |
 |---|---:|
-| GROUND_TRUTH_PENDING | 121 |
-| SPEC_ONLY | 619 |
+| GROUND_TRUTH_PENDING | 125 |
+| SPEC_ONLY | 615 |
 | VERIFIED | 97 |
 
 See `VECTORS.md` for what each status means.
@@ -54,17 +54,17 @@ against the Haskell source. An unreviewed domain still rests on a single pass.
 | `address` | [Addresses, hashes, key encodings](catalogue/07-address-crypto-encodings.md) | 56 | 36 | 100% | 0 |
 | `cbor` | [CBOR serialisation and hashing](catalogue/01-cbor-serialisation.md) | 94 | 40 | 100% | 32 |
 | `chainsel` | [Chain selection, HFC, time](catalogue/10-chain-selection-hfc-time.md) | 67 | 31 | 100% | 1 |
-| `config` | [Node config, genesis, topology](catalogue/14-node-config-genesis.md) | 50 | 12 | 0% | 0 |
+| `config` | [Node config, genesis, topology](catalogue/14-node-config-genesis.md) | 50 | 12 | 4% | 0 |
 | `fees` | [Fees, value arithmetic, deposits](catalogue/02-fees-value-arithmetic.md) | 54 | 37 | 100% | 3 |
 | `governance` | [Conway/Dijkstra governance](catalogue/04-conway-governance.md) | 70 | 43 | 100% | 67 |
 | `hardfork` | [Era translation and hard fork](catalogue/08-era-translation-hardfork.md) | 59 | 33 | 100% | 1 |
-| `mempool` | [Mempool and block forging](catalogue/12-mempool-forging.md) | 34 | 13 | 100% | 1 |
+| `mempool` | [Mempool and block forging](catalogue/12-mempool-forging.md) | 34 | 9 | 100% | 1 |
 | `network` | [Node-to-node/client mini-protocols](catalogue/13-network-mini-protocols.md) | 62 | 6 | 100% | 1 |
 | `praos` | [Praos/TPraos, VRF, nonces, opcerts](catalogue/09-praos-vrf-nonces-opcert.md) | 52 | 33 | 100% | 0 |
 | `rewards` | [Rewards, staking, epoch boundary](catalogue/03-rewards-epoch-boundary.md) | 52 | 37 | 100% | 1 |
 | `scripts` | [Plutus/ledger script integration](catalogue/05-plutus-ledger-integration.md) | 62 | 50 | 100% | 61 |
-| `storage` | [Storage: ChainDB and on-disk formats](catalogue/11-storage-chaindb.md) | 40 | 16 | 0% | 1 |
-| `utxo` | [UTxO, witness and certificate rules](catalogue/06-utxo-witness-rules.md) | 85 | 37 | 100% | 49 |
+| `storage` | [Storage: ChainDB and on-disk formats](catalogue/11-storage-chaindb.md) | 40 | 16 | 27% | 1 |
+| `utxo` | [UTxO, witness and certificate rules](catalogue/06-utxo-witness-rules.md) | 85 | 37 | 100% | 53 |
 
 ## Consensus-critical findings
 
@@ -341,10 +341,6 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 
 | ID | Finding | Applies to | Vector |
 |---|---|---|---|
-| `MEM-08` | Reference-script size limit is per-tx for admission but per-block for mempool capacity, and counts non-distinct occurrences | Conway, Dijkstra | SPEC_ONLY |
-| `MEM-10` | Block-size safety margin — fixedBlockBodyOverhead = 1024 and perTxOverhead = 4 bytes | Shelley through Dijkstra (Shelley-based eras); Byron has ... | SPEC_ONLY |
-| `MEM-11` | No post-hoc block-body size assertion after assembly — the safety margin is the only defence | all Shelley-based eras | SPEC_ONLY |
-| `MEM-12` | MempoolTimeoutConfig — soft/hard/capacity validation-time DoS defence, mainnet defaults 1s / 1.5s / 5s | all eras; introduced as a direct response to real mainnet... | SPEC_ONLY |
 | `MEM-18` | Committed mempool state after a double-buffered sync is guaranteed byte-identical to a naive full-under-lock revalidation | all eras | SPEC_ONLY |
 | `MEM-21` | Mempool order = TicketNo = order of *successful validation*, not submission-arrival order; block body is an exact prefix of that same order | all eras | SPEC_ONLY |
 | `MEM-22` | Forge-time capacity uses the ledger state *being extended*, not the mempool's own cached isCapacity | all eras | SPEC_ONLY |
@@ -507,10 +503,10 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 |---|---|---|---|
 | `STO-02` | Primary index (.primary) file format: 1-byte version + Word32BE offsets, first offset always 0 | all node versions (currentVersionNumber = 1, unchanged si... | SPEC_ONLY |
 | `STO-03` | Secondary index (.secondary) entry byte layout | all node versions | SPEC_ONLY |
-| `STO-04` | EBB occupies RelativeSlot 0; every regular block's relative slot is shifted by +1 within an EBB-capable chunk | all node versions; only chunks that can contain an EBB (i... | SPEC_ONLY |
+| `STO-04` | EBB occupies RelativeSlot 0; every regular block's relative slot is shifted by +1 within an EBB-capable chunk | all node versions; the +1 shift applies to every chunk of... | SPEC_ONLY |
 | `STO-07` | ValidateMostRecentChunk does not check hash continuity across chunk boundaries | all node versions; ValidateMostRecentChunk is the default... | SPEC_ONLY |
 | `STO-09` | Chunk validation truncates the file at the first corrupt block or broken previous-hash link | all node versions | SPEC_ONLY |
-| `STO-11` | ChunkSize is hard-wired to the Byron epoch size (21,600 slots) for the whole chain, independent of era epoch length — the "chunks are epochs" legacy behaviour | all node versions running the Cardano HFC block (mainnet ... | SPEC_ONLY |
+| `STO-11` | ChunkSize is the Byron epoch size 10·k read from the network's Byron genesis, frozen for the whole chain independent of later eras' epoch length | all node versions running the Cardano HFC block. The valu... | SPEC_ONLY |
 | `STO-12` | Only one EBB is permitted per chunk and it must be the first entry in the secondary index file | all node versions | SPEC_ONLY |
 | `STO-16` | VolatileDB blob files have no per-block framing/header record at all — pure concatenated block CBOR | all node versions | SPEC_ONLY |
 | `STO-17` | VolatileDB garbage collection deletes whole files, gated by the *maximum* slot in the file, never a per-block decision | all node versions | SPEC_ONLY |
@@ -794,10 +790,6 @@ is rediscovered as new.
 | `HFK-50` | CONSENSUS-CRITICAL | Block-level reference-script size is measured against the block-start UTxO up to PV10 and against a UTxO that grows with each transaction from PV11 | SPEC_ONLY |
 | `HFK-53` | CONSENSUS-CRITICAL | Plutus script semantics are keyed on the live major protocol version, not on the era — builtin availability changes at 9, 10 and 11 inside Conway | SPEC_ONLY |
 | `HFK-54` | CONSENSUS-CRITICAL | Ten CBOR decoders change shape at "PV9" and twenty at "PV12" — and none of them is named by a hardfork* predicate | SPEC_ONLY |
-| `MEM-08` | CONSENSUS-CRITICAL | Reference-script size limit is per-tx for admission but per-block for mempool capacity, and counts non-distinct occurrences | SPEC_ONLY |
-| `MEM-10` | CONSENSUS-CRITICAL | Block-size safety margin — fixedBlockBodyOverhead = 1024 and perTxOverhead = 4 bytes | SPEC_ONLY |
-| `MEM-11` | CONSENSUS-CRITICAL | No post-hoc block-body size assertion after assembly — the safety margin is the only defence | SPEC_ONLY |
-| `MEM-12` | CONSENSUS-CRITICAL | MempoolTimeoutConfig — soft/hard/capacity validation-time DoS defence, mainnet defaults 1s / 1.5s / 5s | SPEC_ONLY |
 | `MEM-18` | CONSENSUS-CRITICAL | Committed mempool state after a double-buffered sync is guaranteed byte-identical to a naive full-under-lock revalidation | SPEC_ONLY |
 | `MEM-21` | CONSENSUS-CRITICAL | Mempool order = TicketNo = order of *successful validation*, not submission-arrival order; block body is an exact prefix of that same order | SPEC_ONLY |
 | `MEM-22` | CONSENSUS-CRITICAL | Forge-time capacity uses the ledger state *being extended*, not the mempool's own cached isCapacity | SPEC_ONLY |
@@ -969,7 +961,7 @@ is rediscovered as new.
 | `STO-04` | CONSENSUS-CRITICAL | EBB occupies RelativeSlot 0; every regular block's relative slot is shifted by +1 within an EBB-capable chunk | SPEC_ONLY |
 | `STO-07` | CONSENSUS-CRITICAL | ValidateMostRecentChunk does not check hash continuity across chunk boundaries | SPEC_ONLY |
 | `STO-09` | CONSENSUS-CRITICAL | Chunk validation truncates the file at the first corrupt block or broken previous-hash link | SPEC_ONLY |
-| `STO-11` | CONSENSUS-CRITICAL | ChunkSize is hard-wired to the Byron epoch size (21,600 slots) for the whole chain, independent of era epoch length — the "chunks are epochs" legacy behaviour | SPEC_ONLY |
+| `STO-11` | CONSENSUS-CRITICAL | ChunkSize is the Byron epoch size 10·k read from the network's Byron genesis, frozen for the whole chain independent of later eras' epoch length | SPEC_ONLY |
 | `STO-12` | CONSENSUS-CRITICAL | Only one EBB is permitted per chunk and it must be the first entry in the secondary index file | SPEC_ONLY |
 | `STO-16` | CONSENSUS-CRITICAL | VolatileDB blob files have no per-block framing/header record at all — pure concatenated block CBOR | SPEC_ONLY |
 | `STO-17` | CONSENSUS-CRITICAL | VolatileDB garbage collection deletes whole files, gated by the *maximum* slot in the file, never a per-block decision | SPEC_ONLY |
@@ -1053,6 +1045,7 @@ is rediscovered as new.
 | `CBOR-90` | VALIDITY | Reference scripts are decoded at the CURRENT decoder version, inline datums at eraProtVerLow | SPEC_ONLY |
 | `CBOR-91` | VALIDITY | MaxPledgeLeverage uses the null optional convention, not the array convention | SPEC_ONLY |
 | `CBOR-92` | VALIDITY | Chunks inside an indefinite-length metadatum bytestring or text must themselves be DEFINITE | SPEC_ONLY |
+| `CFG-01` | VALIDITY | Protocol defaults to Cardano when omitted, and any other value is a hard parse failure before any genesis key is read | SPEC_ONLY |
 | `CFG-02` | VALIDITY | ByronGenesisFile/ShelleyGenesisFile alias to legacy GenesisFile, mutually exclusive (covers what would have been CFG-03) | SPEC_ONLY |
 | `CFG-04` | VALIDITY | AlonzoGenesisFile/ConwayGenesisFile/DijkstraGenesisFile are strictly required — no GenesisFile fallback | SPEC_ONLY |
 | `CFG-09` | VALIDITY | ConwayGenesisFile is *actually* required — the "optional Conway genesis" code path is dead | SPEC_ONLY |
@@ -1120,6 +1113,9 @@ is rediscovered as new.
 | `MEM-04` | VALIDITY | Mempool re-sync is triggered only by a tip *point* change, never by a bare slot tick | SPEC_ONLY |
 | `MEM-05` | VALIDITY | Mempool capacity defaults to 2× the ledger's block capacity; override is reinterpreted as a block-count multiplier | SPEC_ONLY |
 | `MEM-07` | VALIDITY | TxMeasure is a Phase1/Phase2 pair with per-era dimension counts, not a single opaque "size" | SPEC_ONLY |
+| `MEM-08` | VALIDITY | Reference-script size limit is per-tx for admission but per-block for mempool capacity, and counts non-distinct occurrences | SPEC_ONLY |
+| `MEM-10` | VALIDITY | Block-size safety margin — fixedBlockBodyOverhead = 1024 and perTxOverhead = 4 bytes | SPEC_ONLY |
+| `MEM-11` | VALIDITY | No post-hoc block-body size assertion after assembly — the safety margin is the only defence | SPEC_ONLY |
 | `MEM-17` | VALIDITY | A sync is retried (never merged) if the tip moves again or a tx is force-removed while it was working off-lock | SPEC_ONLY |
 | `MEM-20` | VALIDITY | Add-fairness is a two-tier FIFO: local clients get weight 1/(M+1), all remote peers *combined* also get 1/(M+1) | SPEC_ONLY |
 | `MEM-25` | VALIDITY | TxId is computed once at GenTx/Validated construction time and cached, never recomputed on the hot path | SPEC_ONLY |
@@ -1207,9 +1203,9 @@ is rediscovered as new.
 | `UTX-47` | VALIDITY | Shelley genesis delegation checks the delegate and VRF hashes against current and future delegations, excluding the same genesis key | SPEC_ONLY |
 | `UTX-49` | VALIDITY | Ptr construction truncates the slot to Word32, and the *lenient* decoder clamps out-of-range pointers to (0,0,0) | SPEC_ONLY |
 | `UTX-57` | VALIDITY | Dijkstra — other confirmed rule changes relative to Conway | SPEC_ONLY |
-| `UTX-65` | VALIDITY | The three address-decoding regimes key on the CBOR decoder version, not the live protocol version | SPEC_ONLY |
-| `UTX-69` | VALIDITY | From Conway on, a duplicate certificate makes the transaction undecodable — it is not a rule failure | SPEC_ONLY |
-| `UTX-70` | VALIDITY | InvalidMetadata checks only the Plutus scripts in the auxiliary data — native scripts pass unconditionally | SPEC_ONLY |
+| `UTX-65` | VALIDITY | The three address-decoding regimes key on the CBOR decoder version, not the live protocol version | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-65.json) |
+| `UTX-69` | VALIDITY | From Conway on, a duplicate certificate makes the transaction undecodable — it is not a rule failure | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-69.json) |
+| `UTX-70` | VALIDITY | InvalidMetadata checks only the Plutus scripts in the auxiliary data — native scripts pass unconditionally | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-70.json) |
 | `UTX-71` | VALIDITY | OutputBootAddrAttrsTooBig has no test in the entire repository | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-71.json) |
 | `UTX-73` | VALIDITY | TooManyCollateralInputs has no test | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-73.json) |
 | `UTX-75` | VALIDITY | CollateralContainsNonADA has no test, and its reported value is chosen three ways | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-75.json) |
@@ -1277,6 +1273,7 @@ is rediscovered as new.
 | `HFK-56` | INTEROP | A transaction that was already validated is fully re-validated after a major protocol-version bump, and only then | SPEC_ONLY |
 | `HFK-59` | INTEROP | The script-integrity-hash mismatch changes its failure constructor at PV11 | SPEC_ONLY |
 | `MEM-09` | INTEROP | Wire size (txWireSize) and in-block/mempool-capacity size (txMeasurePhase1) are two different formulas | SPEC_ONLY |
+| `MEM-12` | INTEROP | MempoolTimeoutConfig — soft/hard/capacity validation-time DoS defence, mainnet defaults 1s / 1.5s / 5s | SPEC_ONLY |
 | `MEM-13` | INTEROP | Soft-timeout rejection is only representable as a ledger error in ConwayEra — every other era (including DijkstraEra) has no way to encode it | SPEC_ONLY |
 | `MEM-14` | INTEROP | Hard-timeout with no representable soft-error kills the local client's connection via an exception, not a clean SubmitFail | SPEC_ONLY |
 | `MEM-23` | INTEROP | No explicit tx-id dedup gate on addTx/local submission — a resubmitted duplicate is rejected via a generic ledger double-spend error, not a distinct "already known" error | SPEC_ONLY |
@@ -1380,7 +1377,6 @@ is rediscovered as new.
 | `CBOR-50` | COSMETIC | decodeVector chunks allocation to avoid a length-driven DoS | SPEC_ONLY |
 | `CBOR-57` | COSMETIC | UTCTime is a 3-element [year, dayOfYear, picoseconds] record | SPEC_ONLY |
 | `CBOR-68` | COSMETIC | Aux-data key 1 (native scripts) APPENDS instead of replacing | SPEC_ONLY |
-| `CFG-01` | COSMETIC | Protocol field defaults to Cardano (the only supported value) when omitted | SPEC_ONLY |
 | `CFG-18` | COSMETIC | MaxKnownMajorProtocolVersion and MinNodeVersion are present in every shipped config file but are completely unparsed and have zero effect | SPEC_ONLY |
 | `CFG-19` | COSMETIC | EnableP2P is dead — P2P is the only networking mode; the key is unreferenced except inside an error-message string | SPEC_ONLY |
 | `CFG-20` | COSMETIC | ForkPolicy is a deprecated alias for ResponderCoreAffinityPolicy | SPEC_ONLY |
@@ -1412,7 +1408,7 @@ is rediscovered as new.
 | `STO-40` | COSMETIC | Storage-layer Tip/Point/WithOrigin are mostly *not* on-disk-serialized structures — only one legacy CBOR encoding of WithOrigin (RealPoint blk) exists within Storage/**, in the old ledger-snapshot format | SPEC_ONLY |
 | `UTX-03` | COSMETIC | Multiple transitionRules are a disjunction; a success discards all other rules' failures | SPEC_ONLY |
 | `UTX-59` | COSMETIC | The UTXO rule's assertions are compiled out by default and must not be treated as validation | SPEC_ONLY |
-| `UTX-63` | COSMETIC | whenFailureFree is also used outside UTXOS — the Conway/Dijkstra MEMPOOL rule uses it | SPEC_ONLY |
+| `UTX-63` | COSMETIC | whenFailureFree is also used outside UTXOS — the Conway/Dijkstra MEMPOOL rule uses it | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-63.json) |
 | `UTX-67` | COSMETIC | Dijkstra's eraMaxLanguage is PlutusV3 even though DijkstraPlutusV4 exists | SPEC_ONLY |
 | `ADR-38` | REFUTED | REFUTED — the KES period bound does NOT rest on a stripped Haskell assert; consensus and the ledger bound the evolution index t to [0, maxKESEvolutions) in the OCERT rule before verifyKES is ever called | SPEC_ONLY |
 | `CBOR-45` | REFUTED | REFUTED — decodeAnnSet does NOT decode witness-set scripts; it has no wire-type users at all | SPEC_ONLY |

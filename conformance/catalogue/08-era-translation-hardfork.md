@@ -224,8 +224,14 @@ Real mainnet genesis files used for concrete test vectors live at
   ```
 - **Consequence if wrong**: If a reimplementer instead populates `nesBprev`/`nesBcur` with anything non-empty, the
   very first Shelley `POOLREAP`/reward computation will attribute rewards to the wrong (or nonexistent) pools.
-- **Test vector**: First Shelley epoch's reward calculation must show `blocksMade` maps as empty for the epoch
-  immediately following the boundary.
+- **Test vector**: "`blocksMade` is empty" does not discriminate — a naive implementation starts empty too. Assert
+  the *whole* record that `translateToShelleyLedgerStateFromUtxo` constructs
+  (`ByronTranslation.hs:103-181`), which pins every field that is *not* derived from the Byron UTxO:
+  `nesBprev = nesBcur = BlocksMade Map.empty`, `nesRu = SNothing`, `nesPd = def`, `esSnapshots = emptySnapShots`,
+  `esNonMyopic = def`, `utxosDeposited = utxosFees = Coin 0`, `utxosGovState = emptyGovState`,
+  `utxosInstantStake = mempty`, `utxosDonation = mempty`, `dsAccounts = def`, `dsFutureGenDelegs = Map.empty`,
+  `dsIRewards = def`, and `prevPParams == curPParams == sgProtocolParams` (HFK-05). Only `utxosUtxo`,
+  `casReserves`, `dsGenDelegs` and `stashedAVVMAddresses` carry information in from elsewhere.
 - **Existing golden data**: NONE specific; inferable from `cardano-ledger/eras/shelley/test-suite/src/Test/Cardano/Ledger/Shelley/ByronTranslation.hs`.
 
 ### HFK-07: The Shelley reserves pot at the boundary is `maxLovelaceSupply − sum(translated UTxO)`, and the treasury starts at exactly 0
@@ -585,9 +591,15 @@ Real mainnet genesis files used for concrete test vectors live at
   (`instance (EraPParams era, AtMostEra "Babbage" era) => STS (PPUP era)`).
 - **Consequence if wrong**: A reimplementation trying to keep genesis-delegate PPUP voting active in Conway would
   never converge with the real network's governance-driven parameter changes.
-- **Test vector**: Any Conway-era block containing genesis-delegate PPUP-style update certificates should be
-  structurally impossible to construct (the transaction body shape has no field for it); any Conway `PParams`
-  change must instead show up via an enacted `ParameterChange` governance action.
+- **Test vector**: "Structurally impossible" is not checkable, so check the bytes. Babbage encodes the `update`
+  field at transaction-body **map key 6**
+  (`cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/TxBody.hs:523`,
+  `encodeKeyedStrictMaybe 6 btbrUpdate`), and the Conway `TxBody` field list
+  (`cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxBody.hs:26-48`) has no update field at all — key 6
+  is unused there. Vector: take a Babbage transaction body containing key 6, feed those bytes to the Conway
+  `TxBody` decoder, and assert it is **rejected**; then assert that no Conway `TxBody` value can be constructed
+  that re-encodes to include key 6. Separately, any Conway `PParams` change must show up via an enacted
+  `ParameterChange` governance action.
 - **Existing golden data**: NONE dedicated; Conway's Imp-spec test suite exercises `GOV`/`ENACT` exhaustively
   instead (`eras/conway/impl/testlib`).
 
@@ -1827,7 +1839,8 @@ Real mainnet genesis files used for concrete test vectors live at
 - **Naive-implementation trap**: (a) Implementing only the `k`-blocks path and treating the "2k slots" comment as
   a loose restatement of it. They are two different acceptance conditions in an OR, over two different quantities
   (slots vs block count), decided in two different repositories; an implementation with only the block path reports
-  the transition *later* than the reference on a chain that is slot-sparse but block-poor. (b) Conflating either of
+  the transition *later* than the reference whenever 2k slots elapse before k blocks are produced, which is the
+  normal case on a chain with empty slots. (b) Conflating either of
   them with the ledger-level `4k`-slot *confirmation* check (HFK-19, which governs when the Byron ledger flips
   `adoptedProtocolVersion`). Three thresholds — `k` blocks, `2k` slots, `4k` slots — gate three different
   decisions.
@@ -1838,6 +1851,33 @@ Real mainnet genesis files used for concrete test vectors live at
   actually happen. Instead, in 'singleEraTransition' we will report the
   'EpochNo' of the transition as soon as it's @2k@ (not @4k@!) deep: in other
   words, as soon as it is stable; at this point, the HFC will do the rest.
+  ```
+  the two-path branch itself at `:179-193`
+  ```haskell
+  isTransitionToShelley update = do
+    guard $ CC.Update.pvMajor version == shelleyMajorVersion
+    case Byron.Inspect.protocolUpdateState update of
+      Byron.Inspect.UpdateCandidate _becameCandidateSlotNo adoptedIn -> do
+        becameCandidateBlockNo <- Map.lookup version transitionInfo
+        guard $ isReallyStable becameCandidateBlockNo
+        return adoptedIn
+      Byron.Inspect.UpdateStableCandidate adoptedIn ->
+        -- If the Byron ledger thinks it's stable, it's _definitely_ stable
+        return adoptedIn
+      _otherwise ->
+        -- The proposal isn't yet a candidate, never mind a stable one
+        mzero
+  ```
+  the ledger-side classification at
+  `ouroboros-consensus/ouroboros-consensus-cardano/src/byron/Ouroboros/Consensus/Byron/Ledger/Inspect.hs:119,124-133,205-207`
+  ```haskell
+  stableAfter = CC.unSlotCount $ CC.kSlotSecurityParam k
+  ...
+  isStable slotNo = depth >= stableAfter
+  ...
+          if not (isStable slot)
+            then UpdateCandidate slot (cpuEpoch slot)
+            else UpdateStableCandidate (cpuEpoch slot)
   ```
   `:212-227`
   ```haskell
