@@ -5,44 +5,90 @@
   "severity": "CONSENSUS-CRITICAL",
   "kind": "arithmetic",
   "appliesTo": {
-    "eras": ["babbage", "conway", "dijkstra"],
-    "protocolVersions": [7, 8, 9, 10, 11]
+    "eras": [
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
   },
   "formula": {
     "minCoin": "(160 + sizedSize(txOut)) * coinsPerUTxOByte",
-    "sizedSize": "the CBOR-encoded byte length of the ENTIRE TxOut — address, value, datum or inline datum, and reference script — not a word count of the value alone",
+    "sizedSize": "the CBOR-encoded byte length of the ENTIRE TxOut \u2014 address, value, datum or inline datum, and reference script. For a decoded output this is the ON-WIRE byte span recorded by decodeSized (Sized.hs:64-68), NOT a re-serialisation, so two encodings of the same logical output are priced differently.",
     "constantOverhead": "160, documented as 20 words * 8 bytes, approximating the TxIn and Map-entry memory cost"
   },
   "groundTruth": {
     "method": "computed-locally",
     "command": "python3 -c \"print((160+67)*4310, (160+39)*4310)\"",
     "verifiedAt": "2026-09-03",
-    "note": "CORRECTION TO THE SOURCE. The comment at cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/TxOut.hs:684-691 states the 67-byte case yields 978597 lovelace. That is arithmetically impossible: 978597 / 4310 = 227.0527, so no integer byte count produces it, and the formula gives (160+67)*4310 = 978370. The same comment's own premise — an output holding 978370 lovelace — is the fixed point of the formula and confirms 978370. The 857690 figure in that comment is correct. Do not implement 978597."
+    "note": "CORRECTION TO THE SOURCE. The comment at cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/TxOut.hs:684-691 states the 67-byte case yields 978597 lovelace. That is arithmetically impossible: 978597/4310 = 227.0527, so no integer byte count produces it, and the formula gives (160+67)*4310 = 978370. The comment's own premise \u2014 an output holding 978370 \u2014 is the formula's fixed point and confirms it. SECOND CORRECTION, from the fees review: the byte counts 67 and 39 hold only for the MAP form of TxOut. The ledger's encoder emits the legacy ARRAY form for outputs with no inline datum and no reference script (Babbage/TxOut.hs:505-510), which is 2 bytes shorter, giving 65 and 37 bytes and therefore 969750 and 849070. Both pairs are kept below because a conformant implementation must price whichever form it actually received."
   },
   "cases": [
     {
-      "name": "simple-ada-only-output-with-staking-and-payment-credentials",
-      "given": { "coinsPerUTxOByte": 4310, "serialisedTxOutBytes": 67 },
-      "expect": { "minCoin": 978370 },
-      "discriminates": "Catches an implementation that copied 978597 from the source comment, and one that carried the Alonzo word-count-of-the-value formula forward instead of measuring the whole output in bytes."
+      "name": "array-form-output-what-the-encoder-actually-emits",
+      "given": {
+        "coinsPerUTxOByte": 4310,
+        "serialisedTxOutBytes": 65,
+        "shape": "legacy array form \u2014 emitted whenever there is no inline datum and no reference script"
+      },
+      "expect": {
+        "minCoin": 969750
+      },
+      "discriminates": "This is the case real transactions hit. An implementation that always measures the map form charges 978370 for the same output \u2014 8620 lovelace too much \u2014 and rejects outputs the ledger accepts."
+    },
+    {
+      "name": "map-form-output",
+      "given": {
+        "coinsPerUTxOByte": 4310,
+        "serialisedTxOutBytes": 67,
+        "shape": "map form"
+      },
+      "expect": {
+        "minCoin": 978370
+      },
+      "discriminates": "Paired with the case above to pin that the price follows the encoding actually used, not the logical content. Also catches an implementation that copied 978597 from the source comment."
     },
     {
       "name": "absolute-minimum-output-no-staking-address",
-      "given": { "coinsPerUTxOByte": 4310, "serialisedTxOutBytes": 39 },
-      "expect": { "minCoin": 857690 },
-      "discriminates": "Pins the constant overhead: with overhead 0 the answer would be 168090, with overhead 27 words (216 bytes) it would be 1098810."
+      "given": {
+        "coinsPerUTxOByte": 4310,
+        "arrayFormBytes": 37,
+        "mapFormBytes": 39
+      },
+      "expect": {
+        "arrayForm": 849070,
+        "mapForm": 857690
+      },
+      "discriminates": "Pins the constant overhead. With overhead 0 the map-form answer would be 168090; with 27 words (216 bytes) it would be 1099050. Only 160 gives 857690."
+    },
+    {
+      "name": "the-price-follows-the-received-bytes-not-a-re-encoding",
+      "given": {
+        "note": "Take one output and encode it two ways that are both valid CBOR for the same logical value \u2014 for instance a definite-length head versus a longer head for the same length. decodeSized records the span actually read."
+      },
+      "expect": {
+        "relation": "minCoin(longerEncoding) > minCoin(shorterEncoding)"
+      },
+      "discriminates": "An implementation that re-serialises a parsed output before measuring prices both identically, and so accepts an output the ledger rejects, or rejects one it accepts."
     },
     {
       "name": "inline-datum-raises-the-minimum",
       "given": {
         "coinsPerUTxOByte": 4310,
-        "serialisedTxOutBytes": "measured; must include the inline datum and any reference script",
-        "note": "Construct one output with a datum hash and one with the equivalent inline datum. The inline-datum output is larger and must require strictly more ada."
+        "note": "Construct one output with a datum hash and one with the equivalent inline datum. The inline-datum output is larger, and is also forced into the map form."
       },
-      "expect": { "relation": "minCoin(inlineDatum) > minCoin(datumHash)" },
-      "discriminates": "An implementation that measures only the address and value — as Alonzo did — reports the same minimum for both, which is the most likely porting error in this rule."
+      "expect": {
+        "relation": "minCoin(inlineDatum) > minCoin(datumHash)"
+      },
+      "discriminates": "An implementation that measures only the address and value \u2014 as Alonzo did \u2014 reports the same minimum for both. This is the most likely porting error in this rule."
     }
   ],
   "status": "GROUND_TRUTH_PENDING",
-  "statusNote": "The two byte counts (67, 39) come from the source comment, not from a measurement. The arithmetic over them is verified. Re-derive the byte counts by serialising real TxOuts before promoting to VERIFIED, and give the inline-datum case concrete numbers at the same time."
+  "statusNote": "The arithmetic over every stated byte count is verified exactly. The byte counts themselves come from the source comment and from the fees review's reading of the encoder, not from a measurement. Serialise real TxOuts in both shapes, confirm 65/67 and 37/39, and give the last two cases concrete numbers before promoting to VERIFIED."
 }

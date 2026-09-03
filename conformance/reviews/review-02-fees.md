@@ -226,8 +226,8 @@ hold only for an encoding shape the reference encoder does not emit.
 
 ### FEE-18 — CORRECTED
 - **Catalogue claim**: "it requires an explicit signed transaction from anyone (nothing in this code checks *who* submits `UnRegDRep`, only that the refund amount matches)".
-- **Actual truth**: GOVCERT does not check the signer, but UTXOW does: `getScriptWitnessConwayTxCert` / `getVKeyWitnessConwayTxCert` require a witness for the DRep credential of `ConwayUnRegDRep` (`eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs:823-825` and the vkey counterpart from `:827`). "Anyone" cannot deregister a DRep.
-- **Replacement text**: "The GOVCERT rule checks only the refund amount; the DRep credential must witness the transaction (UTXOW, `Conway/TxCert.hs:808-835`)."
+- **Actual truth**: GOVCERT does not check the signer, but UTXOW does: `getScriptWitnessConwayTxCert` / `getVKeyWitnessConwayTxCert` require a witness for the DRep credential of `ConwayUnRegDRep` (`eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs:828` script hash, `:848` key hash). "Anyone" cannot deregister a DRep.
+- **Replacement text**: "The GOVCERT rule checks only the refund amount; the DRep credential must witness the transaction (UTXOW via `getScriptWitnessConwayTxCert`/`getVKeyWitnessConwayTxCert`, `Conway/TxCert.hs:828, 848`)."
 - Golden: `eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovCertSpec.hs:97-119` ("invalid refund provided with DRep deregistration cert").
 
 ### FEE-24 — CORRECTED (scope)
@@ -258,7 +258,7 @@ None outright. Sub-claims refuted and folded into Corrections: FEE-11/FEE-13 (`v
 produces zeros — it does not, `Mary/Value.hs:845-869`); FEE-44 (two-key vector result is
 construction-dependent, and `True` for `Map.fromList`); FEE-40 (protocol-version affects
 component encoding — it does not, MemoBytes); FEE-18 ("from anyone" — DRep witness required,
-`Conway/TxCert.hs:823-825`); FEE-24 ("all collateral validation" — inputs must still resolve
+`Conway/TxCert.hs:828, 848`); FEE-24 ("all collateral validation" — inputs must still resolve
 and the return output is still checked, `Babbage/Rules/Utxo.hs:390, 399-404`); FEE-03's
 `vectors/fees/FEE-03.json` discriminator text "1098810" (should be 1,099,050).
 

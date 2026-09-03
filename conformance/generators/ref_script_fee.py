@@ -37,6 +37,26 @@ def tier_ref_script_fee(
     return math.floor(acc + Fraction(remaining) * price)
 
 
+def _floor_per_tier(
+    multiplier: Fraction, size_increment: int, base_fee: Fraction, size: int
+) -> int:
+    """The wrong implementation, kept so the discriminating case stays honest.
+
+    Flooring each tier before accumulating is the natural mistake. With the
+    ledger's own golden parameters it gives identical answers, because every
+    tier contribution there is a whole number — which is exactly why the golden
+    alone is not enough to catch it.
+    """
+    total = 0
+    price = Fraction(base_fee)
+    remaining = size
+    while remaining >= size_increment:
+        total += math.floor(Fraction(size_increment) * price)
+        price *= multiplier
+        remaining -= size_increment
+    return total + math.floor(Fraction(remaining) * price)
+
+
 def main() -> int:
     step = 25600
     golden = [0, 384000, 960000, 1824000, 3120000, 5064000, 7980000, 12354000, 18915000]
@@ -54,10 +74,14 @@ def main() -> int:
         print(f"  size {size:>6} -> {tier_ref_script_fee(Fraction(6, 5), 25600, Fraction(15), size)}")
 
     print()
-    print("floor applies once at the end:")
-    value = tier_ref_script_fee(Fraction(1), 10, Fraction(1, 3), 25)
-    print(f"  multiplier 1, stride 10, base 1/3, size 25 -> {value} (exact 25/3)")
-    return 0 if ok else 1
+    print("floor applies once at the end, not per tier:")
+    once = tier_ref_script_fee(Fraction(6, 5), 25600, Fraction(15), 153600)
+    per_tier = _floor_per_tier(Fraction(6, 5), 25600, Fraction(15), 153600)
+    print(f"  multiplier 6/5, stride 25600, base 15, size 153600 -> {once}")
+    print(f"  the same, flooring each tier instead          -> {per_tier}")
+    rounding_ok = once == 3813089 and per_tier == 3813088
+    print(f"  discriminator holds: {rounding_ok}")
+    return 0 if (ok and rounding_ok) else 1
 
 
 if __name__ == "__main__":

@@ -5,8 +5,15 @@
   "severity": "CONSENSUS-CRITICAL",
   "kind": "arithmetic",
   "appliesTo": {
-    "eras": ["conway", "dijkstra"],
-    "protocolVersions": [9, 10, 11]
+    "eras": [
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      9,
+      10,
+      11
+    ]
   },
   "formula": {
     "description": "The per-byte price is constant within a tier of sizeIncrement bytes, and is multiplied by the growth factor at every tier boundary.",
@@ -27,40 +34,94 @@
   },
   "groundTruth": {
     "method": "haskell-golden",
-    "source": "cardano-ledger/eras/conway/impl/test/Main.hs:60-63 — the `tierRefScriptFee` example, exact expected Coin values",
+    "source": "cardano-ledger/eras/conway/impl/test/Main.hs:60-63 \u2014 the `tierRefScriptFee` example, exact expected Coin values",
     "command": "python3 conformance/generators/ref_script_fee.py",
     "verifiedAt": "2026-09-03",
-    "note": "The generator reproduces all nine golden values exactly. The boundary and rounding cases below are derived with the same verified model."
+    "note": "The generator reproduces all nine golden values exactly. The boundary and rounding cases are derived with the same verified model. The per-tier-flooring discriminator was supplied by the fees review after it observed that the 3/2 golden cannot detect that error."
   },
   "cases": [
     {
       "name": "golden-multiplier-1.5-stride-25600-base-15",
-      "given": { "multiplier": "3/2", "sizeIncrement": 25600, "baseFee": "15", "sizes": [0, 25600, 51200, 76800, 102400, 128000, 153600, 179200, 204800] },
-      "expect": { "fees": [0, 384000, 960000, 1824000, 3120000, 5064000, 7980000, 12354000, 18915000] },
-      "discriminates": "Copied from the Haskell test. An implementation that applies the multiplier before the first tier rather than after it, or that treats the growth as continuous rather than stepped, diverges from the second entry onward."
+      "given": {
+        "multiplier": "3/2",
+        "sizeIncrement": 25600,
+        "baseFee": "15",
+        "sizes": [
+          0,
+          25600,
+          51200,
+          76800,
+          102400,
+          128000,
+          153600,
+          179200,
+          204800
+        ]
+      },
+      "expect": {
+        "fees": [
+          0,
+          384000,
+          960000,
+          1824000,
+          3120000,
+          5064000,
+          7980000,
+          12354000,
+          18915000
+        ]
+      },
+      "discriminates": "Copied from the Haskell test, and it pins the tier structure: an implementation that applies the multiplier before the first tier rather than after it, or that treats the growth as continuous rather than stepped, diverges from the second entry onward. Note what it does NOT catch \u2014 with multiplier 3/2 and base 15 every tier contribution is a whole number, so flooring per tier gives identical results. The rounding case below exists because of that."
     },
     {
       "name": "tier-boundary-one-byte",
-      "given": { "multiplier": "6/5", "sizeIncrement": 25600, "baseFee": "15" },
-      "expect": { "25599": 383985, "25600": 384000, "25601": 384018 },
-      "discriminates": "The sharpest case in this vector. Going from 25600 to 25601 bytes costs 18, not 15, because the byte at offset sizeIncrement is priced at the NEXT tier. An off-by-one in the loop condition — `n > sizeIncrement` instead of `n >= sizeIncrement` — gives 384015 here and passes every non-boundary case."
+      "given": {
+        "multiplier": "6/5",
+        "sizeIncrement": 25600,
+        "baseFee": "15"
+      },
+      "expect": {
+        "25599": 383985,
+        "25600": 384000,
+        "25601": 384018
+      },
+      "discriminates": "The sharpest case in this vector. Going from 25600 to 25601 bytes costs 18, not 15, because the byte at offset sizeIncrement is priced at the NEXT tier. An off-by-one in the loop condition \u2014 `n > sizeIncrement` instead of `n >= sizeIncrement` \u2014 gives 384015 here and passes every non-boundary case."
     },
     {
       "name": "floor-applies-once-at-the-end",
-      "given": { "multiplier": "1", "sizeIncrement": 10, "baseFee": "1/3", "size": 25 },
-      "expect": { "fee": 8, "exactValue": "25/3" },
-      "discriminates": "An implementation that floors per tier yields 3 + 3 + 1 = 7; one that uses a double accumulator can land on either side of the boundary for larger inputs. Only exact rational arithmetic with a single final floor gives 8."
+      "given": {
+        "multiplier": "6/5",
+        "sizeIncrement": 25600,
+        "baseFee": "15",
+        "size": 153600
+      },
+      "expect": {
+        "fee": 3813089,
+        "ifFlooredPerTier": 3813088
+      },
+      "discriminates": "A realistic-parameter case that separates the two rounding strategies by exactly one lovelace. With a growth factor of 6/5 the tier contributions stop being whole numbers, so an implementation that floors each tier before accumulating loses the fractions and under-charges. Only exact rational accumulation with a single final floor gives 3813089. A double accumulator can land on either side."
     },
     {
       "name": "multiplier-one-is-linear",
-      "given": { "multiplier": "1", "sizeIncrement": "any positive value", "baseFee": "b", "size": "n" },
-      "expect": { "fee": "floor(n * b), independent of sizeIncrement" },
+      "given": {
+        "multiplier": "1",
+        "sizeIncrement": "any positive value",
+        "baseFee": "b",
+        "size": "n"
+      },
+      "expect": {
+        "fee": "floor(n * b), independent of sizeIncrement"
+      },
       "discriminates": "Property asserted by the Haskell test at cardano-ledger/eras/conway/impl/test/Main.hs:57-59. Catches an implementation that adds a spurious per-tier term."
     },
     {
       "name": "non-positive-parameters-are-an-error",
-      "given": { "multiplier": "0 or negative, or sizeIncrement <= 0" },
-      "expect": { "error": "Size increment and multiplier must be positive" },
+      "given": {
+        "multiplier": "0 or negative, or sizeIncrement <= 0"
+      },
+      "expect": {
+        "error": "Size increment and multiplier must be positive"
+      },
       "discriminates": "The Haskell raises rather than returning zero or looping forever. A guard that returns 0 silently under-charges; one that omits the guard loops forever on sizeIncrement = 0."
     }
   ],
