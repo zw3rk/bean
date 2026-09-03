@@ -27,6 +27,7 @@ import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.relay.DiffusionTimeouts;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -113,15 +114,22 @@ public final class LeiosEbFollower {
   /**
    * How many sources an in-window rung races by default.
    *
-   * <p><b>Why 4.</b> Three rungs sit inside {@link LeiosClosurePuller#IN_WINDOW_HORIZON_MILLIS}
-   * and the magic-164 producer configures twelve sources, so a 4-wide wave that rotates by rung
-   * asks every configured source exactly once inside the vote window — 12 dials where the rotating
-   * ladder managed 3 — with no source dialled twice. The resource ceiling is the racer's own
-   * one-dial-per-source rule, so the ladder can never hold more than the configured source count
-   * in throwaway connections however many EB ladders overlap; 4 keeps the steady state well under
-   * that and in the same order as the standing peer count this node already carries.
+   * <p><b>Why 8.</b> Fetch success is monotone in time (measured magic-164: 0.3-12.8% SERVED at
+   * announce+0..1 s rising to 76-91% at +2..4 s), because a peer that has not yet received the
+   * announced EB answers with a body we reject as {@link ClosureFetchOutcome#EB_MISMATCH} rather
+   * than with nothing. Earliness is therefore not fatal, it is merely improbable per peer — so the
+   * counter to it is BREADTH at the earliest rung, not a later first dial, which the vote window
+   * ({@code announce+3}) leaves no room for. Eight doubles the peers asked at announce+0, where the
+   * per-peer odds are worst.
+   *
+   * <p>With the thirteen sources the magic-164 producer configures this exhausts the ring in two
+   * rungs (8 claimed, then the 5 still free), and a third rung falls back to its one nominal
+   * unclaimed dial. That is the deliberate trade: more peers asked EARLY, fewer distinct peers held
+   * in reserve for a late rung. The resource ceiling is unchanged — the racer's one-dial-per-source
+   * rule still caps throwaway connections at the configured source count however many EB ladders
+   * overlap.
    */
-  public static final int CLOSURE_RACE_WIDTH_DEFAULT = 4;
+  public static final int CLOSURE_RACE_WIDTH_DEFAULT = 8;
 
   /**
    * Application-level inactivity deadline for the standing notify stream. The keepalive detects a
@@ -900,7 +908,29 @@ public final class LeiosEbFollower {
         // wire from an unresponsive peer, so the outcome says both.
         return ClosureFetchOutcome.NO_EB_REPLY;
       }
-      if (!Arrays.equals(eb.computeEbHash(), point.ebHash())) {
+      byte[] served = eb.computeEbHash();
+      if (!Arrays.equals(served, point.ebHash())) {
+        // A peer whose responder keys on the EXACT point cannot answer with a different body, so
+        // every mismatch is evidence about the prototype responder we cannot read. Record BOTH
+        // hashes and the body shape: a served hash that is stable across peers means they agree on
+        // some other EB for this slot; one that differs per peer means each served its own.
+        LOG.log(
+            System.Logger.Level.INFO,
+            () ->
+                "🔍 eb-mismatch want="
+                    + hex12(point.ebHash())
+                    + " got="
+                    + hex12(served)
+                    + " slot="
+                    + point.slot()
+                    + " refs="
+                    + eb.references().size()
+                    + " bytes="
+                    + eb.ebBytes().length
+                    + " peer="
+                    + host
+                    + ":"
+                    + port);
         return ClosureFetchOutcome.EB_MISMATCH; // corrupt/mispaired — the caller decides
       }
       if (store.block(point).isEmpty()) {
@@ -913,6 +943,12 @@ public final class LeiosEbFollower {
     } catch (RuntimeException failed) {
       return ClosureFetchOutcome.FETCH_FAILED; // protocol failure mid-fetch — never wedge
     }
+  }
+
+  /** First 12 hex chars of a hash — enough to join records, short enough to grep. */
+  private static String hex12(byte[] hash) {
+    String hex = HexFormat.of().formatHex(hash);
+    return hex.length() <= 12 ? hex : hex.substring(0, 12);
   }
 
   /**
