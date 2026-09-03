@@ -1,0 +1,111 @@
+{
+  "id": "UTX-35",
+  "title": "Shelley/Alonzo validate all provided native scripts; Babbage+ validates only the needed ones",
+  "domain": "utxo",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "rule": "UTXOW",
+    "changesAt": "the Alonzo/Babbage boundary"
+  },
+  "behaviour": {
+    "shelleyThroughAlonzo": "Shelley.validateFailedNativeScripts filters over EVERY provided script and reports ScriptWitnessNotValidatingUTXOW for each that does not validate",
+    "babbageOnwards": "validateFailedBabbageScripts additionally requires `scriptHash `Set.member` neededHashes` — an extraneous failing script is not reported as failing, only as extraneous",
+    "extraneousIsSeparate": "ExtraneousScriptWitnessesUTXOW fires in both eras, from validateMissingScripts / babbageMissingScripts",
+    "coupledChange": "the STATICNESS also changes at the same boundary — runTestOnSignal in Alonzo, plain runTest in Babbage (UTX-61) — so the two must be ported together",
+    "source": "cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxow.hs:232-244"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/shelley/impl/testlib/Test/Cardano/Ledger/Shelley/Imp/UtxowSpec.hs:133-146 (`it \"ExtraneousScriptWitnessesUTXOW\"`), which asserts `[ExtraneousScriptWitnessesUTXOW {scriptHash}]` on one branch (:142) and `[ScriptWitnessNotValidatingUTXOW {scriptHash}, ExtraneousScriptWitnessesUTXOW {scriptHash}]` on the other (:145-146), branching on the era. That spec runs in every era through the Imp.spec chain.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-babbage-test --test-options='-m ExtraneousScriptWitnessesUTXOW'",
+    "verifiedAt": "2026-09-03",
+    "note": "Both branches of the era split are asserted by that one test. Cases 3 and 4 extend it and are derived from Babbage/Rules/Utxow.hs:232-244."
+  },
+  "cases": [
+    {
+      "name": "an-extraneous-failing-script-gives-two-failures-before-babbage",
+      "given": {
+        "eras": ["shelley", "allegra", "mary", "alonzo"],
+        "tx": {
+          "inputs": ["a key-locked input, correctly witnessed"],
+          "scriptWits": ["RequireAllOf [RequireSignature bob] — needed by nothing in this transaction"],
+          "witnesses": "no signature by Bob"
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "failuresInclude": [
+          "ScriptWitnessNotValidatingUTXOW {sh}",
+          "ExtraneousScriptWitnessesUTXOW {sh}"
+        ]
+      },
+      "discriminates": "Two failures for one surplus script, because the Shelley helper evaluates every PROVIDED script regardless of whether anything needs it. An implementation that evaluates only the needed ones reports one failure in these four eras."
+    },
+    {
+      "name": "the-identical-transaction-in-babbage-gives-one",
+      "given": {
+        "eras": ["babbage", "conway", "dijkstra"],
+        "tx": "the transaction of case 1, unchanged"
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureList": ["ExtraneousScriptWitnessesUTXOW {sh}"],
+        "notExpected": "ScriptWitnessNotValidatingUTXOW"
+      },
+      "discriminates": "THE decisive pair with case 1. The same bytes, one era apart, one failure fewer — and an implementation sharing a single native-script routine across the boundary cannot produce both answers. Note the transaction is REJECTED either way, so only a failure-list comparison catches this; a pass/fail harness sees nothing."
+    },
+    {
+      "name": "a-NEEDED-failing-script-still-fails-in-babbage",
+      "given": {
+        "era": "babbage",
+        "tx": {
+          "inputs": ["s0 — locked by the hash of RequireAllOf [RequireSignature bob]"],
+          "scriptWits": ["that script"],
+          "witnesses": "no signature by Bob"
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureList": ["ScriptWitnessNotValidatingUTXOW {sh}"],
+        "notExpected": "ExtraneousScriptWitnessesUTXOW — the script IS needed"
+      },
+      "discriminates": "The control for case 2, and it stops an over-correction: Babbage did not stop validating native scripts, it stopped validating UNNEEDED ones. An implementation that reads case 2 as 'Babbage skips native-script validation' accepts an unsigned spend of a multi-sig output.",
+      "groundTruth": "DERIVED. The cited ImpTest's branches cover the extraneous shape; the needed-and-failing shape is covered separately by e.g. cardano-ledger/eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Imp/UtxowSpec/Invalid.hs:63."
+    },
+    {
+      "name": "an-extraneous-VALIDATING-script-is-still-extraneous",
+      "given": {
+        "era": "babbage",
+        "tx": {
+          "scriptWits": ["RequireAllOf [RequireSignature bob] — needed by nothing"],
+          "witnesses": "Bob DOES sign, so the script would validate"
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureList": ["ExtraneousScriptWitnessesUTXOW {sh}"]
+      },
+      "discriminates": "Extraneousness is independent of validity, in both eras. An implementation that only reports a surplus script when it also fails accepts this transaction — and then accepts arbitrary script padding, which costs fee bytes but is otherwise free. Compare surplus VKEY witnesses, which are accepted (UTX-31 case 5): the two witness kinds have opposite rules."
+    },
+    {
+      "name": "a-needed-script-available-as-a-reference-script-must-not-also-be-supplied",
+      "given": {
+        "era": "babbage",
+        "tx": {
+          "inputs": ["s0 — locked by script sh"],
+          "referenceInputs": ["r0 — whose output carries sh as a reference script"],
+          "scriptWits": ["sh, supplied in the witness set as well"]
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureList": ["ExtraneousScriptWitnessesUTXOW {sh}"]
+      },
+      "discriminates": "babbageMissingScripts computes `neededNonRefs = sNeeded \\ sRefs` and then `extra = sReceived \\ neededNonRefs`, so once a script is available by reference, supplying it is a FAILURE rather than harmless redundancy. An implementation writing the obvious `extra = sReceived \\ sNeeded` accepts it. This is UTX-36; it is included here because it shares the same two predicates and an implementation will write them together.",
+      "groundTruth": "Backed by cardano-ledger/eras/babbage/impl/testlib/Test/Cardano/Ledger/Babbage/Imp/UtxowSpec/Invalid.hs:150-177, asserting Shelley.ExtraneousScriptWitnessesUTXOW at :174."
+    }
+  ],
+  "status": "VERIFIED"
+}

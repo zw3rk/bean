@@ -1,0 +1,112 @@
+{
+  "id": "PRA-04",
+  "title": "taylorExpCmp 3 early-exit error band; MaxReached fails closed",
+  "domain": "praos",
+  "severity": "VALIDITY",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos and Praos"
+  },
+  "relatedFindings": [
+    "PRA-01",
+    "PRA-06",
+    "RWD-45"
+  ],
+  "groundTruth": {
+    "method": "computed-locally",
+    "verifiedAt": "2026-09-03",
+    "source": "cardano-ledger/libs/non-integral/src/Cardano/Ledger/NonIntegral.hs:196-209",
+    "note": "Computed with an exact-integer model of GHC's Data.Fixed E34 instances and of Cardano.Ledger.NonIntegral (ln', exp', lncf, cf, findE, taylorExpCmp), evaluated in Python Fractions/ints with no floating point anywhere. The model is cross-validated three ways: (1) it reproduces the three unActiveSlotLog constants the catalogue and the independent review model both report; (2) it reproduces line 1 of the C reference corpus at cardano-ledger/libs/non-integral/reference/golden_tests_result.txt; (3) mkNonceFromNumber 1 computed the same way matches the committed golden ChainDepState_Shelley byte for byte. It has NOT been run against GHC; if a value here is wrong, the algorithm port is wrong, not the arithmetic."
+  },
+  "algorithm": {
+    "init": "go 1000 0 x 1 1   -- maxN=1000, n=0, err=x, acc=1, divisor=1",
+    "step": [
+      "divisor' = divisor + 1",
+      "nextX = err",
+      "err' = (err * x) / divisor'",
+      "acc' = acc + nextX",
+      "errorTerm = abs (err' * boundX)   with boundX = 3"
+    ],
+    "decide": [
+      "maxN == n           -> MaxReached n",
+      "cmp >= acc' + errorTerm -> ABOVE acc' (n+1)",
+      "cmp <  acc' - errorTerm -> BELOW acc' (n+1)",
+      "otherwise           -> iterate"
+    ],
+    "mapping": "ABOVE -> not leader; BELOW -> leader; MaxReached -> not leader (fails closed)"
+  },
+  "model": {
+    "type": "FixedPoint = Data.Fixed.Fixed E34; a value is an Integer `raw` denoting raw/10^34",
+    "resolution": "10^34",
+    "add": "MkFixed a + MkFixed b = MkFixed (a + b)",
+    "mul": "MkFixed a * MkFixed b = MkFixed (div (a*b) (10^34))   -- div rounds toward -infinity",
+    "div": "MkFixed a / MkFixed b = MkFixed (div (a*10^34) b)      -- div rounds toward -infinity",
+    "fromRational": "fromRational r = MkFixed (floor (r * 10^34))  -- floor, toward -infinity",
+    "fromInteger": "fromInteger n = MkFixed (n * 10^34)",
+    "javaTrap": "Java's `/` on long/BigInteger and BigDecimal's default rounding truncate toward zero. Use Math.floorDiv / RoundingMode.FLOOR. See JAVA-TRAPS.md entry 3."
+  },
+  "cases": [
+    {
+      "name": "below-at-iteration-seven",
+      "given": {
+        "boundX": 3,
+        "cmpRaw": "10000512946099110675129211999024013",
+        "xRaw": "512932943875505334261962382073"
+      },
+      "expect": {
+        "verdict": "BELOW",
+        "iterations": 7,
+        "accAtDecision": "1.0000512946099110675129211999024014"
+      },
+      "discriminates": "The iteration count is data-dependent and part of the answer: the intermediate roundings depend on how many terms were summed, so an implementation that always sums a fixed number of terms produces a different acc' and can flip the verdict. Assert the count, not only the verdict."
+    },
+    {
+      "name": "above-at-iteration-seven-one-ulp-away",
+      "given": {
+        "boundX": 3,
+        "cmpRaw": "10000512946099110675129211999024014",
+        "xRaw": "512932943875505334261962382073"
+      },
+      "expect": {
+        "verdict": "ABOVE",
+        "iterations": 7,
+        "accAtDecision": "1.0000512946099110675129211999024014"
+      },
+      "discriminates": "cmp is now exactly equal to acc' and errorTerm has decayed to 0, so the branch taken is decided purely by `>=` versus `>`. An implementation using `>` returns BELOW here and forges a block the network rejects."
+    },
+    {
+      "name": "first-accumulator-is-one-plus-x",
+      "given": {
+        "initialState": "n=0, err=x, acc=1, divisor=1"
+      },
+      "expect": {
+        "firstAcc": "1 + x",
+        "firstErr": "x*x/2",
+        "firstErrorTerm": "abs(3 * x*x/2)"
+      },
+      "discriminates": "The loop is seeded with acc = 1 and err = x, not acc = 0. An implementation that starts the series at the zeroth term gets an accumulator one term behind and decides at a different iteration, which changes the rounding history."
+    },
+    {
+      "name": "maxreached-is-not-leader",
+      "given": {
+        "maxN": 1000,
+        "situation": "cmp lies inside [acc' - errorTerm, acc' + errorTerm) for 1000 iterations"
+      },
+      "expect": {
+        "result": "MaxReached 1000",
+        "leaderCheckVerdict": false
+      },
+      "discriminates": "The three-valued comparison is folded to a boolean by the caller, and the undecided case maps to 'not leader'. An implementation that treats undecided as leader, or that throws, diverges. Note the committed C reference corpus (RWD-45) cannot exercise this state at all: its generator prints anything that is not LT as GT."
+    }
+  ],
+  "status": "VERIFIED"
+}

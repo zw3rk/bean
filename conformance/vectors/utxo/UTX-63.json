@@ -1,0 +1,93 @@
+{
+  "id": "UTX-63",
+  "title": "whenFailureFree is also used outside UTXOS — the Conway/Dijkstra MEMPOOL rule uses it",
+  "domain": "utxo",
+  "severity": "COSMETIC",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11, 12],
+    "rule": "MEMPOOL — the mempool path only; MEMPOOL is not part of block application"
+  },
+  "behaviour": {
+    "conway": "the rule raises ConwayMempoolFailure \"All inputs are spent...\" when no input of the transaction is still unspent, then wraps the remainder in whenFailureFreeDefault ledgerState (Conway/Rules/Mempool.hs:126)",
+    "dijkstra": "the same shape with the dedicated failure AllInputsAreSpent, wrapping the whole LEDGER sub-rule (Dijkstra/Rules/Mempool.hs:198-207)",
+    "purpose": "a transaction all of whose inputs are already spent has probably already been included in a block; reporting one mempool failure is more useful than a full LEDGER failure list",
+    "generalPoint": "IfFailureFree/whenFailureFree is NOT only the Plutus gate inside UTXOS (UTX-04); IsFailing is threaded across nested STS invocations, so a failure in an enclosing rule suppresses later work",
+    "source": "cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Mempool.hs:198-207 and cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Mempool.hs:126"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Mempool.hs:198-207",
+    "verifiedAt": "2026-09-03",
+    "note": "No test identified at the rule level. The nearest is cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/LedgerSpec.hs:256 (`it \"Duplicate transactions\" $ whenMajorVersionAtMost @11`), which exercises duplicate submission but was not read as asserting the failure-list shape."
+  },
+  "cases": [
+    {
+      "name": "resubmitting-an-included-transaction-gives-exactly-one-failure",
+      "given": {
+        "era": "conway",
+        "sequence": [
+          "submit a transaction and let it be included, so all its inputs are now spent",
+          "submit the identical transaction again"
+        ]
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureList": ["ConwayMempoolFailure \"All inputs are spent...\""],
+        "notExpected": ["BadInputsUTxO", "ValueNotConservedUTxO", "any LEDGER-level failure"]
+      },
+      "discriminates": "THE case. Without the gate, the LEDGER rule would run and report BadInputsUTxO for every input plus ValueNotConservedUTxO, since resolving no inputs makes consumed zero. An implementation that runs LEDGER unconditionally returns a long failure list for a transaction whose only fault is that it already succeeded — which is confusing for a wallet and diverges from the node's mempool responses."
+    },
+    {
+      "name": "dijkstra-uses-a-dedicated-constructor",
+      "given": {
+        "era": "dijkstra",
+        "sequence": "the same resubmission"
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureList": ["AllInputsAreSpent"],
+        "notExpected": ["a string-carrying ConwayMempoolFailure", "any LEDGER-level failure"]
+      },
+      "discriminates": "The Conway form carries a human-readable STRING inside ConwayMempoolFailure; Dijkstra promoted it to a proper constructor. An implementation that carries the Conway string forward emits a payload Dijkstra's failure type cannot hold, and a client matching on the constructor sees nothing it recognises."
+    },
+    {
+      "name": "a-partially-spent-transaction-is-not-a-duplicate",
+      "given": {
+        "era": "conway",
+        "tx": { "inputs": ["i0", "i1"] },
+        "state": "i0 has been spent by another transaction; i1 is still unspent"
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureList": ["the full LEDGER failure list, including BadInputsUTxO {i0}"],
+        "notExpected": ["ConwayMempoolFailure \"All inputs are spent...\""]
+      },
+      "discriminates": "The trigger is ALL inputs spent, not ANY. An implementation that fires the duplicate failure as soon as one input is missing swallows a genuine double-spend attempt behind a duplicate-transaction message — the diagnosis a wallet needs is the opposite of the one it would get."
+    },
+    {
+      "name": "the-gate-suppresses-only-what-follows-it",
+      "given": {
+        "era": "dijkstra",
+        "sequence": "the resubmission of case 2"
+      },
+      "expect": {
+        "note": "whenFailureFreeDefault returns the SUPPLIED ledgerState unchanged when a failure has already been recorded, so the LEDGER sub-rule is not entered at all and the mempool state is untouched"
+      },
+      "discriminates": "whenFailureFree is not a try/catch and not a short-circuit of the whole rule: checks BEFORE it still ran and their failures are still reported. An implementation that models it as an early return from the rule loses any failure that would have been raised earlier in the same rule; one that models it as unconditional gets case 1 wrong."
+    },
+    {
+      "name": "block-application-is-unaffected",
+      "given": {
+        "context": "the same already-included transaction, presented inside a block rather than to the mempool"
+      },
+      "expect": {
+        "note": "MEMPOOL is not part of block application; the LEDGER rule runs in full and reports BadInputsUTxO"
+      },
+      "discriminates": "Scopes the finding, and explains why it is COSMETIC rather than consensus-affecting: the gate exists only on the submission path. An implementation that puts the duplicate check into LEDGER, where it would be reached during block application, changes which BLOCKS are valid — turning a reporting nicety into a chain-divergence bug."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "No test was identified that asserts the failure LIST for a resubmitted transaction. Confirm by submitting a transaction twice in a Conway ImpTest and in a Dijkstra one and printing the whole ApplyTxError, then repeating with only one of two inputs spent for case 3. LedgerSpec.hs:256 (\"Duplicate transactions\") is the place to extend."
+}

@@ -1,0 +1,90 @@
+{
+  "id": "UTX-65",
+  "title": "The three address-decoding regimes key on the CBOR decoder version, not the live protocol version",
+  "domain": "utxo",
+  "severity": "VALIDITY",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "note": "The decoder version is the eraProtVerLow of the codec reading the bytes: Shelley 2, Allegra 3, Mary 4, Alonzo 5, Babbage 7, Conway 9, Dijkstra 12. It is therefore NEVER 6, 8, 10 or 11."
+  },
+  "behaviour": {
+    "threeRegimes": [
+      "decoder version < 7 (Shelley, Allegra, Mary, Alonzo): fromCborBackwardsBothAddr — pointers decoded leniently via mkPtrNormalized (out-of-range fields clamp the whole Ptr to (0,0,0)) AND trailing garbage after the address is tolerated, the stored compact address being cropped to the consumed bytes",
+      "decoder version 7-8 (Babbage): fromCborRigorousBothAddr True — no trailing garbage, pointers still lenient and normalised",
+      "decoder version >= 9 (Conway, Dijkstra): fromCborRigorousBothAddr False — strict; an out-of-range pointer is a decode FAILURE"
+    ],
+    "renormalisation": "in all versions a decoded POINTER address is re-serialised canonically (cAddrNormalized = compactAddr addr), so the stored bytes may differ from the wire bytes",
+    "keyedOnTheDecoder": "the selector is `ifDecoderVersionAtLeast (natVersion @7)` / `@9`, which reads the DECODER's version, not pvMajor of the current protocol parameters",
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:459-475 and cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:279-285"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:459-469 (the nested ifDecoderVersionAtLeast) and :470-475 (the pointer renormalisation)",
+    "verifiedAt": "2026-09-03",
+    "note": "No test varies the decoder version explicitly. The nearest material is cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/TxOut.hs:548-550, the backwards-compatible TxOut decoder whose comment mentions getting rid of bogus pointers from the ledger state in Conway."
+  },
+  "cases": [
+    {
+      "name": "an-out-of-range-pointer-clamps-below-decoder-version-9",
+      "given": {
+        "addressBytes": "a valid pointer address whose slot field is 2^33, beyond the Word32 that SlotNo32 holds",
+        "decoders": ["shelley (2)", "allegra (3)", "mary (4)", "alonzo (5)", "babbage (7)"]
+      },
+      "expect": {
+        "result": "decodes successfully",
+        "decodedPtr": "Ptr (SlotNo32 0) (TxIx 0) (CertIx 0)",
+        "note": "mkPtrNormalized clamps the WHOLE Ptr to zeroes when ANY field overflows, not just the offending field"
+      },
+      "discriminates": "The clamp is all-or-nothing. An implementation that truncates the slot to its low 32 bits produces a different Ptr — one that may even resolve to a real credential — and a different stake attribution. An implementation that fails on the overflow cannot decode historical blocks at all, and the node cannot sync."
+    },
+    {
+      "name": "the-same-bytes-are-a-decode-error-from-decoder-version-9",
+      "given": {
+        "addressBytes": "the same out-of-range pointer address",
+        "decoders": ["conway (9)", "dijkstra (12)"]
+      },
+      "expect": { "result": "decode FAILURE" },
+      "discriminates": "Pairs with case 1 across the Babbage/Conway codec boundary. An implementation that applies one regime everywhere either cannot sync the early chain or accepts bogus pointers in Conway blocks."
+    },
+    {
+      "name": "the-conway-regime-does-not-change-with-the-live-protocol-version",
+      "given": {
+        "addressBytes": "the same out-of-range pointer address, inside a Conway-era block",
+        "liveProtocolVersions": [9, 10, 11]
+      },
+      "expect": {
+        "result": "decode FAILURE at all three",
+        "why": "the decoder version is Conway's eraProtVerLow = 9 regardless of the running pvMajor"
+      },
+      "discriminates": "THE case. An implementation that switches on `pvMajor pp` happens to AGREE with the ledger inside every era — Conway's pvMajor is 9, 10 or 11 and all three are >= 9; Babbage's is 7 or 8 and both are in [7, 9) — so it passes every obvious test. It goes wrong the moment someone writes a boundary the other way round, or a future era's low version stops coinciding with its lowest running major. The decoder version is a property of the CODEC, not of the ledger state, and an implementation that plumbs the protocol parameters into the decoder has coupled two things the Haskell keeps apart."
+    },
+    {
+      "name": "trailing-garbage-is-tolerated-only-below-decoder-version-7",
+      "given": {
+        "addressBytes": "a valid pointer address followed by three junk bytes, inside a TxOut",
+        "decoders": ["shelley (2)", "alonzo (5)", "babbage (7)", "conway (9)"]
+      },
+      "expect": {
+        "shelleyAndAlonzo": "decodes; the stored compact address is CROPPED to the bytes actually consumed",
+        "babbageAndConway": "decode failure"
+      },
+      "discriminates": "A second, independent axis with a boundary in a different place: leniency about trailing bytes ends at decoder version 7, while pointer strictness begins at 9. An implementation with one 'strict versus lenient' flag cannot express the Babbage middle regime, and either rejects Shelley-era blocks that mainnet contains or accepts garbage-tailed addresses in Babbage."
+    },
+    {
+      "name": "a-decoded-pointer-address-is-re-serialised-canonically",
+      "given": {
+        "addressBytes": "a pointer address encoded with a non-minimal variable-length integer for one of its three fields",
+        "decoder": "shelley (2)"
+      },
+      "expect": {
+        "decodes": true,
+        "storedCompactAddress": "compactAddr of the DECODED address — the canonical re-encoding, which differs from the input bytes",
+        "note": "only pointer addresses are renormalised; other address shapes keep their original compact bytes"
+      },
+      "discriminates": "The stored bytes are not the wire bytes, for pointer addresses only. An implementation that keeps the original bytes has a different UTxO serialisation — which matters for any state hash, for ledger-state snapshots, and for anything that compares UTxO entries byte-wise. An implementation that renormalises EVERY address changes the stored form of ordinary addresses too, with the same consequence in the other direction."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "No test varies the decoder version explicitly. Confirm by decoding one constructed byte string with each era's codec in GHCi — `decodeFullDecoder v \"Addr\" fromCborBothAddr bytes` for v in {2, 5, 7, 9, 12} — and recording the five outcomes. Case 3 additionally requires confirming that nothing in the TxOut decoding path consults the live protocol parameters, which is the claim that matters and is a code-reading rather than a run."
+}

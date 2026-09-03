@@ -1,0 +1,204 @@
+{
+  "id": "ADR-04",
+  "title": "Three-tier address-decoder leniency gated on the DECODER version (eraProtVerLow of the block's era, not the on-chain protocol-parameter version): <7 fully lenient, 7-8 pointer-lenient only, >=9 fully strict — and Byron addresses never get junk tolerance",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [2, 3, 4, 5, 7, 9, 12],
+    "note": "The listed versions are the DECODER versions, i.e. eraProtVerLow per era: Shelley 2, Allegra 3, Mary 4, Alonzo 5, Babbage 7, Conway 9, Dijkstra 12. There is no decoder version 6, 8, 10 or 11 in the era table; 6 and 8 appear only as the upper edges of the <7 and 7-8 bands, which is why the reference's own property test iterates minBound..6 and 7..maxBound. Every block and transaction of an era decodes at its era's constant, never at the chain's current protocol-parameter version."
+  },
+  "behaviour": {
+    "gate": "fromCborBothAddr (Address.hs:459-476) = ifDecoderVersionAtLeast (natVersion @7) (ifDecoderVersionAtLeast (natVersion @9) (fromCborRigorousBothAddr False) (fromCborRigorousBothAddr True)) fromCborBackwardsBothAddr",
+    "whatTheGateReads": "eraDecoder = toPlainDecoder Nothing (eraProtVerLow @era) (Core/Era.hs:259-260), wired in at ouroboros-consensus Shelley/Ledger/Block.hs:322-329. The gate is a per-era constant, not the ledger's current ProtVer.",
+    "tiers": {
+      "decoderVersion<7": "decodeAddrStateLenientT True True — pointer leniency ON (decodePtrLenient, Address.hs:780-789), trailing-junk tolerance ON (ensureBufIsConsumed skipped); the returned CompactAddr is cropped to the consumed prefix with BS.take bytesConsumed (Address.hs:500-502)",
+      "decoderVersion7to8": "decodeAddrStateLenientT True False — pointer leniency still ON, trailing junk now REJECTED by ensureBufIsConsumed (Address.hs:678-692, gated at 672-673)",
+      "decoderVersion>=9": "decodeAddrStateLenientT False False — decodePtr (Address.hs:769-778) with hard Word32/Word16 bounds, and no trailing junk"
+    },
+    "byronIsOutsideTheLadder": "A 0x82 header routes to decodeBootstrapAddress (Address.hs:695-704), which runs decodeFull' byronProtVer over bufToByteString buf — the WHOLE buffer — and then advances the offset by bufLength buf. decodeFull' rejects leftover bytes (ADR-46), so a Byron address with any trailing byte fails at EVERY decoder version. The reference's own property test excludes Byron from the junk case (AddressSpec.hs:144-145).",
+    "separateStrictApi": "decodeAddr / decodeAddrEither (Address.hs:579-603) always call decodeAddrStateLenientT False False regardless of version — see ADR-03. They are the JSON/hex/API path, never the chain path."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:459-503 — fromCborBothAddr, fromCborRigorousBothAddr, fromCborBackwardsBothAddr",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:643-704 — decodeAddrStateLenientT, ensureBufIsConsumed, decodeBootstrapAddress",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Core/Era.hs:259-260 — eraDecoder = toPlainDecoder Nothing (eraProtVerLow @era)",
+      "cardano-ledger/libs/cardano-ledger-core/internal/Cardano/Ledger/Internal/Definition/Era.hs:92-141 — the eraProtVerLow table",
+      "cardano-ledger/libs/cardano-ledger-core/test/Test/Cardano/Ledger/AddressSpec.hs:98-99 — `decodeAddr addressWithExtraneousBytes shouldBe Nothing`, a committed unit test",
+      "cardano-ledger/libs/cardano-ledger-core/test/Test/Cardano/Ledger/AddressSpec.hs:137-170 — propDecompactAddrWithJunk, the committed property test for the junk ladder",
+      "cardano-ledger/libs/cardano-ledger-core/test/Test/Cardano/Ledger/AddressSpec.hs:289-297 — addressWithExtraneousBytes, the concrete 68-byte hex used below"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "The address bytes in cases 1-4 are copied verbatim from the repository's own addressWithExtraneousBytes and were re-split here (57-byte address + 11-byte tail) by hand. The pointer bytes in cases 5-6 were built with the encoder at Address.hs:359-373 and cross-checked against the varint table in ADR-05."
+  },
+  "cases": [
+    {
+      "name": "tier-1-decoder-version-below-7-accepts-trailing-junk-and-crops-it",
+      "given": {
+        "decoderVersions": [2, 3, 4, 5, 6],
+        "eras": ["shelley", "allegra", "mary", "alonzo"],
+        "addressBytes": "01aa5c8b35a934ed83436abb56cdb44878dac627529d2da0b59cda794405931b935946e9391cabdffded07eb727f94e9e0f23739ff85978905bd460158907c589b9f1a62",
+        "addressByteLength": 68,
+        "cbor": "584401aa5c8b35a934ed83436abb56cdb44878dac627529d2da0b59cda794405931b935946e9391cabdffded07eb727f94e9e0f23739ff85978905bd460158907c589b9f1a62",
+        "cborNote": "the address is carried on the wire as a CBOR bytestring, so the decoded object is `bytes(68)` = 0x58 0x44 followed by the 68 bytes above",
+        "decodedAs": "CompactAddr"
+      },
+      "expect": {
+        "decode": "accepted",
+        "addr": "Addr Mainnet (KeyHashObj aa5c8b35a934ed83436abb56cdb44878dac627529d2da0b59cda7944) (StakeRefBase (KeyHashObj 05931b935946e9391cabdffded07eb727f94e9e0f23739ff85978905))",
+        "compactAddrBytes": "01aa5c8b35a934ed83436abb56cdb44878dac627529d2da0b59cda794405931b935946e9391cabdffded07eb727f94e9e0f23739ff85978905",
+        "compactAddrByteLength": 57,
+        "droppedTail": "bd460158907c589b9f1a62",
+        "droppedTailLength": 11
+      },
+      "discriminates": "The malformed input that must be ACCEPTED. Header 0x01 is a mainnet base address, so the address proper is 1 + 28 + 28 = 57 bytes and the remaining 11 bytes are junk that was legitimately on chain before Babbage. An implementation that decodes addresses with a single strictness level — whichever one it happened to test against modern mainnet data — rejects this and cannot replay pre-Babbage blocks. Note also that the CompactAddr kept is the 57-byte PREFIX, not the 68 input bytes: an implementation that caches the whole slice diverges byte-for-byte in its UTxO store."
+    },
+    {
+      "name": "tier-2-decoder-version-7-or-8-rejects-the-same-trailing-junk",
+      "given": {
+        "decoderVersions": [7, 8],
+        "eras": ["babbage"],
+        "addressBytes": "01aa5c8b35a934ed83436abb56cdb44878dac627529d2da0b59cda794405931b935946e9391cabdffded07eb727f94e9e0f23739ff85978905bd460158907c589b9f1a62",
+        "decodedAs": "CompactAddr"
+      },
+      "expect": {
+        "decode": "rejected",
+        "error": "Decoding Addr: Left over bytes: 11",
+        "errorSource": "ensureBufIsConsumed \"Addr\" (Address.hs:678-692)"
+      },
+      "discriminates": "The same bytes as case 1, one decoder version later, opposite verdict. This is the Babbage half of the ladder: junk tolerance is gone at 7, pointer leniency is not. An implementation that keeps a single lenient decoder accepts a Babbage block the network rejects."
+    },
+    {
+      "name": "tier-3-decoder-version-9-or-above-rejects-the-same-trailing-junk",
+      "given": {
+        "decoderVersions": [9, 12],
+        "eras": ["conway", "dijkstra"],
+        "addressBytes": "01aa5c8b35a934ed83436abb56cdb44878dac627529d2da0b59cda794405931b935946e9391cabdffded07eb727f94e9e0f23739ff85978905bd460158907c589b9f1a62",
+        "decodedAs": "CompactAddr"
+      },
+      "expect": {
+        "decode": "rejected",
+        "error": "Decoding Addr: Left over bytes: 11"
+      },
+      "discriminates": "Confirms the junk rule does not relax again in Conway. Grouped separately from case 2 because the two tiers differ on the POINTER rule (cases 5 and 6) while agreeing here — an implementation that collapses tiers 2 and 3 into one 'strict' mode passes this case and fails case 5."
+    },
+    {
+      "name": "the-strict-api-decoder-rejects-it-at-every-version",
+      "given": {
+        "function": "decodeAddr / decodeAddrEither (the FromJSON and hex-string path, Address.hs:579-603)",
+        "addressBytes": "01aa5c8b35a934ed83436abb56cdb44878dac627529d2da0b59cda794405931b935946e9391cabdffded07eb727f94e9e0f23739ff85978905bd460158907c589b9f1a62",
+        "decoderVersions": [2, 3, 4, 5, 6, 7, 8, 9, 12]
+      },
+      "expect": {
+        "decodeAddr": "Nothing",
+        "decodeAddrEither": "Left \"Decoding Addr: Left over bytes: 11\"",
+        "invariant": "no protocol-version argument reaches this function at all"
+      },
+      "discriminates": "The same bytes that case 1 requires to be ACCEPTED must be REJECTED here, because this is a different function with a different contract. An implementation with one address parser cannot satisfy cases 1 and 4 at once — which is precisely ADR-03. This expectation is asserted by a committed unit test (AddressSpec.hs:98-99)."
+    },
+    {
+      "name": "tier-1-and-2-normalise-a-malformed-pointer-that-tier-3-rejects",
+      "given": {
+        "decoderVersions": [2, 3, 4, 5, 6, 7, 8],
+        "eras": ["shelley", "allegra", "mary", "alonzo", "babbage"],
+        "addressBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d481000284a270",
+        "addressByteLength": 35,
+        "layout": {
+          "header": "40 — testnet, pointer, payment credential is a key hash",
+          "paymentKeyHash": "8a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4",
+          "slotVarint": "8100 = 128",
+          "txIxVarint": "02 = 2",
+          "certIxVarint": "84a270 = 70000, which does not fit Word16"
+        },
+        "trailingJunk": "none — the buffer is fully consumed"
+      },
+      "expect": {
+        "decode": "accepted",
+        "ptr": "Ptr (SlotNo32 0) (TxIx 0) (CertIx 0)",
+        "addr": "Addr Testnet (KeyHashObj 8a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4) (StakeRefPtr (Ptr (SlotNo32 0) (TxIx 0) (CertIx 0)))",
+        "compactAddrBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4000000",
+        "compactAddrByteLength": 32,
+        "notExpected": [
+          "Ptr (SlotNo32 128) (TxIx 2) (CertIx 4464) — per-field wraparound",
+          "Ptr (SlotNo32 128) (TxIx 2) (CertIx 0) — zeroing only the offending field",
+          "a decode failure"
+        ]
+      },
+      "discriminates": "The case that separates tier 2 from tier 3, and the reason 'Babbage is strict' is wrong. No junk is present, so ensureBufIsConsumed passes at versions 7 and 8; the pointer is still decoded leniently, so certIx = 70000 triggers mkPtrNormalized's all-or-nothing clamp (ADR-08) and the address decodes to a degenerate but valid Ptr. An implementation that treats Babbage as fully strict rejects a Babbage block the reference accepts. Note also that the stored CompactAddr is the CANONICAL re-encoding of the clamped pointer (000000), not the 6 wire bytes 81000284a270 — ADR-09."
+    },
+    {
+      "name": "tier-3-rejects-the-same-malformed-pointer",
+      "given": {
+        "decoderVersions": [9, 12],
+        "eras": ["conway", "dijkstra"],
+        "addressBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d481000284a270"
+      },
+      "expect": {
+        "decode": "rejected",
+        "error": "Decoding CertIx: More than 16bits was supplied",
+        "errorSource": "decodeVariableLengthWord16's d7last check, Address.hs:832-850: after the third group the first byte must satisfy b0 .&. 0b11111100 == 0b10000000, and 0x84 .&. 0xFC = 0x84"
+      },
+      "discriminates": "Same 35 bytes as case 5, opposite verdict, and the gate that flips is the decoder version 9 boundary — not the presence of junk. An implementation whose only strictness switch is 'tolerate junk or not' gets one of case 5 and case 6 wrong whatever it chooses."
+    },
+    {
+      "name": "byron-never-gets-junk-tolerance-at-any-version",
+      "given": {
+        "decoderVersions": [2, 3, 4, 5, 6, 7, 8, 9, 12],
+        "addressBytes": "82d818584683581cabeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7a101582258207447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b001a03f38741ff",
+        "addressByteLength": 81,
+        "construction": "the Address0 golden (80 bytes, ADR-20) with one 0xff appended"
+      },
+      "expect": {
+        "decode": "rejected",
+        "error": "DecoderErrorLeftover \"Address\" (leftover bytes)",
+        "reason": "decodeBootstrapAddress hands the WHOLE buffer to decodeFull' byronProtVer, and decodeFull' rejects leftover bytes (ADR-46); the isLenient flag never reaches this branch"
+      },
+      "discriminates": "The counter-case to case 1. An implementation that models tier 1 as 'stop after the address and ignore the rest of the buffer' accepts this at versions 2-6, because it never notices that Byron takes a whole-buffer decode rather than a prefix decode. The reference's own property test carves Byron out explicitly (AddressSpec.hs:144-145)."
+    },
+    {
+      "name": "positive-control-a-well-formed-address-decodes-at-every-version",
+      "given": {
+        "decoderVersions": [2, 3, 4, 5, 6, 7, 8, 9, 12],
+        "addressBytes": "008a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d408b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4",
+        "addressByteLength": 57,
+        "source": "the addrBaseKK network-id-0 golden, Golden/Address.hs:132-140"
+      },
+      "expect": {
+        "decode": "accepted",
+        "addr": "Addr Testnet (KeyHashObj 8a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4) (StakeRefBase (KeyHashObj 08b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4))",
+        "compactAddrBytes": "008a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d408b2d658668c2e341ee5bda4477b63c5aca7ec7ae4e3d196163556a4",
+        "sameAtEveryVersion": true
+      },
+      "discriminates": "Catches an implementation that made the leniency ladder conditional in the wrong direction and now rejects ordinary addresses in some tier. Also pins that for a well-formed non-pointer address the CompactAddr equals the wire bytes exactly, which is the invariant ADR-09 says pointer addresses break."
+    },
+    {
+      "name": "the-gate-is-the-era-constant-not-the-on-chain-protocol-version",
+      "given": {
+        "scenarios": [
+          { "block": "Babbage block", "onChainProtocolVersion": 8, "decoderVersion": 7 },
+          { "block": "Babbage block", "onChainProtocolVersion": 7, "decoderVersion": 7 },
+          { "block": "Conway block", "onChainProtocolVersion": 10, "decoderVersion": 9 },
+          { "block": "Conway block", "onChainProtocolVersion": 11, "decoderVersion": 9 },
+          { "block": "Alonzo block", "onChainProtocolVersion": 6, "decoderVersion": 5 },
+          { "block": "Dijkstra block", "onChainProtocolVersion": 12, "decoderVersion": 12 }
+        ],
+        "eraProtVerLow": { "shelley": 2, "allegra": 3, "mary": 4, "alonzo": 5, "babbage": 7, "conway": 9, "dijkstra": 12 }
+      },
+      "expect": {
+        "rule": "the tier is selected by eraProtVerLow of the block's era; the ledger's current ProtVer is never consulted by fromCborBothAddr",
+        "consequences": [
+          "an Alonzo block mined at on-chain version 6 still decodes at 5, i.e. tier 1 — a version-driven implementation would put it in tier 1 too, by luck",
+          "a Babbage block mined at on-chain version 8 still decodes at 7, i.e. tier 2 — a version-driven implementation agrees here as well",
+          "a Conway block mined at on-chain version 10 or 11 still decodes at 9, i.e. tier 3 — and a version-driven implementation also lands in tier 3"
+        ],
+        "wherTheyDisagree": "the two agree on mainnet's actual history only because every era's on-chain version band happens to sit inside the same tier. They diverge on any chain where an era runs at an on-chain major below its own eraProtVerLow (a testnet started mid-era, or a replay harness that feeds the wrong ProtVer), and they diverge in the code's contract regardless: the reference has no path from the ledger's ProtVer into this decoder."
+      },
+      "discriminates": "Names the wire that must be connected. An implementation that threads the ledger's current protocol version into the address decoder passes every case above on mainnet and is still wrong: it has built a mechanism the reference does not have, and it will flip strictness on a chain the reference does not. The correct input is 'which era is this block in', resolved through the eraProtVerLow table."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Provenance splits by case. Cases 1, 2, 3 and 7 restate the committed property test propDecompactAddrWithJunk (AddressSpec.hs:137-170), which asserts junk-accepted at versions minBound..6, junk-rejected at 7..maxBound, and Byron excluded; case 4 restates the committed unit test at AddressSpec.hs:98-99; the 68 address bytes are the repository's own addressWithExtraneousBytes (AddressSpec.hs:289-297), re-split here. What is NOT backed by any committed assertion is case 5 — that a malformed pointer is still normalised rather than rejected at decoder versions 7 and 8 — which is read off the fromCborRigorousBothAddr True branch (Address.hs:479-488). Close it with: `cd ../cardano-ledger && nix develop -c cabal repl cardano-ledger-core`, then `decodeFull' (natVersion @7) (serialize' (natVersion @7) (B16.decodeLenient \"408a4d...84a270\")) :: Either DecoderError CompactAddr` and the same at versions 6 and 9. Case 9's era-constant claim is settled by Core/Era.hs:259-260 plus the consensus call site and needs no run."
+}

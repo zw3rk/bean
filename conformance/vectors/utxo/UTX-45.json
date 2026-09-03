@@ -5,8 +5,16 @@
   "severity": "CONSENSUS-CRITICAL",
   "kind": "predicate",
   "appliesTo": {
-    "eras": ["conway", "dijkstra"],
-    "protocolVersions": [9, 10, 11, 12],
+    "eras": [
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      9,
+      10,
+      11,
+      12
+    ],
     "constructorChangesAt": 11
   },
   "behaviour": {
@@ -19,7 +27,7 @@
   },
   "groundTruth": {
     "method": "haskell-golden",
-    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/DelegSpec.hs:78-131 — the deposit branch asserts `DepositIncorrectDELEG` at :94 or `IncorrectDepositDELEG wrongDeposit` at :99 depending on the version gate, and the refund branch asserts `RefundIncorrectDELEG` at :125 or `IncorrectDepositDELEG wrongDeposit` at :130.",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/DelegSpec.hs:78-134 — the deposit branch asserts `DepositIncorrectDELEG` at :94 or `IncorrectDepositDELEG wrongDeposit` at :99 depending on the version gate, and the refund branch asserts `RefundIncorrectDELEG` at :125 or `IncorrectDepositDELEG wrongDeposit` at :130.",
     "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"DELEG\"'",
     "verifiedAt": "2026-09-03",
     "note": "That test covers both constructor branches on both sides of the pv 10/11 gate. The STORED-versus-CURRENT asymmetry of case 1 — which requires changing ppKeyDeposit between the registration and the deregistration — and the legacy no-check forms of cases 4 and 5 are not covered by it."
@@ -42,7 +50,8 @@
         "value": "RefundIncorrectDELEG (Mismatch {mismatchSupplied = Coin 1000000, mismatchExpected = Coin 2000000})",
         "atProtocolVersion10": "IncorrectDepositDELEG (Coin 1000000)"
       },
-      "discriminates": "THE case. The certificate states the CURRENT parameter, which is what a naive wallet would compute, and the ledger demands the STORED one. An implementation that compares against ppKeyDeposit accepts this and, worse, then feeds 1000000 into the conservation equation where the ledger would have used 2000000 (UTX-11) — half the deposit silently disappears from the deposit pot."
+      "discriminates": "THE case. The certificate states the CURRENT parameter, which is what a naive wallet would compute, and the ledger demands the STORED one. An implementation that compares against ppKeyDeposit accepts this and, worse, then feeds 1000000 into the conservation equation where the ledger would have used 2000000 (UTX-11) — half the deposit silently disappears from the deposit pot.",
+      "groundTruth": "DERIVED, not golden: no test changes ppKeyDeposit between the registration and the deregistration; the cited DelegSpec branches use a wrong refund against an unchanged parameter."
     },
     {
       "name": "the-correct-stored-refund-is-accepted-after-the-parameter-changed",
@@ -55,16 +64,26 @@
           "submit certs = [UnRegDepositTxCert c (Coin 2000000)]"
         ]
       },
-      "expect": { "verdict": "accept", "refundInConsumed": 2000000 },
-      "discriminates": "The control for case 1, and the mirror trap: an implementation that compares against ppKeyDeposit REJECTS this legitimate certificate with Mismatch 2000000 1000000. Testing only case 1 cannot distinguish 'compares against the parameter' from 'does not check at all'; this case can."
+      "expect": {
+        "verdict": "accept",
+        "refundInConsumed": 2000000
+      },
+      "discriminates": "The control for case 1, and the mirror trap: an implementation that compares against ppKeyDeposit REJECTS this legitimate certificate with Mismatch 2000000 1000000. Testing only case 1 cannot distinguish 'compares against the parameter' from 'does not check at all'; this case can.",
+      "groundTruth": "DERIVED, not golden: same; the accepting side after a parameter change is uncovered."
     },
     {
       "name": "the-deposit-side-uses-the-current-parameter",
       "given": {
         "era": "conway",
         "protocolVersion": 11,
-        "pparams": { "keyDeposit": 1000000 },
-        "tx": { "certs": ["RegDepositTxCert c (Coin 2000000)"] }
+        "pparams": {
+          "keyDeposit": 1000000
+        },
+        "tx": {
+          "certs": [
+            "RegDepositTxCert c (Coin 2000000)"
+          ]
+        }
       },
       "expect": {
         "verdict": "reject",
@@ -79,15 +98,22 @@
       "given": {
         "era": "conway",
         "protocolVersion": 11,
-        "pparams": { "keyDeposit": 1000000 },
-        "tx": { "certs": ["ConwayRegCert c SNothing — the Shelley-compatible RegTxCert"] }
+        "pparams": {
+          "keyDeposit": 1000000
+        },
+        "tx": {
+          "certs": [
+            "ConwayRegCert c SNothing — the Shelley-compatible RegTxCert"
+          ]
+        }
       },
       "expect": {
         "verdict": "accept",
         "postState": "c is registered with depositAccountState = 1000000, the current ppKeyDeposit",
         "conservationTerm": "produced includes 1000000"
       },
-      "discriminates": "`forM_ sMayDeposit checkDepositAgainstPParams` does nothing when the field is SNothing — it is a skip, not a comparison against zero. An implementation that treats an absent deposit as `Coin 0` and compares rejects every legacy registration certificate, which is the form wallets kept emitting well into Conway."
+      "discriminates": "`forM_ sMayDeposit checkDepositAgainstPParams` does nothing when the field is SNothing — it is a skip, not a comparison against zero. An implementation that treats an absent deposit as `Coin 0` and compares rejects every legacy registration certificate, which is the form wallets kept emitting well into Conway.",
+      "groundTruth": "DERIVED, not golden: `forM_ sMayDeposit checkDepositAgainstPParams` at Conway/Rules/Deleg.hs:243; no test submits the legacy SNothing form."
     },
     {
       "name": "the-legacy-no-refund-unregistration-form-has-no-check-either",
@@ -105,7 +131,8 @@
         "refundInConsumed": 2000000,
         "note": "the refund still comes from the stored deposit via shelleyTotalRefundsTxCerts (UTX-11); only the CHECK is absent"
       },
-      "discriminates": "The check and the refund amount are independent. An implementation that ties them together — 'no stated refund, therefore no refund' — computes 0 and reports a conservation mismatch of exactly 2000000 on a certificate the ledger accepts."
+      "discriminates": "The check and the refund amount are independent. An implementation that ties them together — 'no stated refund, therefore no refund' — computes 0 and reports a conservation mismatch of exactly 2000000 on a certificate the ledger accepts.",
+      "groundTruth": "DERIVED, not golden: same for ConwayUnRegCert SNothing."
     },
     {
       "name": "an-unregistered-credential-skips-the-refund-check",
@@ -113,15 +140,26 @@
         "era": "conway",
         "protocolVersion": 11,
         "accounts": "c is NOT registered",
-        "tx": { "certs": ["UnRegDepositTxCert c (Coin 999)"] }
+        "tx": {
+          "certs": [
+            "UnRegDepositTxCert c (Coin 999)"
+          ]
+        }
       },
       "expect": {
         "verdict": "reject",
-        "failureList": ["StakeKeyNotRegisteredDELEG c"],
-        "notExpected": ["RefundIncorrectDELEG", "DepositIncorrectDELEG"]
+        "failureList": [
+          "StakeKeyNotRegisteredDELEG c"
+        ],
+        "notExpected": [
+          "RefundIncorrectDELEG",
+          "DepositIncorrectDELEG"
+        ]
       },
-      "discriminates": "The refund comparison begins `accountState <- mAccountState`, so an absent account makes it produce Nothing rather than a failure. An implementation that treats a missing account as a stored deposit of 0 reports RefundIncorrectDELEG (Mismatch 999 0) as well — a two-element failure list where the ledger gives one, quoting a deposit that was never stored. See UTX-81 case 4."
+      "discriminates": "The refund comparison begins `accountState <- mAccountState`, so an absent account makes it produce Nothing rather than a failure. An implementation that treats a missing account as a stored deposit of 0 reports RefundIncorrectDELEG (Mismatch 999 0) as well — a two-element failure list where the ledger gives one, quoting a deposit that was never stored. See UTX-81 case 4.",
+      "groundTruth": "DERIVED, not golden: the `accountState <- mAccountState` guard at Conway/Rules/Deleg.hs:241-252; see UTX-81 case 4."
     }
   ],
-  "status": "VERIFIED"
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The cited DelegSpec branches pin both constructor pairs on both sides of the pv 10/11 gate, using a wrong deposit or refund against an UNCHANGED parameter. The stored-versus-current asymmetry of cases 1 and 2 — which needs ppKeyDeposit to change between the two transactions — and the legacy no-check forms of cases 4 and 5 are asserted by nothing."
 }

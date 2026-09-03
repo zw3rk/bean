@@ -1,0 +1,157 @@
+{
+  "id": "PRA-01",
+  "title": "The leader check is a fixed-point Taylor comparison, not 1 - (1-f)^sigma",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos (Shelley-Alonzo) and Praos (Babbage+) — identical function, different certNat/certNatMax (PRA-07)",
+    "note": "The numbers below are the Praos shape: certNatMax = 2^256. The same certNat under TPraos would be normalised by 2^512 and give a different verdict."
+  },
+  "relatedFindings": [
+    "PRA-02",
+    "PRA-03",
+    "PRA-04",
+    "PRA-07",
+    "PRA-44",
+    "PRA-52",
+    "RWD-45"
+  ],
+  "groundTruth": {
+    "method": "computed-locally",
+    "verifiedAt": "2026-09-03",
+    "source": "cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:380-401 (checkLeaderNatValue), cardano-ledger/libs/non-integral/src/Cardano/Ledger/NonIntegral.hs:196-209 (taylorExpCmp)",
+    "note": "Computed with an exact-integer model of GHC's Data.Fixed E34 instances and of Cardano.Ledger.NonIntegral (ln', exp', lncf, cf, findE, taylorExpCmp), evaluated in Python Fractions/ints with no floating point anywhere. The model is cross-validated three ways: (1) it reproduces the three unActiveSlotLog constants the catalogue and the independent review model both report; (2) it reproduces line 1 of the C reference corpus at cardano-ledger/libs/non-integral/reference/golden_tests_result.txt; (3) mkNonceFromNumber 1 computed the same way matches the committed golden ChainDepState_Shelley byte for byte. It has NOT been run against GHC; if a value here is wrong, the algorithm port is wrong, not the arithmetic."
+  },
+  "algorithm": {
+    "0": "if activeSlotVal f == maxBound (f == 1) then True    -- PRA-05",
+    "1": "c       = activeSlotLog f = MkFixed unActiveSlotLog  -- a STORED integer, PRA-02",
+    "2": "recip_q = fromRational (certNatMax % (certNatMax - certNat))   -- PRA-52 for the zero case",
+    "3": "x       = -fromRational sigma * c                    -- parses as negate (fromRational sigma * c), PRA-03",
+    "4": "taylorExpCmp 3 recip_q x  =>  BELOW = leader, ABOVE = not leader, MaxReached = not leader"
+  },
+  "model": {
+    "type": "FixedPoint = Data.Fixed.Fixed E34; a value is an Integer `raw` denoting raw/10^34",
+    "resolution": "10^34",
+    "add": "MkFixed a + MkFixed b = MkFixed (a + b)",
+    "mul": "MkFixed a * MkFixed b = MkFixed (div (a*b) (10^34))   -- div rounds toward -infinity",
+    "div": "MkFixed a / MkFixed b = MkFixed (div (a*10^34) b)      -- div rounds toward -infinity",
+    "fromRational": "fromRational r = MkFixed (floor (r * 10^34))  -- floor, toward -infinity",
+    "fromInteger": "fromInteger n = MkFixed (n * 10^34)",
+    "javaTrap": "Java's `/` on long/BigInteger and BigDecimal's default rounding truncate toward zero. Use Math.floorDiv / RoundingMode.FLOOR. See JAVA-TRAPS.md entry 3."
+  },
+  "cases": [
+    {
+      "name": "boundary-largest-leading-value",
+      "given": {
+        "protocol": "Praos",
+        "certNatMax": "2^256",
+        "f": "1/20",
+        "sigma": "1/1000",
+        "certNatHex": "00035c895f38dbf790b5d2d04e005a769eff1e0a5310f4bb9d5aa111c0c53e5b",
+        "certNat": "5939205398991530234381696422225651352369740341546874764426561457582587483",
+        "unActiveSlotLog": "-512932943875505334261962382072846",
+        "xRaw": "512932943875505334261962382073",
+        "recipQRaw": "10000512946099110675129211999024013"
+      },
+      "expect": {
+        "verdict": "BELOW",
+        "isLeader": true,
+        "iterations": 7,
+        "accAtDecision": "1.0000512946099110675129211999024014"
+      },
+      "discriminates": "This is the exact threshold: certNat = this value leads, certNat + 1 does not. Nothing about it is approximate. An implementation whose fixed-point rounding, whose stored activeSlotLog, or whose Taylor error band differs by one ulp lands on the other side here."
+    },
+    {
+      "name": "boundary-plus-one-does-not-lead",
+      "given": {
+        "protocol": "Praos",
+        "certNatMax": "2^256",
+        "f": "1/20",
+        "sigma": "1/1000",
+        "certNatHex": "00035c895f38dbf790b5d2d04e005a769eff1e0a5310f4bb9d5aa111c0c53e5c",
+        "certNat": "5939205398991530234381696422225651352369740341546874764426561457582587484",
+        "recipQRaw": "10000512946099110675129211999024014"
+      },
+      "expect": {
+        "verdict": "ABOVE",
+        "isLeader": false,
+        "iterations": 7,
+        "accAtDecision": "1.0000512946099110675129211999024014"
+      },
+      "discriminates": "The other side of the same ulp. Note the accumulator is bit-identical to the previous case: only recip_q moved, by one unit in the 34th decimal. An implementation that carries fewer than 34 decimal digits cannot separate these two cases at all."
+    },
+    {
+      "name": "exact-mathematics-gives-the-opposite-answer",
+      "given": {
+        "protocol": "Praos",
+        "certNatMax": "2^256",
+        "f": "1/20",
+        "sigma": "1/1000",
+        "certNatHex": "00035c895f38dbf790b5d2d04e005a769eff1e0a5310f4bb9d5aa111c0c53e5b",
+        "certNat": "5939205398991530234381696422225651352369740341546874764426561457582587483",
+        "exactRealThreshold": "floor(2^256 * (1 - (19/20)^(1/1000)))",
+        "exactRealThresholdValue": "5939205398991530234381685543859922839726631303833192181444069811438729092",
+        "exactRealThresholdHex": "00035c895f38dbf790b5d2c8dc85903481f26641ec05457bf7a29f0f90fbb784"
+      },
+      "expect": {
+        "ledgerVerdict": "BELOW (leader)",
+        "exactMathematicsVerdict": "not leader, because certNat > floor(2^256 * (1 - (19/20)^(1/1000)))",
+        "gapBetweenThresholds": "10878365728512643109037713682582982491646143858391",
+        "gapRelative": "1.83e-24"
+      },
+      "discriminates": "The decisive case for JAVA-TRAPS entry 4. A BigDecimal/MPFR implementation of the closed form 1-(1-f)^sigma computed to any precision beyond 24 significant digits rejects this block; the chain accepts it. Being more accurate than the ledger is a consensus bug. Every certNat in the half-open interval (Texact, T] is a leader on-chain and a non-leader under exact mathematics."
+    },
+    {
+      "name": "ieee-754-double-gives-the-opposite-answer",
+      "given": {
+        "protocol": "Praos",
+        "certNatMax": "2^256",
+        "f": "1/20",
+        "sigma": "1/1000",
+        "certNatHex": "00035c895f38d9fbc85ae9646e42c81a40f93320f602a2bdfbd14f87c87ddbc2",
+        "certNat": "5939205398988342831108503879192174367338270897811386847503261168679377858",
+        "naiveJava": "double p = certNat.doubleValue() / Math.pow(2,256); double thr = 1 - Math.pow(1 - 0.05, 0.001); return p < thr;"
+      },
+      "expect": {
+        "ledgerVerdict": "BELOW",
+        "isLeader": true,
+        "iterations": 3,
+        "exactMathematicsVerdict": "leader (this certNat is below the exact real threshold too)",
+        "doubleVerdict": "not leader",
+        "doubleThreshold": "1 - Math.pow(0.95, 0.001) evaluates to 5.1291978908962754e-05",
+        "trueThresholdAsReal": "5.1291978909017808150499340029798082831595e-5",
+        "doubleThresholdTimes2pow256": "5939205398985155427835322214524425894949910491789581513562452525920026624",
+        "marginToTheDoubleBoundary": "5.37e-13 relative — about 3400x the double's own epsilon, so this is not rounding noise"
+      },
+      "discriminates": "The double case asked for explicitly. `1 - Math.pow(0.95, 0.001)` suffers catastrophic cancellation: pow returns 0.99994870802..., and subtracting from 1 amplifies its 1e-16 relative error to about 1.1e-12 in the difference. The resulting threshold is 6.4e57 VRF values BELOW the real one, so every certNat in that band leads on-chain and does not lead in the double implementation. This case sits in the middle of that band with a 5e-13 margin on both sides, so it fails deterministically on any IEEE-754 machine, not by luck of rounding. It also agrees with exact mathematics, which isolates the failure to the double."
+    },
+    {
+      "name": "zero-stake-never-leads",
+      "given": {
+        "protocol": "Praos",
+        "certNatMax": "2^256",
+        "certNat": "0",
+        "sigma": "0",
+        "f": "1/20"
+      },
+      "expect": {
+        "verdict": "ABOVE",
+        "isLeader": false,
+        "iterations": 1,
+        "accAtDecision": "1.0000000000000000000000000000000000"
+      },
+      "discriminates": "Cross-check with PRA-06: the comparison is `cmp >= acc' + errorTerm`, and with sigma = 0 both sides are exactly 1. An implementation using `>` makes a zero-stake pool with a zero VRF value a leader in every slot."
+    }
+  ],
+  "status": "VERIFIED"
+}

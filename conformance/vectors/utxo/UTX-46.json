@@ -19,7 +19,7 @@
   },
   "groundTruth": {
     "method": "haskell-golden",
-    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/DelegSpec.hs:311-377 (\"Redelegate vote\") and :273-295 (delegation to an unregistered DRep).",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/DelegSpec.hs:311-348 (\"Redelegate vote\") and :273-298 (delegation to an unregistered DRep).",
     "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Redelegate vote\"'",
     "verifiedAt": "2026-09-03",
     "note": "The re-delegation test covers both sides of the pv 10 gate. The stake-distribution CONSEQUENCE of case 3 — that the stale delegator actually inflates the old DRep's counted stake — is a further step that the DelegSpec test does not take."

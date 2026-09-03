@@ -51,7 +51,7 @@ Severity is about consequence, not effort:
 | Severity | Consequence |
 |---|---|
 | `CONSENSUS-CRITICAL` | Chain fork, or a valid block rejected. |
-| `VALIDITY` | A transaction or block wrongly accepted or rejected. |
+| `VALIDITY` | A transaction or block wrongly accepted or rejected — including a block the node was entitled to forge and did not. |
 | `INTEROP` | Peers, clients or operator tooling break; the chain holds. |
 | `COSMETIC` | Observable but harmless. |
 

@@ -18,7 +18,7 @@
   },
   "groundTruth": {
     "method": "haskell-golden",
-    "source": "cardano-ledger/eras/babbage/impl/testlib/Test/Cardano/Ledger/Babbage/Imp/UtxowSpec/Invalid.hs:114-149 (\"Inline datum with a failing script\", via submitPhase2Invalid_). Its helper impBabbageExpectTxSuccess at cardano-ledger/eras/babbage/impl/testlib/Test/Cardano/Ledger/Babbage/ImpTest.hs:110-121 DOES assert that the collateral return is present in the UTxO at collOuts, i.e. at the TxIx |outputs| placement.",
+    "source": "cardano-ledger/eras/babbage/impl/testlib/Test/Cardano/Ledger/Babbage/Imp/UtxowSpec/Invalid.hs:114-124 (\"Inline datum with a failing script\", via submitPhase2Invalid_). Its helper impBabbageExpectTxSuccess at cardano-ledger/eras/babbage/impl/testlib/Test/Cardano/Ledger/Babbage/ImpTest.hs:110-121 DOES assert that the collateral return is present in the UTxO at collOuts, i.e. at the TxIx |outputs| placement.",
     "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-babbage-test --test-options='-m \"Inline datum with a failing script\"'",
     "verifiedAt": "2026-09-03",
     "note": "The index placement (case 1) is golden. The utxosFees DELTA is not — the helper checks membership, not the fee pot — so cases 2 and 3 are derived from Rules/Utxo.hs:489-502."

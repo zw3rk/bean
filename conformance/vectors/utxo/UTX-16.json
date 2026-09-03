@@ -5,7 +5,15 @@
   "severity": "CONSENSUS-CRITICAL",
   "kind": "predicate",
   "appliesTo": {
-    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
     "note": "The TIERING ARITHMETIC is covered by FEE-35. This vector covers the input to it — how refScriptsSize is computed — and the per-era shape of the formula."
   },
   "behaviour": {
@@ -29,9 +37,15 @@
       "name": "the-same-script-referenced-from-three-inputs-is-counted-three-times",
       "given": {
         "era": "conway",
-        "pparams": { "minFeeRefScriptCostPerByte": 15 },
+        "pparams": {
+          "minFeeRefScriptCostPerByte": 15
+        },
         "tx": {
-          "referenceInputs": ["r0", "r1", "r2"],
+          "referenceInputs": [
+            "r0",
+            "r1",
+            "r2"
+          ],
           "note": "r0, r1 and r2 are three DIFFERENT TxIns whose outputs all carry the SAME 1000-byte reference script"
         }
       },
@@ -46,57 +60,91 @@
       "name": "spend-inputs-contribute-their-reference-scripts-too",
       "given": {
         "era": "conway",
-        "pparams": { "minFeeRefScriptCostPerByte": 15 },
+        "pparams": {
+          "minFeeRefScriptCostPerByte": 15
+        },
         "tx": {
-          "inputs": ["i0"],
+          "inputs": [
+            "i0"
+          ],
           "referenceInputs": [],
           "note": "i0's output carries a 1000-byte reference script"
         }
       },
-      "expect": { "refScriptsSize": 1000, "refScriptFee": 15000 },
-      "discriminates": "The set is `referenceInputs UNION inputs`, not just referenceInputs. An implementation that reads only the reference-input field charges 0 for a transaction that spends an output carrying a reference script — a common shape, since a script UTxO often carries its own script."
+      "expect": {
+        "refScriptsSize": 1000,
+        "refScriptFee": 15000
+      },
+      "discriminates": "The set is `referenceInputs UNION inputs`, not just referenceInputs. An implementation that reads only the reference-input field charges 0 for a transaction that spends an output carrying a reference script — a common shape, since a script UTxO often carries its own script.",
+      "groundTruth": "DERIVED, not golden: the `referenceInputs UNION inputs` at Conway/UTxO.hs:164-166; the cited ImpTests attach their scripts to reference inputs."
     },
     {
       "name": "an-input-in-both-sets-is-counted-once",
       "given": {
         "era": "conway",
-        "pparams": { "minFeeRefScriptCostPerByte": 15 },
+        "pparams": {
+          "minFeeRefScriptCostPerByte": 15
+        },
         "tx": {
-          "inputs": ["i0"],
-          "referenceInputs": ["i0"],
+          "inputs": [
+            "i0"
+          ],
+          "referenceInputs": [
+            "i0"
+          ],
           "protocolVersion": 11,
           "note": "the same TxIn in both fields, which is legal at pv 11 (UTX-22); i0 carries a 1000-byte reference script"
         }
       },
-      "expect": { "refScriptsSize": 1000, "refScriptFee": 15000 },
-      "discriminates": "The union is a SET UNION over TxIns before the scripts are resolved, so an input listed twice contributes once — while the SAME SCRIPT reached from two different inputs contributes twice (case 1). The two rules pull in opposite directions and an implementation that concatenates the two input lists charges double here while an implementation that de-duplicates scripts under-charges in case 1. Only 'union the inputs, then do not de-duplicate the scripts' gives both."
+      "expect": {
+        "refScriptsSize": 1000,
+        "refScriptFee": 15000
+      },
+      "discriminates": "The union is a SET UNION over TxIns before the scripts are resolved, so an input listed twice contributes once — while the SAME SCRIPT reached from two different inputs contributes twice (case 1). The two rules pull in opposite directions and an implementation that concatenates the two input lists charges double here while an implementation that de-duplicates scripts under-charges in case 1. Only 'union the inputs, then do not de-duplicate the scripts' gives both.",
+      "groundTruth": "DERIVED, not golden: the same union; no test puts one TxIn in both fields."
     },
     {
       "name": "unrequired-reference-scripts-still-count",
       "given": {
         "era": "conway",
-        "pparams": { "minFeeRefScriptCostPerByte": 15 },
+        "pparams": {
+          "minFeeRefScriptCostPerByte": 15
+        },
         "tx": {
-          "inputs": ["a key-locked input"],
-          "referenceInputs": ["r0"],
+          "inputs": [
+            "a key-locked input"
+          ],
+          "referenceInputs": [
+            "r0"
+          ],
           "note": "r0 carries a 1000-byte reference script that nothing in this transaction needs"
         }
       },
-      "expect": { "refScriptsSize": 1000, "refScriptFee": 15000 },
+      "expect": {
+        "refScriptsSize": 1000,
+        "refScriptFee": 15000
+      },
       "discriminates": "The charge is for the BYTES a validator must fetch and hash, not for the scripts it must run. An implementation that computes the size from `scriptsNeeded` charges 0 here — which is exactly the DoS vector the tiered fee was introduced to close, since a transaction could then reference arbitrarily many large scripts for free."
     },
     {
       "name": "stride-and-multiplier-are-era-constants-not-parameters",
       "given": {
         "era": "conway",
-        "pparams": { "minFeeRefScriptCostPerByte": 15, "note": "there is no ppRefScriptCostStride and no ppRefScriptCostMultiplier in the parameter set" },
-        "constants": { "stride": 25600, "multiplier": "6/5" }
+        "pparams": {
+          "minFeeRefScriptCostPerByte": 15,
+          "note": "there is no ppRefScriptCostStride and no ppRefScriptCostMultiplier in the parameter set"
+        },
+        "constants": {
+          "stride": 25600,
+          "multiplier": "6/5"
+        }
       },
       "expect": {
         "atSize25600": "floor(25600 * 15) = 384000 — the first tier is fully consumed and the recursion ends with n = 0",
         "atSize25601": "384018 — the byte at offset 25600 is priced at 15 * 6/5 = 18"
       },
-      "discriminates": "There is ONE governable knob, not three. An implementation that exposes stride and multiplier as protocol parameters will read them from a parameter update that can never occur, and — worse — a Java implementation that models the parameter set from the CDDL will find no field for them and may default them to zero, at which point tierRefScriptFee raises 'Size increment and multiplier must be positive'. The two boundary numbers are FEE-35's tier-boundary case."
+      "discriminates": "There is ONE governable knob, not three. An implementation that exposes stride and multiplier as protocol parameters will read them from a parameter update that can never occur, and — worse — a Java implementation that models the parameter set from the CDDL will find no field for them and may default them to zero, at which point tierRefScriptFee raises 'Size increment and multiplier must be positive'. The two boundary numbers are FEE-35's tier-boundary case.",
+      "groundTruth": "DERIVED, not golden: the tier numbers are FEE-35's golden (eras/conway/impl/test/Main.hs:60-63); that stride and multiplier are era CONSTANTS rather than parameters is read off Conway/PParams.hs:984-985."
     },
     {
       "name": "no-reference-scripts-means-the-conway-fee-equals-the-babbage-fee",
@@ -109,22 +157,36 @@
         "refScriptFee": 0,
         "totalMinFee": "size * txFeePerByte + txFeeFixed + txscriptfee prices totExUnits — identical to the Babbage formula"
       },
-      "discriminates": "The control. tierRefScriptFee at n = 0 returns `floor(0 + 0 * price)` = 0, not a minimum charge and not an error. An implementation that adds a flat base term whenever the era is Conway over-charges every ordinary transaction — which is the majority of the chain."
+      "discriminates": "The control. tierRefScriptFee at n = 0 returns `floor(0 + 0 * price)` = 0, not a minimum charge and not an error. An implementation that adds a flat base term whenever the era is Conway over-charges every ordinary transaction — which is the majority of the chain.",
+      "groundTruth": "DERIVED, not golden: tierRefScriptFee at n = 0; no test asserts the zero case."
     },
     {
       "name": "the-size-term-is-the-reduced-size-from-alonzo-on",
       "given": {
-        "eras": ["alonzo", "babbage", "conway", "dijkstra"],
-        "pparams": { "txFeePerByte": 44, "txFeeFixed": 155381 },
-        "tx": { "wireBytes": 501, "sizeForRules": 500 }
+        "eras": [
+          "alonzo",
+          "babbage",
+          "conway",
+          "dijkstra"
+        ],
+        "pparams": {
+          "txFeePerByte": 44,
+          "txFeeFixed": 155381
+        },
+        "tx": {
+          "wireBytes": 501,
+          "sizeForRules": 500
+        }
       },
       "expect": {
         "sizeTerm": "500 * 44 = 22000",
         "totalBeforeScriptAndRefTerms": 177381,
         "wrongImplementation": "501 * 44 = 22044, i.e. 44 lovelace too much"
       },
-      "discriminates": "The reference-script term is new, but the OLDEST term is still the easiest to get wrong: `tx ^. sizeTxF` omits the IsValid byte from Alonzo on (UTX-15), so a fee computed from the wire length is 44 lovelace high on mainnet parameters for every single transaction. That is a FeeTooSmallUTxO on nothing, or an over-payment on everything, depending on which side is computing."
+      "discriminates": "The reference-script term is new, but the OLDEST term is still the easiest to get wrong: `tx ^. sizeTxF` omits the IsValid byte from Alonzo on (UTX-15), so a fee computed from the wire length is 44 lovelace high on mainnet parameters for every single transaction. That is a FeeTooSmallUTxO on nothing, or an over-payment on everything, depending on which side is computing.",
+      "groundTruth": "DERIVED, not golden: this is UTX-15, which no test covers."
     }
   ],
-  "status": "VERIFIED"
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The three cited ImpTests pin the non-distinct reference-script SIZE with minFeeRefScriptCostPerByte = 10 inside the first tier. The input-union rules of cases 2 and 3, the zero case, and the reduced-size term of case 7 (UTX-15) are asserted by nothing. The tier numbers in case 5 are FEE-35's golden; the claim that stride and multiplier are era constants is a source reading."
 }

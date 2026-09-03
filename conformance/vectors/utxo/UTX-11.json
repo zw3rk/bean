@@ -5,7 +5,14 @@
   "severity": "CONSENSUS-CRITICAL",
   "kind": "predicate",
   "appliesTo": {
-    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway"],
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway"
+    ],
     "note": "Dijkstra replaces this entirely: refunds come from the certificate and there is no within-transaction netting (UTX-56, UTX-84)."
   },
   "behaviour": {
@@ -43,7 +50,8 @@
         "verdict": "accept for a transaction balanced with 2000000 on the consumed side",
         "ifBalancedWith1000000": "reject with ValueNotConservedUTxO whose two sides differ by exactly 1000000"
       },
-      "discriminates": "THE case. An implementation that refunds ppKeyDeposit unconditionally computes 1000000 and rejects a legitimate transaction — or, if it also builds the transaction, produces one that the network rejects. This is not an exotic scenario: it applies to every account registered before any keyDeposit change, which after a single parameter update is most accounts on the chain. The 1000000 gap identifies the bug rather than merely detecting it."
+      "discriminates": "THE case. An implementation that refunds ppKeyDeposit unconditionally computes 1000000 and rejects a legitimate transaction — or, if it also builds the transaction, produces one that the network rejects. This is not an exotic scenario: it applies to every account registered before any keyDeposit change, which after a single parameter update is most accounts on the chain. The 1000000 gap identifies the bug rather than merely detecting it.",
+      "groundTruth": "DERIVED, not golden: no test changes ppKeyDeposit between the registration and the deregistration. This is the case the vector exists for."
     },
     {
       "name": "a-raised-parameter-goes-the-other-way",
@@ -61,15 +69,23 @@
         "verdict": "accept",
         "wrongImplementation": "refunds 4000000, so its transaction claims 2000000 of ada that was never deposited — and if it also skipped the DELEG refund check (UTX-45) the ada would be created"
       },
-      "discriminates": "The mirror of case 1, and the dangerous direction. Case 1's mistake rejects valid transactions; this one, in an implementation that also gets the DELEG comparison wrong, ACCEPTS a transaction that mints 2 ada out of the deposit pot. Testing only the lowered-parameter direction misses it."
+      "discriminates": "The mirror of case 1, and the dangerous direction. Case 1's mistake rejects valid transactions; this one, in an implementation that also gets the DELEG comparison wrong, ACCEPTS a transaction that mints 2 ada out of the deposit pot. Testing only the lowered-parameter direction misses it.",
+      "groundTruth": "DERIVED, not golden: same; the raised-parameter direction is likewise uncovered."
     },
     {
       "name": "register-then-deregister-in-one-transaction-nets-to-zero",
       "given": {
         "era": "shelley",
-        "pparams": { "keyDeposit": 2000000 },
+        "pparams": {
+          "keyDeposit": 2000000
+        },
         "accounts": "c is NOT registered before this transaction",
-        "tx": { "certs": ["RegTxCert c", "UnRegTxCert c"] }
+        "tx": {
+          "certs": [
+            "RegTxCert c",
+            "UnRegTxCert c"
+          ]
+        }
       },
       "expect": {
         "depositsTerm": 2000000,
@@ -83,46 +99,74 @@
       "name": "deregistering-an-unregistered-credential-refunds-zero",
       "given": {
         "era": "shelley",
-        "pparams": { "keyDeposit": 2000000 },
+        "pparams": {
+          "keyDeposit": 2000000
+        },
         "accounts": "c is NOT registered",
-        "tx": { "certs": ["UnRegTxCert c"] }
+        "tx": {
+          "certs": [
+            "UnRegTxCert c"
+          ]
+        }
       },
       "expect": {
         "refundsTerm": 0,
         "verdict": "reject",
-        "errors": ["StakeKeyNotRegisteredDELEG c (from DELEG)"],
+        "errors": [
+          "StakeKeyNotRegisteredDELEG c (from DELEG)"
+        ],
         "note": "the conservation equation uses 0, so a transaction balanced as if a refund had happened ALSO collects ValueNotConservedUTxO"
       },
-      "discriminates": "The `_ -> (regCreds, totalRefunds)` fall-through. An implementation that refunds ppKeyDeposit for any unregistration computes a different consumed value and therefore reports a DIFFERENT failure list — one failure where the ledger gives one, but a different one, or two where the ledger gives one. Compare Dijkstra, where the same certificate DOES contribute its stated refund to the equation (UTX-84 case 5): the two eras genuinely disagree here."
+      "discriminates": "The `_ -> (regCreds, totalRefunds)` fall-through. An implementation that refunds ppKeyDeposit for any unregistration computes a different consumed value and therefore reports a DIFFERENT failure list — one failure where the ledger gives one, but a different one, or two where the ledger gives one. Compare Dijkstra, where the same certificate DOES contribute its stated refund to the equation (UTX-84 case 5): the two eras genuinely disagree here.",
+      "groundTruth": "DERIVED, not golden: the `_ -> (regCreds, totalRefunds)` fall-through at Shelley/TxCert.hs:657; no test asserts the zero contribution."
     },
     {
       "name": "the-tracking-set-is-deleted-from-so-a-second-unregistration-falls-through",
       "given": {
         "era": "shelley",
-        "pparams": { "keyDeposit": 2000000 },
+        "pparams": {
+          "keyDeposit": 2000000
+        },
         "accounts": "c is NOT registered before this transaction",
-        "tx": { "certs": ["RegTxCert c", "UnRegTxCert c", "UnRegTxCert c"] }
+        "tx": {
+          "certs": [
+            "RegTxCert c",
+            "UnRegTxCert c",
+            "UnRegTxCert c"
+          ]
+        }
       },
       "expect": {
         "refundsTerm": 2000000,
         "note": "the first unregistration takes the credential OUT of the tracking set (Set.delete), so the second finds it neither in the set nor in the ledger state and contributes 0",
         "verdict": "reject with StakeKeyNotRegisteredDELEG c from the third certificate"
       },
-      "discriminates": "The `Set.delete cred regCreds` in the second branch is easy to omit — the set could just as plausibly be a record of 'was registered at some point in this transaction'. An implementation that omits it refunds 2000000 TWICE for one deposit, and the conservation equation is off by exactly ppKeyDeposit while the DELEG rule still rejects, so the failure list differs. Note this shape is Shelley-only: from Conway the duplicate certificate makes the body undecodable (UTX-69), but the certificates here are distinct only by position, so the OSet would in fact reject them — build this case in Shelley through Babbage."
+      "discriminates": "The `Set.delete cred regCreds` in the second branch is easy to omit — the set could just as plausibly be a record of 'was registered at some point in this transaction'. An implementation that omits it refunds 2000000 TWICE for one deposit, and the conservation equation is off by exactly ppKeyDeposit while the DELEG rule still rejects, so the failure list differs. Note this shape is Shelley-only: from Conway the duplicate certificate makes the body undecodable (UTX-69), but the certificates here are distinct only by position, so the OSet would in fact reject them — build this case in Shelley through Babbage.",
+      "groundTruth": "DERIVED, not golden: the `Set.delete cred regCreds` at Shelley/TxCert.hs:655; no test builds a double unregistration."
     },
     {
       "name": "pool-deposits-follow-a-different-rule-in-the-same-fold",
       "given": {
         "era": "shelley",
-        "pparams": { "keyDeposit": 2000000, "poolDeposit": 500000000 },
-        "tx": { "certs": ["RegPoolTxCert p (already registered)", "RegTxCert c"] }
+        "pparams": {
+          "keyDeposit": 2000000,
+          "poolDeposit": 500000000
+        },
+        "tx": {
+          "certs": [
+            "RegPoolTxCert p (already registered)",
+            "RegTxCert c"
+          ]
+        }
       },
       "expect": {
         "depositsTerm": "2000000 only — the pool re-registration adds nothing (UTX-12)",
         "refundsTerm": 0
       },
-      "discriminates": "Key registrations are counted with a plain foldMap' (duplicates would count) while pool registrations are counted by distinct, not-already-registered pool id. An implementation that treats the two symmetrically charges poolDeposit for a re-registration, which is a 500 ada divergence on a routine operation."
+      "discriminates": "Key registrations are counted with a plain foldMap' (duplicates would count) while pool registrations are counted by distinct, not-already-registered pool id. An implementation that treats the two symmetrically charges poolDeposit for a re-registration, which is a 500 ada divergence on a routine operation.",
+      "groundTruth": "DERIVED, not golden: the asymmetry between numKeys and numNewRegPoolCerts at Shelley/TxCert.hs:618-630; see UTX-12."
     }
   ],
-  "status": "VERIFIED"
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The cited ImpTests cover the reg/unreg accounting and the same-transaction netting, but neither CHANGES ppKeyDeposit between the registration and the deregistration — which is the whole finding. Confirm cases 1 and 2 by enacting a keyDeposit ParameterChange in a Conway ImpTest and then deregistering an account registered before it."
 }

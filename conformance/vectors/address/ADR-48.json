@@ -1,0 +1,134 @@
+{
+  "id": "ADR-48",
+  "title": "The LENIENT pointer varint decoder accumulates into a Word64 with no group limit and silently WRAPS modulo 2^64 — an eleven-group encoding of 2^70 decodes to slot 0, is not clamped, and the other two fields survive",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage"],
+    "protocolVersions": [2, 3, 4, 5, 7],
+    "note": "Every path that runs decodePtrLenient: address decoding at decoder version < 9 (ADR-04), and decompactAddr at ANY decoder version including Conway and Dijkstra, because decompactAddr is hardwired to decodeAddrStateLenientT True True (ADR-11). It is NOT reachable through the strict Conway address decoder, so it never appears when testing against modern mainnet data."
+  },
+  "behaviour": {
+    "fold": "decode7BitVarLength name buf cont !acc = ... if b8 `testBit` 7 then cont (acc `shiftL` 7 .|. fromIntegral (b8 `clearBit` 7)) else pure (acc `shiftL` 7 .|. fromIntegral b8) (Address.hs:819-825). The accumulator's TYPE comes from the caller.",
+    "strictCallers": "decodeVariableLengthWord16 / Word32 pin the accumulator to Word16/Word32 and cap the group count at 3/5, so they cannot overflow silently (Address.hs:832-872).",
+    "lenientCaller": "decodeVariableLengthWord64 name buf = fix (decode7BitVarLength name buf) 0 (Address.hs:876-883) — `fix` gives an UNBOUNDED group count into a Word64. Past ten groups the high bits are discarded. No overflow check, no group limit, no error.",
+    "thenTheClamp": "the three wrapped Word64s go to mkPtrNormalized (ADR-08), which only sees the post-wrap values.",
+    "arithmetic": "eleven groups [1,0,0,0,0,0,0,0,0,0,0] reach 1 << 63 after ten groups; the eleventh shift discards the leading bit, giving 0. 2^70 mod 2^64 = 0 because 2^70 = 2^64 * 2^6."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:819-825 — decode7BitVarLength, the accumulating fold",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:876-883 — decodeVariableLengthWord64, the unbounded Word64 driver, carrying the comment \"This decoder is here only with the purpose of preserving old buggy behavior\"",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:780-789 — decodePtrLenient",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:279-286 — mkPtrNormalized, applied afterwards",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:832-872 — decodeVariableLengthWord32, which rejects a sixth group with \"too many bytes.\""
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "The decoded values below are exact 64-bit two's-complement arithmetic over the stated bytes, reproduced with: python3 -c \"acc=0\\nfor b in bytes.fromhex('8180808080808080808000'): acc=((acc<<7)|(b&0x7f))&(2**64-1)\\nprint(acc)\" -> 0; the same loop without the mask prints 1180591620717411303424 = 2^70. The address bytes reuse the golden payment key hash 8a4d111f… from Golden/Address.hs:132-146."
+  },
+  "cases": [
+    {
+      "name": "field-level-eleven-groups-of-2-to-the-70-decode-to-zero",
+      "given": {
+        "field": "SlotNo, decoded by decodeVariableLengthWord64",
+        "bytes": "8180808080808080808000",
+        "byteLength": 11,
+        "groups": [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        "trueMathematicalValue": 1180591620717411303424
+      },
+      "expect": {
+        "decodedWord64": 0,
+        "decode": "accepted — no error, no group-count check",
+        "notExpected": [
+          "1180591620717411303424 — what a BigInteger accumulator produces",
+          "4294967295 — a saturating accumulator",
+          "an arithmetic-overflow exception — what a checked long produces",
+          "a \"too many bytes\" decode failure — what the STRICT decoder would give, but this is the lenient path"
+        ]
+      },
+      "discriminates": "The single most Java-specific case in this domain. A Java decoder reaches for BigInteger (the safe-looking choice) or for Math.addExact / an explicit overflow guard on a long (the careful-looking choice). Both are wrong, and in opposite directions. The reference does unchecked wraparound in 64 bits and does it BEFORE any range test."
+    },
+    {
+      "name": "the-wrap-lets-the-other-two-fields-survive-the-clamp",
+      "given": {
+        "decoderVersions": [2, 3, 4, 5, 6, 7, 8],
+        "addressBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d481808080808080808080000203",
+        "addressByteLength": 42,
+        "layout": {
+          "header": "40 — testnet, pointer, key-hash payment credential",
+          "paymentKeyHash": "8a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4",
+          "slot": "8180808080808080808000 — 11 groups, nominal value 2^70",
+          "txIx": "02",
+          "certIx": "03"
+        }
+      },
+      "expect": {
+        "decode": "accepted",
+        "addr": "Addr Testnet (KeyHashObj 8a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4) (StakeRefPtr (Ptr (SlotNo32 0) (TxIx 2) (CertIx 3)))",
+        "compactAddrBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4000203",
+        "compactAddrByteLength": 32,
+        "notExpected": [
+          "Ptr (SlotNo32 0) (TxIx 0) (CertIx 0) — what a BigInteger decoder produces, via mkPtrNormalized's clamp",
+          "Ptr (SlotNo32 4294967295) (TxIx 2) (CertIx 3) — a saturating decoder",
+          "rejection — what an overflow-checking decoder produces"
+        ]
+      },
+      "discriminates": "The address-level statement of the same bug, and the one that changes ledger state: the resulting Ptr is (0, 2, 3), which resolves to a DIFFERENT stake delegation than (0, 0, 0). All three wrong answers listed are plausible, and the two most likely Java designs produce the first and the third."
+    },
+    {
+      "name": "ten-groups-clamps-but-eleven-groups-does-not",
+      "given": {
+        "decoderVersions": [2, 3, 4, 5, 6, 7, 8],
+        "tenGroupAddress": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4818080808080808080000203",
+        "tenGroupAddressLength": 41,
+        "elevenGroupAddress": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d481808080808080808080000203",
+        "elevenGroupAddressLength": 42
+      },
+      "expect": {
+        "tenGroups": {
+          "slotWord64": 9223372036854775808,
+          "note": "2^63, which does not fit Word32",
+          "ptr": "Ptr (SlotNo32 0) (TxIx 0) (CertIx 0)"
+        },
+        "elevenGroups": {
+          "slotWord64": 0,
+          "ptr": "Ptr (SlotNo32 0) (TxIx 2) (CertIx 3)"
+        }
+      },
+      "discriminates": "The decisive pair: one extra 0x80 byte, and the txIx and certIx go from erased to preserved. Any implementation that does not wrap in exactly 64 bits gives the SAME answer for both inputs, and so cannot pass both halves. It also pins the ordering — wrap first, range-test second — which is the part a reader of mkPtrNormalized alone would never infer. Note 2^63 as a Java long is negative, so an implementation comparing it against 0xFFFFFFFFL with a signed `<` concludes it fits and returns Ptr (SlotNo32 0) (TxIx 2) (CertIx 3) here, passing the eleven-group case for the wrong reason (JAVA-TRAPS 1)."
+    },
+    {
+      "name": "the-strict-decoder-rejects-the-same-bytes",
+      "given": {
+        "decoderVersions": [9, 12],
+        "eras": ["conway", "dijkstra"],
+        "addressBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d481808080808080808080000203"
+      },
+      "expect": {
+        "decode": "rejected",
+        "error": "Decoding SlotNo: too many bytes.",
+        "errorSource": "decodeVariableLengthWord32 (Address.hs:852-872) allows at most 5 groups; the continuation on the fifth group calls failDecoding \"too many bytes.\"",
+        "note": "the range message \"More than 32bits was supplied\" is a DIFFERENT failure and fires only when exactly 5 groups are present and the first byte's high data bits are set"
+      },
+      "discriminates": "The Conway side of the gate. An implementation that keeps one lenient pointer decoder for all eras accepts this in Conway and follows a chain the network does not. Distinguishing the two strict failure messages also matters: an implementation that reports the range error for a 6-group input has conflated the group-count check with the value-range check, which ADR-06 shows are separate."
+    },
+    {
+      "name": "decompactAddr-runs-this-path-even-in-conway",
+      "given": {
+        "function": "decompactAddr (Address.hs:431-440), hardwired to decodeAddrStateLenientT True True",
+        "compactAddrBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4000203",
+        "currentEra": "conway",
+        "currentDecoderVersion": 9
+      },
+      "expect": {
+        "addr": "Addr Testnet (KeyHashObj 8a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4) (StakeRefPtr (Ptr (SlotNo32 0) (TxIx 2) (CertIx 3)))",
+        "decoderSettings": "isPtrLenient=True, isLenient=True, with no version consulted"
+      },
+      "discriminates": "The lenient varint fold is live in a Conway node, not only in historical replay: any CompactAddr in the UTxO set is decompacted with the lenient decoder. An implementation that gates decompaction on the current protocol version fails to read back its own stored pointer entries. See ADR-11."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "No repository vector exercises a wrapping varint — the catalogue and the review both say so explicitly, and this finding was added by the review's gap analysis. The arithmetic is exact and independently reproducible (see groundTruth.note); what is unconfirmed is the end-to-end decoder outcome. Close it with `cd ../cardano-ledger && nix develop -c cabal repl cardano-ledger-core`, then evaluate `evalStateT (decodeAddrStateLenientT True True (B16.decodeLenient \"408a4d…000203\")) 0 :: Maybe Addr` for both the ten-group and eleven-group hex, and `decodeFull' (natVersion @9)` for case 4."
+}

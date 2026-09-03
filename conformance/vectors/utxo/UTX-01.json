@@ -1,0 +1,119 @@
+{
+  "id": "UTX-01",
+  "title": "STS rules never short-circuit — every predicate in a rule is evaluated",
+  "domain": "utxo",
+  "severity": "INTEROP",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "note": "A property of the small-steps framework, so it holds for every rule in every era. UTX-02 covers the resulting ORDER; this vector covers the fact that everything runs."
+  },
+  "behaviour": {
+    "mechanism": "runClause (Predicate cond orElse val) records a failure in a StateT and RETURNS THE DUMMY VALUE, so execution continues into every later predicate and every later SubTrans. There is no early exit.",
+    "subRulesStillRun": "a SubTrans after a failed predicate is still entered; only the IsFailing flag is threaded into it",
+    "theOnlyConditionals": [
+      "IfFailureFree / whenFailureFree (Extended.hs:479-487) — used inside UTXOS to gate Plutus evaluation (UTX-04) and, from Conway, in MEMPOOL to skip LEDGER for a probable duplicate (UTX-63)",
+      "Label / ValidationPolicy — used to skip lblStatic checks on mempool re-application (UTX-05)"
+    ],
+    "dummyValues": "because a failed predicate returns a dummy, later predicates may compute on values that are meaningless — this is intended, and their failures are still reported",
+    "source": "cardano-ledger/libs/small-steps/src/Control/State/Transition/Extended.hs:703-708"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:322-326 (two accumulated failures from one rule) and :379-403 (testWitnessWrongUTxO, asserting BOTH `InvalidWitnessesUTXOW [asWitness (vKey alicePay)]` AND `MissingVKeyWitnessesUTXOW {asWitness (hashKey (vKey bobPay))}` from one transaction).",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-shelley-test --test-options='-m UnitTests'",
+    "verifiedAt": "2026-09-03",
+    "note": "Those two goldens establish accumulation within one rule. The four-failure case and the cross-rule cases below are derived from Extended.hs:703-708."
+  },
+  "cases": [
+    {
+      "name": "four-defects-give-four-failures",
+      "given": {
+        "era": "shelley",
+        "currentSlot": 1,
+        "tx": {
+          "ttl": 0,
+          "inputs": [],
+          "fee": 0,
+          "outputs": ["one well-formed output"],
+          "withdrawals": {}
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureListInOrder": [
+          "ValueNotConservedUTxO (Mismatch consumed produced)",
+          "FeeTooSmallUTxO (Mismatch (Coin 0) <minFee>)",
+          "InputSetEmptyUTxO",
+          "ExpiredUTxO (Mismatch (SlotNo 0) (SlotNo 1))"
+        ],
+        "note": "predicates 7, 3, 2, 1 of the Shelley UTXO order (UTX-06), newest first (UTX-02)"
+      },
+      "discriminates": "THE case. An implementation that returns the first failure it finds gives a ONE-element list — and, worse, gives the WRONG one: execution order makes ExpiredUTxO first, so a first-failure implementation reports the expiry while the ledger leads with the conservation failure. Both the length and the head of the list differ.",
+      "groundTruth": "DERIVED. The individual constructors are pinned by UnitTests.hs:428 (InputSetEmptyUTxO) and :449 (ExpiredUTxO); the four-element list is not asserted anywhere."
+    },
+    {
+      "name": "an-empty-input-set-does-not-stop-the-conservation-check",
+      "given": {
+        "era": "shelley",
+        "tx": "the transaction of case 1"
+      },
+      "expect": {
+        "consumedValue": "Coin 0 plus refunds and withdrawals — an empty input set contributes zero, it is not an error state",
+        "conservationStillEvaluated": true
+      },
+      "discriminates": "Names the mechanism concretely. A failed predicate returns a DUMMY and execution continues, so ValueNotConservedUTxO is computed over an empty input set and reports Coin 0 on the consumed side. An implementation that treats an empty input set as unrecoverable — returning, or raising — never produces the conservation failure at all."
+    },
+    {
+      "name": "two-witness-failures-from-one-transaction",
+      "given": {
+        "era": "shelley",
+        "tx": {
+          "inputs": ["mkGenesisTxIn 1 — owned by Bob"],
+          "witnesses": "one witness by Alice, signed over a DIFFERENT body (a body whose ttl is 101 rather than 100)"
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureListInOrder": [
+          "InvalidWitnessesUTXOW [asWitness (vKey alicePay)]",
+          "MissingVKeyWitnessesUTXOW {asWitness (hashKey (vKey bobPay))}"
+        ]
+      },
+      "discriminates": "The committed golden for accumulation. The witness is both INVALID (wrong body hash) and IRRELEVANT (wrong key), and both facts are reported. An implementation that stops after finding an invalid signature reports one; one that treats an invalid witness as absent and reports only the missing one also reports one. Only evaluating both predicates over the full witness set gives two."
+    },
+    {
+      "name": "a-sub-rule-still-runs-after-an-outer-predicate-failed",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "tx": {
+          "note": "fails a UTXOW-level predicate AND carries a certificate that fails CERTS",
+          "certs": ["UnRegDRepTxCert dRepCred dRepDeposit — for an UNREGISTERED DRep"],
+          "outputs": ["one empty-value output, so value conservation also fails"]
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureList": ["ValueNotConservedUTxO (...)", "ConwayDRepNotRegistered dRepCred"],
+        "note": "failures from two different rules, both reported"
+      },
+      "discriminates": "An outer failure does not prevent the sub-rule from being entered — only IfFailureFree does that, and it is used in exactly two places (UTXOS and Conway MEMPOOL). An implementation that skips the certificate rule once the transaction is known to be invalid reports one failure and, more importantly, adopts a control-flow model that will also skip the UTXOS state update logic where the Haskell runs it. This is the golden at cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/UtxoSpec.hs:133-141."
+    },
+    {
+      "name": "whenFailureFree-is-the-one-place-where-work-IS-skipped",
+      "given": {
+        "era": "conway",
+        "tx": "spends a PlutusV3-locked output while PlutusV3 has NO cost model in the protocol parameters"
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureList": ["CollectErrors [NoCostModel PlutusV3]"],
+        "notExpected": "ValidationTagMismatch"
+      },
+      "discriminates": "The exception that proves the rule. Everywhere else every predicate runs; inside UTXOS, script evaluation is wrapped in `when2Phase $ whenFailureFree $ ...` so an earlier CollectErrors suppresses it (UTX-04). An implementation that applies the no-short-circuit rule uniformly evaluates the scripts anyway and reports BOTH failures — and burns the CPU on a transaction already known to be invalid, which is DoS-relevant. This is the golden at cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/UtxosSpec.hs:520-538."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Cases 3, 4 and 5 correspond to committed goldens (UnitTests.hs:379-403, Conway UtxoSpec.hs:133-141, Conway UtxosSpec.hs:520-538). The four-element list of case 1 is not asserted anywhere; confirm it with `applySTSIndifferently @(EraRule \"LEDGER\" ShelleyEra)` in GHCi and print the list verbatim, in order."
+}

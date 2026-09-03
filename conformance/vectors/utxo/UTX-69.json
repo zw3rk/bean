@@ -1,0 +1,98 @@
+{
+  "id": "UTX-69",
+  "title": "From Conway on, a duplicate certificate makes the transaction undecodable — it is not a rule failure",
+  "domain": "utxo",
+  "severity": "VALIDITY",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11, 12],
+    "note": "Pre-Conway bodies hold a StrictSeq and DO reach the rules, where duplicates are handled by the deposit fold (UTX-12) and the redeemer indexing (UTX-39)."
+  },
+  "behaviour": {
+    "type": "ctbrCerts is an OSet (TxCert era) (Conway/TxBody.hs:130)",
+    "decoder": "decodeOSet = decodeSetLikeEnforceNoDuplicates (flip snoc) (\\oset -> (size oset, oset)) (Data/OSet/Strict.hs:109-116) — the decoder compares the number of decoded elements against the size of the resulting set and fails if they differ",
+    "observable": "a CBOR DESERIALISATION error. The transaction never reaches the LEDGER rule and produces no ApplyTxError at all.",
+    "orderPreserved": "an OSet is ordered by insertion, so certificate ORDER still matters (UTX-44); only duplicates are rejected",
+    "source": "cardano-ledger/libs/cardano-data/src/Data/OSet/Strict.hs:109-116"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-data/src/Data/OSet/Strict.hs:109-116 and cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxBody.hs:130",
+    "verifiedAt": "2026-09-03",
+    "note": "No test at the RULE level covers this; the decoder itself is covered by the cardano-data test suite. The vector must be expressed at the CBOR level, not as an expected ApplyTxError."
+  },
+  "cases": [
+    {
+      "name": "a-conway-body-with-a-duplicated-certificate-fails-to-decode",
+      "given": {
+        "era": "conway",
+        "encodedBody": "a Conway TxBody whose certs array contains the SAME RegPoolTxCert twice, byte-identical",
+        "note": "hand-encode this; no builder will produce it"
+      },
+      "expect": {
+        "result": "decode error",
+        "errorClass": "CBOR deserialisation failure from decodeSetLikeEnforceNoDuplicates",
+        "notExpected": ["any ApplyTxError", "silent de-duplication", "acceptance with the deposit charged once"]
+      },
+      "discriminates": "THE case, and it is about the ERROR CLASS rather than the verdict. An implementation that models certs as a list and de-duplicates in the rules accepts the bytes and then either accepts the transaction or rejects it with an ApplyTxError — either way it responds to a node-to-client submission with something the Haskell node never sends, and a client that switches on the response type mishandles it. An implementation that de-duplicates silently at decode time is worse: it accepts and applies a transaction whose bytes the network rejects."
+    },
+    {
+      "name": "the-same-bytes-in-a-babbage-body-decode-and-the-deposit-is-charged-once",
+      "given": {
+        "era": "babbage",
+        "encodedBody": "the same certs array, in a Babbage TxBody",
+        "pparams": { "poolDeposit": 500000000 },
+        "pState": "the pool id is not registered"
+      },
+      "expect": {
+        "decode": "succeeds — ctbCerts is a StrictSeq",
+        "depositsTerm": 500000000,
+        "note": "charged once, by the set-based fold of UTX-12"
+      },
+      "discriminates": "The decisive era pair: the same bytes, two eras, two entirely different mechanisms — a decoder rejection versus a rule that de-duplicates. An implementation that applies the OSet model to Babbage cannot replay Babbage blocks containing duplicate certificates; one that applies the StrictSeq model to Conway accepts bytes the network does not."
+    },
+    {
+      "name": "distinct-certificates-differing-only-in-a-field-do-decode-in-conway",
+      "given": {
+        "era": "conway",
+        "encodedBody": "a certs array containing two RegPoolTxCerts with the same sppId but different sppCost"
+      },
+      "expect": {
+        "decode": "succeeds — the two values are not equal, so the OSet holds both",
+        "depositsTerm": "poolDeposit ONCE, because addNewPoolIds keys on sppId alone (UTX-12)"
+      },
+      "discriminates": "The duplicate test is VALUE equality on the whole certificate, while the deposit fold's de-duplication is on the pool id. An implementation that rejects at decode time on 'same pool id' rejects a body the node accepts; one that charges twice here gets the deposit wrong. The two de-duplications are at different levels and use different keys."
+    },
+    {
+      "name": "order-is-still-significant-in-conway",
+      "given": {
+        "era": "conway",
+        "bodies": [
+          "certs = [RegTxCert c, DelegTxCert c pool]",
+          "certs = [DelegTxCert c pool, RegTxCert c]"
+        ],
+        "accounts": "c is NOT registered"
+      },
+      "expect": {
+        "first": "accept — the registration precedes the delegation (UTX-44)",
+        "second": "reject with StakeKeyNotRegisteredDELEG c from the first certificate"
+      },
+      "discriminates": "An OSet is not a Set: it preserves insertion order and the rules apply the certificates in that order. An implementation that decodes certs into an unordered set — a reasonable reading of the name and of the no-duplicates rule — loses the ordering and gets a different answer for the second body, or a nondeterministic one."
+    },
+    {
+      "name": "the-duplicate-check-is-on-the-decoded-value-not-the-bytes",
+      "given": {
+        "era": "conway",
+        "encodedBody": "a certs array containing the same certificate twice, the second encoded with a different but equivalent CBOR form (for example a different integer width for a Coin field)"
+      },
+      "expect": {
+        "result": "decode error — decodeSetLikeEnforceNoDuplicates compares the DECODED count against the set size, so equivalent encodings still collide"
+      },
+      "discriminates": "The check happens after decoding each element, so byte-level differences that decode to equal values are still duplicates. An implementation that de-duplicates on the raw encoded bytes accepts this body. Note this only arises for non-canonical encodings, which Conway's decoders otherwise constrain — so confirm whether such a body is reachable before treating this case as live.",
+      "groundTruth": "DERIVED from the shape of decodeSetLikeEnforceNoDuplicates (it folds the decoded values into the container and compares sizes)."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "No rule-level test covers this; the decoder is covered by the cardano-data test suite. Confirm by hand-encoding the case-1 body and running the Conway TxBody decoder in GHCi, then the Babbage one on the same bytes for case 2. Case 5 additionally depends on whether a non-canonical certificate encoding is reachable through Conway's decoders and should be confirmed before use."
+}

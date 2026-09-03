@@ -5,8 +5,22 @@
   "severity": "INTEROP",
   "kind": "predicate",
   "appliesTo": {
-    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
-    "protocolVersions": [5, 6, 7, 8, 9, 10, 11, 12],
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
     "constructorChangesAt": 11
   },
   "behaviour": {
@@ -63,17 +77,28 @@
       "name": "the-predicate-itself-did-not-move",
       "given": {
         "era": "conway",
-        "protocolVersions": [10, 11],
+        "protocolVersions": [
+          10,
+          11
+        ],
         "tx": "the same transaction with the CORRECT scriptIntegrityHash"
       },
-      "expect": { "verdict": "accept at both protocol versions", "failures": [] },
-      "discriminates": "The control. Only the reporting is version-gated; the hash computation, the set of languages folded into it and the cost-model selection are identical. An implementation that reads 'something changed at pv 11' and also changes what goes into the hash produces a different goodHash and rejects every script transaction at pv 11."
+      "expect": {
+        "verdict": "accept at both protocol versions",
+        "failures": []
+      },
+      "discriminates": "The control. Only the reporting is version-gated; the hash computation, the set of languages folded into it and the cost-model selection are identical. An implementation that reads 'something changed at pv 11' and also changes what goes into the hash produces a different goodHash and rejects every script transaction at pv 11.",
+      "groundTruth": "DERIVED, not golden: a control. No test of this finding asserts the accepting path, though every passing script ImpTest exercises it incidentally."
     },
     {
       "name": "both-sides-absent-passes-at-every-version",
       "given": {
         "era": "conway",
-        "protocolVersions": [9, 10, 11],
+        "protocolVersions": [
+          9,
+          10,
+          11
+        ],
         "tx": {
           "scriptIntegrityHash": "SNothing",
           "redeemers": "empty",
@@ -81,14 +106,26 @@
           "scripts": "no Plutus scripts needed"
         }
       },
-      "expect": { "verdict": "accept at 9, 10 and 11", "failures": [] },
-      "discriminates": "The SNothing == SNothing case is a pass, not a skip and not a failure. An implementation that requires the field whenever any script is present, or that computes a hash of the empty structure and compares it against SNothing, rejects the ordinary payment transaction. Because the comparison is on the StrictMaybe and not on the hash, an implementation using a nullable hash with a zero default gets `hash(empty) /= null` and fails here at every version."
+      "expect": {
+        "verdict": "accept at 9, 10 and 11",
+        "failures": []
+      },
+      "discriminates": "The SNothing == SNothing case is a pass, not a skip and not a failure. An implementation that requires the field whenever any script is present, or that computes a hash of the empty structure and compares it against SNothing, rejects the ordinary payment transaction. Because the comparison is on the StrictMaybe and not on the hash, an implementation using a nullable hash with a zero default gets `hash(empty) /= null` and fails here at every version.",
+      "groundTruth": "DERIVED, not golden: the SNothing == SNothing case is read off the equality at Alonzo/Rules/Utxow.hs:294-298; no test isolates it."
     },
     {
       "name": "alonzo-and-babbage-use-the-pre-11-constructor-under-their-own-failure-type",
       "given": {
-        "eras": ["alonzo", "babbage"],
-        "protocolVersions": [5, 6, 7, 8],
+        "eras": [
+          "alonzo",
+          "babbage"
+        ],
+        "protocolVersions": [
+          5,
+          6,
+          7,
+          8
+        ],
         "tx": "the transaction of case 1, with a PlutusV1 script"
       },
       "expect": {

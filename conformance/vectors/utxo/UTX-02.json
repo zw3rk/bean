@@ -1,0 +1,110 @@
+{
+  "id": "UTX-02",
+  "title": "The predicate-failure list is in reverse execution order, and sub-rule failures are re-reversed",
+  "domain": "utxo",
+  "severity": "INTEROP",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "note": "A property of the small-steps framework, so it holds for every rule in every era."
+  },
+  "behaviour": {
+    "ownFailures": "a failing Predicate PREPENDS its already-reversed batch to the accumulator, so a rule's OWN failures come out newest-first",
+    "subRuleFailures": "a SubTrans takes the sub-rule's list and prepends each element one at a time, which reverses it AGAIN — so sub-rule failures come out oldest-first, and the whole block is prepended ahead of everything the outer rule produced earlier",
+    "worked": "outer predicate p1, then a sub-rule producing q1 then q2, then outer predicate p3, yields [p3, q1, q2, p1]",
+    "consequence": "two reversals on the way out through UTXOW and LEDGER cancel, so a UTXO accumulator's own order survives to the top",
+    "comparisonIsOrdered": "submitFailingTxM ends in expectExprEqualWithMessage on a NonEmpty (cardano-ledger/eras/shelley/impl/testlib/Test/Cardano/Ledger/Shelley/ImpTest.hs:1374-1380). expectExprEqualWithMessage (cardano-ledger-binary/testlib/Test/Cardano/Ledger/Binary/TreeDiff.hs:228-229) is requireExprEqualWithMessage, whose body is `if actual == expected then mempty else fail_ doc` (:233-234) — i.e. ORDERED list equality. The set-comparing helper is the separate submitFailingSubsetTx (ImpTest.hs:1384-1391).",
+    "source": "cardano-ledger/libs/small-steps/src/Control/State/Transition/Extended.hs:703-708 and :713-723"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/UtxoSpec.hs:133-141 — submitFailingTx asserting exactly `[injectFailure (Shelley.ValueNotConservedUTxO (Mismatch ...)), injectFailure (Conway.ConwayDRepNotRegistered dRepCred)]`, with the UTXOW-derived failure FIRST even though CERTS ran first. Also cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:322-326 (testSpendNonexistentInput), asserting `[UtxowFailure (UtxoFailure (ValueNotConservedUTxO (Mismatch (Coin 0) (Coin 10000)))), UtxowFailure (UtxoFailure (BadInputsUTxO {mkGenesisTxIn 42}))]` — predicate 7 before predicate 4, newest first.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-shelley-test --test-options='-m \"non-existent input\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "Every multi-failure submitFailingTx in the repository is an ordering golden, because the helper compares ordered lists. Cases 1 and 2 below are the two cited tests verbatim; case 3's worked example is the model read off Extended.hs."
+  },
+  "cases": [
+    {
+      "name": "two-failures-from-one-rule-come-out-newest-first",
+      "given": {
+        "era": "shelley",
+        "tx": "aliceGivesBobLovelace spending mkGenesisTxIn 42, which is not in the UTxO; the fee is sufficient and the ttl is valid",
+        "utxo": "does not contain that input"
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureListInOrder": [
+          "UtxowFailure (UtxoFailure (ValueNotConservedUTxO (Mismatch (Coin 0) (Coin 10000))))",
+          "UtxowFailure (UtxoFailure (BadInputsUTxO {mkGenesisTxIn 42}))"
+        ]
+      },
+      "discriminates": "BadInputsUTxO is predicate 4 of the Shelley UTXO rule and ValueNotConservedUTxO is predicate 7, so execution order is bad-inputs first — and the reported order is the reverse. An implementation that appends failures as it evaluates them produces the list the other way round. Note also what the golden pins about the CONTENT: consumed is Coin 0, because an unresolvable input contributes nothing rather than raising."
+    },
+    {
+      "name": "a-sub-rule-block-is-prepended-ahead-of-earlier-outer-failures",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "tx": {
+          "inputs": [
+            "a real input worth 2000000"
+          ],
+          "outputs": [
+            "one empty-value output"
+          ],
+          "certs": [
+            "UnRegDRepTxCert dRepCred dRepDeposit — for an UNREGISTERED DRep"
+          ],
+          "note": "the transaction both fails value conservation (through UTXOW/UTXO) and carries an invalid certificate (through CERTS)"
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureListInOrder": [
+          "UTXOW/UTXO ValueNotConservedUTxO (Mismatch <consumed including dRepDeposit> <produced>)",
+          "CERTS ConwayDRepNotRegistered dRepCred"
+        ]
+      },
+      "discriminates": "THE case, and the golden the catalogue cites. CERTS runs BEFORE UTXOW in the Conway LEDGER rule (UTX-60), yet the UTXOW-derived failure is reported FIRST — exactly what the prepend model predicts and exactly the opposite of what execution order would give. An implementation that reports failures in the order its rules produced them inverts this pair. It also confirms the two SubTrans reversals cancel: the UTXO failure surfaces through UTXOW and still leads."
+    },
+    {
+      "name": "the-worked-model-p3-q1-q2-p1",
+      "given": {
+        "abstractRule": "outer predicate p1 fails, then a SubTrans whose sub-rule produces q1 then q2, then outer predicate p3 fails"
+      },
+      "expect": {
+        "failureListInOrder": [
+          "p3",
+          "q1",
+          "q2",
+          "p1"
+        ]
+      },
+      "discriminates": "Three distinct behaviours in one shape, and they pull in different directions. The outer failures are newest-first (p3 before p1). The sub-rule's failures are OLDEST-first (q1 before q2), because the second reversal undoes the first. And the whole sub-rule block sits between them, not at either end. An implementation that reverses everything uniformly gives [p3, q2, q1, p1]; one that appends gives [p1, q1, q2, p3]; one that flattens sub-rule failures to the end gives [p3, p1, q1, q2]. All three are wrong and all three look plausible.",
+      "groundTruth": "DERIVED from Extended.hs:703-708 (the prepend in runClause Predicate) and :713-723 (`traverse_ (\\a -> modify (first (a :))) $ wrapFailed @sub @s <$> sfails`)."
+    },
+    {
+      "name": "the-comparison-helper-determines-whether-order-is-under-test",
+      "given": {
+        "helpers": [
+          "submitFailingTx / submitFailingTxM",
+          "submitFailingSubsetTx"
+        ]
+      },
+      "expect": {
+        "submitFailingTx": "ORDERED list equality — expectExprEqualWithMessage on a NonEmpty, whose body is `if actual == expected`",
+        "submitFailingSubsetTx": "subset comparison; order is NOT under test"
+      },
+      "discriminates": "Tells a reimplementer which existing Haskell tests are ordering goldens and which are not. A conformance harness that compares failure SETS agrees with every implementation in case 3 and pins nothing; one that compares ordered lists inherits every submitFailingTx in the repository as an ordering golden for free. Choosing the wrong comparison silently discards most of the available ground truth."
+    }
+  ],
+  "status": "VERIFIED"
+}

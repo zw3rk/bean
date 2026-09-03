@@ -1,0 +1,112 @@
+{
+  "id": "PRA-02",
+  "title": "activeSlotLog is floor(10^34 * ln'(1-f)) where ln' is the ledger's own continued fraction",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos and Praos — one shared constant per network"
+  },
+  "relatedFindings": [
+    "PRA-01",
+    "PRA-03",
+    "PRA-05",
+    "RWD-45",
+    "RWD-46"
+  ],
+  "groundTruth": {
+    "method": "computed-locally",
+    "verifiedAt": "2026-09-03",
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:742-762 (mkActiveSlotCoeff, activeSlotLog); cardano-ledger/libs/non-integral/src/Cardano/Ledger/NonIntegral.hs:162-209 (ln', splitLn, lncf, cf, findE, exp', taylorExp)",
+    "note": "Computed with an exact-integer model of GHC's Data.Fixed E34 instances and of Cardano.Ledger.NonIntegral (ln', exp', lncf, cf, findE, taylorExpCmp), evaluated in Python Fractions/ints with no floating point anywhere. The model is cross-validated three ways: (1) it reproduces the three unActiveSlotLog constants the catalogue and the independent review model both report; (2) it reproduces line 1 of the C reference corpus at cardano-ledger/libs/non-integral/reference/golden_tests_result.txt; (3) mkNonceFromNumber 1 computed the same way matches the committed golden ChainDepState_Shelley byte for byte. It has NOT been run against GHC; if a value here is wrong, the algorithm port is wrong, not the arithmetic."
+  },
+  "behaviour": {
+    "stored": "unActiveSlotLog = if f == 1 then 0 else floor (fpPrecision * ln' (1 - fromRational f))  -- an Integer",
+    "readBack": "activeSlotLog f = fromIntegral unActiveSlotLog / fpPrecision, which in Fixed E34 is exactly MkFixed unActiveSlotLog (the multiply and divide by 10^34 cancel)",
+    "consumers": "the stored integer is read only by activeSlotLog, whose only consumer is checkLeaderNatValue (PRA-01). There is no second precision anywhere in the leader path.",
+    "whyItIsWrong": "ln' calls exp' (via findE/splitLn) and exp' truncates its Taylor series at eps = 1e-24, so the whole chain inherits that error."
+  },
+  "model": {
+    "type": "FixedPoint = Data.Fixed.Fixed E34; a value is an Integer `raw` denoting raw/10^34",
+    "resolution": "10^34",
+    "add": "MkFixed a + MkFixed b = MkFixed (a + b)",
+    "mul": "MkFixed a * MkFixed b = MkFixed (div (a*b) (10^34))   -- div rounds toward -infinity",
+    "div": "MkFixed a / MkFixed b = MkFixed (div (a*10^34) b)      -- div rounds toward -infinity",
+    "fromRational": "fromRational r = MkFixed (floor (r * 10^34))  -- floor, toward -infinity",
+    "fromInteger": "fromInteger n = MkFixed (n * 10^34)",
+    "javaTrap": "Java's `/` on long/BigInteger and BigDecimal's default rounding truncate toward zero. Use Math.floorDiv / RoundingMode.FLOOR. See JAVA-TRAPS.md entry 3."
+  },
+  "cases": [
+    {
+      "name": "mainnet-f-one-twentieth",
+      "given": {
+        "f": "1/20",
+        "source": "cardano-node/configuration/cardano/mainnet-shelley-genesis.json activeSlotsCoeff = 0.05, parsed as the exact rational 1 % 20"
+      },
+      "expect": {
+        "unActiveSlotLog": "-512932943875505334261962382072846",
+        "asDecimal": "-0.0512932943875505334261962382072846",
+        "exactFloorOf10pow34TimesLn": "-512932943875505334261961442546873",
+        "differenceInUlps": "939525973",
+        "differenceAbsolute": "9.4e-26",
+        "firstWrongDecimal": 26
+      },
+      "discriminates": "The pair is the discriminator. `BigDecimal.valueOf(Math.log(0.95))`, an MPFR ln, or any correctly-rounded logarithm produces the second number. The chain uses the first. An implementation that stores the mathematically correct constant moves the leader boundary by 1.09e49 VRF values (see PRA-01 case exact-mathematics-gives-the-opposite-answer)."
+    },
+    {
+      "name": "f-one-tenth",
+      "given": {
+        "f": "1/10"
+      },
+      "expect": {
+        "unActiveSlotLog": "-1053605156578263012275011457218206",
+        "exactFloorOf10pow34TimesLn": "-1053605156578263012275009808393128"
+      },
+      "discriminates": "Second data point, and the f used by the committed non-integral reference corpus (RWD-45). If an implementation gets 1/20 right by transcribing the constant but computes 1/10 with a real logarithm, this case catches it."
+    },
+    {
+      "name": "f-one-half",
+      "given": {
+        "f": "1/2"
+      },
+      "expect": {
+        "unActiveSlotLog": "-6931471805599453094172321354910343",
+        "exactFloorOf10pow34TimesLn": "-6931471805599453094172321214581766"
+      },
+      "discriminates": "A large-f data point. ln'(0.5) exercises a different number of findE halvings than ln'(0.95), so an implementation with an off-by-one in splitLn passes 1/20 and fails here."
+    },
+    {
+      "name": "f-equals-one-is-special-cased-to-zero",
+      "given": {
+        "f": "1/1"
+      },
+      "expect": {
+        "unActiveSlotLog": 0,
+        "reason": "ln(1 - 1) = ln 0 is undefined; mkActiveSlotCoeff returns 0 without calling ln'"
+      },
+      "discriminates": "An implementation that evaluates ln'(0) throws or returns -Infinity here. The stored 0 is never read anyway, because checkLeaderNatValue short-circuits on f == 1 first (PRA-05) — but a constructor that crashes on an f = 1 genesis cannot start a test network at all."
+    },
+    {
+      "name": "the-ledger-exponential-is-also-wrong",
+      "given": {
+        "expression": "exp' 1 in FixedPoint"
+      },
+      "expect": {
+        "ledgerValue": "2.7182818284590452353602874043083282",
+        "trueE": "2.7182818284590452353602874713526624...",
+        "differenceInUlps": "670443342"
+      },
+      "discriminates": "The root cause, stated as its own assertion so a port can test exp' directly rather than only through ln'. Any implementation whose exp'(1) is closer to e than this has not ported taylorExp's eps = 1e-24 cutoff and will produce a different unActiveSlotLog."
+    }
+  ],
+  "status": "VERIFIED"
+}

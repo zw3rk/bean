@@ -1,0 +1,149 @@
+{
+  "id": "ADR-08",
+  "title": "mkPtrNormalized clamps the ENTIRE Ptr to (SlotNo32 0, TxIx 0, CertIx 0) if ANY ONE of its three fields overflows — not per-field truncation, not per-field rejection, and it happens AFTER the lenient varint has already wrapped modulo 2^64",
+  "domain": "address",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage"],
+    "protocolVersions": [2, 3, 4, 5, 7],
+    "note": "Decoder versions below 9, i.e. wherever isPtrLenient=True is reached (ADR-04), plus decompactAddr at ANY version (ADR-11), plus the independent DecCBORGroup Ptr state codec below version 9 (ADR-52). At decoder version >= 9 the address path uses decodePtr, which fails hard instead of clamping, so mkPtrNormalized is never reached from there."
+  },
+  "behaviour": {
+    "definition": "mkPtrNormalized slotNo txIx certIx = fromMaybe (Ptr (SlotNo32 0) (TxIx 0) (CertIx 0)) $ do { slotNo32 <- integralToBounded slotNo; txIx16 <- integralToBounded txIx; certIx16 <- integralToBounded certIx; pure $ Ptr (SlotNo32 slotNo32) (TxIx txIx16) (CertIx certIx16) }",
+    "widths": "SlotNo32 is Word32 (Credential.hs:233), TxIx and CertIx are Word16 (BaseTypes.hs:925,954)",
+    "orderOfOperations": "the three Word64 inputs are produced first, by decodeVariableLengthWord64 (Address.hs:876-883) which has NO group limit and wraps modulo 2^64; only then does the range test run. A value that wrapped into range is therefore accepted as if it had been small — see ADR-48 and case 6 below.",
+    "itIsNormalisationNotFailure": "decoding SUCCEEDS and yields a degenerate Ptr. Nothing is logged, nothing is rejected."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:279-286 — mkPtrNormalized, quoted in full above",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:231-233 — newtype SlotNo32 = SlotNo32 Word32",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:925,954 — TxIx and CertIx are Word16",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:780-789 — decodePtrLenient feeds three Word64s to mkPtrNormalized",
+      "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:819-825,876-883 — decode7BitVarLength and the unbounded Word64 driver"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "The varint byte strings below were produced from the encoder at Address.hs:359-373 (base-128, most-significant group first, continuation bit on all but the last byte) and are consistent with the committed golden ptrHex \"81000203\" for Ptr 128 2 3. The wraparound arithmetic in case 6 is exact 64-bit two's-complement arithmetic and is reproducible with: python3 -c \"acc=0\\nfor b in bytes.fromhex('8180808080808080808000'): acc=((acc<<7)|(b&0x7f))&(2**64-1)\\nprint(acc)\" — it prints 0."
+  },
+  "cases": [
+    {
+      "name": "certIx-overflow-zeroes-all-three-fields",
+      "given": {
+        "function": "mkPtrNormalized",
+        "slotNo": 100,
+        "txIx": 2,
+        "certIx": 70000
+      },
+      "expect": {
+        "ptr": "Ptr (SlotNo32 0) (TxIx 0) (CertIx 0)",
+        "notExpected": [
+          "Ptr (SlotNo32 100) (TxIx 2) (CertIx 4464) — 70000 mod 65536, per-field wraparound",
+          "Ptr (SlotNo32 100) (TxIx 2) (CertIx 0) — zeroing only the offending field",
+          "Ptr (SlotNo32 100) (TxIx 2) (CertIx 65535) — saturating",
+          "a decode failure"
+        ]
+      },
+      "discriminates": "The heart of the finding, and four plausible wrong answers in one case. slotNo and txIx are both perfectly valid and are still discarded. Every natural Java instinct — mask to 16 bits, clamp to the max, reject the field, reject the address — gives a different Ptr and therefore a different stake-delegation resolution for the affected historical address."
+    },
+    {
+      "name": "slot-overflow-zeroes-all-three-fields-too",
+      "given": {
+        "function": "mkPtrNormalized",
+        "slotNo": 4294967296,
+        "txIx": 2,
+        "certIx": 3
+      },
+      "expect": {
+        "ptr": "Ptr (SlotNo32 0) (TxIx 0) (CertIx 0)",
+        "notExpected": ["Ptr (SlotNo32 0) (TxIx 2) (CertIx 3)"]
+      },
+      "discriminates": "Confirms the clamp is symmetric across the three fields, and in particular that the FIRST field overflowing still wipes the two that follow. An implementation that short-circuits on the first failure and returns whatever it has accumulated so far produces Ptr 0 2 3 here — which is exactly the value case 6 requires for a DIFFERENT input, so getting this wrong makes the two inputs indistinguishable."
+    },
+    {
+      "name": "in-range-triple-passes-through-unmodified",
+      "given": { "function": "mkPtrNormalized", "slotNo": 100, "txIx": 2, "certIx": 3 },
+      "expect": { "ptr": "Ptr (SlotNo32 100) (TxIx 2) (CertIx 3)" },
+      "discriminates": "The positive control. An implementation that normalises defensively — say, always zeroing a Ptr whose slot is below some epoch boundary, or rejecting Ptr values it considers dangling — breaks every legitimate pointer address."
+    },
+    {
+      "name": "the-boundary-is-inclusive-on-the-maximum",
+      "given": {
+        "function": "mkPtrNormalized",
+        "cases": [
+          { "slotNo": 4294967295, "txIx": 65535, "certIx": 65535 },
+          { "slotNo": 4294967295, "txIx": 65535, "certIx": 65536 }
+        ]
+      },
+      "expect": {
+        "maxima": "Ptr (SlotNo32 4294967295) (TxIx 65535) (CertIx 65535) — all three at their maxima, unmodified",
+        "oneOver": "Ptr (SlotNo32 0) (TxIx 0) (CertIx 0)"
+      },
+      "discriminates": "One unit apart, opposite outcomes. Catches an off-by-one in integralToBounded — for instance treating the bound as exclusive, or comparing Java longs with a signed `<` against 0xFFFFFFFF (JAVA-TRAPS 1), which inverts the test for any value with the top bit set."
+    },
+    {
+      "name": "address-level-a-malformed-pointer-decodes-to-the-degenerate-ptr",
+      "given": {
+        "decoderVersions": [2, 3, 4, 5, 6, 7, 8],
+        "addressBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d481000284a270",
+        "addressByteLength": 35,
+        "layout": {
+          "header": "40 — testnet, pointer, key-hash payment credential",
+          "paymentKeyHash": "8a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4",
+          "slot": "8100 -> 128",
+          "txIx": "02 -> 2",
+          "certIx": "84a270 -> 70000, exceeds Word16"
+        }
+      },
+      "expect": {
+        "decode": "accepted",
+        "addr": "Addr Testnet (KeyHashObj 8a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4) (StakeRefPtr (Ptr (SlotNo32 0) (TxIx 0) (CertIx 0)))",
+        "compactAddrBytes": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4000000",
+        "compactAddrByteLength": 32,
+        "atDecoderVersion9OrAbove": "rejected with \"Decoding CertIx: More than 16bits was supplied\""
+      },
+      "discriminates": "Ties the clamp to concrete wire bytes. The 6 pointer bytes 81 00 02 84 a2 70 become the 3 bytes 00 00 00 in the stored CompactAddr — so an implementation that keeps the original slice for pointer addresses (ADR-09) also fails here, on a different axis from the one this vector is about."
+    },
+    {
+      "name": "a-wrapped-slot-is-NOT-clamped-because-it-is-already-in-range",
+      "given": {
+        "decoderVersions": [2, 3, 4, 5, 6, 7, 8],
+        "slotVarintTenGroups": "81808080808080808000",
+        "slotVarintElevenGroups": "8180808080808080808000",
+        "addressBytesTenGroups": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d4818080808080808080000203",
+        "addressBytesElevenGroups": "408a4d111f71a79169c50bcbc27e1e20b6e13e87ff8f33edc3cab419d481808080808080808080000203"
+      },
+      "expect": {
+        "tenGroups": {
+          "decodedWord64": 9223372036854775808,
+          "note": "2^63; exceeds Word32, so integralToBounded fails",
+          "ptr": "Ptr (SlotNo32 0) (TxIx 0) (CertIx 0)"
+        },
+        "elevenGroups": {
+          "decodedWord64": 0,
+          "note": "2^70 mod 2^64 = 0; the fold discards the leading bit, so the range test sees a perfectly valid 0",
+          "ptr": "Ptr (SlotNo32 0) (TxIx 2) (CertIx 3)"
+        }
+      },
+      "discriminates": "Two inputs one byte apart with different answers, and the pair is what makes the ordering observable. The clamp runs on the already-wrapped value, so an eleven-group slot slips past it and the txIx and certIx SURVIVE. A BigInteger-based decoder computes the true 2^70, fails the range test, and clamps to Ptr 0 0 0 — indistinguishable from the ten-group case, and wrong. See ADR-48, which owns this behaviour."
+    },
+    {
+      "name": "the-state-codec-shares-the-clamp-but-not-the-encoding",
+      "given": {
+        "codec": "DecCBORGroup Ptr (Credential.hs:360-364), used for Map Ptr keys in ShelleyAccounts.saPtrs and Stake.sisPtrStake",
+        "cborGroup": "1864 02 18 88 — three plain CBOR uints: 100, 2, 136",
+        "overflowingGroup": "1864 02 1a00011170 — three plain CBOR uints: 100, 2, 70000",
+        "decoderVersions": [2, 3, 4, 5, 6, 7, 8]
+      },
+      "expect": {
+        "inRange": "Ptr (SlotNo32 100) (TxIx 2) (CertIx 136)",
+        "overflowing": "Ptr (SlotNo32 0) (TxIx 0) (CertIx 0)",
+        "atDecoderVersion9OrAbove": "decode failure (decPtrStrict decodes each field at its own type and has no clamp)"
+      },
+      "discriminates": "Same clamp, same version-9 threshold, completely different bytes: three ordinary CBOR integers, not base-128 varints. An implementation that writes one Ptr codec and reuses it emits varints where CBOR uints are expected, or the reverse, and its ledger-state snapshots become unreadable. See ADR-52."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Every expected value here follows mechanically from mkPtrNormalized's five quoted lines plus the three field widths, and the doc comment above the function states the all-or-nothing rule in prose. No committed test exercises an overflowing Ptr in any repository, which is why this is not VERIFIED. Close it with `cd ../cardano-ledger && nix develop -c cabal repl cardano-ledger-core` and evaluate `mkPtrNormalized 100 2 70000`, `mkPtrNormalized 4294967296 2 3`, `mkPtrNormalized 4294967295 65535 65535`; then decode the case-5 and case-6 hex through `decodeFull' (natVersion @6)` as CompactAddr and print `decompactAddr` of the result."
+}

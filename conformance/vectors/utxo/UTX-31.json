@@ -1,0 +1,146 @@
+{
+  "id": "UTX-31",
+  "title": "witsVKeyNeeded silently ignores inputs that are not in the UTxO",
+  "domain": "utxo",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "rule": "UTXOW"
+  },
+  "behaviour": {
+    "fold": "getShelleyWitsVKeyNeededNoGov walks spendableInputsTxBodyF and, per input, `case txinLookup txin utxo' of Just txOut -> ...; Nothing -> ans` — an unresolvable input contributes NOTHING",
+    "whichAddressesContribute": "only `Addr _ (KeyHashObj pay) _` (the payment key hash) and `AddrBootstrap bootAddr` (its bootstrapKeyHash). Script-locked inputs contribute no vkey witness.",
+    "scope": "spendableInputsTxBodyF is the spend inputs, plus — from Alonzo — the COLLATERAL inputs (UTX-32). Reference inputs contribute nothing, ever.",
+    "consequence": "a transaction spending a non-existent input requires no witness for it and fails only with BadInputsUTxO in UTXO, never with MissingVKeyWitnessesUTXOW",
+    "source": "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/UTxO.hs:216-227"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:322-326 (testSpendNonexistentInput), whose asserted failure list is exactly `[UtxowFailure (UtxoFailure (ValueNotConservedUTxO (Mismatch (Coin 0) (Coin 10000)))), UtxowFailure (UtxoFailure (BadInputsUTxO {mkGenesisTxIn 42}))]` — TWO elements, with no MissingVKeyWitnessesUTXOW, on a transaction carrying no witness for the missing input.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-shelley-test --test-options='-m \"non-existent input\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The absence of a third failure in that committed list IS the assertion, because testLEDGER compares the ordered NonEmpty exactly. Cases 3 and 4 extend the shape and are derived from UTxO.hs:216-227."
+  },
+  "cases": [
+    {
+      "name": "a-non-existent-input-requires-no-witness",
+      "given": {
+        "era": "shelley",
+        "tx": {
+          "inputs": [
+            "mkGenesisTxIn 42 — not in the UTxO"
+          ],
+          "witnesses": "none"
+        },
+        "utxo": "does not contain that input"
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureListInOrder": [
+          "ValueNotConservedUTxO (Mismatch (Coin 0) (Coin 10000))",
+          "BadInputsUTxO {mkGenesisTxIn 42}"
+        ],
+        "notExpected": "MissingVKeyWitnessesUTXOW"
+      },
+      "discriminates": "The obvious implementation — 'for each input, look up its address and require its key' — has to decide what to do when the lookup fails, and 'require a witness anyway' is the defensive choice. It produces a THIRD failure the ledger does not report. An implementation that instead raises on the failed lookup produces an exception where the ledger produces an ApplyTxError. The committed golden's two-element list rules both out."
+    },
+    {
+      "name": "script-locked-inputs-contribute-no-vkey-witness",
+      "given": {
+        "era": "shelley",
+        "tx": {
+          "inputs": [
+            "s0"
+          ],
+          "witnesses": "the multi-sig script and whatever signatures it needs"
+        },
+        "utxo": {
+          "s0": "TxOut (Addr <net> (ScriptHashObj sh) StakeRefNull) (Coin 10000000)"
+        }
+      },
+      "expect": {
+        "requiredVKeyWitnesses": "none from s0",
+        "note": "the script's own RequireSignature clauses are enforced by validateFailedNativeScripts, not by witsVKeyNeeded"
+      },
+      "discriminates": "The three-way case is `KeyHashObj -> insert`, `AddrBootstrap -> insert`, `_ -> ans`. An implementation that inserts the SCRIPT hash into the required-witness set reports MissingVKeyWitnessesUTXOW for a hash that is not a key hash — a failure whose payload cannot be satisfied by any signature.",
+      "groundTruth": "DERIVED from the case expression at UTxO.hs:220-226."
+    },
+    {
+      "name": "bootstrap-inputs-require-the-bootstrap-key-hash",
+      "given": {
+        "era": "shelley",
+        "tx": {
+          "inputs": [
+            "b0"
+          ],
+          "witnesses": "none"
+        },
+        "utxo": {
+          "b0": "TxOut (AddrBootstrap byronAddr) (Coin 10000000)"
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "failuresInclude": [
+          "MissingVKeyWitnessesUTXOW {asWitness (bootstrapKeyHash byronAddr)}"
+        ]
+      },
+      "discriminates": "Byron inputs DO require a witness, derived from the address's key hash rather than from a payment credential. An implementation that skips AddrBootstrap in the fold — easy, since the two address types share no structure — accepts an unsigned spend of a Byron output. Note the hash the witness must produce is itself non-trivial (UTX-33).",
+      "groundTruth": "DERIVED from the AddrBootstrap branch at UTxO.hs:225."
+    },
+    {
+      "name": "reference-inputs-never-require-a-witness",
+      "given": {
+        "era": "babbage",
+        "tx": {
+          "inputs": [
+            "i0 — Alice's"
+          ],
+          "referenceInputs": [
+            "r0 — Bob's"
+          ],
+          "witnesses": "Alice only"
+        },
+        "utxo": {
+          "i0": "TxOut aliceAddr ...",
+          "r0": "TxOut bobAddr ... with a reference script"
+        }
+      },
+      "expect": {
+        "verdict": "accept for the witness check",
+        "notExpected": "MissingVKeyWitnessesUTXOW {bob}"
+      },
+      "discriminates": "Reference inputs are read, not spent, so their owner need not consent — which is the entire point of the feature. An implementation that unions all three input fields into the required-witness set makes every reference script unusable by anyone but its owner. Contrast COLLATERAL inputs, which ARE in spendableInputsTxBodyF from Alonzo on and DO require witnesses (UTX-32): the three input fields have three different answers.",
+      "groundTruth": "DERIVED, not golden: spendableInputsTxBodyF excludes referenceInputsTxBodyL (Conway/TxBody.hs:341-342); no test asserts that a reference input needs no witness."
+    },
+    {
+      "name": "surplus-vkey-witnesses-are-accepted",
+      "given": {
+        "era": "shelley",
+        "tx": {
+          "inputs": [
+            "i0 — Alice's"
+          ],
+          "witnesses": "Alice AND Bob, both valid signatures over the body hash"
+        }
+      },
+      "expect": {
+        "verdict": "accept",
+        "failures": []
+      },
+      "discriminates": "validateNeededWitnesses checks only `needed \\ provided`; there is no extraneous-vkey failure, unlike for scripts (UTX-34). An implementation that enforces set EQUALITY rejects a transaction carrying an extra signature — which is what a multi-party signing flow produces routinely. Note the surplus witness must still VERIFY: validateVerifiedWits checks every supplied witness, so an invalid extra signature does fail.",
+      "groundTruth": "DERIVED, not golden: validateNeededWitnesses checks only `needed \\ provided` (Shelley/Rules/Utxow.hs); no test submits a surplus valid vkey witness."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Only case 1 is backed by a golden — the two-element failure list at UnitTests.hs:322-326, whose ABSENCE of a third element is the assertion. The script-locked, bootstrap, reference-input and surplus-witness cases are read off Shelley/UTxO.hs:216-227 and are asserted by no test of this finding. Confirm by evaluating getShelleyWitsVKeyNeededNoGov on each UTxO/body pair in GHCi."
+}

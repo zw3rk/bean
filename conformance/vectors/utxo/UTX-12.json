@@ -5,7 +5,15 @@
   "severity": "CONSENSUS-CRITICAL",
   "kind": "predicate",
   "appliesTo": {
-    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"]
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ]
   },
   "behaviour": {
     "formula": "shelleyTotalDepositsTxCerts pp isRegPoolRegistered certs = numKeys * ppKeyDeposit + numNewRegPoolCerts * ppPoolDeposit",
@@ -16,7 +24,7 @@
   },
   "groundTruth": {
     "method": "haskell-golden",
-    "source": "cardano-ledger/eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Imp/UtxoSpec.hs:66-118 — five ImpTests that are the batch-level version of exactly this: \"counts each new pool deposit at most once across the batch\", \"counts distinct pool deposits in top and sub separately\" (asserting `2 <x> ppPoolDeposit` for pool ids {B,A,B} and {{A,A,B},{A,B}}), \"includes sub-tx cert deposits when top has no certs\", \"does not count re-registrations of an already-registered pool across the batch\" (asserting `expectProduced tx mempty`) and \"dedupes across multiple subtransactions registering the same fresh pool\".",
+    "source": "cardano-ledger/eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Imp/UtxoSpec.hs — five ImpTests that are the batch-level version of exactly this: \"counts each new pool deposit at most once across the batch\" (:66), \"counts distinct pool deposits in top and sub separately\" (:77, asserting `2 <x> ppPoolDeposit` at :83 for pool ids {B,A,B} and {{A,A,B},{A,B}}), \"includes sub-tx cert deposits when top has no certs\" (:88), \"does not count re-registrations of an already-registered pool across the batch\" (:98, asserting `expectProduced tx mempty` at :103) and \"dedupes across multiple subtransactions registering the same fresh pool\" (:108).",
     "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-dijkstra-test --test-options='-m \"value produced by a transaction\"'",
     "verifiedAt": "2026-09-03",
     "note": "Those five tests pin the de-duplication and re-registration rules, in Dijkstra, at the batch level. The pre-Conway single-transaction shapes of cases 1 and 2 — which are the ones a Shelley-through-Babbage replay needs — are covered by nothing."
@@ -25,78 +33,159 @@
     {
       "name": "two-identical-pool-registrations-in-one-transaction-are-charged-once",
       "given": {
-        "eras": ["shelley", "allegra", "mary", "alonzo", "babbage"],
-        "pparams": { "poolDeposit": 500000000 },
+        "eras": [
+          "shelley",
+          "allegra",
+          "mary",
+          "alonzo",
+          "babbage"
+        ],
+        "pparams": {
+          "poolDeposit": 500000000
+        },
         "pState": "pool id p is NOT registered",
-        "tx": { "certs": ["RegPoolTxCert p", "RegPoolTxCert p — byte-identical"] }
+        "tx": {
+          "certs": [
+            "RegPoolTxCert p",
+            "RegPoolTxCert p — byte-identical"
+          ]
+        }
       },
-      "expect": { "depositsTerm": 500000000, "note": "500 ada once, not twice" },
-      "discriminates": "An implementation that maps over the certificate list adding poolDeposit for each RegPoolTxCert charges 1000000000 and reports a conservation Mismatch of exactly one poolDeposit on a legal transaction. The set-based fold is not an optimisation: it is what makes the number right. Note this shape is expressible only up to Babbage — from Conway the duplicate certificate makes the BODY UNDECODABLE (UTX-69), so this case must be built pre-Conway and case 2 used instead."
+      "expect": {
+        "depositsTerm": 500000000,
+        "note": "500 ada once, not twice"
+      },
+      "discriminates": "An implementation that maps over the certificate list adding poolDeposit for each RegPoolTxCert charges 1000000000 and reports a conservation Mismatch of exactly one poolDeposit on a legal transaction. The set-based fold is not an optimisation: it is what makes the number right. Note this shape is expressible only up to Babbage — from Conway the duplicate certificate makes the BODY UNDECODABLE (UTX-69), so this case must be built pre-Conway and case 2 used instead.",
+      "groundTruth": "DERIVED, not golden: the cited goldens are all Dijkstra BATCH-level; no test builds a single pre-Conway transaction with a duplicated pool registration."
     },
     {
       "name": "two-registrations-of-the-same-pool-with-different-parameters-are-also-charged-once",
       "given": {
-        "eras": ["conway", "dijkstra"],
-        "pparams": { "poolDeposit": 500000000 },
+        "eras": [
+          "conway",
+          "dijkstra"
+        ],
+        "pparams": {
+          "poolDeposit": 500000000
+        },
         "pState": "pool id p is NOT registered",
-        "tx": { "certs": ["RegPoolTxCert (params with sppId = p, sppCost = 340000000)", "RegPoolTxCert (params with sppId = p, sppCost = 500000000)"] }
+        "tx": {
+          "certs": [
+            "RegPoolTxCert (params with sppId = p, sppCost = 340000000)",
+            "RegPoolTxCert (params with sppId = p, sppCost = 500000000)"
+          ]
+        }
       },
-      "expect": { "depositsTerm": 500000000 },
-      "discriminates": "The Conway-expressible version of case 1: the two certificates are DISTINCT values, so the OSet accepts them, but addNewPoolIds keys on sppId alone and the second contributes nothing. An implementation that de-duplicates by comparing whole certificates — the obvious way to implement 'duplicates count once' — charges twice here while passing case 1."
+      "expect": {
+        "depositsTerm": 500000000
+      },
+      "discriminates": "The Conway-expressible version of case 1: the two certificates are DISTINCT values, so the OSet accepts them, but addNewPoolIds keys on sppId alone and the second contributes nothing. An implementation that de-duplicates by comparing whole certificates — the obvious way to implement 'duplicates count once' — charges twice here while passing case 1.",
+      "groundTruth": "DERIVED, not golden: addNewPoolIds keying on sppId alone is read off Shelley/TxCert.hs:626-630."
     },
     {
       "name": "re-registering-an-already-registered-pool-costs-nothing",
       "given": {
-        "eras": ["shelley", "conway"],
-        "pparams": { "poolDeposit": 500000000 },
+        "eras": [
+          "shelley",
+          "conway"
+        ],
+        "pparams": {
+          "poolDeposit": 500000000
+        },
         "pState": "pool id p IS registered",
-        "tx": { "certs": ["RegPoolTxCert (updated params for p)"] }
+        "tx": {
+          "certs": [
+            "RegPoolTxCert (updated params for p)"
+          ]
+        }
       },
       "expect": {
         "depositsTerm": 0,
         "verdict": "accept for an otherwise balanced transaction with no deposit term at all"
       },
-      "discriminates": "Pool operators update their registration — margin, cost, relays, pledge — routinely, and each update reuses the RegPoolTxCert certificate. An implementation that charges poolDeposit for every RegPoolTxCert makes every parameter update cost 500 ada, and reports ValueNotConservedUTxO with the sides differing by exactly poolDeposit on a transaction every pool submits several times a year."
+      "discriminates": "Pool operators update their registration — margin, cost, relays, pledge — routinely, and each update reuses the RegPoolTxCert certificate. An implementation that charges poolDeposit for every RegPoolTxCert makes every parameter update cost 500 ada, and reports ValueNotConservedUTxO with the sides differing by exactly poolDeposit on a transaction every pool submits several times a year.",
+      "groundTruth": "DERIVED, not golden: the Dijkstra golden at UtxoSpec.hs:98-105 asserts `expectProduced tx mempty` for a batch re-registration; the single-transaction pre-Conway form is not tested."
     },
     {
       "name": "key-registrations-are-counted-with-a-plain-fold-not-a-set",
       "given": {
         "era": "shelley",
-        "pparams": { "keyDeposit": 2000000 },
-        "tx": { "certs": ["RegTxCert c", "RegTxCert c"] }
+        "pparams": {
+          "keyDeposit": 2000000
+        },
+        "tx": {
+          "certs": [
+            "RegTxCert c",
+            "RegTxCert c"
+          ]
+        }
       },
       "expect": {
         "depositsTerm": 4000000,
         "note": "the count is a plain foldMap', so BOTH are counted",
         "verdict": "reject with DelegAccountAlreadyRegistered / AccountAlreadyRegistered from the second certificate, and the conservation equation must nevertheless have used 4000000"
       },
-      "discriminates": "THE asymmetry, and the reason this vector is not simply 'de-duplicate certificates'. Pool registrations are de-duplicated and key registrations are NOT — the source comment notes that duplicates 'would be counted' and that DELEG rejects them anyway. An implementation that applies one rule to both charges 2000000 here, so its ValueNotConservedUTxO differs from the node's on a transaction both implementations reject, which is exactly the kind of difference a failure-list comparison catches and a pass/fail harness does not."
+      "discriminates": "THE asymmetry, and the reason this vector is not simply 'de-duplicate certificates'. Pool registrations are de-duplicated and key registrations are NOT — the source comment notes that duplicates 'would be counted' and that DELEG rejects them anyway. An implementation that applies one rule to both charges 2000000 here, so its ValueNotConservedUTxO differs from the node's on a transaction both implementations reject, which is exactly the kind of difference a failure-list comparison catches and a pass/fail harness does not.",
+      "groundTruth": "DERIVED, not golden: the plain foldMap' for numKeys at Shelley/TxCert.hs:614; no test asserts that a duplicate key registration is counted twice."
     },
     {
       "name": "distinct-fresh-pools-are-charged-separately",
       "given": {
         "era": "conway",
-        "pparams": { "poolDeposit": 500000000 },
+        "pparams": {
+          "poolDeposit": 500000000
+        },
         "pState": "neither pA nor pB is registered",
-        "tx": { "certs": ["RegPoolTxCert pB", "RegPoolTxCert pA", "RegPoolTxCert pB (different params)"] }
+        "tx": {
+          "certs": [
+            "RegPoolTxCert pB",
+            "RegPoolTxCert pA",
+            "RegPoolTxCert pB (different params)"
+          ]
+        }
       },
-      "expect": { "depositsTerm": 1000000000, "note": "2 * poolDeposit — pB once, pA once" },
-      "discriminates": "The control that stops an implementation from over-correcting to 'at most one pool deposit per transaction'. This is the single-transaction form of the Dijkstra golden at UtxoSpec.hs:74-86, which asserts exactly `2 <x> ppPoolDeposit` for the pool id multiset {B, A, B}."
+      "expect": {
+        "depositsTerm": 1000000000,
+        "note": "2 * poolDeposit — pB once, pA once"
+      },
+      "discriminates": "The control that stops an implementation from over-correcting to 'at most one pool deposit per transaction'. This is the single-transaction form of the Dijkstra golden at UtxoSpec.hs:77-84, which asserts exactly `2 <x> ppPoolDeposit` for the pool id multiset {B, A, B}.",
+      "groundTruth": "DERIVED, not golden: the single-transaction form of the Dijkstra golden at UtxoSpec.hs:77-84."
     },
     {
       "name": "dijkstra-de-duplicates-across-the-whole-batch",
       "given": {
         "era": "dijkstra",
-        "pparams": { "poolDeposit": 500000000 },
+        "pparams": {
+          "poolDeposit": 500000000
+        },
         "pState": "pool id p is NOT registered",
         "batch": {
-          "topLevelTx": { "certs": ["RegPoolTxCert p"] },
-          "subTransactions": [{ "certs": ["RegPoolTxCert p"] }, { "certs": ["RegPoolTxCert p"] }]
+          "topLevelTx": {
+            "certs": [
+              "RegPoolTxCert p"
+            ]
+          },
+          "subTransactions": [
+            {
+              "certs": [
+                "RegPoolTxCert p"
+              ]
+            },
+            {
+              "certs": [
+                "RegPoolTxCert p"
+              ]
+            }
+          ]
         }
       },
-      "expect": { "depositsTerm": 500000000, "note": "once for the whole batch" },
-      "discriminates": "The set is built over the CONCATENATED certificate list of the batch, not per transaction. An implementation that computes each transaction's deposits independently and sums them charges 1500000000 and rejects the batch. This is the Dijkstra golden at UtxoSpec.hs:66-72 and :112-118, and it is also why the top-level legacy-mode equation of UTX-54 must use the post-sub-transactions PState."
+      "expect": {
+        "depositsTerm": 500000000,
+        "note": "once for the whole batch"
+      },
+      "discriminates": "The set is built over the CONCATENATED certificate list of the batch, not per transaction. An implementation that computes each transaction's deposits independently and sums them charges 1500000000 and rejects the batch. These are the Dijkstra goldens at UtxoSpec.hs:66-72 and :108-114, and it is also why the top-level legacy-mode equation of UTX-54 must use the post-sub-transactions PState."
     }
   ],
-  "status": "VERIFIED"
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The five cited Dijkstra ImpTests are all batch-level; the single-transaction, pre-Conway shapes that a Shelley-through-Babbage replay needs are covered by nothing, and neither is the key-registration asymmetry of case 4. Confirm by evaluating shelleyTotalDepositsTxCerts on each certificate list in GHCi."
 }

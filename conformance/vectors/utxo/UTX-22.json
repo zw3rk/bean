@@ -5,9 +5,23 @@
   "severity": "CONSENSUS-CRITICAL",
   "kind": "predicate",
   "appliesTo": {
-    "eras": ["babbage", "conway", "dijkstra"],
-    "protocolVersions": [7, 8, 9, 10, 11, 12],
-    "enforcedAt": [9, 10],
+    "eras": [
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "enforcedAt": [
+      9,
+      10
+    ],
     "note": "The guard is a PROTOCOL VERSION window, not an era window, and it is open at both ends: closed below at pv > 8 and above at pv < 11. Conway spans 9, 10 and 11, so the check turns off INSIDE Conway."
   },
   "behaviour": {
@@ -31,23 +45,44 @@
         "era": "babbage",
         "protocolVersion": 8,
         "tx": {
-          "inputs": ["i"],
-          "referenceInputs": ["i"],
-          "outputs": ["balanced"],
+          "inputs": [
+            "i"
+          ],
+          "referenceInputs": [
+            "i"
+          ],
+          "outputs": [
+            "balanced"
+          ],
           "note": "the same TxIn in both sets"
         },
-        "utxo": { "i": "TxOut addrAlice (Coin 10000000)" }
+        "utxo": {
+          "i": "TxOut addrAlice (Coin 10000000)"
+        }
       },
-      "expect": { "verdict": "accept", "failures": [] },
-      "discriminates": "The lower edge of the window, and the case with no Haskell test. The check is named after Babbage and lives in Babbage's module, so the obvious implementation enforces it in Babbage — and then rejects transactions in every mainnet Babbage block that spends and references the same output. `pvMajor pp > eraProtVerHigh @BabbageEra` means it is OFF for the era the constructor is named after."
+      "expect": {
+        "verdict": "accept",
+        "failures": []
+      },
+      "discriminates": "The lower edge of the window, and the case with no Haskell test. The check is named after Babbage and lives in Babbage's module, so the obvious implementation enforces it in Babbage — and then rejects transactions in every mainnet Babbage block that spends and references the same output. `pvMajor pp > eraProtVerHigh @BabbageEra` means it is OFF for the era the constructor is named after.",
+      "groundTruth": "DERIVED, not golden: the `pvMajor pp > eraProtVerHigh @BabbageEra` half of the guard at Babbage/Rules/Utxo.hs:214-229. No test asserts that an overlapping input set is ACCEPTED in Babbage, and this is the more valuable of the two boundaries."
     },
     {
       "name": "conway-pv9-overlap-is-a-predicate-failure",
       "given": {
         "era": "conway",
         "protocolVersion": 9,
-        "tx": { "inputs": ["i"], "referenceInputs": ["i"] },
-        "utxo": { "i": "TxOut addrAlice (Coin 10000000)" }
+        "tx": {
+          "inputs": [
+            "i"
+          ],
+          "referenceInputs": [
+            "i"
+          ]
+        },
+        "utxo": {
+          "i": "TxOut addrAlice (Coin 10000000)"
+        }
       },
       "expect": {
         "verdict": "reject",
@@ -62,7 +97,14 @@
       "given": {
         "era": "conway",
         "protocolVersion": 10,
-        "tx": { "inputs": ["i"], "referenceInputs": ["i"] }
+        "tx": {
+          "inputs": [
+            "i"
+          ],
+          "referenceInputs": [
+            "i"
+          ]
+        }
       },
       "expect": {
         "verdict": "reject",
@@ -77,12 +119,19 @@
         "era": "conway",
         "protocolVersion": 11,
         "tx": {
-          "inputs": ["i"],
-          "referenceInputs": ["i"],
+          "inputs": [
+            "i"
+          ],
+          "referenceInputs": [
+            "i"
+          ],
           "redeemers": "empty — no Plutus script is needed"
         }
       },
-      "expect": { "verdict": "accept", "failures": [] },
+      "expect": {
+        "verdict": "accept",
+        "failures": []
+      },
       "discriminates": "THE decisive case. The check turns off partway through Conway, at the same era, on the same rule, with the same code path — only pvMajor differs. An implementation that reads the haddock ('in Conway and later Eras') enforces it here and at pv 12, and splits the chain at the pv 10 to 11 boundary. The `redeemers: empty` detail matters: it separates this from case 5."
     },
     {
@@ -91,8 +140,13 @@
         "era": "conway",
         "protocolVersion": 11,
         "tx": {
-          "inputs": ["i", "s"],
-          "referenceInputs": ["i"],
+          "inputs": [
+            "i",
+            "s"
+          ],
+          "referenceInputs": [
+            "i"
+          ],
           "redeemers": "one, for the PlutusV3-locked input s"
         }
       },
@@ -109,13 +163,21 @@
       "given": {
         "era": "dijkstra",
         "protocolVersion": 12,
-        "tx": { "inputs": ["i"], "referenceInputs": ["i"] }
+        "tx": {
+          "inputs": [
+            "i"
+          ],
+          "referenceInputs": [
+            "i"
+          ]
+        }
       },
       "expect": {
         "verdict": "accept for this predicate",
         "note": "Dijkstra's UTXO rule does not call disjointRefInputs at all — this is item 2 of UTX-57"
       },
-      "discriminates": "Closes the version axis at the top. An implementation that reinstates the check for pv >= 9 without the upper bound, having read only the Babbage source, rejects here as well as at pv 11."
+      "discriminates": "Closes the version axis at the top. An implementation that reinstates the check for pv >= 9 without the upper bound, having read only the Babbage source, rejects here as well as at pv 11.",
+      "groundTruth": "DERIVED, not golden: Dijkstra's UTXO rule simply does not call disjointRefInputs; no test asserts the acceptance."
     }
   ],
   "status": "VERIFIED"

@@ -1,0 +1,110 @@
+{
+  "id": "UTX-70",
+  "title": "InvalidMetadata checks only the Plutus scripts in the auxiliary data — native scripts pass unconditionally",
+  "domain": "utxo",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [5, 6, 7, 8, 9, 10, 11, 12],
+    "note": "Before Alonzo the check is `const (const (const True))` in Shelley and `as `deepseq` True` in Allegra/Mary, so InvalidMetadata is UNREACHABLE there (UTX-37)."
+  },
+  "behaviour": {
+    "fold": "validateAlonzoTxAuxData folds isValidScript over every script in the auxiliary data (Alonzo/TxAuxData.hs:363-373)",
+    "plutusBranch": "decodes the Plutus script for the given protocol major — using the cached SupportedPlutusRunnable when present, otherwise isValidPlutusScript (pvMajor pv)",
+    "nativeBranch": "`case getNativeScript script of Just timelockScript -> deepseq timelockScript True` — forcing a value that already decoded, so ALWAYS True",
+    "consequence": "a timelock in auxiliary data can never trigger InvalidMetadata; a Plutus script does so only when its language is not yet enabled at that protocol version or its bytes do not decode",
+    "metadatumsAreNotChecked": "the METADATUM side is unconstrained in every era — the documented 64-byte limit on text and bytes is not enforced by this rule",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxAuxData.hs:363-373 and :494-510"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/shelley/impl/testlib/Test/Cardano/Ledger/Shelley/Imp/UtxowSpec.hs:93-160, which includes \"A malformed metadatum does nothing\" and runs in every era through the Imp.spec chain.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"malformed metadatum\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "That test covers the METADATUM side (case 3). The SCRIPT side — that native scripts pass unconditionally and Plutus scripts are the only thing checked — is asserted by no test."
+  },
+  "cases": [
+    {
+      "name": "a-native-script-in-auxiliary-data-never-triggers-InvalidMetadata",
+      "given": {
+        "era": "alonzo",
+        "tx": {
+          "auxData": "AlonzoTxAuxData with an empty metadatum map and one RequireAllOf [RequireSignature bob] timelock",
+          "auxDataHash": "SJust (hashTxAuxData thatAuxData) — matching",
+          "note": "Bob does NOT sign, and the script is not needed by anything"
+        }
+      },
+      "expect": { "verdict": "accept for the metadata check", "notExpected": ["InvalidMetadata", "ConflictingMetadataHash"] },
+      "discriminates": "The native branch is `deepseq script True`, which is True for anything that decoded at all — it is a forcing, not a validation. An implementation that reads UTX-37's phrase 'well formed for the protocol version' as covering all scripts, and then checks the timelock's structure or evaluates it, rejects an auxiliary-data payload the ledger accepts. Note the script is not EVALUATED either: whether Bob signed is irrelevant here."
+    },
+    {
+      "name": "a-plutus-script-of-an-unavailable-language-does-trigger-it",
+      "given": {
+        "era": "alonzo",
+        "protocolVersion": 5,
+        "tx": {
+          "auxData": "AlonzoTxAuxData containing a PlutusV2 script, at a protocol version where V2 is not yet available",
+          "auxDataHash": "SJust (matching hash)"
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureList": ["InvalidMetadata"],
+        "notExpected": "ConflictingMetadataHash — the hash matches"
+      },
+      "discriminates": "The Plutus branch is version-keyed: the same bytes are valid at one protocol major and invalid at another. An implementation that validates Plutus scripts against a fixed language set rejects at the wrong versions. The case also pins that InvalidMetadata fires ALONE when the hash matches — the two checks in the (SJust, SJust) branch are sequenced with sequenceA_ and are independent (UTX-37)."
+    },
+    {
+      "name": "an-oversized-metadatum-does-nothing-in-any-era",
+      "given": {
+        "eras": ["shelley", "alonzo", "conway"],
+        "tx": {
+          "auxData": "a metadatum map containing a 100-byte text string, over the documented 64-byte limit",
+          "auxDataHash": "SJust (matching hash)"
+        }
+      },
+      "expect": { "verdict": "accept in every era", "failures": [] },
+      "discriminates": "The 64-byte limit on metadatum text and bytes is a CBOR-level convention, not a ledger predicate. An implementation that enforces it in the UTXOW rule rejects transactions mainnet accepted in the Shelley era and accepts today — and the rejection would be at the wrong layer even if the limit were real."
+    },
+    {
+      "name": "both-checks-in-the-SJust-SJust-branch-can-fire-together",
+      "given": {
+        "era": "alonzo",
+        "protocolVersion": 5,
+        "tx": {
+          "auxData": "AlonzoTxAuxData containing a PlutusV2 script at a version where V2 is unavailable",
+          "auxDataHash": "SJust wrongHash — deliberately not the hash of that auxiliary data"
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureList": [
+          "ConflictingMetadataHash (Mismatch {mismatchSupplied = wrongHash, mismatchExpected = <hashTxAuxData md>})",
+          "InvalidMetadata"
+        ]
+      },
+      "discriminates": "The branch is `sequenceA_ [hashCheck, scriptCheck]` and neither short-circuits, so both failures accumulate. An implementation that returns after the hash mismatch — the obvious thing, since a wrong hash means the auxiliary data is not what was committed to — reports one failure where the ledger reports two.",
+      "groundTruth": "DERIVED from Shelley/Rules/Utxow.hs:439-454; no test builds this combination."
+    },
+    {
+      "name": "the-four-way-case-is-exhaustive-and-asymmetric",
+      "given": {
+        "era": "conway",
+        "combinations": [
+          { "auxDataHash": "SNothing", "auxData": "SNothing" },
+          { "auxDataHash": "SJust mdh", "auxData": "SNothing" },
+          { "auxDataHash": "SNothing", "auxData": "SJust md" }
+        ]
+      },
+      "expect": {
+        "bothAbsent": "accept",
+        "hashOnly": "reject with MissingTxMetadata mdh — carrying the hash FROM THE BODY",
+        "dataOnly": "reject with MissingTxBodyMetadataHash (hashTxAuxData md) — carrying the RECOMPUTED hash of the auxiliary data"
+      },
+      "discriminates": "Two failures with mirror-image names and mirror-image payloads: one reports the hash the body supplied, the other reports a hash the body never contained and the rule had to compute. An implementation that reports the supplied value in both cases has nothing to report in the data-only case; one that recomputes in both cannot, because in the hash-only case there is no auxiliary data to hash."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The metadatum side (case 3) is covered by Shelley/Imp/UtxowSpec.hs:93-160, which runs in every era. The script side is not: no test asserts that a native script in auxiliary data passes unconditionally, and none builds the two-failure combination of case 4. Confirm by attaching a timelock to auxiliary data in an Alonzo ImpTest and asserting acceptance, then by attaching a PlutusV2 script at pv 5."
+}

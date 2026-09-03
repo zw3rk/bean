@@ -1,0 +1,139 @@
+{
+  "id": "UTX-06",
+  "title": "Shelley UTXO check order — a tx with several defects fails for a specific reason set",
+  "domain": "utxo",
+  "severity": "INTEROP",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["shelley"],
+    "protocolVersions": [2],
+    "note": "The Shelley UTXO rule's own transition; every later era rebuilt its own order."
+  },
+  "behaviour": {
+    "order": [
+      "1 ExpiredUTxO (ttl)",
+      "2 InputSetEmptyUTxO",
+      "3 FeeTooSmallUTxO",
+      "4 BadInputsUTxO",
+      "5 WrongNetwork (outputs)",
+      "6 WrongNetworkWithdrawal",
+      "7 ValueNotConservedUTxO",
+      "8 the PPUP sub-rule",
+      "9 OutputTooSmallUTxO",
+      "10 OutputBootAddrAttrsTooBig",
+      "11 MaxTxSizeUTxO",
+      "then the state update"
+    ],
+    "twoSurprises": "FeeTooSmallUTxO is checked BEFORE BadInputsUTxO, and ValueNotConservedUTxO BEFORE OutputTooSmallUTxO",
+    "reportedOrderIsTheReverse": "see UTX-02 — the accumulator prepends, so the reported list is newest-first",
+    "source": "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:373-407"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:322-326 (testSpendNonexistentInput), asserting `[UtxowFailure (UtxoFailure (ValueNotConservedUTxO (Mismatch (Coin 0) (Coin 10000)))), UtxowFailure (UtxoFailure (BadInputsUTxO {mkGenesisTxIn 42}))]` through testLEDGER, which compares the ordered NonEmpty.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-shelley-test --test-options='-m \"non-existent input\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "That golden pins the 7-before-4 pair (fee is sufficient in it, so FeeTooSmallUTxO does not fire). The three-failure ordering of case 1, which is where the fee-before-bad-inputs surprise shows, is not asserted by any test."
+  },
+  "cases": [
+    {
+      "name": "fee-before-bad-inputs",
+      "given": {
+        "era": "shelley",
+        "currentSlot": 0,
+        "tx": {
+          "ttl": 100,
+          "inputs": ["mkGenesisTxIn 42 — NOT in the UTxO"],
+          "outputs": ["one well-formed, above-minimum output"],
+          "fee": 0,
+          "withdrawals": {}
+        },
+        "utxo": "does not contain that input"
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureListInOrder": [
+          "ValueNotConservedUTxO (Mismatch consumed produced)",
+          "BadInputsUTxO {mkGenesisTxIn 42}",
+          "FeeTooSmallUTxO (Mismatch {mismatchSupplied = Coin 0, mismatchExpected = <minFee>})"
+        ],
+        "note": "predicates 7, 4, 3, newest first (UTX-02). The ttl is valid and the input set is non-empty, which isolates the fee/bad-inputs ordering from the four-failure vector of UTX-01."
+      },
+      "discriminates": "THE case. The 'natural' implementation resolves the inputs first — you cannot compute a fee sensibly without them — and therefore evaluates BadInputsUTxO before FeeTooSmallUTxO, producing `[ValueNotConservedUTxO, FeeTooSmallUTxO, BadInputsUTxO]`. The Haskell computes the minimum fee from the transaction SIZE, which needs no UTxO, so it can and does check the fee first. The two lists have the same three elements in a different order, so only an ordered comparison catches it."
+    },
+    {
+      "name": "the-two-failure-prefix-when-the-fee-is-sufficient",
+      "given": {
+        "era": "shelley",
+        "currentSlot": 0,
+        "tx": "the same transaction with a sufficient fee",
+        "utxo": "still does not contain the input"
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureListInOrder": [
+          "ValueNotConservedUTxO (Mismatch (Coin 0) (Coin 10000))",
+          "BadInputsUTxO {mkGenesisTxIn 42}"
+        ]
+      },
+      "discriminates": "The committed golden, and the control for case 1: removing the fee defect removes exactly one element and leaves the other two in place. It also pins that an unresolvable input contributes Coin 0 to consumed rather than raising or being skipped — so ValueNotConservedUTxO fires as a CONSEQUENCE of the bad input, not independently."
+    },
+    {
+      "name": "conservation-before-output-too-small",
+      "given": {
+        "era": "shelley",
+        "pparams": { "minUTxOValue": 1000000 },
+        "tx": {
+          "ttl": 100,
+          "inputs": ["i0 — a real input worth 10000000"],
+          "outputs": ["TxOut bobAddr (Coin 1)"],
+          "fee": 200000,
+          "note": "the output is below the minimum AND the transaction does not balance"
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureListInOrder": [
+          "OutputTooSmallUTxO [TxOut bobAddr (Coin 1)]",
+          "ValueNotConservedUTxO (Mismatch (Coin 10000000) (Coin 200001))"
+        ],
+        "note": "predicates 9 then 7, so 9 is newest and leads"
+      },
+      "discriminates": "The second ordering surprise, in the other direction from case 1: conservation is checked BEFORE the minimum-output check, so the minimum-output failure is reported FIRST. An implementation that validates the outputs while building them — the obvious place — and then checks conservation produces the reverse list. Between cases 1 and 3, an implementation must reproduce two non-obvious orderings that pull opposite ways."
+    },
+    {
+      "name": "the-ttl-check-is-first-and-a-valid-ttl-removes-nothing-else",
+      "given": {
+        "era": "shelley",
+        "currentSlot": 1,
+        "tx": "the transaction of case 1 with ttl = 0"
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureListInOrder": [
+          "ValueNotConservedUTxO (...)",
+          "BadInputsUTxO {...}",
+          "FeeTooSmallUTxO (...)",
+          "ExpiredUTxO (Mismatch (SlotNo 0) (SlotNo 1))"
+        ],
+        "note": "predicate 1 is evaluated first and therefore reported LAST"
+      },
+      "discriminates": "Adding the oldest failure appends to the END of the reported list, not the beginning. An implementation that special-cases the ttl as a precondition and returns early reports one failure where the ledger reports four; one that appends in execution order puts ExpiredUTxO first. The ExpiredUTxO value is pinned by the golden at UnitTests.hs:449.",
+      "groundTruth": "DERIVED. The four-element list is UTX-01's vector; only the ExpiredUTxO element has a golden."
+    },
+    {
+      "name": "the-state-update-does-not-run-when-any-predicate-failed",
+      "given": {
+        "era": "shelley",
+        "tx": "the transaction of case 1"
+      },
+      "expect": {
+        "resultingUtxoState": "not applied — applySTS returns Left with the failure list; the state produced internally is discarded",
+        "note": "STS rules do not short-circuit (UTX-01), so the update code path IS reached with dummy values, but its result is not committed"
+      },
+      "discriminates": "Distinguishes 'every predicate is evaluated' from 'the transaction is partly applied'. An implementation that mutates the UTxO as it evaluates, relying on the failure list to signal rejection, leaves the state changed after a failed transaction — which is invisible in a single-transaction test and corrupts every subsequent transaction in the same block."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Case 2 is the committed golden. Cases 1, 3 and 4 add or remove one defect at a time from it and are asserted by nothing; the fee-before-bad-inputs ordering of case 1 is the one worth running. Confirm with `applySTSIndifferently @(EraRule \"LEDGER\" ShelleyEra)` in GHCi and print the failure list verbatim, in order."
+}

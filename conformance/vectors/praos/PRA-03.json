@@ -1,0 +1,112 @@
+{
+  "id": "PRA-03",
+  "title": "Every FixedPoint operation rounds toward negative infinity, not toward zero",
+  "domain": "praos",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": [
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocol": "TPraos and Praos"
+  },
+  "relatedFindings": [
+    "PRA-01",
+    "PRA-02",
+    "PRA-44",
+    "RWD-45"
+  ],
+  "groundTruth": {
+    "method": "computed-locally",
+    "command": "python3 -c \"c=-512932943875505334261962382072846; s=10**31; R=10**34; print('floor', -((s*c)//R)); print('trunc', -(-((-(s*c))//R)))\"",
+    "verifiedAt": "2026-09-03",
+    "source": "cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:400 (x = -fromRational sigma * c); GHC base Data.Fixed Num/Fractional instances define (*) and (/) via div",
+    "note": "The two x values are one line of integer arithmetic each and the command above reproduces them. The two leader boundaries derived from them come from the same fixed-point model as PRA-01. Computed with an exact-integer model of GHC's Data.Fixed E34 instances and of Cardano.Ledger.NonIntegral (ln', exp', lncf, cf, findE, taylorExpCmp), evaluated in Python Fractions/ints with no floating point anywhere. The model is cross-validated three ways: (1) it reproduces the three unActiveSlotLog constants the catalogue and the independent review model both report; (2) it reproduces line 1 of the C reference corpus at cardano-ledger/libs/non-integral/reference/golden_tests_result.txt; (3) mkNonceFromNumber 1 computed the same way matches the committed golden ChainDepState_Shelley byte for byte. It has NOT been run against GHC; if a value here is wrong, the algorithm port is wrong, not the arithmetic."
+  },
+  "behaviour": {
+    "parse": "`-fromRational sigma * c` parses as `negate (fromRational sigma * c)`: unary minus is precedence 6, (*) is 7. The multiply therefore happens on the NEGATIVE c, and only the result is negated.",
+    "why": "div and floor round toward -infinity, so a negative intermediate rounds AWAY from zero. Java's `/` and BigDecimal's default round toward zero. They differ by exactly one ulp whenever the product is not an exact multiple of 10^34."
+  },
+  "model": {
+    "type": "FixedPoint = Data.Fixed.Fixed E34; a value is an Integer `raw` denoting raw/10^34",
+    "resolution": "10^34",
+    "add": "MkFixed a + MkFixed b = MkFixed (a + b)",
+    "mul": "MkFixed a * MkFixed b = MkFixed (div (a*b) (10^34))   -- div rounds toward -infinity",
+    "div": "MkFixed a / MkFixed b = MkFixed (div (a*10^34) b)      -- div rounds toward -infinity",
+    "fromRational": "fromRational r = MkFixed (floor (r * 10^34))  -- floor, toward -infinity",
+    "fromInteger": "fromInteger n = MkFixed (n * 10^34)",
+    "javaTrap": "Java's `/` on long/BigInteger and BigDecimal's default rounding truncate toward zero. Use Math.floorDiv / RoundingMode.FLOOR. See JAVA-TRAPS.md entry 3."
+  },
+  "cases": [
+    {
+      "name": "x-for-mainnet-f-and-sigma-one-thousandth",
+      "given": {
+        "f": "1/20",
+        "sigma": "1/1000",
+        "cRaw": "-512932943875505334261962382072846",
+        "fromRationalSigmaRaw": "10000000000000000000000000000000",
+        "productRawBeforeScaling": "-5129329438755053342619623820728460000000000000000000000000000000",
+        "scaleBy": "10^34"
+      },
+      "expect": {
+        "xRaw_floor": "512932943875505334261962382073",
+        "xRaw_truncateTowardZero": "512932943875505334261962382072",
+        "xAsDecimal": "0.0000512932943875505334261962382073",
+        "correct": "xRaw_floor"
+      },
+      "discriminates": "One ulp, one line of code. `Math.floorDiv(a*b, RES)` gives ...073; `(a*b)/RES` in Java, or BigDecimal.setScale(34, DOWN) or HALF_UP, gives ...072. There is no test that distinguishes the two other than one built for it, because the difference is in the 34th decimal of an intermediate that is never printed."
+    },
+    {
+      "name": "the-one-ulp-moves-the-leader-boundary",
+      "given": {
+        "protocol": "Praos",
+        "certNatMax": "2^256",
+        "f": "1/20",
+        "sigma": "1/1000"
+      },
+      "expect": {
+        "boundaryWithFloor": "5939205398991530234381696422225651352369740341546874764426561457582587483",
+        "boundaryWithFloorHex": "00035c895f38dbf790b5d2d04e005a769eff1e0a5310f4bb9d5aa111c0c53e5b",
+        "boundaryWithTruncation": "5939205398991530234381696422214073331256625160504424715773463757413339070",
+        "boundaryWithTruncationHex": "00035c895f38dbf790b5d2d04dffd58de0034489de97f923090e25a9f08ecfbe",
+        "disagreementWindowSize": "11578021113115181042450048653097700169248413",
+        "disagreementWindowApprox": "1.16e43 VRF values, about 2^143",
+        "relativeWidth": "1e-34 of certNatMax — exactly one ulp of the 34-digit threshold"
+      },
+      "discriminates": "Quantifies the cost of getting the rounding direction wrong: 1.16e43 of the 1.16e77 possible VRF values change verdict. At mainnet block rates that is not a theoretical concern only because 1e-34 is small; it is a deterministic, reachable divergence, and an adversary who can grind VRF outputs can aim at it."
+    },
+    {
+      "name": "a-certNat-inside-the-floor-versus-truncate-window",
+      "given": {
+        "protocol": "Praos",
+        "certNatMax": "2^256",
+        "f": "1/20",
+        "sigma": "1/1000",
+        "certNatHex": "00035c895f38dbf790b5d2d04e0018023f81314a18d476ef5334635dd8aa070c",
+        "certNat": "5939205398991530234381696422219862341813182751025649740100012607497963276",
+        "constructedAs": "midpoint of (truncating boundary, flooring boundary]"
+      },
+      "expect": {
+        "floorImplementation": {
+          "verdict": "BELOW",
+          "isLeader": true,
+          "iterations": 7
+        },
+        "truncatingImplementation": {
+          "verdict": "ABOVE",
+          "isLeader": false,
+          "iterations": 7
+        },
+        "correct": "BELOW (leader)"
+      },
+      "discriminates": "An executable single-value case for the rounding direction, with 5.8e42 values of margin on each side, so it cannot be passed by accident. A Java implementation using `/` instead of Math.floorDiv rejects this block; the chain accepts it."
+    }
+  ],
+  "status": "VERIFIED"
+}

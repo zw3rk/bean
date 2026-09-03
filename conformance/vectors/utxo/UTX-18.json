@@ -1,0 +1,109 @@
+{
+  "id": "UTX-18",
+  "title": "The whole collateral block is skipped when the redeemer map is empty",
+  "domain": "utxo",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [5, 6, 7, 8, 9, 10, 11, 12]
+  },
+  "behaviour": {
+    "feesOK": "sequenceA_ [ failureUnless (minFee <= theFee) (FeeTooSmallUTxO ...), unless (null (tx ^. witsTxL . rdmrsTxWitsL . unRedeemersL)) (validateCollateral pp txBody utxoCollateral) ]",
+    "part1AlwaysRuns": "the minimum-fee check is unconditional",
+    "part2Guarded": "ScriptsNotPaidUTxO, InsufficientCollateral, CollateralContainsNonADA, NoCollateralInputs and (Babbage+) IncorrectTotalCollateralField run ONLY when the redeemer map is non-empty",
+    "trigger": "the guard is `the redeemer map is non-empty` — NOT 'the transaction has Plutus scripts' and NOT 'collateral is non-empty'",
+    "collateralIsIgnored": "for a phase-2-valid transaction the collateral inputs are not spent at all, so an unvalidated collateral set has no effect on the resulting UTxO",
+    "dijkstra": "the trigger generalises to 'ANY transaction in the batch has redeemers' (Dijkstra/Rules/Utxo.hs:308-316); Dijkstra also moves FeeTooSmallUTxO out of feesOK into a standalone check against originalUtxo (Rules/Utxo.hs:395)",
+    "notInsideTheGuard": "TooManyCollateralInputs is a SEPARATE check outside feesOK and runs regardless (UTX-73)",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:307-315"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:307-315 (the `unless (null ...)` guard) and cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxo.hs:308-316",
+    "verifiedAt": "2026-09-03",
+    "note": "No test covers the SKIP case. Of the guarded checks, only two are covered at all: InsufficientCollateral at cardano-ledger/eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Imp/UtxoSpec.hs:92-117 and IncorrectTotalCollateralField at cardano-ledger/eras/babbage/impl/testlib/Test/Cardano/Ledger/Babbage/Imp/UtxosSpec.hs:154-178 (a disableInConformanceIt). ScriptsNotPaidUTxO, CollateralContainsNonADA and NoCollateralInputs are asserted by no test anywhere (UTX-75, UTX-77)."
+  },
+  "cases": [
+    {
+      "name": "a-redeemer-free-transaction-with-deliberately-broken-collateral-is-accepted",
+      "given": {
+        "era": "babbage",
+        "tx": {
+          "redeemers": "empty map",
+          "collateralInputs": ["c0"],
+          "collateralReturn": "SJust (TxOut addr (Coin 3000000)) — with token-bearing collateral, so CollateralContainsNonADA would fire",
+          "totalCollateral": "SJust (Coin 1) — deliberately wrong, so IncorrectTotalCollateralField would fire",
+          "fee": 1000000
+        },
+        "utxo": { "c0": "TxOut (Addr <net> (ScriptHashObj sh) StakeRefNull) (Coin 5000000 + {P.T: 7}) — script-locked, so ScriptsNotPaidUTxO would fire too" }
+      },
+      "expect": {
+        "verdict": "accept",
+        "failures": [],
+        "postState": "c0 is NOT spent; the collateral fields have no effect whatsoever"
+      },
+      "discriminates": "THE case, and it has no test. FOUR guarded checks would fire and none does. An implementation that keys the collateral block off 'the transaction has collateral inputs' — the reading the field name invites — reports up to four failures on a legal transaction. An implementation that keys it off 'the transaction has Plutus scripts' agrees here by luck and diverges in case 3."
+    },
+    {
+      "name": "adding-one-redeemer-turns-all-of-them-on",
+      "given": {
+        "era": "babbage",
+        "tx": "the transaction of case 1, plus one redeemer entry and a Plutus-locked spend input for it"
+      },
+      "expect": {
+        "verdict": "reject",
+        "failuresInclude": ["ScriptsNotPaidUTxO", "CollateralContainsNonADA", "IncorrectTotalCollateralField"],
+        "note": "all of them, since STS rules do not short-circuit (UTX-01)"
+      },
+      "discriminates": "The control for case 1: one witness-set entry apart, four failures apart. It also pins that the guarded checks are all-or-nothing — an implementation that enables some of them independently (say, running the total-collateral check whenever the field is present) gets a different failure count in one of the two cases."
+    },
+    {
+      "name": "the-guard-is-the-redeemer-map-not-the-presence-of-scripts",
+      "given": {
+        "era": "babbage",
+        "tx": {
+          "redeemers": "one entry, deliberately EXTRANEOUS — it points at a purpose the transaction does not need, and no Plutus script is required by anything",
+          "collateralInputs": [],
+          "fee": 1000000
+        }
+      },
+      "expect": {
+        "collateralChecksRun": true,
+        "failuresInclude": ["NoCollateralInputs", "InsufficientCollateral (DeltaCoin 0) <required>"],
+        "note": "plus ExtraRedeemers from UTXOW for the surplus redeemer"
+      },
+      "discriminates": "The decisive case for the trigger. There is no Plutus script here at all, and the collateral checks still run — because the guard tests the redeemer MAP. An implementation that keys off `scriptsNeeded` or off the presence of a Plutus witness accepts a transaction with no collateral, and a client attaching a stray redeemer sees a different answer from the node."
+    },
+    {
+      "name": "the-minimum-fee-check-is-not-guarded",
+      "given": {
+        "era": "babbage",
+        "tx": { "redeemers": "empty map", "fee": 0, "collateralInputs": [] }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "FeeTooSmallUTxO",
+        "value": "FeeTooSmallUTxO (Mismatch {mismatchSupplied = Coin 0, mismatchExpected = <minFee>})"
+      },
+      "discriminates": "feesOK has two parts and only the second is guarded. An implementation that puts the whole function behind the redeemer test stops checking the minimum fee for every transaction without scripts — which is most of the chain, and lets a zero-fee transaction through."
+    },
+    {
+      "name": "dijkstra-triggers-on-any-transaction-in-the-batch",
+      "given": {
+        "era": "dijkstra",
+        "batch": {
+          "topLevelTx": { "redeemers": "empty", "collateralInputs": ["c0 — script-locked"] },
+          "subTransactions": [{ "redeemers": "one entry" }]
+        }
+      },
+      "expect": {
+        "collateralChecksRun": true,
+        "failuresInclude": ["ScriptsNotPaidUTxO"]
+      },
+      "discriminates": "The trigger widened at the Conway/Dijkstra boundary: a redeemer anywhere in the batch turns the top-level collateral checks on. An implementation that carries the Conway per-transaction guard forward accepts a batch whose top-level collateral is unvalidated while a sub-transaction runs a script — which is precisely the situation the collateral is meant to cover. Note this pulls the opposite way from UTX-54's legacy-mode flag, which looks ONLY at the top-level transaction; the two batch-wide predicates have different scopes and must not be shared."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "No test covers the skip case in any era, and three of the five guarded failures are asserted by no test at all (UTX-75, UTX-77). Confirm by applying the Babbage UTXO rule to the case-1 body with an empty redeemer map and again with one redeemer, and comparing the two failure lists. Case 5 needs Dijkstra and should be re-verified against the tree, which is still in flux."
+}
