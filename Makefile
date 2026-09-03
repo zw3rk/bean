@@ -54,6 +54,7 @@ conformance-index:
 conformance-check:
 	@python3 conformance/tools/build_manifest.py --check
 	@python3 conformance/tools/check_vectors.py
+	@python3 conformance/tools/check_hashes.py
 	@python3 conformance/generators/ref_script_fee.py >/dev/null
 	@python3 conformance/generators/genesis_hashes.py ../cardano-node/configuration/cardano >/dev/null \
 	  || printf 'conformance: genesis-hash generator skipped (cardano-node checkout not present)\n'
